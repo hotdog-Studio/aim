@@ -75,7 +75,9 @@ const TOOLS = [
 const TOOL_TIMEOUT_MS = 60_000;
 /** Where the worker's decoder child is in the image (the Dockerfile's `COPY --from=build /out/worker ./worker` under /app). */
 const HEIF_CHILD_IN_IMAGE = '/app/worker/dist/heif-wasm-child.mjs';
-const USER = { username: 'smoke', password: randomBytes(6).toString('hex') };
+// A user the AIM under test already has (the desktop app's run, scripts/preflight-app.mjs: the app closes the setup page to a browser) is signed in as; else the smoke makes its own.
+const GIVEN_USER = OPTIONS.username !== undefined && OPTIONS.password !== undefined;
+const USER = GIVEN_USER ? { username: OPTIONS.username, password: OPTIONS.password } : { username: 'smoke', password: randomBytes(6).toString('hex') };
 const CARD = 'basic';
 const CLIP = 'MOV00004.MP4';
 // The originals of the basic card under TZ=UTC and the default date layout (the proxy lands in proxy/).
@@ -559,7 +561,8 @@ try {
   if (!OPTIONS.native) await checkTools();
   if (!OPTIONS.native) await checkHeifChild();
   await waitForHealth();
-  await setUp();
+  if (GIVEN_USER) ok(`setup: skipped, signing in as the user "${USER.username}" the AIM under test has`);
+  else await setUp();
   await checkThemeScript();
   await logIn();
   if (OPTIONS.native) await checkNativeWorker();

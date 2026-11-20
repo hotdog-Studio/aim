@@ -10,7 +10,9 @@ import path from 'node:path';
  * `SMOKE_NATIVE` (`1` for a run against a build folder started on this machine: it skips the checks that need the image),
  * `SMOKE_RCLONE_DIR` (native only: the folder the `local:` rclone exporter writes to, in the run's own temp folder) and `SMOKE_CONFIG_DIR`
  * (native only: the AIM's config folder, so the smoke looks for programs where that AIM does) and `SMOKE_FAKE_DIR` (native only: the AIM's fake
- * devices folder, where the smoke makes the card of its one video clip). An empty variable counts as unset.
+ * devices folder, where the smoke makes the card of its one video clip) and `SMOKE_USERNAME` with `SMOKE_PASSWORD` (the user the AIM under test already has, made
+ * from `AIM_USERNAME` and `AIM_PASSWORD`: the smoke then skips the setup page, which the desktop app closes to a browser, and signs in as that user; both or neither).
+ * An empty variable counts as unset.
  */
 export function smokeOptions(env, root) {
   const set = (name) => (env[name] === undefined || env[name] === '' ? undefined : env[name]);
@@ -23,6 +25,8 @@ export function smokeOptions(env, root) {
     rcloneDir: set('SMOKE_RCLONE_DIR'),
     configDir: set('SMOKE_CONFIG_DIR'),
     fakeDir: set('SMOKE_FAKE_DIR'),
+    username: set('SMOKE_USERNAME'),
+    password: set('SMOKE_PASSWORD'),
   };
 }
 

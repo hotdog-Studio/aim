@@ -18,11 +18,13 @@ describe('smokeOptions', () => {
       rcloneDir: undefined,
       configDir: undefined,
       fakeDir: undefined,
+      username: undefined,
+      password: undefined,
     });
   });
 
   it('treats an empty variable as unset', () => {
-    const empty = { SMOKE_URL: '', SMOKE_IMAGE: '', SMOKE_EXPORT_ROOT: '', SMOKE_IMPORT_DIR: '', SMOKE_NATIVE: '', SMOKE_RCLONE_DIR: '', SMOKE_CONFIG_DIR: '', SMOKE_FAKE_DIR: '' };
+    const empty = { SMOKE_URL: '', SMOKE_IMAGE: '', SMOKE_EXPORT_ROOT: '', SMOKE_IMPORT_DIR: '', SMOKE_NATIVE: '', SMOKE_RCLONE_DIR: '', SMOKE_CONFIG_DIR: '', SMOKE_FAKE_DIR: '', SMOKE_USERNAME: '', SMOKE_PASSWORD: '' };
     assert.deepEqual(smokeOptions(empty, ROOT), smokeOptions({}, ROOT));
   });
 
@@ -47,6 +49,13 @@ describe('smokeOptions', () => {
     assert.equal(options.rcloneDir, String.raw`D:\tmp\rclone-out`);
     assert.equal(options.configDir, String.raw`D:\tmp\config`);
     assert.equal(options.fakeDir, String.raw`D:\tmp\fake`);
+  });
+
+  it('takes the user the AIM under test already has (the desktop app run): both names, and each alone is still read', () => {
+    const options = smokeOptions({ SMOKE_USERNAME: 'smoke', SMOKE_PASSWORD: 'pw' }, ROOT);
+    assert.equal(options.username, 'smoke');
+    assert.equal(options.password, 'pw');
+    assert.equal(smokeOptions({ SMOKE_USERNAME: 'smoke' }, ROOT).password, undefined);
   });
 
   it('is native only for exactly 1', () => {

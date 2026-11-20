@@ -1,0 +1,530 @@
+// The app smoke's own logic (scripts/preflight-app.mjs, Task 222), run on a fake world: no Electron, no app, no build. The real run is `corepack pnpm preflight:app`.
+// Each case is one way the run can end: it passes, a step is red (the message must say the step, what was expected and what was observed), the run is interrupted, or the
+// clean-up itself has a problem. The clean-up must happen in every one of them, and nothing may be left running that the fake world still lists.
+import assert from 'node:assert/strict';
+import console from 'node:console';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import { SMOKE_VARIABLE, SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
+import { PROOF_FAILED_TEXT } from '../apps/desktop/src/texts.ts';
+import { BRIDGE_KEYS } from './app-checks.mjs';
+import {
+  APP_FOLDER, LIMITS, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, endOf, hasRunAsNode, impostorServer, main, manifestOf, printedOf, runApp,
+  runPaths, stageOf, stepFailure,
+} from './preflight-app.mjs';
+
+const { fetch } = globalThis;
+const SYSTEM_ROOT = String.raw`C:\Windows`;
+
+describe('appEnv', () => {
+  const run = runPaths({ name: 'main', appDir: path.join(SMOKE_DIR, APP_FOLDER), webPort: 8123, workerPort: 8124, version: '1.19.0' });
+  const base = {
+    SystemRoot: SYSTEM_ROOT, Path: String.raw`C:\Program Files\nodejs;C:\tools\ffmpeg`, USERPROFILE: String.raw`C:\Users\real`, LOCALAPPDATA: String.raw`C:\Users\real\AppData\Local`, APPDATA: String.raw`C:\Users\real\AppData\Roaming`,
+    TEMP: String.raw`C:\Users\real\Temp`, ELECTRON_RUN_AS_NODE: '1', electron_override_dist_path: 'x', NODE_OPTIONS: '--inspect', AIM_CONFIG_DIR: 'C:\\real\\config', AIM_PASSWORD: 'real', AIM_DESKTOP_SECRET: 'leak',
+    HOSTNAME: 'box', PORT: '3000', COMPUTERNAME: 'BOX', http_proxy: 'http://proxy:3128',
+  };
+  const env = appEnv({ base, run, systemRoot: SYSTEM_ROOT });
+
+  it('points every folder of the user\'s profile into the throw-away profile, whose name has a space and a non-ASCII letter', () => {
+    assert.equal(env.USERPROFILE, run.profile);
+    assert.equal(env.LOCALAPPDATA, path.join(run.profile, 'AppData', 'Local'));
+    assert.equal(env.APPDATA, path.join(run.profile, 'AppData', 'Roaming'));
+    assert.equal(env.TEMP, env.TMP);
+    assert.ok(run.profile.includes(USER_FOLDER) && /[ \u00e9\u00fc]/.test(USER_FOLDER) && USER_FOLDER.includes(' '));
+    for (const name of ['USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP']) assert.ok(env[name].startsWith(SMOKE_DIR), `${name} is outside ${SMOKE_DIR}: ${env[name]}`);
+    assert.equal(`${env.HOMEDRIVE}${env.HOMEPATH}`, run.profile);
+  });
+
+  it('gives a PATH of the system\'s own folders, whatever the case of the name it came in', () => {
+    assert.equal(env.PATH, String.raw`C:\Windows\System32;C:\Windows`);
+    assert.equal(env.PATH, appPath(SYSTEM_ROOT));
+    assert.equal(Object.keys(env).filter((name) => name.toUpperCase() === 'PATH').length, 1, 'two PATH variables');
+  });
+
+  it('drops this checkout\'s AIM_ settings, everything of Electron\'s and Node\'s that changes what a program is, the port and the host name', () => {
+    for (const name of ['ELECTRON_RUN_AS_NODE', 'electron_override_dist_path', 'NODE_OPTIONS', 'AIM_CONFIG_DIR', 'AIM_DESKTOP_SECRET', 'HOSTNAME', 'PORT']) assert.equal(env[name], undefined, name);
+    assert.notEqual(env.AIM_PASSWORD, 'real', 'the password of this environment is not the app one');
+  });
+
+  it('keeps the rest (the system\'s own variables, a proxy), and sets what the run needs: the shell\'s file, the fake devices, the hooks, the user, the import folder', () => {
+    assert.equal(env.SystemRoot, SYSTEM_ROOT);
+    assert.equal(env.COMPUTERNAME, 'BOX');
+    assert.equal(env.http_proxy, 'http://proxy:3128');
+    assert.equal(env[SMOKE_VARIABLE], run.shellFile);
+    assert.equal(env.AIM_FAKE_DEVICES, run.fakeDir);
+    assert.equal(env.AIM_TEST_HOOKS, '1');
+    assert.equal(env.AIM_TEST_CARDS, run.cardsDir);
+    assert.deepEqual([env.AIM_USERNAME, env.AIM_PASSWORD], [run.user, run.password]);
+    assert.equal(env.AIM_IMPORT_ROOT, run.importDir);
+    assert.equal(env.TZ, 'UTC');
+    assert.equal(env.AIM_ALLOWED_ROOTS, undefined, 'unset means any folder in the app');
+    assert.equal(env.AIM_BUNDLED_TOOLS_DIR, undefined, 'the app finds its own tools');
+    assert.equal(env.AIM_CONFIG_DIR, undefined, 'the app\'s default folder, inside the profile, is what is exercised');
+  });
+
+  it('does not change the environment it is given', () => {
+    assert.equal(base.ELECTRON_RUN_AS_NODE, '1');
+    assert.equal(base.USERPROFILE, String.raw`C:\Users\real`);
+  });
+});
+
+describe('the small helpers', () => {
+  it('says the variable that makes Electron a plain Node is removed, in one line, only when it is set (in any case)', () => {
+    assert.equal(hasRunAsNode({ ELECTRON_RUN_AS_NODE: '1' }), true);
+    assert.equal(hasRunAsNode({ electron_run_as_node: '' }), true);
+    assert.equal(hasRunAsNode({ PATH: 'x' }), false);
+    assert.ok(!RUN_AS_NODE_LINE.includes('\n') && RUN_AS_NODE_LINE.includes('ELECTRON_RUN_AS_NODE'));
+  });
+
+  it('hands --fetch to the build when this stage was given it, and never adds it', () => {
+    assert.deepEqual(buildArgs([]), ['--dir']);
+    assert.deepEqual(buildArgs(['--fetch']), ['--dir', '--fetch']);
+    assert.deepEqual(buildArgs(['--other']), ['--dir']);
+  });
+
+  it('is built for Windows only, and says so in one line elsewhere', () => {
+    assert.equal(appSupported('win32'), true);
+    assert.equal(appSupported('linux'), false);
+    assert.match(NOT_BUILT_LINE('linux'), /^preflight:app: the desktop app is not built on linux yet .*wave 4.*nothing to do$/);
+  });
+
+  it('main prints that line and passes where the app is not built, without building anything', async () => {
+    const lines = [];
+    const log = console.log;
+    console.log = (line) => lines.push(line);
+    try {
+      assert.equal(await main([], 'linux'), 0);
+    } finally {
+      console.log = log;
+    }
+    assert.deepEqual(lines, [NOT_BUILT_LINE('linux')]);
+  });
+
+  it('names how a launch ended, what it printed, and what the shell\'s file said', () => {
+    assert.equal(endOf({ timedOut: true, code: null }), 'no exit');
+    assert.equal(endOf({ timedOut: false, code: 3 }), 'exit 3');
+    assert.equal(printedOf({ output: '' }), '');
+    assert.equal(printedOf({ output: 'boom' }), ', and printed "boom"');
+    assert.equal(stageOf(undefined), 'no file');
+    assert.equal(stageOf({ stage: 'starting', loads: ['a'], errors: [] }), 'stage starting, loads ["a"], errors []');
+    assert.equal(stepFailure('step', ['a', 'b']), 'step:\n  - a\n  - b');
+  });
+
+  it('keeps every run inside the smoke\'s folder, which is inside the checkout\'s dist, with a space and a non-ASCII letter in the app\'s name', () => {
+    assert.ok(APP_FOLDER.includes(' ') && [...APP_FOLDER].some((letter) => letter.codePointAt(0) > 127));
+    const run = runPaths({ name: 'impostor', appDir: path.join(SMOKE_DIR, APP_FOLDER), webPort: 1, workerPort: 2, version: '1.19.0' });
+    for (const [name, value] of Object.entries(run)) {
+      if (typeof value === 'string' && path.isAbsolute(value) && name !== 'cardsDir') assert.ok(value.startsWith(SMOKE_DIR), `${name} is outside ${SMOKE_DIR}: ${value}`);
+    }
+    assert.equal(run.origin, 'http://127.0.0.1:1');
+    assert.equal(run.logFile, path.join(run.local, 'AIM', 'logs', 'aim.log'));
+    assert.equal(run.expect.root, run.profile);
+  });
+});
+
+describe('manifestOf and the impostor', () => {
+  const dirs = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('manifestOf lists every file by its relative path with its size and time', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-manifest-'));
+    dirs.push(dir);
+    mkdirSync(path.join(dir, 'a', 'b'), { recursive: true });
+    writeFileSync(path.join(dir, 'x.txt'), 'xx');
+    writeFileSync(path.join(dir, 'a', 'b', 'y.txt'), 'y');
+    const manifest = manifestOf(dir);
+    assert.deepEqual([...manifest.keys()].sort(), [path.join('a', 'b', 'y.txt'), 'x.txt']);
+    assert.match(manifest.get('x.txt'), /^2:\d+$/);
+    writeFileSync(path.join(dir, 'x.txt'), 'xxx');
+    assert.notEqual(manifestOf(dir).get('x.txt'), manifest.get('x.txt'));
+  });
+
+  it('the impostor answers the health route 200, anything else with a page, and records whether each request carried the header', async () => {
+    const server = impostorServer();
+    const [port] = await freeOne();
+    assert.equal(await server.listen(port), true);
+    try {
+      const get = (route, headers = {}) => fetch(`http://127.0.0.1:${port}${route}`, { headers });
+      assert.equal((await get('/api/health')).status, 200);
+      assert.deepEqual(await (await get('/api/desktop/proof?nonce=ab')).json(), { proof: 'not-the-proof' });
+      assert.match(await (await get('/', { 'x-aim-desktop': 'secret' })).text(), /impostor/);
+      assert.deepEqual(server.requests(), [
+        { method: 'GET', url: '/api/health', header: false },
+        { method: 'GET', url: '/api/desktop/proof?nonce=ab', header: false },
+        { method: 'GET', url: '/', header: true },
+      ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('the impostor says false when the port is already taken, and closes without having listened', async () => {
+    const first = impostorServer();
+    const second = impostorServer();
+    const [port] = await freeOne();
+    assert.equal(await first.listen(port), true);
+    try {
+      assert.equal(await second.listen(port), false);
+      await second.close();
+    } finally {
+      await first.close();
+    }
+  });
+});
+
+/** One free loopback port. */
+async function freeOne() {
+  const { freePorts } = await import('./preflight-native.mjs');
+  return freePorts(1);
+}
+
+// ── runApp on a fake world ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const APP = path.join(SMOKE_DIR, APP_FOLDER);
+
+/** The shell's file of a right start of `run`, as the shell writes it. */
+function shellFile(run, over = {}) {
+  const data = path.join(run.dataDir, 'window');
+  const tools = ['ffmpeg', 'ffprobe', 'rclone'].map((name) => ({ name, found: true, path: path.join(run.toolsDir, name, `${name}.exe`), bundled: true, unavailable: false }));
+  return {
+    format: SMOKE_FORMAT, pid: 100, startedAt: 'x', stage: 'checked',
+    app: {
+      version: '1.19.0', electron: '45', chrome: '1', node: '24', platform: 'win32', arch: 'x64', packaged: true, execPath: run.exe, resourcesPath: path.join(run.appDir, 'resources'), appPath: 'x',
+      paths: { userData: data, sessionData: data, logs: data, crashDumps: data, temp: run.temp, appData: run.roaming, home: 'C:\\Users\\real' },
+    },
+    loads: ['file:///C:/x/starting.html', `${run.origin}/`],
+    shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined' }],
+    page: {
+      url: `${run.origin}/`, title: 'AIM', stateStatus: 200, hasRequire: false, hasProcess: false, bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'win32', importFolderNote: null }, settings: {}, frameBridge: 'undefined',
+      settingsRefused: "Error invoking remote method 'aim:settings:set': Error: AIM refused this call",
+      settingsWrite: "Error invoking remote method 'aim:settings:set': Error: AIM could not save its settings",
+      permissions: { geolocation: 'denied', notifications: 'denied', camera: 'denied', microphone: 'denied', 'clipboard-read': 'denied' }, notificationPermission: 'denied', directoryPicker: 'function', tools,
+    },
+    processes: [{ pid: 100, type: 'Browser', sandboxed: false }, { pid: 101, type: 'Tab', sandboxed: true }],
+    probes: { finished: true, outcomes: {}, hits: [{ server: 'origin', path: '/api', kind: 'api', header: true, host: '127.0.0.1:1' }] },
+    navigation: {
+      actions: [
+        { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${run.origin}/` },
+        { name: 'window.open of an https address', opened: ['https://example.com/aim-smoke-open'], events: [], url: `${run.origin}/` },
+        { name: 'a form posted to another origin', opened: ['https://example.com/aim-smoke-post'], events: [{ event: 'will-navigate', url: 'https://example.com/aim-smoke-post' }], url: `${run.origin}/` },
+        { name: 'an iframe of another origin', opened: [], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-frame' }], url: `${run.origin}/` },
+      ],
+      events: [],
+    },
+    openedExternal: ['https://example.com/aim-smoke-location', 'https://example.com/aim-smoke-open', 'https://example.com/aim-smoke-post'], secondInstances: 0, errors: [], ...over,
+  };
+}
+
+/**
+ * A world in which the app is a few records in a list: starting it adds the shell, a window process, the supervisor, the worker and the web; `--quit` removes them; a kill
+ * removes the shell and what `survive` keeps. `fail` names the step that goes wrong. Every call is recorded in `calls`.
+ */
+function fakeWorld(fail = {}) {
+  const calls = [];
+  const logLines = [];
+  const procs = [{ pid: 1, ppid: 0, name: 'node.exe', started: '0' }];
+  let clock = 0;
+  let nextPid = 100;
+  let live;
+  const runs = new Map();
+  let interrupted = false;
+  const OWN = 1;
+  const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
+  const start = (run) => {
+    const base = nextPid;
+    nextPid += 10;
+    const mine = [
+      { pid: base, ppid: OWN, name: 'AIM.exe', started: String(base) },
+      { pid: base + 1, ppid: base, name: 'AIM.exe', started: String(base) },
+      { pid: base + 2, ppid: base, name: 'node.exe', started: String(base) },
+      { pid: base + 3, ppid: base + 2, name: 'node.exe', started: String(base) },
+      { pid: base + 4, ppid: base + 2, name: 'node.exe', started: String(base) },
+    ];
+    procs.push(...mine);
+    const proc = { pid: base, result: undefined };
+    live = { proc, run, base };
+    return proc;
+  };
+  const inspection = () => ({
+    secretFound: true,
+    processes: procs.filter((p) => p.pid >= 100).map((p) => {
+      const holds = p.pid === live.base + 2 || p.pid === live.base + 4;
+      const program = p.name === 'AIM.exe' ? APP + '\\AIM.exe' : path.join(APP, 'resources', 'aim', 'node', 'node.exe');
+      return {
+        pid: p.pid, name: p.name, path: program, commandLine: `"${program}"`, readable: true, error: undefined, holdsSecretVariable: holds, secretInVariables: holds ? ['AIM_DESKTOP_SECRET'] : [], secretInCommandLine: false,
+      };
+    }),
+  });
+  const world = {
+    platform: 'win32',
+    ownPid: OWN,
+    log: (line) => logLines.push(line),
+    now: () => clock,
+    sleep: (ms) => { clock += ms; return Promise.resolve(); },
+    interrupted: () => interrupted,
+    pathProblems: () => fail.path ?? [],
+    build: () => { calls.push('build'); if (fail.build) throw new Error('build:desktop --dir exited 1'); return Promise.resolve(); },
+    prepare: () => { calls.push('prepare'); },
+    setup: (name) => { const run = runPaths({ name, appDir: APP, webPort: 8123 + runs.size * 2, workerPort: 8124 + runs.size * 2, version: '1.19.0' }); runs.set(name, run); return run; },
+    start: (run) => { calls.push(`start ${run.name}`); return start(run); },
+    report: (run) => {
+      if (fail.noReport) return undefined;
+      if (run.name === 'impostor') return shellFile(run, { stage: 'starting', loads: ['file:///C:/x/starting.html', `file:///C:/x/failed.html?reason=${encodeURIComponent(fail.reason ?? PROOF_FAILED_TEXT)}`], shellPages: [{ url: 'a', bridge: 'undefined' }, { url: 'b', bridge: 'undefined' }], page: undefined });
+      return shellFile(run, { secondInstances: calls.filter((c) => c === 'launch second').length, ...(fail.report ?? {}) });
+    },
+    removeReport: () => {},
+    list: () => Promise.resolve(procs.map((p) => ({ ...p }))),
+    lockPid: () => Promise.resolve(live.base + 3),
+    pidAlive: (pid) => procs.some((p) => p.pid === pid),
+    inspect: () => Promise.resolve(inspection()),
+    commandLine: (pid) => Promise.resolve(procs.find((p) => p.pid === pid)?.line ?? ''),
+    kill: (pid) => { calls.push(`kill ${pid}`); remove(fail.survivors === true ? [pid] : procs.filter((p) => p.pid >= pid && p.pid < pid + 10).map((p) => p.pid)); live.proc.result = { code: 1, signal: null }; return Promise.resolve(); },
+    launch: (run, args) => {
+      const what = args.length === 0 ? 'second' : args[0].slice(2);
+      calls.push(`launch ${what}`);
+      if (what === 'quit' && live?.proc.result === undefined && procs.some((p) => p.pid >= 100)) {
+        remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
+        live.proc.result = { code: fail.exitCode ?? 0, signal: null };
+      }
+      if (what === 'second' && fail.newServer) procs.push({ pid: 999, ppid: live.base, name: 'node.exe', started: String(live.base + 2000) });
+      return Promise.resolve({ code: fail[`launch ${what}`] ?? 0, ms: 12, output: '', timedOut: false });
+    },
+    runSmoke: () => { calls.push('smoke'); return Promise.resolve(fail.smoke ?? 0); },
+    makeLongClip: () => { calls.push('clip'); },
+    plugLongCard: () => {
+      calls.push('plug');
+      if (fail.noEncode !== true) procs.push({ pid: live.base + 6, ppid: live.base + 3, name: 'ffmpeg.exe', started: String(live.base + 1000), line: 'ffmpeg -c:v libx264 LONG0001.MP4 out.mp4' });
+    },
+    removeLongCard: () => { calls.push('unplug'); },
+    logSize: () => Promise.resolve(0),
+    anonymousState: () => Promise.resolve(fail.anonymous ?? 401),
+    readLog: () => Promise.resolve((fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? fail.log ?? ['start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', 'start: stopped, exit 0'].join('\n')),
+    jobs: () => Promise.resolve(fail.jobs ?? [{ id: 7, volume_id: 'fake-long', status: 'failed' }]),
+    visit: (run, paths) => Promise.resolve(paths.map((p) => ({ path: p, status: fail.visit ?? 200, html: true }))),
+    partFiles: () => Promise.resolve(fail.parts ?? []),
+    placeImpostor: () => Promise.resolve(fail.impostorLate !== true),
+    impostorRequests: () => fail.impostorRequests ?? [{ method: 'GET', url: '/api/health', header: false }, { method: 'GET', url: '/api/desktop/proof?nonce=ab', header: false }],
+    stopImpostor: () => { calls.push('stop impostor'); },
+    makeReadOnly: () => { calls.push('read-only'); },
+    manifest: () => Promise.resolve(new Map(fail.changed === true && calls.includes('read-only') && calls.includes('writable') ? [['x', '1:2']] : [['x', '1:1']])),
+    restoreWritable: () => { calls.push('writable'); },
+    leftovers: () => Promise.resolve(fail.stray ?? []),
+    endProcess: (pid) => { calls.push(`end ${pid}`); remove([pid]); return Promise.resolve(); },
+    showLog: (run) => { calls.push(`show ${run.name}`); },
+    keepLogs: () => { calls.push('keep'); },
+    cleanup: () => { calls.push('cleanup'); if (fail.cleanup) throw new Error('EBUSY'); },
+    interrupt: () => { interrupted = true; },
+    procs,
+  };
+  return { world, calls, logLines };
+}
+
+describe('runApp', () => {
+  it('passes when every step is right, in the order of the design, and cleans up', async () => {
+    const { world, calls, logLines } = fakeWorld();
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.deepEqual(calls.filter((c) => !c.startsWith('end ')), [
+      'build', 'prepare',
+      'launch quit', 'start main', 'smoke', 'launch second', 'launch quit',
+      'clip', 'start main', 'plug', 'kill 110', 'unplug',
+      'start main', 'launch quit',
+      'read-only', 'start read-only', 'launch quit', 'writable',
+      'start impostor', 'launch quit',
+      'stop impostor', 'cleanup',
+    ]);
+    assert.match(logLines.at(-1), /^preflight:app PASSED in [\d.]+ min$/);
+    assert.equal(world.procs.length, 1, 'something of the app is still listed');
+  });
+
+  it('names the step, the expected and the observed when the shell\'s file is wrong, shows the logs, keeps them and cleans up', async () => {
+    const { world, calls, logLines } = fakeWorld({ report: { stage: 'checked', errors: [], page: undefined } });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
+    assert.match(failed, /the shell's file \(the first start\):\n {2}- the app page was never asked/);
+    assert.ok(calls.includes('show main') && calls.includes('keep') && calls.at(-1) === 'cleanup');
+    assert.ok(calls.includes('launch quit'), 'the app was quit by the clean-up');
+    assert.equal(world.procs.length, 1);
+    assert.match(logLines.at(-1), /^preflight:app FAILED in [\d.]+ min$/);
+  });
+
+  it('is red when the app never writes its file within the bound, and says what the file held', async () => {
+    const { world, logLines } = fakeWorld({ noReport: true });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
+    assert.match(failed, /first start: expected the shell's file to reach the stage within 150 s, observed no file/);
+  });
+
+  it('is red when the PATH given to the app holds a tool, before anything starts', async () => {
+    const { world, calls, logLines } = fakeWorld({ path: ['the PATH given to the app holds ffmpeg.exe in C:\\tools'] });
+    assert.equal(await runApp(world), 1);
+    assert.ok(!calls.some((c) => c.startsWith('start')));
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /the PATH given to the app:\n {2}- the PATH given to the app holds ffmpeg\.exe/);
+  });
+
+  it('is red when the build fails: nothing starts, the folders are still cleaned', async () => {
+    const { world, calls, logLines } = fakeWorld({ build: true });
+    assert.equal(await runApp(world), 1);
+    assert.deepEqual(calls, ['build', 'keep', 'stop impostor', 'cleanup']);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /build:desktop --dir exited 1/);
+  });
+
+  it('is red when the smoke exits non-zero, and when --quit does not exit 0', async () => {
+    const smoke = fakeWorld({ smoke: 1 });
+    assert.equal(await runApp(smoke.world), 1);
+    assert.match(smoke.logLines.find((l) => l.includes('FAILED at')), /scripts\/smoke\.mjs against the app's server, signed in as a browser: expected exit 0, observed 1/);
+    const quit = fakeWorld({ 'launch quit': 3 });
+    assert.equal(await runApp(quit.world), 1);
+    assert.match(quit.logLines.find((l) => l.includes('FAILED at')), /--quit with no AIM running: expected exit 0 at once with no output, observed exit 3/);
+  });
+
+  it('is red when a second launch starts a second server', async () => {
+    const { world, logLines } = fakeWorld({ newServer: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /second launch: expected the app's tree to hold three node\.exe/);
+  });
+
+  it('is red when the first instance was not told of the second launch', async () => {
+    const { world, logLines } = fakeWorld({ report: { secondInstances: 0 } });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /second launch: expected the first instance to be told once, observed 0/);
+  });
+
+  it('is red when a process of the app is left after the shell was killed, naming it', async () => {
+    const { world, logLines } = fakeWorld({ survivors: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /kill run: expected nothing of the app's \d+ processes to run 60 s after the shell was killed, observed AIM\.exe\(\d+\), node\.exe\(\d+\)/);
+    assert.equal(world.procs.length, 1, 'the clean-up ended what the kill left');
+  });
+
+  it('is red when no ffmpeg ever encodes the long clip', async () => {
+    const { world, logLines } = fakeWorld({ noEncode: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /kill run: expected an ffmpeg to be encoding the long clip within 60 s of plugging its card, observed none/);
+  });
+
+  it('is red when the supervisor\'s log does not show the stop after the kill, but goes on with the checks that do not depend on it', async () => {
+    // The log a killed shell leaves on Windows when libuv's job ends the supervisor with it: the parent's end was noticed, and nothing after it.
+    const { world, calls, logLines } = fakeWorld({ killLog: 'start: stop: stdin closed: the parent is gone' });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /kill run: the stop in the log:\n {2}- the supervisor's log of this start, after the shell was killed: expected the line "start: stopped, exit" in the log/);
+    assert.ok(!failed.includes('stdin closed'), 'only the line that is missing is named');
+    for (const later of ['start main', 'start read-only', 'start impostor']) assert.ok(calls.includes(later), `${later} did not run after the red kill step`);
+    assert.equal(calls.filter((c) => c === 'start main').length, 3, 'the third start (the recovery) ran');
+    assert.equal(calls.at(-1), 'cleanup');
+  });
+
+  it('is red when the page\'s link to another site opens nothing, but goes on: that step\'s problems come last, with the kill run\'s', async () => {
+    const mute = { name: 'location to an https address', opened: [], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-location' }], url: 'http://127.0.0.1:8123/' };
+    const { world, calls, logLines } = fakeWorld({ killLog: 'start: stop: stdin closed: the parent is gone' });
+    const report = world.report;
+    world.report = (run) => {
+      const file = report(run);
+      if (file?.navigation === undefined) return file;
+      return { ...file, navigation: { ...file.navigation, actions: [mute, ...file.navigation.actions.slice(1)] } };
+    };
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /the page's attempts to leave its origin:\n {2}- links asked to open by "location to an https address": expected 1 on /);
+    assert.match(failed, /kill run: the stop in the log:/, 'both findings are told');
+    assert.ok(calls.includes('start read-only') && calls.includes('start impostor'), 'the runs that do not depend on it went on');
+  });
+
+  it('is red when a request without the header or a cookie is not refused', async () => {
+    const { world, logLines } = fakeWorld({ anonymous: 200 });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /GET \/api\/state: expected 401 .*, observed 200/);
+  });
+
+  it('reads the log from where this start began, so an earlier start\'s lines do not count', async () => {
+    const seen = [];
+    const { world } = fakeWorld();
+    const read = world.readLog;
+    world.logSize = () => Promise.resolve(1234);
+    world.readLog = (run, from) => {
+      seen.push(from);
+      return read(run, from);
+    };
+    assert.equal(await runApp(world), 0);
+    assert.ok(seen.length > 0 && seen.every((from) => from === 1234), JSON.stringify(seen));
+  });
+
+  it('is red when the recovered job is still running, or a copy is left half-written', async () => {
+    const running = fakeWorld({ jobs: [{ id: 7, volume_id: 'fake-long', status: 'running' }] });
+    assert.equal(await runApp(running.world), 1);
+    assert.match(running.logLines.find((l) => l.includes('FAILED at')), /the job 7 of the long card: expected it recovered \(finished, not running or queued\), observed running/);
+    const part = fakeWorld({ parts: ['C:\\x\\a.MP4.part'] });
+    assert.equal(await runApp(part.world), 1);
+    assert.match(part.logLines.find((l) => l.includes('FAILED at')), /copies in flight \(\.part\) left after the recovery/);
+    const missing = fakeWorld({ jobs: [] });
+    assert.equal(await runApp(missing.world), 1);
+    assert.match(missing.logLines.find((l) => l.includes('FAILED at')), /the job of the long card: expected it in the job list/);
+  });
+
+  it('is red when a page of the read-only run is not served, or the folder changed', async () => {
+    const page = fakeWorld({ visit: 500 });
+    assert.equal(await runApp(page.world), 1);
+    assert.match(page.logLines.find((l) => l.includes('FAILED at')), /the page \/: expected 200 and an HTML page, observed 500/);
+    const changed = fakeWorld({ changed: true });
+    assert.equal(await runApp(changed.world), 1);
+    assert.match(changed.logLines.find((l) => l.includes('FAILED at')), /the read-only app folder: expected nothing changed, observed 1, for example x/);
+    assert.ok(changed.calls.includes('writable'), 'the folder was made writable again before it was compared and removed');
+  });
+
+  it('is red when the impostor cannot be placed, or got the header, or the failed page says something else', async () => {
+    const late = fakeWorld({ impostorLate: true });
+    assert.equal(await runApp(late.world), 1);
+    assert.match(late.logLines.find((l) => l.includes('FAILED at')), /impostor run: expected an impostor to take port \d+ after the shell's free check and before the web/);
+    const header = fakeWorld({ impostorRequests: [{ method: 'GET', url: '/api/desktop/proof?nonce=ab', header: true }] });
+    assert.equal(await runApp(header.world), 1);
+    assert.match(header.logLines.find((l) => l.includes('FAILED at')), /requests the impostor received that carry the header: expected none/);
+    const other = fakeWorld({ reason: 'The web did not answer' });
+    assert.equal(await runApp(other.world), 1);
+    assert.match(other.logLines.find((l) => l.includes('FAILED at')), /the failed page's reason: expected/);
+  });
+
+  it('ends a process the run left, and says so, even when every step was right', async () => {
+    const { world, calls, logLines } = fakeWorld({ stray: [{ pid: 4242, name: 'AIM.exe', path: 'C:\\x\\AIM.exe' }] });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /after the whole run:\n {2}- expected no program of .* running, observed \["AIM\.exe\(4242\)"\]/);
+    assert.ok(calls.includes('end 4242'));
+  });
+
+  it('ends the run at its next wait when it is interrupted, and cleans up', async () => {
+    const { world, calls, logLines } = fakeWorld();
+    const sleep = world.sleep;
+    world.sleep = (ms) => {
+      world.interrupt();
+      return sleep(ms);
+    };
+    world.report = () => undefined;
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /interrupted \(Ctrl\+C or SIGTERM\)/);
+    assert.equal(calls.at(-1), 'cleanup');
+  });
+
+  it('is red when the folders cannot be removed, and says so without hiding an earlier failure', async () => {
+    const ok = fakeWorld({ cleanup: true });
+    assert.equal(await runApp(ok.world), 1);
+    assert.ok(ok.logLines.some((l) => l.includes('could not remove the smoke\'s folders: EBUSY')));
+    const both = fakeWorld({ cleanup: true, smoke: 1 });
+    assert.equal(await runApp(both.world), 1);
+    assert.match(both.logLines.find((l) => l.includes('FAILED at')), /scripts\/smoke\.mjs/);
+  });
+
+  it('does not stop a clean-up step because another one throws', async () => {
+    const { world, calls } = fakeWorld({ smoke: 1 });
+    world.stopImpostor = () => { throw new Error('not even started'); };
+    world.leftovers = () => Promise.reject(new Error('PowerShell is not answering'));
+    assert.equal(await runApp(world), 1);
+    assert.equal(calls.at(-1), 'cleanup');
+  });
+
+  it('keeps every bound of the run in one table, each a positive number of milliseconds', () => {
+    for (const [name, value] of Object.entries(LIMITS)) assert.ok(Number.isInteger(value) && value > 0, `${name}: ${value}`);
+  });
+});

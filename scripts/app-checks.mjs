@@ -1,0 +1,255 @@
+// What the app smoke requires of what it saw (design 6.13, Task 222): pure judges, each returning sentences (an empty list when all is right) that name what
+// was expected and what was observed, so a red run says what it saw. scripts/preflight-app.mjs gathers the facts; scripts/app-checks.test.mjs runs these on every shape.
+import path from 'node:path';
+import { URL } from 'node:url';
+import { SMOKE_FORMAT, probeProblems } from '../apps/desktop/src/smoke.ts';
+import { SETTINGS_NOT_SAVED, REFUSED } from '../apps/desktop/src/ipc.ts';
+import { PROOF_FAILED_TEXT } from '../apps/desktop/src/texts.ts';
+import { NATIVE_TOOLS } from './smoke-options.mjs';
+
+const win = path.win32;
+const json = (value) => JSON.stringify(value);
+
+/** Whether `child` is `parent` or lies under it, as Windows reads paths: either slash, any case. */
+export function isUnder(child, parent) {
+  if (typeof child !== 'string' || child === '') return false;
+  const relative = win.relative(win.resolve(parent), win.resolve(child));
+  return relative === '' || (!relative.startsWith('..') && !win.isAbsolute(relative));
+}
+
+/** The keys `window.aimDesktop` has in this release (apps/desktop/src/bridge.ts, sorted). */
+export const BRIDGE_KEYS = ['getSettings', 'importFolderNote', 'pickFile', 'pickFolder', 'platform', 'setSettings', 'version'];
+
+/** The permissions the page may not be given (design 6.4): each must read `denied` from inside the page. */
+export const REFUSED_PERMISSIONS = ['geolocation', 'notifications', 'camera', 'microphone', 'clipboard-read'];
+
+/** Adds `what: expected X, observed Y` to `problems` unless `ok`. */
+function need(problems, ok, what, expected, observed) {
+  if (!ok) problems.push(`${what}: expected ${expected}, observed ${observed}`);
+}
+
+/** The folders Electron put its own data in (`app.getPath`) that must all lie inside the run's throw-away profile. */
+const REDIRECTED = ['userData', 'sessionData', 'logs', 'crashDumps', 'temp', 'appData'];
+
+/** The problems of the page's side of the file: the window loaded the app signed in, the bridge, the tools. */
+function pageProblems(page, ex) {
+  const problems = [];
+  if (page === undefined) return ['the app page was never asked: the file has no `page` (the window did not load the app, or the questions failed)'];
+  need(problems, new URL(page.url).origin === ex.origin, 'the window\'s page', `an address on ${ex.origin}`, page.url);
+  need(problems, page.stateStatus === 200, 'the page asked the web who it is (/api/state, with the header the window adds)', 'status 200: signed in', page.stateStatus);
+  need(problems, page.hasRequire === false && page.hasProcess === false, 'Node in the page', 'no `require` and no `process`', json({ require: page.hasRequire, process: page.hasProcess }));
+  need(problems, page.bridge !== null && json(page.bridge.keys) === json(BRIDGE_KEYS), 'the bridge window.aimDesktop', `the keys ${BRIDGE_KEYS.join(', ')}`, page.bridge === null ? 'none' : page.bridge.keys.join(', '));
+  need(problems, page.bridge?.version === ex.version && page.bridge?.platform === 'win32', 'the bridge\'s information', `version ${ex.version}, platform win32`, json({ version: page.bridge?.version, platform: page.bridge?.platform }));
+  need(problems, page.settings !== undefined && page.settingsError === undefined, 'getSettings() called from the app page', 'the settings', page.settingsError ?? 'nothing');
+  need(problems, page.frameBridge === 'undefined', 'window.aimDesktop in a sub-frame', 'undefined', page.frameBridge);
+  need(problems, page.settingsRefused?.includes(REFUSED) === true, 'setSettings with a key the page may not change (the web\'s own port)', `a refusal that says "${REFUSED}"`, page.settingsRefused);
+  // The run makes desktop.json read-only: the write that follows fails, and the page is told one fixed sentence with no path and no system message in it.
+  const written = page.settingsWrite ?? '';
+  need(problems, written.includes(SETTINGS_NOT_SAVED) && !/[\\/]|EPERM|EACCES|EBUSY/.test(written.replace(/^Error invoking remote method '[^']*': Error: /, '')), 'setSettings({}) on a desktop.json that cannot be written', `a rejection that says only "${SETTINGS_NOT_SAVED}"`, written);
+  for (const name of REFUSED_PERMISSIONS) need(problems, page.permissions?.[name] === 'denied', `the permission ${name}`, 'denied', page.permissions?.[name]);
+  need(problems, page.notificationPermission === 'denied', 'Notification.permission', 'denied', page.notificationPermission);
+  return problems;
+}
+
+/**
+ * The problems of the tools list: the three the smoke needs are found in the app's tools folder, every other found one is bundled and inside the app's own folder (the Immich
+ * CLI is a package of the worker's, not a program in the tools folder), none comes from PATH, and every missing one is marked unavailable on this system.
+ */
+export function toolProblems(tools, { appDir, toolsDir }, required = NATIVE_TOOLS) {
+  if (!Array.isArray(tools)) return ['the tools list: expected the worker\'s `health.tools`, observed none'];
+  const problems = [];
+  for (const name of required) {
+    const tool = tools.find((t) => t.name === name);
+    need(problems, tool?.found === true, `the tool ${name}`, 'found by the worker', tool === undefined ? 'not listed' : 'not found');
+  }
+  for (const tool of tools) {
+    if (tool.found) {
+      // `aim-helper` is the Windows helper, which the worker finds by the supervisor's own path; the Immich CLI ships as a package of the worker.
+      const where = required.includes(tool.name) ? toolsDir : appDir;
+      need(problems, isUnder(tool.path, where), `where the worker found ${tool.name}`, `inside ${where} (never PATH)`, tool.path);
+      need(problems, tool.bundled === true || tool.name === 'aim-helper', `${tool.name} as the worker reports it`, 'bundled (shipped with the app)', 'not bundled');
+    } else {
+      need(problems, tool.unavailable === true, `the tool ${tool.name} that was not found`, 'marked unavailable on this system', 'missing and not marked unavailable');
+    }
+  }
+  return problems;
+}
+
+/**
+ * The problems of the shell's file, or of its first part: `ex` is `{ version, appDir, root, origin, toolsDir }`. `root` is the run's throw-away profile (the folder
+ * LOCALAPPDATA, APPDATA, TEMP and USERPROFILE were pointed into): every folder the shell reports for its own data must lie inside it, which is what makes the redirection certain.
+ */
+export function reportProblems(report, ex) {
+  if (report === undefined || report === null) return [`the shell's file: expected format ${SMOKE_FORMAT}, observed no readable file`];
+  if (report.format !== SMOKE_FORMAT) return [`the shell's file: expected format ${SMOKE_FORMAT}, observed ${json(report.format)}`];
+  const problems = [];
+  need(problems, report.errors.length === 0, 'the checks the shell made of itself', 'no error', json(report.errors));
+  need(problems, report.stage === 'checked', 'the shell\'s stage', 'checked', report.stage);
+  problems.push(...appProblems(report.app, ex), ...loadProblems(report, ex), ...pageProblems(report.page, ex), ...toolProblems(report.page?.tools, ex));
+  const tabs = (report.processes ?? []).filter((p) => p.type === 'Tab');
+  need(problems, tabs.length > 0 && tabs.every((p) => p.sandboxed === true), 'the renderer process', 'sandboxed', json(tabs.map((p) => p.sandboxed)));
+  if (report.probes === undefined) problems.push('the header probes: expected a result, observed none');
+  else problems.push(...probeProblems(report.probes).map((sentence) => `the header rule: ${sentence}`));
+  return problems;
+}
+
+/** The address every attempt of the page to leave names (apps/desktop/src/smoke.ts `NAV_ACTIONS`). */
+const NAV_TARGET = 'https://example.com/aim-smoke-';
+
+/**
+ * The problems of the attempts the page made to leave its origin: a link the user would click (`location`, `window.open`, a form posted elsewhere) asks for ONE external open of
+ * its own address and leaves the window where it was; a frame of another origin asks for none; the shell's own loads fire none of the events that tell a navigation, and the
+ * recorder holds no link that no attempt asked for.
+ */
+export function navigationProblems(report) {
+  const navigation = report.navigation;
+  if (navigation === undefined) return ['the page\'s attempts to leave its origin: expected a result, observed none'];
+  const problems = [];
+  const origin = new URL(report.page?.url ?? 'http://invalid').origin;
+  for (const action of navigation.actions) {
+    const opens = !action.name.startsWith('an iframe');
+    const wanted = opens ? 1 : 0;
+    need(problems, action.opened.length === wanted && action.opened.every((url) => url.startsWith(NAV_TARGET)), `links asked to open by "${action.name}"`, `${wanted} on ${NAV_TARGET}…`, json(action.opened));
+    need(problems, new URL(action.url).origin === origin, `the window after "${action.name}"`, `still on ${origin}`, action.url);
+  }
+  need(problems, navigation.actions.length === 4, 'the attempts to leave the origin', '4 (location, window.open, a form, an iframe)', navigation.actions.length);
+  const asked = navigation.actions.flatMap((action) => action.opened);
+  need(problems, json(report.openedExternal) === json(asked), 'links the shell asked to open', 'those of the attempts and no others', json(report.openedExternal));
+  const own = navigation.events.filter((event) => report.loads.includes(event.url));
+  need(problems, own.length === 0, 'navigation events fired for the shell\'s own loads', 'none', json(own));
+  return problems;
+}
+
+/** The problems of the facts about the app: the version, the program, and every folder of Electron's inside the throw-away profile. */
+function appProblems(app, ex) {
+  if (app === undefined) return ['the shell\'s file: expected the facts of the app, observed none'];
+  const problems = [];
+  need(problems, app.version === ex.version && app.packaged === true, 'the app', `version ${ex.version}, packaged`, json({ version: app.version, packaged: app.packaged }));
+  need(problems, win.resolve(app.execPath).toLowerCase() === win.join(ex.appDir, 'AIM.exe').toLowerCase(), 'the program that runs', win.join(ex.appDir, 'AIM.exe'), app.execPath);
+  need(problems, isUnder(app.resourcesPath, ex.appDir), 'the resources folder', `inside ${ex.appDir}`, app.resourcesPath);
+  for (const name of REDIRECTED) need(problems, isUnder(app.paths?.[name], ex.root), `Electron's ${name} folder`, `inside the throw-away profile ${ex.root}`, app.paths?.[name]);
+  return problems;
+}
+
+/** The problems of what the window loaded: the shell's own page first, then the app's origin only, and no bridge on the shell's pages. */
+function loadProblems(report, ex) {
+  const problems = [];
+  const appLoads = report.loads.filter((url) => !url.startsWith('file:'));
+  need(problems, report.loads[0]?.startsWith('file:') === true, 'the first page the window loads', 'the shell\'s starting page (file:)', report.loads[0]);
+  need(problems, appLoads.length > 0 && appLoads.every((url) => new URL(url).origin === ex.origin), 'every page the window loaded outside the shell\'s own', `on ${ex.origin} only`, json(appLoads));
+  need(problems, report.shellPages.length > 0 && report.shellPages.every((p) => p.bridge === 'undefined'), 'window.aimDesktop on the shell\'s own pages', 'undefined on each', json(report.shellPages.map((p) => p.bridge)));
+  return problems;
+}
+
+/** The environment the app under test gets must hold no program the smoke looks for: `exists(file)` says whether a file exists; `PATH` is the value, `names` the tools. */
+export function pathProblems(pathValue, names, exists, extensions = ['.exe', '.cmd', '.bat', '.com']) {
+  const problems = [];
+  for (const dir of pathValue.split(';').filter((d) => d !== '')) {
+    for (const name of names) {
+      for (const ext of extensions) {
+        if (exists(win.join(dir, `${name}${ext}`))) problems.push(`the PATH given to the app holds ${name}${ext} in ${dir}`);
+      }
+    }
+  }
+  return problems;
+}
+
+/** The program names of the processes the app under test may run that are the system's own: the console host of a hidden console. */
+const isConsoleHost = (p) => /^conhost(\.exe)?$/i.test(p.name);
+
+/**
+ * The problems of the live processes of the app: every one is a program of the app's own folder (the console hosts of Windows excepted), and the window's secret is
+ * where design 6.4 puts it: the environment of the supervisor and of the web, and nowhere else, and in no command line. `inspection` is `parseInspection`'s answer,
+ * `roles` is `{ supervisorPid, webPid }`. A console host that holds the variable is allowed only when its parent does (it is a copy of its parent's environment).
+ */
+export function processProblems({ tree, inspection, appDir, roles }) {
+  const problems = [];
+  if (!inspection.secretFound) problems.push('the secret: expected AIM_DESKTOP_SECRET in the supervisor\'s environment, observed none (the secret cannot be traced)');
+  const byPid = new Map(inspection.processes.map((p) => [p.pid, p]));
+  const holders = new Set([roles.supervisorPid, roles.webPid]);
+  for (const entry of tree) {
+    const seen = byPid.get(entry.pid);
+    if (seen === undefined) problems.push(`${entry.name} (pid ${entry.pid}): expected it to be inspected, observed no answer (it ended before it could be asked?)`);
+    else if (isConsoleHost(seen)) problems.push(...consoleHostProblems(entry, seen, tree, holders));
+    else problems.push(...oneProcessProblems(entry, seen, appDir, holders, roles));
+  }
+  return problems;
+}
+
+/** The problems of a console host: it is the system's, and may hold the variable only as the copy of a parent that does. */
+function consoleHostProblems(entry, seen, tree, holders) {
+  const parent = tree.find((p) => p.pid === entry.ppid);
+  const parentHolds = parent !== undefined && holders.has(parent.pid);
+  const problems = [];
+  need(problems, !seen.holdsSecretVariable || parentHolds, `${entry.name} (pid ${entry.pid}), the console host of ${parent?.name ?? 'a process'}`, 'the secret only when its parent holds it', 'it holds it and its parent does not');
+  return problems;
+}
+
+/** The role a process that may hold the secret has, as a phrase for a message. */
+const holderPhrase = (entry, roles) => (entry.pid === roles.supervisorPid ? ', which is the supervisor' : ', which is the web');
+
+/** The problems of one program of the app: where it runs from, and where the secret is in its command line and its environment. */
+function oneProcessProblems(entry, seen, appDir, holders, roles) {
+  const problems = [];
+  const label = `${entry.name} (pid ${entry.pid})`;
+  need(problems, isUnder(seen.path, appDir), `the program of ${label}`, `inside ${appDir}`, seen.path || '(unreadable)');
+  need(problems, seen.secretInCommandLine === false, `the command line of ${label}`, 'no secret in it', 'it holds the secret');
+  if (!seen.readable) return [...problems, `the environment of ${label}: expected to be readable, observed ${seen.error ?? 'unreadable'}`];
+  const mayHold = holders.has(entry.pid);
+  const role = mayHold ? holderPhrase(entry, roles) : '';
+  need(problems, seen.holdsSecretVariable === mayHold, `AIM_DESKTOP_SECRET in the environment of ${label}${role}`, mayHold ? 'set' : 'not set', seen.holdsSecretVariable ? 'set' : 'not set');
+  need(problems, seen.secretInVariables.every((name) => name === 'AIM_DESKTOP_SECRET'), `the value of the secret in other variables of ${label}`, 'nowhere', json(seen.secretInVariables));
+  return problems;
+}
+
+/**
+ * The problems of the impostor run: a program that took AIM's port after the free check and answers the health route must get no request that carries the header, no
+ * page request, and the window must have shown the failed page that says another program answers (never the app's page). `requests` is what the impostor received,
+ * `{ method, url, header: boolean }` each; `report` is the shell's file.
+ */
+export function impostorProblems({ report, requests, port }) {
+  const problems = [];
+  const seenHeader = requests.filter((r) => r.header);
+  need(problems, seenHeader.length === 0, 'requests the impostor received that carry the header', 'none', json(seenHeader.map((r) => `${r.method} ${r.url}`)));
+  const pages = requests.filter((r) => !r.url.startsWith('/api/'));
+  need(problems, pages.length === 0, 'page requests the impostor received', 'none', json(pages.map((r) => `${r.method} ${r.url}`)));
+  need(problems, requests.some((r) => r.url.startsWith('/api/desktop/proof')), 'a request for the proof', 'at least one (the shell asks before it sends anything)', json(requests.map((r) => r.url)));
+  const appLoads = report.loads.filter((url) => !url.startsWith('file:'));
+  need(problems, appLoads.length === 0, `pages of 127.0.0.1:${port} the window loaded`, 'none', json(appLoads));
+  const failed = report.loads.find((url) => url.includes('failed.html'));
+  const reason = failed === undefined ? undefined : new URL(failed).searchParams.get('reason');
+  need(problems, reason === PROOF_FAILED_TEXT, 'the failed page\'s reason', json(PROOF_FAILED_TEXT), json(reason ?? 'no failed page'));
+  need(problems, report.shellPages.every((p) => p.bridge === 'undefined'), 'window.aimDesktop on the shell\'s own pages, the failed page included', 'undefined on each', json(report.shellPages.map((p) => p.bridge)));
+  return problems;
+}
+
+/** A folder's manifest (`path -> "size:mtimeMs"`) compared with another: what was added, removed or changed, as sentences (at most five named). */
+export function manifestProblems(before, after) {
+  const problems = [];
+  const added = [...after.keys()].filter((name) => !before.has(name));
+  const removed = [...before.keys()].filter((name) => !after.has(name));
+  const changed = [...before.keys()].filter((name) => after.has(name) && after.get(name) !== before.get(name));
+  for (const [what, list] of [['written', added], ['removed', removed], ['changed', changed]]) {
+    if (list.length > 0) problems.push(`the read-only app folder: expected nothing ${what}, observed ${list.length}, for example ${list.slice(0, 5).join(', ')}`);
+  }
+  return problems;
+}
+
+/** The pages the read-only run visits as a signed-in browser, and what each must answer: the pages that the window shows and the routes the web serves from its folder. */
+export const BROWSER_PAGES = ['/', '/jobs', '/cards', '/notifications', '/settings', '/login'];
+
+/** The problems of the visited pages: `visited` is `[{ path, status, html }]`; each must be 200 with a page of HTML. */
+export function visitProblems(visited) {
+  return visited.flatMap((v) => (v.status === 200 && v.html ? [] : [`the page ${v.path}: expected 200 and an HTML page, observed ${v.status}${v.html ? '' : ' and no <html>'}`]));
+}
+
+/** The lines the supervisor's log must hold after the shell was ended outright: it noticed (the parent link) and ended in order. */
+export const KILLED_SHELL_LOG = ['start: stop: stdin closed: the parent is gone', 'start: stopped, exit'];
+
+/** The lines the log must hold after the app's own quit (`--quit`): the shell's `stop` line, and the orderly end. */
+export const QUIT_LOG = ['start: stop: the line "stop" on stdin', 'start: stopped, exit 0'];
+
+/** The problems of a log: each of `lines` must be in `text`. */
+export function logProblems(text, lines, what) {
+  return lines.filter((line) => !text.includes(line)).map((line) => `${what}: expected the line "${line}" in the log, observed ${text === '' ? 'no log' : 'the log without it'}`);
+}

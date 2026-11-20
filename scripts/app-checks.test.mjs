@@ -1,0 +1,306 @@
+// The judges of the app smoke (scripts/app-checks.mjs, Task 222): each is run on a right fact and on each way it can be wrong, and every failure must name what was
+// expected and what was observed. They are pure: no Electron and no app is needed, which is the point (design 6.13: the gate does not need Electron to test the script).
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
+import { PROOF_FAILED_TEXT } from '../apps/desktop/src/texts.ts';
+import {
+  BRIDGE_KEYS, KILLED_SHELL_LOG, QUIT_LOG, impostorProblems, isUnder, logProblems, manifestProblems, navigationProblems, pathProblems, processProblems, reportProblems, toolProblems, visitProblems,
+} from './app-checks.mjs';
+
+const APP = String.raw`C:\ws\dist\desktop-smoke\José Müller app`;
+const ROOT = String.raw`C:\ws\dist\desktop-smoke\profiles\main\José Müller`;
+const TOOLS = String.raw`${APP}\resources\aim\tools\win32-x64`;
+const ORIGIN = 'http://127.0.0.1:8123';
+const EX = { version: '1.19.0', appDir: APP, root: ROOT, origin: ORIGIN, toolsDir: TOOLS };
+const PLACES = { appDir: APP, toolsDir: TOOLS };
+
+const tool = (name, over = {}) => ({ name, found: true, path: `${TOOLS}\\${name}\\${name}.exe`, bundled: true, unavailable: false, ...over });
+
+/** The shell's file of a right run. */
+function goodReport() {
+  const local = `${ROOT}\\AppData\\Local\\AIM\\window`;
+  return {
+    format: SMOKE_FORMAT,
+    pid: 10,
+    startedAt: '2026-11-20T10:00:00.000Z',
+    stage: 'checked',
+    app: {
+      version: '1.19.0', electron: '45.3.4', chrome: '1', node: '24', platform: 'win32', arch: 'x64', packaged: true,
+      execPath: `${APP}\\AIM.exe`, resourcesPath: `${APP}\\resources`, appPath: `${APP}\\resources\\app.asar`,
+      paths: { userData: local, sessionData: local, logs: `${local}\\logs`, crashDumps: `${local}\\Crashpad`, temp: `${ROOT}\\Temp`, appData: `${ROOT}\\AppData\\Roaming`, home: String.raw`C:\Users\someone` },
+    },
+    loads: ['file:///C:/x/app.asar/static/starting.html?heading=Starting', `${ORIGIN}/`],
+    shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined' }],
+    page: {
+      url: `${ORIGIN}/`, title: 'Dashboard', stateStatus: 200, hasRequire: false, hasProcess: false,
+      bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'win32', importFolderNote: null },
+      settings: { webPort: 8123, workerPort: 8124 }, frameBridge: 'undefined',
+      settingsRefused: "Error invoking remote method 'aim:settings:set': Error: AIM refused this call",
+      settingsWrite: "Error invoking remote method 'aim:settings:set': Error: AIM could not save its settings",
+      permissions: { geolocation: 'denied', notifications: 'denied', camera: 'denied', microphone: 'denied', 'clipboard-read': 'denied' },
+      notificationPermission: 'denied', directoryPicker: 'function',
+      tools: [tool('ffmpeg'), tool('ffprobe'), tool('rclone'), tool('lsblk', { found: false, path: null, bundled: false, unavailable: true })],
+    },
+    processes: [{ pid: 10, type: 'Browser', sandboxed: false }, { pid: 11, type: 'Tab', sandboxed: true }],
+    probes: { finished: true, outcomes: {}, hits: [{ server: 'origin', path: '/api', kind: 'api', header: true, host: '127.0.0.1:1' }] },
+    navigation: {
+      actions: [
+        { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${ORIGIN}/` },
+        { name: 'window.open of an https address', opened: ['https://example.com/aim-smoke-open'], events: [], url: `${ORIGIN}/` },
+        { name: 'a form posted to another origin', opened: ['https://example.com/aim-smoke-post'], events: [{ event: 'will-navigate', url: 'https://example.com/aim-smoke-post' }], url: `${ORIGIN}/` },
+        { name: 'an iframe of another origin', opened: [], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-frame' }], url: `${ORIGIN}/` },
+      ],
+      events: [],
+    },
+    openedExternal: ['https://example.com/aim-smoke-location', 'https://example.com/aim-smoke-open', 'https://example.com/aim-smoke-post'],
+    secondInstances: 0,
+    errors: [],
+  };
+}
+
+describe('isUnder', () => {
+  it('is true for the folder itself and for what is inside, either slash, any case', () => {
+    assert.equal(isUnder(APP, APP), true);
+    assert.equal(isUnder(`${APP}\\resources\\aim`, APP), true);
+    assert.equal(isUnder(`${APP.toLowerCase()}/resources`.replaceAll('\\', '/'), APP), true);
+  });
+
+  it('is false for a sibling that starts with the same letters, for a parent, and for nothing', () => {
+    assert.equal(isUnder(`${APP} two\\x.exe`, APP), false);
+    assert.equal(isUnder(String.raw`C:\ws\dist`, APP), false);
+    assert.equal(isUnder(undefined, APP), false);
+    assert.equal(isUnder('', APP), false);
+  });
+});
+
+describe('reportProblems', () => {
+  it('has nothing to say about the file of a right run, and nothing about its attempts to leave the origin', () => {
+    assert.deepEqual(reportProblems(goodReport(), EX), []);
+    assert.deepEqual(navigationProblems(goodReport()), []);
+  });
+
+  it('keeps the attempts to leave the origin out of the file\'s own judgement', () => {
+    const report = goodReport();
+    delete report.navigation;
+    assert.deepEqual(reportProblems(report, EX), []);
+  });
+
+  it('names a file that cannot be read or is of another format', () => {
+    assert.match(reportProblems(undefined, EX)[0], /expected format 1, observed no readable file/);
+    assert.match(reportProblems({ ...goodReport(), format: 2 }, EX)[0], /expected format 1, observed 2/);
+  });
+
+  const wrong = [
+    ['an error of the shell\'s own checks', (r) => { r.errors = ['the page is gone']; }, /the checks the shell made of itself: expected no error, observed \["the page is gone"\]/],
+    ['a stage not reached', (r) => { r.stage = 'starting'; }, /the shell's stage: expected checked, observed starting/],
+    ['no facts of the app', (r) => { delete r.app; }, /expected the facts of the app, observed none/],
+    ['another version', (r) => { r.app.version = '1.18.6'; }, /the app: expected version 1\.19\.0, packaged/],
+    ['an unpackaged app', (r) => { r.app.packaged = false; }, /the app: expected version 1\.19\.0, packaged/],
+    ['another program', (r) => { r.app.execPath = String.raw`C:\elsewhere\AIM.exe`; }, /the program that runs: expected .*AIM\.exe, observed C:\\elsewhere\\AIM\.exe/],
+    ['the user data folder in the real profile', (r) => { r.app.paths.userData = String.raw`C:\Users\someone\AppData\Local\AIM\window`; }, /Electron's userData folder: expected inside the throw-away profile/],
+    ['Roaming outside the profile', (r) => { r.app.paths.appData = String.raw`C:\Users\someone\AppData\Roaming`; }, /Electron's appData folder/],
+    ['an app page before the starting page', (r) => { r.loads = [`${ORIGIN}/`]; }, /the first page the window loads: expected the shell's starting page/],
+    ['a page of another origin', (r) => { r.loads.push('https://example.com/'); }, /every page the window loaded outside the shell's own: expected on http:\/\/127\.0\.0\.1:8123 only/],
+    ['a bridge on a page of the shell', (r) => { r.shellPages[0].bridge = 'object'; }, /window\.aimDesktop on the shell's own pages: expected undefined on each, observed \["object"\]/],
+    ['no page', (r) => { delete r.page; }, /the app page was never asked/],
+    ['a page of another origin than the web', (r) => { r.page.url = 'http://127.0.0.1:9/'; }, /the window's page: expected an address on http:\/\/127\.0\.0\.1:8123/],
+    ['not signed in', (r) => { r.page.stateStatus = 401; }, /expected status 200: signed in, observed 401/],
+    ['Node in the page', (r) => { r.page.hasRequire = true; }, /Node in the page: expected no `require` and no `process`/],
+    ['a bridge with another set of members', (r) => { r.page.bridge.keys = ['getSettings']; }, /the bridge window\.aimDesktop: expected the keys/],
+    ['no bridge', (r) => { r.page.bridge = null; }, /observed none/],
+    ['a bridge of another version', (r) => { r.page.bridge.version = '0.0.1'; }, /the bridge's information: expected version 1\.19\.0, platform win32/],
+    ['a settings call that failed', (r) => { r.page.settingsError = 'AIM refused this call'; delete r.page.settings; }, /getSettings\(\) called from the app page: expected the settings, observed AIM refused this call/],
+    ['a bridge in a sub-frame', (r) => { r.page.frameBridge = 'object'; }, /window\.aimDesktop in a sub-frame: expected undefined, observed object/],
+    ['a granted permission', (r) => { r.page.permissions.camera = 'granted'; }, /the permission camera: expected denied, observed granted/],
+    ['notifications allowed', (r) => { r.page.notificationPermission = 'granted'; }, /Notification\.permission: expected denied, observed granted/],
+    ['a renderer outside the sandbox', (r) => { r.processes[1].sandboxed = false; }, /the renderer process: expected sandboxed, observed \[false\]/],
+    ['no renderer at all', (r) => { r.processes = []; }, /the renderer process: expected sandboxed, observed \[\]/],
+    ['a link nobody asked for', (r) => { r.openedExternal.push('https://example.com/other'); }, /links the shell asked to open: expected those of the attempts and no others/],
+    ['a link that was not asked to open', (r) => { r.navigation.actions[0].opened = []; r.openedExternal.shift(); }, /links asked to open by "location to an https address": expected 1 on https:\/\/example\.com\/aim-smoke-…, observed \[\]/],
+    ['a frame that asked to open a link', (r) => { r.navigation.actions[3].opened = ['https://example.com/aim-smoke-frame']; }, /links asked to open by "an iframe of another origin": expected 0/],
+    ['a window that left its origin', (r) => { r.navigation.actions[1].url = 'https://example.com/'; }, /the window after "window\.open of an https address": expected still on http:\/\/127\.0\.0\.1:8123/],
+    ['an attempt that was not made', (r) => { r.navigation.actions.pop(); }, /the attempts to leave the origin: expected 4/],
+    ['no attempts at all', (r) => { delete r.navigation; }, /the page's attempts to leave its origin: expected a result, observed none/],
+    ['a navigation event for the shell\'s own load', (r) => { r.navigation.events.push({ event: 'will-navigate', url: r.loads[1] }); }, /navigation events fired for the shell's own loads: expected none/],
+    ['a key the page may not change that was accepted', (r) => { r.page.settingsRefused = 'accepted'; }, /setSettings with a key the page may not change .*: expected a refusal that says "AIM refused this call", observed accepted/],
+    ['a settings write that says where and why', (r) => { r.page.settingsWrite = "Error invoking remote method 'aim:settings:set': Error: AIM could not save its settings: EPERM C:\\Users\\x\\desktop.json"; }, /setSettings\(\{\}\) on a desktop\.json that cannot be written: expected a rejection that says only/],
+    ['a settings write that succeeded on a file that cannot be written', (r) => { r.page.settingsWrite = 'saved'; }, /setSettings\(\{\}\) on a desktop\.json that cannot be written/],
+    ['no probes', (r) => { delete r.probes; }, /the header probes: expected a result, observed none/],
+    ['a header that reached the other server', (r) => { r.probes.hits.push({ server: 'echo', path: '/echo', kind: 'image', header: true, host: '127.0.0.1:2' }); }, /the header rule: the header reached the other server after a redirect: image 127\.0\.0\.1:2/],
+  ];
+  /** The attempts of the page to leave its origin are judged apart from the rest of the file: a red there does not stop the run. */
+  const NAVIGATION = /^(a link nobody asked for|a link that was not asked to open|a frame that asked to open a link|a window that left its origin|an attempt that was not made|no attempts at all|a navigation event for the shell's own load)$/;
+  for (const [name, change, expected] of wrong) {
+    it(`names ${name}`, () => {
+      const report = goodReport();
+      change(report);
+      const problems = NAVIGATION.test(name) ? navigationProblems(report) : reportProblems(report, EX);
+      assert.ok(problems.some((p) => expected.test(p)), `${expected} not in ${JSON.stringify(problems)}`);
+    });
+  }
+});
+
+describe('toolProblems', () => {
+  it('wants the three tools of the smoke found, every found one inside the app\'s tools folder, every missing one marked unavailable', () => {
+    assert.deepEqual(toolProblems([tool('ffmpeg'), tool('ffprobe'), tool('rclone'), tool('gphoto2', { found: false, path: null, unavailable: true })], PLACES), []);
+  });
+
+  it('names a tool that is not listed, one that is not found, one found on PATH and a missing one that is not marked unavailable', () => {
+    const problems = toolProblems([tool('ffmpeg', { path: String.raw`C:\Tools\ffmpeg.exe` }), tool('rclone', { found: false, path: null }), tool('dnglab', { found: false, path: null, unavailable: false })], PLACES);
+    assert.deepEqual(problems.map((p) => p.replace(/\\\\/g, '\\')), [
+      'the tool ffprobe: expected found by the worker, observed not listed',
+      'the tool rclone: expected found by the worker, observed not found',
+      `where the worker found ffmpeg: expected inside ${TOOLS} (never PATH), observed C:\\Tools\\ffmpeg.exe`,
+      'the tool rclone that was not found: expected marked unavailable on this system, observed missing and not marked unavailable',
+      'the tool dnglab that was not found: expected marked unavailable on this system, observed missing and not marked unavailable',
+    ]);
+  });
+
+  it('lets a tool other than the three be anywhere in the app folder (the Immich CLI is a package of the worker) if it is bundled, and nowhere else', () => {
+    const immich = tool('immich', { path: String.raw`${APP}\resources\aim\worker\node_modules\@immich\cli\bin\immich` });
+    assert.deepEqual(toolProblems([tool('ffmpeg'), tool('ffprobe'), tool('rclone'), immich], PLACES), []);
+    const elsewhere = toolProblems([tool('ffmpeg'), tool('ffprobe'), tool('rclone'), { ...immich, path: String.raw`C:\npm\immich`, bundled: false }], PLACES);
+    assert.deepEqual(elsewhere.map((p) => p.split(':')[0]), ['where the worker found immich', 'immich as the worker reports it']);
+  });
+
+  it('does not ask where the Windows helper is: the worker finds it by the supervisor\'s own path', () => {
+    assert.deepEqual(toolProblems([tool('ffmpeg'), tool('ffprobe'), tool('rclone'), tool('aim-helper', { path: `${APP}\\resources\\aim\\helper\\aim-helper.exe`, bundled: false })], PLACES), []);
+  });
+
+  it('says so when there is no list', () => {
+    assert.match(toolProblems(undefined, PLACES)[0], /expected the worker's `health\.tools`, observed none/);
+  });
+});
+
+describe('pathProblems', () => {
+  const exists = (present) => (file) => present.includes(file);
+
+  it('has nothing to say about a PATH of the system\'s folders', () => {
+    assert.deepEqual(pathProblems(String.raw`C:\Windows\System32;C:\Windows`, ['ffmpeg', 'rclone'], exists([])), []);
+  });
+
+  it('names each program the PATH would find, in which folder', () => {
+    const problems = pathProblems(String.raw`C:\Windows\System32;C:\tools`, ['ffmpeg', 'rclone'], exists([String.raw`C:\tools\rclone.exe`, String.raw`C:\Windows\System32\ffmpeg.cmd`]));
+    assert.deepEqual(problems, ['the PATH given to the app holds ffmpeg.cmd in C:\\Windows\\System32', 'the PATH given to the app holds rclone.exe in C:\\tools']);
+  });
+});
+
+/** The processes of an app: the shell, its children, the supervisor with the worker and the web, a console host of each. */
+function world(over = {}) {
+  const tree = [
+    { pid: 10, ppid: 1, name: 'AIM.exe' }, { pid: 11, ppid: 10, name: 'AIM.exe' }, { pid: 20, ppid: 10, name: 'node.exe' },
+    { pid: 21, ppid: 20, name: 'conhost.exe' }, { pid: 30, ppid: 20, name: 'node.exe' }, { pid: 40, ppid: 20, name: 'node.exe' }, { pid: 41, ppid: 40, name: 'conhost.exe' },
+  ];
+  const row = (pid, name, extra = {}) => ({ pid, name, path: name === 'conhost.exe' ? String.raw`C:\Windows\System32\conhost.exe` : `${APP}\\${name}`, commandLine: name, readable: true, error: undefined, holdsSecretVariable: false, secretInVariables: [], secretInCommandLine: false, ...extra });
+  const holder = { holdsSecretVariable: true, secretInVariables: ['AIM_DESKTOP_SECRET'] };
+  const inspection = {
+    secretFound: true,
+    processes: [row(10, 'AIM.exe'), row(11, 'AIM.exe'), row(20, 'node.exe', holder), row(21, 'conhost.exe', holder), row(30, 'node.exe'), row(40, 'node.exe', holder), row(41, 'conhost.exe', holder)],
+  };
+  return { tree, inspection: { ...inspection, ...over }, appDir: APP, roles: { supervisorPid: 20, webPid: 40 } };
+}
+
+describe('processProblems', () => {
+  it('has nothing to say when the secret is in the supervisor and the web only (and in the console host of each)', () => {
+    assert.deepEqual(processProblems(world()), []);
+  });
+
+  it('names a process that holds the secret and may not, and the one that should and does not', () => {
+    const w = world();
+    w.inspection.processes.find((p) => p.pid === 30).holdsSecretVariable = true;
+    w.inspection.processes.find((p) => p.pid === 40).holdsSecretVariable = false;
+    assert.deepEqual(processProblems(w), [
+      'AIM_DESKTOP_SECRET in the environment of node.exe (pid 30): expected not set, observed set',
+      'AIM_DESKTOP_SECRET in the environment of node.exe (pid 40), which is the web: expected set, observed not set',
+    ]);
+  });
+
+  it('names a secret in a command line and a secret copied into another variable', () => {
+    const w = world();
+    Object.assign(w.inspection.processes.find((p) => p.pid === 11), { secretInCommandLine: true, secretInVariables: ['EXTRA'] });
+    assert.deepEqual(processProblems(w), ['the command line of AIM.exe (pid 11): expected no secret in it, observed it holds the secret', 'the value of the secret in other variables of AIM.exe (pid 11): expected nowhere, observed ["EXTRA"]']);
+  });
+
+  it('names a console host that holds the secret under a parent that does not', () => {
+    const w = world();
+    w.inspection.processes.find((p) => p.pid === 21).holdsSecretVariable = true;
+    w.tree.find((p) => p.pid === 21).ppid = 30;
+    assert.match(processProblems(w)[0], /conhost\.exe \(pid 21\), the console host of node\.exe: expected the secret only when its parent holds it/);
+  });
+
+  it('names a program outside the app\'s folder, an unreadable environment and a process that was not inspected', () => {
+    const w = world();
+    w.inspection.processes.find((p) => p.pid === 30).path = String.raw`C:\Program Files\nodejs\node.exe`;
+    Object.assign(w.inspection.processes.find((p) => p.pid === 11), { readable: false, error: 'OpenProcess failed with 5' });
+    w.inspection.processes = w.inspection.processes.filter((p) => p.pid !== 41);
+    const problems = processProblems(w);
+    assert.ok(problems.some((p) => p.startsWith('the program of node.exe (pid 30): expected inside')));
+    assert.ok(problems.includes('the environment of AIM.exe (pid 11): expected to be readable, observed OpenProcess failed with 5'));
+    assert.ok(problems.some((p) => p.startsWith('conhost.exe (pid 41): expected it to be inspected')));
+  });
+
+  it('says so when no secret could be found to trace', () => {
+    assert.match(processProblems(world({ secretFound: false }))[0], /the secret: expected AIM_DESKTOP_SECRET in the supervisor's environment, observed none/);
+  });
+});
+
+describe('impostorProblems', () => {
+  const failedPage = `file:///C:/x/failed.html?heading=AIM+could+not+start&reason=${encodeURIComponent(PROOF_FAILED_TEXT)}&log=`;
+  const report = () => ({ loads: ['file:///C:/x/starting.html?heading=Starting', failedPage], shellPages: [{ url: 'x', bridge: 'undefined' }, { url: failedPage, bridge: 'undefined' }] });
+  const asked = [{ method: 'GET', url: '/api/health', header: false }, { method: 'GET', url: '/api/desktop/proof?nonce=ab', header: false }];
+
+  it('has nothing to say when the impostor got no header and no page and the window shows the failed page', () => {
+    assert.deepEqual(impostorProblems({ report: report(), requests: asked, port: 8123 }), []);
+  });
+
+  it('names a request with the header, a page request, a missing proof request, a page of the port in the window and a failed page with another reason', () => {
+    const r = report();
+    r.loads.push('http://127.0.0.1:8123/');
+    r.loads[1] = 'file:///C:/x/failed.html?reason=something+else';
+    const problems = impostorProblems({ report: r, requests: [{ method: 'GET', url: '/', header: true }], port: 8123 });
+    assert.deepEqual(problems.map((p) => p.split(':')[0]), [
+      'requests the impostor received that carry the header', 'page requests the impostor received', 'a request for the proof', 'pages of 127.0.0.1', 'the failed page\'s reason',
+    ]);
+  });
+
+  it('names a bridge on the failed page', () => {
+    const r = report();
+    r.shellPages[1].bridge = 'object';
+    assert.match(impostorProblems({ report: r, requests: asked, port: 1 })[0], /window\.aimDesktop on the shell's own pages, the failed page included/);
+  });
+
+  it('names a window that never showed a failed page', () => {
+    const r = { loads: ['file:///C:/x/starting.html'], shellPages: [] };
+    assert.match(impostorProblems({ report: r, requests: asked, port: 1 }).at(-1), /the failed page's reason: expected .*, observed "no failed page"/);
+  });
+});
+
+describe('manifestProblems, visitProblems, logProblems', () => {
+  it('manifestProblems compares two manifests: written, removed and changed files, at most five named', () => {
+    const before = new Map([['a', '1:1'], ['b', '2:2'], ['c', '3:3']]);
+    const after = new Map([['a', '1:1'], ['b', '2:9'], ['d', '4:4']]);
+    assert.deepEqual(manifestProblems(before, after), [
+      'the read-only app folder: expected nothing written, observed 1, for example d',
+      'the read-only app folder: expected nothing removed, observed 1, for example c',
+      'the read-only app folder: expected nothing changed, observed 1, for example b',
+    ]);
+    assert.deepEqual(manifestProblems(before, new Map(before)), []);
+    const many = new Map(Array.from({ length: 9 }, (_, i) => [`f${i}`, '1:1']));
+    assert.equal(manifestProblems(new Map(), many)[0], 'the read-only app folder: expected nothing written, observed 9, for example f0, f1, f2, f3, f4');
+  });
+
+  it('visitProblems wants each page 200 and HTML', () => {
+    assert.deepEqual(visitProblems([{ path: '/', status: 200, html: true }]), []);
+    assert.deepEqual(visitProblems([{ path: '/jobs', status: 500, html: false }, { path: '/cards', status: 200, html: false }]), [
+      'the page /jobs: expected 200 and an HTML page, observed 500 and no <html>',
+      'the page /cards: expected 200 and an HTML page, observed 200 and no <html>',
+    ]);
+  });
+
+  it('logProblems wants each line in the log, and says when there is no log', () => {
+    assert.deepEqual(logProblems(`x\n${QUIT_LOG.join('\n')}\n`, QUIT_LOG, 'the log'), []);
+    assert.deepEqual(logProblems('', KILLED_SHELL_LOG, 'the log after the kill'), KILLED_SHELL_LOG.map((line) => `the log after the kill: expected the line "${line}" in the log, observed no log`));
+    assert.match(logProblems('start: stopped, exit 0', KILLED_SHELL_LOG, 'x')[0], /observed the log without it/);
+  });
+});

@@ -1,0 +1,880 @@
+#!/usr/bin/env node
+// The app smoke (Task 222, design 6.13): the first time the desktop app runs for real, on this machine, every time the gate runs.
+//
+//   corepack pnpm preflight:app [--fetch] [--keep-logs]
+//
+// It builds the unpacked app (`build:desktop --dir`; `--fetch`, when given, is handed on to that build and never added here: a build without it downloads
+// nothing and says what to fetch once), copies it to a folder whose name has a space and a non-ASCII letter under dist/desktop-smoke (inside the checkout, so a
+// leftover process is found by its program lying inside the workspace), and starts it with a throw-away profile (also there), the fake devices, the test hooks,
+// an environment user for the browser path and a PATH that holds none of the tools. The shell is told `AIM_DESKTOP_SMOKE=<file>` and writes what it observed
+// (apps/desktop/src/smoke.ts); this script requires it, in the order below, and stops at the first red step with what it expected and what it saw:
+//
+//   1  `AIM.exe --quit` with no AIM running: exit 0 at once.
+//   2  the first start: the shell's file (the window loaded the app signed in, the bridge, each tool and where it was found, the folders it reports all inside
+//      the throw-away profile, the header rule as Chromium keeps it); the processes (every one a program of the app's folder, the supervisor, the worker and
+//      the web on AIM's own Node, the window's secret in the environment of the supervisor and the web only and in no command line); scripts/smoke.mjs against
+//      the app's server, signing in as a browser with the password; a second launch (it starts no second server); `AIM.exe --quit` against the running app:
+//      exit 0, an orderly stop in the log, nothing left of the tree.
+//   3  the shell killed outright during a real encode: nothing left, the stop in the log; a third start recovers the job.
+//   4  a run from a copy of the app that nothing may write to (a deny entry on its folder): every page the browser visits is served, nothing under the folder
+//      is written, and the folder is the same after every run.
+//   5  an impostor that takes AIM's port after the shell's free check and answers the health route: it gets no request with the header and no page, and the
+//      window shows the failed page that says another program answers.
+//
+// Every run ends with the app gone (`--quit`, or the kill of step 3) and nothing of it running under dist/desktop-smoke; the folder is removed at the start and
+// at the end, and on a red run the logs of every run are copied to dist/desktop-smoke-logs first (their path is printed). On Windows now; elsewhere one line
+// says the app is not built there yet (wave 4) and the stage passes. The orchestration is `runApp`, which takes everything that touches the system as `deps`
+// (scripts/preflight-app.test.mjs drives it with a fake world); `main` wires the real ones and runs only when this file is the entry point.
+import { Buffer } from 'node:buffer';
+import { execFile, spawn } from 'node:child_process';
+import console from 'node:console';
+import { chmodSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import process from 'node:process';
+import { clearTimeout, setTimeout } from 'node:timers';
+import { setTimeout as sleepMs } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { SMOKE_VARIABLE } from '../apps/desktop/src/smoke.ts';
+import { BROWSER_PAGES, KILLED_SHELL_LOG, QUIT_LOG, impostorProblems, logProblems, manifestProblems, navigationProblems, pathProblems, processProblems, reportProblems, visitProblems } from './app-checks.mjs';
+import { inspectProcesses, processesUnder } from './app-inspect.mjs';
+import { appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, longClipArgs, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
+import { runner } from './run.mjs';
+import { NATIVE_TOOLS } from './smoke-options.mjs';
+import { descendants, endTree, lockPidOf, systemTool } from './start.mjs';
+
+const execFileAsync = promisify(execFile);
+const { fetch, AbortSignal } = globalThis;
+
+const ROOT = path.join(import.meta.dirname, '..');
+/** Where the unpacked app is built (`build:desktop --dir`), and where the smoke works: inside the checkout, removed at the start and at the end. */
+export const UNPACKED = path.join(ROOT, 'dist', 'desktop', 'win-unpacked');
+export const SMOKE_DIR = path.join(ROOT, 'dist', 'desktop-smoke');
+/** Where the logs of a red run are kept (the smoke's own folder is removed). */
+export const LOGS_DIR = path.join(ROOT, 'dist', 'desktop-smoke-logs');
+/** The copy of the app and the user of the throw-away profile: each has a space and a non-ASCII letter (review focus 2). */
+export const APP_FOLDER = 'Jos\u00e9 M\u00fcller app';
+export const USER_FOLDER = 'Jos\u00e9 M\u00fcller';
+
+/** Every bound of the run, in one place: a wait is a bound with its number, and no bare sleep proves anything. */
+export const LIMITS = {
+  /** From the launch to the shell's file saying the app's page was loaded and asked: the first start migrates the database and starts Next. */
+  startMs: 150_000,
+  /** From the launch to the failed page of the impostor run. */
+  failedPageMs: 90_000,
+  /** After the start, the lock must name the live worker. */
+  lockMs: 30_000,
+  /** `AIM.exe --quit` against the running app: the orderly stop, an import gets its 30 s. */
+  quitMs: 60_000,
+  /** `AIM.exe --quit` with no AIM running exits at once. */
+  quitNothingMs: 15_000,
+  /** The quit of an app still up when the run ends on a red step. */
+  tidyQuitMs: 20_000,
+  /** A second launch of the app exits at once. */
+  secondLaunchMs: 20_000,
+  /** The tree after a quit. */
+  goneMs: 20_000,
+  /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import gets 30 s) and the shell's children end with it. */
+  killGoneMs: 60_000,
+  /** After the long card is plugged, an ffmpeg encoding it must appear. */
+  encodeMs: 60_000,
+  /** The impostor must be placed within this after the supervisor's log file appears. */
+  impostorMs: 30_000,
+  /** One browser request. */
+  requestMs: 30_000,
+  pollMs: 500,
+  /** The pause between two looks for the supervisor's log file when the impostor is waiting: short, so the impostor is in place before the web binds. */
+  impostorPollMs: 15,
+};
+
+/** Names of the five runs. */
+const MAIN = 'main';
+const READ_ONLY = 'read-only';
+const IMPOSTOR = 'impostor';
+
+/** The environment variables the app under test never inherits: this checkout's AIM_ settings, and everything that makes an Electron program behave as something else. */
+const DROPPED = /^(AIM_|ELECTRON_|NODE_OPTIONS$|NODE_ENV$|HOSTNAME$|PORT$)/i;
+/** The variables the run points into its throw-away profile. */
+const PROFILE_VARIABLES = new Set(['USERPROFILE', 'HOME', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'HOMEDRIVE', 'HOMEPATH']);
+
+/** Whether the process that runs this script has the variable that makes an Electron program run as plain Node (an Electron-based editor sets it). */
+export const hasRunAsNode = (env) => Object.keys(env).some((name) => name.toUpperCase() === 'ELECTRON_RUN_AS_NODE');
+
+/** The one line that says the variable is removed from the app's environment. */
+export const RUN_AS_NODE_LINE = "preflight:app: ELECTRON_RUN_AS_NODE is set in this environment (an Electron-based editor sets it) and is removed from the app's: with it an Electron program runs as plain Node and the run would prove nothing";
+
+/** The PATH of the app under test: the system's own folders, which hold none of the programs AIM uses. */
+export const appPath = (systemRoot) => `${path.win32.join(systemRoot, 'System32')};${systemRoot}`;
+
+/**
+ * The environment of the app under test: `base` without this checkout's AIM_ settings and without ELECTRON_*, NODE_OPTIONS, NODE_ENV, HOSTNAME and PORT, with the
+ * user's profile folders, TEMP and TMP pointed into the run's throw-away profile (so nothing of the real profile is read or written, and the profile's folder has a
+ * space and a non-ASCII letter), a PATH that holds none of the tools, and the app's own settings: the fake devices, the test hooks, the user for the browser path,
+ * the import folder and the shell's file. `run` is `{ profile, local, roaming, temp, shellFile, fakeDir, cardsDir, importDir, user, password }`.
+ */
+export function appEnv({ base, run, systemRoot }) {
+  const kept = Object.fromEntries(Object.entries(base).filter(([name]) => !DROPPED.test(name) && !PROFILE_VARIABLES.has(name.toUpperCase()) && name.toUpperCase() !== 'PATH'));
+  const drive = path.win32.parse(run.profile).root.replace(/\\$/, '');
+  return {
+    ...kept,
+    PATH: appPath(systemRoot),
+    USERPROFILE: run.profile,
+    HOMEDRIVE: drive,
+    HOMEPATH: run.profile.slice(drive.length),
+    LOCALAPPDATA: run.local,
+    APPDATA: run.roaming,
+    TEMP: run.temp,
+    TMP: run.temp,
+    TZ: 'UTC',
+    NEXT_TELEMETRY_DISABLED: '1',
+    [SMOKE_VARIABLE]: run.shellFile,
+    AIM_FAKE_DEVICES: run.fakeDir,
+    AIM_TEST_CARDS: run.cardsDir,
+    AIM_TEST_HOOKS: '1',
+    AIM_USERNAME: run.user,
+    AIM_PASSWORD: run.password,
+    AIM_IMPORT_ROOT: run.importDir,
+  };
+}
+
+const json = (value) => JSON.stringify(value);
+
+/** How a launch of the app ended, for a message: `exit 0`, or `no exit` when it was cut after its bound. */
+export const endOf = (launch) => (launch.timedOut ? 'no exit' : `exit ${launch.code}`);
+
+/** What a launch printed, for a message (the quit of an app prints nothing). */
+export const printedOf = (launch) => (launch.output ? `, and printed ${json(launch.output)}` : '');
+
+/** What the shell's file said when a stage was not reached, for a message. */
+export const stageOf = (report) => (report === undefined ? 'no file' : `stage ${report.stage}, loads ${json(report.loads)}, errors ${json(report.errors)}`);
+
+/** The jobs as one line each, for a message. */
+export const jobLines = (jobs) => jobs.map((job) => [job.id, job.volume_id, job.status].join(':'));
+
+/** The programs as `name(pid)`, for a message. */
+export const programLines = (programs) => programs.map((program) => `${program.name}(${program.pid})`);
+
+/** Whether this machine is one the app is built for (Windows now; Linux is wave 4's): the one line the stage prints elsewhere is `NOT_BUILT_LINE`. */
+export const appSupported = (platform) => platform === 'win32';
+export const NOT_BUILT_LINE = (platform) => `preflight:app: the desktop app is not built on ${platform} yet (the Linux app is wave 4 of Sprint 19): nothing to do`;
+
+/** The arguments of the build: the unpacked app only, and `--fetch` only when this stage was given it. */
+export const buildArgs = (argv) => ['--dir', ...(argv.includes('--fetch') ? ['--fetch'] : [])];
+
+/** The text of a step that failed, with its problems each on a line of its own. */
+export function stepFailure(step, problems) {
+  return `${step}:\n  - ${problems.join('\n  - ')}`;
+}
+
+// ── The run ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The whole run; resolves with the exit code. `deps` (the real ones are in `createWorld`):
+ *   platform, log(line), now() ms, sleep(ms), interrupted() -> true once the run was told to stop, ownPid,
+ *   build(), prepare() (the copy of the app and the folders), setup(name) -> run (the paths, ports and expectations of one run),
+ *   start(run) -> { pid, result } (result is undefined until the process ended), report(run) -> the shell's file or undefined, removeReport(run),
+ *   list() -> processes, lockPid(run), pidAlive(pid), inspect(pids, supervisor), commandLine(pid), kill(pid),
+ *   launch(run, args, limitMs) -> { code, ms, output, timedOut }, runSmoke(run) -> exit code,
+ *   makeLongClip(run), plugLongCard(run), removeLongCard(run), logSize(run), readLog(run, from), anonymousState(run), jobs(run), visit(run, paths), partFiles(run),
+ *   placeImpostor(run) -> boolean, impostorRequests(), stopImpostor(), makeReadOnly(), manifest(), restoreWritable(),
+ *   leftovers() -> [{ pid, name, path }] of programs running under the smoke's folder, endProcess(pid), pathProblems(),
+ *   keepLogs(), showLog(run), cleanup().
+ */
+export async function runApp(deps) {
+  const d = deps;
+  const startedAt = d.now();
+  /** Every process this run started and has not seen end: the clean-up ends what is left. */
+  const open = new Set();
+  /** Everything ever seen of the app's tree: what must not outlive the run. */
+  const known = new Map();
+  const runs = new Map();
+  /** Problems of a step that the rest of the run does not depend on: the run goes on, and ends red with all of them. */
+  const findings = [];
+
+  const check = (condition, message) => {
+    if (!condition) throw new Error(message);
+  };
+  const demand = (step, problems) => {
+    if (problems.length > 0) throw new Error(stepFailure(step, problems));
+  };
+  /** Records a step's problems and goes on: the checks after it do not depend on it. */
+  const later = (step, problems) => {
+    if (problems.length > 0) findings.push(stepFailure(step, problems));
+  };
+  async function poll(attempt, limitMs, pauseMs = LIMITS.pollMs) {
+    const end = d.now() + limitMs;
+    for (;;) {
+      if (d.interrupted?.()) throw new Error('interrupted (Ctrl+C or SIGTERM)');
+      if (await attempt()) return true; // NOSONAR S9382: a poll, each round depends on the last
+      if (d.now() >= end) return false;
+      await d.sleep(pauseMs); // NOSONAR S9382: a poll
+    }
+  }
+  /** The process listing, trusted only when it holds this script's own process: an empty or cut-off one would read as "everyone is gone". */
+  async function listed() {
+    const list = await d.list();
+    if (d.ownPid !== undefined && !list.some((p) => p.pid === d.ownPid)) throw new Error(`the process listing does not include this script (pid ${d.ownPid}): its answer cannot be trusted`);
+    return list;
+  }
+  async function snapshot(proc) {
+    const tree = descendants(await listed(), proc.pid);
+    for (const p of tree) known.set(p.pid, p);
+    return tree;
+  }
+  async function goneWithin(tree, limitMs) {
+    let left = tree;
+    await poll(async () => {
+      left = survivors(tree, await listed());
+      return left.length === 0;
+    }, limitMs);
+    return left;
+  }
+  async function endedWithin(proc, limitMs) {
+    await poll(() => Promise.resolve(proc.result !== undefined), limitMs);
+    return proc.result;
+  }
+  const seconds = (ms) => `${ms / 1000} s`;
+  const runOf = (name) => {
+    if (!runs.has(name)) runs.set(name, d.setup(name));
+    return runs.get(name);
+  };
+
+  /** Starts the app of `run` (the shell's file of an earlier start removed first) and waits until its file says `until`; returns the file. */
+  async function startAndWait(run, step, until, limitMs) {
+    d.removeReport(run);
+    d.log(`preflight:app: ${step}: start`);
+    run.logFrom = await d.logSize(run);
+    const proc = d.start(run);
+    open.add(proc);
+    let last;
+    let reached = false;
+    try {
+      reached = await poll(async () => {
+        if (proc.result !== undefined) return true;
+        last = (await d.report(run)) ?? last;
+        return last !== undefined && until(last);
+      }, limitMs);
+    } finally {
+      await snapshot(proc).catch(() => undefined);
+    }
+    check(proc.result === undefined, `${step}: the app ended while starting: expected it to run, observed ${json(proc.result)}`);
+    check(reached, `${step}: expected the shell's file to reach the stage within ${seconds(limitMs)}, observed ${stageOf(last)}`);
+    return { proc, report: last };
+  }
+  const checkedOrFailed = (report) => report.stage === 'checked' || report.errors.length > 0;
+
+  /** The live processes of the app: the tree below `proc`, the supervisor, the lock's worker and the web, as the roles of design 6.2. */
+  async function inspectApp(run, proc) {
+    let lock;
+    await poll(async () => {
+      lock = await d.lockPid(run);
+      return lock !== undefined && d.pidAlive(lock);
+    }, LIMITS.lockMs);
+    const lockSaid = lock === undefined ? 'no lock' : `pid ${lock}, which is not running`;
+    check(lock !== undefined && d.pidAlive(lock), `${run.name}: expected the lock to name a live worker, observed ${lockSaid}`);
+    const tree = await snapshot(proc);
+    const supervisor = tree.find((p) => p.ppid === proc.pid && /^node(\.exe)?$/i.test(p.name));
+    check(supervisor !== undefined, `${run.name}: expected a node.exe (the supervisor) below AIM.exe, observed ${describeAll(tree)}`);
+    const roles = appRoles({ tree, supervisorPid: supervisor.pid, lockPid: lock });
+    const web = roles.find((r) => r.role === 'the web');
+    return { tree, supervisorPid: supervisor.pid, lockPid: lock, webPid: web?.pid, roles };
+  }
+
+  /** The processes: programs, Node, and where the secret is. */
+  async function requireProcesses(run, proc, step) {
+    const app = await inspectApp(run, proc);
+    check(app.webPid !== undefined, `${step}: expected the supervisor to have a web child, observed ${describeAll(app.tree)}`);
+    const inspection = await d.inspect(app.tree.map((p) => p.pid), app.supervisorPid);
+    const seen = new Map(inspection.processes.map((p) => [p.pid, p.commandLine]));
+    const problems = [
+      ...processProblems({ tree: app.tree, inspection, appDir: run.appDir, roles: { supervisorPid: app.supervisorPid, webPid: app.webPid } }),
+      ...nodeRunProblems({ tree: app.tree, supervisorPid: app.supervisorPid, lockPid: app.lockPid, seen, node: run.node, platform: d.platform }),
+    ];
+    demand(step, problems);
+    d.log(`preflight:app: ${step}: ${app.tree.length} processes, all programs of ${run.appDir}; the supervisor, the worker and the web run its own Node; the secret is in the environment of the supervisor (${app.supervisorPid}) and the web (${app.webPid}) only`);
+    return app;
+  }
+
+  /** `AIM.exe --quit` against the running app, then the tree gone, the app's exit 0 and the orderly stop in the log. */
+  async function quitAndVerify(run, proc, step, expectedLog = QUIT_LOG) {
+    const tree = await snapshot(proc);
+    const quit = await d.launch(run, ['--quit'], LIMITS.quitMs);
+    check(!quit.timedOut && quit.code === 0, `${step}: AIM.exe --quit: expected exit 0 within ${seconds(LIMITS.quitMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
+    const left = await goneWithin(tree, LIMITS.goneMs);
+    check(left.length === 0, `${step}: expected nothing of the app's ${tree.length} processes to run ${seconds(LIMITS.goneMs)} after the quit, observed ${describeAll(left)}`);
+    const result = await endedWithin(proc, LIMITS.goneMs);
+    open.delete(proc);
+    check(result !== undefined && result.code === 0, `${step}: expected the app to exit 0, observed ${json(result)}`);
+    demand(step, logProblems(await d.readLog(run, run.logFrom), expectedLog, 'the supervisor\'s log of this start'));
+    d.log(`preflight:app: ${step}: --quit exited 0 after ${quit.ms} ms; the app and its ${tree.length - 1} other processes are gone; the log shows the orderly stop`);
+  }
+
+  /** A second launch of the running app: it exits at once, the shell was told, and no second server started. */
+  async function secondLaunch(run, proc, before) {
+    const second = await d.launch(run, [], LIMITS.secondLaunchMs);
+    check(!second.timedOut && second.code === 0, `second launch: expected the second AIM.exe to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}`);
+    const report = await d.report(run);
+    check(report?.secondInstances === 1, `second launch: expected the first instance to be told once, observed ${report?.secondInstances}`);
+    const after = await inspectApp(run, proc);
+    const pids = (app) => ({ supervisor: app.supervisorPid, worker: app.lockPid, web: app.webPid });
+    check(json(pids(after)) === json(pids(before)), `second launch: expected no new server (supervisor, worker and web unchanged), observed ${json(pids(before))} then ${json(pids(after))}`);
+    const servers = (await listed()).filter((p) => /^node(\.exe)?$/i.test(p.name) && descendants(after.tree, proc.pid).some((q) => q.pid === p.pid));
+    check(servers.length === 3, `second launch: expected the app's tree to hold three node.exe (supervisor, worker, web), observed ${servers.length}`);
+    d.log(`preflight:app: second launch: exit 0 after ${second.ms} ms, the first instance was told, the same supervisor, worker and web run`);
+  }
+
+  /** The shell killed outright during a real encode: nothing left of the tree, the stop in the log. */
+  async function killedDuringEncode(run) {
+    const { proc, report } = await startAndWait(run, 'kill run', checkedOrFailed, LIMITS.startMs);
+    demand('kill run: the shell\'s file', report.errors.length > 0 ? report.errors : []);
+    await d.plugLongCard(run);
+    let found;
+    await poll(async () => {
+      const list = await listed();
+      for (const p of descendants(list, proc.pid).filter((q) => isFfmpeg(q))) {
+        if (isLongEncode(await d.commandLine(p.pid))) { // NOSONAR S9382: a handful of processes, asked one by one
+          found = p;
+          return true;
+        }
+      }
+      return false;
+    }, LIMITS.encodeMs);
+    check(found !== undefined, `kill run: expected an ffmpeg to be encoding the long clip within ${seconds(LIMITS.encodeMs)} of plugging its card, observed none (the video transform stays enabled by the first run's smoke; the log says why not)`);
+    const tree = await snapshot(proc);
+    const still = tree.find((p) => p.pid === found.pid && p.started === found.started);
+    check(still !== undefined, `kill run: the ffmpeg (pid ${found.pid}) that was encoding had ended before the kill: the clip is too short`);
+    d.log(`preflight:app: kill run: ffmpeg(${found.pid}) is encoding the long clip; ending AIM.exe (pid ${proc.pid}) outright`);
+    const killedAt = d.now();
+    await d.kill(proc.pid);
+    const left = await goneWithin(tree, LIMITS.killGoneMs);
+    const took = ((d.now() - killedAt) / 1000).toFixed(1);
+    check(left.length === 0, `kill run: expected nothing of the app's ${tree.length} processes to run ${seconds(LIMITS.killGoneMs)} after the shell was killed, observed ${describeAll(left)}`);
+    open.delete(proc);
+    // What the supervisor said after the shell was killed, from this start only. On Windows a shell that is killed takes its non-detached children with it (libuv's job), so
+    // the supervisor may be ended before it can stop in order: that is a defect of the shell's spawn, and it must show here (the rest of the run does not depend on it).
+    const said = logProblems(await d.readLog(run, run.logFrom), KILLED_SHELL_LOG, 'the supervisor\'s log of this start, after the shell was killed');
+    later('kill run: the stop in the log', said);
+    d.log(`preflight:app: kill run: the shell was killed with an encode running: all ${tree.length} processes gone after ${took} s${said.length === 0 ? ', and the log says the parent was gone and the stop was orderly' : '; the log does NOT show the orderly stop (see the failures below)'}`);
+    await d.removeLongCard(run);
+  }
+
+  /** The third start: the job the kill interrupted is recovered, and nothing of it is left on disk. */
+  async function recoveredAfterKill(run) {
+    const { proc, report } = await startAndWait(run, 'third start', checkedOrFailed, LIMITS.startMs);
+    demand('third start: the shell\'s file', report.errors);
+    const jobs = await d.jobs(run);
+    const encode = jobs.find((j) => j.volume_id === 'fake-long');
+    const problems = [];
+    if (encode === undefined) problems.push(`the job of the long card: expected it in the job list, observed ${json(jobLines(jobs))}`);
+    else if (!['failed', 'cancelled', 'partial', 'success'].includes(encode.status)) problems.push(`the job ${encode.id} of the long card: expected it recovered (finished, not running or queued), observed ${encode.status}`);
+    const stuck = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
+    if (stuck.length > 0) problems.push(`jobs still running or queued after the recovery: ${json(jobLines(stuck))}`);
+    const parts = await d.partFiles(run);
+    if (parts.length > 0) problems.push(`copies in flight (.part) left after the recovery: ${json(parts)}`);
+    demand('third start recovers the job', problems);
+    d.log(`preflight:app: third start: the app started again and the job ${encode.id} of the long card is ${encode.status}, nothing is running or left half-copied`);
+    await quitAndVerify(run, proc, 'third start: quit');
+  }
+
+  async function requireFirstRun() {
+    const run = runOf(MAIN);
+    demand('the PATH given to the app', d.pathProblems());
+    const nothing = await d.launch(run, ['--quit'], LIMITS.quitNothingMs);
+    check(!nothing.timedOut && nothing.code === 0 && nothing.output === '', `--quit with no AIM running: expected exit 0 at once with no output, observed ${endOf(nothing)} after ${nothing.ms} ms${printedOf(nothing)}`);
+    d.log(`preflight:app: --quit with no AIM running: exit 0 after ${nothing.ms} ms, no output`);
+    const { proc, report } = await startAndWait(run, 'first start', checkedOrFailed, LIMITS.startMs);
+    demand('the shell\'s file (the first start)', reportProblems(report, run.expect));
+    // What the page tried to do to leave its origin is judged apart: a red there does not stop the checks that follow.
+    later('the page\'s attempts to leave its origin', navigationProblems(report));
+    const unsigned = await d.anonymousState(run);
+    demand('a request without the header or a cookie', unsigned === 401 ? [] : [`GET /api/state: expected 401 (the web answers "signed in" only to the window's header), observed ${unsigned}`]);
+    d.log(`preflight:app: the shell's file: the window loaded ${report.page.url} signed in; the bridge has ${report.page.bridge.keys.length} members; ${report.page.tools.filter((t) => t.found).length} tools found inside the app's tools folder; every folder of Electron's inside the throw-away profile; the header rule holds`);
+    const app = await requireProcesses(run, proc, 'the app\'s processes');
+    const smoked = await d.runSmoke(run);
+    check(smoked === 0, `scripts/smoke.mjs against the app's server, signed in as a browser: expected exit 0, observed ${smoked}`);
+    d.log('preflight:app: scripts/smoke.mjs passed against the app, signing in as a browser with the password');
+    await secondLaunch(run, proc, app);
+    await quitAndVerify(run, proc, 'quit');
+  }
+
+  async function requireReadOnly() {
+    const run = runOf(READ_ONLY);
+    const before = await d.manifest();
+    await d.makeReadOnly();
+    const { proc, report } = await startAndWait(run, 'read-only run', checkedOrFailed, LIMITS.startMs);
+    demand('the shell\'s file (the read-only run)', reportProblems(report, run.expect));
+    demand('the pages visited as a browser from the read-only copy', visitProblems(await d.visit(run, BROWSER_PAGES)));
+    await quitAndVerify(run, proc, 'read-only run: quit');
+    await d.restoreWritable();
+    demand('the read-only copy', manifestProblems(before, await d.manifest()));
+    d.log(`preflight:app: read-only run: ${BROWSER_PAGES.length} pages served from a copy nothing may write to, and nothing under its folder changed (${before.size} files)`);
+  }
+
+  async function requireImpostor() {
+    const run = runOf(IMPOSTOR);
+    d.removeReport(run);
+    d.log('preflight:app: impostor run: start');
+    run.logFrom = await d.logSize(run);
+    const proc = d.start(run);
+    open.add(proc);
+    const placed = await d.placeImpostor(run);
+    check(placed, `impostor run: expected an impostor to take port ${run.webPort} after the shell's free check and before the web, observed that the web held it first (or the supervisor never started)`);
+    let last;
+    const reached = await poll(async () => {
+      last = (await d.report(run)) ?? last;
+      return proc.result !== undefined || last?.loads.some((url) => url.includes('failed.html')) === true;
+    }, LIMITS.failedPageMs);
+    check(proc.result === undefined, `impostor run: expected the app to keep running with its failed page, observed ${json(proc.result)}`);
+    check(reached && last !== undefined, `impostor run: expected the failed page within ${seconds(LIMITS.failedPageMs)}, observed ${stageOf(last)}`);
+    demand('the impostor', impostorProblems({ report: last, requests: d.impostorRequests(), port: run.webPort }));
+    d.log(`preflight:app: impostor run: the impostor on port ${run.webPort} got ${d.impostorRequests().length} requests, none with the header and no page; the window shows the failed page that says another program answers`);
+    await quitAndVerify(run, proc, 'impostor run: quit', ['start: stopped, exit']);
+  }
+
+  let failure;
+  try {
+    d.log(`preflight:app: building the unpacked app (and nothing the packager would download)`);
+    await d.build();
+    await d.prepare();
+    await requireFirstRun();
+    await d.makeLongClip(runOf(MAIN));
+    await killedDuringEncode(runOf(MAIN));
+    await recoveredAfterKill(runOf(MAIN));
+    await requireReadOnly();
+    await requireImpostor();
+    const left = await d.leftovers();
+    demand('after the whole run', left.length === 0 ? [] : [`expected no program of ${SMOKE_DIR} running, observed ${json(programLines(left))}`]);
+    if (findings.length > 0) throw new Error(findings.join('\n'));
+    if (d.keepAlways === true) d.keepLogs();
+  } catch (e) {
+    failure = e instanceof Error ? e.message : String(e);
+    d.log(`preflight:app: FAILED at ${failure}`);
+    for (const run of runs.values()) d.showLog(run);
+    d.keepLogs();
+  } finally {
+    failure = await tidyUp(failure);
+  }
+
+  /**
+   * The end of every run: whatever happened, `AIM.exe --quit` for an app still up, then the end of every process this script started and every program
+   * found running under the smoke's folder, then the impostor and the folders. No step may skip the next or hide the failure that brought the run here.
+   */
+  async function tidyUp(first) {
+    let result = first;
+    for (const proc of open) {
+      if (proc.result !== undefined) continue;
+      const run = [...runs.values()].find((r) => r.live === proc.pid) ?? runs.get(MAIN);
+      if (run !== undefined) await quietly('the quit of an app still up', () => d.launch(run, ['--quit'], LIMITS.tidyQuitMs)); // NOSONAR S9382: at most one app runs
+      if (proc.result === undefined) await endQuietly(proc.pid); // NOSONAR S9382: as above
+    }
+    await quietly('the impostor', () => d.stopImpostor());
+    const stray = (await quietly(`the list of the programs under ${SMOKE_DIR}`, () => d.leftovers())) ?? [];
+    for (const p of stray) await endQuietly(p.pid); // NOSONAR S9382: each end is a taskkill; the count matters, not the order
+    const alive = survivors([...known.values()], (await quietly('the process listing', listed)) ?? []);
+    for (const p of alive) await endQuietly(p.pid); // NOSONAR S9382: as above
+    const leftovers = new Set([...stray.map((p) => p.pid), ...alive.map((p) => p.pid)]);
+    if (leftovers.size > 0) result ??= `${leftovers.size} process(es) of the app were still running at the end of the run and were ended`;
+    try {
+      await d.cleanup();
+    } catch (e) {
+      const why = `could not remove the smoke's folders: ${e instanceof Error ? e.message : String(e)}`;
+      d.log(`preflight:app: ${why}`);
+      result ??= why;
+    }
+    return result;
+  }
+
+  /** Ends one process; a failure is one log line (the clean-up goes on). */
+  function endQuietly(pid) {
+    return quietly(`could not end pid ${pid}`, () => d.endProcess(pid));
+  }
+
+  /** Does `action`; a failure is one log line and the clean-up goes on. */
+  async function quietly(what, action) {
+    try {
+      return await action();
+    } catch (e) {
+      d.log(`preflight:app: ${what}: ${e instanceof Error ? e.message : String(e)}`);
+      return undefined;
+    }
+  }
+
+  const minutes = ((d.now() - startedAt) / 60_000).toFixed(1);
+  d.log(failure === undefined ? `preflight:app PASSED in ${minutes} min` : `preflight:app FAILED in ${minutes} min`);
+  return failure === undefined ? 0 : 1;
+}
+
+// ── The real world ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** Runs a program from its absolute path with an argument array; resolves with its stdout. */
+async function execText(file, args) {
+  const { stdout } = await execFileAsync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
+  return stdout;
+}
+
+/** True when `pid` exists (signal 0). */
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+}
+
+/** The files under `dir` as `path -> "size:mtimeMs"`: what a manifest compares. */
+export function manifestOf(dir) {
+  const entries = new Map();
+  const walk = (folder) => {
+    for (const item of readdirSync(folder, { withFileTypes: true })) {
+      const full = path.join(folder, item.name);
+      if (item.isDirectory()) walk(full);
+      else {
+        const stats = lstatSync(full);
+        entries.set(path.relative(dir, full), `${stats.size}:${Math.trunc(stats.mtimeMs)}`);
+      }
+    }
+  };
+  walk(dir);
+  return entries;
+}
+
+/** The user's name the deny entry is made for: `DOMAIN\user`, from the environment of this script. */
+const accountOf = (env) => `${env.USERDOMAIN ?? ''}\\${env.USERNAME ?? ''}`.replace(/^\\/, '');
+
+/** The folder that holds the profile of one run, and every path the run uses. */
+export function runPaths({ name, appDir, base = SMOKE_DIR, cardsDir = path.join(ROOT, 'test', 'fixtures', 'cards'), webPort, workerPort, version }) {
+  const profile = path.join(base, 'profiles', name, USER_FOLDER);
+  const local = path.join(profile, 'AppData', 'Local');
+  const roaming = path.join(profile, 'AppData', 'Roaming');
+  const dataDir = path.join(local, 'AIM');
+  const work = path.join(base, 'work', name);
+  const toolsDir = path.join(appDir, 'resources', 'aim', 'tools', 'win32-x64');
+  return {
+    name,
+    appDir,
+    exe: path.join(appDir, 'AIM.exe'),
+    node: path.join(appDir, 'resources', 'aim', 'node', 'node.exe'),
+    toolsDir,
+    profile,
+    local,
+    roaming,
+    temp: path.join(profile, 'Temp'),
+    dataDir,
+    configDir: path.join(dataDir, 'config'),
+    logFile: path.join(dataDir, 'logs', 'aim.log'),
+    settingsFile: path.join(dataDir, 'desktop.json'),
+    workDir: work,
+    shellFile: path.join(work, 'shell.json'),
+    outFile: path.join(work, 'app.out'),
+    fakeDir: path.join(work, 'fake'),
+    importDir: path.join(work, 'import'),
+    rcloneDir: path.join(work, 'rclone-out'),
+    cardsDir,
+    webPort,
+    workerPort,
+    origin: `http://127.0.0.1:${webPort}`,
+    user: 'smoke',
+    password: `smoke-${name}-password`,
+    expect: { version, appDir, root: profile, origin: `http://127.0.0.1:${webPort}`, toolsDir },
+    live: undefined,
+  };
+}
+
+/** What the impostor of step 5 is: a loopback server on AIM's web port that answers the health route 200 and anything else with a page, and records every request. */
+export function impostorServer() {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url, header: req.headers['x-aim-desktop'] !== undefined });
+    if (req.url?.startsWith('/api/health')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"status":"ok"}');
+    } else if (req.url?.startsWith('/api/desktop/proof')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"proof":"not-the-proof"}');
+    } else {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><title>impostor</title>');
+    }
+  });
+  const listen = (port) =>
+    new Promise((resolve) => {
+      server.once('error', () => resolve(false));
+      server.listen({ port, host: '127.0.0.1', exclusive: true }, () => resolve(true));
+    });
+  // Every connection is ended too: one a client left open would keep `close` waiting for ever.
+  const close = () =>
+    new Promise((resolve) => {
+      if (!server.listening) return resolve();
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  return { listen, requests: () => requests, close };
+}
+
+/** Wires `runApp` to this machine: the real build, the real app, real processes. */
+export async function createWorld({ argv, env = process.env }) {
+  const platform = process.platform;
+  const { exitCode } = runner(ROOT, env);
+  const version = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+  const systemRoot = env.SystemRoot ?? String.raw`C:\Windows`;
+  const appDir = path.join(SMOKE_DIR, APP_FOLDER);
+  const ioOf = { run: execText, readFile: (file) => readFileSync(file, 'utf8'), readlink: () => '' };
+  let interrupted = false;
+  let impostor;
+  // One pair of free ports for each run, all taken together so no two runs are given the same one (the shell reads its pair from its settings file).
+  const free = await freePorts(6);
+  const ports = { [MAIN]: [free[0], free[1]], [READ_ONLY]: [free[2], free[3]], [IMPOSTOR]: [free[4], free[5]] };
+  const apps = new Map();
+  const outFds = new Set();
+  for (const signal of ['SIGINT', 'SIGBREAK', 'SIGTERM']) {
+    process.on(signal, () => {
+      interrupted = true;
+    });
+  }
+  const runEnv = (run) => appEnv({ base: env, run, systemRoot });
+
+  /** A signed-in browser: the cookie and the CSRF token of `POST /api/auth/login`; `get(path)` answers `{ status, text, json }`. */
+  async function browser(run) {
+    const url = (p) => `${run.origin}${p}`;
+    const signal = () => AbortSignal.timeout(LIMITS.requestMs);
+    const login = await fetch(url('/api/auth/login'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: run.user, password: run.password }), signal: signal() });
+    if (login.status !== 200) throw new Error(`the browser could not sign in as ${run.user}: status ${login.status}`);
+    const cookie = login.headers.getSetCookie().find((c) => c.startsWith('aim_session='))?.split(';')[0] ?? '';
+    return {
+      get: async (p) => {
+        const res = await fetch(url(p), { headers: { cookie }, redirect: 'manual', signal: signal() });
+        const text = await res.text();
+        return { status: res.status, text };
+      },
+    };
+  }
+
+  const world = {
+    platform,
+    ownPid: process.pid,
+    keepAlways: argv.includes('--keep-logs'),
+    log: (line) => console.log(line),
+    now: () => Date.now(),
+    sleep: (ms) => sleepMs(ms),
+    interrupted: () => interrupted,
+    pathProblems: () => pathProblems(appPath(systemRoot), [...NATIVE_TOOLS, 'dnglab', 'restic', 'enfuse', 'align_image_stack', 'immich', 'node'], existsSync),
+    async build() {
+      const cards = await exitCode(process.execPath, [path.join(ROOT, 'scripts', 'make-fixture-cards.mjs')]);
+      if (cards !== 0) throw new Error(`make-fixture-cards exited ${cards}`);
+      rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      rmSync(LOGS_DIR, { recursive: true, force: true });
+      const code = await exitCode(process.execPath, [path.join(ROOT, 'scripts', 'build-desktop.mjs'), ...buildArgs(argv)]);
+      if (code !== 0) throw new Error(`build:desktop ${buildArgs(argv).join(' ')} exited ${code}: the unpacked app was not built (the build's own message says what to fetch)`);
+    },
+    prepare() {
+      mkdirSync(SMOKE_DIR, { recursive: true });
+      cpSync(UNPACKED, appDir, { recursive: true });
+    },
+    setup(name) {
+      const run = runPaths({ name, appDir, webPort: ports[name][0], workerPort: ports[name][1], version });
+      apps.set(name, run);
+      for (const dir of [run.local, run.roaming, run.temp, run.fakeDir, run.importDir, run.rcloneDir, path.dirname(run.shellFile), path.join(run.configDir, 'plugins'), path.join(run.configDir, 'rclone')]) mkdirSync(dir, { recursive: true });
+      writeFileSync(run.settingsFile, `${JSON.stringify({ webPort: run.webPort, workerPort: run.workerPort })}\n`);
+      // Read-only on purpose: the page's own write of its settings must fail, and the sentence it is told must be the fixed one (apps/desktop/src/ipc.ts).
+      chmodSync(run.settingsFile, 0o444);
+      writeFileSync(path.join(run.configDir, 'rclone', 'rclone.conf'), RCLONE_CONF);
+      cpSync(path.join(ROOT, 'apps', 'worker', 'test', 'fixtures', 'plugins', 'proxy-transform.mjs'), path.join(run.configDir, 'plugins', 'proxy-transform.mjs'));
+      return run;
+    },
+    start(run) {
+      const out = openSync(run.outFile, 'a');
+      outFds.add(out);
+      const child = spawn(run.exe, [], { cwd: SMOKE_DIR, env: runEnv(run), stdio: ['ignore', out, out], windowsHide: false });
+      const proc = { pid: child.pid, result: undefined };
+      run.live = child.pid;
+      child.on('exit', (code, signal) => {
+        proc.result = { code, signal };
+      });
+      child.on('error', (err) => {
+        proc.result = { code: null, signal: null, error: err.message };
+      });
+      return proc;
+    },
+    report(run) {
+      try {
+        return JSON.parse(readFileSync(run.shellFile, 'utf8'));
+      } catch {
+        return undefined;
+      }
+    },
+    removeReport: (run) => rmSync(run.shellFile, { force: true }),
+    list: () => listProcesses(platform, env, { run: execText, readFile: (file) => readFileSync(file, 'utf8') }),
+    lockPid(run) {
+      try {
+        return lockPidOf(readFileSync(path.join(run.configDir, 'aim.lock'), 'utf8'));
+      } catch {
+        return undefined;
+      }
+    },
+    pidAlive,
+    inspect: (pids, supervisor) => inspectProcesses({ env, pids: [...new Set(pids)], supervisor }),
+    commandLine: (pid) => commandLineOf(platform, env, ioOf, pid),
+    kill: (pid) => execText(systemTool(env, 'taskkill.exe'), ['/PID', String(pid), '/F']),
+    endProcess: (pid) => endTree(pid, { platform, grace: false }),
+    async launch(run, args, limitMs) {
+      const started = Date.now();
+      const chunks = [];
+      const child = spawn(run.exe, args, { cwd: SMOKE_DIR, env: runEnv(run), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false });
+      child.stdout.on('data', (c) => chunks.push(c));
+      child.stderr.on('data', (c) => chunks.push(c));
+      const outcome = await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve({ timedOut: true, code: null }), limitMs);
+        child.on('exit', (code) => {
+          clearTimeout(timer);
+          resolve({ timedOut: false, code });
+        });
+        child.on('error', () => {
+          clearTimeout(timer);
+          resolve({ timedOut: false, code: 1 });
+        });
+      });
+      if (outcome.timedOut) await endTree(child.pid, { platform, grace: false }).catch(() => undefined);
+      return { ...outcome, ms: Date.now() - started, output: Buffer.concat(chunks).toString('utf8').trim() };
+    },
+    runSmoke: (run) =>
+      exitCode(process.execPath, [path.join(ROOT, 'scripts', 'smoke.mjs')], {
+        env: {
+          SMOKE_URL: run.origin,
+          SMOKE_EXPORT_ROOT: run.importDir,
+          SMOKE_IMPORT_DIR: run.importDir,
+          SMOKE_NATIVE: '1',
+          SMOKE_RCLONE_DIR: run.rcloneDir,
+          SMOKE_CONFIG_DIR: run.configDir,
+          SMOKE_FAKE_DIR: run.fakeDir,
+          SMOKE_USERNAME: run.user,
+          SMOKE_PASSWORD: run.password,
+          AIM_BUNDLED_TOOLS_DIR: run.toolsDir,
+        },
+      }),
+    async makeLongClip(run) {
+      const ffmpeg = path.join(run.toolsDir, 'ffmpeg', 'bin', 'ffmpeg.exe');
+      await execText(ffmpeg, longClipArgs(path.join(run.workDir, LONG_CLIP_NAME)));
+    },
+    plugLongCard(run) {
+      const staged = path.join(run.fakeDir, '.long-card');
+      rmSync(staged, { recursive: true, force: true });
+      mkdirSync(path.join(staged, 'DCIM', '100LONG'), { recursive: true });
+      cpSync(path.join(run.workDir, LONG_CLIP_NAME), path.join(staged, 'DCIM', '100LONG', LONG_CLIP_NAME));
+      // Appears the way a card is plugged: made under a dot name (the fake source skips those) and then renamed into place.
+      renameSync(staged, path.join(run.fakeDir, 'long'));
+    },
+    removeLongCard: (run) => rmSync(path.join(run.fakeDir, 'long'), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }),
+    logSize(run) {
+      try {
+        return statSync(run.logFile).size;
+      } catch {
+        return 0;
+      }
+    },
+    // From a byte offset: what one start of the app wrote, and not what an earlier start left in the same file.
+    readLog(run, from = 0) {
+      try {
+        return readFileSync(run.logFile).subarray(from).toString('utf8');
+      } catch {
+        return '';
+      }
+    },
+    async anonymousState(run) {
+      return (await fetch(`${run.origin}/api/state`, { redirect: 'manual', signal: AbortSignal.timeout(LIMITS.requestMs) })).status;
+    },
+    async jobs(run) {
+      const res = await (await browser(run)).get('/api/jobs?per_page=200');
+      if (res.status !== 200) throw new Error(`GET /api/jobs answered ${res.status}`);
+      return JSON.parse(res.text).items;
+    },
+    async visit(run, paths) {
+      const b = await browser(run);
+      const out = [];
+      for (const p of paths) {
+        const res = await b.get(p); // NOSONAR S9382: one page after another, as a browser
+        out.push({ path: p, status: res.status, html: /<html/i.test(res.text) });
+      }
+      return out;
+    },
+    partFiles(run) {
+      const found = [];
+      const walk = (dir) => {
+        if (!existsSync(dir)) return;
+        for (const item of readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, item.name);
+          if (item.isDirectory()) walk(full);
+          else if (item.name.endsWith('.part')) found.push(full);
+        }
+      };
+      walk(run.importDir);
+      return found;
+    },
+    async placeImpostor(run) {
+      impostor = impostorServer();
+      const end = Date.now() + LIMITS.impostorMs;
+      while (!existsSync(run.logFile)) {
+        if (Date.now() > end) return false;
+        await sleepMs(LIMITS.impostorPollMs); // NOSONAR S9382: a poll
+      }
+      return impostor.listen(run.webPort);
+    },
+    impostorRequests: () => impostor?.requests() ?? [],
+    stopImpostor: () => Promise.resolve(impostor?.close()),
+    manifest: () => manifestOf(appDir),
+    async makeReadOnly() {
+      await execText(systemTool(env, 'icacls.exe'), [appDir, '/deny', `${accountOf(env)}:(OI)(CI)(WD,AD,WEA,WA,DC)`]);
+      // Proof that it is read-only: a file cannot be made at the top of the folder or deep inside it.
+      for (const where of [appDir, path.join(appDir, 'resources', 'aim', 'web'), path.join(appDir, 'resources', 'aim', 'node')]) {
+        const probe = path.join(where, 'aim-smoke-write-probe.tmp');
+        try {
+          writeFileSync(probe, 'x');
+        } catch {
+          continue;
+        }
+        rmSync(probe, { force: true });
+        throw new Error(`the copy is not read-only: a file could be made in ${where} after the deny entry`);
+      }
+    },
+    async restoreWritable() {
+      await execText(systemTool(env, 'icacls.exe'), [appDir, '/remove:d', accountOf(env)]);
+    },
+    leftovers: () => processesUnder({ env, folder: SMOKE_DIR }),
+    showLog(run) {
+      const lines = (existsSync(run.logFile) ? readFileSync(run.logFile, 'utf8') : '').split('\n');
+      console.log(`--- the last ${Math.min(lines.length, 60)} lines of ${run.name}'s log (${run.logFile}) ---\n${lines.slice(-60).join('\n')}\n---`);
+    },
+    keepLogs() {
+      mkdirSync(LOGS_DIR, { recursive: true });
+      for (const run of apps.values()) {
+        for (const file of [run.logFile, run.shellFile, run.outFile]) {
+          if (existsSync(file)) cpSync(file, path.join(LOGS_DIR, `${run.name}-${path.basename(file)}`));
+        }
+      }
+      console.log(`preflight:app: the logs and the shell's files of the runs are kept in ${LOGS_DIR}`);
+    },
+    async cleanup() {
+      for (const fd of outFds) closeSync(fd);
+      outFds.clear();
+      // A folder that was made unwritable is made writable first; a deny entry left behind would keep the folder from being removed.
+      if (existsSync(appDir)) await execText(systemTool(env, 'icacls.exe'), [appDir, '/remove:d', accountOf(env)]).catch(() => undefined);
+      rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    },
+  };
+  return world;
+}
+
+export async function main(argv = process.argv.slice(2), platform = process.platform) {
+  if (!appSupported(platform)) {
+    console.log(NOT_BUILT_LINE(platform));
+    return 0;
+  }
+  if (hasRunAsNode(process.env)) console.log(RUN_AS_NODE_LINE);
+  const world = await createWorld({ argv });
+  return runApp(world);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  process.exitCode = await main();
+}

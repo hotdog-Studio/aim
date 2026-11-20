@@ -4,7 +4,7 @@
 // clock. One of the two files that load Electron (src/imports.test.ts); Sonar does not count its coverage, as no unit test can load it
 // (sonar-project.properties). Task 222's smoke test is what runs it.
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BrowserWindow, Menu, app, dialog, ipcMain, shell as electronShell } from 'electron';
 import { planBoot } from './boot.ts';
@@ -16,15 +16,53 @@ import { askProof, newNonce } from './proof.ts';
 import { waitForOtherInstance } from './quit-request.ts';
 import { newSecret } from './secret.ts';
 import { startServer } from './server.ts';
+import { startSmoke } from './smoke.ts';
+import type { AppFacts } from './smoke.ts';
 import { readSettings, writeSettings } from './settings.ts';
 import { createShell } from './shell.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
+
+// The app smoke's recorder (design 6.13, smoke.ts): `undefined` unless AIM_DESKTOP_SMOKE names a file, and then the shell only observes and writes that file.
+const smoke = startSmoke({
+  env: process.env,
+  pid: process.pid,
+  now: () => new Date(),
+  writeFile: (file, text) => {
+    writeFileSync(`${file}.tmp`, text);
+    renameSync(`${file}.tmp`, file);
+  },
+  log: (line) => console.error(line),
+  metrics: () => app.getAppMetrics(),
+  sleep: (ms) => sleep(ms),
+  makeProbeWindow: () => {
+    const probe = new BrowserWindow({ show: false, webPreferences: { partition: 'aim-smoke-probe', sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    return { session: probe.webContents.session, load: (url) => probe.loadURL(url), run: (code) => probe.webContents.executeJavaScript(code), close: () => probe.destroy() };
+  },
+});
+
+/** What the smoke is told of the app once the shell's folders are set: versions, the program, and where Electron put each of its folders. */
+function smokeAppFacts(): AppFacts {
+  return {
+    version: app.getVersion(),
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    node: process.versions.node,
+    platform: process.platform,
+    arch: process.arch,
+    packaged: app.isPackaged,
+    execPath: process.execPath,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+    paths: Object.fromEntries((['userData', 'sessionData', 'logs', 'crashDumps', 'appData', 'temp', 'home', 'pictures'] as const).map((name) => [name, app.getPath(name)])),
+  };
+}
 
 /** The shell, built from a plan that works, with Electron's events registered. Wiring only. */
 function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   const settingsFile = plan.paths.settingsFile;
   const settings = { read: () => readSettings(settingsFile), write: (next: Parameters<typeof writeSettings>[1]) => writeSettings(settingsFile, next) };
   const info = { version: app.getVersion(), platform: plan.platform, importFolderNote: plan.importFolderNote };
+  smoke?.recordApp(smokeAppFacts());
 
   const aim = createShell({
     platform: plan.platform,
@@ -37,10 +75,14 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     showError: (message) => dialog.showErrorBox('AIM', message),
     createWindow: (handlers) => {
       const win = new BrowserWindow(windowOptions({ preload: plan.preloadFile, info, devTools: plan.devTools }));
+      smoke?.watch(win.webContents);
       return createShellWindow({
         win,
         staticDir: plan.staticDir,
-        openExternal: (url) => void electronShell.openExternal(url),
+        openExternal: (url) => {
+          if (smoke === undefined) void electronShell.openExternal(url);
+          else smoke.openExternal(url);
+        },
         ipc: ipcMain,
         settings,
         // The system's dialogs open on the app's window (design 6.5); what they may ask is `pickers.ts`'s.
@@ -64,7 +106,10 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   });
 
   Menu.setApplicationMenu(null);
-  app.on('second-instance', (_event, argv) => aim.secondInstance(argv));
+  app.on('second-instance', (_event, argv) => {
+    smoke?.secondInstance();
+    aim.secondInstance(argv);
+  });
   // Every way of quitting (the window's close, app.quit, the system) goes through the shell: the app does not exit while the server lives.
   app.on('before-quit', (event) => {
     if (!aim.mayQuit()) event.preventDefault();
