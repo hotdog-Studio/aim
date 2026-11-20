@@ -23,12 +23,14 @@ import { pathToFileURL } from 'node:url';
 import {
   HANDLE_KILL_BOUND_MS,
   LOG_KEEP,
+  STOP_BOUND_MARGIN_MS,
   LOG_MAX_BYTES,
   PARENT_LINK_ENV,
   PARENT_STOP,
   PARENT_WATCH_ENV,
   bufferStopSignals,
   childEnv,
+  childSpawnOptions,
   childStdio,
   createOutput,
   createSupervisor,
@@ -98,14 +100,17 @@ describe('the supervisor under a parent (both machines)', () => {
     assert.deepEqual(forwarded, [[PARENT_STOP, 143]]);
   });
 
+  const STOP_BOUND_MS = 38_000 + STOP_BOUND_MARGIN_MS;
+
   /** A supervisor on fake children and a fake clock; `stopLines` collects what `stopLog` is told. */
-  function world({ withStopLog = true, platform = 'win32' } = {}) {
+  function world({ withStopLog = true, platform = 'win32', stopBoundMs } = {}) {
     let clock = 0;
     const timers = [];
     const children = [];
     const lines = [];
     const stopLines = [];
     const exits = [];
+    const hardExits = [];
     const supervisor = createSupervisor({
       spawnChild: (argv, role) => {
         const child = Object.assign(new EventEmitter(), { argv, role, signals: [] });
@@ -124,6 +129,8 @@ describe('the supervisor under a parent (both machines)', () => {
       },
       log: (line) => lines.push(line),
       exit: (code) => exits.push(code),
+      hardExit: (code) => hardExits.push(code),
+      stopBoundMs,
       killAfterMs: 38_000,
       backoffMs: 1000,
       backoffMaxMs: 30_000,
@@ -140,8 +147,52 @@ describe('the supervisor under a parent (both machines)', () => {
         timer.fn();
       }
     };
-    return { supervisor, children, lines, stopLines, exits, advance };
+    return { supervisor, children, lines, stopLines, exits, hardExits, advance };
   }
+
+  it('starts the worker and the web with no console window of their own: windowsHide in the options the supervisor passes (a detached supervisor has no console to give them)', () => {
+    const options = childSpawnOptions({ cwd: 'C:\\app', link: true, watch: false, logFd: 7, env: { A: '1' } });
+    assert.deepEqual(options, { cwd: 'C:\\app', stdio: ['ignore', 7, 7], env: { A: '1' }, windowsHide: true });
+    assert.equal(childSpawnOptions({ cwd: 'x', link: false, watch: true, env: {} }).windowsHide, true, 'a console run is the same: only a child with no stdio of its own is given no window');
+  });
+
+  it('its own bound: under a parent link, a stop whose children never end ends the supervisor itself, after the kill delay and the margin, with one line and exit 1', () => {
+    const w = world({ stopBoundMs: STOP_BOUND_MS });
+    w.supervisor.forward(PARENT_STOP, 143);
+    w.advance(38_000);
+    assert.deepEqual(w.hardExits, [], 'the kill delay is first: the forced end is tried');
+    w.advance(STOP_BOUND_MS - 38_000 - 1);
+    assert.deepEqual(w.hardExits, []);
+    w.advance(1);
+    assert.deepEqual(w.hardExits, [1]);
+    assert.deepEqual(w.exits, [], 'the bound does not let the helper\'s job go: it ends what is left when the supervisor ends');
+    assert.equal(w.stopLines.at(-1), `start: stop: the supervisor's own bound (${STOP_BOUND_MS} ms) ran out with 2 child(ren) still running: ending now, exit 1`);
+  });
+
+  it('its bound is armed by the first stop only, on every platform, and is gone when the last child has ended', () => {
+    for (const platform of ['win32', 'linux']) {
+      const w = world({ platform, stopBoundMs: STOP_BOUND_MS });
+      w.advance(STOP_BOUND_MS * 2);
+      assert.deepEqual(w.hardExits, [], `${platform}: nothing is bound before a stop`);
+      w.supervisor.forward(PARENT_STOP, 143);
+      w.children[0].emit('exit', 0, null);
+      w.children[1].emit('exit', 0, null);
+      assert.equal(w.exits.length, 1, platform);
+      w.advance(STOP_BOUND_MS * 2);
+      assert.deepEqual(w.hardExits, [], `${platform}: an orderly end disarms it`);
+    }
+  });
+
+  it('has no bound without the parent link (a container or a console run is stopped by its own signal, as before)', () => {
+    const w = world({});
+    w.supervisor.forward('SIGTERM', 143);
+    w.advance(10 * STOP_BOUND_MS);
+    assert.deepEqual(w.hardExits, []);
+  });
+
+  it('the bound stands after the kill delay of 38 s and before the 90 s the app\'s own `--quit` waits', () => {
+    assert.ok(STOP_BOUND_MARGIN_MS > 0 && 38_000 + STOP_BOUND_MARGIN_MS < 90_000);
+  });
 
   it("says each step of a stop with the time since it began: the request, its answer, each child's end, the exit code", async () => {
     const w = world();

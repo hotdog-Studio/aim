@@ -114,6 +114,12 @@ export interface SpawnOptions {
   /** Standard input is the parent link; the output goes to the log file by itself (`AIM_LOG_FILE`), so the shell reads none. */
   stdio: ['pipe', 'ignore', 'ignore'];
   windowsHide: true;
+  /**
+   * Windows: true. Node starts a child that is not detached inside a job object that is closed with its parent, so a shell that is killed outright would end the supervisor at
+   * once, in the middle of its orderly stop (the app smoke's first real run showed it). A detached supervisor sees its standard input end and stops in order; what ends a
+   * supervisor that does not is its own bound (`scripts/start.mjs`). Elsewhere false: the children watch the pipe.
+   */
+  detached: boolean;
 }
 
 export type SpawnFn = (file: string, args: string[], options: SpawnOptions) => ServerChild;
@@ -188,6 +194,7 @@ export function startServer(deps: ServerDeps): ServerHandle {
       env: deps.env,
       stdio: ['pipe', 'ignore', 'ignore'],
       windowsHide: true,
+      detached: deps.platform === 'win32',
     });
   } catch (error) {
     spawnError = error instanceof Error ? error : new Error(String(error));

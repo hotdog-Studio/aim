@@ -237,7 +237,7 @@ describe('startServer: the process', () => {
       {
         file: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim\node\node.exe`,
         args: [String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim\start.mjs`],
-        options: { cwd: WIN_AIM, env: { AIM_DESKTOP: '1' }, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true },
+        options: { cwd: WIN_AIM, env: { AIM_DESKTOP: '1' }, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, detached: true },
       },
     ]);
   });
@@ -247,6 +247,15 @@ describe('startServer: the process', () => {
     startServer(w.deps);
     expect(w.spawned[0]).toMatchObject({ file: '/opt/AIM/resources/aim/node/node', args: ['/opt/AIM/resources/aim/start.mjs'] });
     expect(w.spawned[0].options).toMatchObject({ cwd: LINUX_AIM, stdio: ['pipe', 'ignore', 'ignore'] });
+  });
+
+  it('Windows: the supervisor is detached from the shell (Node puts a child that is not in a job that ends with its parent, which would cut off a stop in order); Linux: it is not', () => {
+    const win = world();
+    startServer(win.deps);
+    expect(win.spawned[0].options.detached).toBe(true);
+    const linux = world({}, 'linux');
+    startServer(linux.deps);
+    expect(linux.spawned[0].options.detached).toBe(false);
   });
 
   it('is typed so that Node\'s own spawn, given the standard input as its only pipe, is what the shell passes in', () => {

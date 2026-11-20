@@ -324,6 +324,23 @@ export function childStdio({ link = false, watch = false, logFd } = {}) {
   return [input, output, output];
 }
 
+/**
+ * The options of a supervised child's `spawn`. `windowsHide` is always on: it gives a child that has no stdio of its own to inherit no console window (libuv's
+ * CREATE_NO_WINDOW), which is what a supervisor with no console of its own (a detached one, started by the desktop app) needs, or each child would show a console window at
+ * every start; a console run (stdio inherited) is not changed by it.
+ */
+export function childSpawnOptions({ cwd, link = false, watch = false, logFd, env }) {
+  return { cwd, stdio: childStdio({ link, watch, logFd }), env, windowsHide: true };
+}
+
+/**
+ * How long after the kill delay a supervisor under a parent may still be alive once a stop has begun: the margin of its own bound (`stopBoundMs` of `createSupervisor`).
+ * The bound is `killAfterMs` (38 s by default) plus this: 43 s. It stands before the 90 s that `AIM.exe --quit` waits for the running app (apps/desktop/src/quit-request.ts
+ * `QUIT_WAIT_MS`), so a supervisor that cannot end its children is gone before the installer gives up; the shell itself waits for the supervisor's exit without a bound
+ * (apps/desktop/src/server.ts `stop`) and relies on this one.
+ */
+export const STOP_BOUND_MARGIN_MS = 5000;
+
 /** The platform's parent-death watch (design 6.2): the children get a pipe and `AIM_PARENT_WATCH=1` everywhere but Windows, where the job ends them. */
 export const parentWatchOf = (platform) => platform !== 'win32';
 
@@ -816,6 +833,8 @@ export function createSupervisor({
   platform = 'linux',
   askWorkerToStop = () => Promise.resolve(),
   stopLog = () => undefined,
+  hardExit = exit,
+  stopBoundMs,
 }) {
   const windows = platform === 'win32';
   const running = new Set();
@@ -826,6 +845,8 @@ export function createSupervisor({
   // (143 for SIGTERM), so after that signal it is a clean stop like 0.
   const forwardedCodes = new Set();
   let killTimer;
+  /** The supervisor's own bound once a stop has begun (`stopBoundMs`, under a parent link only). */
+  let boundTimer;
   /** A stop is under way (a forwarded signal, or the worker ending): nothing is restarted any more. */
   let stopping = false;
   /** How the worker ended (a number, or null for a signal); win32 reads its stop result from it. */
@@ -847,6 +868,14 @@ export function createSupervisor({
       stopLog(`start: stop: the kill delay (${killAfterMs} ms) ran out: ending ${running.size} child(ren) by force`);
       for (const child of running) child.kill('SIGKILL');
     }, killAfterMs);
+    // The absolute bound: whatever the stop does (a forced end that fails, a child whose exit never arrives), the supervisor itself is gone within it. `hardExit` leaves the
+    // helper's job armed, so what is left is ended with the supervisor; `exit` would let the job go first.
+    if (stopBoundMs !== undefined) {
+      boundTimer ??= setTimer(() => {
+        stopLog(`start: stop: the supervisor's own bound (${stopBoundMs} ms) ran out with ${running.size} child(ren) still running: ending now, exit 1`);
+        hardExit(1);
+      }, stopBoundMs);
+    }
   }
 
   /** Sends `signal` to every child still running (the parent's stop is SIGTERM to them); the first call arms the SIGKILL escalation. */
@@ -875,6 +904,7 @@ export function createSupervisor({
   /** 0 when a forwarded signal stopped every child cleanly; else the first failing exit code, or 1. On win32 only the worker's code counts. */
   function finish() {
     clearTimer(killTimer);
+    clearTimer(boundTimer);
     clearRestarts();
     if (windows) {
       const code = workerCode === 0 ? 0 : (workerCode ?? 1);
@@ -1032,7 +1062,7 @@ async function supervise() {
   const supervisor = createSupervisor({
     spawnChild: ([command, ...args], role) => {
       const env = childEnv({ role, env: process.env, helperPath: helperEnvPath, watch });
-      const child = spawn(command, args, { cwd: import.meta.dirname, stdio: childStdio({ link, watch, logFd }), env });
+      const child = spawn(command, args, childSpawnOptions({ cwd: import.meta.dirname, link, watch, logFd, env }));
       // The pipe the supervisor holds as the child's standard input is never written to: it only ends when the supervisor does.
       child.stdin?.on('error', () => undefined);
       // The supervisor's stop and kill go through the platform's tree killer; the rest of the child is what spawn returned.
@@ -1066,6 +1096,8 @@ async function supervise() {
         process.exit(code);
       }),
     killAfterMs: ms('AIM_START_KILL_AFTER_MS', 38_000),
+    hardExit: (code) => process.exit(code),
+    stopBoundMs: link ? ms('AIM_START_KILL_AFTER_MS', 38_000) + STOP_BOUND_MARGIN_MS : undefined,
     backoffMs,
     backoffMaxMs: Math.max(backoffMs, ms('AIM_START_WEB_BACKOFF_MAX_MS', 30_000)),
     stableMs: ms('AIM_START_WEB_STABLE_MS', 60_000),
