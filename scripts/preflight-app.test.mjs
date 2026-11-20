@@ -215,12 +215,12 @@ function shellFile(run, over = {}) {
     },
     menuIsNull: true,
     windowTitle: 'AIM',
-    inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2 },
+    inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2, loadStartsBefore: 1, loadStartsAfter: 1 },
     navigation: {
       actions: [
-        { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${run.origin}/` },
+        { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${run.origin}/` },
         { name: 'window.open of an https address', opened: ['https://example.com/aim-smoke-open'], events: [], url: `${run.origin}/` },
-        { name: 'a form posted to another origin', opened: ['https://example.com/aim-smoke-post'], events: [{ event: 'will-navigate', url: 'https://example.com/aim-smoke-post' }], url: `${run.origin}/` },
+        { name: 'a form posted to another origin', opened: ['https://example.com/aim-smoke-post'], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-post' }], url: `${run.origin}/` },
         { name: 'an iframe of another origin', opened: [], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-frame' }], url: `${run.origin}/` },
       ],
       events: [],
@@ -290,7 +290,12 @@ function fakeWorld(fail = {}) {
     list: () => Promise.resolve(procs.map((p) => ({ ...p }))),
     lockPid: () => Promise.resolve(live.base + 3),
     pidAlive: (pid) => procs.some((p) => p.pid === pid),
-    inspect: () => Promise.resolve({ ...inspection(), windows: fail.windows ?? [{ pid: live.base, className: 'Chrome_WidgetWin_1', title: 'AIM' }] }),
+    inspect: () => {
+      calls.push('inspect');
+      const own = { pid: live.base, className: 'Chrome_WidgetWin_1', title: 'AIM' };
+      const late = fail.windowAfter !== undefined && calls.filter((c) => c === 'inspect').length > fail.windowAfter;
+      return Promise.resolve({ ...inspection(), windows: fail.windows ?? (fail.windowAfter === undefined || late ? [own] : []) });
+    },
     commandLine: (pid) => Promise.resolve(procs.find((p) => p.pid === pid)?.line ?? ''),
     kill: (pid) => { calls.push(`kill ${pid}`); remove(fail.survivors === true ? [pid] : procs.filter((p) => p.pid >= pid && p.pid < pid + 10).map((p) => p.pid)); live.proc.result = { code: 1, signal: null }; return Promise.resolve(); },
     launch: (run, args, limit, extraEnv) => {
@@ -301,7 +306,8 @@ function fakeWorld(fail = {}) {
         live.proc.result = { code: fail.exitCode ?? 0, signal: null };
       }
       if (what === 'second' && fail.newServer) procs.push({ pid: 999, ppid: live.base, name: 'node.exe', started: String(live.base + 2000) });
-      return Promise.resolve({ code: fail[`launch ${what}`] ?? 0, ms: 12, output: '', timedOut: false });
+      const says = fail.noSmokeLine ? [] : [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.otherFile ?? run.shellFile} and opens no link of the page in the system's browser`];
+      return Promise.resolve({ code: fail[`launch ${what}`] ?? 0, ms: 12, output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : says, timedOut: false });
     },
     runSmoke: () => { calls.push('smoke'); return Promise.resolve(fail.smoke ?? 0); },
     makeLongClip: () => { calls.push('clip'); },
@@ -315,7 +321,7 @@ function fakeWorld(fail = {}) {
     roamingEntries: () => fail.roaming ?? [],
     fuses: () => Promise.resolve(fail.fuses ?? [{ 0: 48, 5: 49 }, { RunAsNode: 0, OnlyLoadAppFromAsar: 5 }, { runAsNode: false, onlyLoadAppFromAsar: true }]),
     readLog: () => Promise.resolve((fail.thirdLog !== undefined && calls.filter((c) => c === 'start main').length === 3 ? fail.thirdLog : undefined) ?? (fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? fail.log ?? ['Created the import folder ' + (runs.get('main')?.importDir ?? ''), 'start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', 'start: stop: the worker took the stop request (5 ms)', 'start: stopped, exit 0'].join('\n')),
-    jobs: () => Promise.resolve(fail.jobs ?? [{ id: 7, volume_id: 'fake-long', status: 'failed' }]),
+    jobs: () => Promise.resolve(fail.jobs ?? [{ id: 7, volume_id: 'fake-long', status: 'failed', message: fail.jobMessage ?? 'interrupted' }]),
     visit: (run, paths) => Promise.resolve(paths.map((p) => ({ path: p, status: fail.visit ?? 200, html: true }))),
     partFiles: () => Promise.resolve(fail.parts ?? []),
     placeImpostor: () => Promise.resolve(fail.impostorLate !== true),
@@ -339,7 +345,7 @@ describe('runApp', () => {
   it('passes when every step is right, in the order of the design, and cleans up', async () => {
     const { world, calls, logLines } = fakeWorld();
     assert.equal(await runApp(world), 0, logLines.join('\n'));
-    assert.deepEqual(calls.filter((c) => !c.startsWith('end ')), [
+    assert.deepEqual(calls.filter((c) => !c.startsWith('end ') && c !== 'inspect'), [
       'build', 'prepare',
       'launch quit', 'launch quit hostile', 'start main', 'smoke', 'launch second', 'launch quit',
       'clip', 'start main', 'plug', 'kill 110', 'unplug',
@@ -504,6 +510,29 @@ describe('runApp', () => {
     const { world, logLines } = fakeWorld({ windows: [{ pid: 102, className: 'PseudoConsoleWindow', title: 'C:\\app\\node.exe' }] });
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.includes('FAILED at')), /a visible window of class PseudoConsoleWindow titled .* belongs to node\.exe \(pid 102\)/);
+  });
+
+  it('waits for the app\'s own window to be listed (the listing is asked again), and is red when it never is', async () => {
+    const late = fakeWorld({ windowAfter: 2 });
+    assert.equal(await runApp(late.world), 0, late.logLines.join('\n'));
+    assert.ok(late.calls.filter((c) => c === 'inspect').length >= 3, 'the listing was asked again');
+    const never = fakeWorld({ windows: [] });
+    assert.equal(await runApp(never.world), 1);
+    assert.match(never.logLines.find((l) => l.includes('FAILED at')), /no visible window of AIM\.exe is in the listing/);
+  });
+
+  it('is red when the job the orderly stop ended does not say it was interrupted (the stop, and not another failure, ended it)', async () => {
+    const { world, logLines } = fakeWorld({ jobMessage: 'ffmpeg exited 1' });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /the job 7 of the long card: expected its message to say it was interrupted, observed "ffmpeg exited 1"/);
+  });
+
+  it('is red when smoke mode did not say it is on, or said it twice, or for another file (the --quit with nothing running)', async () => {
+    for (const fail of [{ noSmokeLine: true }, { twoSmokeLines: true }, { otherFile: 'C:\\elsewhere.json' }]) {
+      const { world, logLines } = fakeWorld(fail);
+      assert.equal(await runApp(world), 1, JSON.stringify(fail));
+      assert.match(logLines.find((l) => l.includes('FAILED at')), /smoke mode's line from --quit with no AIM running: expected exactly one, naming .*shell\.json, observed/, JSON.stringify(fail));
+    }
   });
 
   it('is red when the list of programs under the smoke folder does not hold the running app (it cannot be trusted at the end)', async () => {

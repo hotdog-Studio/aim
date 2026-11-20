@@ -79,6 +79,8 @@ export const LIMITS = {
   tidyQuitMs: 20_000,
   /** A second launch of the app exits at once. */
   secondLaunchMs: 20_000,
+  /** The app's own window is listed among the visible windows of its processes (it is made visible at once). */
+  windowMs: 10_000,
   /** The first instance is told of the second launch (it writes the count into its file) within this after the second one exited. */
   toldMs: 10_000,
   /** One program the script runs and reads (icacls, taskkill, the clip's ffmpeg). */
@@ -310,7 +312,16 @@ export async function runApp(deps) {
     // The list of programs under the smoke's folder is what the end of the run trusts: it must hold the running app now, or an empty answer at the end means nothing.
     const under = await d.leftovers();
     check(under.some((p) => p.pid === proc.pid), `${step}: expected the list of programs under ${SMOKE_DIR} to hold the running AIM.exe (pid ${proc.pid}), observed ${json(programLines(under))}: the list cannot be trusted`);
-    const inspection = await d.inspect(app.tree.map((p) => p.pid), app.supervisorPid);
+    const pids = app.tree.map((p) => p.pid);
+    let inspection = await d.inspect(pids, app.supervisorPid);
+    // The listing of visible windows must hold the app's own (see windowProblems); the shell makes it at once, so it is asked again for a moment before it is judged.
+    const listsOwn = () => windowProblems({ windows: inspection.windows, tree: app.tree }).every((problem) => !problem.startsWith('no visible window of AIM.exe'));
+    if (!listsOwn()) {
+      await poll(async () => {
+        inspection = await d.inspect(pids, app.supervisorPid);
+        return listsOwn();
+      }, LIMITS.windowMs);
+    }
     const seen = new Map(inspection.processes.map((p) => [p.pid, p.commandLine]));
     const problems = [
       ...windowProblems({ windows: inspection.windows, tree: app.tree }),
@@ -400,6 +411,8 @@ export async function runApp(deps) {
     // that is anything else was not cut in the middle (it finished first: the kill came too late), and a recovery that marks one means the stop was not in order.
     if (encode === undefined) problems.push(`the job of the long card: expected it in the job list, observed ${json(jobLines(jobs))}`);
     else if (encode.status !== 'failed') problems.push(`the job ${encode.id} of the long card: expected it ended failed by the orderly stop (the kill landed in the middle of the import), observed ${encode.status}`);
+    // The stop, and not another failure, ended it: the worker's own word for it (measured) is "interrupted".
+    else if (!/interrupted/.test(encode.message ?? '')) problems.push(`the job ${encode.id} of the long card: expected its message to say it was interrupted, observed ${json(encode.message ?? null)}`);
     if ((await d.readLog(run, run.logFrom)).includes('interrupted jobs marked failed')) problems.push('the log of the third start: expected no "interrupted jobs marked failed" (the orderly stop had ended the job), observed the recovery marking one');
     const stuck = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
     if (stuck.length > 0) problems.push(`jobs still running or queued after the recovery: ${json(jobLines(stuck))}`);
@@ -416,7 +429,10 @@ export async function runApp(deps) {
     demand('the PATH given to the app', d.pathProblems());
     const nothing = await d.launch(run, ['--quit'], LIMITS.quitNothingMs);
     check(!nothing.timedOut && nothing.code === 0 && nothing.output === '', `--quit with no AIM running: expected exit 0 at once with no output, observed ${endOf(nothing)} after ${nothing.ms} ms${printedOf(nothing)}`);
-    d.log(`preflight:app: --quit with no AIM running: exit 0 after ${nothing.ms} ms, no output`);
+    // Smoke mode says it is on, once, naming the file (the one file it writes is how a left-over variable shows).
+    const named = nothing.smokeLines.length === 1 && nothing.smokeLines[0].includes(run.shellFile);
+    check(named, `smoke mode's line from --quit with no AIM running: expected exactly one, naming ${run.shellFile}, observed ${json(nothing.smokeLines)}`);
+    d.log(`preflight:app: --quit with no AIM running: exit 0 after ${nothing.ms} ms, no output but smoke mode's own line`);
     demand('the fuses of the built program', fuseProblems(...(await d.fuses(run))));
     // The same launch with what an attacker's environment would set: a program with its fuses on ignores both (a Node that took --quit for its own flag, or `--require` of a file that is not there, would fail).
     const hostile = await d.launch(run, ['--quit'], LIMITS.quitNothingMs, HOSTILE_ENVIRONMENT);
@@ -610,7 +626,6 @@ export function manifestOf(dir) {
   return entries;
 }
 
-/** The user's name the deny entry is made for: `DOMAIN\user`, from the environment of this script. */
 
 /** The folder that holds the profile of one run, and every path the run uses. */
 export function runPaths({ name, appDir, base = SMOKE_DIR, cardsDir = path.join(ROOT, 'test', 'fixtures', 'cards'), webPort, workerPort, version }) {
@@ -838,7 +853,7 @@ export async function createWorld({ argv, env = process.env }) {
       // Appears the way a card is plugged: made under a dot name (the fake source skips those) and then renamed into place.
       renameSync(staged, path.join(run.fakeDir, 'long'));
     },
-    removeLongCard: (run) => rmSync(path.join(run.fakeDir, 'long'), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }),
+    removeLongCard: (run) => rmSync(path.join(run.fakeDir, 'long'), { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs }),
     logSize(run) {
       try {
         return statSync(run.logFile).size;
@@ -942,7 +957,7 @@ export async function createWorld({ argv, env = process.env }) {
       outFds.clear();
       // A folder that was made unwritable is made writable first; a deny entry left behind would keep the folder from being removed.
       if (existsSync(appDir)) await execText(systemTool(env, 'icacls.exe'), [appDir, '/remove:d', accountOf(env)]).catch(() => undefined);
-      rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs });
     },
   };
   return world;

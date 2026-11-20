@@ -40,7 +40,7 @@ const PAGE: PageFacts = {
 };
 
 /** The window's contents: it answers what the smoke asks of the page, and `load(url)` plays a finished load. */
-function fakeContents(answers: { page?: unknown; bridge?: unknown; fails?: boolean; replaceOnShellScript?: string; reloadsOnKeys?: boolean; devTools?: boolean; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
+function fakeContents(answers: { page?: unknown; bridge?: unknown; fails?: boolean; replaceOnShellScript?: string; reloadsOnKeys?: boolean; wipesKeys?: boolean; devTools?: boolean; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
   const listeners = new Map<string, Array<(details: { url: string }) => void>>();
   let url = STARTING;
   const asked: string[] = [];
@@ -59,13 +59,17 @@ function fakeContents(answers: { page?: unknown; bridge?: unknown; fails?: boole
     isDevToolsOpened: () => answers.devTools === true,
     sendInputEvent: (event: { type: string; keyCode: string; modifiers?: string[] }) => {
       sent.push(event);
-      if (answers.reloadsOnKeys === true && event.type === 'keyDown') void load(url);
+      if (answers.reloadsOnKeys === true && event.type === 'keyDown') {
+        // A reload starts loading at once; it finishes later, and the page it makes has lost what the old one recorded.
+        for (const handler of listeners.get('did-start-loading') ?? []) handler({ url });
+      }
     },
     executeJavaScript: (code: string) => {
       asked.push(code);
       if (answers.fails === true) return Promise.reject(new Error('the page is gone'));
       answers.onScript?.(code, emit);
       if (code === SHELL_PAGE_SCRIPT && answers.replaceOnShellScript !== undefined) url = answers.replaceOnShellScript;
+      if (code === 'window.__aimSmokeKeys' && answers.wipesKeys === true) return Promise.resolve(undefined);
       if (code === 'window.__aimSmokeKeys') return Promise.resolve(sent.filter((e) => e.type === 'keyDown').map((e) => keyNames[e.keyCode]));
       if (code === KEY_LISTENER) return Promise.resolve(undefined);
       return Promise.resolve(code === PAGE_SCRIPT ? (answers.page ?? PAGE) : (answers.bridge ?? { bridge: 'undefined', shown: 'Starting AIM…' }));
@@ -74,7 +78,7 @@ function fakeContents(answers: { page?: unknown; bridge?: unknown; fails?: boole
       listeners.set(event, [...(listeners.get(event) ?? []), handler]);
     },
   } as SmokeContents;
-  return { contents, asked, emit, sent, load };
+  return { contents, asked, emit, sent, load, listenersOf: (event: string) => listeners.get(event) ?? [] };
 }
 
 /** Lets every promise that is ready run, and the ones they make. */
@@ -219,7 +223,7 @@ describe('what the shell records', () => {
     expect(report.probes?.finished).toBe(true);
     expect(report.probes?.steps.at(-1)).toBe('the servers are closed');
     expect(report.probes?.hits.map((hit) => `${hit.server} ${hit.path}`)).toEqual(['origin /page']);
-    expect(page.asked).toEqual([PAGE_SCRIPT, KEY_LISTENER, 'window.__aimSmokeKeys', ...NAV_ACTIONS.map((a) => a.code)]);
+    expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys']);
   });
 
   it('the app page tries to leave: each attempt is run, and the links the shell would open, the events fired and the address of the window are kept per attempt', async () => {
@@ -255,7 +259,9 @@ describe('what the shell records', () => {
     expect(navigation?.actions.every((a) => a.url === APP_URL)).toBe(true);
     expect(navigation?.events).toHaveLength(3);
     expect(h.last().openedExternal).toHaveLength(3);
-    expect(page.asked.slice(3)).toEqual(NAV_ACTIONS.map((a) => a.code));
+    expect(page.asked.slice(1, 1 + NAV_ACTIONS.length)).toEqual(NAV_ACTIONS.map((a) => a.code));
+    // The keys come AFTER the attempts: a key the page was sent could give it a user activation for the attempts that follow.
+    expect(page.asked.slice(1 + NAV_ACTIONS.length)).toEqual([KEY_LISTENER, 'window.__aimSmokeKeys']);
   });
 
   it('an attempt that opens nothing is waited for to the bound, and no longer; one that opens a link at once is not waited for', async () => {
@@ -302,7 +308,7 @@ describe('what the shell records', () => {
     await page.load(`${APP_URL}jobs`);
     await page.load('http://localhost:8123/');
     await page.load('https://example.com/');
-    expect(page.asked).toEqual([PAGE_SCRIPT, KEY_LISTENER, 'window.__aimSmokeKeys', ...NAV_ACTIONS.map((a) => a.code)]);
+    expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys']);
     expect(h.last().loads).toEqual([APP_URL, `${APP_URL}jobs`, 'http://localhost:8123/', 'https://example.com/']);
   });
 
@@ -388,6 +394,38 @@ describe('probeProblems', () => {
     expect(probeProblems(facts(rightHits(), { finished: false }))).toEqual(['the header probes did not finish']);
     expect(probeProblems(facts(rightHits(), { foreign: ['GET /api?kind=api'] }))[0]).toMatch(/^requests without the probe's random token reached its servers .*: GET \/api\?kind=api$/);
     expect(probeProblems(facts(rightHits(), { truncated: true }))).toEqual([`more than ${MAX_HITS} requests reached the probe's servers`]);
+  });
+});
+
+describe('runHeaderProbes: the token that admits hits is not given to localhost', () => {
+  it('the call by the name localhost has a token of its own, which admits only that call; the run\'s token is not in it', async () => {
+    const probe = fakeProbeWindow();
+    await runHeaderProbes(() => probe.window, PROBE_LIMIT_MS);
+    const code = probe.ran[0] ?? '';
+    const tokenOf = (kind: string): string | undefined => new RegExp(`kind=${kind}&t=([0-9a-f]+)`).exec(code)?.[1];
+    const run = tokenOf('api');
+    const local = tokenOf('localhost');
+    expect(run).toMatch(/^[0-9a-f]{16}$/);
+    expect(local).toMatch(/^[0-9a-f]{16}$/);
+    expect(local).not.toBe(run);
+    for (const kind of ['fetch', 'image', 'events', 'hop', 'port']) expect(tokenOf(kind), kind).toBe(run);
+  });
+
+  it('a hit with the localhost token is kept only for the localhost call; for any other kind or path it is a foreign request, and the run\'s own token is still what admits the rest', async () => {
+    const probe = fakeProbeWindow({
+      during: async (origin, token) => {
+        const code = probe.ran[0] ?? '';
+        const local = /kind=localhost&t=([0-9a-f]+)/.exec(code)?.[1] ?? '';
+        expect(local).not.toBe(token);
+        expect((await fetch(`${origin}/api?kind=localhost&t=${local}`)).status).toBe(200);
+        expect((await fetch(`${origin}/api?kind=api&t=${local}`)).status).toBe(404);
+        expect((await fetch(`${origin}/hop?kind=localhost&t=${local}`)).status).toBe(404);
+        expect((await fetch(`${origin}/api?kind=localhost&t=${token}`)).status).toBe(200);
+      },
+    });
+    const result = await runHeaderProbes(() => probe.window, PROBE_LIMIT_MS);
+    expect(result.foreign).toEqual(['GET /api?kind=api&t=' + (/kind=localhost&t=([0-9a-f]+)/.exec(probe.ran[0] ?? '')?.[1] ?? ''), 'GET /hop?kind=localhost&t=' + (/kind=localhost&t=([0-9a-f]+)/.exec(probe.ran[0] ?? '')?.[1] ?? '')]);
+    expect(result.hits.filter((h) => h.kind === 'localhost')).toHaveLength(2);
   });
 });
 
@@ -605,7 +643,7 @@ describe('the reads of the shell\'s own window', () => {
     const report = h.last();
     expect(report.menuIsNull).toBe(true);
     expect(report.windowTitle).toBe('AIM');
-    expect(report.inputs).toEqual({ delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 1, loadsAfter: 1 });
+    expect(report.inputs).toEqual({ delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 1, loadsAfter: 1, loadStartsBefore: 0, loadStartsAfter: 0 });
     expect(page.sent.map((e) => `${e.type} ${e.keyCode} ${(e.modifiers ?? []).join('+')}`)).toEqual([
       'keyDown F5 ', 'keyUp F5 ', 'keyDown R control', 'keyUp R control', 'keyDown I control+shift', 'keyUp I control+shift',
     ]);
@@ -620,7 +658,33 @@ describe('the reads of the shell\'s own window', () => {
     await page.load(APP_URL);
     await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
     expect(h.last().menuIsNull).toBe(false);
-    expect(h.last().inputs).toMatchObject({ devToolsOpened: true, loadsBefore: 1 });
-    expect(h.last().inputs?.loadsAfter).toBeGreaterThan(1);
+    expect(h.last().inputs).toMatchObject({ devToolsOpened: true, loadStartsBefore: 0, loadStartsAfter: 3 });
+  });
+
+  it('counts the START of a main-frame load, which is immediate, so a reload that finishes after the wait is still told; and a page that lost its record of the keys gives none, not a failure', async () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents({ reloadsOnKeys: true, wipesKeys: true });
+    smoke?.watch(page.contents, WINDOW);
+    await page.load(APP_URL);
+    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    expect(h.last().inputs).toMatchObject({ delivered: [], loadStartsAfter: 3 });
+    expect(h.last().errors).toEqual([]);
+  });
+
+  it('the loads of the attempts to leave are not the keys\': the attempts are counted before the keys are sent', async () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents({
+      onScript: (code) => {
+        if (code.includes('location.href')) for (const handler of page.listenersOf('did-start-loading')) handler({ url: 'x' });
+      },
+    });
+    smoke?.watch(page.contents, WINDOW);
+    await page.load(APP_URL);
+    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    const inputs = h.last().inputs;
+    expect(inputs?.loadStartsBefore).toBeGreaterThan(0);
+    expect(inputs?.loadStartsAfter).toBe(inputs?.loadStartsBefore);
   });
 });

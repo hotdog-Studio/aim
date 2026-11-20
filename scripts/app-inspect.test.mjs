@@ -24,7 +24,10 @@ describe('inspectScript', () => {
     assert.match(script, /EnumWindows/);
     assert.match(script, /IsWindowVisible/);
     assert.match(script, /GetWindowThreadProcessId/);
-    assert.match(script, /\$ids -contains \[int\]\$part\[0\]/);
+    // The pids are given to the C# that lists the windows, which reads the class and the title of the windows of those processes only.
+    assert.match(script, /VisibleWindows\(\[int\[\]\]\$ids\)/);
+    assert.match(script, /Array\.IndexOf\(pids, \(int\)pid\)/);
+    assert.ok(script.indexOf('Array.IndexOf(pids') < script.indexOf('GetClassName(h, c'), 'the filter comes before the class and the title are read');
   });
 
   it('refuses a pid that is not a positive whole number (it goes into a script)', () => {
@@ -97,7 +100,7 @@ describe('inspectProcesses', () => {
 
   it('really reads the environment and the command line of a process through Windows: the variable is held, the secret is masked in the line that held it, and nothing prints it', { skip: process.platform !== 'win32' && 'Windows only: it reads the memory of another process through the PEB and asks the window manager' }, async () => {
     const secret = `unit-test-secret-${process.pid}`;
-    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', secret], { env: { ...process.env, [SECRET_VARIABLE]: secret }, stdio: 'ignore' });
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', secret], { env: { ...process.env, [SECRET_VARIABLE]: secret }, stdio: 'ignore', windowsHide: true });
     try {
       const answer = await inspectProcesses({ pids: [child.pid], supervisor: child.pid });
       assert.equal(answer.secretFound, true);

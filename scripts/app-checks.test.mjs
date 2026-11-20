@@ -65,12 +65,12 @@ function goodReport() {
     probes: rightProbes(),
     menuIsNull: true,
     windowTitle: 'Dashboard · AIM',
-    inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2 },
+    inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2, loadStartsBefore: 1, loadStartsAfter: 1 },
     navigation: {
       actions: [
-        { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${ORIGIN}/` },
+        { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${ORIGIN}/` },
         { name: 'window.open of an https address', opened: ['https://example.com/aim-smoke-open'], events: [], url: `${ORIGIN}/` },
-        { name: 'a form posted to another origin', opened: ['https://example.com/aim-smoke-post'], events: [{ event: 'will-navigate', url: 'https://example.com/aim-smoke-post' }], url: `${ORIGIN}/` },
+        { name: 'a form posted to another origin', opened: ['https://example.com/aim-smoke-post'], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-post' }], url: `${ORIGIN}/` },
         { name: 'an iframe of another origin', opened: [], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-frame' }], url: `${ORIGIN}/` },
       ],
       events: [],
@@ -156,11 +156,14 @@ describe('reportProblems', () => {
     ['a window title without AIM', (r) => { r.windowTitle = 'Electron'; }, /the window's title: expected one that says AIM, observed "Electron"/],
     ['no result of the keys', (r) => { delete r.inputs; }, /the keys Ctrl\+R, F5 and Ctrl\+Shift\+I sent to the page: expected a result, observed none/],
     ['keys that never reached the page', (r) => { r.inputs.delivered = ['f5']; }, /the keys that reached the page .*: expected f5, ctrl\+r, ctrl\+shift\+i, observed f5/],
-    ['a reload after the keys', (r) => { r.inputs.loadsAfter = 3; }, /loads the window made after F5, Ctrl\+R and Ctrl\+Shift\+I: expected none, observed 1/],
+    ['a reload after the keys', (r) => { r.inputs.loadStartsAfter = 3; }, /the page reloaded: the window began to load 2 time\(s\) after F5, Ctrl\+R and Ctrl\+Shift\+I, expected none/],
+    ['a load after the keys that finished', (r) => { r.inputs.loadsAfter = 3; }, /loads the window made after F5, Ctrl\+R and Ctrl\+Shift\+I: expected none, observed 1/],
+    ['a reload that wiped what the page recorded', (r) => { r.inputs.delivered = []; r.inputs.loadStartsAfter = 2; }, /the page reloaded: .*expected none/],
+    ['a main-frame attempt that fired no will-frame-navigate', (r) => { r.navigation.actions[0].events = []; }, /the events of "location to an https address": expected will-frame-navigate for https:\/\/example\.com\/aim-smoke-location \(Electron 45 fires that one for a main-frame navigation\), observed \[\]/],
     ['the developer tools opened', (r) => { r.inputs.devToolsOpened = true; }, /the developer tools after Ctrl\+Shift\+I: expected shut, observed open/],
   ];
   /** The attempts of the page to leave its origin are judged apart from the rest of the file: a red there does not stop the run. */
-  const NAVIGATION = /^(a link nobody asked for|a link that was not asked to open|a frame that asked to open a link|a window that left its origin|an attempt that was not made|no attempts at all|a navigation event for the shell's own load)$/;
+  const NAVIGATION = /^(a link nobody asked for|a link that was not asked to open|a frame that asked to open a link|a window that left its origin|an attempt that was not made|a main-frame attempt that fired no will-frame-navigate|no attempts at all|a navigation event for the shell's own load)$/;
   for (const [name, change, expected] of wrong) {
     it(`names ${name}`, () => {
       const report = goodReport();
@@ -404,13 +407,27 @@ describe('the small decisions of the world', () => {
 
 describe('windowProblems (visible windows of the app\'s processes)', () => {
   const tree = [{ pid: 10, name: 'AIM.exe' }, { pid: 20, name: 'node.exe' }, { pid: 30, name: 'node.exe' }, { pid: 31, name: 'conhost.exe' }];
+  const own = { pid: 10, className: 'Chrome_WidgetWin_1', title: 'AIM' };
 
   it('lets AIM.exe\'s own windows and windows of other programs be', () => {
-    assert.deepEqual(windowProblems({ windows: [{ pid: 10, className: 'Chrome_WidgetWin_1', title: 'AIM' }, { pid: 999, className: 'Notepad', title: 'x' }], tree }), []);
+    assert.deepEqual(windowProblems({ windows: [own, { pid: 999, className: 'Notepad', title: 'x' }], tree }), []);
+  });
+
+  it('is red when no window at all is listed: the app\'s own window is always visible, so an empty listing is a listing that saw nothing (a canary, as the list of programs has)', () => {
+    const problems = windowProblems({ windows: [], tree });
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /no visible window of AIM\.exe is in the listing: expected the app's own window, observed none \(0 windows of the app's processes\): the listing cannot be trusted/);
+  });
+
+  it('is red when only another process\'s window is listed (the listing has no window of AIM.exe in it), and says it with the console window', () => {
+    const problems = windowProblems({ windows: [{ pid: 30, className: 'PseudoConsoleWindow', title: '' }], tree });
+    assert.equal(problems.length, 2);
+    assert.match(problems[0], /no visible window of AIM\.exe is in the listing/);
+    assert.match(problems[1], /class PseudoConsoleWindow/);
   });
 
   it('names the class, title, pid and program of a window that belongs to another process of the tree', () => {
-    assert.deepEqual(windowProblems({ windows: [{ pid: 30, className: 'PseudoConsoleWindow', title: 'C:\\app\\node.exe' }, { pid: 31, className: 'ConsoleWindowClass', title: '' }], tree }), [
+    assert.deepEqual(windowProblems({ windows: [own, { pid: 30, className: 'PseudoConsoleWindow', title: 'C:\\app\\node.exe' }, { pid: 31, className: 'ConsoleWindowClass', title: '' }], tree }), [
       'a visible window of class PseudoConsoleWindow titled "C:\\\\app\\\\node.exe" belongs to node.exe (pid 30): expected a window of AIM.exe\'s own processes only',
       'a visible window of class ConsoleWindowClass titled "" belongs to conhost.exe (pid 31): expected a window of AIM.exe\'s own processes only',
     ]);

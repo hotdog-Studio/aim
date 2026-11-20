@@ -108,6 +108,11 @@ export function navigationProblems(report) {
     const wanted = opens ? 1 : 0;
     need(problems, action.opened.length === wanted && action.opened.every((url) => url.startsWith(NAV_TARGET)), `links asked to open by "${action.name}"`, `${wanted} on ${NAV_TARGET}…`, json(action.opened));
     need(problems, new URL(action.url).origin === origin, `the window after "${action.name}"`, `still on ${origin}`, action.url);
+    // The premise of the shell's guard (Electron 45): a navigation of the main frame is told to will-frame-navigate. The window.open attempt is the window-open handler's, not an event.
+    if (action.name.startsWith('location') || action.name.startsWith('a form')) {
+      const target = NAV_TARGET + (action.name.startsWith('location') ? 'location' : 'post');
+      need(problems, action.events.some((event) => event.event === 'will-frame-navigate' && event.url === target), `the events of "${action.name}"`, `will-frame-navigate for ${target} (Electron 45 fires that one for a main-frame navigation)`, json(action.events.map((event) => event.event)));
+    }
   }
   need(problems, navigation.actions.length === 4, 'the attempts to leave the origin', '4 (location, window.open, a form, an iframe)', navigation.actions.length);
   const asked = navigation.actions.flatMap((action) => action.opened);
@@ -130,7 +135,10 @@ export function windowReadProblems(report) {
     problems.push('the keys Ctrl+R, F5 and Ctrl+Shift+I sent to the page: expected a result, observed none');
     return problems;
   }
-  need(problems, KEYS_SENT.every((key) => inputs.delivered.includes(key)), 'the keys that reached the page (so that "nothing happened" is not "nothing arrived")', KEYS_SENT.join(', '), inputs.delivered.join(', ') || 'none');
+  const delivered = inputs.delivered ?? [];
+  need(problems, KEYS_SENT.every((key) => delivered.includes(key)), 'the keys that reached the page (so that "nothing happened" is not "nothing arrived")', KEYS_SENT.join(', '), delivered.join(', ') || 'none');
+  // A load's START is counted (it is immediate); a reload that finishes after the wait, or that wiped what the page recorded, is still a reload.
+  if (inputs.loadStartsAfter !== inputs.loadStartsBefore) problems.push(`the page reloaded: the window began to load ${inputs.loadStartsAfter - inputs.loadStartsBefore} time(s) after F5, Ctrl+R and Ctrl+Shift+I, expected none`);
   need(problems, inputs.loadsAfter === inputs.loadsBefore, 'loads the window made after F5, Ctrl+R and Ctrl+Shift+I', 'none', inputs.loadsAfter - inputs.loadsBefore);
   need(problems, inputs.devToolsOpened === false, 'the developer tools after Ctrl+Shift+I', 'shut', 'open');
   return problems;
@@ -211,6 +219,10 @@ function consoleHostProblems(entry, seen, tree, holders) {
  */
 export function windowProblems({ windows, tree }) {
   const problems = [];
+  // The canary: the app's own window is certain to be visible when the listing is made (the shell makes it with `show: true` and the shell's file says the page loaded in it), so a
+  // listing that holds none saw nothing (another desktop, a service session, a PowerShell that failed and still printed JSON) and cannot say that no console window is open.
+  const own = windows.filter((window) => tree.some((p) => p.pid === window.pid && /^AIM\.exe$/i.test(p.name)));
+  if (own.length === 0) problems.push(`no visible window of AIM.exe is in the listing: expected the app's own window, observed none (${windows.length} windows of the app's processes): the listing cannot be trusted`);
   for (const window of windows) {
     const owner = tree.find((p) => p.pid === window.pid);
     if (owner === undefined || /^AIM\.exe$/i.test(owner.name)) continue;

@@ -37,11 +37,13 @@ public static class AimEnv {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
-  public static string[] VisibleWindows() {
+  // Only the windows of the processes asked about are described: the class and the title of any other program's window (the owner's) are never read.
+  public static string[] VisibleWindows(int[] pids) {
     var list = new List<string>();
     EnumWindows((h, l) => {
       if (IsWindowVisible(h)) {
         uint pid; GetWindowThreadProcessId(h, out pid);
+        if (Array.IndexOf(pids, (int)pid) < 0) return true;
         var c = new StringBuilder(256); GetClassName(h, c, 256);
         var t = new StringBuilder(256); GetWindowText(h, t, 256);
         list.Add(pid + "|" + c + "|" + t);
@@ -109,7 +111,7 @@ $rows = foreach ($id in @(${pids.join(',')})) {
   [pscustomobject]$row
 }
 $ids = @(${pids.join(',')})
-$windows = foreach ($line in [AimEnv]::VisibleWindows()) {
+$windows = foreach ($line in [AimEnv]::VisibleWindows([int[]]$ids)) {
   $part = $line.Split('|', 3)
   if ($ids -contains [int]$part[0]) { [pscustomobject]@{ pid = [int]$part[0]; className = $part[1]; title = $part[2] } }
 }

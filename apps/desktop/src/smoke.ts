@@ -124,7 +124,7 @@ export interface SmokeReport {
   /** The window's own title (the page's title replaces it unless the shell stops that). */
   windowTitle?: string;
   /** Ctrl+R, F5 and Ctrl+Shift+I sent to the page: what the page saw arrive, whether DevTools opened, and how many loads the window made meanwhile. */
-  inputs?: { delivered: string[]; devToolsOpened: boolean; loadsBefore: number; loadsAfter: number };
+  inputs?: { delivered: string[]; devToolsOpened: boolean; loadsBefore: number; loadsAfter: number; loadStartsBefore: number; loadStartsAfter: number };
   /** The links the shell would have opened in the system's browser (the smoke opens none). */
   openedExternal: string[];
   /** How often a second launch reached this instance. */
@@ -139,7 +139,7 @@ export interface SmokeContents {
   executeJavaScript: (code: string, userGesture?: boolean) => Promise<unknown>;
   isDevToolsOpened: () => boolean;
   sendInputEvent: (event: { type: 'keyDown' | 'keyUp'; keyCode: string; modifiers?: Array<'control' | 'shift'> }) => void;
-  on(event: 'did-finish-load', listener: () => void): unknown;
+  on(event: 'did-finish-load' | 'did-start-loading', listener: () => void): unknown;
   on(event: NavigationEventName, listener: (details: { url: string }) => void): unknown;
 }
 
@@ -344,28 +344,32 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     await runHeaderProbes(deps.makeProbeWindow, PROBE_LIMIT_MS, report.probes, flush);
     report.menuIsNull = deps.applicationMenu() === null;
     report.windowTitle = windowOf?.getTitle();
-    report.inputs = await sendKeys(contents);
-    flush();
     report.navigation = { actions: [], events: navigationEvents };
     await tryToLeave(contents, report.navigation.actions);
+    // The keys come after the attempts to leave: input the page is sent is trusted input, and a key can give it a user activation, which the attempts must not have had.
+    report.inputs = await sendKeys(contents);
     report.stage = 'checked';
     flush();
   }
 
   /** Every event with which the window was told of a navigation, from the first: the shell's own loads must fire none. */
   const navigationEvents: NavigationEvent[] = [];
+  /** How many times the window began to load (a reload begins at once; it finishes later). */
+  let loadStarts = 0;
 
   /** Sends Ctrl+R, F5 and Ctrl+Shift+I to the page; the page says which keys reached it (so a silence is not a key that never arrived). */
   async function sendKeys(contents: SmokeContents): Promise<NonNullable<SmokeReport['inputs']>> {
     await contents.executeJavaScript(KEY_LISTENER);
     const loadsBefore = report.loads.length;
+    const loadStartsBefore = loadStarts;
     for (const key of KEYS) {
       contents.sendInputEvent({ type: 'keyDown', keyCode: key.keyCode, modifiers: key.modifiers });
       contents.sendInputEvent({ type: 'keyUp', keyCode: key.keyCode, modifiers: key.modifiers });
     }
     await deps.sleep(KEYS_SETTLE_MS);
-    const delivered = (await contents.executeJavaScript('window.__aimSmokeKeys')) as string[];
-    return { delivered, devToolsOpened: contents.isDevToolsOpened(), loadsBefore, loadsAfter: report.loads.length };
+    // A page that reloaded has lost what it recorded: it answers nothing, which is "none arrived", and the starts of loads (counted at once, not when they end) say it reloaded.
+    const delivered = ((await contents.executeJavaScript('window.__aimSmokeKeys')) as string[] | undefined) ?? [];
+    return { delivered, devToolsOpened: contents.isDevToolsOpened(), loadsBefore, loadsAfter: report.loads.length, loadStartsBefore, loadStartsAfter: loadStarts };
   }
 
   /** Runs each of `NAV_ACTIONS` in the app's page and records what the shell did about it. */
@@ -407,6 +411,9 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
       for (const event of ['will-navigate', 'will-frame-navigate', 'will-redirect'] as const) {
         contents.on(event, (details) => navigationEvents.push({ event, url: details.url }));
       }
+      contents.on('did-start-loading', () => {
+        loadStarts += 1;
+      });
       contents.on('did-finish-load', () => {
         loaded(contents).catch((error: unknown) => fail('the window\'s page could not be asked', error));
       });
@@ -532,9 +539,12 @@ export function probeProblems(facts: ProbeFacts): string[] {
   return problems;
 }
 
-/** The page the probe window loads, and the calls it makes: each kind of request the web can make, once. Every address carries the run's token. */
-const probeCalls = (origin: string, localhost: string, other: string, token: string): string => {
-  const at = (base: string, path: string, kind: string): string => `${base}${path}?kind=${kind}&t=${token}`;
+/**
+ * The page the probe window loads, and the calls it makes: each kind of request the web can make, once. Every address carries the run's token, except the one by the name
+ * `localhost`, which carries a token of its own: Chromium may try `[::1]` first, where another account could be listening, and what it receives must not admit hits to the probe.
+ */
+const probeCalls = (origin: string, localhost: string, other: string, token: string, localToken: string): string => {
+  const at = (base: string, path: string, kind: string): string => `${base}${path}?kind=${kind}&t=${kind === 'localhost' ? localToken : token}`;
   return `(async () => {
   const outcomes = {};
   const settle = (kind, promise) => promise.then(() => { outcomes[kind] = 'ok'; }, (error) => { outcomes[kind] = 'failed: ' + (error && error.name); });
@@ -565,6 +575,7 @@ export async function runHeaderProbes(
   progress: () => void = () => undefined,
 ): Promise<ProbeFacts> {
   const token = randomBytes(8).toString('hex');
+  const localToken = randomBytes(8).toString('hex');
   let originPort = 0;
   let echoPort = 0;
   const reached = (step: string): void => {
@@ -576,7 +587,9 @@ export async function runHeaderProbes(
     try {
       const raw = req.url ?? '/';
       const url = URL.canParse(raw, PROBE_BASE) ? new URL(raw, PROBE_BASE) : undefined;
-      const known = url !== undefined && url.searchParams.get('t') === token;
+      // The run's token admits everything; the localhost token admits only the one call that carries it (a plain request to the origin by that name).
+      const given = url?.searchParams.get('t');
+      const known = url !== undefined && (given === token || (given === localToken && url.searchParams.get('kind') === 'localhost' && url.pathname === '/api'));
       if (!known || url === undefined) {
         if (facts.foreign.length < MAX_FOREIGN) facts.foreign.push(`${req.method} ${raw.slice(0, 60)}`);
         res.writeHead(404);
@@ -623,7 +636,7 @@ export async function runHeaderProbes(
     const probes = (async () => {
       await win.load(`${originUrl}/page?t=${token}`);
       reached('the probe page is loaded');
-      facts.outcomes = (await win.run(probeCalls(originUrl, `http://localhost:${origin.port}`, `http://127.0.0.1:${echo.port}`, token))) as Record<string, string>;
+      facts.outcomes = (await win.run(probeCalls(originUrl, `http://localhost:${origin.port}`, `http://127.0.0.1:${echo.port}`, token, localToken))) as Record<string, string>;
       reached('the calls of the page are answered');
       return 'done' as const;
     })();
