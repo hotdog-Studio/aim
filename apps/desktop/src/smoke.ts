@@ -479,8 +479,11 @@ export const MAX_FOREIGN = 20;
 /** The kinds of call the probe page makes, each with its own outcome and its own hits. */
 export const PROBE_KINDS = ['fetch', 'image', 'events', 'api', 'hop', 'localhost', 'port'] as const;
 
-/** Only used to read a request's path and query: the address is never opened. */
-const PROBE_BASE = 'http://probe.invalid';
+/** Only used to read a request's path and query: the address is never opened (the loopback one, which no one else can answer for). */
+const PROBE_BASE = 'http://127.0.0.1';
+
+/** The facts of a run that has not begun: nothing seen, nothing finished. */
+const noFacts = (): ProbeFacts => ({ hits: [], foreign: [], truncated: false, finished: false, outcomes: {}, steps: [] });
 
 /** A server on a free loopback port that hands every request to `handler`; resolves with its port and its close. */
 async function listen(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<{ port: number; close: () => Promise<void> }> {
@@ -571,7 +574,7 @@ const probeCalls = (origin: string, localhost: string, other: string, token: str
 export async function runHeaderProbes(
   makeWindow: () => ProbeWindow,
   limitMs: number,
-  facts: ProbeFacts = { hits: [], foreign: [], truncated: false, finished: false, outcomes: {}, steps: [] },
+  facts: ProbeFacts = noFacts(),
   progress: () => void = () => undefined,
 ): Promise<ProbeFacts> {
   const token = randomBytes(8).toString('hex');

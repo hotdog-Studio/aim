@@ -145,6 +145,7 @@ describe('reportProblems', () => {
     ['a window that left its origin', (r) => { r.navigation.actions[1].url = 'https://example.com/'; }, /the window after "window\.open of an https address": expected still on http:\/\/127\.0\.0\.1:8123/],
     ['an attempt that was not made', (r) => { r.navigation.actions.pop(); }, /the attempts to leave the origin: expected 4/],
     ['no attempts at all', (r) => { delete r.navigation; }, /the page's attempts to leave its origin: expected a result, observed none/],
+    ['a page with no address', (r) => { delete r.page.url; }, /the page's address: expected one, observed none/],
     ['a navigation event for the shell\'s own load', (r) => { r.navigation.events.push({ event: 'will-navigate', url: r.loads[1] }); }, /navigation events fired for the shell's own loads: expected none/],
     ['a key the page may not change that was accepted', (r) => { r.page.settingsRefused = 'accepted'; }, /setSettings with a key the page may not change .*: expected a refusal that says "AIM refused this call", observed accepted/],
 
@@ -163,7 +164,7 @@ describe('reportProblems', () => {
     ['the developer tools opened', (r) => { r.inputs.devToolsOpened = true; }, /the developer tools after Ctrl\+Shift\+I: expected shut, observed open/],
   ];
   /** The attempts of the page to leave its origin are judged apart from the rest of the file: a red there does not stop the run. */
-  const NAVIGATION = /^(a link nobody asked for|a link that was not asked to open|a frame that asked to open a link|a window that left its origin|an attempt that was not made|a main-frame attempt that fired no will-frame-navigate|no attempts at all|a navigation event for the shell's own load)$/;
+  const NAVIGATION = /^(a link nobody asked for|a link that was not asked to open|a frame that asked to open a link|a window that left its origin|an attempt that was not made|a main-frame attempt that fired no will-frame-navigate|no attempts at all|a page with no address|a navigation event for the shell's own load)$/;
   for (const [name, change, expected] of wrong) {
     it(`names ${name}`, () => {
       const report = goodReport();
@@ -172,6 +173,14 @@ describe('reportProblems', () => {
       assert.ok(problems.some((p) => expected.test(p)), `${expected} not in ${JSON.stringify(problems)}`);
     });
   }
+});
+
+describe('navigationProblems without a page address', () => {
+  it('says so once and does not read every window as having left an origin it was never given', () => {
+    const report = goodReport();
+    delete report.page.url;
+    assert.deepEqual(navigationProblems(report), ["the page's address: expected one, observed none"]);
+  });
 });
 
 describe('toolProblems', () => {

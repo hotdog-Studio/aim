@@ -102,12 +102,14 @@ export function navigationProblems(report) {
   const navigation = report.navigation;
   if (navigation === undefined) return ['the page\'s attempts to leave its origin: expected a result, observed none'];
   const problems = [];
-  const origin = new URL(report.page?.url ?? 'http://invalid').origin;
+  const pageUrl = report.page?.url;
+  const origin = typeof pageUrl === 'string' ? new URL(pageUrl).origin : undefined;
+  if (origin === undefined) problems.push('the page\'s address: expected one, observed none');
   for (const action of navigation.actions) {
     const opens = !action.name.startsWith('an iframe');
     const wanted = opens ? 1 : 0;
     need(problems, action.opened.length === wanted && action.opened.every((url) => url.startsWith(NAV_TARGET)), `links asked to open by "${action.name}"`, `${wanted} on ${NAV_TARGET}…`, json(action.opened));
-    need(problems, new URL(action.url).origin === origin, `the window after "${action.name}"`, `still on ${origin}`, action.url);
+    if (origin !== undefined) need(problems, new URL(action.url).origin === origin, `the window after "${action.name}"`, `still on ${origin}`, action.url);
     // The premise of the shell's guard (Electron 45): a navigation of the main frame is told to will-frame-navigate. The window.open attempt is the window-open handler's, not an event.
     if (action.name.startsWith('location') || action.name.startsWith('a form')) {
       const target = NAV_TARGET + (action.name.startsWith('location') ? 'location' : 'post');
@@ -307,12 +309,12 @@ export function fuseProblems(wire, options, expected) {
 }
 
 /** The line smoke mode says on the main process's stderr when it is on (apps/desktop/src/smoke.ts): it is the smoke's own, not what a `--quit` shows a user. */
-const SMOKE_SAYS = /^aim smoke: /;
+const SMOKE_SAYS = 'aim smoke: ';
 
 /** What a launch printed, apart from smoke mode's own line: `{ output, smokeLines }`, both trimmed text/lines. */
 export function splitSmokeOutput(text) {
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
-  return { output: lines.filter((line) => !SMOKE_SAYS.test(line)).join('\n'), smokeLines: lines.filter((line) => SMOKE_SAYS.test(line)) };
+  return { output: lines.filter((line) => !line.startsWith(SMOKE_SAYS)).join('\n'), smokeLines: lines.filter((line) => line.startsWith(SMOKE_SAYS)) };
 }
 
 /** The pages the read-only run visits as a signed-in browser, and what each must answer: the pages that the window shows and the routes the web serves from its folder. */

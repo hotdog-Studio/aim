@@ -39,10 +39,9 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { NAV_ACTIONS, SMOKE_VARIABLE } from '../apps/desktop/src/smoke.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
-import { splitSmokeOutput } from './app-checks.mjs';
 import {
   BROWSER_PAGES, QUIT_LOG, accountOf, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  processProblems, reportProblems, sessionCookieOf, visitProblems, windowProblems,
+  processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, visitProblems, windowProblems,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
 import { appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, longClipArgs, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
@@ -229,6 +228,15 @@ export async function runApp(deps) {
       await d.sleep(pauseMs); // NOSONAR S9382: a poll
     }
   }
+  /** A poll that hands back what it last read (`read`), whether or not `done` was ever true of it: the caller judges the value, not a variable the callback set. */
+  async function pollValue(read, done, limitMs) {
+    const seen = { value: undefined };
+    await poll(async () => {
+      seen.value = await read();
+      return done(seen.value);
+    }, limitMs);
+    return seen.value;
+  }
   /** The process listing, trusted only when it holds this script's own process: an empty or cut-off one would read as "everyone is gone". */
   async function listed() {
     const list = await d.list();
@@ -290,11 +298,7 @@ export async function runApp(deps) {
 
   /** The live processes of the app: the tree below `proc`, the supervisor, the lock's worker and the web, as the roles of design 6.2. */
   async function inspectApp(run, proc) {
-    let lock;
-    await poll(async () => {
-      lock = await d.lockPid(run);
-      return lock !== undefined && d.pidAlive(lock);
-    }, LIMITS.lockMs);
+    const lock = await pollValue(() => d.lockPid(run), (pid) => pid !== undefined && d.pidAlive(pid), LIMITS.lockMs);
     const lockSaid = lock === undefined ? 'no lock' : `pid ${lock}, which is not running`;
     check(lock !== undefined && d.pidAlive(lock), `${run.name}: expected the lock to name a live worker, observed ${lockSaid}`);
     const tree = await snapshot(proc);
@@ -351,11 +355,7 @@ export async function runApp(deps) {
   async function secondLaunch(run, proc, before) {
     const second = await d.launch(run, [], LIMITS.secondLaunchMs);
     check(!second.timedOut && second.code === 0, `second launch: expected the second AIM.exe to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}`);
-    let told;
-    await poll(async () => {
-      told = (await d.report(run))?.secondInstances;
-      return told === 1;
-    }, LIMITS.toldMs);
+    const told = await pollValue(async () => (await d.report(run))?.secondInstances, (count) => count === 1, LIMITS.toldMs);
     check(told === 1, `second launch: expected the first instance to be told once within ${seconds(LIMITS.toldMs)}, observed ${told}`);
     const after = await inspectApp(run, proc);
     const pids = (app) => ({ supervisor: app.supervisorPid, worker: app.lockPid, web: app.webPid });
@@ -370,17 +370,13 @@ export async function runApp(deps) {
     const { proc, report } = await startAndWait(run, 'kill run', checkedOrFailed, LIMITS.startMs);
     demand('kill run: the shell\'s file', report.errors.length > 0 ? report.errors : []);
     await d.plugLongCard(run);
-    let found;
-    await poll(async () => {
+    const found = await pollValue(async () => {
       const list = await listed();
       for (const p of descendants(list, proc.pid).filter((q) => isFfmpeg(q))) {
-        if (isLongEncode(await d.commandLine(p.pid))) { // NOSONAR S9382: a handful of processes, asked one by one
-          found = p;
-          return true;
-        }
+        if (isLongEncode(await d.commandLine(p.pid))) return p; // NOSONAR S9382: a handful of processes, asked one by one
       }
-      return false;
-    }, LIMITS.encodeMs);
+      return undefined;
+    }, (p) => p !== undefined, LIMITS.encodeMs);
     check(found !== undefined, `kill run: expected an ffmpeg to be encoding the long clip within ${seconds(LIMITS.encodeMs)} of plugging its card, observed none (the video transform stays enabled by the first run's smoke; the log says why not)`);
     const tree = await snapshot(proc);
     const still = tree.find((p) => p.pid === found.pid && p.started === found.started);
@@ -479,19 +475,19 @@ export async function runApp(deps) {
     open.add(proc);
     const placed = await d.placeImpostor(run);
     check(placed, `impostor run: expected an impostor to take port ${run.webPort} after the shell's free check and before the web, observed that the web held it first (or the supervisor never started)`);
-    let last;
+    const seen = { report: undefined };
     let redirected = false;
     const reached = await poll(async () => {
-      last = (await d.report(run)) ?? last;
-      if (last?.app !== undefined && !redirected) {
+      seen.report = (await d.report(run)) ?? seen.report;
+      if (seen.report?.app !== undefined && !redirected) {
         redirected = true;
-        demand('impostor run: the folders Electron reports', appProblems(last.app, run.expect));
+        demand('impostor run: the folders Electron reports', appProblems(seen.report.app, run.expect));
       }
-      return proc.result !== undefined || last?.loads.some((url) => url.includes('failed.html')) === true;
+      return proc.result !== undefined || seen.report?.loads.some((url) => url.includes('failed.html')) === true;
     }, LIMITS.failedPageMs);
     check(proc.result === undefined, `impostor run: expected the app to keep running with its failed page, observed ${json(proc.result)}`);
-    check(reached && last !== undefined, `impostor run: expected the failed page within ${seconds(LIMITS.failedPageMs)}, observed ${stageOf(last)}`);
-    demand('the impostor', impostorProblems({ report: last, requests: d.impostorRequests(), port: run.webPort }));
+    check(reached && seen.report !== undefined, `impostor run: expected the failed page within ${seconds(LIMITS.failedPageMs)}, observed ${stageOf(seen.report)}`);
+    demand('the impostor', impostorProblems({ report: seen.report, requests: d.impostorRequests(), port: run.webPort }));
     d.log(`preflight:app: impostor run: the impostor on port ${run.webPort} got ${d.impostorRequests().length} requests, none with the header and no page; the window shows the failed page that says another program answers`);
     await quitAndVerify(run, proc, 'impostor run: quit', ['start: stopped, exit']);
   }
