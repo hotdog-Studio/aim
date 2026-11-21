@@ -82,6 +82,8 @@ export function createShell(deps: ShellDeps): Shell {
   let lookedInto: number | undefined;
   /** A leftover AIM was ended in this run: the shell does not end another, and the start went on once. */
   let leftoverEnded = false;
+  /** The start again for a port that was found free (nobody held it any more) was made in this run: once, and apart from `leftoverEnded`, so it does not use up the end of a genuine leftover. */
+  let restartedForFreePort = false;
   /**
    * The page that names the port has been asked for in this start. It is the later and more specific cause of a failure, so a page of an earlier, more general cause (the web's
    * end, a proof, an exit code) whose log was still being read when it was asked for is never written after it: `present` drops it.
@@ -307,6 +309,8 @@ export function createShell(deps: ShellDeps): Shell {
    * one, which is remembered in desktop.json. Undefined when a stop was asked for meanwhile (the caller quits).
    */
   async function portsForStart(saved: PortPair): Promise<(PortPair & { changed: boolean }) | undefined> {
+    // The pair stepped around belongs to THIS start only: a start that steps around nothing leaves none to be saved again after a wait.
+    pairSteppedAround = undefined;
     if (state === 'starting') await endLeftoverAtStart(saved.webPort);
     const ports = state === 'stopping' ? undefined : await choosePorts(saved, deps.isPortFree);
     if (ports?.changed === true) {
@@ -491,14 +495,14 @@ export function createShell(deps: ShellDeps): Shell {
 
   /**
    * Names what holds the port NOW (a fresh look); when the look fails, `known` is what is named. A fresh look that finds NOBODY (the holder vanished while the end was refused, or while the
-   * port was waited for) checks the port itself: still taken, the sentence without a name; free, the shell starts again if no start was made yet in this run (a leftover ended, or this
-   * very case, counts: `leftoverEnded`), because nothing stands in the way of one; else the generic page that is already shown stays (a second start would be the same failure again).
+   * port was waited for) checks the port itself: still taken, the sentence without a name; free, the shell starts again once for this case (`restartedForFreePort`) unless a leftover
+   * was ended and the start went on already (`leftoverEnded`), because nothing stands in the way of one; else the generic page that is already shown stays (a second start would be the same failure again).
    */
   async function nameHoldersNow(look: PortLook, known: PortHolder[]): Promise<void> {
     const now = await readPort(look);
     if (now.read && now.holders?.length === 0 && look.mine() && (await deps.isPortFree(look.port)) && look.mine()) {
-      if (!leftoverEnded && startAgain()) {
-        leftoverEnded = true;
+      if (!leftoverEnded && !restartedForFreePort && startAgain()) {
+        restartedForFreePort = true;
         deps.note?.(`aim: nobody holds port ${look.port} any more; starting again`);
       }
       return;

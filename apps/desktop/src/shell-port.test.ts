@@ -476,6 +476,57 @@ describe('what holds the port is named as it is NOW, and a later page never take
       await finishFirst();
       expect(h.startServer).toHaveBeenCalledTimes(1);
     });
+
+    it('the start again for a free port does not use up the one for a leftover: a genuine leftover on the second start is still ended and the shell starts a third time (M5)', async () => {
+      const holders = vanishing();
+      holders.end.mockImplementationOnce(() => Promise.resolve(false));
+      holders.end.mockImplementation(() => Promise.resolve(true));
+      holders.find.mockReset();
+      holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+      holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+      holders.find.mockImplementationOnce(() => Promise.resolve([]));
+      holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+      holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+      holders.find.mockImplementation(() => Promise.resolve([]));
+      const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
+      await finishFirst();
+      expect(h.startServer).toHaveBeenCalledTimes(2);
+      h.sayTo(1, WEB_ENDED);
+      await flush();
+      h.servers[1]?.fail(exited70());
+      await flush();
+      await flush();
+      expect(holders.end).toHaveBeenCalledTimes(2);
+      expect(h.startServer).toHaveBeenCalledTimes(3);
+      expect(h.note.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining('nobody holds port 8000 any more'), expect.stringContaining('ended a leftover AIM')]);
+    });
+  });
+
+  it('a pair the FIRST start stepped around is not saved again by a wait that follows a LATER start that did not step around (M4)', async () => {
+    const holders = fakeHolders({ own: true });
+    // The holder of 8000 at the start is not provably the user's own (the start steps around it); the leftover judged after the web's end is.
+    holders.looksOwn.mockImplementationOnce(() => false);
+    const h = harness({ portHolders: holders.holders, log: ['x'] });
+    // 8000 is held while the first start chooses its ports, and free afterwards: the first start steps to 8002, the second takes the saved 8002 as it is.
+    vi.mocked(h.deps.isPortFree).mockImplementation((port: number) => Promise.resolve(!(port === 8000 && h.startServer.mock.calls.length === 0)));
+    const started = h.shell.start();
+    await flush();
+    expect(h.file()).toMatchObject({ webPort: 8002, workerPort: 8003 });
+    h.say(WEB_ENDED);
+    await flush();
+    h.server.fail(exited70());
+    await started;
+    await flush();
+    expect(h.startServer).toHaveBeenCalledTimes(2);
+    expect(h.startServer.mock.calls[1]?.[0].webPort).toBe(8002);
+    // The second start's supervisor then says "already running": the wait is over at once (the lock is free) and what it saves is nothing from the first start.
+    h.servers[1]?.exit(3);
+    h.servers[1]?.fail(new ServerStartError('already-running', 'AIM is already running on this config folder', 3));
+    await flush();
+    await flush();
+    expect(h.file()).toMatchObject({ webPort: 8002, workerPort: 8003 });
+    expect(h.startServer).toHaveBeenCalledTimes(3);
+    expect(h.startServer.mock.calls[2]?.[0].webPort).toBe(8002);
   });
 
   it('a holder that is of this install is named only after the shell\'s own supervisor has gone: what the first look saw may have been that supervisor\'s own web, still ending', async () => {
