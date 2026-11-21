@@ -65,6 +65,11 @@ export interface PageFacts {
   url: string;
   title: string;
   stateStatus: number;
+  /** Whether the page's own dashboard shows the service up (its live stream has reached the worker). */
+  serviceOk?: boolean;
+  /** When the worker answered later than the web: how many more times the state was asked and how long the shell waited (absent when the first answer was the worker's). */
+  stateAsks?: number;
+  stateWaitedMs?: number;
   hasRequire: boolean;
   hasProcess: boolean;
   bridge: { keys: string[]; version: unknown; platform: unknown; importFolderNote: unknown } | null;
@@ -231,7 +236,7 @@ export interface Smoke {
 }
 
 /** The page's own questions, run inside the app's page: one expression that answers with the facts as JSON-safe data. */
-export const PAGE_SCRIPT = `(async () => {
+export const PAGE_SCRIPT = String.raw`(async () => {
   const facts = { url: location.href, title: document.title, hasRequire: typeof require !== 'undefined', hasProcess: typeof process !== 'undefined' };
   const bridge = window.aimDesktop;
   facts.bridge = bridge ? { keys: Object.keys(bridge).sort(), version: bridge.version, platform: bridge.platform, importFolderNote: bridge.importFolderNote } : null;
@@ -245,6 +250,7 @@ export const PAGE_SCRIPT = `(async () => {
     const body = await state.json();
     facts.tools = ((body.health && body.health.tools) || []).map((t) => ({ name: t.name, found: t.found === true, path: t.path || null, bundled: t.bundled === true, unavailable: t.unavailable === true }));
   }
+  facts.serviceOk = /service\s*ok/i.test(document.body ? document.body.innerText : '');
   const frame = document.createElement('iframe');
   frame.src = 'about:blank';
   document.body.appendChild(frame);
@@ -258,6 +264,31 @@ export const PAGE_SCRIPT = `(async () => {
   facts.directoryPicker = typeof window.showDirectoryPicker;
   return facts;
 })()`;
+
+/**
+ * The page's state again, for a worker that answered later than the web (the web is healthy once the database is migrated; the worker listens after it has loaded its drop-ins): the
+ * same call the page makes, and whether the dashboard's own live stream has reached the worker (its status strip reads "Service ok", which the page's event hub brings about by
+ * retrying every few seconds; case does not matter, whatever the stylesheet does to it).
+ */
+export const STATE_SCRIPT = String.raw`(async () => {
+  const facts = {};
+  const state = await fetch('/api/state', { credentials: 'same-origin', cache: 'no-store' });
+  facts.stateStatus = state.status;
+  if (state.ok) {
+    const body = await state.json();
+    facts.tools = ((body.health && body.health.tools) || []).map((t) => ({ name: t.name, found: t.found === true, path: t.path || null, bundled: t.bundled === true, unavailable: t.unavailable === true }));
+  }
+  facts.serviceOk = /service\s*ok/i.test(document.body ? document.body.innerText : '');
+  return facts;
+})()`;
+
+/**
+ * How long the shell waits, from the page's load, for the worker's first answer and the page's live stream, asking the state every STATE_POLL_MS. The worker's start (its drop-ins, the
+ * recovery of what a hard end left) is CPU work after the database is migrated, and the web answers its health route at that point: on a 2-core VM several times slower than the PC this
+ * was written on, the worker comes later than the page. 60 s is far beyond that gap (the event hub's own retry is 10 s at most) and still ends a page that never recovers.
+ */
+export const STATE_WAIT_MS = 60_000;
+const STATE_POLL_MS = 500;
 
 /** What the shell's own pages are asked: whether the bridge is there, and what they show. */
 export const SHELL_PAGE_SCRIPT = "({ bridge: typeof window.aimDesktop, shown: document.body ? document.body.innerText.slice(0, 600) : '' })";
@@ -334,8 +365,28 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
   let checking = false;
   let windowOf: SmokeWindow | undefined;
 
+  /**
+   * The worker may answer later than the web: the first ask of `/api/state` is then a 503 and the page's stream is not yet connected, and both mend by themselves. The state is asked
+   * again, up to STATE_WAIT_MS, until the worker answers and the page shows the service up; the page's facts then hold the late answer and how long it took. A page that never
+   * recovers keeps its last answer, which the gate's script judges.
+   */
+  async function waitForWorker(contents: SmokeContents, page: PageFacts): Promise<void> {
+    const ready = (): boolean => page.stateStatus === 200 && page.serviceOk === true;
+    if (ready()) return;
+    const began = deps.now().getTime();
+    let asks = 0;
+    while (!ready() && deps.now().getTime() - began < STATE_WAIT_MS) {
+      await deps.sleep(STATE_POLL_MS); // NOSONAR S9382: a poll
+      Object.assign(page, (await contents.executeJavaScript(STATE_SCRIPT)) as Partial<PageFacts>); // NOSONAR S9382: a poll
+      asks += 1;
+    }
+    page.stateAsks = asks;
+    page.stateWaitedMs = deps.now().getTime() - began;
+  }
+
   async function checkApp(contents: SmokeContents): Promise<void> {
     report.page = (await contents.executeJavaScript(PAGE_SCRIPT)) as PageFacts;
+    await waitForWorker(contents, report.page);
     // Electron's metrics carry memory and CPU figures that change at every look: only what identifies a process and says how it is confined is kept.
     report.processes = deps.metrics().map(({ pid, type, name, sandboxed, integrityLevel }) => ({ pid, type, name, sandboxed, integrityLevel }));
     flush();

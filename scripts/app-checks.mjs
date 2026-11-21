@@ -32,12 +32,22 @@ function need(problems, ok, what, expected, observed) {
 /** The folders Electron put its own data in (`app.getPath`) that must all lie inside the run's throw-away profile. */
 const REDIRECTED = ['userData', 'sessionData', 'logs', 'crashDumps', 'temp', 'appData'];
 
+/** For the log of a green start: how late the worker came after the web, when the shell had to ask the state again (apps/desktop/src/smoke.ts); else nothing. */
+export function workerLateNote(page) {
+  if (page?.stateWaitedMs === undefined) return '';
+  const asks = page.stateAsks ?? 0;
+  return `; the worker came ${page.stateWaitedMs / 1000} s after the web (the state was asked ${asks} more time${asks === 1 ? '' : 's'})`;
+}
+
 /** The problems of the page's side of the file: the window loaded the app signed in, the bridge, the tools. */
 function pageProblems(page, ex) {
   const problems = [];
   if (page === undefined) return ['the app page was never asked: the file has no `page` (the window did not load the app, or the questions failed)'];
   need(problems, new URL(page.url).origin === ex.origin, 'the window\'s page', `an address on ${ex.origin}`, page.url);
-  need(problems, page.stateStatus === 200, 'the page asked the web who it is (/api/state, with the header the window adds)', 'status 200: signed in', page.stateStatus);
+  // The worker may answer later than the web: the shell asked the state again for `stateWaitedMs` (apps/desktop/src/smoke.ts), and what is judged is its last answer.
+  const waited = page.stateWaitedMs === undefined ? '' : ` (asked again for ${page.stateWaitedMs / 1000} s)`;
+  need(problems, page.stateStatus === 200, 'the page asked the web who it is (/api/state, with the header the window adds)', 'status 200: signed in', `${page.stateStatus}${waited}`);
+  need(problems, page.serviceOk === true, "the dashboard's status strip", "Service ok (the page's own stream to the worker)", `not ok${waited}`);
   need(problems, page.hasRequire === false && page.hasProcess === false, 'Node in the page', 'no `require` and no `process`', json({ require: page.hasRequire, process: page.hasProcess }));
   need(problems, page.bridge !== null && json(page.bridge.keys) === json(BRIDGE_KEYS), 'the bridge window.aimDesktop', `the keys ${BRIDGE_KEYS.join(', ')}`, page.bridge === null ? 'none' : page.bridge.keys.join(', '));
   need(problems, page.bridge?.version === ex.version && page.bridge?.platform === 'win32', 'the bridge\'s information', `version ${ex.version}, platform win32`, json({ version: page.bridge?.version, platform: page.bridge?.platform }));

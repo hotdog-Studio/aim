@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { SMOKE_VARIABLE, SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
+import { SMOKE_VARIABLE, SMOKE_FORMAT, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
@@ -201,7 +201,7 @@ function shellFile(run, over = {}) {
     loads: ['file:///C:/x/starting.html', `${run.origin}/`],
     shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }],
     page: {
-      url: `${run.origin}/`, title: 'AIM', stateStatus: 200, hasRequire: false, hasProcess: false, bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'win32', importFolderNote: null }, settings: {}, frameBridge: 'undefined',
+      url: `${run.origin}/`, title: 'AIM', stateStatus: 200, serviceOk: true, hasRequire: false, hasProcess: false, bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'win32', importFolderNote: null }, settings: {}, frameBridge: 'undefined',
       settingsRefused: "Error invoking remote method 'aim:settings:set': Error: AIM refused this call",
       permissions: { geolocation: 'denied', notifications: 'denied', camera: 'denied', microphone: 'denied', 'clipboard-read': 'denied' }, notificationPermission: 'denied', directoryPicker: 'function', tools,
     },
@@ -460,7 +460,13 @@ describe('runApp', () => {
     const { world, logLines } = fakeWorld({ noReport: true });
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
-    assert.match(failed, /first start: expected the shell's file to reach the stage within 150 s, observed no file/);
+    assert.match(failed, new RegExp(`first start: expected the shell's file to reach the stage within ${LIMITS.startMs / 1000} s, observed no file`));
+  });
+
+  it('gives every start, besides its own work, the time the shell waits for a worker that answers later than the web (task w3clip)', () => {
+    assert.equal(LIMITS.startMs, 150_000 + STATE_WAIT_MS);
+    assert.equal(LIMITS.leftoverMs, 270_000 + STATE_WAIT_MS);
+    assert.equal(LIMITS.afterKillStartMs, 210_000 + STATE_WAIT_MS);
   });
 
   it('is red when the PATH given to the app holds a tool, before anything starts', async () => {

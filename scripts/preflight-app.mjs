@@ -42,12 +42,12 @@ import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { URL, pathToFileURL } from 'node:url';
-import { NAV_ACTIONS, SMOKE_VARIABLE } from '../apps/desktop/src/smoke.ts';
+import { NAV_ACTIONS, SMOKE_VARIABLE, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, QUIT_LOG, accountOf, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems,
+  previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
 import { appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
@@ -70,15 +70,19 @@ export const USER_FOLDER = 'Jos\u00e9 M\u00fcller';
 
 /** Every bound of the run, in one place: a wait is a bound with its number, and no bare sleep proves anything. */
 export const LIMITS = {
-  /** From the launch to the shell's file saying the app's page was loaded and asked: the first start migrates the database and starts Next. */
-  startMs: 150_000,
+  /**
+   * From the launch to the shell's file saying the app's page was loaded and asked: the first start migrates the database and starts Next (150 s), and the shell then waits up to
+   * STATE_WAIT_MS for a worker that answers later than the web (the web is healthy once the database is migrated; the worker listens after its drop-ins). Every start that waits for the
+   * file has that wait on top.
+   */
+  startMs: 150_000 + STATE_WAIT_MS,
   /** From the launch to the failed page of the impostor run. */
   failedPageMs: 90_000,
   /**
    * From the launch to the app loaded signed in after the leftover was ended: the first web ends at once, the supervisor's stop asks a worker that has not written its token for at most
    * ASK_WAIT_MS (10 s) and ends it, the leftover is ended, and the second start is a whole start.
    */
-  leftoverMs: 270_000,
+  leftoverMs: 270_000 + STATE_WAIT_MS,
   /** The stand-in says it listens within this of being told to. */
   standinMs: 10_000,
   /** After the start, the lock must name the live worker. */
@@ -91,7 +95,7 @@ export const LIMITS = {
    */
   quitEarlyMs: 25_000,
   /** The start made right after the shell was killed: the old run's stop (an import gets 30 s; 45 s at worst) and then a whole start. */
-  afterKillStartMs: 210_000,
+  afterKillStartMs: 210_000 + STATE_WAIT_MS,
   /** `AIM.exe --quit` right after the app was killed: it answers only once the old server is gone (its bound is 90 s). */
   quitAfterKillMs: 100_000,
   /** `AIM.exe --quit` with no AIM running exits at once. */
@@ -539,7 +543,7 @@ export async function runApp(deps) {
     later('the page\'s attempts to leave its origin', navigationProblems(report));
     const unsigned = await d.anonymousState(run);
     demand('a request without the header or a cookie', unsigned === 401 ? [] : [`GET /api/state: expected 401 (the web answers "signed in" only to the window's header), observed ${unsigned}`]);
-    d.log(`preflight:app: the shell's file: the window loaded ${report.page.url} signed in; the bridge has ${report.page.bridge.keys.length} members; ${report.page.tools.filter((t) => t.found).length} tools found inside the app's tools folder; every folder of Electron's inside the throw-away profile; the header rule holds`);
+    d.log(`preflight:app: the shell's file: the window loaded ${report.page.url} signed in; the bridge has ${report.page.bridge.keys.length} members; ${report.page.tools.filter((t) => t.found).length} tools found inside the app's tools folder; every folder of Electron's inside the throw-away profile; the header rule holds${workerLateNote(report.page)}`);
     const app = await requireProcesses(run, proc, 'the app\'s processes');
     // AIM_IMPORT_ROOT is the only thing derived from the user's real Pictures folder: it took effect when the server made the import folder IN the throw-away work folder.
     demand('the import folder', logProblems(await d.readLog(run, run.logFrom), [`Created the import folder ${run.importDir}`], 'the supervisor\'s log of the first start'));

@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
-import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, probeProblems, runHeaderProbes, startSmoke } from './smoke.ts';
+import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, probeProblems, runHeaderProbes, startSmoke } from './smoke.ts';
 import type { AppFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
 import { renameRetry } from './rename-retry.ts';
 import { SECRET_HEADER } from './window.ts';
@@ -30,6 +30,7 @@ const PAGE: PageFacts = {
   url: APP_URL,
   title: 'AIM',
   stateStatus: 200,
+  serviceOk: true,
   hasRequire: false,
   hasProcess: false,
   bridge: { keys: ['getSettings', 'platform', 'version'], version: '1.19.0', platform: 'win32', importFolderNote: null },
@@ -40,10 +41,11 @@ const PAGE: PageFacts = {
 };
 
 /** The window's contents: it answers what the smoke asks of the page, and `load(url)` plays a finished load. */
-function fakeContents(answers: { page?: unknown; bridge?: unknown; fails?: boolean; replaceOnShellScript?: string; reloadsOnKeys?: boolean; wipesKeys?: boolean; devTools?: boolean; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
+function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: unknown; fails?: boolean; replaceOnShellScript?: string; reloadsOnKeys?: boolean; wipesKeys?: boolean; devTools?: boolean; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
   const listeners = new Map<string, Array<(details: { url: string }) => void>>();
   let url = STARTING;
   const asked: string[] = [];
+  let stateAsks = 0;
   const sent: Array<{ type: string; keyCode: string; modifiers?: string[] }> = [];
   const keyNames: Record<string, string> = { F5: 'f5', R: 'ctrl+r', I: 'ctrl+shift+i' };
   const emit = (event: NavigationEventName, address: string): void => {
@@ -72,6 +74,7 @@ function fakeContents(answers: { page?: unknown; bridge?: unknown; fails?: boole
       if (code === 'window.__aimSmokeKeys' && answers.wipesKeys === true) return Promise.resolve(undefined);
       if (code === 'window.__aimSmokeKeys') return Promise.resolve(sent.filter((e) => e.type === 'keyDown').map((e) => keyNames[e.keyCode]));
       if (code === KEY_LISTENER) return Promise.resolve(undefined);
+      if (code === STATE_SCRIPT) return Promise.resolve(answers.states?.[Math.min(stateAsks++, answers.states.length - 1)] ?? { stateStatus: 200, serviceOk: true });
       return Promise.resolve(code === PAGE_SCRIPT ? (answers.page ?? PAGE) : (answers.bridge ?? { bridge: 'undefined', shown: 'Starting AIM…' }));
     },
     on: (event: string, handler: (details: { url: string }) => void) => {
@@ -224,6 +227,68 @@ describe('what the shell records', () => {
     expect(report.probes?.steps.at(-1)).toBe('the servers are closed');
     expect(report.probes?.hits.map((hit) => `${hit.server} ${hit.path}`)).toEqual(['origin /page']);
     expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys']);
+  });
+
+  describe('a worker that answers later than the web (task w3clip)', () => {
+    const late = (): PageFacts => ({ ...PAGE, stateStatus: 503, serviceOk: false });
+    const up = { stateStatus: 200, serviceOk: true, tools: [{ name: 'ffmpeg', found: true, path: 'C:/t/ffmpeg.exe', bundled: true, unavailable: false }] };
+
+    it('asks the state again until the worker answers and the page shows the service up, then keeps the late answer and says how long it waited', async () => {
+      const h = harness();
+      const smoke = startSmoke(h.deps);
+      const page = fakeContents({ page: late(), states: [{ stateStatus: 503, serviceOk: false }, { stateStatus: 200, serviceOk: false }, up] });
+      smoke?.watch(page.contents, WINDOW);
+      await page.load(APP_URL);
+      await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+      const report = h.last();
+      expect(report.page).toMatchObject({ stateStatus: 200, serviceOk: true, tools: up.tools, stateAsks: 3 });
+      expect(report.page?.stateWaitedMs).toBeGreaterThan(0);
+      expect(report.page?.stateWaitedMs).toBeLessThan(STATE_WAIT_MS);
+      expect(page.asked.slice(0, 4)).toEqual([PAGE_SCRIPT, STATE_SCRIPT, STATE_SCRIPT, STATE_SCRIPT]);
+    });
+
+    it('does not ask again, and records nothing of a wait, when the first answer is already the one of the worker', async () => {
+      const h = harness();
+      const smoke = startSmoke(h.deps);
+      const page = fakeContents();
+      smoke?.watch(page.contents, WINDOW);
+      await page.load(APP_URL);
+      await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+      expect(page.asked).not.toContain(STATE_SCRIPT);
+      expect(h.last().page).not.toHaveProperty('stateAsks');
+    });
+
+    it('gives up after STATE_WAIT_MS, with the last answer left in the file (a page that never recovers is red, not stuck)', async () => {
+      const h = harness();
+      const smoke = startSmoke(h.deps);
+      const page = fakeContents({ page: late(), states: [{ stateStatus: 503, serviceOk: false }] });
+      smoke?.watch(page.contents, WINDOW);
+      await page.load(APP_URL);
+      await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+      const report = h.last();
+      expect(report.page).toMatchObject({ stateStatus: 503, serviceOk: false });
+      expect(report.page?.tools).toBeUndefined();
+      expect(report.page?.stateWaitedMs).toBeGreaterThanOrEqual(STATE_WAIT_MS);
+      expect(report.page?.stateWaitedMs).toBeLessThan(STATE_WAIT_MS + 5000);
+    });
+
+    it('also waits for a page whose state answers 200 but which does not show the service up, and leaves it so when it never does', async () => {
+      const h = harness();
+      const smoke = startSmoke(h.deps);
+      const page = fakeContents({ page: { ...PAGE, serviceOk: false }, states: [{ ...up, serviceOk: false }] });
+      smoke?.watch(page.contents, WINDOW);
+      await page.load(APP_URL);
+      await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+      expect(h.last().page).toMatchObject({ stateStatus: 200, serviceOk: false });
+    });
+
+    it('asks the state with the same call the page makes (no cache, same-origin cookies) and reads the badge, and never calls the bridge', () => {
+      expect(STATE_SCRIPT).toContain("fetch('/api/state', { credentials: 'same-origin', cache: 'no-store' })");
+      expect(STATE_SCRIPT).toContain(String.raw`/service\s*ok/i`);
+      expect(PAGE_SCRIPT).toContain(String.raw`/service\s*ok/i`);
+      expect(STATE_SCRIPT).not.toContain('setSettings');
+      expect(STATE_WAIT_MS).toBeGreaterThanOrEqual(60_000);
+    });
   });
 
   it('the app page tries to leave: each attempt is run, and the links the shell would open, the events fired and the address of the window are kept per attempt', async () => {
