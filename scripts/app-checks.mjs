@@ -295,6 +295,24 @@ export function leftoverProblems({ report, ex, port, standin, remaining, output 
   return problems;
 }
 
+/**
+ * The problems of the leftover run AT THE START: a stand-in that already holds the saved web port when the app starts is a leftover the shell must end before it steps around the
+ * port. Everything `leftoverProblems` asks (the stand-in gone, the shell's line, the window on the app signed in), and the SAVED port kept: the window is on `ex.origin` (the
+ * saved web port), and the settings file still names the saved web and worker ports (`settings` is `{ after, webPort, workerPort }`: the file's text after the start and the ports it was given): the shell did not step around the port and did not rewrite the file.
+ */
+export function startLeftoverProblems({ report, ex, port, standin, remaining, output, settings }) {
+  const problems = leftoverProblems({ report, ex, port, standin, remaining, output });
+  let after;
+  try {
+    after = JSON.parse(settings.after);
+  } catch {
+    after = undefined;
+  }
+  need(problems, after?.webPort === settings.webPort, 'the saved web port in desktop.json after the start', `${settings.webPort} (kept: the leftover was ended, the port not stepped around)`, json(after?.webPort));
+  need(problems, after?.workerPort === settings.workerPort, 'the saved worker port in desktop.json after the start', `${settings.workerPort}`, json(after?.workerPort));
+  return problems;
+}
+
 /** A folder's manifest (`path -> "size:mtimeMs"`) compared with another: what was added, removed or changed, as sentences (at most five named). */
 export function manifestProblems(before, after) {
   const problems = [];

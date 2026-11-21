@@ -241,6 +241,9 @@ function fakeWorld(fail = {}) {
   let clock = 0;
   let nextPid = 100;
   let live;
+  /** The pid of the stand-in made last, and how many were made. */
+  let standin = 0;
+  let standins = 0;
   const runs = new Map();
   let interrupted = false;
   const OWN = 1;
@@ -281,7 +284,12 @@ function fakeWorld(fail = {}) {
     build: () => { calls.push('build'); if (fail.build) throw new Error('build:desktop --dir exited 1'); return Promise.resolve(fail.buildText ?? "build-desktop: the layout is right (17 files, the shell's archive, the tools, no link)"); },
     prepare: () => { calls.push('prepare'); },
     setup: (name) => { const run = runPaths({ name, appDir: APP, webPort: 8123 + runs.size * 2, workerPort: 8124 + runs.size * 2, version: '1.19.0' }); runs.set(name, run); return run; },
-    start: (run) => { calls.push(`start ${run.name}`); return start(run); },
+    start: (run) => {
+      calls.push(`start ${run.name}`);
+      // A stand-in that already holds the port when the app starts is ended by the shell before it steps around the port.
+      if (run.name === 'leftover-start' && fail.standinSurvives !== true) remove([standin]);
+      return start(run);
+    },
     report: (run) => {
       if (fail.noReport) return undefined;
       if (run.name === 'impostor') {
@@ -334,15 +342,24 @@ function fakeWorld(fail = {}) {
     impostorListening: () => fail.impostorEnded !== true,
     startStandin: (run) => {
       calls.push('start standin');
-      procs.push({ pid: 777, ppid: 0, name: 'node.exe', started: '777' });
-      return Promise.resolve({ pid: 777, path: run.node });
+      standin = 777 + standins++;
+      procs.push({ pid: standin, ppid: 0, name: 'node.exe', started: String(standin) });
+      return Promise.resolve({ pid: standin, path: run.node });
+    },
+    holdStandin: () => {
+      calls.push('hold standin');
+      return Promise.resolve(fail.standinCannotHold !== true);
     },
     placeStandin: () => {
       calls.push('place standin');
-      if (fail.standinSurvives !== true) remove([777]);
+      if (fail.standinSurvives !== true) remove([standin]);
       return Promise.resolve(fail.standinLate !== true);
     },
-    appOutput: (run) => Promise.resolve(fail.noEndedLine === true ? 'nothing said' : `aim: ended a leftover AIM that held port ${run.webPort}: process 777 (${run.node})`),
+    readSettings: (run) => {
+      const moved = fail.portMoved === true && calls.includes(`start ${run.name}`);
+      return Promise.resolve(JSON.stringify({ webPort: run.webPort + (moved ? 2 : 0), workerPort: run.workerPort + (moved ? 2 : 0) }));
+    },
+    appOutput: (run) => Promise.resolve(fail.noEndedLine === true ? 'nothing said' : `aim: ended a leftover AIM that held port ${run.webPort}: process ${standin} (${run.node})`),
     stopStandin: () => { calls.push('stop standin'); },
     stopImpostor: () => { calls.push('stop impostor'); },
     makeReadOnly: () => { calls.push('read-only'); },
@@ -370,6 +387,7 @@ describe('runApp', () => {
       'start main', 'launch quit',
       'read-only', 'start read-only', 'launch quit', 'writable',
       'start impostor', 'launch quit',
+      'start standin', 'hold standin', 'start leftover-start', 'launch quit',
       'start standin', 'start leftover', 'place standin', 'launch quit',
       'stop impostor', 'stop standin', 'cleanup',
     ]);
@@ -651,6 +669,24 @@ describe('runApp', () => {
     const silent = fakeWorld({ noEndedLine: true });
     assert.equal(await runApp(silent.world), 1);
     assert.match(silent.logLines.find((l) => l.includes('FAILED at')), /the shell's own output: expected the line "aim: ended a leftover AIM that held port/);
+  });
+
+  it('the stand-in that holds the port BEFORE the start must be ended, the saved ports kept in desktop.json, and the shell must have said so', async () => {
+    const survives = fakeWorld({ standinSurvives: true });
+    assert.equal(await runApp(survives.world), 1);
+    assert.match(survives.logLines.find((l) => l.includes('FAILED at')), /leftover run at the start|the leftover AIM at the start:\n {2}- the leftover AIM \(process 777\)/);
+    const moved = fakeWorld({ portMoved: true });
+    assert.equal(await runApp(moved.world), 1);
+    assert.match(moved.logLines.find((l) => l.includes('FAILED at')), /the saved web port in desktop\.json after the start: expected \d+ \(kept: the leftover was ended, the port not stepped around\)/);
+    const silent = fakeWorld({ noEndedLine: true });
+    assert.equal(await runApp(silent.world), 1);
+    assert.match(silent.logLines.find((l) => l.includes('FAILED at')), /the leftover AIM at the start:\n {2}- the shell's own output: expected the line/);
+  });
+
+  it('is red when the stand-in cannot take the port before the start', async () => {
+    const cannot = fakeWorld({ standinCannotHold: true });
+    assert.equal(await runApp(cannot.world), 1);
+    assert.match(cannot.logLines.find((l) => l.includes('FAILED at')), /leftover run at the start: expected the stand-in to hold port \d+ before the app starts/);
   });
 
   it('stops the stand-in in the clean-up of a red run', async () => {

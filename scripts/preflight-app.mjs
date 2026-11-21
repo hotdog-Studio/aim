@@ -21,8 +21,10 @@
 //   5  an impostor that takes AIM's port after the shell's free check and answers the health route 200 (the hostile shape: it wants the window's proof): it gets no request with the header and no page (a request for the
 //      proof may reach it, a nonce and no secret), it is NOT ended, and the window shows the failed page that names the port, whichever of the proof and the web's end comes first,
 //      and the program that holds it.
-//   6  a leftover AIM on the port: a stand-in made from the app's own server Node, of this user, takes the port the same way with no lock held; the shell ends it,
-//      says so in its output, starts again once, and the window loads the app signed in.
+//   6  a leftover AIM on the port BEFORE the start: a stand-in made from the app's own server Node, of this user, already holds the saved web port with no lock held; the
+//      shell ends it before it steps around the port, says so in its output, keeps the saved port (desktop.json is not rewritten) and the window loads the app signed in.
+//   7  a leftover AIM on the port at RACE time: the same stand-in takes the port after the shell's free check and before the web binds; the shell ends it, says so, starts
+//      again once, and the window loads the app signed in.
 //
 // Every run ends with the app gone (`--quit`, or the kill of step 3) and nothing of it running under dist/desktop-smoke; the folder is removed at the start and
 // at the end, and on a red run the logs of every run are copied to dist/desktop-smoke-logs first (their path is printed). On Windows now; elsewhere one line
@@ -45,7 +47,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, QUIT_LOG, accountOf, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, leftoverProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, visitProblems, windowProblems,
+  processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, windowProblems,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
 import { appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, longClipArgs, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
@@ -118,6 +120,7 @@ const MAIN = 'main';
 const READ_ONLY = 'read-only';
 const IMPOSTOR = 'impostor';
 const LEFTOVER = 'leftover';
+const LEFTOVER_START = 'leftover-start';
 
 /** The environment variables the app under test never inherits: this checkout's AIM_ settings, and everything that makes an Electron program behave as something else. */
 const DROPPED = /^(AIM_|ELECTRON_|NODE_OPTIONS$|NODE_ENV$|HOSTNAME$|PORT$)/i;
@@ -207,7 +210,8 @@ export function stepFailure(step, problems) {
  *   launch(run, args, limitMs, extraEnv) -> { code, ms, output, timedOut }, runSmoke(run) -> exit code,
  *   makeLongClip(run), plugLongCard(run), removeLongCard(run), logSize(run), readLog(run, from), anonymousState(run), roamingEntries(run), fuses(run) -> [wire, options, expected], jobs(run), visit(run, paths), partFiles(run),
  *   placeImpostor(run) -> boolean, impostorRequests(), impostorListening(), ownName (the impostor's program: this script's Node), stopImpostor(),
- *   startStandin(run) -> { pid, path } (a stand-in made from the app's own server Node, waiting), placeStandin(run) -> boolean (it takes the web's port), appOutput(run) -> the app's own output,
+ *   startStandin(run) -> { pid, path } (a stand-in made from the app's own server Node, waiting), holdStandin(run) -> boolean (it takes the web's port now), placeStandin(run) -> boolean
+ *   (it takes the web's port after the shell's free check), readSettings(run) -> the text of desktop.json, appOutput(run) -> the app's own output,
  *   stopStandin(), makeReadOnly(), manifest(), restoreWritable(),
  *   leftovers() -> [{ pid, name, path }] of programs running under the smoke's folder, endProcess(pid), pathProblems(),
  *   keepLogs(), showLog(run), cleanup().
@@ -524,7 +528,34 @@ export async function runApp(deps) {
     await quitAndVerify(run, proc, 'impostor run: quit', ['start: stopped, exit']);
   }
 
-  /** A leftover AIM of the user's own on the web's port: the shell ends it, says so, and starts again. */
+  /** A leftover AIM of the user's own that holds the saved web port BEFORE the start: ended before the port is stepped around, the saved port kept, desktop.json not rewritten. */
+  async function requireLeftoverAtStart() {
+    const run = runOf(LEFTOVER_START);
+    d.removeReport(run);
+    const standin = await d.startStandin(run);
+    const identity = (await listed()).find((p) => p.pid === standin.pid);
+    check(identity !== undefined, `leftover run at the start: expected the stand-in (pid ${standin.pid}) to be listed as running, observed it is not`);
+    check(await d.holdStandin(run), `leftover run at the start: expected the stand-in to hold port ${run.webPort} before the app starts, observed it could not`);
+    d.log(`preflight:app: leftover run at the start: start (a stand-in, process ${standin.pid}, made from ${standin.path}, already holds port ${run.webPort})`);
+    run.logFrom = await d.logSize(run);
+    const proc = d.start(run);
+    open.add(proc);
+    let last;
+    const reached = await poll(async () => {
+      last = (await d.report(run)) ?? last;
+      return proc.result !== undefined || (last !== undefined && checkedOrFailed(last));
+    }, LIMITS.startMs);
+    check(proc.result === undefined, `leftover run at the start: the app ended: expected it to run, observed ${json(proc.result)}`);
+    check(reached && last !== undefined, `leftover run at the start: expected the app loaded signed in within ${seconds(LIMITS.startMs)}, observed ${stageOf(last)}`);
+    demand('leftover run at the start: the shell\'s file', last.errors);
+    const remaining = survivors([identity], await listed());
+    const settings = { after: await d.readSettings(run), webPort: run.webPort, workerPort: run.workerPort };
+    demand('the leftover AIM at the start', startLeftoverProblems({ report: last, ex: run.expect, port: run.webPort, standin, remaining, output: await d.appOutput(run), settings }));
+    d.log(`preflight:app: leftover run at the start: the shell ended the stand-in (process ${standin.pid}) that held port ${run.webPort} before it stepped around it, said so, kept the saved ports in desktop.json, and the window loaded ${last.page.url} signed in`);
+    await quitAndVerify(run, proc, 'leftover run at the start: quit');
+  }
+
+  /** A leftover AIM of the user's own on the web's port, taken at race time: the shell ends it, says so, and starts again. */
   async function requireLeftover() {
     const run = runOf(LEFTOVER);
     d.removeReport(run);
@@ -564,6 +595,7 @@ export async function runApp(deps) {
     await recoveredAfterKill(runOf(MAIN));
     await requireReadOnly();
     await requireImpostor();
+    await requireLeftoverAtStart();
     await requireLeftover();
     const left = await d.leftovers();
     demand('after the whole run', left.length === 0 ? [] : [`expected no program of ${SMOKE_DIR} running, observed ${json(programLines(left))}`]);
@@ -813,8 +845,8 @@ export async function createWorld({ argv, env = process.env }) {
   /** The stand-in of the leftover run: a child of the app's own server Node, waiting to be told to take the port. */
   let standin;
   // One pair of free ports for each run, all taken together so no two runs are given the same one (the shell reads its pair from its settings file).
-  const free = await freePorts(8);
-  const ports = { [MAIN]: [free[0], free[1]], [READ_ONLY]: [free[2], free[3]], [IMPOSTOR]: [free[4], free[5]], [LEFTOVER]: [free[6], free[7]] };
+  const free = await freePorts(10);
+  const ports = { [MAIN]: [free[0], free[1]], [READ_ONLY]: [free[2], free[3]], [IMPOSTOR]: [free[4], free[5]], [LEFTOVER]: [free[6], free[7]], [LEFTOVER_START]: [free[8], free[9]] };
   const apps = new Map();
   const outFds = new Set();
   for (const signal of ['SIGINT', 'SIGBREAK', 'SIGTERM']) {
@@ -1033,6 +1065,8 @@ export async function createWorld({ argv, env = process.env }) {
       await standin.ready;
       return { pid: standin.pid, path: run.node };
     },
+    holdStandin: () => standin.listen(LIMITS.standinMs),
+    readSettings: (run) => (existsSync(run.settingsFile) ? readFileSync(run.settingsFile, 'utf8') : ''),
     async placeStandin(run) {
       const end = Date.now() + LIMITS.impostorMs;
       while (!existsSync(run.logFile)) {

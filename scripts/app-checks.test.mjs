@@ -6,7 +6,7 @@ import { createBridge } from '../apps/desktop/src/bridge.ts';
 import { SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, leftoverProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, leftoverProblems, logProblems, manifestProblems, navigationProblems, pathProblems, startLeftoverProblems,
   processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, visitProblems, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -413,6 +413,32 @@ describe('leftoverProblems', () => {
     r.page.bridge.keys = ['getSettings'];
     r.page.hasRequire = true;
     assert.equal(check({ report: r }).length, 3);
+  });
+});
+
+describe('startLeftoverProblems', () => {
+  const STANDIN = { pid: 5150, path: String.raw`C:\ws\dist\desktop-smoke\José Müller app\resources\aim\node\node.exe` };
+  const LINE = `aim: ended a leftover AIM that held port 8123: process 5150 (${STANDIN.path})`;
+  const report = () => ({ ...goodReport(), loads: ['file:///C:/x/starting.html', `${ORIGIN}/`] });
+  const kept = JSON.stringify({ webPort: 8123, workerPort: 8124 });
+  const check = (over = {}) =>
+    startLeftoverProblems({ report: report(), ex: EX, port: 8123, standin: STANDIN, remaining: [], output: LINE, settings: { after: kept, webPort: 8123, workerPort: 8124 }, ...over });
+
+  it('has nothing to say when the stand-in was ended, the shell said so, the window is on the saved port and desktop.json still names the saved ports', () => {
+    assert.deepEqual(check(), []);
+  });
+
+  it('names a saved port that moved: the shell stepped around the port instead of ending the leftover', () => {
+    const moved = JSON.stringify({ webPort: 8125, workerPort: 8126 });
+    const problems = check({ settings: { after: moved, webPort: 8123, workerPort: 8124 } });
+    assert.match(problems[0], /the saved web port in desktop\.json after the start: expected 8123 \(kept/);
+    assert.match(problems[1], /the saved worker port in desktop\.json after the start: expected 8124, observed 8126/);
+  });
+
+  it('names a settings file that cannot be read, and everything the race-time judge names too', () => {
+    assert.equal(check({ settings: { after: '', webPort: 8123, workerPort: 8124 } }).length, 2);
+    assert.match(check({ remaining: [{ pid: 5150, name: 'node.exe' }] })[0], /the leftover AIM \(process 5150\) that held port 8123: expected ended by the shell/);
+    assert.match(check({ output: '' })[0], /the shell's own output: expected the line/);
   });
 });
 
