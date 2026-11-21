@@ -367,6 +367,38 @@ describe('a start that fails on the proof is looked into the same way (a holder 
 });
 
 describe('what holds the port is named as it is NOW, and a later page never takes the place of the port page', () => {
+  it('a look after the supervisor\'s exit that FAILS is logged and keeps the first list: that list is judged and named', async () => {
+    const holders = fakeHolders({ own: false, thisInstall: true });
+    holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+    holders.find.mockImplementation(() => Promise.reject(new Error('netstat failed')));
+    const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
+    await finishFirst();
+    expect(h.log).toHaveBeenCalledWith(expect.objectContaining({ message: 'netstat failed' }));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [LEFTOVER]));
+  });
+
+  it('when the end answers false (the holder changed, was adopted, or the end was denied) the page names what holds the port NOW, not the holder that was judged', async () => {
+    const holders = fakeHolders({ own: true, ended: false });
+    holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+    holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+    holders.find.mockImplementation(() => Promise.resolve([PYTHON]));
+    const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
+    await finishFirst();
+    expect(holders.end).toHaveBeenCalledWith([LEFTOVER]);
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
+    expect(reasons(h).at(-1)).not.toContain('4321');
+  });
+
+  it('and when that look fails, the judged holder is what is named', async () => {
+    const holders = fakeHolders({ own: true, ended: false });
+    holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+    holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+    holders.find.mockImplementation(() => Promise.reject(new Error('netstat failed')));
+    const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
+    await finishFirst();
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [LEFTOVER]));
+  });
+
   it('after the wait, a port that is still taken names what holds it then, not the holder that was ended', async () => {
     const holders = fakeHolders({ own: true });
     holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));

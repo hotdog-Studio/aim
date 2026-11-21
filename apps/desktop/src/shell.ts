@@ -32,6 +32,7 @@ import { createAutostartFollow } from './autostart-follow.ts';
 import { createPageSide } from './page-side.ts';
 import type { PortHolder, PortHolders } from './port-holder.ts';
 import { choosePorts } from './ports.ts';
+import type { PortPair } from './ports.ts';
 import { ProofError, proofMatches } from './proof.ts';
 import { createQuitFlow } from './quit-flow.ts';
 import { isQuitRequest } from './quit-request.ts';
@@ -289,20 +290,29 @@ export function createShell(deps: ShellDeps): Shell {
     }
   }
 
-  /** This start is the one under way: no start again has replaced it, and it has not failed or been stopped. */
-  const live = (id: number): boolean => id === attemptId && state === 'starting';
-
-  async function launch(shown: ShellWindow, id: number): Promise<void> {
-    const saved = await store.read();
-    await autostart.reconcile(saved);
+  /**
+   * The ports this start uses: a leftover AIM that holds the saved web port is ended first (`endLeftoverAtStart`), then `choosePorts` takes the saved pair when it is free, else the next
+   * one, which is remembered in desktop.json. Undefined when a stop was asked for meanwhile (the caller quits).
+   */
+  async function portsForStart(saved: PortPair): Promise<(PortPair & { changed: boolean }) | undefined> {
     if (state === 'starting') await endLeftoverAtStart(saved.webPort);
     const ports = state === 'stopping' ? undefined : await choosePorts(saved, deps.isPortFree);
     if (ports?.changed === true) {
       // The pair is remembered (the web's address is the page's origin). A file that cannot be written does not stop the start.
       await store.update({ webPort: ports.webPort, workerPort: ports.workerPort }).catch(() => undefined);
     }
+    return state === 'stopping' ? undefined : ports;
+  }
+
+  /** This start is the one under way: no start again has replaced it, and it has not failed or been stopped. */
+  const live = (id: number): boolean => id === attemptId && state === 'starting';
+
+  async function launch(shown: ShellWindow, id: number): Promise<void> {
+    const saved = await store.read();
+    await autostart.reconcile(saved);
+    const ports = await portsForStart(saved);
     // A stop asked for before the server exists: there is nothing to wait for, so the app quits.
-    if (ports === undefined || state === 'stopping') {
+    if (ports === undefined) {
       finish();
       return;
     }
@@ -452,14 +462,23 @@ export function createShell(deps: ShellDeps): Shell {
     return { holders, port, server, mine: () => id === attemptId && state === 'failed' };
   }
 
-  /** Who listens on the port now; undefined when the platform cannot say, and an empty list when the table cannot be read (the failure is logged): then nothing is known to name. */
-  async function holdersNow(look: PortLook): Promise<PortHolder[] | undefined> {
+  /** What a look at the port answered: the holders (undefined: the platform cannot say who holds a port), or that the table could not be read (the failure was logged). */
+  type PortRead = { read: true; holders: PortHolder[] | undefined } | { read: false };
+
+  /** Looks at who listens on the port now. A look that fails is logged and answers `read: false`, so each caller keeps what it knew before. */
+  async function readPort(look: PortLook): Promise<PortRead> {
     try {
-      return await look.holders.find(look.port);
+      return { read: true, holders: await look.holders.find(look.port) };
     } catch (error) {
       deps.log(error);
-      return [];
+      return { read: false };
     }
+  }
+
+  /** Names what holds the port NOW (a fresh look); when the look fails, `known` is what is named. */
+  async function nameHoldersNow(look: PortLook, known: PortHolder[]): Promise<void> {
+    const now = await readPort(look);
+    await showPortTaken(look.port, now.read ? (now.holders ?? []) : known);
   }
 
   /**
@@ -470,8 +489,9 @@ export function createShell(deps: ShellDeps): Shell {
   async function lookIntoPort(id: number): Promise<void> {
     const look = portLookOf(id);
     if (look === undefined) return;
-    const found = await holdersNow(look);
-    if (!look.mine()) return;
+    const first = await readPort(look);
+    if (!look.mine() || !first.read) return;
+    const found = first.holders;
     if (found === undefined) {
       // This platform cannot name a holder: the port is named when something holds it.
       if (!(await deps.isPortFree(look.port)) && look.mine()) await showPortTaken(look.port, undefined);
@@ -490,7 +510,8 @@ export function createShell(deps: ShellDeps): Shell {
   async function afterExit(look: PortLook, first: PortHolder[]): Promise<void> {
     await look.server.exited;
     if (!look.mine()) return;
-    const now = (await holdersNow(look)) ?? first;
+    const again = await readPort(look);
+    const now = (again.read ? again.holders : undefined) ?? first;
     if (!look.mine() || now.length === 0) return;
     if (leftoverEnded || !look.holders.looksOwn(now) || (await look.holders.lockHeld())) {
       if (look.mine()) await showPortTaken(look.port, now);
@@ -502,14 +523,14 @@ export function createShell(deps: ShellDeps): Shell {
   /** Ends the holders, says so, waits for the port, and starts again; whatever does not work is the page that names what holds the port NOW (not the holder that was ended). */
   async function endAndRestart(look: PortLook, holders: PortHolder[]): Promise<void> {
     if (!(await look.holders.end(holders))) {
-      await showPortTaken(look.port, holders);
+      await nameHoldersNow(look, holders);
       return;
     }
     leftoverEnded = true;
     deps.note?.(endedLine(look.port, holders));
     const free = await portFreed(look.port);
     if (!look.mine()) return;
-    if (!free || !startAgain()) await showPortTaken(look.port, (await holdersNow(look)) ?? []);
+    if (!free || !startAgain()) await nameHoldersNow(look, holders);
   }
 
   /** The line the shell's log says when it ended a leftover. */
