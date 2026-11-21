@@ -18,7 +18,7 @@ const exited70 = (): ServerStartError => new ServerStartError('exited', 'AIM sto
 function fakeHolders(over: { found?: PortHolder[]; unnamed?: boolean; findFails?: Error; own?: boolean; thisInstall?: boolean; lock?: boolean; ended?: boolean } = {}) {
   const found = over.unnamed === true ? undefined : (over.found ?? [LEFTOVER]);
   const find = vi.fn<PortHolders['find']>(() => (over.findFails === undefined ? Promise.resolve(found) : Promise.reject(over.findFails)));
-  const looksOwn = vi.fn<PortHolders['looksOwn']>(() => over.own ?? true);
+  const looksOwn = vi.fn<PortHolders['looksOwn']>((holders) => holders.length > 0 && (over.own ?? true));
   const ofThisInstall = vi.fn<PortHolders['ofThisInstall']>(() => over.thisInstall ?? over.own ?? true);
   const lockHeld = vi.fn<PortHolders['lockHeld']>(() => Promise.resolve(over.lock ?? false));
   const end = vi.fn<PortHolders['end']>(() => Promise.resolve(over.ended ?? true));
@@ -229,6 +229,8 @@ describe('a leftover AIM of the user\'s own is ended, and the start goes on once
     const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders, rearmRefused: true });
     await finishFirst();
     expect(h.startServer).toHaveBeenCalledTimes(1);
+    expect(h.window.canRearm).toHaveBeenCalled();
+    expect(h.window.rearm).not.toHaveBeenCalled();
     expect(reasons(h).at(-1)).toBe(portTakenText(8000, [LEFTOVER]));
   });
 
@@ -361,5 +363,184 @@ describe('a start that fails on the proof is looked into the same way (a holder 
     await flush();
     expect(holders.find).not.toHaveBeenCalled();
     expect(reasons(h).at(-1)).toBe(PROOF_NO_ANSWER_TEXT);
+  });
+});
+
+describe('what holds the port is named as it is NOW, and a later page never takes the place of the port page', () => {
+  it('after the wait, a port that is still taken names what holds it then, not the holder that was ended', async () => {
+    const holders = fakeHolders({ own: true });
+    holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+    holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+    holders.find.mockImplementation(() => Promise.resolve([PYTHON]));
+    const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
+    vi.mocked(h.deps.isPortFree).mockResolvedValue(false);
+    await finishFirst();
+    for (let round = 0; round < 80 && reasons(h).at(-1) !== portTakenText(8000, [PYTHON]); round++) {
+      for (const pause of h.sleeps.splice(0)) pause.end();
+      await flush(); // NOSONAR S9382: one pause of the fake clock at a time
+    }
+    expect(holders.end).toHaveBeenCalledWith([LEFTOVER]);
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
+    expect(reasons(h).at(-1)).not.toContain('4321');
+  });
+
+  it('a window that cannot begin again names what holds the port then, too', async () => {
+    const holders = fakeHolders({ own: true });
+    holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+    holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+    holders.find.mockImplementation(() => Promise.resolve([PYTHON]));
+    const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders, rearmRefused: true });
+    await finishFirst();
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
+  });
+
+  it('a holder that is of this install is named only after the shell\'s own supervisor has gone: what the first look saw may have been that supervisor\'s own web, still ending', async () => {
+    const holders = fakeHolders({ own: false, thisInstall: true });
+    holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER, PYTHON]));
+    holders.find.mockImplementation(() => Promise.resolve([PYTHON]));
+    const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
+    expect(reasons(h).every((reason) => reason === WEB_ENDED_TEXT)).toBe(true);
+    await finishFirst();
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
+    expect(reasons(h).at(-1)).not.toContain('4321');
+  });
+
+  it('a holder that cannot be of this install is named at once, without waiting for the supervisor', async () => {
+    const holders = fakeHolders({ own: false, thisInstall: false, found: [PYTHON] });
+    const { h } = await webEndsDuringStart({ portHolders: holders.holders });
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
+  });
+
+  it('a generic page whose log is still being read when the port page is written never replaces it: the port page is the later, more specific failure, and is written last', async () => {
+    const holders = fakeHolders({ found: [PYTHON], own: false, thisInstall: false });
+    const gate = Promise.withResolvers<string[]>();
+    const h = harness({ portHolders: holders.holders, log: ['the last line'] });
+    const started = h.shell.start();
+    await flush();
+    vi.mocked(h.deps.readLog).mockImplementationOnce(() => gate.promise);
+    h.say(WEB_ENDED);
+    await flush();
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
+    const written = h.window.showFailure.mock.calls.length;
+    gate.resolve(['late']);
+    await flush();
+    expect(h.window.showFailure.mock.calls).toHaveLength(written);
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
+    h.server.fail(exited70());
+    await started;
+    await flush();
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
+  });
+});
+
+/** A start whose saved web port is held when the shell begins: `taken` says whether it still is (the fake holders' end frees it). */
+function startWithHeldPort(options: Options, holders: ReturnType<typeof fakeHolders>, state: { taken: boolean }) {
+  const h = harness({ portHolders: holders.holders, ...options });
+  vi.mocked(h.deps.isPortFree).mockImplementation((port: number) => Promise.resolve(!(state.taken && port === 8000)));
+  return h;
+}
+
+describe('at the start, before the shell steps around a taken saved port (the web port): an own leftover is ended and the saved port kept', () => {
+  it('ends it, says so, waits for the port, and keeps the SAVED port: desktop.json is not rewritten and the server is started on it', async () => {
+    const holders = fakeHolders({ own: true });
+    const state = { taken: true };
+    holders.end.mockImplementation(() => {
+      state.taken = false;
+      return Promise.resolve(true);
+    });
+    const h = startWithHeldPort({}, holders, state);
+    const started = h.shell.start();
+    await flush();
+    expect(holders.find).toHaveBeenCalledWith(8000);
+    expect(holders.lockHeld).toHaveBeenCalledTimes(1);
+    expect(holders.end).toHaveBeenCalledWith([LEFTOVER]);
+    expect(h.note).toHaveBeenCalledTimes(1);
+    expect(h.note.mock.calls[0]?.[0]).toContain('process 4321');
+    expect(h.note.mock.calls[0]?.[0]).toContain('8000');
+    expect(h.serverDeps().webPort).toBe(8000);
+    expect(h.writeSettings).not.toHaveBeenCalled();
+    expect(h.file().webPort).toBe(8000);
+    h.server.up();
+    await started;
+    await flush();
+    expect(h.shell.state()).toBe('running');
+    expect(h.window.loadApp).toHaveBeenCalledWith('http://127.0.0.1:8000');
+  });
+
+  it('asks about the port only when it is taken: a free port starts no look at all', async () => {
+    const holders = fakeHolders({ own: true });
+    const h = startWithHeldPort({}, holders, { taken: false });
+    const started = h.shell.start();
+    await flush();
+    h.server.up();
+    await started;
+    expect(holders.find).not.toHaveBeenCalled();
+  });
+
+  it('any other holder is stepped around EXACTLY as before: the next pair, written to desktop.json, nothing ended, nothing said', async () => {
+    const holders = fakeHolders({ found: [PYTHON], own: false });
+    const h = startWithHeldPort({}, holders, { taken: true });
+    const started = h.shell.start();
+    await flush();
+    expect(holders.end).not.toHaveBeenCalled();
+    expect(h.note).not.toHaveBeenCalled();
+    expect(h.serverDeps().webPort).toBe(8002);
+    expect(h.file().webPort).toBe(8002);
+    h.server.up();
+    await started;
+  });
+
+  it('a leftover while a live AIM holds the config lock, one whose end fails, an unreadable table and a platform that cannot name the holder are all stepped around', async () => {
+    const cases: Array<[string, ReturnType<typeof fakeHolders>, Options]> = [
+      ['the lock is held', fakeHolders({ own: true, lock: true }), {}],
+      ['the end fails', fakeHolders({ own: true, ended: false }), {}],
+      ['the table cannot be read', fakeHolders({ findFails: new Error('netstat failed') }), {}],
+      ['nobody is found', fakeHolders({ found: [] }), {}],
+      ['the platform cannot name a holder', fakeHolders({ unnamed: true }), { platform: 'linux' }],
+    ];
+    for (const [what, holders, options] of cases) {
+      const h = startWithHeldPort(options, holders, { taken: true });
+      const started = h.shell.start();
+      await flush(); // NOSONAR S9382: one shell at a time
+      expect(h.startServer, what).toHaveBeenCalled();
+      expect(h.serverDeps().webPort, what).toBe(8002);
+      expect(h.note, what).not.toHaveBeenCalled();
+      h.server.up();
+      await started; // NOSONAR S9382: as above
+    }
+  });
+
+  it('a port that is still taken after the bounded wait is stepped around, and the end is not tried twice', async () => {
+    const holders = fakeHolders({ own: true });
+    const h = startWithHeldPort({}, holders, { taken: true });
+    const started = h.shell.start();
+    for (let round = 0; round < 80 && h.startServer.mock.calls.length === 0; round++) {
+      await flush(); // NOSONAR S9382: one pause of the fake clock at a time
+      for (const pause of h.sleeps.splice(0)) pause.end();
+    }
+    expect(holders.end).toHaveBeenCalledTimes(1);
+    expect(h.serverDeps().webPort).toBe(8002);
+    h.server.up();
+    await started;
+  });
+
+  it('ends one leftover in a run, whichever place finds it: after one ended at the start, a web that ends later only names the holder', async () => {
+    const holders = fakeHolders({ own: true });
+    const state = { taken: true };
+    holders.end.mockImplementation(() => {
+      state.taken = false;
+      return Promise.resolve(true);
+    });
+    const h = startWithHeldPort({}, holders, state);
+    const started = h.shell.start();
+    await flush();
+    expect(holders.end).toHaveBeenCalledTimes(1);
+    h.say(WEB_ENDED);
+    await flush();
+    h.server.fail(exited70());
+    await started;
+    await flush();
+    expect(holders.end).toHaveBeenCalledTimes(1);
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [LEFTOVER]));
   });
 });

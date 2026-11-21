@@ -80,6 +80,11 @@ export function createShell(deps: ShellDeps): Shell {
   let lookedInto: number | undefined;
   /** A leftover AIM was ended in this run: the shell does not end another, and the start went on once. */
   let leftoverEnded = false;
+  /**
+   * The page that names the port has been asked for in this start. It is the later and more specific cause of a failure, so a page of an earlier, more general cause (the web's
+   * end, a proof, an exit code) whose log was still being read when it was asked for is never written after it: `present` drops it.
+   */
+  let portPageAsked = false;
 
   /** The one chain every change of the settings file goes through, the page's among them; it remembers the document for the menu's check marks (`settings-store.ts`). */
   const store = createSettingsStore({
@@ -269,9 +274,10 @@ export function createShell(deps: ShellDeps): Shell {
    * Shows the failed page with the log's last lines, unless a stop or a close has moved on while the log was read. When the page cannot be
    * shown (there is no window, or it is gone) a message box says the reason, and the app quits if no server lives.
    */
-  async function present(heading: string, reason: string): Promise<void> {
+  async function present(heading: string, reason: string, specific = false): Promise<void> {
     const log = await logLines();
     if (state !== 'failed') return;
+    if (!specific && portPageAsked) return;
     try {
       if (window === undefined) throw new Error('there is no window');
       window.showFailure({ heading, reason, log });
@@ -289,6 +295,7 @@ export function createShell(deps: ShellDeps): Shell {
   async function launch(shown: ShellWindow, id: number): Promise<void> {
     const saved = await store.read();
     await autostart.reconcile(saved);
+    if (state === 'starting') await endLeftoverAtStart(saved.webPort);
     const ports = state === 'stopping' ? undefined : await choosePorts(saved, deps.isPortFree);
     if (ports?.changed === true) {
       // The pair is remembered (the web's address is the page's origin). A file that cannot be written does not stop the start.
@@ -390,9 +397,10 @@ export function createShell(deps: ShellDeps): Shell {
 
   /** The failed page for a port that another program holds: the port, the program when it is known, and what to do. */
   async function showPortTaken(port: number, holders: readonly PortHolder[] | undefined): Promise<void> {
+    portPageAsked = true;
     failedHeading = FAILED_HEADING;
     traySide.refresh();
-    await present(FAILED_HEADING, portTakenText(port, holders));
+    await present(FAILED_HEADING, portTakenText(port, holders), true);
   }
 
   /** True when the port is free, looked at every `PORT_FREE_POLL_MS` for at most `PORT_FREE_WAIT_MS`. */
@@ -409,7 +417,11 @@ export function createShell(deps: ShellDeps): Shell {
    * window that was never secured can be). False when the window cannot begin again, and nothing is changed then.
    */
   function startAgain(): boolean {
-    if (window === undefined || !window.rearm() || !trust.rearm()) return false;
+    // Both are asked first, and neither is reset unless both can be: a window reset while the shell is not would disagree about whether the web may be trusted.
+    if (window === undefined || !window.canRearm() || !trust.canRearm()) return false;
+    window.rearm();
+    trust.rearm();
+    portPageAsked = false;
     attemptId += 1;
     handle = undefined;
     alive = false;
@@ -422,18 +434,96 @@ export function createShell(deps: ShellDeps): Shell {
     return true;
   }
 
-  /**
-   * The web ended before AIM was ever ready, or a program on its port gave the wrong proof: who holds the port? Nothing is sent to the holder by this look. A program that is not provably a leftover AIM of this user (this
-   * install's server Node, this account, no live AIM holding the config lock) is never ended: the page names the port and the program. Nobody on the port: the page of the
-   * web's end stays. A leftover is ended once (`endLeftover`).
-   */
-  async function lookIntoPort(id: number): Promise<void> {
+  /** What one look at the port needs, given once: the reader, the port, the supervisor of this start and whether the start is still the one failed (no stop, no start again). */
+  interface PortLook {
+    holders: PortHolders;
+    port: number;
+    server: ServerHandle;
+    mine: () => boolean;
+  }
+
+  /** The context of a look at the port for start `id`, or undefined when there is nothing to look with, or this start was looked into already. */
+  function portLookOf(id: number): PortLook | undefined {
     const holders = deps.portHolders;
     const port = startedPort;
     const server = handle;
-    if (holders === undefined || port === undefined || server === undefined || lookedInto === id) return;
+    if (holders === undefined || port === undefined || server === undefined || lookedInto === id) return undefined;
     lookedInto = id;
-    const mine = (): boolean => id === attemptId && state === 'failed';
+    return { holders, port, server, mine: () => id === attemptId && state === 'failed' };
+  }
+
+  /** Who listens on the port now; undefined when the platform cannot say, and an empty list when the table cannot be read (the failure is logged): then nothing is known to name. */
+  async function holdersNow(look: PortLook): Promise<PortHolder[] | undefined> {
+    try {
+      return await look.holders.find(look.port);
+    } catch (error) {
+      deps.log(error);
+      return [];
+    }
+  }
+
+  /**
+   * The web ended before AIM was ever ready, or a program on its port gave the wrong proof: who holds the port? Nothing is sent to the holder by this look. A holder that cannot
+   * be of this install is a stranger and is named at once. One that is of this install may be the supervisor's own web, still ending, or a leftover: it is judged after the
+   * shell's own supervisor has gone (`afterExit`). Nobody on the port, or a table that cannot be read: the page of the web's end stays.
+   */
+  async function lookIntoPort(id: number): Promise<void> {
+    const look = portLookOf(id);
+    if (look === undefined) return;
+    const found = await holdersNow(look);
+    if (!look.mine()) return;
+    if (found === undefined) {
+      // This platform cannot name a holder: the port is named when something holds it.
+      if (!(await deps.isPortFree(look.port)) && look.mine()) await showPortTaken(look.port, undefined);
+      return;
+    }
+    if (found.length === 0) return;
+    if (look.holders.ofThisInstall(found)) await afterExit(look, found);
+    else await showPortTaken(look.port, found);
+  }
+
+  /**
+   * After the shell's own supervisor (and with it its worker, which holds the lock) has gone, the port is looked at AGAIN and what still holds it is judged again: a stranger, a
+   * second leftover after one was ended, or a live AIM holding the config lock means the page that names the port and the program; an own orphan is ended and the start goes on.
+   * A look that fails keeps the first list. A stop or a close meanwhile ends the matter.
+   */
+  async function afterExit(look: PortLook, first: PortHolder[]): Promise<void> {
+    await look.server.exited;
+    if (!look.mine()) return;
+    const now = (await holdersNow(look)) ?? first;
+    if (!look.mine() || now.length === 0) return;
+    if (leftoverEnded || !look.holders.looksOwn(now) || (await look.holders.lockHeld())) {
+      if (look.mine()) await showPortTaken(look.port, now);
+      return;
+    }
+    if (look.mine()) await endAndRestart(look, now);
+  }
+
+  /** Ends the holders, says so, waits for the port, and starts again; whatever does not work is the page that names what holds the port NOW (not the holder that was ended). */
+  async function endAndRestart(look: PortLook, holders: PortHolder[]): Promise<void> {
+    if (!(await look.holders.end(holders))) {
+      await showPortTaken(look.port, holders);
+      return;
+    }
+    leftoverEnded = true;
+    deps.note?.(endedLine(look.port, holders));
+    const free = await portFreed(look.port);
+    if (!look.mine()) return;
+    if (!free || !startAgain()) await showPortTaken(look.port, (await holdersNow(look)) ?? []);
+  }
+
+  /** The line the shell's log says when it ended a leftover. */
+  const endedLine = (port: number, holders: readonly PortHolder[]): string => `aim: ended a leftover AIM that held port ${port}: ${holders.map((holder) => endedHolder(holder)).join(', ')}`;
+
+  /**
+   * AT THE START, before `choosePorts` steps around a saved web port that is taken: when what holds it is provably a leftover AIM of this user (the same tests as after a failed
+   * start: this install's server Node, this account, an orphan, no live lock), it is ended, the bounded wait for the port runs, and the SAVED port is used, so desktop.json is not
+   * rewritten. Any other holder, an unreadable table, a platform that cannot name the holder: nothing is changed, and `choosePorts` steps around as it always did. Nothing is
+   * sent to the holder, and a leftover is ended once in a run, here or later.
+   */
+  async function endLeftoverAtStart(port: number): Promise<void> {
+    const holders = deps.portHolders;
+    if (holders === undefined || leftoverEnded || (await deps.isPortFree(port))) return;
     let found: PortHolder[] | undefined;
     try {
       found = await holders.find(port);
@@ -441,58 +531,10 @@ export function createShell(deps: ShellDeps): Shell {
       deps.log(error);
       return;
     }
-    if (!mine()) return;
-    if (found === undefined) {
-      // This platform cannot name a holder: the port is named when something holds it.
-      if (!(await deps.isPortFree(port)) && mine()) await showPortTaken(port, undefined);
-      return;
-    }
-    if (found.length === 0) return;
-    if (leftoverEnded || !holders.looksOwn(found)) {
-      await showPortTaken(port, found);
-      return;
-    }
-    await endLeftover({ holders, port, found, server, mine });
-  }
-
-  /**
-   * After the shell's own supervisor has gone, who holds the port NOW. What the first look saw may have been that supervisor's own web, which was ending (a start that failed on the
-   * proof leaves it running until its stop is done), and only what is still there afterwards is a stranger or a leftover. A look that fails keeps the first list.
-   */
-  async function holdersAfterExit(holders: PortHolders, port: number, first: PortHolder[]): Promise<PortHolder[]> {
-    try {
-      return (await holders.find(port)) ?? [];
-    } catch (error) {
-      deps.log(error);
-      return first;
-    }
-  }
-
-  /**
-   * The holders' program and account are this install's server Node and this user's. Once the shell's own supervisor (and with it its worker, which holds the lock) has gone, the
-   * port is looked at again, and what still holds it is judged again: foreign, or a live AIM holding the config lock, means the page that names the port and the program. Otherwise
-   * the holders are ended, with their trees and after being read once more, the log says so, and when the port is free the start goes on, once. A stop or a close meanwhile ends the matter.
-   */
-  async function endLeftover(given: { holders: PortHolders; port: number; found: PortHolder[]; server: ServerHandle; mine: () => boolean }): Promise<void> {
-    const { holders, port, server, mine } = given;
-    await server.exited;
-    if (!mine()) return;
-    const now = await holdersAfterExit(holders, port, given.found);
-    if (!mine() || now.length === 0) return;
-    if (!holders.looksOwn(now) || (await holders.lockHeld())) {
-      if (mine()) await showPortTaken(port, now);
-      return;
-    }
-    if (!mine()) return;
-    if (!(await holders.end(now))) {
-      if (mine()) await showPortTaken(port, now);
-      return;
-    }
+    if (found === undefined || !holders.looksOwn(found) || (await holders.lockHeld()) || !(await holders.end(found))) return;
     leftoverEnded = true;
-    deps.note?.(`aim: ended a leftover AIM that held port ${port}: ${now.map((holder) => endedHolder(holder)).join(', ')}`);
-    const free = await portFreed(port);
-    if (!mine()) return;
-    if (!free || !startAgain()) await showPortTaken(port, now);
+    deps.note?.(endedLine(port, found));
+    await portFreed(port);
   }
 
   /** One start's attempt: it succeeds in `running`, or fails with a page. */

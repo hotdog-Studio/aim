@@ -72,6 +72,8 @@ export interface ShellWindow {
    * web's end threw is taken back. True when it was; false when the window was ever secured, which is the one case with no way back (nothing is changed then).
    */
   rearm: () => boolean;
+  /** Whether `rearm` would work, asked WITHOUT changing anything: the shell asks the window and its own trust first and resets neither unless both can be (a window reset and a shell that is not would disagree). */
+  canRearm: () => boolean;
 }
 
 export interface ShellDeps {

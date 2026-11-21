@@ -425,6 +425,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       if (target.origin === origin) load(target.href);
     },
     distrust: trust.distrust,
+    canRearm: () => !secured,
     rearm: () => {
       if (secured) return false;
       trust.reset();

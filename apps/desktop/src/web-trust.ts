@@ -70,6 +70,8 @@ export interface WebTrust {
    * true when it was taken back, false when it was not (an origin was trusted once, and there is no way back from that).
    */
   rearm: () => boolean;
+  /** Whether `rearm` would work, asked without changing anything. */
+  canRearm: () => boolean;
 }
 
 export function createWebTrust(deps: WebTrustDeps): WebTrust {
@@ -153,6 +155,7 @@ export function createWebTrust(deps: WebTrustDeps): WebTrust {
       everTrusted = true;
       appOrigin = origin;
     },
+    canRearm: () => !everTrusted,
     rearm: () => {
       if (everTrusted) return false;
       distrusted = false;

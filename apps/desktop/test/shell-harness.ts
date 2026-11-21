@@ -88,7 +88,7 @@ export interface Options {
   hostName?: string;
   /** The shell is given the port holders' reader; default: none. */
   portHolders?: PortHolders;
-  /** The window refuses to begin again (it was secured): what `rearm` answers. Default: it agrees. */
+  /** The window refuses to begin again (it was secured): what `canRearm` answers. Default: it agrees. */
   rearmRefused?: boolean;
 }
 
@@ -139,9 +139,10 @@ export function harness(options: Options = {}) {
       return question.promise;
     }),
     distrust: vi.fn(() => events.push('distrust')),
+    canRearm: vi.fn(() => options.rearmRefused !== true),
     rearm: vi.fn(() => {
       events.push('rearm');
-      return options.rearmRefused !== true;
+      return true;
     }),
   } satisfies ShellWindow;
   let handlers: WindowHandlers | undefined;

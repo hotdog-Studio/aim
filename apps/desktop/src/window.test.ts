@@ -914,6 +914,18 @@ describe('a web that is no longer trusted (design 6.7: the web ended, or a stop 
     await expect(w.registered.get(CHANNELS.getSettings)?.(own)).resolves.toEqual(DEFAULT_SETTINGS);
   });
 
+  it('canRearm says so before anything is reset: yes until the window is secured, never after, and asking changes nothing', () => {
+    const w = shellWindow();
+    w.shell.distrust();
+    expect(w.shell.canRearm()).toBe(true);
+    expect(w.shell.canRearm()).toBe(true);
+    w.shell.loadApp(ORIGIN);
+    expect(w.loaded).toEqual([]);
+    const secured = shellWindow();
+    secured.shell.secure(ORIGIN, SECRET);
+    expect(secured.shell.canRearm()).toBe(false);
+  });
+
   it('rearm: a window that was ever secured has no way back: the distrust stays, whatever is asked', async () => {
     const w = shellWindow();
     w.shell.secure(ORIGIN, SECRET);
