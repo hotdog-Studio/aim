@@ -7,6 +7,9 @@ import { SettingsReadError } from './settings.ts';
 export const STARTING_HEADING = 'Starting AIM…';
 export const STARTING_DETAIL = 'The first start takes a little longer: AIM is preparing its database.';
 
+/** What the starting page says while an earlier run of AIM is still stopping and holds the config folder (`previous-run.ts`). */
+export const PREVIOUS_RUN_DETAIL = 'AIM is waiting for its previous run to finish stopping. This can take up to a minute; AIM starts by itself when it is done.';
+
 export const STOPPING_HEADING = 'Stopping AIM…';
 export const STOPPING_DETAIL = 'AIM is finishing what it is doing. An import that is running is ended in order, which can take up to half a minute. This window closes by itself.';
 

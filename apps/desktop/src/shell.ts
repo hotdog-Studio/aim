@@ -32,6 +32,7 @@ import { createAutostartFollow } from './autostart-follow.ts';
 import { createPageSide } from './page-side.ts';
 import type { PortHolder, PortHolders } from './port-holder.ts';
 import { choosePorts } from './ports.ts';
+import { waitForPreviousRun } from './previous-run.ts';
 import type { PortPair } from './ports.ts';
 import { ProofError, proofMatches } from './proof.ts';
 import { createQuitFlow } from './quit-flow.ts';
@@ -40,7 +41,7 @@ import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } fro
 import type { ServerHandle } from './server.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
-import { ClearStateError, FAILED_HEADING, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, portTakenText, unexpectedExitText } from './texts.ts';
+import { ClearStateError, FAILED_HEADING, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, portTakenText, unexpectedExitText } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
 import { createWebTrust } from './web-trust.ts';
 import { createWindowVisibility } from './window-visibility.ts';
@@ -86,6 +87,9 @@ export function createShell(deps: ShellDeps): Shell {
    * end, a proof, an exit code) whose log was still being read when it was asked for is never written after it: `present` drops it.
    */
   let portPageAsked = false;
+  /** The shell has waited for an earlier run that was still stopping in this run (once), and the controller of the wait that is open: a stop aborts it. */
+  let previousRunWaited = false;
+  let previousRunWait: AbortController | undefined;
 
   /** The one chain every change of the settings file goes through, the page's among them; it remembers the document for the menu's check marks (`settings-store.ts`). */
   const store = createSettingsStore({
@@ -194,6 +198,7 @@ export function createShell(deps: ShellDeps): Shell {
   /** Tells the app to quit, once. `app.quit()` fires the close and `before-quit` again; by then nothing is busy, so both let it go. The tray goes first (Windows leaves a dead icon otherwise). */
   function finish(): void {
     if (state === 'ended') return;
+    previousRunWait?.abort();
     setState('ended');
     traySide.remove();
     attempt(() => deps.quit());
@@ -558,11 +563,38 @@ export function createShell(deps: ShellDeps): Shell {
     await portFreed(port);
   }
 
+  /**
+   * A start whose supervisor said "already running": this shell holds Electron's single-instance lock, so it is the only AIM of this user, and whatever holds the config folder's lock is an
+   * earlier run still stopping (a killed shell leaves its supervisor to stop in order: 8 to 9 s, 45 s at worst). Once in a run, with the lock's reader at hand, the starting page says AIM
+   * is waiting for it, the lock and then the web port are waited for (`previous-run.ts`), and the start goes on in the same window. True when the start was taken care of here: it went on, or
+   * a stop came meanwhile. False when the failed page is to be shown: not this kind of failure, no reader, the lock still held at the bound, or a window that cannot begin again.
+   */
+  async function waitedForPreviousRun(error: unknown, id: number): Promise<boolean> {
+    const lockHeld = deps.portHolders?.lockHeld;
+    if (!(error instanceof ServerStartError) || error.reason !== 'already-running' || previousRunWaited || lockHeld === undefined || !live(id)) return false;
+    previousRunWaited = true;
+    // The supervisor that said so has ended; a stop meanwhile has nothing to wait for and quits the app.
+    alive = false;
+    const waiting = new AbortController();
+    previousRunWait = waiting;
+    const began = deps.monotonic();
+    deps.note?.('aim: waiting for its previous run to finish stopping (the config folder is still locked)');
+    attempt(() => window?.showStatus(STARTING_HEADING, PREVIOUS_RUN_DETAIL));
+    const outcome = await waitForPreviousRun({ lockHeld, sleep: (ms, signal) => deps.clock.sleep(ms, signal), signal: waiting.signal });
+    if (previousRunWait === waiting) previousRunWait = undefined;
+    if (!live(id)) return true;
+    if (outcome !== 'free') return false;
+    deps.note?.(`aim: the previous run has stopped (waited ${Math.round(deps.monotonic() - began)} ms); starting`);
+    await portFreed((await store.read().catch(() => undefined))?.webPort ?? 0);
+    return live(id) && startAgain();
+  }
+
   /** One start's attempt: it succeeds in `running`, or fails with a page. */
   async function run(shown: ShellWindow, id: number): Promise<void> {
     try {
       await launch(shown, id);
     } catch (error) {
+      if (await waitedForPreviousRun(error, id)) return;
       await failStart(error, id);
     }
   }
