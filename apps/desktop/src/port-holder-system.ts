@@ -1,8 +1,9 @@
 // The real programs behind `port-holder.ts`: the one place the shell starts a system program for the port's holder. Nothing here loads Electron.
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { lockIsHeld } from './port-holder.ts';
+import { lockPipeName, lockIsHeld, somethingListensOn } from './lock-reader.ts';
 import type { RunTool } from './port-holder.ts';
 
 /** The most a system program may print (a netstat table of a busy machine is a few hundred KB). */
@@ -55,13 +56,38 @@ export function processAlive(pid: number, kill: (pid: number, signal: 0) => unkn
   }
 }
 
+/** Field 22 of /proc/<pid>/stat, the start time on Linux (`startTimeFromStat` of the worker's config-dir.ts); undefined where there is no /proc. */
+export function processStartTime(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const close = stat.lastIndexOf(')');
+    if (close < 0) return undefined;
+    const value = stat.slice(close + 1).trim().split(/\s+/)[19];
+    return value !== undefined && /^\d+$/.test(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The kernel's boot id (Linux); undefined where there is none. */
+export function processBootId(): string | undefined {
+  try {
+    return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Whether a live AIM holds the config folder `configDir`'s lock (`aim.lock` names a live process; one that cannot be read counts as held): the shell's wait for a previous run and the
- * installer's `--quit` both ask it, and the port module's judgement of a leftover (`lockIsHeld`, the one reader).
+ * Whether a live AIM holds the config folder `configDir`'s lock, by the worker's own evidence (`lock-reader.ts`: the lock's named pipe first, then the start times, then the pid):
+ * the shell's wait for a previous run, the installer's `--quit` and the port module's judgement of a leftover all ask it. A lock that cannot be read counts as held.
  */
 export function configLockHeld(configDir: string): Promise<boolean> {
   return lockIsHeld({
     read: () => textOrUndefined((file) => readFile(file, 'utf8'), path.join(configDir, 'aim.lock')),
     isAlive: (pid) => processAlive(pid, (target, signal) => process.kill(target, signal)),
+    pipeAnswers: (token) => somethingListensOn(lockPipeName(token)),
+    startTimeOf: processStartTime,
+    bootId: processBootId,
   });
 }

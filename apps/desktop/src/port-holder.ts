@@ -267,21 +267,5 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
   return { find, looksOwn, ofThisInstall, lockHeld: deps.lockHeld, end };
 }
 
-/** Reads the config folder's lock: true when `aim.lock` names a live process, or says something that cannot be read (nothing is then proven free); false only when there is no lock or its process is gone. */
-export async function lockIsHeld(deps: { read: () => Promise<string | undefined>; isAlive: (pid: number) => boolean }): Promise<boolean> {
-  let text: string | undefined;
-  try {
-    text = await deps.read();
-  } catch {
-    return true;
-  }
-  if (text === undefined) return false;
-  let pid: unknown;
-  try {
-    pid = (JSON.parse(text) as { pid?: unknown } | null)?.pid;
-  } catch {
-    return true;
-  }
-  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return true;
-  return deps.isAlive(pid);
-}
+/** The config folder's lock, read with the worker's own evidence (`lock-reader.ts`): true when a live AIM holds it, or it cannot be read. */
+export { lockIsHeld } from './lock-reader.ts';
