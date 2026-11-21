@@ -280,16 +280,28 @@ export function impostorProblems({ report, requests, port, holder, listening }) 
 }
 
 /**
+ * The problems of a start that must have ended with the window on the app signed in, on the saved origin `ex.origin`, and nothing else loaded from it: the page's side of the shell's file
+ * (signed in, the bridge, the refusals), every page the window loaded outside the shell's own, and the one it ends on. The tools list is NOT asked: the worker fills it after its first
+ * check, which a start that is quick (a warm profile) can still be ahead of when the shell reads it; the first start of the run asks for it.
+ */
+export function loadedAppProblems(report, ex) {
+  const problems = [];
+  need(problems, report.errors.length === 0, 'the checks the shell made of itself', 'no error', json(report.errors));
+  problems.push(...pageProblems(report.page, ex));
+  const appLoads = report.loads.filter((url) => !url.startsWith('file:'));
+  need(problems, appLoads.length > 0 && appLoads.every((url) => new URL(url).origin === ex.origin), "every page the window loaded outside the shell's own", `on ${ex.origin} only`, json(appLoads));
+  const last = report.loads.at(-1);
+  need(problems, last !== undefined && new URL(last).origin === ex.origin, 'the page the window ends on', `a page of the app, on ${ex.origin}`, json(last));
+  return problems;
+}
+
+/**
  * The problems of the leftover run: a stand-in made from this install's own server Node, of this user, listening on the web's port with no lock held, is what a crashed AIM
  * leaves. The shell must have ended it (`remaining` is what of it still runs: nothing), said so in its own output (`output`, the line with the port, the pid and the path), and
  * started again so that the window loaded the app signed in (`report.page`, as the first start's). `ex` is `{ origin, version, ... }`, `standin` is `{ pid, path }`.
  */
 export function leftoverProblems({ report, ex, port, standin, remaining, output }) {
-  const problems = pageProblems(report.page, ex);
-  const appLoads = report.loads.filter((url) => !url.startsWith('file:'));
-  need(problems, appLoads.length > 0 && appLoads.every((url) => new URL(url).origin === ex.origin), 'every page the window loaded outside the shell\'s own', `on ${ex.origin} only`, json(appLoads));
-  const last = report.loads.at(-1);
-  need(problems, last !== undefined && new URL(last).origin === ex.origin, 'the page the window ends on', `a page of the app, on ${ex.origin}`, json(last));
+  const problems = loadedAppProblems(report, ex);
   need(problems, remaining.length === 0, `the leftover AIM (process ${standin.pid}) that held port ${port}`, 'ended by the shell', remaining.length === 0 ? 'gone' : `still running: ${json(remaining)}`);
   const line = `aim: ended a leftover AIM that held port ${port}: process ${standin.pid} (${standin.path})`;
   need(problems, output.toLowerCase().includes(line.toLowerCase()), 'the shell\'s own output', `the line "${line}"`, json(output.slice(-400)));

@@ -7,7 +7,7 @@ import { SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, leftoverProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, startLeftoverProblems,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, startLeftoverProblems,
   processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -372,6 +372,39 @@ describe('impostorProblems', () => {
   it('names a window that never showed a failed page', () => {
     const r = { loads: ['file:///C:/x/starting.html'], shellPages: [] };
     assert.ok(check({ report: r }).some((p) => /^the failed page's reason: expected .*, observed "no failed page"$/.test(p)));
+  });
+});
+
+describe('loadedAppProblems (a start that must end on the app, signed in, without asking the tools list)', () => {
+  const right = () => {
+    const r = goodReport();
+    r.loads = ['file:///C:/x/starting.html', 'file:///C:/x/starting.html', `${ORIGIN}/`];
+    return r;
+  };
+
+  it('has nothing to say for a window that loaded the app signed in on the saved origin, even when the worker had not listed its tools yet', () => {
+    assert.deepEqual(loadedAppProblems(right(), EX), []);
+    const quick = right();
+    quick.page.tools = [];
+    assert.deepEqual(loadedAppProblems(quick, EX), []);
+  });
+
+  it('names a window on another origin (the ports moved), one that was not signed in, a page that was never asked and an error the shell found', () => {
+    const moved = right();
+    moved.loads = ['file:///C:/x/starting.html', 'http://127.0.0.1:9999/'];
+    moved.page.url = 'http://127.0.0.1:9999/';
+    const problems = loadedAppProblems(moved, EX);
+    assert.ok(problems.some((p) => /every page the window loaded outside the shell's own: expected on .* only/.test(p)), problems.join('\n'));
+    assert.ok(problems.some((p) => /the window's page: expected an address on/.test(p)), problems.join('\n'));
+    const anonymous = right();
+    anonymous.page.stateStatus = 401;
+    assert.match(loadedAppProblems(anonymous, EX)[0], /status 200: signed in, observed 401/);
+    const none = right();
+    delete none.page;
+    assert.match(loadedAppProblems(none, EX)[0], /the app page was never asked/);
+    const errored = right();
+    errored.errors = ['boom'];
+    assert.match(loadedAppProblems(errored, EX)[0], /the checks the shell made of itself: expected no error, observed \["boom"\]/);
   });
 });
 

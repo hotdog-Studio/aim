@@ -47,7 +47,7 @@ import { NAV_ACTIONS, SMOKE_VARIABLE } from '../apps/desktop/src/smoke.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
-  BROWSER_PAGES, QUIT_LOG, accountOf, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, leftoverProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
+  BROWSER_PAGES, QUIT_LOG, accountOf, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
   previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
@@ -430,7 +430,9 @@ export async function runApp(deps) {
     const oldGone = goneWithin(tree, LIMITS.killGoneMs).then((left) => ({ left, at: d.now() }));
     oldGone.catch(() => undefined);
     const startedAfter = d.now() - killedAt;
-    const next = await startAndWait(run, 'start right after the kill', checkedOrFailed, LIMITS.afterKillStartMs);
+    // This start sees no card: the long card is still plugged in the folder the old run held, and an app that found it would import it again, which is not what is being proved.
+    const restart = { ...run, fakeDir: run.noDevicesDir };
+    const next = await startAndWait(restart, 'start right after the kill', checkedOrFailed, LIMITS.afterKillStartMs);
     const gone = await oldGone;
     const took = ((gone.at - killedAt) / 1000).toFixed(1);
     check(gone.left.length === 0, `kill run: expected nothing of the app's ${tree.length} processes to run ${seconds(LIMITS.killGoneMs)} after the shell was killed, observed ${describeAll(gone.left)}`);
@@ -440,14 +442,14 @@ export async function runApp(deps) {
     later('kill run: the stop in the log', said);
     const output = (await d.appOutput(run)).slice(outputFrom);
     demand('start right after the kill: the wait for the previous run', previousRunProblems(output, { killToStartMs: startedAfter, killToGoneMs: gone.at - killedAt }));
-    demand('start right after the kill: the shell\'s file', reportProblems(next.report, run.expect));
+    demand('start right after the kill: the shell\'s file', loadedAppProblems(next.report, run.expect));
     d.log(`preflight:app: kill run: the shell was killed with an encode running: all ${tree.length} processes gone after ${took} s${said.length === 0 ? ', and the log says the parent was gone and the stop was orderly' : '; the log does NOT show the orderly stop (see the failures below)'}; the app started ${startedAfter} ms after the kill, waited ${waitedMsOf(output)} ms for the previous run to finish stopping, and loaded ${next.report.page.url} signed in`);
     await d.removeLongCard(run);
-    return next;
+    return { ...next, run: restart };
   }
 
   /** The start right after the kill recovered the job the kill interrupted, and nothing of it is left on disk. */
-  async function recoveredAfterKill(run, { proc, report }) {
+  async function recoveredAfterKill({ run, proc, report }) {
     demand('third start: the shell\'s file', report.errors);
     const jobs = await d.jobs(run);
     const encode = jobs.find((j) => j.volume_id === 'fake-long');
@@ -633,7 +635,7 @@ export async function runApp(deps) {
     await requireFirstRun();
     await d.makeLongClip(runOf(MAIN));
     const afterKill = await killedDuringEncode(runOf(MAIN));
-    await recoveredAfterKill(runOf(MAIN), afterKill);
+    await recoveredAfterKill(afterKill);
     await requireReadOnly();
     await requireImpostor();
     await requireLeftoverAtStart();
@@ -783,6 +785,8 @@ export function runPaths({ name, appDir, base = SMOKE_DIR, cardsDir = path.join(
     shellFile: path.join(work, 'shell.json'),
     outFile: path.join(work, 'app.out'),
     fakeDir: path.join(work, 'fake'),
+    /** An empty folder of fake devices: the start right after the kill sees no card (the long card is still in `fakeDir`, held by the old run, and an app that found it would import it again). */
+    noDevicesDir: path.join(work, 'no-devices'),
     importDir: path.join(work, 'import'),
     rcloneDir: path.join(work, 'rclone-out'),
     cardsDir,
@@ -944,7 +948,7 @@ export async function createWorld({ argv, env = process.env }) {
       const run = runPaths({ name, appDir, webPort: ports[name][0], workerPort: ports[name][1], version });
       apps.set(name, run);
       // (the import folder is left to the app to make: its log line says AIM_IMPORT_ROOT took effect)
-      for (const dir of [run.local, run.roaming, run.temp, run.fakeDir, run.rcloneDir, path.dirname(run.shellFile), path.join(run.configDir, 'plugins'), path.join(run.configDir, 'rclone')]) mkdirSync(dir, { recursive: true });
+      for (const dir of [run.local, run.roaming, run.temp, run.fakeDir, run.noDevicesDir, run.rcloneDir, path.dirname(run.shellFile), path.join(run.configDir, 'plugins'), path.join(run.configDir, 'rclone')]) mkdirSync(dir, { recursive: true });
       writeFileSync(run.settingsFile, `${JSON.stringify({ webPort: run.webPort, workerPort: run.workerPort })}\n`);
       writeFileSync(path.join(run.configDir, 'rclone', 'rclone.conf'), RCLONE_CONF);
       cpSync(path.join(ROOT, 'apps', 'worker', 'test', 'fixtures', 'plugins', 'proxy-transform.mjs'), path.join(run.configDir, 'plugins', 'proxy-transform.mjs'));
