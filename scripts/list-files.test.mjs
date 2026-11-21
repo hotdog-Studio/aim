@@ -56,10 +56,16 @@ describe('a git archive tree (no .git), as preflight:linux has it', { skip: !exi
    * `git archive | tar`: on Windows the `tar` a plain PATH finds first is System32's bsdtar, which reads a UTF-8 file name (the em dash of the
    * spec's) in the console's code page, while Git Bash's PATH finds Git's own GNU tar. The files come out as the archive has them: the
    * repository's `.gitattributes` (`eol=lf`) decides their line endings, and there is no `.git`.
+   * The index is written by `read-tree` on `GIT_INDEX_FILE` itself, not by `--index-output`: git makes that option's temporary file next to the
+   * repository's own index and renames it onto the output, which fails ("unable to write new index file") when the temporary folder is on another
+   * filesystem than the checkout, as on the Jenkins controller (a volume for the workspace, the container's own `/tmp`). With `GIT_INDEX_FILE` the
+   * lock file lies beside the index file in the temporary folder, and the checkout's own index is never opened.
    */
   function checkoutHead() {
     const env = { ...process.env, GIT_INDEX_FILE: index };
-    git(ROOT, ['read-tree', `--index-output=${index}`, 'HEAD']);
+    // eslint-disable-next-line sonarjs/no-os-command-from-path -- git on the developer's or the agent's PATH; a tooling test
+    const read = spawnSync('git', ['-C', ROOT, 'read-tree', 'HEAD'], { env, encoding: 'utf8' }); // NOSONAR S4036: tooling test
+    assert.equal(read.status, 0, read.stderr);
     // eslint-disable-next-line sonarjs/no-os-command-from-path -- git on the developer's or the agent's PATH; a tooling test
     const out = spawnSync('git', ['-C', ROOT, 'checkout-index', '--all', '--force', `--prefix=${extracted}/`], { env, encoding: 'utf8' }); // NOSONAR S4036: tooling test
     assert.equal(out.status, 0, out.stderr);
