@@ -480,9 +480,20 @@ export function createShell(deps: ShellDeps): Shell {
     }
   }
 
-  /** Names what holds the port NOW (a fresh look); when the look fails, `known` is what is named. */
+  /**
+   * Names what holds the port NOW (a fresh look); when the look fails, `known` is what is named. A fresh look that finds NOBODY (the holder vanished while the end was refused, or while the
+   * port was waited for) checks the port itself: still taken, the sentence without a name; free, the shell starts again if no start was made yet in this run (a leftover ended, or this
+   * very case, counts: `leftoverEnded`), because nothing stands in the way of one; else the generic page that is already shown stays (a second start would be the same failure again).
+   */
   async function nameHoldersNow(look: PortLook, known: PortHolder[]): Promise<void> {
     const now = await readPort(look);
+    if (now.read && now.holders?.length === 0 && look.mine() && (await deps.isPortFree(look.port)) && look.mine()) {
+      if (!leftoverEnded && startAgain()) {
+        leftoverEnded = true;
+        deps.note?.(`aim: nobody holds port ${look.port} any more; starting again`);
+      }
+      return;
+    }
     await showPortTaken(look.port, now.read ? (now.holders ?? []) : known);
   }
 

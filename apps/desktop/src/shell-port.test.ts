@@ -426,6 +426,58 @@ describe('what holds the port is named as it is NOW, and a later page never take
     expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
   });
 
+  describe('a fresh look that finds nobody (the holder vanished while the end was refused) checks the port', () => {
+    /** The first two looks name the leftover (and the end of it is refused), every later one finds nobody. */
+    const vanishing = (over: Parameters<typeof fakeHolders>[0] = {}) => {
+      const holders = fakeHolders({ own: true, ended: false, ...over });
+      holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+      holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER]));
+      holders.find.mockImplementation(() => Promise.resolve([]));
+      return holders;
+    };
+
+    it('a port that is free now: the shell starts again, once, and says so (nobody ended it and nobody holds the port: nothing stands in the way of a start)', async () => {
+      const holders = vanishing();
+      const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
+      await finishFirst();
+      expect(holders.end).toHaveBeenCalledWith([LEFTOVER]);
+      expect(h.startServer).toHaveBeenCalledTimes(2);
+      expect(h.window.rearm).toHaveBeenCalledTimes(1);
+      expect(h.shell.state()).toBe('starting');
+      expect(reasons(h)).not.toContain(portTakenText(8000, []));
+      expect(h.note).toHaveBeenCalledTimes(1);
+      expect(h.note.mock.calls[0]?.[0]).toContain('nobody holds port 8000 any more');
+    });
+
+    it('a port that is still taken: the sentence without a name, as before', async () => {
+      const holders = vanishing();
+      const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
+      vi.mocked(h.deps.isPortFree).mockResolvedValue(false);
+      await finishFirst();
+      expect(reasons(h).at(-1)).toBe(portTakenText(8000, []));
+      expect(h.startServer).toHaveBeenCalledTimes(1);
+    });
+
+    it('a start was made already in this run (or the window cannot begin again): the generic page stays, with no second start and no port page', async () => {
+      const holders = vanishing({ ended: true });
+      const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders, rearmRefused: true });
+      await finishFirst();
+      expect(holders.end).toHaveBeenCalledWith([LEFTOVER]);
+      expect(h.startServer).toHaveBeenCalledTimes(1);
+      expect(reasons(h)).not.toContain(portTakenText(8000, []));
+      expect(reasons(h).every((reason) => reason === WEB_ENDED_TEXT)).toBe(true);
+      expect(h.shell.state()).toBe('failed');
+    });
+
+    it('a stop that came meanwhile starts nothing', async () => {
+      const holders = vanishing();
+      const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
+      h.shell.requestStop();
+      await finishFirst();
+      expect(h.startServer).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('a holder that is of this install is named only after the shell\'s own supervisor has gone: what the first look saw may have been that supervisor\'s own web, still ending', async () => {
     const holders = fakeHolders({ own: false, thisInstall: true });
     holders.find.mockImplementationOnce(() => Promise.resolve([LEFTOVER, PYTHON]));
