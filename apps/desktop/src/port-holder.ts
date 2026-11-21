@@ -1,4 +1,5 @@
-// Who holds AIM's web port when the web could not bind it (design 6.7), and whether it is a leftover of the user's own AIM that may be ended.
+// Who holds AIM's web port, and whether it is a leftover of the user's own AIM that may be ended (design 6.7). It runs when the web could not bind its port, and at the
+// start before the shell steps around a taken saved port.
 // Plain logic: the system's programs, the clock and the lock come in as parameters, so every path is tested on fakes, and nothing here loads Electron.
 //
 // The rules, all of them about not harming a program that is not AIM's:
@@ -6,10 +7,13 @@
 //     described by the system's own process listing (Windows PowerShell's `Get-WmiObject Win32_Process`); both are started by absolute path, with an
 //     argument array, no console window and a bound, never through a shell.
 //   - A process is ended only when it is PROVABLY a leftover AIM of this user: (a) its program is this install's server Node, (b) it runs as the current user,
-//     (c) no live AIM holds the config folder's lock (`aim.lock`). A part that could not be read (another account's process hides its path and owner) makes it a
-//     foreigner, and so does any holder on the port that is not such a leftover: when two programs hold the port, nothing is ended.
-//   - The process is read again at the moment of the end, and ended only when it is the same one (the same pid, creation date, program and owner), so a pid that
-//     was reused in between is never hit.
+//     (c) no live AIM holds the config folder's lock (`aim.lock`), (d) it is an ORPHAN: its parent is not a live Node of this install that began before it (another
+//     config folder's supervisor, which would be ended with its web otherwise). A part that could not be read (another account's process hides its path and owner)
+//     makes it a foreigner, and so does any holder on the port that is not such a leftover: when two programs hold the port, nothing is ended.
+//   - The end is BY HANDLE, in ONE PowerShell: `Get-Process -Id` and its handle keep the pid from being reused while the script runs; its creation date, program and
+//     owner are compared with what was judged, the parent is looked at again, and only then is the process killed. There is no `taskkill` and no `/T`: a leftover web
+//     has no children of its own, and `/T` ends every process whose RECORDED parent pid is the leftover's, a stranger's among them (apps/worker/src/sys.ts says why
+//     the repository avoids it).
 //   - Linux (wave 4 builds the Linux app): `find` answers `undefined` there, which the shell reads as "taken by a program that cannot be named": the page names
 //     the port only and nothing is ended. A reader of `/proc/net/tcp` and `/proc/<pid>` can be added here without touching the shell.
 import path from 'node:path';
@@ -19,8 +23,8 @@ import type { DesktopPlatform } from './paths.ts';
 export const NETSTAT_BOUND_MS = 15_000;
 /** How long the process listing for one pid may take (Windows PowerShell starts in about 0.3 s). */
 export const DESCRIBE_BOUND_MS = 20_000;
-/** How long `taskkill.exe` may take. */
-export const TASKKILL_BOUND_MS = 10_000;
+/** How long the end of one holder may take: PowerShell starts, reads the process three ways, kills it and waits for it to go. */
+export const END_BOUND_MS = 30_000;
 
 /** One program that listens on the port. Every part but the pid is absent when it could not be read. */
 export interface PortHolder {
@@ -33,6 +37,8 @@ export interface PortHolder {
   owner?: string;
   /** The process's creation date as Windows states it (`yyyyMMddHHmmss.ffffff` and an offset): with the pid it names the process, even after the pid is reused. */
   started?: string;
+  /** Its parent, when a process with the parent's pid is alive now: the parts of it that could be read. Absent when the parent is gone (the holder is an orphan). */
+  parent?: { path?: string; started?: string };
 }
 
 /** Starts a system program from its absolute path with an argument array and a bound; resolves with its standard output, rejects when it fails or runs past the bound. */
@@ -53,26 +59,31 @@ export interface PortHolderDeps {
 
 export interface PortHolders {
   /**
-   * The programs that listen on `port` (on 127.0.0.1, 0.0.0.0, ::1 or ::); none when nothing does. Rejects when the system's table cannot be read. `undefined`: this
+   * The programs that listen on `port` (on 127.0.0.1, 0.0.0.0 or ::); none when nothing does. Rejects when the system's table cannot be read. `undefined`: this
    * platform cannot say who holds a port (Linux, for now), so the caller can only name the port.
    */
   find: (port: number) => Promise<PortHolder[] | undefined>;
-  /** Parts (a) and (b) of "provably AIM's own leftover" for every holder (and at least one holder): a part that is not known makes it a foreigner. Part (c), the lock, is `lockHeld`. */
+  /** Parts (a), (b) and (d) of "provably AIM's own leftover" for every holder (and at least one holder): a part that is not known makes it a foreigner. Part (c), the lock, is `lockHeld`. */
   looksOwn: (holders: readonly PortHolder[]) => boolean;
+  /** Whether any of the holders is a program of this install's server Node: the shell's own web may be one, while it is ending. */
+  ofThisInstall: (holders: readonly PortHolder[]) => boolean;
   /** Part (c): a live AIM holds this config folder's lock. Asked after the shell's own supervisor has gone, or it would be that one. */
   lockHeld: () => Promise<boolean>;
   /**
-   * Ends the holders, with their trees, after reading each again: true when every one is gone (ended now, or already gone); false when one is not the process that was
-   * read first (nothing is ended then), or the end failed. Never ends anything for which `looksOwn` is false at that moment.
+   * Ends the holders by their handles, one PowerShell for each, after the module has judged each again (`looksOwn`): true when every one is ended or already gone; false
+   * when one is not the process that was judged (its creation date, program or owner changed, or it was adopted by a live supervisor), could not be held, or the end failed.
+   * Never starts a program for a holder that does not look like an own orphan.
    */
   end: (holders: readonly PortHolder[]) => Promise<boolean>;
 }
 
 /**
- * The addresses on which a listener in netstat's table holds the port for AIM's purposes: AIM's web binds 127.0.0.1, and a program on any address, or on the IPv6
- * loopback or any IPv6 address, collides with it.
+ * The addresses on which a listener in netstat's table holds the port for AIM's purposes: those that conflict with the bind AIM's web makes on 127.0.0.1. A listener on
+ * 127.0.0.1 or on every IPv4 address does. `::` is counted: a program that listens on it with no more said is dual-stack on Windows (Node's default) and then holds 127.0.0.1
+ * too, and netstat cannot tell a dual-stack socket from an IPv6-only one; naming such a program is harmless, and it is never ended without the three tests. `::1` is NOT
+ * counted: a listener on the IPv6 loopback alone does not block the bind on 127.0.0.1, so it would be an innocent program named.
  */
-const LISTEN_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '0.0.0.0', '[::1]', '[::]']); // NOSONAR S1313: the four spellings netstat prints for this machine's own and the wildcard addresses
+const LISTEN_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '0.0.0.0', '[::]']); // NOSONAR S1313: the spellings netstat prints for this machine's own IPv4 address and the two wildcard addresses
 
 /** The pid of every listener on `port` in the text of `netstat -ano -p TCP` (or `TCPv6`), each once. A listener is a row whose remote port is 0 (the state's word is localised). */
 export function parseListeners(text: string, port: number): number[] {
@@ -92,11 +103,12 @@ export function parseListeners(text: string, port: number): number[] {
 }
 
 /**
- * The PowerShell command that prints one tab-separated line for process `pid`: name, executable path, creation date, owner's domain and name; nothing when there is no such process.
+ * The PowerShell command that prints one tab-separated line for process `pid`: name, executable path, creation date, owner's domain and name, then its parent's pid (when a
+ * process with it is alive), program and creation date; nothing when there is no such process.
  * Its output is UTF-8 without a mark: the console's own code page would spoil a path with an accent in it, and the install's path is compared.
  */
 export function describeScript(pid: number): string {
-  return `[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; $p = Get-WmiObject Win32_Process -Filter 'ProcessId=${Math.trunc(pid)}'; if ($p) { $o = $p.GetOwner(); ($p.Name, $p.ExecutablePath, $p.CreationDate, $o.Domain, $o.User) -join [char]9 }`;
+  return `[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; $p = Get-WmiObject Win32_Process -Filter 'ProcessId=${Math.trunc(pid)}'; if ($p) { $o = $p.GetOwner(); $q = Get-WmiObject Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId); ($p.Name, $p.ExecutablePath, $p.CreationDate, $o.Domain, $o.User, $q.ProcessId, $q.ExecutablePath, $q.CreationDate) -join [char]9 }`;
 }
 
 /** The byte-order mark a UTF-8 writer may put first. */
@@ -107,14 +119,26 @@ export function parseDescription(text: string, pid: number): PortHolder | undefi
   const line = (text.startsWith(BOM) ? text.slice(1) : text).split(/\r?\n/).find((candidate) => candidate.trim() !== '');
   if (line === undefined) return undefined;
   // Not trimmed: an empty first part (a process with no name) must not shift the others.
-  const [name = '', file = '', started = '', domain = '', user = ''] = line.split('\t');
+  const [name = '', file = '', started = '', domain = '', user = '', parentPid = '', parentPath = '', parentStarted = ''] = line.split('\t');
   return {
     pid,
     ...(name === '' ? {} : { name }),
     ...(file === '' ? {} : { path: file }),
     ...(started === '' ? {} : { started }),
     ...(domain === '' || user === '' ? {} : { owner: `${domain}\\${user}` }),
+    ...(parentPid === '' ? {} : { parent: { ...(parentPath === '' ? {} : { path: parentPath }), ...(parentStarted === '' ? {} : { started: parentStarted }) } }),
   };
+}
+
+const CIM_DATE = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\.(\d{6})([+-]\d{3})$/;
+
+/** A creation date as Windows states it, in microseconds since the epoch in UTC (the offset is part of it, so the hour the clocks repeat cannot reorder two processes); undefined when it is not one. */
+export function cimMicros(raw: string): bigint | undefined {
+  const match = CIM_DATE.exec(raw);
+  if (match === null) return undefined;
+  const [, year, month, day, hour, minute, second, micro, offset] = match.map(Number) as [number, number, number, number, number, number, number, number, number];
+  const local = BigInt(Date.UTC(year, month - 1, day, hour, minute, second)) * 1000n + BigInt(micro);
+  return local - BigInt(offset) * 60_000_000n;
 }
 
 /** `<SystemRoot>\System32\<tail>`, built with Windows rules on any host; `C:\Windows` when the environment has no SystemRoot. */
@@ -126,8 +150,41 @@ const samePath = (a: string, b: string): boolean => path.win32.normalize(a).toLo
 /** Two accounts (`DOMAIN\name`) are the same when they are equal ignoring case. */
 const sameUser = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
+/**
+ * The PowerShell that ends ONE holder by its handle and prints one word: `ended`, `gone` (no such process any more), `changed` (its creation date, program or owner is not what
+ * was judged), `adopted` (its parent is now a live Node of this install that began before it), `denied` (the process cannot be held) or `failed`. `judged` goes in as JSON in
+ * base64, so no part of it is ever spliced into the script's own text. The handle (`.Handle`) keeps the pid from being reused while the script runs; the creation dates are
+ * compared by the instant, to 1 ms (Windows states them to the microsecond, .NET to 100 ns).
+ */
+export function endScript(judged: { pid: number; started: string; path: string; owner: string; serverNode: string }): string {
+  const encoded = Buffer.from(JSON.stringify(judged), 'utf8').toString('base64');
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false',
+    "function Ticks($s) { ([DateTime]::ParseExact($s.Substring(0, 21), 'yyyyMMddHHmmss.ffffff', [Globalization.CultureInfo]::InvariantCulture)).AddMinutes(-[int]$s.Substring(21)).Ticks }",
+    'function EndIt($j) {',
+    '  $p = Get-Process -Id $j.pid -ErrorAction SilentlyContinue',
+    "  if (-not $p) { return 'gone' }",
+    "  try { $null = $p.Handle } catch { return 'denied' }",
+    "  $w = Get-WmiObject Win32_Process -Filter ('ProcessId=' + $j.pid)",
+    "  if (-not $w) { return 'gone' }",
+    "  if ([math]::Abs($p.StartTime.ToUniversalTime().Ticks - (Ticks $j.started)) -gt 10000) { return 'changed' }",
+    "  if (($p.Path -ine $j.path) -or ($w.ExecutablePath -ine $j.path)) { return 'changed' }",
+    '  $o = $w.GetOwner()',
+    String.raw`  if ((($o.Domain + '\' + $o.User) -ine $j.owner)) { return 'changed' }`,
+    "  $q = Get-WmiObject Win32_Process -Filter ('ProcessId=' + $w.ParentProcessId)",
+    "  if ($q -and ($q.ExecutablePath -ieq $j.serverNode) -and -not ((Ticks $q.CreationDate) -gt (Ticks $w.CreationDate))) { return 'adopted' }",
+    '  $p.Kill()',
+    '  [void]$p.WaitForExit(10000)',
+    "  return 'ended'",
+    '}',
+    `try { EndIt ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')) | ConvertFrom-Json) } catch { 'failed' }`,
+  ].join('\n');
+}
+
 export function createPortHolders(deps: PortHolderDeps): PortHolders {
   const windows = deps.platform === 'win32';
+  const powershell = systemTool(deps.env, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
   function table(protocol: 'TCP' | 'TCPv6'): Promise<string> {
     return deps.run(systemTool(deps.env, 'netstat.exe'), ['-ano', '-p', protocol], NETSTAT_BOUND_MS);
@@ -136,17 +193,33 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
   /** One process, read now; the parts that could not be read are absent, and a process whose reading failed is a holder known by its pid only. */
   async function describe(pid: number): Promise<PortHolder | undefined> {
     try {
-      const text = await deps.run(systemTool(deps.env, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', describeScript(pid)], DESCRIBE_BOUND_MS);
-      return parseDescription(text, pid);
+      return parseDescription(await deps.run(powershell, ['-NoProfile', '-NonInteractive', '-Command', describeScript(pid)], DESCRIBE_BOUND_MS), pid);
     } catch {
       return { pid };
     }
   }
 
+  /** The holder is an orphan: its parent is gone, or is not a live Node of this install that began before it (a reused pid, or another program). Not proven: not an orphan. */
+  function isOrphan(holder: PortHolder): boolean {
+    const parent = holder.parent;
+    if (parent?.path === undefined || !samePath(parent.path, deps.serverNode)) return true;
+    const parentStart = cimMicros(parent.started ?? '');
+    const holderStart = cimMicros(holder.started ?? '');
+    return parentStart !== undefined && holderStart !== undefined && parentStart > holderStart;
+  }
+
   const isOwn = (holder: PortHolder): boolean =>
-    holder.path !== undefined && samePath(holder.path, deps.serverNode) && holder.owner !== undefined && deps.user !== undefined && sameUser(holder.owner, deps.user) && holder.started !== undefined;
+    holder.path !== undefined &&
+    samePath(holder.path, deps.serverNode) &&
+    holder.owner !== undefined &&
+    deps.user !== undefined &&
+    sameUser(holder.owner, deps.user) &&
+    holder.started !== undefined &&
+    isOrphan(holder);
 
   const looksOwn = (holders: readonly PortHolder[]): boolean => windows && holders.length > 0 && holders.every((holder) => isOwn(holder));
+
+  const ofThisInstall = (holders: readonly PortHolder[]): boolean => holders.some((holder) => holder.path !== undefined && samePath(holder.path, deps.serverNode));
 
   async function find(port: number): Promise<PortHolder[] | undefined> {
     if (!windows) return undefined;
@@ -161,22 +234,27 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
     return holders.filter((holder): holder is PortHolder => holder !== undefined);
   }
 
-  /** The same process as `before`: its pid, creation date, program and owner are what they were. */
-  const unchanged = (before: PortHolder, now: PortHolder): boolean => now.pid === before.pid && now.started === before.started && now.path === before.path && now.owner === before.owner;
+  /** One holder ended by its handle; true for `ended` and `gone`. The word is the last line the script printed (a warning may come before it). */
+  async function endOne(holder: PortHolder): Promise<boolean> {
+    if (holder.path === undefined || holder.started === undefined || holder.owner === undefined) return false;
+    const script = endScript({ pid: holder.pid, started: holder.started, path: holder.path, owner: holder.owner, serverNode: deps.serverNode });
+    try {
+      const printed = await deps.run(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], END_BOUND_MS);
+      const word = printed.split(/\r?\n/).map((line) => line.trim()).findLast((line) => line !== '');
+      return word === 'ended' || word === 'gone';
+    } catch {
+      return false;
+    }
+  }
 
   async function end(holders: readonly PortHolder[]): Promise<boolean> {
-    if (!windows) return false;
-    // Every holder is read again FIRST, and nothing is ended unless each one that is still there is the process that was judged and is still an own leftover.
-    const again = await Promise.all(holders.map(async (holder) => ({ holder, now: await describe(holder.pid) })));
-    const alive = again.flatMap(({ holder, now }) => (now === undefined ? [] : [{ holder, now }]));
-    if (!alive.every(({ holder, now }) => unchanged(holder, now) && isOwn(now))) return false;
-    const taskkill = systemTool(deps.env, 'taskkill.exe');
-    // The holders are independent processes, ended together: each answer says whether its own tree is gone.
-    const results = await Promise.all(alive.map(({ holder }) => deps.run(taskkill, ['/PID', String(holder.pid), '/T', '/F'], TASKKILL_BOUND_MS).then(() => true, () => false)));
+    // Nothing is started for a holder that does not look like an own orphan now (the judgement of the caller is made again here).
+    if (!looksOwn(holders)) return false;
+    const results = await Promise.all(holders.map((holder) => endOne(holder)));
     return results.every(Boolean);
   }
 
-  return { find, looksOwn, lockHeld: deps.lockHeld, end };
+  return { find, looksOwn, ofThisInstall, lockHeld: deps.lockHeld, end };
 }
 
 /** Reads the config folder's lock: true when `aim.lock` names a live process, or says something that cannot be read (nothing is then proven free); false only when there is no lock or its process is gone. */

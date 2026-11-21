@@ -12,7 +12,7 @@ const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 export const runTool: RunTool = (file, args, boundMs) =>
   new Promise<string>((resolve, reject) => {
     execFile(file, args, { windowsHide: true, timeout: boundMs, maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8' }, (error, stdout) => {
-      if (error) reject(error);
+      if (error) reject(error instanceof Error ? error : new Error(String(error)));
       else resolve(stdout);
     });
   });

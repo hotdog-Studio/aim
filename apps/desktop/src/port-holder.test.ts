@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { createPortHolders, describeScript, lockIsHeld, parseDescription, parseListeners } from './port-holder.ts';
+import { cimMicros, createPortHolders, describeScript, lockIsHeld, parseDescription, parseListeners } from './port-holder.ts';
 import type { PortHolder, RunTool } from './port-holder.ts';
 
 const NODE = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim\node\node.exe`;
@@ -26,12 +26,24 @@ const TCP = [
 ].join('\r\n');
 const TCP6 = ['  Proto  Local Address          Foreign Address        State           PID', '  TCP    [::]:8000              [::]:0                 LISTENING       888', '  TCP    [::1]:8000             [::]:0                 LISTENING       4321', '  TCP    [fe80::1]:8000         [::]:0                 LISTENING       889'].join('\n');
 
+/** What the end by handle carries into its PowerShell: the judged identity, as JSON in base64 (nothing of it is ever spliced into the script's own text). */
+function payloadOf(script: string): { pid: number; started: string; path: string; owner: string; serverNode: string } | undefined {
+  const encoded = /FromBase64String\('([^']+)'\)/.exec(script)?.[1];
+  return encoded === undefined ? undefined : JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+}
+
+const psKey = (args: string[]): string => {
+  const script = args.join(' ');
+  const pid = payloadOf(script)?.pid;
+  return pid === undefined ? `ps:${/ProcessId=(\d+)/.exec(script)?.[1]}` : `kill:${pid}`;
+};
+
 /** A fake of the system's programs: `answers` maps a key (the program's file name and its first arguments) to what it prints, or to an error. */
 function system(answers: Record<string, string | Error>) {
   const calls: Array<{ file: string; args: string[]; boundMs: number }> = [];
   const run: RunTool = vi.fn((file: string, args: string[], boundMs: number) => {
     calls.push({ file, args, boundMs });
-    const key = file.endsWith('powershell.exe') ? `ps:${/ProcessId=(\d+)/.exec(args.join(' '))?.[1]}` : `${file.split('\\').at(-1)}:${args.slice(0, 3).join(' ')}`;
+    const key = file.endsWith('powershell.exe') ? psKey(args) : `${file.split('\\').at(-1)}:${args.slice(0, 3).join(' ')}`;
     const answer = answers[key];
     if (answer === undefined) return Promise.reject(new Error(`no fake for ${key}`));
     return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
@@ -39,7 +51,8 @@ function system(answers: Record<string, string | Error>) {
   return { run, calls };
 }
 
-const described = (name: string, file: string, started = STARTED, domain = 'ANNA-PC', user = 'José'): string => [name, file, started, domain, user].join('\t');
+const described = (name: string, file: string, started = STARTED, domain = 'ANNA-PC', user = 'José', parent: { pid?: string; path?: string; started?: string } = {}): string =>
+  [name, file, started, domain, user, parent.pid ?? '', parent.path ?? '', parent.started ?? ''].join('\t');
 
 function holders(answers: Record<string, string | Error>, over: { noUser?: boolean; lock?: boolean; platform?: 'win32' | 'linux' } = {}) {
   const fake = system(answers);
@@ -58,9 +71,9 @@ function holders(answers: Record<string, string | Error>, over: { noUser?: boole
 const OWN: PortHolder = { pid: 4321, name: 'node.exe', path: NODE, owner: USER, started: STARTED };
 
 describe('parseListeners (the text of netstat -ano)', () => {
-  it('takes the programs that LISTEN on the port on 127.0.0.1, 0.0.0.0, ::1 or ::, each once, in any language', () => {
+  it('takes the programs that LISTEN on the port on 127.0.0.1, 0.0.0.0 or :: (which can be dual-stack and then holds 127.0.0.1 too), each once, in any language', () => {
     expect(parseListeners(TCP, 8000)).toEqual([4321]);
-    expect(parseListeners(TCP6, 8000)).toEqual([888, 4321]);
+    expect(parseListeners(TCP6, 8000)).toEqual([888]);
   });
 
   it('leaves out a connection, another port that only ends in the same digits, another address and another protocol', () => {
@@ -69,6 +82,11 @@ describe('parseListeners (the text of netstat -ano)', () => {
     expect(parseListeners(TCP6, 8000)).not.toContain(889);
     expect(parseListeners(TCP, 8000)).not.toContain(555);
     expect(parseListeners(TCP, 8000)).not.toContain(999);
+  });
+
+  it('does not count a listener on ::1 alone: it does not block AIM\'s bind on 127.0.0.1', () => {
+    expect(parseListeners('  TCP    [::1]:8000             [::]:0                 LISTENING       4321', 8000)).toEqual([]);
+    expect(parseListeners(TCP6, 8000)).not.toContain(4321);
   });
 
   it('reads nothing from text that is not a table', () => {
@@ -83,6 +101,17 @@ describe('describeScript and parseDescription', () => {
   it('asks for one process by a whole number only, and prints UTF-8 without a mark', () => {
     expect(describeScript(1234.9)).toContain("-Filter 'ProcessId=1234'");
     expect(describeScript(1234)).toContain('UTF8Encoding $false');
+  });
+
+  it('asks for the parent too: its program and creation date, and whether it is alive', () => {
+    expect(describeScript(1234)).toContain('ParentProcessId');
+  });
+
+  it('reads the parent when it is alive, and only its parts that are there; no parent part when it is gone', () => {
+    const parent = { pid: '77', path: String.raw`C:\x\parent.exe`, started: '20261121030000.000000+000' };
+    expect(parseDescription(described('node.exe', NODE, STARTED, 'ANNA-PC', 'José', parent), 4321)).toEqual({ ...OWN, parent: { path: parent.path, started: parent.started } });
+    expect(parseDescription(described('node.exe', NODE, STARTED, 'ANNA-PC', 'José', { pid: '77' }), 4321)).toEqual({ ...OWN, parent: {} });
+    expect(parseDescription(described('node.exe', NODE), 4321)?.parent).toBeUndefined();
   });
 
   it('reads the five parts, and only the parts that are there', () => {
@@ -197,47 +226,127 @@ describe('looksOwn: a leftover is only what is this install\'s server Node, of t
   });
 });
 
-describe('end', () => {
-  const taskkill = 'taskkill.exe:/PID 4321 /T';
-
-  it('reads the process again, and ends the same one with its tree, through taskkill.exe by absolute path', async () => {
-    const h = holders({ 'ps:4321': described('node.exe', NODE), [taskkill]: '' });
-    expect(await h.portHolders.end([OWN])).toBe(true);
-    const kill = h.calls.find((call) => call.file.endsWith('taskkill.exe'));
-    expect(kill).toEqual({ file: `${SYSTEM}\\taskkill.exe`, args: ['/PID', '4321', '/T', '/F'], boundMs: expect.any(Number) });
-    expect(h.calls.findIndex((call) => call.file.endsWith('powershell.exe'))).toBeLessThan(h.calls.findIndex((call) => call.file.endsWith('taskkill.exe')));
+describe('cimMicros (a creation date as Windows states it, in microseconds since the epoch, UTC)', () => {
+  it('reads the date, the microseconds and the offset, so two spellings of one instant are equal', () => {
+    expect(cimMicros('20261121031500.123456+000')).toBe(BigInt(Date.UTC(2026, 10, 21, 3, 15, 0)) * 1000n + 123_456n);
+    expect(cimMicros('20261121001500.000000-240')).toBe(cimMicros('20261121041500.000000+000'));
+    expect(cimMicros('20261121051500.000000+060')).toBe(cimMicros('20261121041500.000000+000'));
   });
 
-  it('ends NOTHING when the pid has been reused: another creation date, program or owner', async () => {
-    for (const again of [described('node.exe', NODE, '20261121040000.000000+000'), described('node.exe', String.raw`C:\Python\python.exe`), described('node.exe', NODE, STARTED, 'ANNA-PC', 'Other')]) {
-      const h = holders({ 'ps:4321': again, [taskkill]: '' });
-      expect(await h.portHolders.end([OWN])).toBe(false);
-      expect(h.calls.some((call) => call.file.endsWith('taskkill.exe'))).toBe(false);
+  it('is undefined for anything else, and orders two dates', () => {
+    expect(cimMicros('')).toBeUndefined();
+    expect(cimMicros('2026-11-21T03:15:00Z')).toBeUndefined();
+    expect(cimMicros('20261121031500.123456')).toBeUndefined();
+    expect((cimMicros('20261121031500.000001+000') ?? 0n) > (cimMicros('20261121031500.000000+000') ?? 1n)).toBe(true);
+  });
+});
+
+describe('looksOwn: the holder must be an ORPHAN (a live supervisor of this install, older than it, is not a leftover: another config folder)', () => {
+  const own = (parent: { pid?: string; path?: string; started?: string } | undefined) => {
+    const holder: PortHolder = { ...OWN, ...(parent === undefined ? {} : { parent: { ...(parent.path === undefined ? {} : { path: parent.path }), ...(parent.started === undefined ? {} : { started: parent.started }) } }) };
+    return holders({}).portHolders.looksOwn([holder]);
+  };
+  const OLDER = '20261121030000.000000+000';
+  const NEWER = '20261121040000.000000+000';
+
+  it('is true when the parent is gone, or is another program (a pid that was taken by something else)', () => {
+    expect(own(undefined)).toBe(true);
+    expect(own({ path: String.raw`C:\Windows\explorer.exe`, started: OLDER })).toBe(true);
+    expect(own({ started: OLDER })).toBe(true);
+  });
+
+  it('is false when the parent is a live Node of this install that began before the holder: its supervisor, which another AIM is running', () => {
+    expect(own({ path: NODE, started: OLDER })).toBe(false);
+    expect(own({ path: NODE.toUpperCase(), started: OLDER })).toBe(false);
+  });
+
+  it('is true when the parent is this install\'s Node but began AFTER the holder: the parent\'s pid was reused, the holder is an orphan', () => {
+    expect(own({ path: NODE, started: NEWER })).toBe(true);
+  });
+
+  it('is false when the parent is this install\'s Node and either creation date cannot be read: it is not proven to be an orphan', () => {
+    expect(own({ path: NODE })).toBe(false);
+    const holder: PortHolder = { pid: 4321, name: 'node.exe', path: NODE, owner: USER, started: 'unreadable', parent: { path: NODE, started: OLDER } };
+    expect(holders({}).portHolders.looksOwn([holder])).toBe(false);
+  });
+
+  it('judges the dates by the instant, not by the text: the same hour under another offset', () => {
+    expect(own({ path: NODE, started: '20261120200000.000000-240' })).toBe(false);
+    expect(own({ path: NODE, started: '20261121020000.000000+060' })).toBe(false);
+    expect(own({ path: NODE, started: '20261121000000.000000-240' })).toBe(true);
+  });
+});
+
+describe('end: by HANDLE, in one PowerShell, never through taskkill and never with /T', () => {
+  it('runs ONE PowerShell for a holder, by absolute path with an argument array and a bound, carrying the judged identity as JSON in base64', async () => {
+    const h = holders({ 'kill:4321': 'ended' });
+    expect(await h.portHolders.end([OWN])).toBe(true);
+    expect(h.calls).toHaveLength(1);
+    const [call] = h.calls;
+    expect(call?.file).toBe(`${SYSTEM}\\WindowsPowerShell\\v1.0\\powershell.exe`);
+    expect(call?.args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-Command']);
+    expect(call?.boundMs).toBeGreaterThan(0);
+    expect(payloadOf(call?.args.at(-1) ?? '')).toEqual({ pid: 4321, started: STARTED, path: NODE, owner: USER, serverNode: NODE });
+  });
+
+  it('holds the process first and reads it by that handle: Get-Process, the handle, the start time, the path, the owner, the parent, and only then Kill()', async () => {
+    const h = holders({ 'kill:4321': 'ended' });
+    await h.portHolders.end([OWN]);
+    const script = h.calls[0]?.args.at(-1) ?? '';
+    const order = ['Get-Process -Id', '.Handle', '.StartTime', '.Path', 'GetOwner', 'ParentProcessId', '.Kill()'].map((part) => script.indexOf(part));
+    expect(order.every((at) => at >= 0), JSON.stringify(order)).toBe(true);
+    expect(order).toEqual([...order].sort((x, y) => x - y));
+  });
+
+  it('uses no taskkill and no /T anywhere: not in a call, not in the script', async () => {
+    const h = holders({ 'kill:4321': 'ended' });
+    await h.portHolders.end([OWN]);
+    for (const call of h.calls) {
+      expect(call.file.toLowerCase()).not.toContain('taskkill');
+      expect(call.args.join(' ')).not.toMatch(/taskkill|\s\/T\b|\/PID|-Recurse/i);
+    }
+    const source = readFileSync(new URL('./port-holder.ts', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/taskkill\.exe|'\/T'|"\/T"/);
+  });
+
+  it('answers true for ended and for gone, false for a process that changed (another start time, path or owner), was adopted, was denied or failed', async () => {
+    for (const [word, expected] of [['ended', true], ['gone', true], ['changed', false], ['adopted', false], ['denied', false], ['failed', false], ['', false], ['something else', false]] as const) {
+      const h = holders({ 'kill:4321': word });
+      expect(await h.portHolders.end([OWN]), word).toBe(expected);
     }
   });
 
-  it('ends nothing when the process cannot be read again', async () => {
-    const h = holders({ 'ps:4321': new Error('access denied'), [taskkill]: '' });
+  it('reads the LAST line it printed (a warning may come before), trimmed', async () => {
+    expect(await holders({ 'kill:4321': 'a warning\r\nended\r\n' }).portHolders.end([OWN])).toBe(true);
+    expect(await holders({ 'kill:4321': 'ended\r\nchanged\r\n' }).portHolders.end([OWN])).toBe(false);
+  });
+
+  it('is false when PowerShell fails or is cut by its bound', async () => {
+    expect(await holders({ 'kill:4321': new Error('timed out') }).portHolders.end([OWN])).toBe(false);
+  });
+
+  it('ends nothing, and starts no program, for a holder that does not look like an own orphan: another program, account, no creation date, or a live older supervisor of this install as its parent', async () => {
+    const adopted: PortHolder = { ...OWN, parent: { path: NODE, started: '20261121030000.000000+000' } };
+    for (const holder of [{ ...OWN, path: String.raw`C:\Python\python.exe` }, { ...OWN, owner: String.raw`ANNA-PC\Other` }, { pid: 4321 }, adopted]) {
+      const h = holders({ 'kill:4321': 'ended' });
+      expect(await h.portHolders.end([holder])).toBe(false);
+      expect(h.calls).toEqual([]);
+    }
+  });
+
+  it('ends nothing off Windows', async () => {
+    const h = holders({ 'kill:4321': 'ended' }, { platform: 'linux' });
     expect(await h.portHolders.end([OWN])).toBe(false);
-    expect(h.calls.some((call) => call.file.endsWith('taskkill.exe'))).toBe(false);
+    expect(h.calls).toEqual([]);
   });
 
-  it('counts a process that has gone since as gone, and starts no taskkill for it', async () => {
-    const h = holders({ 'ps:4321': '' });
-    expect(await h.portHolders.end([OWN])).toBe(true);
-    expect(h.calls.some((call) => call.file.endsWith('taskkill.exe'))).toBe(false);
-  });
-
-  it('with two holders, ends neither when one of them is not the process that was judged', async () => {
+  it('with two holders, each is judged by its own handle, and the answer is true only when both are ended or gone', async () => {
     const second: PortHolder = { ...OWN, pid: 99 };
-    const h = holders({ 'ps:4321': described('node.exe', NODE), 'ps:99': described('node.exe', NODE, '20261121040000.000000+000'), [taskkill]: '', 'taskkill.exe:/PID 99 /T': '' });
-    expect(await h.portHolders.end([OWN, second])).toBe(false);
-    expect(h.calls.some((call) => call.file.endsWith('taskkill.exe'))).toBe(false);
-  });
-
-  it('is false when taskkill fails', async () => {
-    const h = holders({ 'ps:4321': described('node.exe', NODE), [taskkill]: new Error('Access is denied') });
-    expect(await h.portHolders.end([OWN])).toBe(false);
+    const both = holders({ 'kill:4321': 'ended', 'kill:99': 'gone' });
+    expect(await both.portHolders.end([OWN, second])).toBe(true);
+    expect(both.calls).toHaveLength(2);
+    const one = holders({ 'kill:4321': 'ended', 'kill:99': 'changed' });
+    expect(await one.portHolders.end([OWN, second])).toBe(false);
   });
 });
 
@@ -250,7 +359,7 @@ describe('what this module may do', () => {
   it('starts a program only through the injected runner (the one `port-holder-system.ts` makes), never itself', () => {
     const source = readFileSync(new URL('./port-holder.ts', import.meta.url), 'utf8');
     expect(source).not.toContain('child_process');
-    expect(source).not.toMatch(/\b(?:exec|spawn|execFile|execSync|spawnSync)\(/);
+    expect(source).not.toMatch(/(?<![.\w])(?:exec|spawn|execFile|execSync|spawnSync)\(/);
   });
 });
 

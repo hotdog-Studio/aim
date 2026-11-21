@@ -15,14 +15,15 @@ const WEB_ENDED = { type: 'web', state: 'ended' } as const;
 const exited70 = (): ServerStartError => new ServerStartError('exited', 'AIM stopped while it started (exit code 70)', 70);
 
 /** The port holders' reader as a fake: what it finds, whether it calls the holders AIM's own, whether a lock is held and whether the end works. */
-function fakeHolders(over: { found?: PortHolder[]; unnamed?: boolean; findFails?: Error; own?: boolean; lock?: boolean; ended?: boolean } = {}) {
+function fakeHolders(over: { found?: PortHolder[]; unnamed?: boolean; findFails?: Error; own?: boolean; thisInstall?: boolean; lock?: boolean; ended?: boolean } = {}) {
   const found = over.unnamed === true ? undefined : (over.found ?? [LEFTOVER]);
   const find = vi.fn<PortHolders['find']>(() => (over.findFails === undefined ? Promise.resolve(found) : Promise.reject(over.findFails)));
   const looksOwn = vi.fn<PortHolders['looksOwn']>(() => over.own ?? true);
+  const ofThisInstall = vi.fn<PortHolders['ofThisInstall']>(() => over.thisInstall ?? over.own ?? true);
   const lockHeld = vi.fn<PortHolders['lockHeld']>(() => Promise.resolve(over.lock ?? false));
   const end = vi.fn<PortHolders['end']>(() => Promise.resolve(over.ended ?? true));
-  const holders: PortHolders = { find, looksOwn, lockHeld, end };
-  return { holders, find, looksOwn, lockHeld, end };
+  const holders: PortHolders = { find, looksOwn, ofThisInstall, lockHeld, end };
+  return { holders, find, looksOwn, ofThisInstall, lockHeld, end };
 }
 
 /**
