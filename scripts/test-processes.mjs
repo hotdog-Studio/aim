@@ -183,15 +183,21 @@ export const readyPort = (file, ms, seams) => readReady(file, parseReadyPort, ms
 /**
  * The writing side, for the stand-ins that are source text: put this at the top of a stand-in's module (a template literal's `${ANNOUNCE_SOURCE}`) and call
  * `announce(file, text)` instead of `writeFileSync(file, text)`. The text is written under `<file>.part` and moved to `file`, so the file appears with its content
- * already in it (a reader that only asks whether it exists is then right too), as the product's own writers do. A move that is refused (a reader holding the old file on
- * Windows) falls back to writing the file itself.
+ * already in it (a reader that only asks whether it exists is then right too), as the product's own writers do.
+ *
+ * The fallback: a move that is refused (Windows, a reader holding the old file) falls back to writing the file itself, which truncates it first. For that instant a
+ * reader may see the file EMPTY or cut short, and a reader that only asks whether the file exists is not protected there. Every reader of an announced file that
+ * reads its CONTENT goes through `readReady` (`readyPid`, `readyJson`, `readyPort`), which takes an empty or unparseable file for "not yet" and asks again; a
+ * reader that only checks existence (`waitFor`, `waitUntil(existsSync …)`) uses the file as "the stand-in has started" and reads nothing from it. The one direct read is start.test.mjs's
+ * poll that compares `web.ready` with the last line of `web.log`: it is inside `waitUntil`, so an empty file is a mismatch and it asks again. A part file is left
+ * behind only if the direct write itself throws. The third parameter is the test seam for the move (the case is in test-processes.test.mjs).
  */
 export const ANNOUNCE_SOURCE = `
 import { renameSync as announceRename, rmSync as announceRemove, writeFileSync as announceWrite } from 'node:fs';
-const announce = (file, text) => {
+const announce = (file, text, rename = announceRename) => {
   announceWrite(file + '.part', text);
   try {
-    announceRename(file + '.part', file);
+    rename(file + '.part', file);
   } catch {
     announceWrite(file, text);
     announceRemove(file + '.part', { force: true });

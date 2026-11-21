@@ -177,6 +177,9 @@ describe('knownAliveWhenWritten', () => {
 
 /** What is not a pid: the `Number('')` of an empty ready file, the process groups `kill` takes for 0 and a negative number, and what a bad parse gives. */
 const NOT_PIDS = [0, -1, -4242, Number.NaN, 1.5, Infinity, '4242', '', undefined, null];
+/** Seams of `isRunningPosix` that fail the test when the system is asked: they capture nothing, so they are made once. */
+const failIfAsked = () => assert.fail('the system was asked');
+const failIfRead = () => assert.fail('/proc was read');
 const shown = (value) => (typeof value === 'string' ? JSON.stringify(value) : String(value));
 
 describe('a pid is a whole number above 0, and nothing else is waited on', () => {
@@ -206,9 +209,7 @@ describe('a pid is a whole number above 0, and nothing else is waited on', () =>
   });
 
   it('isRunningPosix never asks the system about a non-pid: pid 0 and the negative pids address process groups', () => {
-    const kill = () => assert.fail('the system was asked');
-    const read = () => assert.fail('/proc was read');
-    for (const bad of NOT_PIDS) assert.equal(isRunningPosix(bad, { kill, read }), false, shown(bad));
+    for (const bad of NOT_PIDS) assert.equal(isRunningPosix(bad, { kill: failIfAsked, read: failIfRead }), false, shown(bad));
   });
 
   it('createdAt off Windows finds no process for a non-pid (and so goneWithin never waits for one)', async () => {
@@ -370,6 +371,25 @@ describe('ANNOUNCE_SOURCE: a stand-in’s ready file appears with its content in
         assert.equal(await readFile(file, 'utf8'), text);
         assert.deepEqual(await readdir(dir), ['announce.mjs', 'w.ready'], 'no part file is left');
       }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ANNOUNCE_SOURCE: a move that is refused falls back to writing the file itself (Windows, a reader holding the old file)', () => {
+  it('the file holds the new text, the old one is replaced, and no part file is left', { timeout: 20_000 }, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aim-procs-'));
+    try {
+      const file = join(dir, 'w.ready');
+      const script = join(dir, 'announce.mjs');
+      // The third parameter of `announce` is the move: here one that is refused, as Windows refuses it while a reader holds the file.
+      await writeFile(script, `${ANNOUNCE_SOURCE}\nannounce(process.argv[2], process.argv[3], () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); });\n`);
+      await writeFile(file, 'old');
+      const child = spawn(process.execPath, [script, file, '4242'], { stdio: 'ignore' });
+      assert.equal(await new Promise((resolve) => child.once('exit', resolve)), 0);
+      assert.equal(await readFile(file, 'utf8'), '4242');
+      assert.deepEqual(await readdir(dir), ['announce.mjs', 'w.ready'], 'the part file is removed');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
