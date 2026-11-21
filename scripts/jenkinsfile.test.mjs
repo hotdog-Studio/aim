@@ -371,7 +371,7 @@ const LANE = [
   ['Windows app: install', "bat 'corepack pnpm install --frozen-lockfile'", 20],
   ['Windows app: tools:fetch', "bat 'corepack pnpm tools:fetch'", 20],
   ['Windows app: test:scripts', "bat 'corepack pnpm test:scripts'", 20],
-  ['Windows app: test:ci', "bat 'corepack pnpm test:ci'", 40],
+  ['Windows app: test:ci:lane', "bat 'corepack pnpm test:ci:lane'", 75],
   ['Windows app: preflight:native', "bat 'corepack pnpm preflight:native'", 20],
   ['Windows app: preflight:lane:native', "bat 'corepack pnpm preflight:lane:native'", 30],
   ['Windows app: version', "bat 'node scripts/ci-desktop.mjs stamp'", 2],
@@ -394,7 +394,7 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
   });
 
   it('stamps the release\'s version AFTER the tests that need a root version of the form 1.N.0 (scripts/workspace-packages.test.mjs) and before the smoke and the build', () => {
-    inOrder(desktopText, ["bat 'corepack pnpm test:scripts'", "bat 'corepack pnpm test:ci'", "bat 'corepack pnpm preflight:native'", "bat 'corepack pnpm preflight:lane:native'", "bat 'node scripts/ci-desktop.mjs stamp'", "bat 'corepack pnpm preflight:app --fetch'", "bat 'corepack pnpm build:desktop --fetch'"]);
+    inOrder(desktopText, ["bat 'corepack pnpm test:scripts'", "bat 'corepack pnpm test:ci:lane'", "bat 'corepack pnpm preflight:native'", "bat 'corepack pnpm preflight:lane:native'", "bat 'node scripts/ci-desktop.mjs stamp'", "bat 'corepack pnpm preflight:app --fetch'", "bat 'corepack pnpm build:desktop --fetch'"]);
     assert.match(desktopText, /withEnv\(laneEnv\) \{\s+stage\('Windows app: checkout'\)/);
     assert.match(desktopText, /def laneEnv = \['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0'\]/);
   });
@@ -404,8 +404,20 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
     const bounds = [...desktopText.matchAll(/timeout\(time: (\d+), unit: 'MINUTES'\)/g)].map((m) => Number(m[1]));
     assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES, 'the lane\'s steps and the clean-up');
-    assert.ok(sumOf(bounds) + 10 + 5 <= 255, 'the steps, the ten minutes the node may take to come and some time between stages fit in the lane\'s bound, so a hung step is reported as that step');
+    // The steps' caps add up to 272, more than the lane's 255: the test step's 75 minutes (no coverage, two workers; the first runs on the 2-core agent will show what it needs) took the room.
+    // So the rule is that the lane's bound did not move and every step fits in it on its own with the node's ten minutes and the gaps; a hung step is reported as that step unless the steps before it used their caps too.
+    assert.equal(sumOf(bounds), 272, 'the steps\' own bounds and the clean-up, pinned on purpose');
+    for (const minutes of bounds) assert.ok(minutes + 10 + 5 <= 255, 'one step, the ten minutes the node may take to come and some time between stages fit in the lane\'s bound');
     for (const [name, , minutes] of LANE) assert.match(stageText(name), new RegExp(`timeout\\(time: ${minutes}, unit: 'MINUTES'\\)`), `${name} has its own bound`);
+  });
+
+  it('runs the Windows tests WITHOUT coverage and with two workers (the 2-core agent ran out of 40 minutes with coverage and one worker): the stage calls the root script test:ci:lane, which is vitest run --maxWorkers=2 and nothing more; the controller\'s own gate still runs test:ci', () => {
+    const scripts = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts;
+    assert.equal(scripts['test:ci:lane'], 'vitest run --maxWorkers=2');
+    assert.ok(!scripts['test:ci:lane'].includes('coverage'), 'no coverage in the lane: the controller\'s test:ci feeds SonarQube');
+    assert.equal(scripts['test:ci'], 'vitest run --coverage', 'the controller\'s and the gate\'s command is unchanged');
+    assert.ok(!/test:ci(?!:lane)/.test(desktopText), 'the lane never calls the coverage run');
+    assert.ok(code.includes("runGated('pnpm test:ci')"), 'the controller\'s stage still runs the coverage run');
   });
 
   it('is ONE node block with a bat step each: one workspace serves every step, nothing runs beside it, and no sh step is asked of a Windows agent', () => {
@@ -424,7 +436,7 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     const versioned = desktopText.slice(desktopText.indexOf('withEnv(["VERSION=${version}"]) {'));
     assert.match(desktopText, /withEnv\(\["VERSION=\$\{version\}"\]\) \{\s+stage\('Windows app: version'\)/);
     for (const name of ['version', 'preflight:app', 'build:desktop', 'hand over']) assert.ok(versioned.includes(`stage('Windows app: ${name}')`), `${name} runs with VERSION`);
-    for (const name of ['install', 'tools:fetch', 'test:scripts', 'test:ci', 'preflight:native', 'preflight:lane:native']) assert.ok(!versioned.includes(`stage('Windows app: ${name}')`), `${name} runs without it`);
+    for (const name of ['install', 'tools:fetch', 'test:scripts', 'test:ci:lane', 'preflight:native', 'preflight:lane:native']) assert.ok(!versioned.includes(`stage('Windows app: ${name}')`), `${name} runs without it`);
     assert.equal(desktopText.split('VERSION=').length - 1, 1);
   });
 
