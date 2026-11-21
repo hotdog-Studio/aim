@@ -68,6 +68,8 @@ value the server makes once per start and puts in the page (the window sends it 
 - `POST /api/auth/logout` from the window, with the CSRF header, is a `204` that does nothing and sets no cookie, and `POST /api/auth/password` from it is `400` (the window has no user; change the password from a browser).
 - `GET /api/desktop/proof?nonce=<32 to 128 hexadecimal characters>` answers `200 {"proof": "<hex>"}` with `cache-control: no-store`: the HMAC-SHA256, in hex, of `aim-desktop-proof-v1:` followed by the nonce, under the secret. The app asks it before it sends the secret anywhere, so a program that took AIM's port cannot receive it. `400` for a nonce of another shape; `404 {"error":"Not found"}` when the variable is unset. The secret itself is never in an answer.
 
+- A request that carries the header `x-aim-door` is **never the window**, whatever else it carries, and `GET /api/desktop/proof` answers 404 for it. The header is set by the door, the forwarder that serves other devices when the app's switch for them is on ([deploy.md](deploy.md#other-devices)); it removes any copy a client sent and adds `x-forwarded-for` itself. Anyone can send the header directly to the web: all it does is take the window's rights away from that request. The setup route follows, because it asks whether the request is the window (it treats a request through the door as a browser: 403 while the secret is set).
+
 A browser signs in as before, with the user the window created. `AIM_AUTH=off` wins over the secret: the window is then the anonymous session of the paragraph above.
 
 ## An example with curl

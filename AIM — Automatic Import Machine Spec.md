@@ -410,7 +410,7 @@ Ships in v1 alongside Folder and Immich. One exporter reaches every rclone backe
   - `transfers` (default 4), `checksum` (bool, default on), `bwlimit` (e.g. `20M`, or a timetable like `08:00,5M 23:00,off`).
   - `extra_flags`: allowlisted flags only, e.g. `--s3-storage-class`, `--drive-chunk-size`.
 - Config file: mount yours at `/config/rclone/rclone.conf` (AIM starts rcd with `--config` pointing there, so a `RCLONE_CONFIG` in the environment has no effect). Mount it read-only if you'd rather AIM never touch it. Remotes with OAuth tokens that refresh need a writable file.
-- Engine: AIM starts `rclone rcd --rc-addr 127.0.0.1:5572 --rc-no-auth` as a child process on first use, then drives it over its HTTP API instead of parsing CLI output:
+- Engine: AIM starts `rclone rcd --rc-addr 127.0.0.1:5572` as a child process on first use (from `v1.19.5` with a user name and password of its own for each start, in `RCLONE_RC_USER` and `RCLONE_RC_PASS` of the child's environment, no `--rc-no-auth`, and on one free loopback port when 5572 is held; the original design ran it with `--rc-no-auth`), then drives it over its HTTP API instead of parsing CLI output:
   - `operations/copyfile` per file (`srcFs` = the local dir, `dstFs` = `remote:` + rendered dir), run with `_async: true` under a `p-limit` of `transfers`.
   - `job/status` gives the per-file result, and `core/stats` (polled about 1 s) gives byte progress and the current file for the UI.
   - `job/stop` handles cancel.
