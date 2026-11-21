@@ -556,9 +556,17 @@ describe('the small decisions of the world', () => {
   });
 
   it('splitSmokeOutput: smoke mode\'s own line is told apart from what a launch printed', () => {
-    assert.deepEqual(splitSmokeOutput('aim smoke: AIM_DESKTOP_SMOKE is set: x\r\n'), { output: '', smokeLines: ['aim smoke: AIM_DESKTOP_SMOKE is set: x'] });
-    assert.deepEqual(splitSmokeOutput('boom\naim smoke: y\n\n'), { output: 'boom', smokeLines: ['aim smoke: y'] });
-    assert.deepEqual(splitSmokeOutput(''), { output: '', smokeLines: [] });
+    assert.deepEqual(splitSmokeOutput('aim smoke: AIM_DESKTOP_SMOKE is set: x\r\n'), { output: '', smokeLines: ['aim smoke: AIM_DESKTOP_SMOKE is set: x'], engineLines: [] });
+    assert.deepEqual(splitSmokeOutput('boom\naim smoke: y\n\n'), { output: 'boom', smokeLines: ['aim smoke: y'], engineLines: [] });
+    assert.deepEqual(splitSmokeOutput(''), { output: '', smokeLines: [], engineLines: [] });
+  });
+
+  it('splitSmokeOutput: a line of Chromium\'s own log is the engine\'s and is told apart; anything else that looks like one is the app\'s output', () => {
+    const engine = String.raw`[28948:1121/071445.516:ERROR:net\disk_cache\blockfile\block_files.cc:445] Failed to open C:\x\window\ShaderCache\data_0`;
+    assert.deepEqual(splitSmokeOutput(`${engine}\r\naim smoke: y\n`), { output: '', smokeLines: ['aim smoke: y'], engineLines: [engine] });
+    assert.deepEqual(splitSmokeOutput(`boom\n${engine}`), { output: 'boom', smokeLines: [], engineLines: [engine] });
+    const notEngine = ['[a:b] x', '[1:2:ERROR:x] y', 'ERROR: [28948:1121/071445.516:ERROR:x] y', '[28948:1121/071445.516:DEBUG:x] y'];
+    for (const line of notEngine) assert.deepEqual(splitSmokeOutput(line), { output: line, smokeLines: [], engineLines: [] }, line);
   });
 
   it('buildProblems: the layout line of the build script must be in its output (what the packager prints is its own and is not read)', () => {

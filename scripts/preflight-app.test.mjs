@@ -361,13 +361,13 @@ ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
       }
       if (what === 'second' && fail.newServer) procs.push({ pid: 999, ppid: live.base, name: 'node.exe', started: String(live.base + 2000) });
       const says = fail.noSmokeLine ? [] : [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.otherFile ?? run.shellFile} and opens no link of the page in the system's browser`];
-      return Promise.resolve({ code: fail[`launch ${what}`] ?? 0, ms: 12, output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : says, timedOut: false });
+      return Promise.resolve({ code: fail[`launch ${what}`] ?? 0, ms: 12, output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : says, engineLines: fail.engineLines ?? [], timedOut: false });
     },
     runSmoke: () => { calls.push('smoke'); return Promise.resolve(fail.smoke ?? 0); },
     makeLongClip: () => { calls.push('clip'); },
     plugLongCard: () => {
       calls.push('plug');
-      if (fail.noEncode !== true) procs.push({ pid: live.base + 6, ppid: live.base + 3, name: 'ffmpeg.exe', started: String(live.base + 1000), line: 'ffmpeg -c:v libx264 LONG0001.MP4 out.mp4' });
+      if (fail.noEncode !== true && !(fail.noSecondEncode === true && calls.filter((c) => c === 'plug').length > 1)) procs.push({ pid: live.base + 6, ppid: live.base + 3, name: 'ffmpeg.exe', started: String(live.base + 1000), line: 'ffmpeg -c:v libx264 LONG0001.MP4 out.mp4' });
     },
     removeLongCard: () => { calls.push('unplug'); },
     logSize: () => Promise.resolve(0),
@@ -410,7 +410,7 @@ ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
     makeReadOnly: () => { calls.push('read-only'); },
     manifest: () => Promise.resolve(new Map(fail.changed === true && calls.includes('read-only') && calls.includes('writable') ? [['x', '1:2']] : [['x', '1:1']])),
     restoreWritable: () => { calls.push('writable'); },
-    leftovers: () => Promise.resolve([...(fail.noCanary ? [] : procs.filter((p) => p.pid >= 100 && p.name === 'AIM.exe').map((p) => ({ pid: p.pid, name: p.name, path: p.name }))), ...(fail.stray ?? [])]),
+    leftovers: () => Promise.resolve([...(fail.noCanary ? [] : procs.filter((p) => p.pid >= 100 && p.name === 'AIM.exe').map((p) => ({ pid: p.pid, name: p.name, path: p.name }))), ...(calls.some((c) => c.startsWith('start ')) ? (fail.stray ?? []) : [])]),
     endProcess: (pid) => { calls.push(`end ${pid}`); remove([pid]); return Promise.resolve(); },
     showLog: (run) => { calls.push(`show ${run.name}`); },
     keepLogs: () => { calls.push('keep'); },
@@ -429,7 +429,7 @@ describe('runApp', () => {
       'build', 'prepare',
       'launch quit', 'launch quit hostile', 'start main', 'smoke', 'launch second', 'launch quit',
       'clip', 'start main', 'plug', 'kill 110', 'start main', 'unplug',
-      'kill 120', 'launch quit',
+      'plug', 'kill 120', 'launch quit',
       'read-only', 'start read-only', 'launch quit', 'writable',
       'start impostor', 'launch quit',
       'start standin', 'hold standin', 'start leftover-start', 'launch quit',
@@ -513,8 +513,9 @@ describe('runApp', () => {
     assert.deepEqual(startedWhileStopping.filter(([name]) => name === 'main').map(([, stopping]) => stopping), [false, false, true]);
     const said = logLines.find((l) => l.includes('the app started') && l.includes('after the kill'));
     assert.match(said, /all \d+ processes gone after 8\.\d s.*the app started \d+ ms after the kill, waited 6400 ms for the previous run to finish stopping, and loaded http:\/\/127\.0\.0\.1:\d+\/ signed in/);
-    assert.match(logLines.find((l) => l.includes('quit right after a kill')), /AIM\.exe --quit answered 0 8000 ms later .*none of the killed app's 5 processes was left running/);
+    assert.match(logLines.find((l) => l.includes('quit right after a kill')), /AIM\.exe --quit answered 0 8000 ms later .*none of the killed app's 6 processes was left running/);
     assert.ok(calls.indexOf('kill 120') > calls.indexOf('unplug'), 'the second kill is after the recovery');
+    assert.equal(calls.filter((c) => c === 'plug').length, 2, 'the card is plugged again for the second kill, so the old server has an encode to stop');
   });
 
   it('is red when the start right after the kill did not say it waited for the previous run, naming when the old tree was seen gone', async () => {
@@ -548,6 +549,12 @@ describe('runApp', () => {
     assert.match(logLines.find((l) => l.includes('FAILED at')), /start right after the kill: the shell's file/);
   });
 
+  it('is red when the restarted app never encodes the card plugged for the second kill (the quit would prove nothing)', async () => {
+    const { world, logLines } = fakeWorld({ noSecondEncode: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /quit right after a kill: expected an ffmpeg to be encoding the long clip within 60 s of plugging its card in the restarted app, observed none/);
+  });
+
   it('is red when --quit answers 0 while the old server of the killed app still runs', async () => {
     const { world, logLines } = fakeWorld({ quitEarly: true });
     assert.equal(await runApp(world), 1);
@@ -561,6 +568,32 @@ describe('runApp', () => {
     assert.ok(LIMITS.quitEarlyMs > 10_000, "above the worker's token wait (ASK_WAIT_MS)");
     assert.deepEqual(limits.filter(([run, what]) => run === 'impostor' && what === 'quit').map(([, , limit]) => limit), [LIMITS.quitEarlyMs]);
     assert.deepEqual(limits.filter(([run, what]) => run === 'main' && what === 'quit').map(([, , limit]) => limit), [LIMITS.quitNothingMs, LIMITS.quitNothingMs, LIMITS.quitMs, LIMITS.quitAfterKillMs]);
+  });
+
+  it('waits for what a quit that ended at once left running (Chromium\'s helper processes) before the next launch of the profile, and is red if it never ends', async () => {
+    const lingering = fakeWorld();
+    let looks = 0;
+    const leftovers = lingering.world.leftovers;
+    lingering.world.leftovers = () => {
+      looks += 1;
+      lingering.calls.push('leftovers');
+      return looks <= 3 ? Promise.resolve([{ pid: 4242, name: 'AIM.exe', path: 'AIM.exe' }]) : leftovers();
+    };
+    assert.equal(await runApp(lingering.world), 0, lingering.logLines.join('\n'));
+    const order = lingering.calls.filter((c) => c === 'leftovers' || c.startsWith('launch quit'));
+    assert.deepEqual(order.slice(0, 3), ['launch quit', 'leftovers', 'leftovers'], 'the next launch is after the wait');
+    assert.ok(order.indexOf('launch quit hostile') > order.lastIndexOf('leftovers', order.indexOf('launch quit hostile')), 'the hostile launch follows a look that found nothing');
+    const stuck = fakeWorld();
+    stuck.world.leftovers = () => Promise.resolve([{ pid: 4242, name: 'AIM.exe', path: 'AIM.exe' }]);
+    assert.equal(await runApp(stuck.world), 1);
+    assert.match(stuck.logLines.find((l) => l.includes('FAILED at')), /--quit with no AIM running: expected nothing of the app to run 20 s after it exited, observed \["AIM\.exe\(4242\)"\]/);
+  });
+
+  it("says it saw a line of Chromium's own log from a quit, and does not read it as the app's output", async () => {
+    const line = String.raw`[1:1121/071445.516:ERROR:net\disk_cache\blockfile\block_files.cc:445] Failed to open x`;
+    const { world, logLines } = fakeWorld({ engineLines: [line] });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(logLines.some((l) => l.includes('--quit with the hostile environment: Chromium') && l.includes('not the app')), logLines.join('\n'));
   });
 
   it('is red when no ffmpeg ever encodes the long clip', async () => {

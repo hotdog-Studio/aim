@@ -363,10 +363,19 @@ export function fuseProblems(wire, options, expected) {
 /** The line smoke mode says on the main process's stderr when it is on (apps/desktop/src/smoke.ts): it is the smoke's own, not what a `--quit` shows a user. */
 const SMOKE_SAYS = 'aim smoke: ';
 
-/** What a launch printed, apart from smoke mode's own line: `{ output, smokeLines }`, both trimmed text/lines. */
+/**
+ * A line of Chromium's own log, which any Electron program may print to its standard error when it meets a file another Chromium process of the same profile has open (the hostile
+ * `--quit`, 100 ms after the first, in four of eight real runs: `[pid:MMDD/HHMMSS.mmm:ERROR:net\disk_cache\blockfile\block_files.cc:445] Failed to open ...ShaderCache\data_0`). It is the
+ * engine's, not the app's: it is kept apart, never read as what the app printed, and the stage says it saw it.
+ */
+const CHROMIUM_LOG = /^\[\d+:\d{4}\/\d{6}(?:\.\d+)?:(?:INFO|WARNING|ERROR|FATAL):[^\]]*\]/;
+
+/** What a launch printed, apart from smoke mode's own line and Chromium's own log lines: `{ output, smokeLines, engineLines }`, trimmed text and lines. */
 export function splitSmokeOutput(text) {
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
-  return { output: lines.filter((line) => !line.startsWith(SMOKE_SAYS)).join('\n'), smokeLines: lines.filter((line) => line.startsWith(SMOKE_SAYS)) };
+  const smokeLines = lines.filter((line) => line.startsWith(SMOKE_SAYS));
+  const engineLines = lines.filter((line) => CHROMIUM_LOG.test(line));
+  return { output: lines.filter((line) => !smokeLines.includes(line) && !engineLines.includes(line)).join('\n'), smokeLines, engineLines };
 }
 
 /** The pages the read-only run visits as a signed-in browser, and what each must answer: the pages that the window shows and the routes the web serves from its folder. */

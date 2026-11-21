@@ -401,6 +401,17 @@ export async function runApp(deps) {
     d.log(`preflight:app: second launch: exit 0 after ${second.ms} ms, the first instance was told, the same supervisor, worker and web run`);
   }
 
+  /** The ffmpeg that is encoding the long clip below `proc`, waited for for `LIMITS.encodeMs`; undefined when none appears. */
+  function longEncodeOf(proc) {
+    return pollValue(async () => {
+      const list = await listed();
+      for (const p of descendants(list, proc.pid).filter((q) => isFfmpeg(q))) {
+        if (isLongEncode(await d.commandLine(p.pid))) return p; // NOSONAR S9382: a handful of processes, asked one by one
+      }
+      return undefined;
+    }, (p) => p !== undefined, LIMITS.encodeMs);
+  }
+
   /**
    * The shell killed outright during a real encode: nothing left of the tree, the stop in the log. And the app is started again RIGHT AFTER the kill, while the old supervisor is still
    * stopping the encode and holds the config folder (D1): the start must wait for it, say so in its output, and load the app signed in. Returns that start.
@@ -409,13 +420,7 @@ export async function runApp(deps) {
     const { proc, report } = await startAndWait(run, 'kill run', checkedOrFailed, LIMITS.startMs);
     demand('kill run: the shell\'s file', report.errors.length > 0 ? report.errors : []);
     await d.plugLongCard(run);
-    const found = await pollValue(async () => {
-      const list = await listed();
-      for (const p of descendants(list, proc.pid).filter((q) => isFfmpeg(q))) {
-        if (isLongEncode(await d.commandLine(p.pid))) return p; // NOSONAR S9382: a handful of processes, asked one by one
-      }
-      return undefined;
-    }, (p) => p !== undefined, LIMITS.encodeMs);
+    const found = await longEncodeOf(proc);
     check(found !== undefined, `kill run: expected an ffmpeg to be encoding the long clip within ${seconds(LIMITS.encodeMs)} of plugging its card, observed none (the video transform stays enabled by the first run's smoke; the log says why not)`);
     const tree = await snapshot(proc);
     const still = tree.find((p) => p.pid === found.pid && p.started === found.started);
@@ -472,11 +477,15 @@ export async function runApp(deps) {
   }
 
   /**
-   * The app of the start right after the kill is killed in its turn (no encode: only its server has anything to stop), and `AIM.exe --quit` is launched at once. The single-instance
+   * The app of the start right after the kill takes the long card again (it is plugged in the folder that app watches), and is killed in its turn while it encodes; `AIM.exe --quit` is launched at once. The single-instance
    * lock is free the moment the shell is gone, but the old server still holds the config folder's lock, and its files (D2): the quit must answer 0 only once nothing of the killed app
    * is left, so a listing taken the moment it answers finds no process of the killed tree. Its time is in the log with how long the quit took, which says how long it waited.
    */
   async function quitRightAfterKill(run, proc) {
+    // The old server must have something to stop for a few seconds, or it would be gone before the quit began and the check would prove nothing: the long card is plugged in the folder this app watches.
+    await d.plugLongCard(run);
+    const found = await longEncodeOf(proc);
+    check(found !== undefined, `quit right after a kill: expected an ffmpeg to be encoding the long clip within ${seconds(LIMITS.encodeMs)} of plugging its card in the restarted app, observed none`);
     const tree = await snapshot(proc);
     const killedAt = d.now();
     await d.kill(proc.pid);
@@ -488,6 +497,21 @@ export async function runApp(deps) {
     d.log(`preflight:app: quit right after a kill: the app was killed, AIM.exe --quit answered 0 ${d.now() - killedAt} ms later (it ran for ${quit.ms} ms), and none of the killed app's ${tree.length} processes was left running`);
   }
 
+  /**
+   * A launch that ends at once (`--quit` with no AIM running) leaves Chromium's own helper processes (its GPU process) ending for a moment, with the profile's cache files open: the
+   * next launch of the same profile, started in that gap, printed an error of Chromium's about them (the hostile `--quit`, in four of eight real runs). It waits until nothing of the app runs.
+   */
+  async function nothingRunsAfter(step) {
+    const quiet = await poll(async () => (await d.leftovers()).length === 0, LIMITS.goneMs);
+    check(quiet, `${step}: expected nothing of the app to run ${seconds(LIMITS.goneMs)} after it exited, observed ${json(programLines(await d.leftovers()))}`);
+  }
+
+  /** Chromium's own log lines a launch printed are not the app's output (`splitSmokeOutput`): the stage says it saw them. */
+  function saysEngine(step, launch) {
+    const lines = launch.engineLines ?? [];
+    if (lines.length > 0) d.log(`preflight:app: ${step}: Chromium's own log said ${lines.length} line(s), which are not the app's output and are not read as it: ${json(lines)}`);
+  }
+
   async function requireFirstRun() {
     const run = runOf(MAIN);
     demand('the PATH given to the app', d.pathProblems());
@@ -497,11 +521,15 @@ export async function runApp(deps) {
     const named = nothing.smokeLines.length === 1 && nothing.smokeLines[0].includes(run.shellFile);
     check(named, `smoke mode's line from --quit with no AIM running: expected exactly one, naming ${run.shellFile}, observed ${json(nothing.smokeLines)}`);
     d.log(`preflight:app: --quit with no AIM running: exit 0 after ${nothing.ms} ms, no output but smoke mode's own line`);
+    await nothingRunsAfter('--quit with no AIM running');
+    saysEngine('--quit with no AIM running', nothing);
     demand('the fuses of the built program', fuseProblems(...(await d.fuses(run))));
     // The same launch with what an attacker's environment would set: a program with its fuses on ignores both (a Node that took --quit for its own flag, or `--require` of a file that is not there, would fail).
     const hostile = await d.launch(run, ['--quit'], LIMITS.quitNothingMs, HOSTILE_ENVIRONMENT);
     check(!hostile.timedOut && hostile.code === 0 && hostile.output === '', `--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output (both ignored), observed ${endOf(hostile)} after ${hostile.ms} ms${printedOf(hostile)}`);
     d.log(`preflight:app: the fuses are as the packager's configuration says, and AIM.exe ignores ELECTRON_RUN_AS_NODE and NODE_OPTIONS (exit 0 after ${hostile.ms} ms)`);
+    await nothingRunsAfter('--quit with the hostile environment');
+    saysEngine('--quit with the hostile environment', hostile);
     const { proc, report } = await startAndWait(run, 'first start', checkedOrFailed, LIMITS.startMs);
     demand('the shell\'s file (the first start)', reportProblems(report, run.expect));
     // What the page tried to do to leave its origin is judged apart: a red there does not stop the checks that follow.
