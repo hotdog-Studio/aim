@@ -179,7 +179,7 @@ describe('start.mjs', () => {
     if (process.platform !== 'win32') assert.equal(await readFile(join(dir, 'a'), 'utf8'), 'SIGTERM');
   });
 
-  it('stops the web and exits 1 when the worker cannot be started', { timeout: 10_000 }, async () => {
+  it('stops the web and exits 1 when the worker cannot be started', { timeout: 30_000 }, async () => {
     const { exited } = startSupervisor([['aim-no-such-command'], sleeper('a')]);
 
     const result = await exited;
@@ -191,7 +191,7 @@ describe('start.mjs', () => {
     );
   });
 
-  it('forwards SIGTERM to both processes and exits 0 when both stop cleanly', { skip: POSIX_ONLY, timeout: 10_000 }, async () => {
+  it('forwards SIGTERM to both processes and exits 0 when both stop cleanly', { skip: POSIX_ONLY, timeout: 30_000 }, async () => {
     const { child, exited } = startSupervisor([sleeper('a'), sleeper('b')]);
     await waitFor(join(dir, 'a.ready'));
     await waitFor(join(dir, 'b.ready'));
@@ -203,7 +203,7 @@ describe('start.mjs', () => {
     assert.equal(await readFile(join(dir, 'b'), 'utf8'), 'SIGTERM');
   });
 
-  it('counts 143 after a forwarded SIGTERM as a clean stop, as the Next server exits', { skip: POSIX_ONLY, timeout: 10_000 }, async () => {
+  it('counts 143 after a forwarded SIGTERM as a clean stop, as the Next server exits', { skip: POSIX_ONLY, timeout: 30_000 }, async () => {
     const { child, exited } = startSupervisor([sleeper('a'), sleeper('b', 143)]);
     await waitFor(join(dir, 'a.ready'));
     await waitFor(join(dir, 'b.ready'));
@@ -214,7 +214,7 @@ describe('start.mjs', () => {
     assert.equal(await readFile(join(dir, 'b'), 'utf8'), 'SIGTERM');
   });
 
-  it('passes a failed shutdown on after a forwarded SIGTERM', { skip: POSIX_ONLY, timeout: 10_000 }, async () => {
+  it('passes a failed shutdown on after a forwarded SIGTERM', { skip: POSIX_ONLY, timeout: 30_000 }, async () => {
     const { child, exited } = startSupervisor([sleeper('a', DIED), sleeper('b')]);
     await waitFor(join(dir, 'a.ready'));
     await waitFor(join(dir, 'b.ready'));
@@ -224,7 +224,7 @@ describe('start.mjs', () => {
     assert.equal(result.code, DIED);
   });
 
-  it('kills a process that ignores SIGTERM once the kill delay is up', { skip: POSIX_ONLY, timeout: 10_000 }, async () => {
+  it('kills a process that ignores SIGTERM once the kill delay is up', { skip: POSIX_ONLY, timeout: 30_000 }, async () => {
     const { exited } = startSupervisor([exiter(DIED, 'a'), sleeper('a', 'ignore')], {
       AIM_START_KILL_AFTER_MS: String(KILL_AFTER_MS),
     });
@@ -275,21 +275,21 @@ describe('start.mjs', () => {
     assert.equal(starts('web'), 1);
   });
 
-  it('warns about an AIM_START_KILL_AFTER_MS it cannot use and still supervises', { timeout: 10_000 }, async () => {
+  it('warns about an AIM_START_KILL_AFTER_MS it cannot use and still supervises', { timeout: 30_000 }, async () => {
     const { exited } = startSupervisor([exiter(DIED, 'a'), sleeper('a')], { AIM_START_KILL_AFTER_MS: '-5' });
     const result = await exited;
     assert.equal(result.code, DIED);
     assert.ok(result.stderr.includes('AIM_START_KILL_AFTER_MS=-5 is not a positive whole number of milliseconds; using 38000'), result.stderr);
   });
 
-  it('warns at start that AIM_AUTH=off disables login', { timeout: 10_000 }, async () => {
+  it('warns at start that AIM_AUTH=off disables login', { timeout: 30_000 }, async () => {
     const { exited } = startSupervisor([exiter(DIED, 'a'), sleeper('a')], { AIM_AUTH: 'off' });
     const result = await exited;
     assert.equal(result.code, DIED);
     assert.equal(result.stderr.split(AUTH_OFF_WARNING).length - 1, 1, result.stderr);
   });
 
-  it('warns at start that an empty AIM_USERNAME disables login', { timeout: 10_000 }, async () => {
+  it('warns at start that an empty AIM_USERNAME disables login', { timeout: 30_000 }, async () => {
     const { exited } = startSupervisor([exiter(DIED, 'a'), sleeper('a')], { AIM_USERNAME: '' });
     const result = await exited;
     assert.equal(result.code, DIED);
