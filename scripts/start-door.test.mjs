@@ -897,7 +897,7 @@ describe('every child of the supervisor is started with windowsHide (a detached 
   }
 
   it('and the supervisor starts every one of them through that function: its only spawn has no options of its own', () => {
-    const source = readFileSync(new URL('./start.mjs', import.meta.url), 'utf8');
+    const source = readFileSync(join(import.meta.dirname, 'start.mjs'), 'utf8');
     assert.equal(source.match(/spawn\(command, args, /g).length, 1);
     assert.ok(source.includes('spawn(command, args, childSpawnOptions({ cwd: import.meta.dirname, link, watch, logFd, role, env }))'));
   });
