@@ -27,10 +27,10 @@ import { copyFile, mkdir, readFile, readdir, rename, stat, utimes } from 'node:f
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { URL } from 'node:url';
 import { promisify } from 'node:util';
 import { byCodePoint } from '../apps/web/cypress/support/code-point.ts';
+import { SMOKE_BOUNDS, boundError, execBounded, timedOutRequest, until } from './bounds.mjs';
 import { proveHeifChild } from './heif-child-proof.mjs';
 import { HEAD_SCRIPT } from '../apps/web/src/lib/theme.ts';
 import { helperProblem, missingToolsMessage, NATIVE_TOOLS, shownPath, smokeOptions, toolFound } from './smoke-options.mjs';
@@ -72,7 +72,7 @@ const TOOLS = [
   // util-linux's blockdev: the block source runs `blockdev --setro` before every card mount, and refuses the card without it (Task 153, D3).
   ['blockdev', ['--version'], 'blockdev from util-linux'],
 ];
-const TOOL_TIMEOUT_MS = 60_000;
+const TOOL_TIMEOUT_MS = SMOKE_BOUNDS.toolMs;
 /** Where the worker's decoder child is in the image (the Dockerfile's `COPY --from=build /out/worker ./worker` under /app). */
 const HEIF_CHILD_IN_IMAGE = '/app/worker/dist/heif-wasm-child.mjs';
 // A user the AIM under test already has (the desktop app's run, scripts/preflight-app.mjs: the app closes the setup page to a browser) is signed in as; else the smoke makes its own.
@@ -88,8 +88,7 @@ const EXPECTED_FILES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC0000
 const UPLOAD_PHOTO = path.join(ROOT, 'test', 'fixtures', 'cards', 'second-camera', 'DCIM', '100DJI', 'DJI_0001.JPG');
 const UPLOADED = path.join(OPTIONS.importDir, '2026', '2026-10-24', path.basename(UPLOAD_PHOTO));
 const TERMINAL = new Set(['success', 'partial', 'failed', 'cancelled']);
-const POLL_MS = 1000;
-const REQUEST_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = SMOKE_BOUNDS.requestMs;
 /** How much of a failing response's body is printed. */
 const MAX_SHOWN = 2000;
 
@@ -167,8 +166,9 @@ async function toolCheck(tool, args, expected) {
     });
     output = stdout + stderr;
   } catch (e) {
-    last = `docker run ${IMAGE} ${what} -> ${e.stderr || e.message}`;
-    throw new Error(`the image ${IMAGE} cannot run ${what}`, { cause: e });
+    const bound = boundError(e, `docker run ${IMAGE} ${what} did not finish`, TOOL_TIMEOUT_MS);
+    last = `docker run ${IMAGE} ${what} -> ${bound?.message ?? (e.stderr || e.message)}`;
+    throw bound ?? new Error(`the image ${IMAGE} cannot run ${what}`, { cause: e });
   }
   check(output.includes(expected), `${what} in the image ${IMAGE} did not say "${expected}"`);
   ok(`image: ${what} runs and says "${expected}"`);
@@ -185,10 +185,8 @@ async function checkTools() {
  */
 async function checkHeifChild() {
   const heic = await readFile(path.join(ROOT, 'test', 'fixtures', 'heic', 'scene-320.heic'));
-  const run = async ([cmd, ...args]) => {
-    const { stdout } = await execFileAsync('docker', ['run', '--rm', '--pull', 'never', '--entrypoint', cmd, IMAGE, ...args], { timeout: TOOL_TIMEOUT_MS });
-    return stdout;
-  };
+  const run = ([cmd, ...args]) =>
+    execBounded('docker', ['run', '--rm', '--pull', 'never', '--entrypoint', cmd, IMAGE, ...args], TOOL_TIMEOUT_MS, `docker run ${IMAGE} ${cmd} did not finish`);
   const problem = await proveHeifChild({ run, child: HEIF_CHILD_IN_IMAGE, heic });
   if (problem !== undefined) {
     last = `docker run ${IMAGE} node -e <the HEIC decoder check> -> ${problem}`;
@@ -222,22 +220,14 @@ async function request(method, urlPath, body, { raw, headers: extra = {} } = {})
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (e) {
-    last = `${what} -> ${e.cause?.code ?? e.message}`;
-    throw e;
+    const bound = timedOutRequest(what, e, REQUEST_TIMEOUT_MS);
+    last = `${what} -> ${bound?.message ?? e.cause?.code ?? e.message}`;
+    throw bound ?? e;
   }
   const type = res.headers.get('content-type') ?? '';
   const text = type.startsWith('image/') ? `${(await res.arrayBuffer()).byteLength} bytes of ${type}` : await res.text();
   last = `${what} -> ${res.status}\n${shortened(text)}`;
   return { status: res.status, type, text, headers: res.headers, json: type.includes('json') ? JSON.parse(text) : undefined };
-}
-
-/** Calls `attempt` every POLL_MS until it returns something other than undefined; fails after `limitS`. */
-async function until(what, limitS, attempt, deadline = Date.now() + limitS * 1000) {
-  const value = await attempt();
-  if (value !== undefined) return value;
-  check(Date.now() < deadline, `no ${what} within ${limitS} s`);
-  await sleep(POLL_MS);
-  return until(what, limitS, attempt, deadline);
 }
 
 /** The web answers 200 once the worker has migrated the database; before it listens, nothing. */
@@ -250,7 +240,7 @@ async function waitForHealth() {
       return undefined; // not listening yet; `last` names the error
     }
   };
-  await until('GET /api/health 200', 60, healthy);
+  await until('GET /api/health 200', SMOKE_BOUNDS.healthS, healthy);
   ok(`health: 200 from ${BASE_URL} after ${since(start)}`);
 }
 
@@ -288,7 +278,7 @@ async function readSettings() {
     const res = await request('GET', '/api/settings');
     return res.status === 503 ? undefined : res;
   };
-  const res = await until('answer from the worker', 30, answered);
+  const res = await until('answer from the worker', SMOKE_BOUNDS.workerS, answered);
   check(res.status === 200, 'GET /api/settings did not answer 200');
   const { settings, plugins, plugin_errors: errors } = res.json;
   check(errors.length === 0, 'the worker reports plugin load errors');
@@ -323,7 +313,7 @@ async function waitForJob(files = 5, skip = []) {
     check(res.status === 200, 'GET /api/jobs did not answer 200');
     return res.json.items.find((j) => TERMINAL.has(j.status) && !skip.includes(j.id));
   };
-  const job = await until('finished import', 120, finished);
+  const job = await until('finished import', SMOKE_BOUNDS.importS, finished);
   check(job.status === 'success', `job ${job.id} ended ${job.status}`);
   check(job.files_done === files, `job ${job.id} has files_done ${job.files_done}, not ${files}`);
   ok(`job: ${job.id} success with ${job.files_done} files done after ${since(start)}`);
@@ -418,7 +408,7 @@ async function waitForReceiving(jobId) {
     check(res.status === 200, `GET /api/uploads/${jobId} did not answer 200`);
     return res.json.phase === 'receiving' ? res.json : undefined;
   };
-  const offsets = await until(`upload ${jobId} receiving`, 60, receiving);
+  const offsets = await until(`upload ${jobId} receiving`, SMOKE_BOUNDS.receivingS, receiving);
   check(offsets.files[0]?.offset === 0, `upload ${jobId} does not start the photo at offset 0`);
   ok(`upload offsets: job ${jobId} receiving, the photo at offset 0`);
 }
@@ -440,7 +430,7 @@ async function waitForUploadJob(jobId) {
     check(res.status === 200, `GET /api/jobs/${jobId} did not answer 200`);
     return TERMINAL.has(res.json.status) ? res.json : undefined;
   };
-  const job = await until(`finished upload job ${jobId}`, 120, finished);
+  const job = await until(`finished upload job ${jobId}`, SMOKE_BOUNDS.uploadS, finished);
   check(job.status === 'success', `upload job ${jobId} ended ${job.status}`);
   check(job.files_done === 1, `upload job ${jobId} has files_done ${job.files_done}, not 1`);
   ok(`upload job: ${jobId} success with 1 file done after ${since(start)}`);
@@ -479,7 +469,7 @@ async function programPath(name) {
 async function videoStreamOf(file) {
   const ffprobe = await programPath('ffprobe');
   const args = ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height', '-of', 'json', file];
-  const { stdout } = await execFileAsync(ffprobe, args, { timeout: TOOL_TIMEOUT_MS, windowsHide: true });
+  const stdout = await execBounded(ffprobe, args, TOOL_TIMEOUT_MS, 'ffprobe did not finish reading the clip');
   const stream = JSON.parse(stdout).streams?.[0];
   check(stream !== undefined, `ffprobe found no video stream in ${file}`);
   return stream;

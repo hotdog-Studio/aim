@@ -50,7 +50,8 @@ import {
   previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
-import { appRoles, commandLineOf, describeAll, freePorts, execBounded, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
+import { appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
+import { execBounded } from './bounds.mjs';
 import { runner } from './run.mjs';
 import { NATIVE_TOOLS } from './smoke-options.mjs';
 import { descendants, endTree, lockPidOf, systemTool } from './start.mjs';

@@ -48,12 +48,14 @@ import { pathToFileURL, URL } from 'node:url';
 import { promisify } from 'node:util';
 import { buildApp, findFetchedNode } from './build-app.mjs';
 import { runner } from './run.mjs';
+import { execBounded } from './bounds.mjs';
 import { missingToolsMessage, NATIVE_TOOLS } from './smoke-options.mjs';
 import { loadManifest, nodeProgramOf } from './tools-manifest.mjs';
 import { descendants, endTree, lockPidOf, parseWindowsListing, systemTool, WINDOWS_LISTING } from './start.mjs';
 
 // The listing, the parent test and the tree are start.mjs's (that file is copied alone and cannot import them); the harness and its tests use them from here.
 export { descendants, olderThan, parseWindowsListing, systemTool } from './start.mjs';
+export { execBounded } from './bounds.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -295,22 +297,6 @@ export const isLongEncode = (commandLine) => commandLine.includes('libx264') && 
 /** The arguments of the ffmpeg that makes the long clip: a synthetic 1080p picture, encoded fast and small (the file is about 16 MB). */
 export function longClipArgs(out, seconds = LONG_CLIP_SECONDS) {
   return ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', `testsrc2=size=1920x1080:rate=30:duration=${seconds}`, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '45', '-pix_fmt', 'yuv420p', out];
-}
-
-/**
- * Runs a program from its absolute path with an argument array, ended by Node after `limitMs`; resolves with its stdout. `exec(file, args, options)` is the promisified
- * `execFile` by default. A program Node ended at its `timeout` fails with `killed: true`, a signal and only "Command failed: …" (a tool run at `-loglevel error` leaves no stderr
- * either): that failure is rethrown as "<subject> within N s (the machine may be slow): <what Node said>", with the original as its `cause`. `subject` is the sentence's start
- * ("ffmpeg did not finish making the long clip"; the program's name by default). Any other failure, a non-zero exit or a full buffer, is rethrown as it was.
- */
-export async function execBounded(file, args, limitMs, subject = `${path.basename(file)} did not finish`, exec = execFileAsync) {
-  try {
-    const { stdout } = await exec(file, args, { encoding: 'utf8', windowsHide: true, timeout: limitMs, maxBuffer: 16 * 1024 * 1024 });
-    return stdout;
-  } catch (error) {
-    if (error?.killed !== true || typeof error.code === 'string') throw error;
-    throw new Error(`${subject} within ${limitMs / 1000} s (the machine may be slow): ${error.message}`, { cause: error });
-  }
 }
 
 /** Makes the long clip with `ffmpegFile` at `out`, with its own bound (LONG_CLIP_LIMIT_MS); a bound that ends the ffmpeg is named. */
