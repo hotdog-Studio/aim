@@ -64,13 +64,25 @@ const ROOT = path.join(import.meta.dirname, '..');
 export const KILL_LIMIT_MS = 10_000;
 /** How long after the stop command the tree may take to be gone: the supervisor and the web can need a moment more than the lock. */
 export const STOP_GONE_LIMIT_MS = 15_000;
-const HEALTH_LIMIT_MS = 90_000;
+/** One program the script runs and reads (the process listing, taskkill, the HEIC and Node proofs): they answer in a second or two. */
+const EXEC_LIMIT_MS = 30_000;
+/**
+ * From the start to the web answering its health route: the first start migrates the database and starts Next, CPU work (11 s on the PC that measured it; Jenkins's 2-core Windows
+ * agent builds the folder about 8 times slower than that PC, so 90 s was within reach of it). A bound, not an expectation.
+ */
+export const HEALTH_LIMIT_MS = 300_000;
 const POLL_MS = 500;
 const LOCK_LIMIT_MS = 30_000;
-/** How long after the long card is plugged an encoding ffmpeg may take to appear: the card is found by the next device poll (3 s), scanned, then encoded. */
-export const ENCODE_LIMIT_MS = 60_000;
+/** How long after the long card is plugged an encoding ffmpeg may take to appear: the card is found by the next device poll (3 s), scanned, then encoded (8 to 11 s measured, CPU work: 60 s was within reach of a machine 8 times slower). */
+export const ENCODE_LIMIT_MS = 180_000;
 /** The long clip's length: x264's slow preset encodes 1080p at roughly 100 frames a second on a fast PC, so this runs for about 25 s or more, never the 2 s a kill needs. */
 export const LONG_CLIP_SECONDS = 150;
+/**
+ * How long the ffmpeg may take to make the long clip. It is CPU work, so it grows with the machine: the 30 s every other tool gets ended it on the 2-core Windows agent
+ * (Jenkins build 11). Measured on a 12-thread PC: 5.9 s; pinned to two logical cores 17 s (one core 20 s). 600 s is 35 times the two-core figure, so a machine many times slower
+ * than the agent still passes; it is a bound, not an expectation.
+ */
+export const LONG_CLIP_LIMIT_MS = 600_000;
 /** The long clip's name on its card: the ffmpeg that encodes it has this name in its command line. */
 export const LONG_CLIP_NAME = 'LONG0001.MP4';
 /** The programs whose absence is one plain message (scripts/smoke-options.mjs). */
@@ -283,6 +295,27 @@ export const isLongEncode = (commandLine) => commandLine.includes('libx264') && 
 /** The arguments of the ffmpeg that makes the long clip: a synthetic 1080p picture, encoded fast and small (the file is about 16 MB). */
 export function longClipArgs(out, seconds = LONG_CLIP_SECONDS) {
   return ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', `testsrc2=size=1920x1080:rate=30:duration=${seconds}`, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '45', '-pix_fmt', 'yuv420p', out];
+}
+
+/**
+ * Runs a program from its absolute path with an argument array, ended by Node after `limitMs`; resolves with its stdout. `exec(file, args, options)` is the promisified
+ * `execFile` by default. A program Node ended at its `timeout` fails with `killed: true`, a signal and only "Command failed: …" (a tool run at `-loglevel error` leaves no stderr
+ * either): that failure is rethrown as "<subject> within N s (the machine may be slow): <what Node said>", with the original as its `cause`. `subject` is the sentence's start
+ * ("ffmpeg did not finish making the long clip"; the program's name by default). Any other failure, a non-zero exit or a full buffer, is rethrown as it was.
+ */
+export async function execBounded(file, args, limitMs, subject = `${path.basename(file)} did not finish`, exec = execFileAsync) {
+  try {
+    const { stdout } = await exec(file, args, { encoding: 'utf8', windowsHide: true, timeout: limitMs, maxBuffer: 16 * 1024 * 1024 });
+    return stdout;
+  } catch (error) {
+    if (error?.killed !== true || typeof error.code === 'string') throw error;
+    throw new Error(`${subject} within ${limitMs / 1000} s (the machine may be slow): ${error.message}`, { cause: error });
+  }
+}
+
+/** Makes the long clip with `ffmpegFile` at `out`, with its own bound (LONG_CLIP_LIMIT_MS); a bound that ends the ffmpeg is named. */
+export function makeLongClip(ffmpegFile, out, exec = execFileAsync, limitMs = LONG_CLIP_LIMIT_MS) {
+  return execBounded(ffmpegFile, longClipArgs(out), limitMs, 'ffmpeg did not finish making the long clip', exec);
 }
 
 /** The committed picture the built HEIC decoder is run on (a 320-pixel scene, 660 bytes). */
@@ -668,9 +701,8 @@ export async function runNative(deps) {
 // ── The real world ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Runs a program from its absolute path with an argument array; resolves with its stdout. */
-async function execText(file, args) {
-  const { stdout } = await execFileAsync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
-  return stdout;
+function execText(file, args) {
+  return execBounded(file, args, EXEC_LIMIT_MS);
 }
 
 /** True when `pid` exists (signal 0). */
@@ -776,7 +808,7 @@ export async function main() {
     /** The clip the kill cases encode, made once with the resolved ffmpeg: a synthetic picture, so no file of the machine is read. */
     async makeLongClip() {
       longClip = path.join(workDir(), LONG_CLIP_NAME);
-      await execText(ffmpegFile, longClipArgs(longClip));
+      await makeLongClip(ffmpegFile, longClip);
     },
     /** Appears the way a card is plugged: made under a dot name (the fake source skips those) and then renamed into place. */
     plugLongCard() {

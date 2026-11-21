@@ -17,8 +17,10 @@ import { describe, it } from 'node:test';
 import { lockPidOf } from './start.mjs';
 import {
   ENCODE_LIMIT_MS,
+  HEALTH_LIMIT_MS,
   HEIC_FIXTURE,
   KILL_LIMIT_MS,
+  LONG_CLIP_LIMIT_MS,
   LONG_CLIP_NAME,
   LONG_CLIP_SECONDS,
   RCLONE_CONF,
@@ -35,6 +37,8 @@ import {
   killTarget,
   listProcesses,
   longClipArgs,
+  makeLongClip,
+  execBounded,
   endLimitMs,
   nativeEnv,
   parseProcStat,
@@ -132,6 +136,109 @@ describe('the long clip and the rclone config', () => {
   it('keeps the clip longer than any kill needs, and the wait for its encode longer than a device poll', () => {
     assert.ok(LONG_CLIP_SECONDS >= 120);
     assert.ok(ENCODE_LIMIT_MS >= 30_000);
+  });
+
+  it('gives the first start and the wait for the encode room for a machine 8 times slower than the one that measured them (11 s and 8 s; task w3clip)', () => {
+    assert.ok(HEALTH_LIMIT_MS >= 240_000, String(HEALTH_LIMIT_MS));
+    assert.ok(ENCODE_LIMIT_MS >= 120_000, String(ENCODE_LIMIT_MS));
+  });
+
+  it('gives the clip its own bound, well above the 30 s that failed on the 2-core agent (task w3clip)', () => {
+    assert.ok(LONG_CLIP_LIMIT_MS >= 300_000, String(LONG_CLIP_LIMIT_MS));
+  });
+
+  it('shows what Node reports for a timed-out execFile: killed, a signal, and only "Command failed" (no stderr under -loglevel error)', async () => {
+    const run = promisify(execFile);
+    const error = await run(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { timeout: 300, windowsHide: true }).then(
+      () => undefined,
+      (e) => e,
+    );
+    assert.ok(error instanceof Error);
+    assert.equal(error.killed, true);
+    assert.ok(typeof error.signal === 'string' && error.signal !== '', String(error.signal));
+    assert.match(error.message, /^Command failed: /);
+    assert.equal(error.stderr, '');
+    // a program that exits non-zero by itself is not killed
+    const failed = await run(process.execPath, ['-e', 'process.exit(3)'], { windowsHide: true }).then(
+      () => undefined,
+      (e) => e,
+    );
+    assert.equal(failed.killed, false);
+  });
+
+  describe('execBounded', () => {
+    it('resolves with stdout, asking for the bound it was given', async () => {
+      const seen = [];
+      const out = await execBounded('C:/t/x.exe', ['a'], 12_345, undefined, (file, args, options) => {
+        seen.push(options);
+        return Promise.resolve({ stdout: 'hello' });
+      });
+      assert.equal(out, 'hello');
+      assert.equal(seen[0].timeout, 12_345);
+      assert.equal(seen[0].windowsHide, true);
+    });
+
+    it('names the program and the bound when a tool is ended by it (every other tool of the scripts goes through here)', async () => {
+      await assert.rejects(
+        execBounded(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], 300),
+        /^Error: node(\.exe)? did not finish within 0\.3 s \(the machine may be slow\): Command failed: /,
+      );
+      await assert.rejects(execBounded(process.execPath, ['-e', 'process.exit(3)'], 20_000), /^Error: Command failed: /);
+    });
+  });
+
+  describe('makeLongClip', () => {
+    const timedOut = () => Object.assign(new Error('Command failed: ffmpeg.exe -f lavfi -i testsrc2'), { killed: true, signal: 'SIGTERM', code: null, stderr: '' });
+
+    it('runs the ffmpeg with the clip arguments and the clip bound, not the 30 s of the other tools', async () => {
+      const seen = [];
+      await makeLongClip('C:/t/ffmpeg.exe', 'X:/out/LONG0001.MP4', (file, args, options) => {
+        seen.push({ file, args, options });
+        return Promise.resolve({ stdout: '' });
+      });
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].file, 'C:/t/ffmpeg.exe');
+      assert.deepEqual(seen[0].args, longClipArgs('X:/out/LONG0001.MP4'));
+      assert.equal(seen[0].options.timeout, LONG_CLIP_LIMIT_MS);
+      assert.equal(seen[0].options.windowsHide, true);
+    });
+
+    it('names the bound when the ffmpeg was ended by it, and keeps what Node said', async () => {
+      await assert.rejects(
+        makeLongClip('ffmpeg.exe', 'o.mp4', () => Promise.reject(timedOut()), 1500),
+        (error) => {
+          assert.match(error.message, /^ffmpeg did not finish making the long clip within 1\.5 s \(the machine may be slow\): Command failed: ffmpeg\.exe/);
+          assert.equal(error.cause?.killed, true);
+          return true;
+        },
+      );
+      await assert.rejects(makeLongClip('ffmpeg.exe', 'o.mp4', () => Promise.reject(timedOut())), /within \d+ s \(the machine may be slow\)/);
+    });
+
+    it('ends a real ffmpeg stand-in that never finishes, by the bound it was given, and says so', async () => {
+      // a Node program that never ends stands for the ffmpeg; the run is the real execFile, bounded to 300 ms
+      const real = promisify(execFile);
+      const began = Date.now();
+      await assert.rejects(
+        makeLongClip(process.execPath, 'unused', (file, args, options) => real(file, ['-e', 'setTimeout(() => {}, 60000)'], options), 300),
+        /did not finish making the long clip within 0\.3 s \(the machine may be slow\)/,
+      );
+      assert.ok(Date.now() - began < 20_000);
+    });
+
+    it('leaves a full output buffer as it was: Node kills the child for it too, but no bound ended it', async () => {
+      const full = Object.assign(new Error('stdout maxBuffer length exceeded'), { killed: true, signal: 'SIGTERM', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+      await assert.rejects(makeLongClip('ffmpeg.exe', 'o.mp4', () => Promise.reject(full)), (error) => error === full);
+    });
+
+    it('leaves another failure as it was: a non-zero exit is not a bound', async () => {
+      const broken = new Error('Command failed: ffmpeg.exe\nUnknown encoder libx264');
+      Object.assign(broken, { killed: false, code: 1 });
+      await assert.rejects(makeLongClip('ffmpeg.exe', 'o.mp4', () => Promise.reject(broken)), (error) => {
+        assert.equal(error, broken);
+        return true;
+      });
+    });
   });
 
   it('writes an rclone config with one remote named local of the local file system', () => {
@@ -685,7 +792,7 @@ describe('runNative', () => {
     for (const platform of ['linux', 'win32']) {
       const { world, code, text } = await run(platform, { neverHealthy: true, stopCode: 1 });
       assert.equal(code, 1, platform);
-      assert.match(text, /not healthy within 90 s/, platform);
+      assert.match(text, new RegExp(`not healthy within ${HEALTH_LIMIT_MS / 1000} s`), platform);
       assert.deepEqual(world.alive(), [], platform);
       assert.equal(world.calls.at(-1), 'cleanupFolders', platform);
       assert.match(text, /preflight:native FAILED/, platform);
@@ -695,7 +802,7 @@ describe('runNative', () => {
   it('ends the supervisor it started even when the process listing fails, and reports the original failure', async () => {
     const { world, code, text } = await run('win32', { neverHealthy: true, stopCode: 1, listThrows: true });
     assert.equal(code, 1);
-    assert.match(text, /not healthy within 90 s|powershell timed out/);
+    assert.match(text, new RegExp(`not healthy within ${HEALTH_LIMIT_MS / 1000} s|powershell timed out`));
     assert.deepEqual(world.alive(), []);
     assert.equal(world.calls.at(-1), 'cleanupFolders');
   });

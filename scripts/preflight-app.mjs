@@ -32,7 +32,7 @@
 // says the app is not built there yet (wave 4) and the stage passes. The orchestration is `runApp`, which takes everything that touches the system as `deps`
 // (scripts/preflight-app.test.mjs drives it with a fake world); `main` wires the real ones and runs only when this file is the entry point.
 import { Buffer } from 'node:buffer';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import console from 'node:console';
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -42,7 +42,6 @@ import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { URL, pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 import { NAV_ACTIONS, SMOKE_VARIABLE } from '../apps/desktop/src/smoke.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
@@ -51,12 +50,11 @@ import {
   previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
-import { appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, longClipArgs, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
+import { appRoles, commandLineOf, describeAll, freePorts, execBounded, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
 import { runner } from './run.mjs';
 import { NATIVE_TOOLS } from './smoke-options.mjs';
 import { descendants, endTree, lockPidOf, systemTool } from './start.mjs';
 
-const execFileAsync = promisify(execFile);
 const { fetch, AbortSignal } = globalThis;
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -740,9 +738,8 @@ export async function runApp(deps) {
 // ── The real world ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Runs a program from its absolute path with an argument array; resolves with its stdout. */
-async function execText(file, args) {
-  const { stdout } = await execFileAsync(file, args, { encoding: 'utf8', windowsHide: true, timeout: LIMITS.execMs, maxBuffer: 16 * 1024 * 1024 });
-  return stdout;
+function execText(file, args) {
+  return execBounded(file, args, LIMITS.execMs);
 }
 
 /** True when `pid` exists (signal 0). */
@@ -1058,7 +1055,7 @@ export async function createWorld({ argv, env = process.env }) {
       }),
     async makeLongClip(run) {
       const ffmpeg = path.join(run.toolsDir, 'ffmpeg', 'bin', 'ffmpeg.exe');
-      await execText(ffmpeg, longClipArgs(path.join(run.workDir, LONG_CLIP_NAME)));
+      await makeLongClip(ffmpeg, path.join(run.workDir, LONG_CLIP_NAME));
     },
     plugLongCard(run) {
       const staged = path.join(run.fakeDir, '.long-card');
