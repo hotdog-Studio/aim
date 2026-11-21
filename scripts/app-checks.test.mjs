@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createBridge } from '../apps/desktop/src/bridge.ts';
 import { SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
+import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, leftoverProblems, logProblems, manifestProblems, navigationProblems, pathProblems, startLeftoverProblems,
-  processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, visitProblems, windowProblems, windowReadProblems,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, leftoverProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, startLeftoverProblems,
+  processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
@@ -452,6 +453,31 @@ const ORDERLY = [
   "start: stop: every child has ended (6855 ms); letting the helper's job go, exit 0",
   `start: stopped, exit ${ORDERLY_STOP_EXIT}`,
 ].join('\n');
+
+describe('previousRunProblems (a start right after the shell was killed waits for the earlier run, D1)', () => {
+  const said = `noise\n${PREVIOUS_RUN_WAITING_LINE}\n${previousRunStoppedLine(6400)}\nmore`;
+
+  it('is empty when the shell said it waited and that the run had stopped, and reads how long', () => {
+    assert.deepEqual(previousRunProblems(said), []);
+    assert.equal(waitedMsOf(said), 6400);
+    assert.equal(waitedMsOf('nothing'), undefined);
+  });
+
+  it('names the line that is missing, with the times that tell whether the old run ended before the start could find it', () => {
+    const none = previousRunProblems('aim: something else', { killToStartMs: 2100, killToGoneMs: 1800 });
+    assert.equal(none.length, 2);
+    assert.match(none[0], /expected the line "aim: waiting for its previous run to finish stopping/);
+    assert.match(none[1], /previous run has stopped \(waited N ms\)/);
+    assert.ok(none.every((p) => p.includes('gone 1800 ms after the kill, the start began 2100 ms after it')), none.join('\n'));
+    assert.equal(previousRunProblems(PREVIOUS_RUN_WAITING_LINE).length, 1, 'a start that began waiting and never said it stopped');
+  });
+
+  it('wants a wait of more than 0 ms: a start that found nothing to wait for proved nothing', () => {
+    const problems = previousRunProblems(`${PREVIOUS_RUN_WAITING_LINE}\n${previousRunStoppedLine(0)}`);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /more than 0 ms, observed 0/);
+  });
+});
 
 describe('killedShellProblems (what the supervisor says after the shell was killed outright)', () => {
   it('is empty for an orderly stop, with either spelling of "the parent is gone"', () => {

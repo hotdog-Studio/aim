@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { SMOKE_VARIABLE, SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
+import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
 import {
@@ -232,10 +233,12 @@ function shellFile(run, over = {}) {
 
 /**
  * A world in which the app is a few records in a list: starting it adds the shell, a window process, the supervisor, the worker and the web; `--quit` removes them; a kill
- * removes the shell and what `survive` keeps. `fail` names the step that goes wrong. Every call is recorded in `calls`.
+ * removes the shell and its window at once and the supervisor's tree OLD_STOP_MS later (a stop in order takes its time: the clock only moves when something waits; `survivors` keeps it for ever). `fail` names the step that goes wrong. Every call is recorded in `calls`.
  */
 function fakeWorld(fail = {}) {
   const calls = [];
+  /** The bound each launch was given: [run, what, limit]. */
+  const limits = [];
   const logLines = [];
   const procs = [{ pid: 1, ppid: 0, name: 'node.exe', started: '0' }];
   let clock = 0;
@@ -247,8 +250,22 @@ function fakeWorld(fail = {}) {
   const runs = new Map();
   let interrupted = false;
   const OWN = 1;
+  /** What the app of the main run said on its own output, and the tree of a killed shell that is still stopping (its pids, and when they are gone). */
+  let mainOutput = '';
+  let stopping;
+  const OLD_STOP_MS = 8000;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
+  const settle = () => {
+    if (stopping !== undefined && clock >= stopping.at) {
+      remove(stopping.pids);
+      stopping = undefined;
+    }
+  };
   const start = (run) => {
+    // A start made while the old supervisor still stops waits for it, and says so.
+    if (run.name === 'main' && stopping !== undefined && fail.noWait !== true) mainOutput += `${PREVIOUS_RUN_WAITING_LINE}
+${previousRunStoppedLine(fail.waitedMs ?? 6400)}
+`;
     const base = nextPid;
     nextPid += 10;
     const mine = [
@@ -277,7 +294,11 @@ function fakeWorld(fail = {}) {
     platform: 'win32',
     ownPid: OWN,
     log: (line) => logLines.push(line),
-    now: () => clock,
+    now: () => {
+      settle();
+      return clock;
+    },
+    stoppingNow: () => stopping !== undefined,
     sleep: (ms) => { clock += ms; return Promise.resolve(); },
     interrupted: () => interrupted,
     pathProblems: () => fail.path ?? [],
@@ -299,7 +320,10 @@ function fakeWorld(fail = {}) {
       return shellFile(run, { secondInstances: calls.filter((c) => c === 'launch second').length, ...(fail.report ?? {}) });
     },
     removeReport: () => {},
-    list: () => Promise.resolve(procs.map((p) => ({ ...p }))),
+    list: () => {
+      settle();
+      return Promise.resolve(procs.map((p) => ({ ...p })));
+    },
     lockPid: () => Promise.resolve(live.base + 3),
     pidAlive: (pid) => procs.some((p) => p.pid === pid),
     inspect: () => {
@@ -309,10 +333,28 @@ function fakeWorld(fail = {}) {
       return Promise.resolve({ ...inspection(), windows: fail.windows ?? (fail.windowAfter === undefined || late ? [own] : []) });
     },
     commandLine: (pid) => Promise.resolve(procs.find((p) => p.pid === pid)?.line ?? ''),
-    kill: (pid) => { calls.push(`kill ${pid}`); remove(fail.survivors === true ? [pid] : procs.filter((p) => p.pid >= pid && p.pid < pid + 10).map((p) => p.pid)); live.proc.result = { code: 1, signal: null }; return Promise.resolve(); },
+    kill: (pid) => {
+      calls.push(`kill ${pid}`);
+      const family = procs.filter((p) => p.pid >= pid && p.pid < pid + 10).map((p) => p.pid);
+      const shell = [pid, pid + 1];
+      if (fail.survivors === true) remove([pid]);
+      else {
+        remove(shell);
+        const rest = family.filter((p) => !shell.includes(p));
+        stopping = rest.length === 0 ? undefined : { pids: rest, at: clock + OLD_STOP_MS };
+      }
+      live.proc.result = { code: 1, signal: null };
+      return Promise.resolve();
+    },
     launch: (run, args, limit, extraEnv) => {
       const what = args.length === 0 ? 'second' : args[0].slice(2);
       calls.push(extraEnv === undefined ? `launch ${what}` : `launch ${what} hostile`);
+      limits.push([run.name, what, limit]);
+      // `--quit` waits for the old server of a killed app (the config folder's lock) unless the world says it answers at once.
+      if (what === 'quit' && stopping !== undefined && fail.quitEarly !== true) {
+        clock = Math.max(clock, stopping.at);
+        settle();
+      }
       if (what === 'quit' && live?.proc.result === undefined && procs.some((p) => p.pid >= 100)) {
         remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
         live.proc.result = { code: fail.exitCode ?? 0, signal: null };
@@ -359,7 +401,10 @@ function fakeWorld(fail = {}) {
       const moved = fail.portMoved === true && calls.includes(`start ${run.name}`);
       return Promise.resolve(JSON.stringify({ webPort: run.webPort + (moved ? 2 : 0), workerPort: run.workerPort + (moved ? 2 : 0) }));
     },
-    appOutput: (run) => Promise.resolve(fail.noEndedLine === true ? 'nothing said' : `aim: ended a leftover AIM that held port ${run.webPort}: process ${standin} (${run.node})`),
+    appOutput: (run) => {
+      if (run.name === 'main') return Promise.resolve(mainOutput);
+      return Promise.resolve(fail.noEndedLine === true ? 'nothing said' : `aim: ended a leftover AIM that held port ${run.webPort}: process ${standin} (${run.node})`);
+    },
     stopStandin: () => { calls.push('stop standin'); },
     stopImpostor: () => { calls.push('stop impostor'); },
     makeReadOnly: () => { calls.push('read-only'); },
@@ -373,7 +418,7 @@ function fakeWorld(fail = {}) {
     interrupt: () => { interrupted = true; },
     procs,
   };
-  return { world, calls, logLines };
+  return { world, calls, logLines, limits };
 }
 
 describe('runApp', () => {
@@ -383,8 +428,8 @@ describe('runApp', () => {
     assert.deepEqual(calls.filter((c) => !c.startsWith('end ') && c !== 'inspect'), [
       'build', 'prepare',
       'launch quit', 'launch quit hostile', 'start main', 'smoke', 'launch second', 'launch quit',
-      'clip', 'start main', 'plug', 'kill 110', 'unplug',
-      'start main', 'launch quit',
+      'clip', 'start main', 'plug', 'kill 110', 'start main', 'unplug',
+      'kill 120', 'launch quit',
       'read-only', 'start read-only', 'launch quit', 'writable',
       'start impostor', 'launch quit',
       'start standin', 'hold standin', 'start leftover-start', 'launch quit',
@@ -453,6 +498,69 @@ describe('runApp', () => {
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.includes('FAILED at')), /kill run: expected nothing of the app's \d+ processes to run 60 s after the shell was killed, observed AIM\.exe\(\d+\), node\.exe\(\d+\)/);
     assert.equal(world.procs.length, 1, 'the clean-up ended what the kill left');
+  });
+
+  it('starts the app again RIGHT AFTER the kill, while the old supervisor still stops, and the quit after the next kill waits for the old server', async () => {
+    const { world, calls, logLines } = fakeWorld();
+    const start = world.start;
+    const startedWhileStopping = [];
+    world.start = (run) => {
+      startedWhileStopping.push([run.name, world.stoppingNow()]);
+      return start(run);
+    };
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    // The third start of the main run is the one right after the kill: the old tree was still stopping when it began.
+    assert.deepEqual(startedWhileStopping.filter(([name]) => name === 'main').map(([, stopping]) => stopping), [false, false, true]);
+    const said = logLines.find((l) => l.includes('the app started') && l.includes('after the kill'));
+    assert.match(said, /all \d+ processes gone after 8\.\d s.*the app started \d+ ms after the kill, waited 6400 ms for the previous run to finish stopping, and loaded http:\/\/127\.0\.0\.1:\d+\/ signed in/);
+    assert.match(logLines.find((l) => l.includes('quit right after a kill')), /AIM\.exe --quit answered 0 8000 ms later .*none of the killed app's 5 processes was left running/);
+    assert.ok(calls.indexOf('kill 120') > calls.indexOf('unplug'), 'the second kill is after the recovery');
+  });
+
+  it('is red when the start right after the kill did not say it waited for the previous run, naming when the old tree was seen gone', async () => {
+    const { world, logLines } = fakeWorld({ noWait: true });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /start right after the kill: the wait for the previous run:\n {2}- the shell's own output of the start right after the kill: expected the line "aim: waiting for its previous run to finish stopping/);
+    assert.match(failed, /the old tree was seen gone \d+ ms after the kill, the start began \d+ ms after it/);
+  });
+
+  it('is red when the start right after the kill says it waited for 0 ms (it found nothing to wait for: the check proved nothing)', async () => {
+    const { world, logLines } = fakeWorld({ waitedMs: 0 });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /the time the shell waited for the previous run: expected more than 0 ms, observed 0/);
+  });
+
+  it("is red when the shell's file of the start right after the kill is not a loaded app", async () => {
+    const { world, logLines } = fakeWorld();
+    const report = world.report;
+    let afterKill = false;
+    const kill = world.kill;
+    world.kill = (pid) => {
+      afterKill = true;
+      return kill(pid);
+    };
+    world.report = (run) => {
+      const shown = report(run);
+      return afterKill && run.name === 'main' && shown !== undefined ? { ...shown, page: { ...shown.page, url: 'file:///C:/x/failed.html' } } : shown;
+    };
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /start right after the kill: the shell's file/);
+  });
+
+  it('is red when --quit answers 0 while the old server of the killed app still runs', async () => {
+    const { world, logLines } = fakeWorld({ quitEarly: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /quit right after a kill: expected nothing of the killed app's \d+ processes to run when --quit answered 0 \(its server still held the config folder\), observed node\.exe\(\d+\)/);
+  });
+
+  it('gives the quit of the impostor run the early bound, a red if it takes the old kill delay again, and the other quits their own', async () => {
+    const { world, limits, logLines } = fakeWorld();
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(LIMITS.quitEarlyMs < 38_000, 'below the kill delay a stop used to wait out');
+    assert.ok(LIMITS.quitEarlyMs > 10_000, "above the worker's token wait (ASK_WAIT_MS)");
+    assert.deepEqual(limits.filter(([run, what]) => run === 'impostor' && what === 'quit').map(([, , limit]) => limit), [LIMITS.quitEarlyMs]);
+    assert.deepEqual(limits.filter(([run, what]) => run === 'main' && what === 'quit').map(([, , limit]) => limit), [LIMITS.quitNothingMs, LIMITS.quitNothingMs, LIMITS.quitMs, LIMITS.quitAfterKillMs]);
   });
 
   it('is red when no ffmpeg ever encodes the long clip', async () => {

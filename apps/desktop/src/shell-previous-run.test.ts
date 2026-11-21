@@ -1,7 +1,7 @@
 // A start right after a killed AIM: the supervisor of the earlier run is still stopping and holds the config folder's lock, so the new server answers "already running". The shell holds
 // Electron's single-instance lock (it is the only AIM.exe of this user), so it waits for the lock, saying why, and starts. Every case runs on fakes.
 import { describe, expect, it, vi } from 'vitest';
-import { PREVIOUS_RUN_POLL_MS, PREVIOUS_RUN_WAIT_MS } from './previous-run.ts';
+import { PREVIOUS_RUN_POLL_MS, PREVIOUS_RUN_WAITING_LINE, PREVIOUS_RUN_WAIT_MS, previousRunStoppedLine } from './previous-run.ts';
 import type { PortHolders } from './port-holder.ts';
 import { ServerStartError } from './server.ts';
 import { PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, failureText } from './texts.ts';
@@ -61,7 +61,7 @@ describe('a start that finds the earlier run still stopping (D1)', () => {
     expect(h.shell.state()).toBe('starting');
     expect(lock.lockHeld).toHaveBeenCalled();
     expect(h.startServer).toHaveBeenCalledTimes(1);
-    expect(h.note).toHaveBeenCalledWith(expect.stringContaining('waiting for its previous run to finish stopping'));
+    expect(h.note).toHaveBeenCalledWith(PREVIOUS_RUN_WAITING_LINE);
   });
 
   it('starts again in the same window once the lock is free, and the second start is an ordinary one', async () => {
@@ -78,7 +78,7 @@ describe('a start that finds the earlier run still stopping (D1)', () => {
     expect(h.shell.state()).toBe('running');
     expect(h.window.loadApp).toHaveBeenCalledWith('http://127.0.0.1:8000');
     expect(h.window.showFailure).not.toHaveBeenCalled();
-    expect(h.note).toHaveBeenCalledWith(expect.stringMatching(/the previous run has stopped/));
+    expect(h.note).toHaveBeenCalledWith(previousRunStoppedLine(0));
   });
 
   it('waits for the saved web port to be free too (the old web may still be ending) before it starts', async () => {

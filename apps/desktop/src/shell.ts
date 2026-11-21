@@ -32,7 +32,7 @@ import { createAutostartFollow } from './autostart-follow.ts';
 import { createPageSide } from './page-side.ts';
 import type { PortHolder, PortHolders } from './port-holder.ts';
 import { choosePorts } from './ports.ts';
-import { waitForPreviousRun } from './previous-run.ts';
+import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine, waitForPreviousRun } from './previous-run.ts';
 import type { PortPair } from './ports.ts';
 import { ProofError, proofMatches } from './proof.ts';
 import { createQuitFlow } from './quit-flow.ts';
@@ -589,13 +589,13 @@ export function createShell(deps: ShellDeps): Shell {
     const waiting = new AbortController();
     previousRunWait = waiting;
     const began = deps.monotonic();
-    deps.note?.('aim: waiting for its previous run to finish stopping (the config folder is still locked)');
+    deps.note?.(PREVIOUS_RUN_WAITING_LINE);
     attempt(() => window?.showStatus(STARTING_HEADING, PREVIOUS_RUN_DETAIL));
     const outcome = await waitForPreviousRun({ lockHeld, sleep: (ms, signal) => deps.clock.sleep(ms, signal), signal: waiting.signal });
     if (previousRunWait === waiting) previousRunWait = undefined;
     if (!live(id)) return true;
     if (outcome !== 'free') return false;
-    deps.note?.(`aim: the previous run has stopped (waited ${Math.round(deps.monotonic() - began)} ms); starting`);
+    deps.note?.(previousRunStoppedLine(Math.round(deps.monotonic() - began)));
     await portFreed((await store.read().catch(() => undefined))?.webPort ?? 0);
     return live(id) && startAgain();
   }

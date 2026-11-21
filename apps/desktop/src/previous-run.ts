@@ -12,6 +12,10 @@ export const PREVIOUS_RUN_WAIT_MS = 60_000;
 /** The pause between two looks at the lock. */
 export const PREVIOUS_RUN_POLL_MS = 250;
 
+/** The two lines the shell's own output says about the wait (the app smoke reads them): that it began, and that it ended and how long it took. */
+export const PREVIOUS_RUN_WAITING_LINE = 'aim: waiting for its previous run to finish stopping (the config folder is still locked)';
+export const previousRunStoppedLine = (waitedMs: number): string => `aim: the previous run has stopped (waited ${waitedMs} ms); starting`;
+
 export interface PreviousRunDeps {
   /** Whether a live AIM holds this config folder's lock (the port module's `lockHeld`): true also when the lock cannot be read, so an unreadable lock is waited out, never taken for free. */
   lockHeld: () => Promise<boolean>;

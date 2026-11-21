@@ -4,6 +4,7 @@ import path from 'node:path';
 import { URL } from 'node:url';
 import { SMOKE_FORMAT, probeProblems } from '../apps/desktop/src/smoke.ts';
 import { REFUSED } from '../apps/desktop/src/ipc.ts';
+import { PREVIOUS_RUN_WAITING_LINE } from '../apps/desktop/src/previous-run.ts';
 import { STARTING_HEADING, portTakenText } from '../apps/desktop/src/texts.ts';
 import { NATIVE_TOOLS } from './smoke-options.mjs';
 
@@ -385,6 +386,29 @@ export function killedShellProblems(text) {
   if (forced !== undefined) problems.push(`the supervisor's log of this start: expected no forced end, observed "${forced}"`);
   const bound = /start: stop: the supervisor's own bound[^\n]*/.exec(text)?.[0];
   if (bound !== undefined) problems.push(`the supervisor's log of this start: expected its own bound not to run out, observed "${bound}"`);
+  return problems;
+}
+
+/** How long the shell said it waited for the previous run (`previousRunStoppedLine` in apps/desktop/src/previous-run.ts), in ms; undefined when it said nothing. */
+export function waitedMsOf(output) {
+  const found = /aim: the previous run has stopped \(waited (\d+) ms\); starting/.exec(output);
+  return found === null ? undefined : Number(found[1]);
+}
+
+/**
+ * The problems of a start that was made RIGHT AFTER the shell of an earlier run was killed, while that run's supervisor was still stopping and held the config folder (D1):
+ * the shell's own output (`output`, from where this start began) must say it waited for the previous run and that the run had stopped, how long it waited (the wait is
+ * above zero: it did wait), and that it then started. `killToStartMs` and `killToGoneMs` (when the old tree was seen gone) are in the message when the line is missing, so a
+ * red says whether the old run ended before the start could find it.
+ */
+export function previousRunProblems(output, { killToStartMs, killToGoneMs } = {}) {
+  const problems = [];
+  const timing = `; the old tree was seen gone ${killToGoneMs ?? '?'} ms after the kill, the start began ${killToStartMs ?? '?'} ms after it`;
+  const what = "the shell's own output of the start right after the kill";
+  need(problems, output.includes(PREVIOUS_RUN_WAITING_LINE), what, `the line "${PREVIOUS_RUN_WAITING_LINE}"`, `${json(output.slice(-400))}${timing}`);
+  const waited = waitedMsOf(output);
+  need(problems, waited !== undefined, what, 'the line "aim: the previous run has stopped (waited N ms); starting"', `${json(output.slice(-400))}${timing}`);
+  if (waited !== undefined) need(problems, waited > 0, 'the time the shell waited for the previous run', 'more than 0 ms', String(waited));
   return problems;
 }
 

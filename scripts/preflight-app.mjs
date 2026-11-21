@@ -15,7 +15,8 @@
 //      the web on AIM's own Node, the window's secret in the environment of the supervisor and the web only and in no command line); scripts/smoke.mjs against
 //      the app's server, signing in as a browser with the password; a second launch (it starts no second server); `AIM.exe --quit` against the running app:
 //      exit 0, an orderly stop in the log, nothing left of the tree.
-//   3  the shell killed outright during a real encode: nothing left, the stop in the log; a third start recovers the job.
+//   3  the shell killed outright during a real encode: nothing left, the stop in the log; the app started again RIGHT AFTER the kill, while the old supervisor still stops: it waits
+//      for it (the shell says so in its output) and loads signed in, and that start recovers the job; the app is killed again and `AIM.exe --quit` right after answers 0 only once nothing of it runs.
 //   4  a run from a copy of the app that nothing may write to (a deny entry on its folder): every page the browser visits is served, nothing under the folder
 //      is written, and the folder is the same after every run.
 //   5  an impostor that takes AIM's port after the shell's free check and answers the health route 200 (the hostile shape: it wants the window's proof): it gets no request with the header and no page (a request for the
@@ -47,7 +48,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, QUIT_LOG, accountOf, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, leftoverProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, windowProblems,
+  previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
 import { appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, longClipArgs, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
@@ -75,8 +76,8 @@ export const LIMITS = {
   /** From the launch to the failed page of the impostor run. */
   failedPageMs: 90_000,
   /**
-   * From the launch to the app loaded signed in after the leftover was ended: the first web ends at once, the supervisor's stop waits for a worker that has not written its token
-   * (the kill delay, 38 s), the leftover is ended, and the second start is a whole start.
+   * From the launch to the app loaded signed in after the leftover was ended: the first web ends at once, the supervisor's stop asks a worker that has not written its token for at most
+   * ASK_WAIT_MS (10 s) and ends it, the leftover is ended, and the second start is a whole start.
    */
   leftoverMs: 270_000,
   /** The stand-in says it listens within this of being told to. */
@@ -85,6 +86,15 @@ export const LIMITS = {
   lockMs: 30_000,
   /** `AIM.exe --quit` against the running app: the orderly stop, an import gets its 30 s. */
   quitMs: 60_000,
+  /**
+   * `AIM.exe --quit` against an app whose start failed (the impostor run): the stop may reach the supervisor before the worker has written its token, and then it waits for the token
+   * for at most ASK_WAIT_MS (10 s) and ends the worker. Before that it waited the whole kill delay, 38 s, and the quit took 37 s; a red if it takes that again.
+   */
+  quitEarlyMs: 25_000,
+  /** The start made right after the shell was killed: the old run's stop (an import gets 30 s; 45 s at worst) and then a whole start. */
+  afterKillStartMs: 210_000,
+  /** `AIM.exe --quit` right after the app was killed: it answers only once the old server is gone (its bound is 90 s). */
+  quitAfterKillMs: 100_000,
   /** `AIM.exe --quit` with no AIM running exits at once. */
   quitNothingMs: 15_000,
   /** The quit of an app still up when the run ends on a red step. */
@@ -364,10 +374,10 @@ export async function runApp(deps) {
   }
 
   /** `AIM.exe --quit` against the running app, then the tree gone, the app's exit 0 and the orderly stop in the log. */
-  async function quitAndVerify(run, proc, step, expectedLog = QUIT_LOG) {
+  async function quitAndVerify(run, proc, step, expectedLog = QUIT_LOG, limitMs = LIMITS.quitMs) {
     const tree = await snapshot(proc);
-    const quit = await d.launch(run, ['--quit'], LIMITS.quitMs);
-    check(!quit.timedOut && quit.code === 0, `${step}: AIM.exe --quit: expected exit 0 within ${seconds(LIMITS.quitMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
+    const quit = await d.launch(run, ['--quit'], limitMs);
+    check(!quit.timedOut && quit.code === 0, `${step}: AIM.exe --quit: expected exit 0 within ${seconds(limitMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
     const left = await goneWithin(tree, LIMITS.goneMs);
     check(left.length === 0, `${step}: expected nothing of the app's ${tree.length} processes to run ${seconds(LIMITS.goneMs)} after the quit, observed ${describeAll(left)}`);
     const result = await endedWithin(proc, LIMITS.goneMs);
@@ -391,7 +401,10 @@ export async function runApp(deps) {
     d.log(`preflight:app: second launch: exit 0 after ${second.ms} ms, the first instance was told, the same supervisor, worker and web run`);
   }
 
-  /** The shell killed outright during a real encode: nothing left of the tree, the stop in the log. */
+  /**
+   * The shell killed outright during a real encode: nothing left of the tree, the stop in the log. And the app is started again RIGHT AFTER the kill, while the old supervisor is still
+   * stopping the encode and holds the config folder (D1): the start must wait for it, say so in its output, and load the app signed in. Returns that start.
+   */
   async function killedDuringEncode(run) {
     const { proc, report } = await startAndWait(run, 'kill run', checkedOrFailed, LIMITS.startMs);
     demand('kill run: the shell\'s file', report.errors.length > 0 ? report.errors : []);
@@ -408,23 +421,33 @@ export async function runApp(deps) {
     const still = tree.find((p) => p.pid === found.pid && p.started === found.started);
     check(still !== undefined, `kill run: the ffmpeg (pid ${found.pid}) that was encoding had ended before the kill: the clip is too short`);
     d.log(`preflight:app: kill run: ffmpeg(${found.pid}) is encoding the long clip; ending AIM.exe (pid ${proc.pid}) outright`);
+    const killFrom = run.logFrom;
+    const outputFrom = (await d.appOutput(run)).length;
     const killedAt = d.now();
     await d.kill(proc.pid);
-    const left = await goneWithin(tree, LIMITS.killGoneMs);
-    const took = ((d.now() - killedAt) / 1000).toFixed(1);
-    check(left.length === 0, `kill run: expected nothing of the app's ${tree.length} processes to run ${seconds(LIMITS.killGoneMs)} after the shell was killed, observed ${describeAll(left)}`);
     open.delete(proc);
-    // What the supervisor said after the shell was killed, from this start only. On Windows a shell that is killed takes its non-detached children with it (libuv's job), so
+    // The old tree is watched while the app starts again: when it was seen gone is what says whether the new start could have found it stopping.
+    const oldGone = goneWithin(tree, LIMITS.killGoneMs).then((left) => ({ left, at: d.now() }));
+    oldGone.catch(() => undefined);
+    const startedAfter = d.now() - killedAt;
+    const next = await startAndWait(run, 'start right after the kill', checkedOrFailed, LIMITS.afterKillStartMs);
+    const gone = await oldGone;
+    const took = ((gone.at - killedAt) / 1000).toFixed(1);
+    check(gone.left.length === 0, `kill run: expected nothing of the app's ${tree.length} processes to run ${seconds(LIMITS.killGoneMs)} after the shell was killed, observed ${describeAll(gone.left)}`);
+    // What the supervisor said after the shell was killed, from this start only (the new start's lines follow it in the same file). On Windows a shell that is killed takes its non-detached children with it (libuv's job), so
     // the supervisor may be ended before it can stop in order: that is a defect of the shell's spawn, and it must show here (the rest of the run does not depend on it).
-    const said = killedShellProblems(await d.readLog(run, run.logFrom));
+    const said = killedShellProblems(await d.readLog(run, killFrom));
     later('kill run: the stop in the log', said);
-    d.log(`preflight:app: kill run: the shell was killed with an encode running: all ${tree.length} processes gone after ${took} s${said.length === 0 ? ', and the log says the parent was gone and the stop was orderly' : '; the log does NOT show the orderly stop (see the failures below)'}`);
+    const output = (await d.appOutput(run)).slice(outputFrom);
+    demand('start right after the kill: the wait for the previous run', previousRunProblems(output, { killToStartMs: startedAfter, killToGoneMs: gone.at - killedAt }));
+    demand('start right after the kill: the shell\'s file', reportProblems(next.report, run.expect));
+    d.log(`preflight:app: kill run: the shell was killed with an encode running: all ${tree.length} processes gone after ${took} s${said.length === 0 ? ', and the log says the parent was gone and the stop was orderly' : '; the log does NOT show the orderly stop (see the failures below)'}; the app started ${startedAfter} ms after the kill, waited ${waitedMsOf(output)} ms for the previous run to finish stopping, and loaded ${next.report.page.url} signed in`);
     await d.removeLongCard(run);
+    return next;
   }
 
-  /** The third start: the job the kill interrupted is recovered, and nothing of it is left on disk. */
-  async function recoveredAfterKill(run) {
-    const { proc, report } = await startAndWait(run, 'third start', checkedOrFailed, LIMITS.startMs);
+  /** The start right after the kill recovered the job the kill interrupted, and nothing of it is left on disk. */
+  async function recoveredAfterKill(run, { proc, report }) {
     demand('third start: the shell\'s file', report.errors);
     const jobs = await d.jobs(run);
     const encode = jobs.find((j) => j.volume_id === 'fake-long');
@@ -443,7 +466,24 @@ export async function runApp(deps) {
     demand('third start recovers the job', problems);
     const said = encode.message ? ` (${encode.message})` : '';
     d.log(`preflight:app: third start: the app started again; the job ${encode.id} of the long card ended ${encode.status}${said} by the orderly stop, the recovery had none to mark, nothing is running or left half-copied`);
-    await quitAndVerify(run, proc, 'third start: quit');
+    await quitRightAfterKill(run, proc);
+  }
+
+  /**
+   * The app of the start right after the kill is killed in its turn (no encode: only its server has anything to stop), and `AIM.exe --quit` is launched at once. The single-instance
+   * lock is free the moment the shell is gone, but the old server still holds the config folder's lock, and its files (D2): the quit must answer 0 only once nothing of the killed app
+   * is left, so a listing taken the moment it answers finds no process of the killed tree. Its time is in the log with how long the quit took, which says how long it waited.
+   */
+  async function quitRightAfterKill(run, proc) {
+    const tree = await snapshot(proc);
+    const killedAt = d.now();
+    await d.kill(proc.pid);
+    open.delete(proc);
+    const quit = await d.launch(run, ['--quit'], LIMITS.quitAfterKillMs);
+    check(!quit.timedOut && quit.code === 0, `quit right after a kill: AIM.exe --quit: expected exit 0 within ${seconds(LIMITS.quitAfterKillMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
+    const left = survivors(tree, await listed());
+    check(left.length === 0, `quit right after a kill: expected nothing of the killed app's ${tree.length} processes to run when --quit answered 0 (its server still held the config folder), observed ${describeAll(left)}`);
+    d.log(`preflight:app: quit right after a kill: the app was killed, AIM.exe --quit answered 0 ${d.now() - killedAt} ms later (it ran for ${quit.ms} ms), and none of the killed app's ${tree.length} processes was left running`);
   }
 
   async function requireFirstRun() {
@@ -525,7 +565,8 @@ export async function runApp(deps) {
     const asked = d.impostorRequests();
     const kinds = `${asked.filter((r) => r.url.startsWith('/api/health')).length} health, ${asked.filter((r) => r.url.startsWith('/api/desktop/proof')).length} proof`;
     d.log(`preflight:app: impostor run: the impostor on port ${run.webPort} got ${d.impostorRequests().length} requests, none with the header and no page (${kinds}), and was not ended; the window shows the failed page that names the port and ${holder.name} (process ${holder.pid})`);
-    await quitAndVerify(run, proc, 'impostor run: quit', ['start: stopped, exit']);
+    // The stop of an app whose start failed reaches a supervisor whose worker may not have written its token: it waits for the token a few seconds and ends the worker, not after the kill delay.
+    await quitAndVerify(run, proc, 'impostor run: quit', ['start: stopped, exit'], LIMITS.quitEarlyMs);
   }
 
   /** A leftover AIM of the user's own that holds the saved web port BEFORE the start: ended before the port is stepped around, the saved port kept, desktop.json not rewritten. */
@@ -591,8 +632,8 @@ export async function runApp(deps) {
     await d.prepare();
     await requireFirstRun();
     await d.makeLongClip(runOf(MAIN));
-    await killedDuringEncode(runOf(MAIN));
-    await recoveredAfterKill(runOf(MAIN));
+    const afterKill = await killedDuringEncode(runOf(MAIN));
+    await recoveredAfterKill(runOf(MAIN), afterKill);
     await requireReadOnly();
     await requireImpostor();
     await requireLeftoverAtStart();
