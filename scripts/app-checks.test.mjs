@@ -2,6 +2,7 @@
 // expected and what was observed. They are pure: no Electron and no app is needed, which is the point (design 6.13: the gate does not need Electron to test the script).
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { createBridge } from '../apps/desktop/src/bridge.ts';
 import { SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
 import { PROOF_FAILED_TEXT } from '../apps/desktop/src/texts.ts';
 import {
@@ -93,6 +94,17 @@ describe('isUnder', () => {
     assert.equal(isUnder(String.raw`C:\ws\dist`, APP), false);
     assert.equal(isUnder(undefined, APP), false);
     assert.equal(isUnder('', APP), false);
+  });
+});
+
+describe('BRIDGE_KEYS', () => {
+  it("is exactly the members the shell's bridge builds (apps/desktop/src/bridge.ts createBridge, what the preload exposes), sorted: a call the bridge gains or loses is a change here too", () => {
+    const built = createBridge({ version: '1.19.0', platform: 'win32', importFolderNote: null }, () => Promise.resolve(undefined));
+    assert.deepEqual([...BRIDGE_KEYS], Object.keys(built).toSorted());
+  });
+
+  it('has a member for each of the calls of wave 3 (the tray, the page calls, other devices)', () => {
+    for (const call of ['notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices']) assert.ok(BRIDGE_KEYS.includes(call), call);
   });
 });
 

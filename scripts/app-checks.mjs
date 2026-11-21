@@ -18,7 +18,7 @@ export function isUnder(child, parent) {
 }
 
 /** The keys `window.aimDesktop` has in this release (apps/desktop/src/bridge.ts, sorted). */
-export const BRIDGE_KEYS = ['getSettings', 'importFolderNote', 'pickFile', 'pickFolder', 'platform', 'setSettings', 'version'];
+export const BRIDGE_KEYS = ['deviceAttached', 'getOtherDevices', 'getSettings', 'importFolderNote', 'notify', 'pickFile', 'pickFolder', 'platform', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'version'];
 
 /** The permissions the page may not be given (design 6.4): each must read `denied` from inside the page. */
 export const REFUSED_PERMISSIONS = ['geolocation', 'notifications', 'camera', 'microphone', 'clipboard-read'];
