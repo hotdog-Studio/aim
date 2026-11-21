@@ -152,7 +152,7 @@ const sameUser = (a: string, b: string): boolean => a.toLowerCase() === b.toLowe
 
 /**
  * The PowerShell that ends ONE holder by its handle and prints one word: `ended`, `gone` (no such process any more), `changed` (its creation date, program or owner is not what
- * was judged), `adopted` (its parent is now a live Node of this install that began before it), `denied` (the process cannot be held) or `failed`. `judged` goes in as JSON in
+ * was judged), `adopted` (its parent is alive and is a Node of this install that began before it, or its program cannot be read), `denied` (the process cannot be held) or `failed`. `judged` goes in as JSON in
  * base64, so no part of it is ever spliced into the script's own text. The handle (`.Handle`) keeps the pid from being reused while the script runs; the creation dates are
  * compared by the instant, to 1 ms (Windows states them to the microsecond, .NET to 100 ns).
  */
@@ -161,6 +161,8 @@ export function endScript(judged: { pid: number; started: string; path: string; 
   return [
     "$ErrorActionPreference = 'Stop'",
     '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false',
+    // Two Windows paths are the same when they are the same after GetFullPath (slashes, dot segments) and ignoring case: what `samePath` does on the module's side with path.win32.normalize.
+    "function Same($a, $b) { return ([IO.Path]::GetFullPath($a) -ieq [IO.Path]::GetFullPath($b)) }",
     "function Ticks($s) { ([DateTime]::ParseExact($s.Substring(0, 21), 'yyyyMMddHHmmss.ffffff', [Globalization.CultureInfo]::InvariantCulture)).AddMinutes(-[int]$s.Substring(21)).Ticks }",
     'function EndIt($j) {',
     '  $p = Get-Process -Id $j.pid -ErrorAction SilentlyContinue',
@@ -169,11 +171,14 @@ export function endScript(judged: { pid: number; started: string; path: string; 
     "  $w = Get-WmiObject Win32_Process -Filter ('ProcessId=' + $j.pid)",
     "  if (-not $w) { return 'gone' }",
     "  if ([math]::Abs($p.StartTime.ToUniversalTime().Ticks - (Ticks $j.started)) -gt 10000) { return 'changed' }",
-    "  if (($p.Path -ine $j.path) -or ($w.ExecutablePath -ine $j.path)) { return 'changed' }",
+    "  if (-not ((Same $p.Path $j.path) -and (Same $w.ExecutablePath $j.path))) { return 'changed' }",
     '  $o = $w.GetOwner()',
     String.raw`  if ((($o.Domain + '\' + $o.User) -ine $j.owner)) { return 'changed' }`,
     "  $q = Get-WmiObject Win32_Process -Filter ('ProcessId=' + $w.ParentProcessId)",
-    "  if ($q -and ($q.ExecutablePath -ieq $j.serverNode) -and -not ((Ticks $q.CreationDate) -gt (Ticks $w.CreationDate))) { return 'adopted' }",
+    "  if ($q) {",
+    "    if (-not $q.ExecutablePath) { return 'adopted' }",
+    "    if ((Same $q.ExecutablePath $j.serverNode) -and -not ((Ticks $q.CreationDate) -gt (Ticks $w.CreationDate))) { return 'adopted' }",
+    '  }',
     '  $p.Kill()',
     '  [void]$p.WaitForExit(10000)',
     "  return 'ended'",
@@ -199,10 +204,15 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
     }
   }
 
-  /** The holder is an orphan: its parent is gone, or is not a live Node of this install that began before it (a reused pid, or another program). Not proven: not an orphan. */
+  /**
+   * The holder is an orphan: its parent is gone, or is a live program that is not this install's Node, or is this install's Node that began AFTER it (a reused pid). A parent that
+   * is alive but whose program cannot be read is NOT an orphan: nothing proves it is not a supervisor of this install, and the rule is to fail closed.
+   */
   function isOrphan(holder: PortHolder): boolean {
     const parent = holder.parent;
-    if (parent?.path === undefined || !samePath(parent.path, deps.serverNode)) return true;
+    if (parent === undefined) return true;
+    if (parent.path === undefined) return false;
+    if (!samePath(parent.path, deps.serverNode)) return true;
     const parentStart = cimMicros(parent.started ?? '');
     const holderStart = cimMicros(holder.started ?? '');
     return parentStart !== undefined && holderStart !== undefined && parentStart > holderStart;

@@ -252,7 +252,17 @@ describe('looksOwn: the holder must be an ORPHAN (a live supervisor of this inst
   it('is true when the parent is gone, or is another program (a pid that was taken by something else)', () => {
     expect(own(undefined)).toBe(true);
     expect(own({ path: String.raw`C:\Windows\explorer.exe`, started: OLDER })).toBe(true);
-    expect(own({ started: OLDER })).toBe(true);
+  });
+
+  it('is false when the parent is ALIVE but its program cannot be read: not proven not to be a supervisor of this install (fail closed)', () => {
+    expect(own({ started: OLDER })).toBe(false);
+    expect(own({})).toBe(false);
+  });
+
+  it('reads the parent\'s program as Windows does: forward slashes, dot segments and case are the same program', () => {
+    expect(own({ path: NODE.replaceAll('\\', '/'), started: OLDER })).toBe(false);
+    expect(own({ path: NODE.replace('\\node\\node.exe', '\\node\\..\\node\\node.exe'), started: OLDER })).toBe(false);
+    expect(own({ path: NODE.toLowerCase(), started: OLDER })).toBe(false);
   });
 
   it('is false when the parent is a live Node of this install that began before the holder: its supervisor, which another AIM is running', () => {
@@ -293,9 +303,21 @@ describe('end: by HANDLE, in one PowerShell, never through taskkill and never wi
     const h = holders({ 'kill:4321': 'ended' });
     await h.portHolders.end([OWN]);
     const script = h.calls[0]?.args.at(-1) ?? '';
-    const order = ['Get-Process -Id', '.Handle', '.StartTime', '.Path', 'GetOwner', 'ParentProcessId', '.Kill()'].map((part) => script.indexOf(part));
+    const order = ['Get-Process -Id', '.Handle', '.StartTime', '$p.Path', 'GetOwner', 'ParentProcessId', '.Kill()'].map((part) => script.indexOf(part));
     expect(order.every((at) => at >= 0), JSON.stringify(order)).toBe(true);
     expect(order).toEqual([...order].sort((x, y) => x - y));
+  });
+
+  it('refuses a parent that is alive with no readable program, and compares the parent\'s program as the module does: both normalise (GetFullPath here, path.win32.normalize there)', async () => {
+    const h = holders({ 'kill:4321': 'ended' });
+    await h.portHolders.end([OWN]);
+    const script = h.calls[0]?.args.at(-1) ?? '';
+    expect(script).toContain('GetFullPath');
+    const unreadable = script.indexOf('-not $q.ExecutablePath');
+    expect(unreadable).toBeGreaterThan(script.indexOf('Get-WmiObject Win32_Process -Filter (\'ProcessId=\' + $w.ParentProcessId)'));
+    expect(unreadable).toBeLessThan(script.indexOf('.Kill()'));
+    expect(script).toMatch(/Same \$q\.ExecutablePath \$j\.serverNode/);
+    expect(script).not.toMatch(/\$q\.ExecutablePath -ieq/);
   });
 
   it('uses no taskkill and no /T anywhere: not in a call, not in the script', async () => {
