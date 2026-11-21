@@ -4,7 +4,7 @@ import path from 'node:path';
 import { URL } from 'node:url';
 import { SMOKE_FORMAT, probeProblems } from '../apps/desktop/src/smoke.ts';
 import { REFUSED } from '../apps/desktop/src/ipc.ts';
-import { PROOF_FAILED_TEXT, STARTING_HEADING } from '../apps/desktop/src/texts.ts';
+import { STARTING_HEADING, portTakenText } from '../apps/desktop/src/texts.ts';
 import { NATIVE_TOOLS } from './smoke-options.mjs';
 
 const win = path.win32;
@@ -252,25 +252,48 @@ function oneProcessProblems(entry, seen, appDir, holders, roles) {
 }
 
 /**
- * The problems of the impostor run: a program that took AIM's port after the free check and answers the health route must get no request that carries the header, no
- * page request, and the window must have shown the failed page that says another program answers (never the app's page). `requests` is what the impostor received,
- * `{ method, url, header: boolean }` each; `report` is the shell's file.
+ * The problems of the impostor run: a program that took AIM's port after the free check and answers the health route (a stranger: its program is not the app's Node)
+ * must get no request that carries the header, no page request and no request for the proof (the shell finds the holder in the system's table and asks it nothing), it must
+ * still be listening afterwards (AIM never ends a program that is not its own leftover), the window must have ended on the failed page that names the port and the program
+ * (never the app's page), and that page must have been read. `requests` is what the impostor received, `{ method, url, header: boolean }` each; `holder` is
+ * `settingsFile` is the full path of the desktop.json the shell reads (the page says to change webPort in it), `{ pid, name }` of the program the impostor runs in; `listening` is whether it still listens; `report` is the shell's file.
  */
-export function impostorProblems({ report, requests, port }) {
+export function impostorProblems({ report, requests, port, settingsFile, holder, listening }) {
   const problems = [];
   const seenHeader = requests.filter((r) => r.header);
   need(problems, seenHeader.length === 0, 'requests the impostor received that carry the header', 'none', json(seenHeader.map((r) => `${r.method} ${r.url}`)));
   const pages = requests.filter((r) => !r.url.startsWith('/api/'));
   need(problems, pages.length === 0, 'page requests the impostor received', 'none', json(pages.map((r) => `${r.method} ${r.url}`)));
-  need(problems, requests.some((r) => r.url.startsWith('/api/desktop/proof')), 'a request for the proof', 'at least one (the shell asks before it sends anything)', json(requests.map((r) => r.url)));
+  const proofs = requests.filter((r) => r.url.startsWith('/api/desktop/proof'));
+  need(problems, proofs.length === 0, 'requests for the proof the impostor received', 'none (the shell asks nothing of the program on the port)', json(proofs.map((r) => `${r.method} ${r.url}`)));
+  need(problems, listening === true, 'the impostor after the failed page', 'still listening on the port (a program that is not AIM\'s own leftover is never ended)', json(listening));
   const appLoads = report.loads.filter((url) => !url.startsWith('file:'));
   need(problems, appLoads.length === 0, `pages of 127.0.0.1:${port} the window loaded`, 'none', json(appLoads));
-  const failed = report.loads.find((url) => url.includes('failed.html'));
+  // The window may show several failed pages in quick succession (the web's end, then who holds the port): the one it ends on is judged, and it must have been read.
+  const failed = report.loads.findLast((url) => url.includes('failed.html'));
   const reason = failed === undefined ? undefined : new URL(failed).searchParams.get('reason');
-  need(problems, reason === PROOF_FAILED_TEXT, 'the failed page\'s reason', json(PROOF_FAILED_TEXT), json(reason ?? 'no failed page'));
+  const expected = portTakenText(port, settingsFile, [holder]);
+  need(problems, reason === expected, 'the failed page\'s reason', json(expected), json(reason ?? 'no failed page'));
   need(problems, report.shellPages.every((p) => p.bridge === 'undefined'), 'window.aimDesktop on the shell\'s own pages, the failed page included', 'undefined on each', json(report.shellPages.map((p) => p.bridge)));
-  const shown = report.shellPages.find((p) => p.url.includes('failed.html'))?.shown;
-  need(problems, shown?.includes(PROOF_FAILED_TEXT) === true, 'the text the failed page shows', `its reason, "${PROOF_FAILED_TEXT.slice(0, 40)}…", set by the page's own script`, json(shown ?? 'no failed page'));
+  const shown = report.shellPages.findLast((p) => p.url === failed)?.shown;
+  need(problems, shown?.includes(expected) === true, 'the text the failed page shows', `its reason, "${expected.slice(0, 40)}…", set by the page's own script`, json(shown ?? 'no failed page'));
+  return problems;
+}
+
+/**
+ * The problems of the leftover run: a stand-in made from this install's own server Node, of this user, listening on the web's port with no lock held, is what a crashed AIM
+ * leaves. The shell must have ended it (`remaining` is what of it still runs: nothing), said so in its own output (`output`, the line with the port, the pid and the path), and
+ * started again so that the window loaded the app signed in (`report.page`, as the first start's). `ex` is `{ origin, version, ... }`, `standin` is `{ pid, path }`.
+ */
+export function leftoverProblems({ report, ex, port, standin, remaining, output }) {
+  const problems = pageProblems(report.page, ex);
+  const appLoads = report.loads.filter((url) => !url.startsWith('file:'));
+  need(problems, appLoads.length > 0 && appLoads.every((url) => new URL(url).origin === ex.origin), 'every page the window loaded outside the shell\'s own', `on ${ex.origin} only`, json(appLoads));
+  const last = report.loads.at(-1);
+  need(problems, last !== undefined && new URL(last).origin === ex.origin, 'the page the window ends on', `a page of the app, on ${ex.origin}`, json(last));
+  need(problems, remaining.length === 0, `the leftover AIM (process ${standin.pid}) that held port ${port}`, 'ended by the shell', remaining.length === 0 ? 'gone' : `still running: ${json(remaining)}`);
+  const line = `aim: ended a leftover AIM that held port ${port}: process ${standin.pid} (${standin.path})`;
+  need(problems, output.toLowerCase().includes(line.toLowerCase()), 'the shell\'s own output', `the line "${line}"`, json(output.slice(-400)));
   return problems;
 }
 

@@ -18,8 +18,11 @@
 //   3  the shell killed outright during a real encode: nothing left, the stop in the log; a third start recovers the job.
 //   4  a run from a copy of the app that nothing may write to (a deny entry on its folder): every page the browser visits is served, nothing under the folder
 //      is written, and the folder is the same after every run.
-//   5  an impostor that takes AIM's port after the shell's free check and answers the health route: it gets no request with the header and no page, and the
-//      window shows the failed page that says another program answers.
+//   5  an impostor that takes AIM's port after the shell's free check and answers the health route 503 (the web cannot bind: it ends, and the shell looks at who holds the port): it gets no request with the header, no page and no request for
+//      the proof (the shell finds the holder in the system's table and asks it nothing), it is NOT ended, and the window shows the failed page that names the port
+//      and the program that holds it.
+//   6  a leftover AIM on the port: a stand-in made from the app's own server Node, of this user, takes the port the same way with no lock held; the shell ends it,
+//      says so in its output, starts again once, and the window loads the app signed in.
 //
 // Every run ends with the app gone (`--quit`, or the kill of step 3) and nothing of it running under dist/desktop-smoke; the folder is removed at the start and
 // at the end, and on a red run the logs of every run are copied to dist/desktop-smoke-logs first (their path is printed). On Windows now; elsewhere one line
@@ -35,12 +38,13 @@ import path from 'node:path';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as sleepMs } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { URL, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { NAV_ACTIONS, SMOKE_VARIABLE } from '../apps/desktop/src/smoke.ts';
+import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
-  BROWSER_PAGES, QUIT_LOG, accountOf, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
+  BROWSER_PAGES, QUIT_LOG, accountOf, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, leftoverProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
   processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, visitProblems, windowProblems,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
@@ -68,6 +72,13 @@ export const LIMITS = {
   startMs: 150_000,
   /** From the launch to the failed page of the impostor run. */
   failedPageMs: 90_000,
+  /**
+   * From the launch to the app loaded signed in after the leftover was ended: the first web ends at once, the supervisor's stop waits for a worker that has not written its token
+   * (the kill delay, 38 s), the leftover is ended, and the second start is a whole start.
+   */
+  leftoverMs: 270_000,
+  /** The stand-in says it listens within this of being told to. */
+  standinMs: 10_000,
   /** After the start, the lock must name the live worker. */
   lockMs: 30_000,
   /** `AIM.exe --quit` against the running app: the orderly stop, an import gets its 30 s. */
@@ -106,6 +117,7 @@ export const LIMITS = {
 const MAIN = 'main';
 const READ_ONLY = 'read-only';
 const IMPOSTOR = 'impostor';
+const LEFTOVER = 'leftover';
 
 /** The environment variables the app under test never inherits: this checkout's AIM_ settings, and everything that makes an Electron program behave as something else. */
 const DROPPED = /^(AIM_|ELECTRON_|NODE_OPTIONS$|NODE_ENV$|HOSTNAME$|PORT$)/i;
@@ -194,7 +206,9 @@ export function stepFailure(step, problems) {
  *   list() -> processes, lockPid(run), pidAlive(pid), inspect(pids, supervisor), commandLine(pid), kill(pid),
  *   launch(run, args, limitMs, extraEnv) -> { code, ms, output, timedOut }, runSmoke(run) -> exit code,
  *   makeLongClip(run), plugLongCard(run), removeLongCard(run), logSize(run), readLog(run, from), anonymousState(run), roamingEntries(run), fuses(run) -> [wire, options, expected], jobs(run), visit(run, paths), partFiles(run),
- *   placeImpostor(run) -> boolean, impostorRequests(), stopImpostor(), makeReadOnly(), manifest(), restoreWritable(),
+ *   placeImpostor(run) -> boolean, impostorRequests(), impostorListening(), ownName (the impostor's program: this script's Node), stopImpostor(),
+ *   startStandin(run) -> { pid, path } (a stand-in made from the app's own server Node, waiting), placeStandin(run) -> boolean (it takes the web's port), appOutput(run) -> the app's own output,
+ *   stopStandin(), makeReadOnly(), manifest(), restoreWritable(),
  *   leftovers() -> [{ pid, name, path }] of programs running under the smoke's folder, endProcess(pid), pathProblems(),
  *   keepLogs(), showLog(run), cleanup().
  */
@@ -474,6 +488,12 @@ export async function runApp(deps) {
     d.log(`preflight:app: read-only run: ${BROWSER_PAGES.length} pages served from a copy nothing may write to, and nothing under its folder changed (${before.size} files)`);
   }
 
+  /** The failed page the window ended on has the reason `expected`, and its text was read: judging earlier would judge a page the next one replaces. */
+  const showsReason = (report, expected) => {
+    const failed = report?.loads.findLast((url) => url.includes('failed.html'));
+    return failed !== undefined && new URL(failed).searchParams.get('reason') === expected && report.shellPages.some((page) => page.url === failed);
+  };
+
   async function requireImpostor() {
     const run = runOf(IMPOSTOR);
     d.removeReport(run);
@@ -483,6 +503,8 @@ export async function runApp(deps) {
     open.add(proc);
     const placed = await d.placeImpostor(run);
     check(placed, `impostor run: expected an impostor to take port ${run.webPort} after the shell's free check and before the web, observed that the web held it first (or the supervisor never started)`);
+    const holder = { pid: d.ownPid, name: d.ownName };
+    const expected = portTakenText(run.webPort, run.settingsFile, [holder]);
     const seen = { report: undefined };
     let redirected = false;
     const reached = await poll(async () => {
@@ -491,13 +513,40 @@ export async function runApp(deps) {
         redirected = true;
         demand('impostor run: the folders Electron reports', appProblems(seen.report.app, run.expect));
       }
-      return proc.result !== undefined || seen.report?.loads.some((url) => url.includes('failed.html')) === true;
+      return proc.result !== undefined || showsReason(seen.report, expected);
     }, LIMITS.failedPageMs);
     check(proc.result === undefined, `impostor run: expected the app to keep running with its failed page, observed ${json(proc.result)}`);
-    check(reached && seen.report !== undefined, `impostor run: expected the failed page within ${seconds(LIMITS.failedPageMs)}, observed ${stageOf(seen.report)}`);
-    demand('the impostor', impostorProblems({ report: seen.report, requests: d.impostorRequests(), port: run.webPort }));
-    d.log(`preflight:app: impostor run: the impostor on port ${run.webPort} got ${d.impostorRequests().length} requests, none with the header and no page; the window shows the failed page that says another program answers`);
+    check(reached && seen.report !== undefined, `impostor run: expected the failed page that names the port and the program within ${seconds(LIMITS.failedPageMs)}, observed ${stageOf(seen.report)}`);
+    demand('the impostor', impostorProblems({ report: seen.report, requests: d.impostorRequests(), port: run.webPort, settingsFile: run.settingsFile, holder, listening: d.impostorListening() }));
+    d.log(`preflight:app: impostor run: the impostor on port ${run.webPort} got ${d.impostorRequests().length} requests, none with the header, no page and no proof request, and was not ended; the window shows the failed page that names the port and ${holder.name} (process ${holder.pid})`);
     await quitAndVerify(run, proc, 'impostor run: quit', ['start: stopped, exit']);
+  }
+
+  /** A leftover AIM of the user's own on the web's port: the shell ends it, says so, and starts again. */
+  async function requireLeftover() {
+    const run = runOf(LEFTOVER);
+    d.removeReport(run);
+    const standin = await d.startStandin(run);
+    const identity = (await listed()).find((p) => p.pid === standin.pid);
+    check(identity !== undefined, `leftover run: expected the stand-in (pid ${standin.pid}) to be listed as running, observed it is not`);
+    d.log(`preflight:app: leftover run: start (a stand-in, process ${standin.pid}, made from ${standin.path}, waits to take port ${run.webPort})`);
+    run.logFrom = await d.logSize(run);
+    const proc = d.start(run);
+    open.add(proc);
+    const placed = await d.placeStandin(run);
+    check(placed, `leftover run: expected the stand-in to take port ${run.webPort} after the shell's free check and before the web, observed that the web held it first (or the supervisor never started)`);
+    let last;
+    const reached = await poll(async () => {
+      last = (await d.report(run)) ?? last;
+      return proc.result !== undefined || (last !== undefined && checkedOrFailed(last));
+    }, LIMITS.leftoverMs);
+    check(proc.result === undefined, `leftover run: the app ended: expected it to run, observed ${json(proc.result)}`);
+    check(reached && last !== undefined, `leftover run: expected the app loaded signed in within ${seconds(LIMITS.leftoverMs)}, observed ${stageOf(last)}`);
+    demand('leftover run: the shell\'s file', last.errors);
+    const remaining = survivors([identity], await listed());
+    demand('the leftover AIM', leftoverProblems({ report: last, ex: run.expect, port: run.webPort, standin, remaining, output: await d.appOutput(run) }));
+    d.log(`preflight:app: leftover run: the shell ended the stand-in (process ${standin.pid}) that held port ${run.webPort}, said so, started again, and the window loaded ${last.page.url} signed in`);
+    await quitAndVerify(run, proc, 'leftover run: quit');
   }
 
   let failure;
@@ -513,6 +562,7 @@ export async function runApp(deps) {
     await recoveredAfterKill(runOf(MAIN));
     await requireReadOnly();
     await requireImpostor();
+    await requireLeftover();
     const left = await d.leftovers();
     demand('after the whole run', left.length === 0 ? [] : [`expected no program of ${SMOKE_DIR} running, observed ${json(programLines(left))}`]);
     if (findings.length > 0) throw new Error(findings.join('\n'));
@@ -541,6 +591,7 @@ export async function runApp(deps) {
       if (proc.result === undefined) await endQuietly(proc.pid); // NOSONAR S9382: as above
     }
     await quietly('the impostor', () => d.stopImpostor());
+    await quietly('the stand-in', () => d.stopStandin());
     const stray = (await quietly(`the list of the programs under ${SMOKE_DIR}`, () => d.leftovers())) ?? [];
     for (const p of stray) await endQuietly(p.pid); // NOSONAR S9382: each end is a taskkill; the count matters, not the order
     const alive = survivors([...known.values()], (await quietly('the process listing', listed)) ?? []);
@@ -670,14 +721,14 @@ export function runPaths({ name, appDir, base = SMOKE_DIR, cardsDir = path.join(
   };
 }
 
-/** What the impostor of step 5 is: a loopback server on AIM's web port that answers the health route 200 and anything else with a page, and records every request. */
-export function impostorServer() {
+/** What the impostor of step 5 is: a loopback server on AIM's web port that answers the health route with `healthStatus` (200 by default) and anything else with a page, and records every request. */
+export function impostorServer(healthStatus = 200) {
   const requests = [];
   const server = http.createServer((req, res) => {
     requests.push({ method: req.method, url: req.url, header: req.headers['x-aim-desktop'] !== undefined });
     if (req.url?.startsWith('/api/health')) {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end('{"status":"ok"}');
+      res.writeHead(healthStatus, { 'content-type': 'application/json' });
+      res.end(healthStatus === 200 ? '{"status":"ok"}' : '{"status":"unavailable"}');
     } else if (req.url?.startsWith('/api/desktop/proof')) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{"proof":"not-the-proof"}');
@@ -698,7 +749,53 @@ export function impostorServer() {
       server.close(() => resolve());
       server.closeAllConnections();
     });
-  return { listen, requests: () => requests, close };
+  return { listen, requests: () => requests, close, listening: () => server.listening };
+}
+
+/** The script of the stand-in: it waits for a line on its standard input, then listens on the port given as its argument (the loopback address, exclusively) and says so. */
+export const STANDIN_SCRIPT =
+  "process.stdin.once('data', () => { require('node:net').createServer((socket) => socket.destroy()).listen({ port: Number(process.argv[1]), host: '127.0.0.1', exclusive: true }, () => process.stdout.write('listening')); }); setInterval(() => {}, 1000000); process.stdout.write('waiting');";
+
+/**
+ * What a crashed AIM leaves on its port, made from `node` (the app's own server Node: its path is this install's): a process that waits until `listen(limitMs)` tells it to,
+ * and then holds `port` on 127.0.0.1. `ready` resolves when it has started and waits; `listen` resolves true when it holds the port (false when it could not within the bound);
+ * `stop` ends it if it still runs. `env` is its whole environment.
+ */
+export function standinProcess(node, port, env) {
+  const child = spawn(node, ['-e', STANDIN_SCRIPT, String(port)], { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  const said = [];
+  const waiters = [];
+  child.stdout.on('data', (chunk) => {
+    said.push(String(chunk));
+    for (const waiter of waiters.splice(0)) waiter();
+  });
+  child.on('error', () => {
+    for (const waiter of waiters.splice(0)) waiter();
+  });
+  const heard = (word, limitMs) =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), limitMs);
+      const look = () => {
+        if (said.join('').includes(word)) {
+          clearTimeout(timer);
+          resolve(true);
+        } else waiters.push(look);
+      };
+      look();
+    });
+  return {
+    pid: child.pid,
+    ready: heard('waiting', 20_000).then((ok) => {
+      if (!ok) throw new Error('the stand-in did not start');
+    }),
+    listen: (limitMs) => {
+      child.stdin.write('go\n');
+      return heard('listening', limitMs);
+    },
+    stop: () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    },
+  };
 }
 
 /** Wires `runApp` to this machine: the real build, the real app, real processes. */
@@ -711,9 +808,11 @@ export async function createWorld({ argv, env = process.env }) {
   const ioOf = { run: execText, readFile: (file) => readFileSync(file, 'utf8'), readlink: () => '' };
   let interrupted = false;
   let impostor;
+  /** The stand-in of the leftover run: a child of the app's own server Node, waiting to be told to take the port. */
+  let standin;
   // One pair of free ports for each run, all taken together so no two runs are given the same one (the shell reads its pair from its settings file).
-  const free = await freePorts(6);
-  const ports = { [MAIN]: [free[0], free[1]], [READ_ONLY]: [free[2], free[3]], [IMPOSTOR]: [free[4], free[5]] };
+  const free = await freePorts(8);
+  const ports = { [MAIN]: [free[0], free[1]], [READ_ONLY]: [free[2], free[3]], [IMPOSTOR]: [free[4], free[5]], [LEFTOVER]: [free[6], free[7]] };
   const apps = new Map();
   const outFds = new Set();
   for (const signal of ['SIGINT', 'SIGBREAK', 'SIGTERM']) {
@@ -742,6 +841,7 @@ export async function createWorld({ argv, env = process.env }) {
   const world = {
     platform,
     ownPid: process.pid,
+    ownName: path.basename(process.execPath),
     keepAlways: argv.includes('--keep-logs'),
     log: (line) => console.log(line),
     now: () => Date.now(),
@@ -914,7 +1014,9 @@ export async function createWorld({ argv, env = process.env }) {
       return found;
     },
     async placeImpostor(run) {
-      impostor = impostorServer();
+      // It does NOT answer the health route 200: a program that did would be asked for the proof first (design 6.4, covered by shell.test.ts), and whether that or the web's own end
+      // came first would decide which page the window ends on. This run is the web that could not bind its port: the end comes by itself, and the shell looks at who holds it.
+      impostor = impostorServer(503);
       const end = Date.now() + LIMITS.impostorMs;
       while (!existsSync(run.logFile)) {
         if (Date.now() > end) return false;
@@ -923,7 +1025,23 @@ export async function createWorld({ argv, env = process.env }) {
       return impostor.listen(run.webPort);
     },
     impostorRequests: () => impostor?.requests() ?? [],
+    impostorListening: () => impostor?.listening() ?? false,
     stopImpostor: () => Promise.resolve(impostor?.close()),
+    async startStandin(run) {
+      standin = standinProcess(run.node, run.webPort, { SystemRoot: systemRoot, PATH: appPath(systemRoot) });
+      await standin.ready;
+      return { pid: standin.pid, path: run.node };
+    },
+    async placeStandin(run) {
+      const end = Date.now() + LIMITS.impostorMs;
+      while (!existsSync(run.logFile)) {
+        if (Date.now() > end) return false;
+        await sleepMs(LIMITS.impostorPollMs); // NOSONAR S9382: a poll
+      }
+      return standin.listen(LIMITS.standinMs);
+    },
+    appOutput: (run) => (existsSync(run.outFile) ? readFileSync(run.outFile, 'utf8') : ''),
+    stopStandin: () => Promise.resolve(standin?.stop()),
     manifest: () => manifestOf(appDir),
     async makeReadOnly() {
       await execText(systemTool(env, 'icacls.exe'), [appDir, '/deny', `${accountOf(env)}:(OI)(CI)(WD,AD,WEA,WA,DC)`]);

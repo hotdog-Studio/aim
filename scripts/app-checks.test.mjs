@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createBridge } from '../apps/desktop/src/bridge.ts';
 import { SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
-import { PROOF_FAILED_TEXT } from '../apps/desktop/src/texts.ts';
+import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, leftoverProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
   processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, visitProblems, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -315,39 +315,105 @@ describe('processProblems', () => {
 });
 
 describe('impostorProblems', () => {
-  const failedPage = `file:///C:/x/failed.html?heading=AIM+could+not+start&reason=${encodeURIComponent(PROOF_FAILED_TEXT)}&log=`;
-  const report = () => ({ loads: ['file:///C:/x/starting.html?heading=Starting', failedPage], shellPages: [{ url: 'x', bridge: 'undefined', shown: 'Starting AIM…' }, { url: failedPage, bridge: 'undefined', shown: `AIM could not start\n${PROOF_FAILED_TEXT}` }] });
-  const asked = [{ method: 'GET', url: '/api/health', header: false }, { method: 'GET', url: '/api/desktop/proof?nonce=ab', header: false }];
+  const HOLDER = { pid: 4242, name: 'node.exe' };
+  const SETTINGS = String.raw`C:\ws\desktop.json`;
+  const REASON = portTakenText(8123, SETTINGS, [HOLDER]);
+  const failedPage = `file:///C:/x/failed.html?heading=AIM+could+not+start&reason=${encodeURIComponent(REASON)}&log=`;
+  const report = () => ({ loads: ['file:///C:/x/starting.html?heading=Starting', failedPage], shellPages: [{ url: 'x', bridge: 'undefined', shown: 'Starting AIM…' }, { url: failedPage, bridge: 'undefined', shown: `AIM could not start\n${REASON}` }] });
+  const asked = [{ method: 'GET', url: '/api/health', header: false }];
+  const check = (over = {}) => impostorProblems({ report: report(), requests: asked, port: 8123, settingsFile: SETTINGS, holder: HOLDER, listening: true, ...over });
 
-  it('has nothing to say when the impostor got no header and no page and the window shows the failed page', () => {
-    assert.deepEqual(impostorProblems({ report: report(), requests: asked, port: 8123 }), []);
+  it('has nothing to say when the impostor got no header, no page and no proof request, still listens, and the window ends on the failed page that names the port and the program', () => {
+    assert.deepEqual(check(), []);
   });
 
-  it('names a request with the header, a page request, a missing proof request, a page of the port in the window and a failed page with another reason', () => {
+  it('judges the failed page the window ENDS on: an earlier one with another reason (the web\'s end, shown first) does not count', () => {
+    const early = 'file:///C:/x/failed.html?reason=AIM%27s+web+part+stopped&log=';
+    const r = report();
+    r.loads.splice(1, 0, early);
+    r.shellPages.splice(1, 0, { url: early, bridge: 'undefined', shown: 'AIM has stopped' });
+    assert.deepEqual(check({ report: r }), []);
+  });
+
+  it('names a request with the header, a page request, a request for the proof, a program that was ended, a page of the port in the window and a failed page with another reason', () => {
     const r = report();
     r.loads.push('http://127.0.0.1:8123/');
     r.loads[1] = 'file:///C:/x/failed.html?reason=something+else';
-    const problems = impostorProblems({ report: r, requests: [{ method: 'GET', url: '/', header: true }], port: 8123 });
+    const problems = check({ report: r, requests: [{ method: 'GET', url: '/', header: true }, { method: 'GET', url: '/api/desktop/proof?nonce=ab', header: false }], listening: false });
     assert.deepEqual(problems.map((p) => p.split(':')[0]), [
-      'requests the impostor received that carry the header', 'page requests the impostor received', 'a request for the proof', 'pages of 127.0.0.1', 'the failed page\'s reason',
+      'requests the impostor received that carry the header', 'page requests the impostor received', 'requests for the proof the impostor received', 'the impostor after the failed page', 'pages of 127.0.0.1', 'the failed page\'s reason', 'the text the failed page shows',
     ]);
+  });
+
+  it('names the old text of "another program is answering": the shell no longer asks the holder for a proof', () => {
+    const r = report();
+    r.loads[1] = `file:///C:/x/failed.html?reason=${encodeURIComponent(PROOF_FAILED_TEXT)}`;
+    assert.ok(check({ report: r }).some((p) => /^the failed page's reason: expected /.test(p)));
+  });
+
+  it('names the wrong program: another name or process id is another sentence', () => {
+    assert.ok(check({ holder: { pid: 1, name: 'python.exe' } }).some((p) => /^the failed page's reason: expected /.test(p)));
   });
 
   it('names a bridge on the failed page', () => {
     const r = report();
     r.shellPages[1].bridge = 'object';
-    assert.match(impostorProblems({ report: r, requests: asked, port: 1 })[0], /window\.aimDesktop on the shell's own pages, the failed page included/);
+    assert.match(check({ report: r })[0], /window\.aimDesktop on the shell's own pages, the failed page included/);
   });
 
-  it('names a failed page that shows another text (its script did not run)', () => {
+  it('names a failed page that shows another text (its script did not run), and one whose reading was dropped', () => {
     const r = report();
     r.shellPages[1].shown = '';
-    assert.match(impostorProblems({ report: r, requests: asked, port: 1 })[0], /the text the failed page shows: expected its reason, "Another program is answering on AIM's po…", set by the page's own script, observed ""/);
+    assert.match(check({ report: r })[0], /the text the failed page shows: expected its reason, "Another program is using port 8123, whic…", set by the page's own script, observed ""/);
+    r.shellPages.pop();
+    assert.match(check({ report: r })[0], /the text the failed page shows: .*observed "no failed page"/);
   });
 
   it('names a window that never showed a failed page', () => {
     const r = { loads: ['file:///C:/x/starting.html'], shellPages: [] };
-    assert.ok(impostorProblems({ report: r, requests: asked, port: 1 }).some((p) => /^the failed page's reason: expected .*, observed "no failed page"$/.test(p)));
+    assert.ok(check({ report: r }).some((p) => /^the failed page's reason: expected .*, observed "no failed page"$/.test(p)));
+  });
+});
+
+describe('leftoverProblems', () => {
+  const STANDIN = { pid: 5150, path: String.raw`C:\ws\dist\desktop-smoke\José Müller app\resources\aim\node\node.exe` };
+  const LINE = `aim: ended a leftover AIM that held port 8123: process 5150 (${STANDIN.path})`;
+  const right = () => {
+    const r = goodReport();
+    r.loads = ['file:///C:/x/starting.html', 'file:///C:/x/failed.html?reason=x', 'file:///C:/x/starting.html', `${ORIGIN}/`];
+    return r;
+  };
+  const check = (over = {}) => leftoverProblems({ report: right(), ex: EX, port: 8123, standin: STANDIN, remaining: [], output: `noise\n${LINE}\nmore`, ...over });
+
+  it('has nothing to say when the stand-in is gone, the shell said so and the window loaded the app signed in', () => {
+    assert.deepEqual(check(), []);
+  });
+
+  it('reads the line without minding the case Windows spells the path in', () => {
+    assert.deepEqual(check({ output: LINE.toUpperCase() }), []);
+  });
+
+  it('names a stand-in that still runs, a line that was not said, or said of another process', () => {
+    assert.match(check({ remaining: [{ pid: 5150, name: 'node.exe' }] })[0], /the leftover AIM \(process 5150\) that held port 8123: expected ended by the shell, observed still running/);
+    assert.match(check({ output: '' })[0], /the shell's own output: expected the line "aim: ended a leftover AIM that held port 8123: process 5150/);
+    assert.match(check({ output: LINE.replace('5150', '9') })[0], /the shell's own output/);
+  });
+
+  it('names a window that did not load the app (the page of the first start is not asked) or ended on a page of the shell', () => {
+    const r = right();
+    delete r.page;
+    assert.match(check({ report: r })[0], /the app page was never asked/);
+    const failed = right();
+    failed.loads.push('file:///C:/x/failed.html?reason=y');
+    assert.match(check({ report: failed }).join('\n'), /the page the window ends on: expected a page of the app/);
+  });
+
+  it('judges the page as the first start does: not signed in, a bridge with other members, Node in the page', () => {
+    const r = right();
+    r.page.stateStatus = 401;
+    r.page.bridge.keys = ['getSettings'];
+    r.page.hasRequire = true;
+    assert.equal(check({ report: r }).length, 3);
   });
 });
 

@@ -3,16 +3,17 @@
 // clean-up itself has a problem. The clean-up must happen in every one of them, and nothing may be left running that the fake world still lists.
 import assert from 'node:assert/strict';
 import console from 'node:console';
+import process from 'node:process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { SMOKE_VARIABLE, SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
-import { PROOF_FAILED_TEXT } from '../apps/desktop/src/texts.ts';
+import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
 import {
   APP_FOLDER, LIMITS, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, endOf, hasRunAsNode, impostorServer, main, manifestOf, printedOf, runApp,
-  runPaths, stageOf, stepFailure,
+  runPaths, stageOf, standinProcess, stepFailure,
 } from './preflight-app.mjs';
 
 const { fetch } = globalThis;
@@ -162,6 +163,20 @@ describe('manifestOf and the impostor', () => {
     }
   });
 
+  it('the impostor of the port run answers the health route 503 and says whether it still listens', async () => {
+    const server = impostorServer(503);
+    const [port] = await freeOne();
+    assert.equal(server.listening(), false);
+    assert.equal(await server.listen(port), true);
+    try {
+      assert.equal(server.listening(), true);
+      assert.equal((await fetch(`http://127.0.0.1:${port}/api/health`)).status, 503);
+    } finally {
+      await server.close();
+    }
+    assert.equal(server.listening(), false);
+  });
+
   it('the impostor says false when the port is already taken, and closes without having listened', async () => {
     const first = impostorServer();
     const second = impostorServer();
@@ -283,7 +298,10 @@ function fakeWorld(fail = {}) {
     start: (run) => { calls.push(`start ${run.name}`); return start(run); },
     report: (run) => {
       if (fail.noReport) return undefined;
-      if (run.name === 'impostor') return shellFile(run, { stage: 'starting', loads: ['file:///C:/x/starting.html', `file:///C:/x/failed.html?reason=${encodeURIComponent(fail.reason ?? PROOF_FAILED_TEXT)}`], shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }, { url: 'file:///C:/x/failed.html', bridge: 'undefined', shown: PROOF_FAILED_TEXT }], page: undefined });
+      if (run.name === 'impostor') {
+        const failed = `file:///C:/x/failed.html?reason=${encodeURIComponent(fail.reason ?? portTakenText(run.webPort, run.settingsFile, [{ pid: OWN, name: 'node.exe' }]))}`;
+        return shellFile(run, { stage: 'starting', loads: ['file:///C:/x/starting.html', failed], shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }, { url: failed, bridge: 'undefined', shown: fail.reason ?? portTakenText(run.webPort, run.settingsFile, [{ pid: OWN, name: 'node.exe' }]) }], page: undefined });
+      }
       return shellFile(run, { secondInstances: calls.filter((c) => c === 'launch second').length, ...(fail.report ?? {}) });
     },
     removeReport: () => {},
@@ -324,8 +342,22 @@ function fakeWorld(fail = {}) {
     jobs: () => Promise.resolve(fail.jobs ?? [{ id: 7, volume_id: 'fake-long', status: 'failed', message: fail.jobMessage ?? 'interrupted' }]),
     visit: (run, paths) => Promise.resolve(paths.map((p) => ({ path: p, status: fail.visit ?? 200, html: true }))),
     partFiles: () => Promise.resolve(fail.parts ?? []),
+    ownName: 'node.exe',
     placeImpostor: () => Promise.resolve(fail.impostorLate !== true),
-    impostorRequests: () => fail.impostorRequests ?? [{ method: 'GET', url: '/api/health', header: false }, { method: 'GET', url: '/api/desktop/proof?nonce=ab', header: false }],
+    impostorRequests: () => fail.impostorRequests ?? [{ method: 'GET', url: '/api/health', header: false }],
+    impostorListening: () => fail.impostorEnded !== true,
+    startStandin: (run) => {
+      calls.push('start standin');
+      procs.push({ pid: 777, ppid: 0, name: 'node.exe', started: '777' });
+      return Promise.resolve({ pid: 777, path: run.node });
+    },
+    placeStandin: () => {
+      calls.push('place standin');
+      if (fail.standinSurvives !== true) remove([777]);
+      return Promise.resolve(fail.standinLate !== true);
+    },
+    appOutput: (run) => Promise.resolve(fail.noEndedLine === true ? 'nothing said' : `aim: ended a leftover AIM that held port ${run.webPort}: process 777 (${run.node})`),
+    stopStandin: () => { calls.push('stop standin'); },
     stopImpostor: () => { calls.push('stop impostor'); },
     makeReadOnly: () => { calls.push('read-only'); },
     manifest: () => Promise.resolve(new Map(fail.changed === true && calls.includes('read-only') && calls.includes('writable') ? [['x', '1:2']] : [['x', '1:1']])),
@@ -352,7 +384,8 @@ describe('runApp', () => {
       'start main', 'launch quit',
       'read-only', 'start read-only', 'launch quit', 'writable',
       'start impostor', 'launch quit',
-      'stop impostor', 'cleanup',
+      'start standin', 'start leftover', 'place standin', 'launch quit',
+      'stop impostor', 'stop standin', 'cleanup',
     ]);
     assert.match(logLines.at(-1), /^preflight:app PASSED in [\d.]+ min$/);
     assert.equal(world.procs.length, 1, 'something of the app is still listed');
@@ -386,7 +419,7 @@ describe('runApp', () => {
   it('is red when the build fails: nothing starts, the folders are still cleaned', async () => {
     const { world, calls, logLines } = fakeWorld({ build: true });
     assert.equal(await runApp(world), 1);
-    assert.deepEqual(calls, ['build', 'keep', 'stop impostor', 'cleanup']);
+    assert.deepEqual(calls, ['build', 'keep', 'stop impostor', 'stop standin', 'cleanup']);
     assert.match(logLines.find((l) => l.includes('FAILED at')), /build:desktop --dir exited 1/);
   });
 
@@ -604,7 +637,40 @@ describe('runApp', () => {
     assert.match(header.logLines.find((l) => l.includes('FAILED at')), /requests the impostor received that carry the header: expected none/);
     const other = fakeWorld({ reason: 'The web did not answer' });
     assert.equal(await runApp(other.world), 1);
-    assert.match(other.logLines.find((l) => l.includes('FAILED at')), /the failed page's reason: expected/);
+    assert.match(other.logLines.find((l) => l.includes('FAILED at')), /expected the failed page that names the port and the program/);
+  });
+
+  it('is red when the impostor was asked for the proof, or was ended', async () => {
+    const proof = fakeWorld({ impostorRequests: [{ method: 'GET', url: '/api/health', header: false }, { method: 'GET', url: '/api/desktop/proof?nonce=ab', header: false }] });
+    assert.equal(await runApp(proof.world), 1);
+    assert.match(proof.logLines.find((l) => l.includes('FAILED at')), /requests for the proof the impostor received: expected none/);
+    const ended = fakeWorld({ impostorEnded: true });
+    assert.equal(await runApp(ended.world), 1);
+    assert.match(ended.logLines.find((l) => l.includes('FAILED at')), /the impostor after the failed page: expected still listening/);
+  });
+
+  it('names the program of the impostor in the sentence the window must show: this script\'s own Node and process', async () => {
+    const { world, logLines } = fakeWorld();
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(logLines.some((l) => l.includes('the failed page that names the port and node.exe (process 1)')));
+  });
+
+  it('is red when the stand-in cannot be placed, survives, or the shell did not say it ended it', async () => {
+    const late = fakeWorld({ standinLate: true });
+    assert.equal(await runApp(late.world), 1);
+    assert.match(late.logLines.find((l) => l.includes('FAILED at')), /leftover run: expected the stand-in to take port \d+ after the shell's free check and before the web/);
+    const survives = fakeWorld({ standinSurvives: true });
+    assert.equal(await runApp(survives.world), 1);
+    assert.match(survives.logLines.find((l) => l.includes('FAILED at')), /the leftover AIM \(process 777\) that held port \d+: expected ended by the shell, observed still running/);
+    const silent = fakeWorld({ noEndedLine: true });
+    assert.equal(await runApp(silent.world), 1);
+    assert.match(silent.logLines.find((l) => l.includes('FAILED at')), /the shell's own output: expected the line "aim: ended a leftover AIM that held port/);
+  });
+
+  it('stops the stand-in in the clean-up of a red run', async () => {
+    const { world, calls, logLines } = fakeWorld({ standinSurvives: true });
+    assert.equal(await runApp(world), 1);
+    assert.ok(calls.includes('stop standin'), logLines.join('\n'));
   });
 
   it('ends a process the run left, and says so, even when every step was right', async () => {
@@ -646,5 +712,34 @@ describe('runApp', () => {
 
   it('keeps every bound of the run in one table, each a positive number of milliseconds', () => {
     for (const [name, value] of Object.entries(LIMITS)) assert.ok(Number.isInteger(value) && value > 0, `${name}: ${value}`);
+  });
+});
+
+describe('standinProcess (the leftover run\'s stand-in, run here on this Node)', () => {
+  it('waits, and holds the port only after it is told to', async () => {
+    const net = await import('node:net');
+    const port = await new Promise((resolve) => {
+      const s = net.createServer().listen(0, '127.0.0.1', () => {
+        const { port: got } = s.address();
+        s.close(() => resolve(got));
+      });
+    });
+    const standin = standinProcess(process.execPath, port, { SystemRoot: SYSTEM_ROOT });
+    try {
+      await standin.ready;
+      const before = await new Promise((resolve) => {
+        const s = net.createServer().listen({ port, host: '127.0.0.1', exclusive: true }, () => s.close(() => resolve(true)));
+        s.once('error', () => resolve(false));
+      });
+      assert.equal(before, true, 'it holds nothing before it is told to');
+      assert.equal(await standin.listen(20_000), true);
+      const during = await new Promise((resolve) => {
+        const s = net.createServer().listen({ port, host: '127.0.0.1', exclusive: true }, () => s.close(() => resolve(true)));
+        s.once('error', () => resolve(false));
+      });
+      assert.equal(during, false, 'it holds the port once it said so');
+    } finally {
+      standin.stop();
+    }
   });
 });
