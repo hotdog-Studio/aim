@@ -1885,14 +1885,21 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd credentials against a rea
 describe('the start bound against the web timer', () => {
   // The calls that start rcd for a page (the remote picker, the exporter's Test button) are given SLOW_CALL_TIMEOUT_MS by the web. A start that runs out is
   // followed by the end of the child: on POSIX the grace before SIGKILL, then the wait for it to close. If the web's timer fired first, the page would
-  // say the import service is restarting. Windows ends the child with ONE process list, asked for at most RCD_END_LIST_MS, and one taskkill: together inside the
-  // POSIX figure (KILL_GRACE_MS), and before the web's timer even at the heaviest taskkill measured (4 s). Only a wedged taskkill (TASKKILL_TIMEOUT_MS 10 s) goes past it.
+  // say the import service is restarting. Windows ends the child with ONE process list, asked for at most RCD_END_LIST_MS, and one taskkill. The list was measured on this PC
+  // (40 runs, idle, cold and under 12 and 24 busy processes): 1.0 to 1.5 s, one outlier of 3.4 s, median 1.1 s, so the 1 s of before made rcd's end fall back to its handle every
+  // time; 2 s is 1.4 times the slowest ordinary run, and a slower list ends rcd through its handle alone (it has no children to speak of). The end that answers is that list and a
+  // taskkill that answers (1 s), 3 s: 20 + 3 + 3 (STOP_GRACE_MS) = 26 s with 4 s to spare; at the heaviest taskkill measured (4 s) it is 20 + 2 + 4 + 3 = 29 s, before the web's 30 s.
+  // Only a wedged taskkill (TASKKILL_TIMEOUT_MS 10 s) goes past it.
   const SPARE_MS = 5_000;
+  const WINDOWS_SPARE_MS = 4_000;
   const HEAVIEST_TASKKILL_MS = 4_000;
   const TASKKILL_THAT_ANSWERS_MS = 1_000;
+  const SLOWEST_ORDINARY_LIST_MS = 1_500;
 
-  it('ends a Windows start that never answers inside the same figure: one list of at most RCD_END_LIST_MS and a taskkill that answers fit in KILL_GRACE_MS, and the heaviest measured end still beats the web', () => {
-    expect(RCD_END_LIST_MS + TASKKILL_THAT_ANSWERS_MS).toBeLessThanOrEqual(KILL_GRACE_MS);
+  it('ends a Windows start that never answers before the web: an end that answers (the list at its bound, a taskkill that answers) leaves 4 s, and the heaviest measured end still beats the web', () => {
+    expect(RCD_END_LIST_MS).toBeGreaterThan(SLOWEST_ORDINARY_LIST_MS);
+    expect(RCD_END_LIST_MS).toBe(2_000);
+    expect(READY_TIMEOUT_MS + RCD_END_LIST_MS + TASKKILL_THAT_ANSWERS_MS + STOP_GRACE_MS + WINDOWS_SPARE_MS).toBeLessThanOrEqual(SLOW_CALL_TIMEOUT_MS);
     expect(READY_TIMEOUT_MS + RCD_END_LIST_MS + HEAVIEST_TASKKILL_MS + STOP_GRACE_MS).toBeLessThan(SLOW_CALL_TIMEOUT_MS);
   });
 

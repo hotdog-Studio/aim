@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EndTreeOptions } from './sys.ts';
 import { createToolResolver, setToolResolver, resolveTool } from './tools.ts';
-import { CIM_UTC_TICKS, WINDOWS_LISTING, commandExists, setKillNote, descendantsOf, deviceHeld, endTree, parseWindowsListing, provenDescendants, realRun, runWindowsListing, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, startTimeOfStat, stream, runTaskkill, treeKiller, SysError } from './sys.ts';
+import { CIM_UTC_TICKS, LIST_TIMEOUT_MS, WINDOWS_LISTING, commandExists, setKillNote, descendantsOf, deviceHeld, endTree, parseWindowsListing, provenDescendants, realRun, runWindowsListing, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, startTimeOfStat, stream, runTaskkill, treeKiller, SysError } from './sys.ts';
 import type { ListedProcess } from './sys.ts';
 import { currentPlatform } from '@aim/core/platform';
 
@@ -648,7 +648,16 @@ describe('endTree (Task 187)', () => {
       expect(once.asked).toEqual([1234]);
       const byDefault = listing(family, family);
       await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: byDefault });
-      expect(byDefault.asked).toEqual([5000]);
+      expect(byDefault.asked).toEqual([LIST_TIMEOUT_MS]);
+    });
+
+    // Measured on this PC (Windows 11, 12 cores, PowerShell 5.1, `runWindowsListing` timed from the call to the parsed answer, about 350 processes): 10 warm runs 1.00 to 1.47 s (median 1.14 s);
+    // 10 cold runs, 20 s apart, 0.98 to 3.36 s (median 1.13 s, one outlier); under 12 and under 24 CPU-bound processes 1.01 to 1.09 s (10 runs each). The earlier 5 s bound was 3.4 times the
+    // worst ordinary run and the 1 s of rcd's end below every one of them. 10 s is 7 times the ordinary worst and 3 times the one outlier: a list that long is wedged.
+    it('the default bound of the process list is above the slowest list measured (3.4 s), with room: a list that merely takes its time is not cut', () => {
+      const slowestMeasuredMs = 3_400;
+      expect(LIST_TIMEOUT_MS).toBeGreaterThanOrEqual(slowestMeasuredMs * 2);
+      expect(LIST_TIMEOUT_MS).toBe(10_000);
     });
 
     it('never ends a stranger that recorded the tool’s pid as its parent but began before the tool (the parent that held the pid had ended)', async () => {

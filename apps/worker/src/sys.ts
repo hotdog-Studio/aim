@@ -323,8 +323,12 @@ const unionOf = (a: readonly number[], b: readonly number[]): number[] => [...ne
 const TASKKILL_TIMEOUT_MS = 10_000;
 /** What `taskkill` exits with when the pid is not there (any more): the tree has ended by itself. */
 const TASKKILL_NOT_FOUND = 128;
-/** How long the Windows process list may take (PowerShell starts in about 0.3 s); it only bounds a wedged one. */
-const LIST_TIMEOUT_MS = 5_000;
+/**
+ * How long the Windows process list may take before the tool is ended alone (its children left to run on until the worker ends, or in a stop to the helper's job). The list is
+ * PowerShell's `Get-WmiObject Win32_Process`, and it takes about 1 s, not 0.3 s: measured on this PC (Windows 11, 12 cores, about 350 processes, 40 runs) 1.0 to 1.5 s idle, cold (20 s apart)
+ * and under 12 and 24 busy processes, with one outlier of 3.4 s; the 5 s of before was 3.4 times the slowest ordinary run. 10 s is 7 times it and 3 times the outlier: only a wedged list runs past it.
+ */
+export const LIST_TIMEOUT_MS = 10_000;
 
 /**
  * One process of the Windows process list: its pid, its parent's pid, its creation time (.NET ticks, a whole number as text; empty when it could not

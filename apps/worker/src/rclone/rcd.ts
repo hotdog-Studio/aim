@@ -101,10 +101,10 @@ const DEFAULT_ADDR = '127.0.0.1:5572';
  * costs nothing but the time a child that is alive and silent is given. What follows a bound that runs out is the end of the child (on POSIX
  * KILL_GRACE_MS, then up to STOP_GRACE_MS; on Windows ONE process list, asked for at most RCD_END_LIST_MS, and one taskkill, which answers in
  * about a tenth of a second and was measured up to 4 s under the heaviest load): bound plus that end must stay under the web's SLOW_CALL_TIMEOUT_MS, which
- * the remotes route and the exporter's Test button use. The arithmetic, pinned in rcd.test.ts: an end that answers is RCD_END_LIST_MS (1 s) and a taskkill
- * (1 s) inside KILL_GRACE_MS, so 20 + 2 + 3 (STOP_GRACE_MS) = 25 s with 5 s to spare; at the heaviest measured taskkill, 20 + 1 + 4 + 3 = 28 s, still
+ * the remotes route and the exporter's Test button use. The arithmetic, pinned in rcd.test.ts: an end that answers is RCD_END_LIST_MS (2 s) and a taskkill
+ * (1 s), so 20 + 3 + 3 (STOP_GRACE_MS) = 26 s with 4 s to spare; at the heaviest measured taskkill, 20 + 2 + 4 + 3 = 29 s, still
  * before the web's 30 s. A list that does not answer in RCD_END_LIST_MS ends rcd through its handle alone (it has no children to speak of), so the list
- * never adds more than that second. A wedged taskkill (TASKKILL_TIMEOUT_MS 10 s in sys.ts) can pass the web's 30 s: only that reaches it. Were the web's timer to fire
+ * never adds more than those two seconds. A wedged taskkill (TASKKILL_TIMEOUT_MS 10 s in sys.ts) can pass the web's 30 s: only that reaches it. Were the web's timer to fire
  * first the page would say the import service is restarting, which is not what happened. The worker answers 500 "Internal error" for the failure
  * either way; rclone's own words (`did not answer on <addr> within 20 s`, its stderr) reach the worker log and a failed job, not that page.
  *
@@ -116,8 +116,12 @@ const DEFAULT_ADDR = '127.0.0.1:5572';
  * web's remotes route or the exporter's Test button then sees the web's 30 s timer fire first: the page says the import service is restarting while the start goes on, and then succeeds.
  */
 export const READY_TIMEOUT_MS = 20_000;
-/** How long ending rcd on Windows waits for the process list: rcd has no children to speak of, so a slow list costs nothing but the handle-only end (see READY_TIMEOUT_MS). */
-export const RCD_END_LIST_MS = 1_000;
+/**
+ * How long ending rcd on Windows waits for the process list: rcd has no children to speak of, so a slow list costs nothing but the handle-only end (see READY_TIMEOUT_MS). The list takes
+ * 1.0 to 1.5 s on this PC (40 runs, idle, cold and under load; one outlier of 3.4 s, see `LIST_TIMEOUT_MS` in sys.ts), so the 1 s of before fell back to the handle every time; 2 s is
+ * 1.4 times the slowest ordinary run.
+ */
+export const RCD_END_LIST_MS = 2_000;
 const POLL_MS = 100;
 /** How long one `core/pid` probe may take, so a probe left hanging does not use up READY_TIMEOUT_MS. */
 const PROBE_TIMEOUT_MS = 1_000;
