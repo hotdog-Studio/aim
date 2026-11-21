@@ -499,8 +499,8 @@ describe('previousRunProblems (a start right after the shell was killed waits fo
   it('names the line that is missing, with the times that tell whether the old run ended before the start could find it', () => {
     const none = previousRunProblems('aim: something else', { killToStartMs: 2100, killToGoneMs: 1800 });
     assert.equal(none.length, 2);
-    assert.match(none[0], /expected the line "aim: waiting for its previous run to finish stopping/);
-    assert.match(none[1], /previous run has stopped \(waited N ms\)/);
+    assert.match(none[0], /expected the line "aim: another run of AIM still uses the config folder/);
+    assert.match(none[1], /config folder is free \(waited N ms\)/);
     assert.ok(none.every((p) => p.includes('gone 1800 ms after the kill, the start began 2100 ms after it')), none.join('\n'));
     assert.equal(previousRunProblems(PREVIOUS_RUN_WAITING_LINE).length, 1, 'a start that began waiting and never said it stopped');
   });

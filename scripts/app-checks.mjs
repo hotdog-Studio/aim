@@ -412,7 +412,7 @@ export function killedShellProblems(text) {
 
 /** How long the shell said it waited for the previous run (`previousRunStoppedLine` in apps/desktop/src/previous-run.ts), in ms; undefined when it said nothing. */
 export function waitedMsOf(output) {
-  const found = /aim: the previous run has stopped \(waited (\d+) ms\); starting/.exec(output);
+  const found = /aim: the config folder is free \(waited (\d+) ms\); starting/.exec(output);
   return found === null ? undefined : Number(found[1]);
 }
 
@@ -428,7 +428,7 @@ export function previousRunProblems(output, { killToStartMs, killToGoneMs } = {}
   const what = "the shell's own output of the start right after the kill";
   need(problems, output.includes(PREVIOUS_RUN_WAITING_LINE), what, `the line "${PREVIOUS_RUN_WAITING_LINE}"`, `${json(output.slice(-400))}${timing}`);
   const waited = waitedMsOf(output);
-  need(problems, waited !== undefined, what, 'the line "aim: the previous run has stopped (waited N ms); starting"', `${json(output.slice(-400))}${timing}`);
+  need(problems, waited !== undefined, what, 'the line "aim: the config folder is free (waited N ms); starting"', `${json(output.slice(-400))}${timing}`);
   if (waited !== undefined) need(problems, waited > 0, 'the time the shell waited for the previous run', 'more than 0 ms', String(waited));
   return problems;
 }

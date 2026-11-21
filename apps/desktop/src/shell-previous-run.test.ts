@@ -56,7 +56,8 @@ describe('a start that finds the earlier run still stopping (D1)', () => {
   it('says AIM is waiting for its previous run, not that it could not start, while the config lock is held', async () => {
     const { h, lock } = await alreadyRunningStart();
     expect(h.window.showStatus).toHaveBeenLastCalledWith(STARTING_HEADING, PREVIOUS_RUN_DETAIL);
-    expect(PREVIOUS_RUN_DETAIL).toContain('waiting for its previous run to finish stopping');
+    expect(PREVIOUS_RUN_DETAIL).toContain('Another run of AIM is still using this settings folder, most likely the previous run, still stopping');
+    expect(PREVIOUS_RUN_DETAIL).toContain('waits up to a minute');
     expect(h.window.showFailure).not.toHaveBeenCalled();
     expect(h.shell.state()).toBe('starting');
     expect(lock.lockHeld).toHaveBeenCalled();

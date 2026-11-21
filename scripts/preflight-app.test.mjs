@@ -522,7 +522,7 @@ describe('runApp', () => {
     const { world, logLines } = fakeWorld({ noWait: true });
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.includes('FAILED at'));
-    assert.match(failed, /start right after the kill: the wait for the previous run:\n {2}- the shell's own output of the start right after the kill: expected the line "aim: waiting for its previous run to finish stopping/);
+    assert.match(failed, /start right after the kill: the wait for the previous run:\n {2}- the shell's own output of the start right after the kill: expected the line "aim: another run of AIM still uses the config folder/);
     assert.match(failed, /the old tree was seen gone \d+ ms after the kill, the start began \d+ ms after it/);
   });
 
