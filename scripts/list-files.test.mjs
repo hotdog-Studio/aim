@@ -49,15 +49,25 @@ describe('listFiles', () => {
 
 describe('a git archive tree (no .git), as preflight:linux has it', { skip: !existsSync(path.join(ROOT, '.git')) }, () => {
   const extracted = path.join(temp, 'archive');
-  const tarball = path.join(temp, 'head.tar');
+  const index = path.join(temp, 'head.index');
+
+  /**
+   * HEAD's tree written into `extracted` by git itself (a temporary index, so the checkout's own index and working tree are not read), not by
+   * `git archive | tar`: on Windows the `tar` a plain PATH finds first is System32's bsdtar, which reads a UTF-8 file name (the em dash of the
+   * spec's) in the console's code page, while Git Bash's PATH finds Git's own GNU tar. The files come out as the archive has them: the
+   * repository's `.gitattributes` (`eol=lf`) decides their line endings, and there is no `.git`.
+   */
+  function checkoutHead() {
+    const env = { ...process.env, GIT_INDEX_FILE: index };
+    git(ROOT, ['read-tree', `--index-output=${index}`, 'HEAD']);
+    // eslint-disable-next-line sonarjs/no-os-command-from-path -- git on the developer's or the agent's PATH; a tooling test
+    const out = spawnSync('git', ['-C', ROOT, 'checkout-index', '--all', '--force', `--prefix=${extracted}/`], { env, encoding: 'utf8' }); // NOSONAR S4036: tooling test
+    assert.equal(out.status, 0, out.stderr);
+  }
 
   it('lists the files git tracks, and both check scripts pass in it', { timeout: 120_000 }, () => {
     mkdirSync(extracted);
-    const tar = git(ROOT, ['archive', '--format=tar', '-o', tarball, 'HEAD']);
-    assert.equal(tar, '');
-    // eslint-disable-next-line sonarjs/no-os-command-from-path -- tar from the system PATH (bsdtar on Windows 10 and later, GNU tar elsewhere)
-    const untar = spawnSync('tar', ['-xf', 'head.tar', '-C', 'archive'], { cwd: temp, encoding: 'utf8' }); // NOSONAR S4036: tooling test, tar on the developer's PATH; relative names because GNU tar reads `C:` as a host
-    assert.equal(untar.status, 0, untar.stderr);
+    checkoutHead();
     assert.equal(existsSync(path.join(extracted, '.git')), false);
 
     // Same files as git has at HEAD, apart from the directories the walk leaves out by design.

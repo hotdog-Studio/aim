@@ -93,7 +93,10 @@ describe('ownToolEnv (the programs the supervisor starts for itself: the job hel
     try {
       const out = ownToolEnv();
       assert.equal('AIM_DESKTOP_SECRET' in out, false);
-      assert.equal(out.PATH, process.env.PATH);
+      // The copy keeps the name the variable has (`Path` under Jenkins' `bat` on Windows), which `process.env` itself reads under any case there.
+      const name = Object.keys(out).find((key) => key.toUpperCase() === 'PATH');
+      assert.notEqual(name, undefined, 'the copy holds no PATH variable');
+      assert.equal(out[name], process.env.PATH);
     } finally {
       delete process.env.AIM_DESKTOP_SECRET;
     }
