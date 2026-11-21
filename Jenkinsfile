@@ -329,8 +329,8 @@ node {
 
     // The Windows app lane (design §6.11, D112), run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
     // on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
-    // asked for through onAgentSoon, D95's ten minutes to START there, then 255 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 272, more than the 255 (an install, the tools' downloads, the Windows tests, the app's
-    // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported unless the steps before it used their whole bounds too. Every step is its own stage and a step that fails
+    // asked for through onAgentSoon, D95's ten minutes to START there, then 290 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 272, and with the ten minutes to wait for the node and five for the gaps, 272 + 10 + 5 = 287, within 290 (an install, the tools' downloads, the Windows tests, the app's
+    // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
     // stops the lane: the stages after it never start, so the stage view does not show them at all. The version is stamped AFTER the tests, because scripts/workspace-packages.test.mjs requires every manifest to carry the
     // root's 1.N.0, and before the smoke and the build, which then make the release's number.
     //
@@ -340,7 +340,7 @@ node {
     def desktopStages = {
         try {
             def commit = scmVars.GIT_COMMIT
-            onAgentSoon('windows-desktop', 10, 255) {
+            onAgentSoon('windows-desktop', 10, 290) {
                 def leftover = null
                 // what the agent's pnpm needs to run unattended; VERSION and the rest of imageEnv are given only to the steps that make the artifacts, never to the tests
                 def laneEnv = ['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
