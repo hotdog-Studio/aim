@@ -6,6 +6,7 @@ import type { OtherDevicesAccess } from './network.ts';
 import type { Notice } from './notify.ts';
 import type { PageCalls } from './page-calls.ts';
 import type { DesktopPaths, DesktopPlatform } from './paths.ts';
+import type { PortHolders } from './port-holder.ts';
 import type { ProofAnswer } from './proof.ts';
 import type { ServerDeps, ServerHandle } from './server.ts';
 import type { DesktopSettings } from './settings.ts';
@@ -66,6 +67,11 @@ export interface ShellWindow {
   distrust: () => void;
   /** Whether the user can see the page now: the window is shown, not minimised, and focused. */
   inFront: () => boolean;
+  /**
+   * A start that never got as far as `secure` may be made again in this window (design 6.7, R1328: a leftover AIM was ended and the start goes on once): the distrust the
+   * web's end threw is taken back. True when it was; false when the window was ever secured, which is the one case with no way back (nothing is changed then).
+   */
+  rearm: () => boolean;
 }
 
 export interface ShellDeps {
@@ -119,6 +125,13 @@ export interface ShellDeps {
   now?: () => number;
   /** This launch is the start entry's (`--hidden`, `isHiddenStart`): the window is made and not shown. Absent: it is shown. */
   startHidden?: boolean;
+  /**
+   * Who holds a port, and the end of a leftover AIM of the user's own (`port-holder.ts`, R1328). Used only when the start fails because the web ended before AIM was ever
+   * ready. Absent: the failed page says the web ended, as it did.
+   */
+  portHolders?: PortHolders;
+  /** Says one line in the main process's log (what the shell ended, and why): not an error, so not `log`. Absent: nothing is said. */
+  note?: (line: string) => void;
   /** The system's start entry (`autostart.ts`): read once at each start, and made to follow every change of `startAtSignIn`. Absent: the switch is only stored. */
   autostart?: AutostartControl;
   /**

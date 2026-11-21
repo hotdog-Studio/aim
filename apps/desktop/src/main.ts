@@ -5,7 +5,9 @@
 // (sonar-project.properties). Task 222's smoke test is what runs it.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { readFile } from 'node:fs/promises';
+import { hostname, userInfo } from 'node:os';
+import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
 import { autostartFor, isHiddenStart, nodeFs } from './autostart.ts';
@@ -15,6 +17,8 @@ import { enter } from './entry.ts';
 import { isPortFree } from './free-port.ts';
 import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
+import { createPortHolders, lockIsHeld } from './port-holder.ts';
+import { currentUser, processAlive, runTool, textOrUndefined } from './port-holder-system.ts';
 import { askProof, newNonce } from './proof.ts';
 import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
@@ -126,6 +130,20 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     hostName: () => hostname(),
     // A clock that cannot go backwards, for the switch's refusals after a Keep off (the wall clock may be set back).
     monotonic: () => performance.now(),
+    // Who holds the web's port when the web could not bind it, and the end of a leftover AIM of this user's own (port-holder.ts): the lock is this config folder's.
+    portHolders: createPortHolders({
+      platform: plan.platform,
+      env: process.env,
+      run: runTool,
+      serverNode: path.win32.join(plan.aimDir, 'node', 'node.exe'),
+      user: currentUser(process.env, () => userInfo().username),
+      lockHeld: () =>
+        lockIsHeld({
+          read: () => textOrUndefined((file) => readFile(file, 'utf8'), path.join(plan.paths.configDir, 'aim.lock')),
+          isAlive: (pid) => processAlive(pid, (target, signal) => process.kill(target, signal)),
+        }),
+    }),
+    note: (line) => console.error(line),
     openPath: (folder) => electronShell.openPath(folder),
     createTray: (control) =>
       createTray({

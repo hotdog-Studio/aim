@@ -807,13 +807,15 @@ describe('a web that is no longer trusted (design 6.7: the web ended, or a stop 
     }
   });
 
-  it('is a switch that is off, can be thrown once, and has no way back', () => {
+  it('is a switch that is off, can be thrown once, and has no way back but `reset`, which only the window\'s `rearm` calls, and only before it was secured', () => {
     const trust = createDistrust();
     expect(trust.distrusted()).toBe(false);
     trust.distrust();
     trust.distrust();
     expect(trust.distrusted()).toBe(true);
-    expect(Object.keys(trust).sort()).toEqual(['distrust', 'distrusted']);
+    expect(Object.keys(trust).sort()).toEqual(['distrust', 'distrusted', 'reset']);
+    trust.reset();
+    expect(trust.distrusted()).toBe(false);
   });
 
   it('stops attaching the secret to any request once thrown, and still takes a copy a page set off every request', () => {
@@ -896,6 +898,33 @@ describe('a web that is no longer trusted (design 6.7: the web ended, or a stop 
     w.shell.showFailure({ heading: 'AIM has stopped', reason: 'because', log: [] });
     expect(w.loaded).toHaveLength(2);
     expect(w.loaded.at(-1)).toMatch(/failed\.html/);
+  });
+
+  it('rearm: a window that was distrusted before it was ever secured can begin again, with the secret, the app and the calls as for any start', async () => {
+    const w = shellWindow();
+    w.shell.distrust();
+    w.shell.loadApp(ORIGIN);
+    expect(w.loaded).toEqual([]);
+    expect(w.shell.rearm()).toBe(true);
+    w.shell.secure(ORIGIN, SECRET);
+    expect(w.session.send(`${ORIGIN}/`)[SECRET_HEADER]).toBe(SECRET);
+    w.shell.loadApp(ORIGIN);
+    expect(w.loaded).toEqual([`${ORIGIN}/`]);
+    const own = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/settings`, parent: null } };
+    await expect(w.registered.get(CHANNELS.getSettings)?.(own)).resolves.toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('rearm: a window that was ever secured has no way back: the distrust stays, whatever is asked', async () => {
+    const w = shellWindow();
+    w.shell.secure(ORIGIN, SECRET);
+    w.shell.distrust();
+    expect(w.shell.rearm()).toBe(false);
+    expect(w.session.send(`${ORIGIN}/`)).toEqual({});
+    expect(w.session.cancelled(`${ORIGIN}/api/state`)).toBe(true);
+    w.shell.loadApp(ORIGIN);
+    expect(w.loaded).toEqual([]);
+    const own = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/settings`, parent: null } };
+    await expect(w.registered.get(CHANNELS.getSettings)?.(own)).rejects.toThrow();
   });
 
   it('a window not yet distrusted answers the switch\'s two calls through the shell\'s own access, for its own page only', async () => {

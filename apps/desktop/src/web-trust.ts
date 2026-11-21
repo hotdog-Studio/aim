@@ -33,6 +33,8 @@ export interface WebTrustDeps {
   markFailed: (heading: string) => void;
   /** Shows the failed page with the log's last lines. */
   present: (heading: string, reason: string) => Promise<void>;
+  /** The web ended while AIM was still starting, before any page of the app was loaded (R1328): the shell looks at who holds the port. Called after the failed page is up. */
+  webEndedWhileStarting: () => void;
   refreshTray: () => void;
   log: (error: unknown) => void;
 }
@@ -63,6 +65,11 @@ export interface WebTrust {
   onWebEnded: () => void;
   /** What the supervisor says on its standard output (`status-lines.ts`), already checked. */
   onStatus: (status: StatusLine) => void;
+  /**
+   * The window may trust a web again: a start that was made again after the web's end (R1328). Only when no origin was ever trusted in this run (the distrust protected nothing then);
+   * true when it was taken back, false when it was not (an origin was trusted once, and there is no way back from that).
+   */
+  rearm: () => boolean;
 }
 
 export function createWebTrust(deps: WebTrustDeps): WebTrust {
@@ -74,6 +81,8 @@ export function createWebTrust(deps: WebTrustDeps): WebTrust {
   let serverEnvironment: NodeJS.ProcessEnv | undefined;
   /** The web is no longer trusted (design 6.7): the window was told, once, and there is no way back in this run. */
   let distrusted = false;
+  /** An origin was trusted at some time in this run: from then on the distrust has no way back. */
+  let everTrusted = false;
 
   /** The switch "Let other devices open AIM" (design 6.7): the decisions are `network.ts`'s; this is what it is given. */
   const devices = createOtherDevices({
@@ -110,6 +119,7 @@ export function createWebTrust(deps: WebTrustDeps): WebTrust {
     attempt(() => deps.window()?.showFailure({ heading: UNEXPECTED_EXIT_HEADING, reason: WEB_ENDED_TEXT, log: [] }));
     if (deps.hidden()) deps.reveal();
     void deps.present(UNEXPECTED_EXIT_HEADING, WEB_ENDED_TEXT);
+    if (state === 'starting') deps.webEndedWhileStarting();
   }
 
   /** The supervisor says a stop began that the shell did not ask for (a signal, the worker's end): distrusted at once, the stopping page shown; the exit then says how it ended. */
@@ -140,7 +150,13 @@ export function createWebTrust(deps: WebTrustDeps): WebTrust {
       serverEnvironment = env;
     },
     trustOrigin: (origin) => {
+      everTrusted = true;
       appOrigin = origin;
+    },
+    rearm: () => {
+      if (everTrusted) return false;
+      distrusted = false;
+      return true;
     },
     origin: () => appOrigin,
     distrusted: () => distrusted,

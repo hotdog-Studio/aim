@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import { currentUser, processAlive, runTool, textOrUndefined } from './port-holder-system.ts';
+
+describe('runTool (the real program behind the port holder, run here on this Node)', () => {
+  it('resolves with what the program printed, given its arguments as an array and not through a shell', async () => {
+    const out = await runTool(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', 'a b; & echo no'], 20_000);
+    expect(out).toBe('a b; & echo no');
+  });
+
+  it('rejects when the program exits with an error', async () => {
+    await expect(runTool(process.execPath, ['-e', 'process.exit(3)'], 20_000)).rejects.toThrow();
+  });
+
+  it('rejects when the program cannot be started', async () => {
+    await expect(runTool(`${process.execPath}.does-not-exist`, [], 20_000)).rejects.toThrow();
+  });
+
+  it('ends a program that runs past its bound', async () => {
+    const started = Date.now();
+    await expect(runTool(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], 300)).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(15_000);
+  });
+});
+
+describe('currentUser', () => {
+  it('is DOMAIN\\name', () => {
+    expect(currentUser({ USERDOMAIN: 'ANNA-PC' }, () => 'José')).toBe(String.raw`ANNA-PC\José`);
+  });
+
+  it('is unknown when either part is missing, or the system will not say the name', () => {
+    expect(currentUser({}, () => 'José')).toBeUndefined();
+    expect(currentUser({ USERDOMAIN: '' }, () => 'José')).toBeUndefined();
+    expect(currentUser({ USERDOMAIN: 'ANNA-PC' }, () => '')).toBeUndefined();
+    expect(
+      currentUser({ USERDOMAIN: 'ANNA-PC' }, () => {
+        throw new Error('no entry for the user');
+      }),
+    ).toBeUndefined();
+  });
+});
+
+describe('textOrUndefined', () => {
+  it('is the text, undefined when the file is not there, and a rejection for any other failure', async () => {
+    expect(await textOrUndefined(() => Promise.resolve('{"pid":4}'), 'x')).toBe('{"pid":4}');
+    expect(await textOrUndefined(() => Promise.reject(Object.assign(new Error('gone'), { code: 'ENOENT' })), 'x')).toBeUndefined();
+    await expect(textOrUndefined(() => Promise.reject(Object.assign(new Error('busy'), { code: 'EBUSY' })), 'x')).rejects.toThrow('busy');
+  });
+
+  it('reads the file it was given', async () => {
+    const asked: string[] = [];
+    await textOrUndefined((file) => {
+      asked.push(file);
+      return Promise.resolve('');
+    }, 'aim.lock');
+    expect(asked).toEqual(['aim.lock']);
+  });
+});
+
+describe('processAlive', () => {
+  it('is true when the signal reaches the process, or is refused for rights, and false when there is no such process', () => {
+    const killing = (code: string | undefined) => () => {
+      if (code !== undefined) throw Object.assign(new Error(code), { code });
+    };
+    expect(processAlive(4, killing(undefined))).toBe(true);
+    expect(processAlive(4, killing('EPERM'))).toBe(true);
+    expect(processAlive(4, killing('ESRCH'))).toBe(false);
+  });
+
+  it('asks with the pid and the signal 0, which ends nothing', () => {
+    const calls: Array<[number, number]> = [];
+    processAlive(4242, (pid, signal) => calls.push([pid, signal]));
+    expect(calls).toEqual([[4242, 0]]);
+  });
+});

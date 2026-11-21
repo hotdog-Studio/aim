@@ -8,6 +8,7 @@ import { expectedProof } from '../src/proof.ts';
 import type { ProofAnswer } from '../src/proof.ts';
 import { DEFAULT_SETTINGS } from '../src/settings.ts';
 import type { DesktopSettings } from '../src/settings.ts';
+import type { PortHolders } from '../src/port-holder.ts';
 import type { ServerStartError } from '../src/server.ts';
 import type { StatusLine } from '../src/status-lines.ts';
 import type { ServerDeps, ServerHandle } from '../src/server.ts';
@@ -85,6 +86,10 @@ export interface Options {
   env?: NodeJS.ProcessEnv;
   /** The computer's name. Default: `anna-pc`. */
   hostName?: string;
+  /** The shell is given the port holders' reader (R1328); default: none. */
+  portHolders?: PortHolders;
+  /** The window refuses to begin again (it was secured): what `rearm` answers. Default: it agrees. */
+  rearmRefused?: boolean;
 }
 
 export function harness(options: Options = {}) {
@@ -108,7 +113,7 @@ export function harness(options: Options = {}) {
   const sleeps: Array<{ ms: number; end: () => void }> = [];
   const window = {
     showStatus: vi.fn((heading: string) => events.push(`status:${heading}`)),
-    showFailure: vi.fn(() => events.push('failure')),
+    showFailure: vi.fn<ShellWindow['showFailure']>(() => events.push('failure')),
     prepare: vi.fn(() => {
       events.push('prepare');
       return options.prepareFails === true ? Promise.reject(new Error('could not clear the storage')) : Promise.resolve();
@@ -134,12 +139,21 @@ export function harness(options: Options = {}) {
       return question.promise;
     }),
     distrust: vi.fn(() => events.push('distrust')),
+    rearm: vi.fn(() => {
+      events.push('rearm');
+      return options.rearmRefused !== true;
+    }),
   } satisfies ShellWindow;
   let handlers: WindowHandlers | undefined;
   let pageSettings: SettingsAccess | undefined;
+  /** Every supervisor the shell started, in order: the first is `server`, a start again gets a new one. */
+  const servers = [server];
   const startServer = vi.fn<(deps: ServerDeps) => ServerHandle>(() => {
     events.push('startServer');
-    return server.handle;
+    if (startServer.mock.calls.length <= 1) return server.handle;
+    const next = fakeServer();
+    servers.push(next);
+    return next.handle;
   });
   /** The settings file: what `writeSettings` last wrote is what `readSettings` next reads. */
   let store: DesktopSettings = options.saved ?? { ...DEFAULT_SETTINGS };
@@ -195,6 +209,7 @@ export function harness(options: Options = {}) {
     }),
   } satisfies AutostartControl;
   const log = vi.fn();
+  const note = vi.fn<(line: string) => void>();
   const notify = vi.fn();
   const settingsSaved = vi.fn();
   const windowOptions: Array<{ hidden: boolean }> = [];
@@ -249,6 +264,8 @@ export function harness(options: Options = {}) {
     settingsSaved,
     now: () => clockNow,
     monotonic: () => monotonicNow,
+    note,
+    ...(options.portHolders === undefined ? {} : { portHolders: options.portHolders }),
     ...(options.startHidden === undefined ? {} : { startHidden: options.startHidden }),
     ...(options.autostart === undefined ? {} : { autostart }),
     ...(options.tray === true || options.trayThrows === true ? { createTray, notify } : {}),
@@ -263,6 +280,8 @@ export function harness(options: Options = {}) {
     deps,
     window,
     server,
+    servers,
+    note,
     showError,
     events,
     startServer,
@@ -315,6 +334,8 @@ export function harness(options: Options = {}) {
     failDevices: (error: Error) => required(deviceQuestions.shift(), 'question for other devices').reject(error),
     /** The supervisor's status lines, as the shell hears them. */
     say: (status: StatusLine) => required(startServer.mock.calls[0]?.[0].onStatus, 'status listener')(status),
+    /** The status line of the `index`th supervisor (a start again is the second). */
+    sayTo: (index: number, status: StatusLine) => required(startServer.mock.calls[index]?.[0].onStatus, 'status listener')(status),
     /** The pauses the shell asked its clock for. */
     sleeps,
     /** The server's `lan` sends. */

@@ -84,11 +84,13 @@ function redirectsOutside(details: { url: string; statusCode: number; resourceTy
 /**
  * Whether the shell still trusts the web on the window's origin (design 6.7). It starts trusting and is thrown once, by the shell, the moment the web has ended or a stop
  * began: from then on the secret is attached to nothing, every request to the origin is cancelled, the app is never loaded again and every call of the bridge is refused.
- * There is no way back: a web that is trusted again is a new start, with a new window state, a new secret and a new proof.
+ * There is no way back: a web that is trusted again is a new start, with a new window state, a new secret and a new proof. The one exception is a start that never got as far
+ * as `secure` (nothing was ever trusted, no secret was ever attached, no page of the app was ever loaded): `reset` takes the distrust back for it (`ShellWindow.rearm`).
  */
 export interface Distrust {
   distrusted: () => boolean;
   distrust: () => void;
+  reset: () => void;
 }
 
 export function createDistrust(): Distrust {
@@ -97,6 +99,9 @@ export function createDistrust(): Distrust {
     distrusted: () => thrown,
     distrust: () => {
       thrown = true;
+    },
+    reset: () => {
+      thrown = false;
     },
   };
 }
@@ -372,6 +377,8 @@ export interface ShellWindowDeps {
 export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
   const { win } = deps;
   const trust = createDistrust();
+  /** `secure` was called: the window has trusted an origin, and the distrust can no longer be taken back. */
+  let secured = false;
   // A load that fails, or is cut by the next one (ERR_ABORTED), is not an error of the shell: the next page replaces it.
   const load = (url: string): void => {
     if (win.isDestroyed()) return;
@@ -397,6 +404,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
     },
     showFailure: ({ heading, reason, log }) => load(pageUrl(deps.staticDir, { kind: 'failed', heading, reason, log })),
     secure: (origin, secret) => {
+      secured = true;
       const { session } = win.webContents;
       attachSecret(session, origin, secret, trust);
       refuseAfterDistrust(session, origin, trust);
@@ -417,6 +425,11 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       if (target.origin === origin) load(target.href);
     },
     distrust: trust.distrust,
+    rearm: () => {
+      if (secured) return false;
+      trust.reset();
+      return true;
+    },
     askOtherDevices: () => askAllowOtherDevices(deps.questionDialog),
     hide: () => {
       if (!win.isDestroyed()) win.hide();

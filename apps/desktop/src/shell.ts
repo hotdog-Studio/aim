@@ -30,6 +30,7 @@ import { attempt } from './attempt.ts';
 import { isHiddenStart } from './autostart.ts';
 import { createAutostartFollow } from './autostart-follow.ts';
 import { createPageSide } from './page-side.ts';
+import type { PortHolder, PortHolders } from './port-holder.ts';
 import { choosePorts } from './ports.ts';
 import { ProofError, proofMatches } from './proof.ts';
 import { createQuitFlow } from './quit-flow.ts';
@@ -38,7 +39,7 @@ import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } fro
 import type { ServerHandle } from './server.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
-import { ClearStateError, FAILED_HEADING, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, unexpectedExitText } from './texts.ts';
+import { ClearStateError, FAILED_HEADING, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, portTakenText, unexpectedExitText } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
 import { createWebTrust } from './web-trust.ts';
 import { createWindowVisibility } from './window-visibility.ts';
@@ -53,6 +54,12 @@ export const OTHER_DEVICES_PATH = '/settings#other-devices';
 /** A stop, and the app's quit, wait this long for an off that is being written again, no longer (design 6.7): a disk that never answers must not keep AIM from stopping. */
 export const OFF_WRITE_WAIT_MS = 2000;
 
+/** After a leftover AIM was ended, the shell waits at most this long for its port to be free before it says the port is taken (R1328). */
+export const PORT_FREE_WAIT_MS = 10_000;
+
+/** The pause between two looks at whether the port is free. */
+export const PORT_FREE_POLL_MS = 250;
+
 export function createShell(deps: ShellDeps): Shell {
   let state: ShellState = 'idle';
   let window: ShellWindow | undefined;
@@ -65,6 +72,14 @@ export function createShell(deps: ShellDeps): Shell {
   let stopAsked = false;
   /** The heading the failed page has, which is also the tray's status line in `failed`. */
   let failedHeading = FAILED_HEADING;
+  /** Which start this is: a leftover AIM that was ended makes the shell start again (once), and what the first start's awaits find after that is no business of the second. */
+  let attemptId = 0;
+  /** The web's port of the start that is under way, for the look at who holds it. */
+  let startedPort: number | undefined;
+  /** The start whose web's end was looked into already (a start is looked into once). */
+  let lookedInto: number | undefined;
+  /** A leftover AIM was ended in this run: the shell does not end another, and the start went on once. */
+  let leftoverEnded = false;
 
   /** The one chain every change of the settings file goes through, the page's among them; it remembers the document for the menu's check marks (`settings-store.ts`). */
   const store = createSettingsStore({
@@ -152,6 +167,7 @@ export function createShell(deps: ShellDeps): Shell {
       setState('failed');
     },
     present: (heading, reason) => present(heading, reason),
+    webEndedWhileStarting: () => void lookIntoPort(attemptId),
     refreshTray: traySide.refresh,
     log: deps.log,
   });
@@ -267,7 +283,10 @@ export function createShell(deps: ShellDeps): Shell {
     }
   }
 
-  async function launch(shown: ShellWindow): Promise<void> {
+  /** This start is the one under way: no start again has replaced it, and it has not failed or been stopped. */
+  const live = (id: number): boolean => id === attemptId && state === 'starting';
+
+  async function launch(shown: ShellWindow, id: number): Promise<void> {
     const saved = await store.read();
     await autostart.reconcile(saved);
     const ports = state === 'stopping' ? undefined : await choosePorts(saved, deps.isPortFree);
@@ -293,15 +312,19 @@ export function createShell(deps: ShellDeps): Shell {
       env: deps.env,
     });
     trust.serverIs(ports.webPort, env);
+    startedPort = ports.webPort;
     const server = deps.startServer({ platform: deps.platform, aimDir: deps.aimDir, env, webPort: ports.webPort, spawn: deps.spawn, fetch: deps.fetch, clock: deps.clock, onStatus: trust.onStatus, log: deps.log });
     handle = server;
     alive = true;
-    void server.exited.then(onExited);
+    void server.exited.then((code) => {
+      // The exit of a supervisor that a start again has replaced is not the new one's.
+      if (handle === server) onExited(code);
+    });
     await server.ready;
-    if (state !== 'starting') return;
+    if (!live(id)) return;
     // Whatever answers the health route is not yet known to be AIM's web: another program may have taken the port after the free check.
     // The web proves it holds the secret, and only then does anything go into the window (design 6.4).
-    if (!(await proveWeb(ports.webPort, secret))) return;
+    if (!(await proveWeb(ports.webPort, secret, id))) return;
     // The window's session is kept between runs: whatever an earlier visitor of the port left in it that runs code (a service worker, a
     // cached script) is cleared before the page loads, and a clearing that fails is a failed start.
     try {
@@ -309,7 +332,7 @@ export function createShell(deps: ShellDeps): Shell {
     } catch {
       throw new ClearStateError();
     }
-    if (state !== 'starting') return;
+    if (!live(id)) return;
     // A stop that began without the shell (the supervisor said so, design 6.7) leaves nothing to open.
     if (!alive || trust.distrusted()) throw supervisorEnded();
     shown.secure(origin, secret);
@@ -328,21 +351,23 @@ export function createShell(deps: ShellDeps): Shell {
    * Asks the web for its proof; an answer that did not come is asked once more with a fresh nonce (a cold first hit of the route), a wrong
    * one fails at once. True when the proof is right; false when a stop came meanwhile; throws when the web is not proven.
    */
-  async function proveWeb(port: number, secret: string): Promise<boolean> {
+  async function proveWeb(port: number, secret: string, id: number): Promise<boolean> {
     let nonce = deps.newNonce();
     let answer = await deps.askProof(port, nonce);
-    if (!answer.answered && state === 'starting' && alive) {
+    if (!answer.answered && live(id) && alive) {
       nonce = deps.newNonce();
       answer = await deps.askProof(port, nonce);
     }
-    if (state !== 'starting') return false;
+    if (!live(id)) return false;
     if (answer.answered && proofMatches(secret, nonce, answer.proof)) return true;
     // The supervisor itself may have ended during the proof: that is what is shown, not "another program".
     if (!alive) throw supervisorEnded();
     throw new ProofError(answer.answered ? 'wrong' : 'none');
   }
 
-  async function failStart(error: unknown): Promise<void> {
+  async function failStart(error: unknown, id: number): Promise<void> {
+    // A start that a start again has replaced has nothing to say: its failure is the old supervisor's end, which the shell waited for.
+    if (id !== attemptId) return;
     if (state === 'stopping' && handle === undefined) finish();
     if (state !== 'starting') return;
     failedHeading = FAILED_HEADING;
@@ -351,7 +376,113 @@ export function createShell(deps: ShellDeps): Shell {
     // nobody owns: it is stopped in order, never left running and never ended by force.
     if (error instanceof ServerStartError && error.reason !== 'timeout') alive = false;
     askStop();
+    // The web ended before AIM was ready and the line that says so was lost: the exit code says it (R1328).
+    if (error instanceof ServerStartError && error.reason === 'exited' && error.exitCode === WEB_ENDED_EXIT) void lookIntoPort(id);
     await present(FAILED_HEADING, failureText(error));
+  }
+
+  /** One holder as the shell's log says it ended it: its process and its path. */
+  const endedHolder = (holder: PortHolder): string => `process ${holder.pid} (${holder.path ?? 'unknown path'})`;
+
+  /** The failed page for a port that another program holds: the port, the program when it is known, and what to do. */
+  async function showPortTaken(port: number, holders: readonly PortHolder[] | undefined): Promise<void> {
+    failedHeading = FAILED_HEADING;
+    traySide.refresh();
+    await present(FAILED_HEADING, portTakenText(port, deps.paths.settingsFile, holders));
+  }
+
+  /** True when the port is free, looked at every `PORT_FREE_POLL_MS` for at most `PORT_FREE_WAIT_MS`. */
+  async function portFreed(port: number): Promise<boolean> {
+    for (let waited = 0; waited <= PORT_FREE_WAIT_MS; waited += PORT_FREE_POLL_MS) {
+      if (await deps.isPortFree(port)) return true; // NOSONAR S9382: each look follows the last pause
+      await deps.clock.sleep(PORT_FREE_POLL_MS); // NOSONAR S9382: the pause between two looks
+    }
+    return false;
+  }
+
+  /**
+   * Starts again, once, after a leftover AIM was ended: a new supervisor with a new secret, in the same window taken back to what it was before any start (`rearm`: only a
+   * window that was never secured can be). False when the window cannot begin again, and nothing is changed then.
+   */
+  function startAgain(): boolean {
+    if (window === undefined || !window.rearm() || !trust.rearm()) return false;
+    attemptId += 1;
+    handle = undefined;
+    alive = false;
+    exitCode = -1;
+    stopAsked = false;
+    failedHeading = FAILED_HEADING;
+    setState('starting');
+    window.showStatus(STARTING_HEADING, STARTING_DETAIL);
+    void run(window, attemptId);
+    return true;
+  }
+
+  /**
+   * The web ended before AIM was ever ready (R1328): who holds the port? Nothing is sent to the holder. A program that is not provably a leftover AIM of this user (this
+   * install's server Node, this account, no live AIM holding the config lock) is never ended: the page names the port and the program. Nobody on the port: the page of the
+   * web's end stays. A leftover is ended once (`endLeftover`).
+   */
+  async function lookIntoPort(id: number): Promise<void> {
+    const holders = deps.portHolders;
+    const port = startedPort;
+    const server = handle;
+    if (holders === undefined || port === undefined || server === undefined || lookedInto === id) return;
+    lookedInto = id;
+    const mine = (): boolean => id === attemptId && state === 'failed';
+    let found: PortHolder[] | undefined;
+    try {
+      found = await holders.find(port);
+    } catch (error) {
+      deps.log(error);
+      return;
+    }
+    if (!mine()) return;
+    if (found === undefined) {
+      // This platform cannot name a holder: the port is named when something holds it.
+      if (!(await deps.isPortFree(port)) && mine()) await showPortTaken(port, undefined);
+      return;
+    }
+    if (found.length === 0) return;
+    if (leftoverEnded || !holders.looksOwn(found)) {
+      await showPortTaken(port, found);
+      return;
+    }
+    await endLeftover({ holders, port, found, server, mine });
+  }
+
+  /**
+   * The holders' program and account are this install's server Node and this user's. The lock is asked once the shell's own supervisor (and with it its worker, which holds the
+   * lock) has gone; then they are ended, with their trees and after being read again, the log says so, and when the port is free the start goes on, once. Whatever does not work
+   * is the page that names the port and the program; a stop or a close meanwhile ends the matter.
+   */
+  async function endLeftover(given: { holders: PortHolders; port: number; found: PortHolder[]; server: ServerHandle; mine: () => boolean }): Promise<void> {
+    const { holders, port, found, server, mine } = given;
+    await server.exited;
+    if (!mine()) return;
+    if (await holders.lockHeld()) {
+      if (mine()) await showPortTaken(port, found);
+      return;
+    }
+    if (!mine()) return;
+    if (!(await holders.end(found))) {
+      if (mine()) await showPortTaken(port, found);
+      return;
+    }
+    leftoverEnded = true;
+    deps.note?.(`aim: ended a leftover AIM that held port ${port}: ${found.map((holder) => endedHolder(holder)).join(', ')}`);
+    const free = await portFreed(port);
+    if (!mine()) return;
+    if (!free || !startAgain()) await showPortTaken(port, found);
+  }
+
+  /** One start's attempt: it succeeds in `running`, or fails with a page. */
+  async function run(shown: ShellWindow, id: number): Promise<void> {
+    try {
+      await launch(shown, id);
+    } catch (error) {
+      await failStart(error, id);
+    }
   }
 
   async function start(): Promise<void> {
@@ -372,9 +503,9 @@ export function createShell(deps: ShellDeps): Shell {
         else visibility.madeHidden();
       }
       window.showStatus(STARTING_HEADING, STARTING_DETAIL);
-      await launch(window);
+      await run(window, attemptId);
     } catch (error) {
-      await failStart(error);
+      await failStart(error, attemptId);
     }
   }
 
