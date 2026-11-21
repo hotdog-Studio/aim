@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { QUIT_ARGUMENT, QUIT_POLL_MS, QUIT_WAIT_MS, isQuitRequest, waitForOtherInstance } from './quit-request.ts';
 import type { QuitDeps } from './quit-request.ts';
+import { lockIsHeld } from './lock-reader.ts';
 
 describe('isQuitRequest', () => {
   it('is the argument --quit exactly, wherever it is among the others', () => {
@@ -34,9 +35,10 @@ describe('isQuitRequest', () => {
  * Deps on a clock of their own: the single-instance lock is taken for `takenFor` asks and free after, each ask costing `askMs` (a real ask that notifies a busy instance can block);
  * the config folder's lock is held for `configHeldFor` looks (a server that still holds its files after the shell has gone) and free after.
  */
-function deps(takenFor: number, askMs = 0, configHeldFor = 0) {
+function deps(takenFor: number, askMs = 0, configHeldFor = 0, programsFor = 0) {
   let asks = 0;
   let looks = 0;
+  let listings = 0;
   let time = 1_000;
   const events: string[] = [];
   const quitDeps: QuitDeps = {
@@ -47,6 +49,11 @@ function deps(takenFor: number, askMs = 0, configHeldFor = 0) {
       return asks > takenFor;
     }),
     releaseLock: vi.fn(() => events.push('release')),
+    programsRunning: vi.fn(() => {
+      listings += 1;
+      events.push('list');
+      return Promise.resolve(listings <= programsFor);
+    }),
     configLockHeld: vi.fn(() => {
       looks += 1;
       events.push('look');
@@ -58,14 +65,14 @@ function deps(takenFor: number, askMs = 0, configHeldFor = 0) {
     }),
     now: () => time,
   };
-  return { quitDeps, events, asks: () => asks, looks: () => looks, elapsed: () => time - 1_000 };
+  return { quitDeps, events, asks: () => asks, looks: () => looks, listings: () => listings, elapsed: () => time - 1_000 };
 }
 
 describe('waitForOtherInstance (what the installer runs: 0 = no AIM is running now, 1 = AIM is still running)', () => {
   it('exits 0 at once when no instance is running, starting nothing and waiting for nothing', async () => {
     const d = deps(0);
     await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(0);
-    expect(d.events).toEqual(['ask', 'look', 'release']);
+    expect(d.events).toEqual(['ask', 'look', 'list', 'release']);
     expect(d.quitDeps.sleep).not.toHaveBeenCalled();
   });
 
@@ -107,7 +114,7 @@ describe('waitForOtherInstance (what the installer runs: 0 = no AIM is running n
 
   it('has no way to end the other instance: it only asks for the lock', () => {
     const d = deps(0);
-    expect(Object.keys(d.quitDeps).sort()).toEqual(['configLockHeld', 'now', 'releaseLock', 'sleep', 'tryLock']);
+    expect(Object.keys(d.quitDeps).sort()).toEqual(['configLockHeld', 'now', 'programsRunning', 'releaseLock', 'sleep', 'tryLock']);
   });
 });
 
@@ -119,7 +126,7 @@ describe("waitForOtherInstance also waits for the config folder's lock (D2): the
     expect(d.quitDeps.sleep).toHaveBeenCalledTimes(4);
     // Every look at the config lock is made holding the instance lock and ends with its release: a launch of AIM is never refused by a quit that sleeps.
     const round = ['ask', 'look', 'release', 'sleep 500'];
-    expect(d.events).toEqual([...round, ...round, ...round, ...round, 'ask', 'look', 'release']);
+    expect(d.events).toEqual([...round, ...round, ...round, ...round, 'ask', 'look', 'list', 'release']);
   });
 
   it('answers 0 only when BOTH are free: the instance goes first, the server later', async () => {
@@ -163,5 +170,41 @@ describe("waitForOtherInstance also waits for the config folder's lock (D2): the
     await expect(waitForOtherInstance(slow)).resolves.toBe(1);
     expect(time).toBeGreaterThanOrEqual(QUIT_WAIT_MS);
     expect(time).toBeLessThan(QUIT_WAIT_MS + QUIT_POLL_MS + 5_000);
+  });
+});
+
+describe('waitForOtherInstance also waits for the programs of the install folder (M1) and reads a stale lock as free (I1)', () => {
+  it('does not answer 0 while a program still runs from resources/aim (the supervisor, the web, the helper): the lock is given back between looks', async () => {
+    const d = deps(0, 0, 0, 3);
+    await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(0);
+    expect(d.listings()).toBe(4);
+    expect(d.quitDeps.sleep).toHaveBeenCalledTimes(3);
+    expect(d.events.filter((event) => event === 'release')).toHaveLength(4);
+  });
+
+  it('asks for the programs only when both locks are free (a listing costs a second)', async () => {
+    const d = deps(2, 0, 1);
+    await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(0);
+    // Two asks find the instance lock taken; the third finds the config lock held; the fourth finds both free and lists once.
+    expect(d.asks()).toBe(4);
+    expect(d.listings()).toBe(1);
+  });
+
+  it('answers 1 when a program still runs at the bound, or when the listing cannot be made (it counts as running)', async () => {
+    const d = deps(0, 0, 0, Number.POSITIVE_INFINITY);
+    await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(1);
+    expect(d.elapsed()).toBe(QUIT_WAIT_MS);
+    const failing = deps(0);
+    vi.mocked(failing.quitDeps.programsRunning).mockResolvedValue(true);
+    await expect(waitForOtherInstance(failing.quitDeps)).resolves.toBe(1);
+  });
+
+  it('a stale lock whose pid some other program took (its pipe does not exist) answers 0 at once, with no wait, through the shell\'s one lock reader', async () => {
+    const d = deps(0);
+    const stale = JSON.stringify({ pid: 4242, started: '2026-11-20T10:00:00.000Z', token: 'tok', proof: 'pipe' });
+    const configLockHeld = () => lockIsHeld({ read: () => Promise.resolve(stale), isAlive: () => true, pipeAnswers: () => Promise.resolve(false) });
+    await expect(waitForOtherInstance({ ...d.quitDeps, configLockHeld })).resolves.toBe(0);
+    expect(d.quitDeps.sleep).not.toHaveBeenCalled();
+    expect(d.elapsed()).toBe(0);
   });
 });

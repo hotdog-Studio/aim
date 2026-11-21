@@ -16,6 +16,7 @@ import { enter } from './entry.ts';
 import { isPortFree } from './free-port.ts';
 import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
+import { createProgramsRunning } from './install-programs.ts';
 import { createPortHolders } from './port-holder.ts';
 import { configLockHeld, currentUser, runTool } from './port-holder-system.ts';
 import { askProof, newNonce } from './proof.ts';
@@ -204,12 +205,13 @@ enter({
   showError: (message) => dialog.showErrorBox('AIM', message),
   exit: (code) => app.exit(code),
   // `AIM.exe --quit` (the installer): the running instance, if any, is told by the lock's hand-over to quit; this process waits until the
-  // lock is free AND the config folder's lock is free (the instance's server has let go of its files) and exits 0 (no AIM is running now) or 1 (one still is after the bound).
+  // lock is free AND the config folder's lock is free AND nothing runs from the install's server folder (the instance's server has ended and let go of its files) and exits 0 (no AIM is running now) or 1 (one still is after the bound).
   waitForQuit: (plan) =>
     waitForOtherInstance({
       tryLock: () => app.requestSingleInstanceLock(),
       releaseLock: () => app.releaseSingleInstanceLock(),
       configLockHeld: () => configLockHeld(plan.paths.configDir),
+      programsRunning: createProgramsRunning({ platform: plan.platform, env: process.env, run: runTool, installDir: plan.aimDir }),
       sleep: (ms) => sleep(ms),
       now: () => Date.now(),
     }),

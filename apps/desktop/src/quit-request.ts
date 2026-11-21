@@ -3,8 +3,8 @@
 //
 // A launch with this argument that finds the single-instance lock taken is, by Electron's own hand-over, a second launch of the running
 // instance, which reads the argument (`shell.secondInstance`) and quits the orderly way, as closing its window does. This launch starts
-// nothing: no server, no window, no settings read or written. It waits until the lock is free AND the config folder's lock is free (the server of the run that is
-// ending holds its files, the install folder's among them, until it has let go of the lock) and tells the installer with its exit code.
+// nothing: no server, no window, no settings read or written. It waits until the lock is free AND the config folder's lock is free AND no program runs from the install's
+// server folder (the server of the run that is ending holds its files, the install folder's among them, until it has ended) and tells the installer with its exit code.
 export const QUIT_ARGUMENT = '--quit';
 
 /**
@@ -30,6 +30,8 @@ export interface QuitDeps {
   releaseLock: () => void;
   /** Whether a live AIM holds the config folder's lock (the port module's `lockIsHeld`): the server of the instance that is quitting, which outlives its window. */
   configLockHeld: () => Promise<boolean>;
+  /** Whether any program still runs from this install's `resources/aim` folder (`install-programs.ts`): the supervisor ends the web and lets the helper's job go after the worker has released the lock, and an installer in that gap meets files in use. A listing that fails counts as running. */
+  programsRunning: () => Promise<boolean>;
   sleep: (ms: number) => Promise<void>;
   /** The clock, in milliseconds: the bound is elapsed time, so an ask for the lock that itself blocks (it notifies a busy instance) uses up the wait. */
   now: () => number;
@@ -59,7 +61,7 @@ export async function waitForOtherInstance(deps: QuitDeps): Promise<number> {
 async function bothFree(deps: QuitDeps): Promise<boolean> {
   if (!deps.tryLock()) return false;
   try {
-    return !(await deps.configLockHeld());
+    return !(await deps.configLockHeld()) && !(await deps.programsRunning());
   } catch {
     return false;
   } finally {
