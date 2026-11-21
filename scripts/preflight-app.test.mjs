@@ -163,20 +163,6 @@ describe('manifestOf and the impostor', () => {
     }
   });
 
-  it('the impostor of the port run answers the health route 503 and says whether it still listens', async () => {
-    const server = impostorServer(503);
-    const [port] = await freeOne();
-    assert.equal(server.listening(), false);
-    assert.equal(await server.listen(port), true);
-    try {
-      assert.equal(server.listening(), true);
-      assert.equal((await fetch(`http://127.0.0.1:${port}/api/health`)).status, 503);
-    } finally {
-      await server.close();
-    }
-    assert.equal(server.listening(), false);
-  });
-
   it('the impostor says false when the port is already taken, and closes without having listened', async () => {
     const first = impostorServer();
     const second = impostorServer();
@@ -640,10 +626,10 @@ describe('runApp', () => {
     assert.match(other.logLines.find((l) => l.includes('FAILED at')), /expected the failed page that names the port and the program/);
   });
 
-  it('is red when the impostor was asked for the proof, or was ended', async () => {
-    const proof = fakeWorld({ impostorRequests: [{ method: 'GET', url: '/api/health', header: false }, { method: 'GET', url: '/api/desktop/proof?nonce=ab', header: false }] });
-    assert.equal(await runApp(proof.world), 1);
-    assert.match(proof.logLines.find((l) => l.includes('FAILED at')), /requests for the proof the impostor received: expected none/);
+  it('is red when the impostor was ended, and not when it was asked for the proof (a nonce, no secret)', async () => {
+    const asked = fakeWorld({ impostorRequests: [{ method: 'GET', url: '/api/health', header: false }, { method: 'GET', url: '/api/desktop/proof?nonce=ab', header: false }] });
+    assert.equal(await runApp(asked.world), 0, asked.logLines.join('\n'));
+    assert.ok(asked.logLines.some((l) => l.includes('got 2 requests, none with the header and no page (1 health, 1 proof)')));
     const ended = fakeWorld({ impostorEnded: true });
     assert.equal(await runApp(ended.world), 1);
     assert.match(ended.logLines.find((l) => l.includes('FAILED at')), /the impostor after the failed page: expected still listening/);

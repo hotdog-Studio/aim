@@ -323,7 +323,7 @@ describe('impostorProblems', () => {
   const asked = [{ method: 'GET', url: '/api/health', header: false }];
   const check = (over = {}) => impostorProblems({ report: report(), requests: asked, port: 8123, settingsFile: SETTINGS, holder: HOLDER, listening: true, ...over });
 
-  it('has nothing to say when the impostor got no header, no page and no proof request, still listens, and the window ends on the failed page that names the port and the program', () => {
+  it('has nothing to say when the impostor got no header and no page (a proof request is allowed), still listens, and the window ends on the failed page that names the port and the program', () => {
     assert.deepEqual(check(), []);
   });
 
@@ -335,17 +335,17 @@ describe('impostorProblems', () => {
     assert.deepEqual(check({ report: r }), []);
   });
 
-  it('names a request with the header, a page request, a request for the proof, a program that was ended, a page of the port in the window and a failed page with another reason', () => {
+  it('names a request with the header, a page request, a program that was ended, a page of the port in the window and a failed page with another reason', () => {
     const r = report();
     r.loads.push('http://127.0.0.1:8123/');
     r.loads[1] = 'file:///C:/x/failed.html?reason=something+else';
-    const problems = check({ report: r, requests: [{ method: 'GET', url: '/', header: true }, { method: 'GET', url: '/api/desktop/proof?nonce=ab', header: false }], listening: false });
+    const problems = check({ report: r, requests: [{ method: 'GET', url: '/', header: true }], listening: false });
     assert.deepEqual(problems.map((p) => p.split(':')[0]), [
-      'requests the impostor received that carry the header', 'page requests the impostor received', 'requests for the proof the impostor received', 'the impostor after the failed page', 'pages of 127.0.0.1', 'the failed page\'s reason', 'the text the failed page shows',
+      'requests the impostor received that carry the header', 'page requests the impostor received', 'the impostor after the failed page', 'pages of 127.0.0.1', 'the failed page\'s reason', 'the text the failed page shows',
     ]);
   });
 
-  it('names the old text of "another program is answering": the shell no longer asks the holder for a proof', () => {
+  it('names the old text of "another program is answering": a window that ended on it did not look at who holds the port', () => {
     const r = report();
     r.loads[1] = `file:///C:/x/failed.html?reason=${encodeURIComponent(PROOF_FAILED_TEXT)}`;
     assert.ok(check({ report: r }).some((p) => /^the failed page's reason: expected /.test(p)));

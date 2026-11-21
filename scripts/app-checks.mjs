@@ -253,7 +253,7 @@ function oneProcessProblems(entry, seen, appDir, holders, roles) {
 
 /**
  * The problems of the impostor run: a program that took AIM's port after the free check and answers the health route (a stranger: its program is not the app's Node)
- * must get no request that carries the header, no page request and no request for the proof (the shell finds the holder in the system's table and asks it nothing), it must
+ * must get no request that carries the header and no page request (a request for the proof MAY reach it: the challenge carries a nonce and no secret, and whether the proof or the web's end comes first is a race, which both end on the same page), it must
  * still be listening afterwards (AIM never ends a program that is not its own leftover), the window must have ended on the failed page that names the port and the program
  * (never the app's page), and that page must have been read. `requests` is what the impostor received, `{ method, url, header: boolean }` each; `holder` is
  * `settingsFile` is the full path of the desktop.json the shell reads (the page says to change webPort in it), `{ pid, name }` of the program the impostor runs in; `listening` is whether it still listens; `report` is the shell's file.
@@ -264,8 +264,6 @@ export function impostorProblems({ report, requests, port, settingsFile, holder,
   need(problems, seenHeader.length === 0, 'requests the impostor received that carry the header', 'none', json(seenHeader.map((r) => `${r.method} ${r.url}`)));
   const pages = requests.filter((r) => !r.url.startsWith('/api/'));
   need(problems, pages.length === 0, 'page requests the impostor received', 'none', json(pages.map((r) => `${r.method} ${r.url}`)));
-  const proofs = requests.filter((r) => r.url.startsWith('/api/desktop/proof'));
-  need(problems, proofs.length === 0, 'requests for the proof the impostor received', 'none (the shell asks nothing of the program on the port)', json(proofs.map((r) => `${r.method} ${r.url}`)));
   need(problems, listening === true, 'the impostor after the failed page', 'still listening on the port (a program that is not AIM\'s own leftover is never ended)', json(listening));
   const appLoads = report.loads.filter((url) => !url.startsWith('file:'));
   need(problems, appLoads.length === 0, `pages of 127.0.0.1:${port} the window loaded`, 'none', json(appLoads));

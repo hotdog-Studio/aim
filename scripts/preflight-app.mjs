@@ -18,8 +18,8 @@
 //   3  the shell killed outright during a real encode: nothing left, the stop in the log; a third start recovers the job.
 //   4  a run from a copy of the app that nothing may write to (a deny entry on its folder): every page the browser visits is served, nothing under the folder
 //      is written, and the folder is the same after every run.
-//   5  an impostor that takes AIM's port after the shell's free check and answers the health route 503 (the web cannot bind: it ends, and the shell looks at who holds the port): it gets no request with the header, no page and no request for
-//      the proof (the shell finds the holder in the system's table and asks it nothing), it is NOT ended, and the window shows the failed page that names the port
+//   5  an impostor that takes AIM's port after the shell's free check and answers the health route 200 (the hostile shape: it wants the window's proof): it gets no request with the header and no page (a request for the
+//      proof may reach it, a nonce and no secret), it is NOT ended, and the window shows the failed page that names the port, whichever of the proof and the web's end comes first,
 //      and the program that holds it.
 //   6  a leftover AIM on the port: a stand-in made from the app's own server Node, of this user, takes the port the same way with no lock held; the shell ends it,
 //      says so in its output, starts again once, and the window loads the app signed in.
@@ -518,7 +518,9 @@ export async function runApp(deps) {
     check(proc.result === undefined, `impostor run: expected the app to keep running with its failed page, observed ${json(proc.result)}`);
     check(reached && seen.report !== undefined, `impostor run: expected the failed page that names the port and the program within ${seconds(LIMITS.failedPageMs)}, observed ${stageOf(seen.report)}`);
     demand('the impostor', impostorProblems({ report: seen.report, requests: d.impostorRequests(), port: run.webPort, settingsFile: run.settingsFile, holder, listening: d.impostorListening() }));
-    d.log(`preflight:app: impostor run: the impostor on port ${run.webPort} got ${d.impostorRequests().length} requests, none with the header, no page and no proof request, and was not ended; the window shows the failed page that names the port and ${holder.name} (process ${holder.pid})`);
+    const asked = d.impostorRequests();
+    const kinds = `${asked.filter((r) => r.url.startsWith('/api/health')).length} health, ${asked.filter((r) => r.url.startsWith('/api/desktop/proof')).length} proof`;
+    d.log(`preflight:app: impostor run: the impostor on port ${run.webPort} got ${d.impostorRequests().length} requests, none with the header and no page (${kinds}), and was not ended; the window shows the failed page that names the port and ${holder.name} (process ${holder.pid})`);
     await quitAndVerify(run, proc, 'impostor run: quit', ['start: stopped, exit']);
   }
 
@@ -721,14 +723,14 @@ export function runPaths({ name, appDir, base = SMOKE_DIR, cardsDir = path.join(
   };
 }
 
-/** What the impostor of step 5 is: a loopback server on AIM's web port that answers the health route with `healthStatus` (200 by default) and anything else with a page, and records every request. */
-export function impostorServer(healthStatus = 200) {
+/** What the impostor of step 5 is: a loopback server on AIM's web port that answers the health route 200 and anything else with a page, and records every request. */
+export function impostorServer() {
   const requests = [];
   const server = http.createServer((req, res) => {
     requests.push({ method: req.method, url: req.url, header: req.headers['x-aim-desktop'] !== undefined });
     if (req.url?.startsWith('/api/health')) {
-      res.writeHead(healthStatus, { 'content-type': 'application/json' });
-      res.end(healthStatus === 200 ? '{"status":"ok"}' : '{"status":"unavailable"}');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"status":"ok"}');
     } else if (req.url?.startsWith('/api/desktop/proof')) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{"proof":"not-the-proof"}');
@@ -1014,9 +1016,8 @@ export async function createWorld({ argv, env = process.env }) {
       return found;
     },
     async placeImpostor(run) {
-      // It does NOT answer the health route 200: a program that did would be asked for the proof first (design 6.4, covered by shell.test.ts), and whether that or the web's own end
-      // came first would decide which page the window ends on. This run is the web that could not bind its port: the end comes by itself, and the shell looks at who holds it.
-      impostor = impostorServer(503);
+      // The hostile shape: it answers the health route 200 and wants the window's proof, so the shell may ask for it (a nonce, no secret) before the web gives up; the page is the same either way.
+      impostor = impostorServer();
       const end = Date.now() + LIMITS.impostorMs;
       while (!existsSync(run.logFile)) {
         if (Date.now() > end) return false;
