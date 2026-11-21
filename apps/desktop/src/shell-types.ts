@@ -98,7 +98,7 @@ export interface ShellDeps {
   createWindow: (handlers: WindowHandlers, settings: SettingsAccess, options: { hidden: boolean }) => ShellWindow;
   readSettings: () => Promise<DesktopSettings>;
   writeSettings: (settings: DesktopSettings) => Promise<void>;
-  /** Whether a port is free on every address the check looks at (`free-port.ts`). */
+  /** Whether a port is free: the shell can listen on the loopback address and a connection there is then refused (`free-port.ts`). */
   isPortFree: (port: number) => Promise<boolean>;
   newSecret: () => string;
   /** A fresh nonce for the proof (`proof.ts`). */
