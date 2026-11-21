@@ -26,7 +26,7 @@
 //   node start.mjs stop                                   # stops a running AIM, from another console
 //   AIM_START_CMDS='[["node","a.mjs"],["node","b.mjs"]]' node scripts/start.mjs
 //
-// AIM_START_CMDS (the commands), AIM_START_DOOR_CMD (the door's command, below; honoured only with AIM_START_CMDS set), AIM_START_KILL_AFTER_MS (the SIGKILL delay) and
+// AIM_START_CMDS (the commands), AIM_START_DOOR_CMD (the door's command, below; honoured only with AIM_START_CMDS set), AIM_START_KILL_AFTER_MS (the SIGKILL delay), AIM_START_ASK_WAIT_MS (how long a stop on Windows asks a worker that is not up yet) and
 // AIM_START_WEB_BACKOFF_MS / AIM_START_WEB_BACKOFF_MAX_MS / AIM_START_WEB_STABLE_MS (the web restart
 // delay, its ceiling and the up-time that resets it) exist for the supervisor's own tests
 // (scripts/start.test.mjs); the image sets none of them.
@@ -979,6 +979,20 @@ function stopFailure(error) {
   return `Could not ask AIM to stop: ${error.message}`;
 }
 
+/**
+ * Windows: how long a stop keeps asking a worker that is not up yet (its token is not written, or it does not listen) before it ends the worker by its handle. A worker that starts
+ * in order writes its token a second or two after it begins; this is the margin for a slow machine, and it is far under the 38 s kill delay that an early close used to wait out.
+ */
+export const ASK_WAIT_MS = 10_000;
+/** The pause between two asks of a worker that is not up yet. */
+export const ASK_POLL_MS = 200;
+
+/**
+ * True for the failure of `requestWorkerStop` that means the worker is not up yet: its token file is not there (the worker writes it late in its start-up) or nothing listens on its
+ * port (a token left by an earlier run, a worker that has not bound yet). Any other failure (a refusal, a timeout) is not retried.
+ */
+export const workerNotUp = (error) => error?.code === 'ENOENT' || refused(error);
+
 /** How long a stop waits for the door to end before it goes on to the worker; a door that has not ended by then is ended by force (it has nothing to finish). */
 export const DOOR_END_BOUND_MS = 3000;
 
@@ -1025,6 +1039,8 @@ export function createSupervisor({
   stopLog = () => undefined,
   hardExit = exit,
   stopBoundMs,
+  askWaitMs = ASK_WAIT_MS,
+  askPollMs = ASK_POLL_MS,
   link = false,
   doorArgvOf = () => undefined,
   doorRefusal = () => undefined,
@@ -1072,6 +1088,15 @@ export function createSupervisor({
   let doorRestart;
   /** `lan on` came while an earlier door was still ending: the new one starts when that one is gone. */
   let doorDeferred = false;
+  /** The worker while it runs (win32's stop asks it, or ends it by its handle, see `askOnce`). */
+  let workerChild;
+  /** win32: the timer of the next ask of a worker that is not up yet, and the one of the bound on asking. */
+  let askTimer;
+  let askBoundTimer;
+  /** win32: an ask is under way; the stop request is settled (taken, refused for another reason, or the worker ended unasked); the bound ran out while an ask was under way. */
+  let askInFlight = false;
+  let askSettled = false;
+  let askExpired = false;
   /** What a stop does once the door is gone, while it waits for it. */
   let pendingStop;
   let pendingTimer;
@@ -1134,7 +1159,13 @@ export function createSupervisor({
     armKill();
   }
 
-  /** win32: the worker is asked to stop through its route, once; the kill delay is the only force. */
+  /**
+   * win32: the worker is asked to stop through its route. A worker that is not up yet (`workerNotUp`) is asked again every `askPollMs` until it answers, so an early close stops it in
+   * order as soon as its token is there; if it has not answered within `askWaitMs` it is ended by its handle at once, not after the kill delay. That is safe at this point: before
+   * its token the worker has taken `aim.lock` (the next start finds a dead holder and takes over), joined the helper's job (what it started is ended with it), opened the database and applied
+   * the migrations (each in a transaction, and the file is a write-ahead log: a hard end leaves the last committed state) and run its recovery (which only ever re-does the same clean-up
+   * at the next start); it has no job running and no copy under way. Any other failure of the request is logged and the kill delay stays the only force, as it was.
+   */
   function stopWindows(signal) {
     if (stopping) return;
     stopping = true;
@@ -1142,10 +1173,51 @@ export function createSupervisor({
     clearRestarts();
     armKill();
     stopLog(`start: stop: ${signal} received; asking the worker to stop (POST /shutdown)`);
-    askWorkerToStop().then(
-      () => stopLog(`start: stop: the worker took the stop request (${sinceStop()} ms)`),
-      (err) => log(`start: could not ask the worker to stop (${err.message}); waiting for it`),
-    );
+    askBoundTimer = setTimer(askExpires, askWaitMs);
+    askOnce();
+  }
+
+  function askOnce() {
+    askTimer = undefined;
+    if (workerChild === undefined || askSettled) return;
+    askInFlight = true;
+    askWorkerToStop().then(askTaken, askFailed);
+  }
+
+  function askTaken() {
+    askInFlight = false;
+    askSettled = true;
+    clearTimer(askBoundTimer);
+    stopLog(`start: stop: the worker took the stop request (${sinceStop()} ms)`);
+  }
+
+  function askFailed(err) {
+    askInFlight = false;
+    if (workerChild === undefined || askSettled) return;
+    if (!workerNotUp(err)) {
+      askSettled = true;
+      clearTimer(askBoundTimer);
+      log(`start: could not ask the worker to stop (${err.message}); waiting for it`);
+      return;
+    }
+    if (askExpired) endUnasked();
+    else askTimer = setTimer(askOnce, askPollMs);
+  }
+
+  /** The bound on asking ran out: the worker is ended now, unless an ask is still under way (it is let finish; `askFailed` then ends it). */
+  function askExpires() {
+    askBoundTimer = undefined;
+    if (askSettled || workerChild === undefined) return;
+    askExpired = true;
+    if (!askInFlight) endUnasked();
+  }
+
+  /** No answer within the bound: the worker is ended by its handle (the web follows when the worker's end is seen). */
+  function endUnasked() {
+    askSettled = true;
+    clearTimer(askTimer);
+    log(`start: stop: no worker answered the stop request within ${askWaitMs} ms (no token yet, or not listening); ending it by its handle`);
+    workerChild.kill('SIGKILL');
   }
 
   /** 0 when a forwarded signal stopped every child cleanly; else the first failing exit code, or 1. On win32 only the worker's code counts. A web that ended under the link is `WEB_ENDED_EXIT`. */
@@ -1153,6 +1225,8 @@ export function createSupervisor({
     clearTimer(killTimer);
     clearTimer(boundTimer);
     clearTimer(pendingTimer);
+    clearTimer(askTimer);
+    clearTimer(askBoundTimer);
     clearRestarts();
     if (webEnded) {
       if (stopBegan !== undefined) stopLog(`start: stop: every child has ended (${sinceStop()} ms); exit ${WEB_ENDED_EXIT}`);
@@ -1325,12 +1399,16 @@ export function createSupervisor({
     const startedAt = now();
     const child = spawnChild(argv, role);
     running.add(child);
+    if (role === 'worker') workerChild = child;
     let ended = false;
     const onEnd = (code, how) => {
       if (ended) return;
       ended = true;
       running.delete(child);
-      if (role === 'worker') workerCode = code;
+      if (role === 'worker') {
+        workerCode = code;
+        workerChild = undefined;
+      }
       if (!stopped()) {
         onDeath(code, how, now() - startedAt);
         return;
@@ -1540,6 +1618,7 @@ async function supervise() {
     killAfterMs: ms('AIM_START_KILL_AFTER_MS', 38_000),
     hardExit: (code) => process.exit(code),
     stopBoundMs: link ? ms('AIM_START_KILL_AFTER_MS', 38_000) + STOP_BOUND_MARGIN_MS : undefined,
+    askWaitMs: ms('AIM_START_ASK_WAIT_MS', ASK_WAIT_MS),
     backoffMs,
     backoffMaxMs: Math.max(backoffMs, ms('AIM_START_WEB_BACKOFF_MAX_MS', 30_000)),
     stableMs: ms('AIM_START_WEB_STABLE_MS', 60_000),

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
 import { setImmediate } from 'node:timers';
-import { createSupervisor, envMs } from './start.mjs';
+import { ASK_POLL_MS, ASK_WAIT_MS, createSupervisor, envMs } from './start.mjs';
 
 const BACKOFF = 1000;
 const MAX = 30_000;
@@ -82,7 +82,7 @@ function world({ platform = 'linux', askWorkerToStop } = {}) {
     lastWeb().emit('exit', code, null);
     return delays().at(-1);
   };
-  return { supervisor, advance, children, lines, exits, asked, webs, lastWeb, delays, webDiesAfter, worker: () => children[0] };
+  return { supervisor, advance, now: () => clock, children, lines, exits, asked, webs, lastWeb, delays, webDiesAfter, worker: () => children[0] };
 }
 
 /** A supervisor with the worker and one web running. */
@@ -401,10 +401,10 @@ describe('createSupervisor on win32: a stop asks the worker, it never signals it
   });
 
   it('logs a request that failed and goes on waiting for the worker', async () => {
-    const w = started({ platform: 'win32', askWorkerToStop: () => Promise.reject(new Error('connect ECONNREFUSED 127.0.0.1:8001')) });
+    const w = started({ platform: 'win32', askWorkerToStop: () => Promise.reject(new Error('The operation was aborted due to timeout')) });
     w.supervisor.forward('SIGINT', 130);
     await flush();
-    assert.ok(w.lines.some((l) => l.includes('could not ask the worker to stop (connect ECONNREFUSED 127.0.0.1:8001); waiting for it')), w.lines.join('\n'));
+    assert.ok(w.lines.some((l) => l.includes('could not ask the worker to stop (The operation was aborted due to timeout); waiting for it')), w.lines.join('\n'));
     assert.deepEqual(w.worker().signals, []);
     w.worker().emit('exit', 0, null);
     w.lastWeb().emit('exit', 1, null);
@@ -418,6 +418,138 @@ describe('createSupervisor on win32: a stop asks the worker, it never signals it
     w.worker().emit('exit', 0, null);
     assert.deepEqual(w.exits, [0]);
     assert.deepEqual(w.lastWeb().signals, []);
+  });
+});
+
+describe('createSupervisor on win32: a stop before the worker is up (finding C)', () => {
+  const noToken = () => Object.assign(new Error("ENOENT: no such file or directory, open 'C:\\cfg\\worker.token'"), { code: 'ENOENT' });
+  const refusedConnection = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8001'), { code: 'ECONNREFUSED' }) });
+  /** A supervisor whose worker answers the stop request from `upAt` ms on (never when undefined); before that it fails with `failure()`. */
+  function early({ upAt, failure = noToken } = {}) {
+    const attempts = [];
+    let held;
+    const w = started({
+      platform: 'win32',
+      askWorkerToStop: () => {
+        attempts.push(held.now());
+        return upAt !== undefined && held.now() >= upAt ? Promise.resolve() : Promise.reject(failure());
+      },
+    });
+    held = w;
+    return { w, attempts };
+  }
+  /** Moves the fake clock in steps of 50 ms, letting each step's promises settle. */
+  async function pass(w, ms) {
+    for (let done = 0; done < ms; done += 50) {
+      w.advance(50);
+      await flush();
+    }
+  }
+
+  it('asks again until the token is there, and the worker then stops in order: no force, exit 0', async () => {
+    const { w, attempts } = early({ upAt: 3000 });
+    w.supervisor.forward('SIGINT', 130);
+    await pass(w, 3500);
+    assert.ok(attempts.length > 5, `kept asking: ${attempts.length}`);
+    assert.ok(attempts.at(-1) >= 3000 && attempts.at(-1) < 3000 + 2 * ASK_POLL_MS, `the last ask is the first one after the token: ${attempts.at(-1)}`);
+    const asks = attempts.length;
+    await pass(w, ASK_WAIT_MS + 1000);
+    assert.equal(attempts.length, asks, 'it stops asking once it was taken');
+    assert.deepEqual(w.worker().signals, [], 'the bound ends nothing once the request was taken');
+    assert.deepEqual(w.lines.filter((l) => l.includes('could not ask')), []);
+    w.worker().emit('exit', 0, null);
+    w.lastWeb().emit('exit', 1, null);
+    assert.deepEqual(w.exits, [0]);
+  });
+
+  it('keeps asking while the connection is refused too (a token left by an earlier run, a worker not listening yet)', async () => {
+    const { w, attempts } = early({ upAt: 2000, failure: refusedConnection });
+    w.supervisor.forward('SIGINT', 130);
+    await pass(w, 2500);
+    assert.ok(attempts.at(-1) >= 2000 && attempts.at(-1) < 2000 + 2 * ASK_POLL_MS, String(attempts.at(-1)));
+    assert.deepEqual(w.worker().signals, []);
+  });
+
+  it('ends the worker by its handle at the short bound when no token ever appears: not at the kill delay', async () => {
+    const { w, attempts } = early();
+    w.supervisor.forward('SIGINT', 130);
+    await pass(w, ASK_WAIT_MS - 50);
+    assert.deepEqual(w.worker().signals, [], 'not before the bound');
+    assert.ok(attempts.length > 10);
+    await pass(w, 50);
+    assert.deepEqual(w.worker().signals, ['SIGKILL'], 'at the bound');
+    assert.ok(ASK_WAIT_MS < KILL_AFTER / 2, 'a few seconds, not the kill delay');
+    assert.ok(w.lines.some((l) => l.includes(`no worker answered the stop request within ${ASK_WAIT_MS} ms`) && l.includes('ending it by its handle')), w.lines.join('\n'));
+    const asks = attempts.length;
+    w.worker().emit('exit', null, 'SIGKILL');
+    assert.deepEqual(w.lastWeb().signals, ['SIGTERM'], 'the web is ended once the worker has gone');
+    w.lastWeb().emit('exit', 1, null);
+    assert.deepEqual(w.exits, [1]);
+    await pass(w, KILL_AFTER);
+    assert.equal(attempts.length, asks, 'no ask after the end');
+    assert.deepEqual(w.worker().signals, ['SIGKILL'], 'ended once');
+  });
+
+  it('stops asking when the worker ends by itself meanwhile, and ends nothing', async () => {
+    const { w, attempts } = early();
+    w.supervisor.forward('SIGINT', 130);
+    await pass(w, 1000);
+    w.worker().emit('exit', 0, null);
+    const asks = attempts.length;
+    w.lastWeb().emit('exit', 1, null);
+    assert.deepEqual(w.exits, [0]);
+    await pass(w, ASK_WAIT_MS + 1000);
+    assert.equal(attempts.length, asks);
+    assert.deepEqual(w.worker().signals, []);
+  });
+
+  it('does not retry any other failure: it says so and waits for the kill delay, as before', async () => {
+    let asks = 0;
+    const w = started({
+      platform: 'win32',
+      askWorkerToStop: () => {
+        asks += 1;
+        return Promise.reject(new Error('the worker answered 401'));
+      },
+    });
+    w.supervisor.forward('SIGINT', 130);
+    await pass(w, ASK_WAIT_MS + 1000);
+    assert.equal(asks, 1);
+    assert.deepEqual(w.worker().signals, []);
+    await pass(w, KILL_AFTER - ASK_WAIT_MS - 1000);
+    assert.deepEqual(w.worker().signals, ['SIGKILL'], 'the kill delay ends it');
+  });
+
+  it('an ask still in flight at the bound is let finish: taken, nothing is ended; refused, the worker is ended at once', async () => {
+    for (const outcome of ['taken', 'not up']) {
+      let settle;
+      const w = started({
+        platform: 'win32',
+        askWorkerToStop: () =>
+          new Promise((resolve, reject) => {
+            settle = outcome === 'taken' ? resolve : () => reject(noToken());
+          }),
+      });
+      w.supervisor.forward('SIGINT', 130);
+      w.advance(ASK_WAIT_MS + 100);
+      assert.deepEqual(w.worker().signals, [], `${outcome}: in flight, nothing is ended yet`);
+      settle();
+      await flush();
+      assert.deepEqual(w.worker().signals, outcome === 'taken' ? [] : ['SIGKILL'], outcome);
+    }
+  });
+
+  it('the timers of the ask go with the supervisor: nothing is asked or ended after the exit', async () => {
+    const { w, attempts } = early();
+    w.supervisor.forward('SIGINT', 130);
+    await pass(w, 500);
+    w.worker().emit('exit', 1, null);
+    w.lastWeb().emit('exit', 1, null);
+    assert.deepEqual(w.exits, [1]);
+    const asks = attempts.length;
+    await pass(w, ASK_WAIT_MS);
+    assert.equal(attempts.length, asks);
+    assert.deepEqual(w.worker().signals, []);
   });
 });
 

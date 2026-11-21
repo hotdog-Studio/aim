@@ -501,6 +501,7 @@ const SKIP_ON_WINDOWS = WINDOWS ? 'POSIX only: the parent-death watch is the pip
 
 // The stand-in worker: the lock, the token and the route of the real one. Writes `<marker>.ready` once it listens, and `<marker>.env` with what it was given.
 // On `POST /shutdown` with the token it answers 202, writes `<marker>.stopping`, removes the lock and exits 0; a SIGTERM (POSIX) does the same.
+// `<marker>.started` is written first thing (with its pid); with FAKE_TOKEN_DELAY_MS the lock, the token and the listening come that many ms later (a worker still starting up).
 const FAKE_WORKER = `
 import http from 'node:http';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
@@ -528,9 +529,15 @@ const server = http.createServer((req, res) => {
 });
 console.log('the stand-in worker says hello');
 writeFileSync(marker + '.env', JSON.stringify({ AIM_PARENT_WATCH: process.env.AIM_PARENT_WATCH ?? null }));
-writeFileSync(join(cfg, 'aim.lock'), JSON.stringify({ pid: process.pid, started: new Date().toISOString() }));
-writeFileSync(join(cfg, 'worker.token'), token);
-server.listen(Number(new URL(process.env.AIM_WORKER_URL).port), '127.0.0.1', () => announce(marker + '.ready', String(process.pid)));
+announce(marker + '.started', String(process.pid));
+const up = () => {
+  writeFileSync(join(cfg, 'aim.lock'), JSON.stringify({ pid: process.pid, started: new Date().toISOString() }));
+  writeFileSync(join(cfg, 'worker.token'), token);
+  server.listen(Number(new URL(process.env.AIM_WORKER_URL).port), '127.0.0.1', () => announce(marker + '.ready', String(process.pid)));
+};
+const delay = Number(process.env.FAKE_TOKEN_DELAY_MS ?? 0);
+if (delay > 0) setTimeout(up, delay);
+else up();
 setInterval(() => existsSync(cfg) || process.exit(0), 50);
 `;
 
@@ -765,6 +772,40 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
     assert.equal(JSON.parse(await readFile(join(dir, 'web.env'), 'utf8')).AIM_PARENT_WATCH, expected, 'the web');
     sup.child.stdin.write('stop\n');
     assert.equal((await sup.exited).code, 0);
+  });
+
+  describe('a stop that comes before the worker has written its token (finding C)', () => {
+    it('waits for the token and asks the worker, which stops in order: no force, exit 0, no kill delay', { timeout: 30_000 }, async () => {
+      const began = Date.now();
+      const sup = linked({ FAKE_TOKEN_DELAY_MS: '1500' });
+      await waitFor(join(dir, 'w.started'));
+      sup.child.stdin.write('stop\n');
+      const result = await sup.exited;
+      assert.equal(result.code, 0, result.stderr);
+      assert.ok(existsSync(join(dir, 'w.stopping')), 'the worker was stopped in order, not cut');
+      if (WINDOWS) assert.match(result.stderr, /start: stop: the worker took the stop request/);
+      assert.ok(Date.now() - began < 25_000, `took ${Date.now() - began} ms: the kill delay is 38 s`);
+      assert.doesNotMatch(result.stderr, /the kill delay .* ran out/);
+    });
+
+    it('ends a worker that never writes its token by its handle at the short bound (AIM_START_ASK_WAIT_MS), not after the kill delay', { timeout: 30_000 }, async () => {
+      const began = Date.now();
+      const sup = linked({ FAKE_TOKEN_DELAY_MS: '600000', AIM_START_ASK_WAIT_MS: '1500' });
+      await waitFor(join(dir, 'w.started'));
+      const worker = await readyPid(join(dir, 'w.started'));
+      sup.child.stdin.write('stop\n');
+      const result = await sup.exited;
+      assert.ok(Date.now() - began < 25_000, `took ${Date.now() - began} ms: the kill delay is 38 s`);
+      assert.doesNotMatch(result.stderr, /the kill delay .* ran out/);
+      if (WINDOWS) {
+        assert.equal(result.code, 1, result.stderr);
+        assert.match(result.stderr, /start: stop: no worker answered the stop request within 1500 ms .*ending it by its handle/);
+        assert.equal(existsSync(join(dir, 'w.stopping')), false, 'it was cut, not asked');
+      } else {
+        assert.equal(result.code, 0, 'POSIX: the signal reaches a worker at once');
+      }
+      assert.deepEqual(await goneWithin(knownAlive([worker]), 5000), [], 'the worker is gone');
+    });
   });
 
   it('a stop line is not read by a child: the worker and the web never see the parent\'s pipe', { timeout: 20_000 }, async () => {
