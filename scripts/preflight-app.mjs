@@ -490,11 +490,15 @@ export async function runApp(deps) {
     const killedAt = d.now();
     await d.kill(proc.pid);
     open.delete(proc);
-    const quit = await d.launch(run, ['--quit'], LIMITS.quitAfterKillMs);
+    const quitting = d.launch(run, ['--quit'], LIMITS.quitAfterKillMs);
+    // A listing taken while the quit runs: part of the killed tree must still be alive then, or the quit had nothing to wait for and the check below would prove nothing.
+    const aliveWhileQuitting = survivors(tree, await listed());
+    const quit = await quitting;
+    check(aliveWhileQuitting.length > 0, `quit right after a kill: expected part of the killed app's ${tree.length} processes to be still running when --quit had begun (the check proves a wait only then), observed none: the old run ended before the quit could meet it`);
     check(!quit.timedOut && quit.code === 0, `quit right after a kill: AIM.exe --quit: expected exit 0 within ${seconds(LIMITS.quitAfterKillMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
     const left = survivors(tree, await listed());
     check(left.length === 0, `quit right after a kill: expected nothing of the killed app's ${tree.length} processes to run when --quit answered 0 (its server still held the config folder), observed ${describeAll(left)}`);
-    d.log(`preflight:app: quit right after a kill: the app was killed, AIM.exe --quit answered 0 ${d.now() - killedAt} ms later (it ran for ${quit.ms} ms), and none of the killed app's ${tree.length} processes was left running`);
+    d.log(`preflight:app: quit right after a kill: the app was killed, AIM.exe --quit answered 0 ${d.now() - killedAt} ms later (it ran for ${quit.ms} ms), ${aliveWhileQuitting.length} of the killed app's ${tree.length} processes were still running while it waited, and none was left when it answered`);
   }
 
   /**

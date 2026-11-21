@@ -338,6 +338,7 @@ ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
       const family = procs.filter((p) => p.pid >= pid && p.pid < pid + 10).map((p) => p.pid);
       const shell = [pid, pid + 1];
       if (fail.survivors === true) remove([pid]);
+      else if (fail.fastStop === true && calls.filter((c) => c.startsWith('kill ')).length > 1) remove(family);
       else {
         remove(shell);
         const rest = family.filter((p) => !shell.includes(p));
@@ -351,17 +352,21 @@ ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
       calls.push(extraEnv === undefined ? `launch ${what}` : `launch ${what} hostile`);
       limits.push([run.name, what, limit]);
       // `--quit` waits for the old server of a killed app (the config folder's lock) unless the world says it answers at once.
-      if (what === 'quit' && stopping !== undefined && fail.quitEarly !== true) {
-        clock = Math.max(clock, stopping.at);
-        settle();
-      }
+      // The wait for the old server happens while the launch runs, not when it is called: a listing taken meanwhile still sees the old tree.
+      const waited = what === 'quit' && stopping !== undefined && fail.quitEarly !== true;
       if (what === 'quit' && live?.proc.result === undefined && procs.some((p) => p.pid >= 100)) {
         remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
         live.proc.result = { code: fail.exitCode ?? 0, signal: null };
       }
       if (what === 'second' && fail.newServer) procs.push({ pid: 999, ppid: live.base, name: 'node.exe', started: String(live.base + 2000) });
       const says = fail.noSmokeLine ? [] : [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.otherFile ?? run.shellFile} and opens no link of the page in the system's browser`];
-      return Promise.resolve({ code: fail[`launch ${what}`] ?? 0, ms: 12, output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : says, engineLines: fail.engineLines ?? [], timedOut: false });
+      return Promise.resolve().then(() => {
+        if (waited && stopping !== undefined) {
+          clock = Math.max(clock, stopping.at);
+          settle();
+        }
+        return { code: fail[`launch ${what}`] ?? 0, ms: 12, output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : says, engineLines: fail.engineLines ?? [], timedOut: false };
+      });
     },
     runSmoke: () => { calls.push('smoke'); return Promise.resolve(fail.smoke ?? 0); },
     makeLongClip: () => { calls.push('clip'); },
@@ -513,7 +518,7 @@ describe('runApp', () => {
     assert.deepEqual(startedWhileStopping.filter(([name]) => name === 'main').map(([, stopping]) => stopping), [false, false, true]);
     const said = logLines.find((l) => l.includes('the app started') && l.includes('after the kill'));
     assert.match(said, /all \d+ processes gone after 8\.\d s.*the app started \d+ ms after the kill, waited 6400 ms for the previous run to finish stopping, and loaded http:\/\/127\.0\.0\.1:\d+\/ signed in/);
-    assert.match(logLines.find((l) => l.includes('quit right after a kill')), /AIM\.exe --quit answered 0 8000 ms later .*none of the killed app's 6 processes was left running/);
+    assert.match(logLines.find((l) => l.includes('quit right after a kill')), /AIM\.exe --quit answered 0 8000 ms later .*4 of the killed app's 6 processes were still running while it waited, and none was left when it answered/);
     assert.ok(calls.indexOf('kill 120') > calls.indexOf('unplug'), 'the second kill is after the recovery');
     assert.equal(calls.filter((c) => c === 'plug').length, 2, 'the card is plugged again for the second kill, so the old server has an encode to stop');
   });
@@ -553,6 +558,12 @@ describe('runApp', () => {
     const { world, logLines } = fakeWorld({ noSecondEncode: true });
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.includes('FAILED at')), /quit right after a kill: expected an ffmpeg to be encoding the long clip within 60 s of plugging its card in the restarted app, observed none/);
+  });
+
+  it('is red when the killed app was already gone when --quit began: the check would prove no wait (M6)', async () => {
+    const { world, logLines } = fakeWorld({ fastStop: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /quit right after a kill: expected part of the killed app's \d+ processes to be still running when --quit had begun .*observed none: the old run ended before the quit could meet it/);
   });
 
   it('is red when --quit answers 0 while the old server of the killed app still runs', async () => {
