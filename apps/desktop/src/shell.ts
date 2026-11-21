@@ -376,13 +376,17 @@ export function createShell(deps: ShellDeps): Shell {
     // nobody owns: it is stopped in order, never left running and never ended by force.
     if (error instanceof ServerStartError && error.reason !== 'timeout') alive = false;
     askStop();
-    // The web ended before AIM was ready and the line that says so was lost: the exit code says it.
-    if (error instanceof ServerStartError && error.reason === 'exited' && error.exitCode === WEB_ENDED_EXIT) void lookIntoPort(id);
+    // The web ended before AIM was ready and the line that says so was lost: the exit code says it. Or a program answered the health route and gave the wrong proof: the same
+    // look at who holds the port (a leftover AIM of an earlier run answers like that, with its old secret). A web that merely gave no proof in time is not a stranger.
+    if (webEndedStart(error) || (error instanceof ProofError && error.kind === 'wrong')) void lookIntoPort(id);
     await present(FAILED_HEADING, failureText(error));
   }
 
   /** One holder as the shell's log says it ended it: its process and its path. */
   const endedHolder = (holder: PortHolder): string => `process ${holder.pid} (${holder.path ?? 'unknown path'})`;
+
+  /** The start failed because the supervisor ended with the exit code of a web that ended. */
+  const webEndedStart = (error: unknown): boolean => error instanceof ServerStartError && error.reason === 'exited' && error.exitCode === WEB_ENDED_EXIT;
 
   /** The failed page for a port that another program holds: the port, the program when it is known, and what to do. */
   async function showPortTaken(port: number, holders: readonly PortHolder[] | undefined): Promise<void> {
@@ -419,7 +423,7 @@ export function createShell(deps: ShellDeps): Shell {
   }
 
   /**
-   * The web ended before AIM was ever ready: who holds the port? Nothing is sent to the holder. A program that is not provably a leftover AIM of this user (this
+   * The web ended before AIM was ever ready, or a program on its port gave the wrong proof: who holds the port? Nothing is sent to the holder by this look. A program that is not provably a leftover AIM of this user (this
    * install's server Node, this account, no live AIM holding the config lock) is never ended: the page names the port and the program. Nobody on the port: the page of the
    * web's end stays. A leftover is ended once (`endLeftover`).
    */
@@ -452,28 +456,43 @@ export function createShell(deps: ShellDeps): Shell {
   }
 
   /**
-   * The holders' program and account are this install's server Node and this user's. The lock is asked once the shell's own supervisor (and with it its worker, which holds the
-   * lock) has gone; then they are ended, with their trees and after being read again, the log says so, and when the port is free the start goes on, once. Whatever does not work
-   * is the page that names the port and the program; a stop or a close meanwhile ends the matter.
+   * After the shell's own supervisor has gone, who holds the port NOW. What the first look saw may have been that supervisor's own web, which was ending (a start that failed on the
+   * proof leaves it running until its stop is done), and only what is still there afterwards is a stranger or a leftover. A look that fails keeps the first list.
+   */
+  async function holdersAfterExit(holders: PortHolders, port: number, first: PortHolder[]): Promise<PortHolder[]> {
+    try {
+      return (await holders.find(port)) ?? [];
+    } catch (error) {
+      deps.log(error);
+      return first;
+    }
+  }
+
+  /**
+   * The holders' program and account are this install's server Node and this user's. Once the shell's own supervisor (and with it its worker, which holds the lock) has gone, the
+   * port is looked at again, and what still holds it is judged again: foreign, or a live AIM holding the config lock, means the page that names the port and the program. Otherwise
+   * the holders are ended, with their trees and after being read once more, the log says so, and when the port is free the start goes on, once. A stop or a close meanwhile ends the matter.
    */
   async function endLeftover(given: { holders: PortHolders; port: number; found: PortHolder[]; server: ServerHandle; mine: () => boolean }): Promise<void> {
-    const { holders, port, found, server, mine } = given;
+    const { holders, port, server, mine } = given;
     await server.exited;
     if (!mine()) return;
-    if (await holders.lockHeld()) {
-      if (mine()) await showPortTaken(port, found);
+    const now = await holdersAfterExit(holders, port, given.found);
+    if (!mine() || now.length === 0) return;
+    if (!holders.looksOwn(now) || (await holders.lockHeld())) {
+      if (mine()) await showPortTaken(port, now);
       return;
     }
     if (!mine()) return;
-    if (!(await holders.end(found))) {
-      if (mine()) await showPortTaken(port, found);
+    if (!(await holders.end(now))) {
+      if (mine()) await showPortTaken(port, now);
       return;
     }
     leftoverEnded = true;
-    deps.note?.(`aim: ended a leftover AIM that held port ${port}: ${found.map((holder) => endedHolder(holder)).join(', ')}`);
+    deps.note?.(`aim: ended a leftover AIM that held port ${port}: ${now.map((holder) => endedHolder(holder)).join(', ')}`);
     const free = await portFreed(port);
     if (!mine()) return;
-    if (!free || !startAgain()) await showPortTaken(port, found);
+    if (!free || !startAgain()) await showPortTaken(port, now);
   }
 
   /** One start's attempt: it succeeds in `running`, or fails with a page. */

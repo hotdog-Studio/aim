@@ -1,10 +1,11 @@
 // When AIM's web port is taken at the start: the web ends before AIM was ever ready, and the shell finds out who holds the port WITHOUT talking to it. A leftover
 // AIM of the user's own is ended and the start goes on once; anything else is never ended, and the page names the port and the program. Every case runs on fakes.
 import { describe, expect, it, vi } from 'vitest';
+import { expectedProof } from './proof.ts';
 import { ServerStartError } from './server.ts';
 import type { PortHolder, PortHolders } from './port-holder.ts';
-import { FAILED_HEADING, WEB_ENDED_TEXT, portTakenText } from './texts.ts';
-import { flush, harness, running } from '../test/shell-harness.ts';
+import { FAILED_HEADING, PROOF_FAILED_TEXT, PROOF_NO_ANSWER_TEXT, WEB_ENDED_TEXT, portTakenText } from './texts.ts';
+import { SECRET, flush, harness, running } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
 
 const NODE = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim\node\node.exe`;
@@ -162,6 +163,7 @@ describe('a leftover AIM of the user\'s own is ended, and the start goes on once
     expect(holders.lockHeld).not.toHaveBeenCalled();
     expect(h.startServer).toHaveBeenCalledTimes(1);
     await finishFirst();
+    expect(holders.find).toHaveBeenCalledTimes(2);
     expect(holders.lockHeld).toHaveBeenCalledTimes(1);
     expect(holders.end).toHaveBeenCalledWith([LEFTOVER]);
     expect(h.note).toHaveBeenCalledTimes(1);
@@ -256,5 +258,108 @@ describe('off Windows the port is named and nothing is ended', () => {
     const { h, finishFirst } = await webEndsDuringStart({ platform: 'linux', portHolders: holders.holders });
     await finishFirst();
     expect(reasons(h).every((reason) => reason === WEB_ENDED_TEXT)).toBe(true);
+  });
+});
+
+/** A start whose web answers the health route but gives the wrong proof (a program on the port that wants the window's secret): the supervisor is stopped, and the look runs. */
+async function proofFails(options: Options) {
+  const h = harness({ proof: 'impostor', log: ['⨯ Failed to start server', 'Error: listen EADDRINUSE: address already in use 127.0.0.1:8000'], ...options });
+  const started = h.shell.start();
+  await flush();
+  h.server.up();
+  await started;
+  await flush();
+  return h;
+}
+
+describe('a start that fails on the proof is looked into the same way (a holder that answered the health route)', () => {
+  it('a foreign holder gets the same named page, not the old text; the proof was asked once, nothing is ended and the start does not go on', async () => {
+    const holders = fakeHolders({ found: [PYTHON], own: false });
+    const h = await proofFails({ portHolders: holders.holders });
+    expect(h.deps.askProof).toHaveBeenCalledTimes(1);
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, [PYTHON]));
+    expect(reasons(h)).not.toContain(WEB_ENDED_TEXT);
+    expect(holders.end).not.toHaveBeenCalled();
+    expect(h.startServer).toHaveBeenCalledTimes(1);
+    expect(h.shell.state()).toBe('failed');
+    expect(h.window.secure).not.toHaveBeenCalled();
+  });
+
+  it('a leftover is ended once the supervisor has gone, the shell says so, and AIM starts again with a new secret and a right proof', async () => {
+    const holders = fakeHolders({ own: true });
+    const h = await proofFails({ portHolders: holders.holders });
+    expect(holders.end).not.toHaveBeenCalled();
+    h.server.exit(0);
+    await flush();
+    expect(holders.find).toHaveBeenCalledTimes(2);
+    expect(holders.end).toHaveBeenCalledWith([LEFTOVER]);
+    expect(h.note).toHaveBeenCalledTimes(1);
+    expect(h.startServer).toHaveBeenCalledTimes(2);
+    vi.mocked(h.deps.askProof).mockImplementation((_port, nonce) => Promise.resolve({ answered: true, proof: expectedProof(SECRET, nonce) }));
+    h.servers[1]?.up();
+    await flush();
+    expect(h.shell.state()).toBe('running');
+    expect(h.window.loadApp).toHaveBeenCalledWith('http://127.0.0.1:8000');
+  });
+
+  it('never ends twice in one run across both paths: a leftover ended after the web ended, then a proof that fails again, only names the holder', async () => {
+    const holders = fakeHolders({ own: true });
+    const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders, proof: 'impostor' });
+    await finishFirst();
+    expect(holders.end).toHaveBeenCalledTimes(1);
+    h.servers[1]?.up();
+    await flush();
+    expect(h.shell.state()).toBe('failed');
+    h.servers[1]?.exit(0);
+    await flush();
+    expect(holders.end).toHaveBeenCalledTimes(1);
+    expect(h.startServer).toHaveBeenCalledTimes(2);
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, [LEFTOVER]));
+  });
+
+  it('the supervisor\'s own web, which the first look may have seen while it was ending, is not a leftover: when nothing holds the port after the stop, nothing is ended', async () => {
+    const holders = fakeHolders({ own: true });
+    const h = await proofFails({ portHolders: holders.holders });
+    holders.find.mockImplementation(() => Promise.resolve([]));
+    h.server.exit(0);
+    await flush();
+    expect(holders.end).not.toHaveBeenCalled();
+    expect(h.startServer).toHaveBeenCalledTimes(1);
+  });
+
+  it('the old text stays where no holder can be found: nobody listens, the table cannot be read, or the shell has no reader', async () => {
+    const none = await proofFails({ portHolders: fakeHolders({ found: [] }).holders });
+    expect(reasons(none).at(-1)).toBe(PROOF_FAILED_TEXT);
+    const broken = fakeHolders({ findFails: new Error('netstat failed') });
+    const unreadable = await proofFails({ portHolders: broken.holders });
+    expect(reasons(unreadable).at(-1)).toBe(PROOF_FAILED_TEXT);
+    expect(unreadable.log).toHaveBeenCalledWith(expect.objectContaining({ message: 'netstat failed' }));
+    const bare = await proofFails({});
+    expect(reasons(bare).at(-1)).toBe(PROOF_FAILED_TEXT);
+  });
+
+  it('off Windows only the port is named', async () => {
+    const holders = fakeHolders({ unnamed: true });
+    const h = harness({ platform: 'linux', proof: 'impostor', portHolders: holders.holders });
+    const started = h.shell.start();
+    await flush();
+    vi.mocked(h.deps.isPortFree).mockResolvedValue(false);
+    h.server.up();
+    await started;
+    await flush();
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, undefined));
+    expect(holders.end).not.toHaveBeenCalled();
+  });
+
+  it('a web that gave no proof at all (slow or hung) is not a stranger: the port is not looked at', async () => {
+    const holders = fakeHolders({ found: [PYTHON], own: false });
+    const h = harness({ proof: 'silent', portHolders: holders.holders });
+    const started = h.shell.start();
+    await flush();
+    h.server.up();
+    await started;
+    await flush();
+    expect(holders.find).not.toHaveBeenCalled();
+    expect(reasons(h).at(-1)).toBe(PROOF_NO_ANSWER_TEXT);
   });
 });
