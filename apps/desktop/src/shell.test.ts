@@ -386,10 +386,10 @@ describe('closing the window stops AIM, visibly (design 6.2)', () => {
     expect(h.shell.mayQuit()).toBe(true);
   });
 
-  it('asks for nothing but the stop: the shell has no other way to end the server (never by force)', async () => {
+  it('asks for nothing but the stop: the shell has no way to end the server of its own (only startServer ends a supervisor that is past its bound, by its handle)', async () => {
     const h = await running();
     h.shell.requestStop();
-    expect(Object.keys(h.serverDeps()).sort()).toEqual(['aimDir', 'clock', 'env', 'fetch', 'log', 'onStatus', 'platform', 'spawn', 'webPort']);
+    expect(Object.keys(h.serverDeps()).sort()).toEqual(['aimDir', 'clock', 'env', 'fetch', 'log', 'note', 'onStatus', 'platform', 'spawn', 'webPort']);
     expect(h.server.stop).toHaveBeenCalledTimes(1);
     expect(Object.keys(h.deps).filter((name) => /kill|terminate|force/i.test(name))).toEqual([]);
   });

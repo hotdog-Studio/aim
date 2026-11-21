@@ -335,7 +335,7 @@ export function createShell(deps: ShellDeps): Shell {
     });
     trust.serverIs(ports.webPort, env);
     startedPort = ports.webPort;
-    const server = deps.startServer({ platform: deps.platform, aimDir: deps.aimDir, env, webPort: ports.webPort, spawn: deps.spawn, fetch: deps.fetch, clock: deps.clock, onStatus: trust.onStatus, log: deps.log });
+    const server = deps.startServer({ platform: deps.platform, aimDir: deps.aimDir, env, webPort: ports.webPort, spawn: deps.spawn, fetch: deps.fetch, clock: deps.clock, onStatus: trust.onStatus, log: deps.log, note: deps.note });
     handle = server;
     alive = true;
     void server.exited.then((code) => {

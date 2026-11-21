@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { desktopPaths } from './paths.ts';
-import { ALREADY_RUNNING_EXIT, POLL_MS, READY_TIMEOUT_MS, REQUEST_TIMEOUT_MS, ServerStartError, serverEnv, startServer } from './server.ts';
+import { ALREADY_RUNNING_EXIT, POLL_MS, READY_TIMEOUT_MS, REQUEST_TIMEOUT_MS, STOP_WAIT_MARGIN_MS, STOP_WAIT_MS, SUPERVISOR_STOP_BOUND_MS, ServerStartError, serverEnv, startServer } from './server.ts';
 import type { ServerChild, ServerDeps, SpawnFn } from './server.ts';
 import type { StatusLine } from './status-lines.ts';
 
@@ -141,7 +141,16 @@ describe('serverEnv', () => {
 /** A fake supervisor process: an event emitter with a standard input that records what is written to it. */
 class FakeChild extends EventEmitter {
   readonly written: string[] = [];
+  /** The signals the shell ended it with, through its handle. */
+  readonly killed: Array<string | undefined> = [];
+  killThrows = false;
   stdinError: Error | undefined;
+  kill(signal?: string): boolean {
+    if (this.killThrows) throw new Error('kill EPERM');
+    this.killed.push(signal);
+    return true;
+  }
+
   /** What the supervisor writes: the shell reads it for as long as the supervisor lives. */
   readonly stdout = new EventEmitter();
   readonly stdin = Object.assign(new EventEmitter(), {
@@ -518,13 +527,14 @@ describe('startServer: stop', () => {
     await flush();
     expect(w.child.written).toEqual(['stop\n']);
     expect(ready.error).toMatchObject({ reason: 'stopped' });
-    expect(w.clock.pending).toBe(0);
-    // The supervisor takes its time to stop in order; stop() waits for it, with no force.
+    // The supervisor takes its time to stop in order; stop() waits for it, with no force until its bound (below): the only timer left is that bound.
+    expect(w.clock.pending).toBe(1);
     expect(stopped.done).toBe(false);
     w.child.exit(0);
     await flush();
     expect(stopped).toMatchObject({ done: true, value: 0 });
     expect(await handle.exited).toBe(0);
+    expect(w.clock.pending).toBe(0);
   });
 
   it('a supervisor that ends with its own stop code while a stop was asked is still "stopped", not a failed start', async () => {
@@ -590,6 +600,121 @@ describe('startServer: stop', () => {
     w.child.exit(1);
     expect(await handle.exited).toBe(1);
     expect(w.clock.pending).toBe(0);
+  });
+});
+
+describe('startServer: the bound of the wait for a stop', () => {
+  it("is the supervisor's own bound (the kill delay and the margin of scripts/start.mjs) and a margin, and stands before the 90 s of `AIM.exe --quit`", () => {
+    const start = readFileSync(new URL('../../../scripts/start.mjs', import.meta.url), 'utf8');
+    const killDelay = /ms\('AIM_START_KILL_AFTER_MS', (\d[\d_]*)\)/.exec(start)?.[1];
+    const margin = /export const STOP_BOUND_MARGIN_MS = (\d[\d_]*);/.exec(start)?.[1];
+    expect(SUPERVISOR_STOP_BOUND_MS).toBe(Number(killDelay?.replaceAll('_', '')) + Number(margin?.replaceAll('_', '')));
+    expect(SUPERVISOR_STOP_BOUND_MS).toBe(43_000);
+    expect(STOP_WAIT_MS).toBe(SUPERVISOR_STOP_BOUND_MS + STOP_WAIT_MARGIN_MS);
+    expect(STOP_WAIT_MARGIN_MS).toBeGreaterThanOrEqual(5000);
+    expect(STOP_WAIT_MS).toBeLessThan(90_000);
+  });
+
+  it('does not end the supervisor before the bound: it waits for it as long as the bound allows, and writes one stop line', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    await flush();
+    const stopped = track(handle.stop());
+    w.clock.advance(STOP_WAIT_MS - 1);
+    await flush();
+    expect(w.child.killed).toEqual([]);
+    expect(stopped.done).toBe(false);
+    expect(w.child.written).toEqual(['stop\n']);
+  });
+
+  it('ends it by its handle once the bound has run out, says so in its log, and the stop then ends with its exit', async () => {
+    const notes: string[] = [];
+    const w = world({ note: (text) => notes.push(text) });
+    const handle = startServer(w.deps);
+    await flush();
+    const stopped = track(handle.stop());
+    w.clock.advance(STOP_WAIT_MS);
+    await flush();
+    expect(w.child.killed).toEqual(['SIGKILL']);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain(`${STOP_WAIT_MS} ms`);
+    expect(notes[0]).toContain('by its handle');
+    expect(stopped.done).toBe(false);
+    w.child.exit(1);
+    await flush();
+    expect(stopped).toMatchObject({ done: true, value: 1 });
+    expect(w.clock.pending).toBe(0);
+  });
+
+  it('ends it once, however long the exit takes and however often stop is asked', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    await flush();
+    void handle.stop();
+    void handle.stop();
+    w.clock.advance(STOP_WAIT_MS * 3);
+    await flush();
+    void handle.stop();
+    w.clock.advance(STOP_WAIT_MS * 3);
+    await flush();
+    expect(w.child.killed).toEqual(['SIGKILL']);
+  });
+
+  it('is disarmed by a normal exit: nothing is ended and no timer is left', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    await flush();
+    const stopped = track(handle.stop());
+    w.clock.advance(10_000);
+    w.child.exit(0);
+    await flush();
+    expect(stopped).toMatchObject({ done: true, value: 0 });
+    expect(w.clock.pending).toBe(0);
+    w.clock.advance(STOP_WAIT_MS * 2);
+    await flush();
+    expect(w.child.killed).toEqual([]);
+  });
+
+  it('is not armed for a supervisor that has ended already, or one that never started', async () => {
+    const ended = world();
+    const handle = startServer(ended.deps);
+    await flush();
+    ended.child.exit(0);
+    await flush();
+    await handle.stop();
+    expect(ended.clock.pending).toBe(0);
+    const never = world({
+      spawn: () => {
+        throw new Error('spawn ENOENT');
+      },
+    });
+    await startServer(never.deps).stop();
+    expect(never.clock.pending).toBe(0);
+  });
+
+  it('a kill that throws (the supervisor went between the check and the kill) is not an error of the shell', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    await flush();
+    void handle.stop();
+    w.child.killThrows = true;
+    w.clock.advance(STOP_WAIT_MS);
+    await flush();
+    expect(w.child.killed).toEqual([]);
+    w.child.exit(1);
+    expect(await handle.exited).toBe(1);
+  });
+
+  it('without a note the line goes to the log as an error, so it is never silent', async () => {
+    const logged: unknown[] = [];
+    const w = world({ log: (error) => logged.push(error) });
+    const handle = startServer(w.deps);
+    await flush();
+    void handle.stop();
+    w.clock.advance(STOP_WAIT_MARGIN_MS + SUPERVISOR_STOP_BOUND_MS);
+    await flush();
+    expect(logged).toHaveLength(1);
+    expect(String(logged[0])).toContain('by its handle');
   });
 });
 

@@ -356,8 +356,8 @@ export function childSpawnOptions({ cwd, link = false, watch = false, logFd, rol
 /**
  * How long after the kill delay a supervisor under a parent may still be alive once a stop has begun: the margin of its own bound (`stopBoundMs` of `createSupervisor`).
  * The bound is `killAfterMs` (38 s by default) plus this: 43 s. It stands before the 90 s that `AIM.exe --quit` waits for the running app (apps/desktop/src/quit-request.ts
- * `QUIT_WAIT_MS`), so a supervisor that cannot end its children is gone before the installer gives up; the shell itself waits for the supervisor's exit without a bound
- * (apps/desktop/src/server.ts `stop`) and relies on this one. The bound counts from the FIRST stop (`beginStop`), and the kill delay from when the worker and the web are signalled, which
+ * `QUIT_WAIT_MS`), so a supervisor that cannot end its children is gone before the installer gives up; the shell waits for the supervisor's exit this long and a margin of 7 s (50 s)
+ * and then ends it by its handle (apps/desktop/src/server.ts `stop`: `SUPERVISOR_STOP_BOUND_MS` is pinned to this number by `server.test.ts`). The bound counts from the FIRST stop (`beginStop`), and the kill delay from when the worker and the web are signalled, which
  * is up to `DOOR_END_BOUND_MS` (3 s) later when a door has to be waited for: between the kill delay running out and the bound there are at least this margin less `DOOR_END_BOUND_MS`, 2 s.
  */
 export const STOP_BOUND_MARGIN_MS = 5000;
