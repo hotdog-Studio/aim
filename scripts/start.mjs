@@ -1161,10 +1161,13 @@ export function createSupervisor({
 
   /**
    * win32: the worker is asked to stop through its route. A worker that is not up yet (`workerNotUp`) is asked again every `askPollMs` until it answers, so an early close stops it in
-   * order as soon as its token is there; if it has not answered within `askWaitMs` it is ended by its handle at once, not after the kill delay. That is safe at this point: before
-   * its token the worker has taken `aim.lock` (the next start finds a dead holder and takes over), joined the helper's job (what it started is ended with it), opened the database and applied
-   * the migrations (each in a transaction, and the file is a write-ahead log: a hard end leaves the last committed state) and run its recovery (which only ever re-does the same clean-up
-   * at the next start); it has no job running and no copy under way. Any other failure of the request is logged and the kill delay stays the only force, as it was.
+   * order as soon as its token is there (or, with a token left by an earlier run, as soon as it listens); if it has not answered within `askWaitMs` it is ended by its handle at
+   * once, not after the kill delay. What that hard end can meet: before it answers the worker has taken `aim.lock` (the next start finds a dead holder and takes over; the lock's
+   * pipe is gone with the process), joined the helper's job (what it started is ended with it), opened the database and applied the migrations (each in a transaction, and the
+   * file is a write-ahead log: a hard end leaves the last committed state) and run its recovery (which only ever re-does the same clean-up at the next start). It may also have
+   * queued a job in the moments before it listens: a card that is plugged starts its import as soon as the sources are polled, which is just before `listen`. Such a job is cut
+   * like any other hard end, recovered as interrupted at the next start, and its `.part` copies are swept then; nothing is lost that the next start does not put right. Any
+   * other failure of the request is logged and the kill delay stays the only force, as it was.
    */
   function stopWindows(signal) {
     if (stopping) return;
