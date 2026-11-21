@@ -144,3 +144,22 @@ export const STOPPING_UNASKED_DETAIL = 'AIM is ending and finishing what it is d
  */
 export const WEB_ENDED_TEXT =
   "AIM's web part stopped, so AIM is being ended in order. Close this window or quit AIM from the tray, then start it again. An import that was running is being ended and is recorded as failed (interrupted); the files already copied stay copied. The next time AIM starts, a card or camera that is still plugged in imports again if automatic import is on, and skips the files already imported; otherwise start the import yourself.";
+
+// ── AIM's web port is taken (design 6.7, R1328) ───────────────────────────────────────────────────────────────────────────────────
+
+/** The longest program name the page shows: what the system says a program is called is not the shell's to trust to any length. */
+const MAX_PROGRAM_NAME = 64;
+
+/**
+ * What the failed page says when the web could not take its port because another program holds it (and the holder is not a leftover AIM of the user's own, which is
+ * ended instead): the port, the program when the system named it (`name`, process `pid`), and what the person can do: close it, or change `webPort` in `settingsFile`, the full path of the desktop.json this shell reads (the page's Settings cannot change the port, design 6.2). The reason replaces `WEB_ENDED_TEXT` only in this
+ * case; the log's last lines stay below it. Shown as text, so a name is cut short and stripped of control characters, nothing more.
+ */
+export function portTakenText(port: number, settingsFile: string, holders: readonly { pid: number; name?: string }[] | undefined): string {
+  const named = (holders ?? []).flatMap(({ pid, name }) => {
+    const shown = (name ?? '').replaceAll(/\p{Cc}/gu, '').slice(0, MAX_PROGRAM_NAME).trim();
+    return shown === '' ? [] : [`${shown}, process ${pid}`];
+  });
+  const who = named.length === 0 ? '' : ` (${named.join('; ')})`;
+  return `Another program is using port ${port}, which AIM needs${who}. Close that program, or give AIM another web port: change webPort in ${settingsFile}, then start AIM again.`;
+}

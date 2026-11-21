@@ -107,3 +107,34 @@ describe('the words of the switch for other devices (design 6.7)', () => {
     expect(t.STOPPING_UNASKED_DETAIL).toContain('ended in order');
   });
 });
+
+const FILE = String.raw`C:\Users\anna\AppData\Local\AIM\desktop.json`;
+
+describe('portTakenText (the failed page when another program holds AIM\'s web port, R1328)', () => {
+  it('names the port, the program when it is known, and what to do: close it, or change webPort in the settings file, whose full path it gives', async () => {
+    const { portTakenText } = await import('./texts.ts');
+    expect(portTakenText(8000, FILE, [{ pid: 1234, name: 'python.exe' }])).toBe(
+      `Another program is using port 8000, which AIM needs (python.exe, process 1234). Close that program, or give AIM another web port: change webPort in ${FILE}, then start AIM again.`,
+    );
+  });
+
+  it('names the port only when no program can be named', async () => {
+    const { portTakenText } = await import('./texts.ts');
+    const only = `Another program is using port 8000, which AIM needs. Close that program, or give AIM another web port: change webPort in ${FILE}, then start AIM again.`;
+    expect(portTakenText(8000, FILE, undefined)).toBe(only);
+    expect(portTakenText(8000, FILE, [])).toBe(only);
+    expect(portTakenText(8000, FILE, [{ pid: 7 }])).toBe(only);
+  });
+
+  it('lists every program that is named, and leaves out one that is not', async () => {
+    const { portTakenText } = await import('./texts.ts');
+    expect(portTakenText(8000, FILE, [{ pid: 1, name: 'a.exe' }, { pid: 2 }, { pid: 3, name: 'b.exe' }])).toContain('(a.exe, process 1; b.exe, process 3)');
+  });
+
+  it('shows a name as plain text: control characters are dropped and a long name is cut', async () => {
+    const { portTakenText } = await import('./texts.ts');
+    const text = portTakenText(8000, FILE, [{ pid: 5, name: `x\u0000\u001b[31m${'y'.repeat(200)}` }]);
+    expect(text).not.toMatch(/\p{Cc}/u);
+    expect(text.length).toBeLessThan(300);
+  });
+});
