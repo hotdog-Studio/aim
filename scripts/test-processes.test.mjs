@@ -8,7 +8,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CIM_UTC_TICKS } from './start.mjs';
-import { ANNOUNCE_SOURCE, createdAt, goneWithin, isPid, isRunningPosix, knownAlive, knownAliveWhenWritten, parseReadyJson, parseReadyPid, parseReadyPort, READ_TIMEOUT_MS, readReady, readScript, readWindows, readyJson, readyPid, readyPort, stillOurs } from './test-processes.mjs';
+import { ANNOUNCE_SOURCE, createdAt, goneWithin, isPid, isRunningPosix, knownAlive, knownAliveWhenWritten, parseReadyJson, parseReadyObject, parseReadyPid, parseReadyPort, READ_TIMEOUT_MS, readReady, readScript, readWindows, readyJson, readyObject, readyPid, readyPort, stillOurs } from './test-processes.mjs';
 
 /** A Windows reader over a table: the creation time (ms) each pid has "now". */
 const table = (rows) => ({ platform: 'win32', read: async () => Object.entries(rows).map(([pid, ms]) => `${pid} ${ms}`).join('\r\n') });
@@ -330,6 +330,16 @@ describe('readyJson: the object a ready file holds as JSON, once it is whole and
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('readyObject waits for a whole JSON object: a file that is created and not yet written, or cut short, is not one', async () => {
+    const answers = ['', '{"names":["A",', 'null', '[]', '3', '{"names":["A"],"argv":[]}'];
+    let at = 0;
+    const seams = { every: 1, read: async () => answers[at++], wait: async () => undefined, clock: () => 0 };
+    assert.deepEqual(await readyObject('d.env', 5000, seams), { names: ['A'], argv: [] });
+    assert.equal(at, 6);
+    assert.deepEqual(parseReadyObject('{}'), {});
+    for (const text of ['', ' ', '{', 'null', '[]', '"x"', '3']) assert.equal(parseReadyObject(text), undefined, text);
   });
 
   it('readyPort waits for a whole port: an empty file, 0 and a number over 65535 are not one', async () => {

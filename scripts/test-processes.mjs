@@ -149,6 +149,16 @@ export function parseReadyJson(text) {
   }
 }
 
+/** A stand-in's file that holds one JSON object (its environment, its arguments): the parsed object once its text is whole JSON. `undefined` for anything else (an empty file, a partial write, `null`, an array, a bare value). */
+export function parseReadyObject(text) {
+  try {
+    const value = JSON.parse(text);
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Asks for `file` again, every `every` ms, until `accept(its text)` answers something other than `undefined`, and hands that back; when `ms` have passed (the last
  * answer is taken after the deadline) it throws naming the file and what it held. A file that does not exist yet, or exists and is empty (a stand-in creates it and
@@ -176,6 +186,9 @@ export const readyPid = (file, ms, seams) => readReady(file, parseReadyPid, ms, 
 
 /** The object a stand-in wrote as JSON to its ready file, once it is whole and has a pid (`readReady` with `parseReadyJson`); any further fields (`cwd`, `env`, `grandchild`) come with it. */
 export const readyJson = (file, ms, seams) => readReady(file, parseReadyJson, ms, seams);
+
+/** The object a stand-in wrote as JSON to a file that carries no pid (`readReady` with `parseReadyObject`), once it is whole: a stand-in's `.env` file, which a test must not parse while the stand-in is still writing it. */
+export const readyObject = (file, ms, seams) => readReady(file, parseReadyObject, ms, seams);
 
 /** The port a stand-in wrote to its `.port` file (`readReady` with `parseReadyPort`): only a whole number from 1 to 65535, never the `0` of a file that is created and not yet written. */
 export const readyPort = (file, ms, seams) => readReady(file, parseReadyPort, ms, seams);

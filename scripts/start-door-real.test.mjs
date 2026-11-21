@@ -5,13 +5,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { ANNOUNCE_SOURCE, readReady, readyObject, readyPort } from './test-processes.mjs';
 
 const START = join(import.meta.dirname, 'start.mjs');
 
@@ -22,6 +23,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [cfg, marker] = process.argv.slice(2);
 const token = 'fake-token';
 process.stdout.on('error', () => {});
@@ -37,7 +39,7 @@ let stopped = false;
 const stop = async () => {
   if (stopped) return;
   stopped = true;
-  writeFileSync(marker + '.doorUpAtStop', String(await doorAnswers()));
+  announce(marker + '.doorUpAtStop', String(await doorAnswers()));
   // A test holds the worker in its stop (like a worker finishing an import) until it removes this file.
   while (existsSync(marker + '.hold')) await new Promise((resolve) => setTimeout(resolve, 20));
   writeFileSync(marker + '.stopping', '1');
@@ -69,11 +71,12 @@ setInterval(() => {
 const FAKE_WEB = `
 import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [marker] = process.argv.slice(2);
 process.stdout.on('error', () => {});
 process.stderr.on('error', () => {});
 appendFileSync(marker + '.log', process.pid + '\\n');
-writeFileSync(marker + '.env', JSON.stringify({ secret: process.env.AIM_DESKTOP_SECRET ?? null, hostname: process.env.HOSTNAME ?? null, port: process.env.PORT ?? null }));
+announce(marker + '.env', JSON.stringify({ secret: process.env.AIM_DESKTOP_SECRET ?? null, hostname: process.env.HOSTNAME ?? null, port: process.env.PORT ?? null }));
 process.on('SIGTERM', () => process.exit(143));
 console.log('the stand-in web writes to its standard output too');
 writeFileSync(marker + '.ready', String(process.pid));
@@ -89,11 +92,12 @@ const FAKE_DOOR = `
 import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [marker] = process.argv.slice(2);
 process.stderr.on('error', () => {});
 process.stdout.on('error', () => {});
 appendFileSync(marker + '.log', process.pid + '\\n');
-writeFileSync(marker + '.env', JSON.stringify({
+announce(marker + '.env', JSON.stringify({
   AIM_DOOR_PORT: process.env.AIM_DOOR_PORT ?? null,
   AIM_DESKTOP_SECRET: process.env.AIM_DESKTOP_SECRET ?? null,
   AIM_PARENT_WATCH: process.env.AIM_PARENT_WATCH ?? null,
@@ -106,7 +110,7 @@ console.error('the door stand-in writes to its standard error');
 const server = createServer((socket) => { socket.on('error', () => {}); socket.end(); });
 server.on('error', () => {});
 server.listen(0, '127.0.0.1', () => {
-  writeFileSync(join(dirname(marker), 'd.port'), String(server.address().port));
+  announce(join(dirname(marker), 'd.port'), String(server.address().port));
   process.stdout.write(JSON.stringify({ held: [{ address: '10.0.0.5', family: 4, interface: 'eth0' }], failed: [], port: Number(process.env.AIM_DOOR_PORT) }) + '\\n');
 });
 setInterval(() => {
@@ -205,10 +209,13 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     return sup;
   };
   const doorStarts = () => (existsSync(join(dir, 'd.log')) ? readFileSync(join(dir, 'd.log'), 'utf8').trim().split('\n').length : 0);
+  /** What the worker stand-in found at its stop (`true` or `false`), once it has written it: waited for by its content, not by the file's existence. */
+  const doorUpAtStop = () => readReady(join(dir, 'w.doorUpAtStop'), (text) => (text === 'true' || text === 'false' ? text : undefined));
   const doorAnswers = async () => {
     if (!existsSync(join(dir, 'd.port'))) return false;
+    const at = await readyPort(join(dir, 'd.port'));
     return new Promise((resolve) => {
-      const socket = connect(Number(readFileSync(join(dir, 'd.port'), 'utf8')), '127.0.0.1');
+      const socket = connect(at, '127.0.0.1');
       socket.on('connect', () => {
         socket.destroy();
         resolve(true);
@@ -235,13 +242,12 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
   it('the door gets the web\'s port in its environment and nothing in its arguments, and not the window\'s secret; the web keeps it', { timeout: 30_000 }, async () => {
     const sup = await ready(startSupervisor());
     sup.child.stdin.write('lan on\n');
-    await until(() => existsSync(join(dir, 'd.env')), 'the door');
-    const env = JSON.parse(await readFile(join(dir, 'd.env'), 'utf8'));
+    const env = await readyObject(join(dir, 'd.env'));
     assert.equal(env.AIM_DOOR_PORT, String(webPort));
     assert.equal(env.AIM_DESKTOP_SECRET, null);
     assert.deepEqual(env.argv, [join(dir, 'd')], 'only what the test seam gave (the real command has the script and nothing else)');
     assert.equal(env.AIM_PARENT_WATCH, '1', 'on Windows too: the door ends itself when its standard input ends');
-    assert.equal(JSON.parse(await readFile(join(dir, 'web.env'), 'utf8')).secret, 'the-window-secret');
+    assert.equal((await readyObject(join(dir, 'web.env'))).secret, 'the-window-secret');
     sup.child.stdin.write('stop\n');
     assert.equal((await sup.exited).code, 0);
   });
@@ -251,8 +257,7 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
       startSupervisor({ AIM_PASSWORD: 'a-password', RCLONE_CONFIG_PASS: 'rclone-pass', AIM_USERNAME: 'admin', AIM_WORKER_TOKEN: 'tok', SOME_API_KEY: 'key' }),
     );
     sup.child.stdin.write('lan on\n');
-    await until(() => existsSync(join(dir, 'd.env')), 'the door');
-    const { names } = JSON.parse(await readFile(join(dir, 'd.env'), 'utf8'));
+    const { names } = await readyObject(join(dir, 'd.env'));
     const lower = names.map((n) => n.toLowerCase());
     for (const secret of ['aim_password', 'rclone_config_pass', 'aim_username', 'aim_worker_token', 'some_api_key', 'aim_desktop_secret', 'aim_start_cmds', 'aim_start_door_cmd', 'aim_config_dir', 'aim_parent_link', 'aim_worker_url', 'port', 'hostname', 'aim_log_file']) {
       assert.equal(lower.includes(secret), false, `${secret} reached the door`);
@@ -391,8 +396,7 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     await until(() => sup.stdout().includes('@aim {"type":"web","state":"ended"}\n'), 'the web-ended line');
     assert.equal(sup.child.exitCode, null, 'the supervisor is still winding down: the worker is held in its stop');
     assert.ok(sup.statuses().findIndex((s) => s.type === 'web') > sup.statuses().findIndex((s) => s.state === 'on'));
-    await until(() => existsSync(join(dir, 'w.doorUpAtStop')), 'the worker to be in its stop');
-    assert.equal(readFileSync(join(dir, 'w.doorUpAtStop'), 'utf8'), 'false', 'the door was gone before the worker was stopped');
+    assert.equal(await doorUpAtStop(), 'false', 'the door was gone before the worker was stopped');
     assert.equal(sup.child.exitCode, null);
     await rm(join(dir, 'w.hold'));
     const result = await sup.exited;
