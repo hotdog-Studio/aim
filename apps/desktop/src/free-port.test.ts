@@ -29,6 +29,13 @@ function hold(host: string | undefined, port = 0): Promise<number> {
   });
 }
 
+/** Whether this host can listen on the IPv6 loopback address (a container or a CI host may have none: the bind then says EADDRNOTAVAIL). */
+const HAS_IPV6_LOOPBACK = await new Promise<boolean>((resolve) => {
+  const probe = net.createServer();
+  probe.once('error', () => resolve(false));
+  probe.listen({ port: 0, host: '::1' }, () => probe.close(() => resolve(true)));
+});
+
 /** A port nobody holds right now: one that was just held and let go. */
 async function unusedPort(): Promise<number> {
   const server = net.createServer();
@@ -148,10 +155,14 @@ describe('isPortFree with real sockets', () => {
     await expect(isPortFree(port)).resolves.toBe(false);
   }, 5000);
 
-  it("is true while a program listens only on an IPv6 address: AIM's web binds 127.0.0.1 and starts beside it", async () => {
-    const port = await hold('::1');
-    await expect(isPortFree(port)).resolves.toBe(true);
-  }, 5000);
+  it.skipIf(!HAS_IPV6_LOOPBACK)(
+    "is true while a program listens only on ::1 (skipped on a host with no IPv6 loopback): AIM's web binds 127.0.0.1 and starts beside it",
+    async () => {
+      const port = await hold('::1');
+      await expect(isPortFree(port)).resolves.toBe(true);
+    },
+    5000,
+  );
 
   it('is true again once the holder lets go (the check itself holds nothing)', async () => {
     const port = await unusedPort();
