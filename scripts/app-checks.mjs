@@ -256,9 +256,9 @@ function oneProcessProblems(entry, seen, appDir, holders, roles) {
  * must get no request that carries the header and no page request (a request for the proof MAY reach it: the challenge carries a nonce and no secret, and whether the proof or the web's end comes first is a race, which both end on the same page), it must
  * still be listening afterwards (AIM never ends a program that is not its own leftover), the window must have ended on the failed page that names the port and the program
  * (never the app's page), and that page must have been read. `requests` is what the impostor received, `{ method, url, header: boolean }` each; `holder` is
- * `settingsFile` is the full path of the desktop.json the shell reads (the page says to change webPort in it), `{ pid, name }` of the program the impostor runs in; `listening` is whether it still listens; `report` is the shell's file.
+ * `{ pid, name }` of the program the impostor runs in; `listening` is whether it still listens; `report` is the shell's file.
  */
-export function impostorProblems({ report, requests, port, settingsFile, holder, listening }) {
+export function impostorProblems({ report, requests, port, holder, listening }) {
   const problems = [];
   const seenHeader = requests.filter((r) => r.header);
   need(problems, seenHeader.length === 0, 'requests the impostor received that carry the header', 'none', json(seenHeader.map((r) => `${r.method} ${r.url}`)));
@@ -270,7 +270,7 @@ export function impostorProblems({ report, requests, port, settingsFile, holder,
   // The window may show several failed pages in quick succession (the web's end, then who holds the port): the one it ends on is judged, and it must have been read.
   const failed = report.loads.findLast((url) => url.includes('failed.html'));
   const reason = failed === undefined ? undefined : new URL(failed).searchParams.get('reason');
-  const expected = portTakenText(port, settingsFile, [holder]);
+  const expected = portTakenText(port, [holder]);
   need(problems, reason === expected, 'the failed page\'s reason', json(expected), json(reason ?? 'no failed page'));
   need(problems, report.shellPages.every((p) => p.bridge === 'undefined'), 'window.aimDesktop on the shell\'s own pages, the failed page included', 'undefined on each', json(report.shellPages.map((p) => p.bridge)));
   const shown = report.shellPages.findLast((p) => p.url === failed)?.shown;

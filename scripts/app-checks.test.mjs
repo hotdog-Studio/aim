@@ -316,12 +316,11 @@ describe('processProblems', () => {
 
 describe('impostorProblems', () => {
   const HOLDER = { pid: 4242, name: 'node.exe' };
-  const SETTINGS = String.raw`C:\ws\desktop.json`;
-  const REASON = portTakenText(8123, SETTINGS, [HOLDER]);
+  const REASON = portTakenText(8123, [HOLDER]);
   const failedPage = `file:///C:/x/failed.html?heading=AIM+could+not+start&reason=${encodeURIComponent(REASON)}&log=`;
   const report = () => ({ loads: ['file:///C:/x/starting.html?heading=Starting', failedPage], shellPages: [{ url: 'x', bridge: 'undefined', shown: 'Starting AIM…' }, { url: failedPage, bridge: 'undefined', shown: `AIM could not start\n${REASON}` }] });
   const asked = [{ method: 'GET', url: '/api/health', header: false }];
-  const check = (over = {}) => impostorProblems({ report: report(), requests: asked, port: 8123, settingsFile: SETTINGS, holder: HOLDER, listening: true, ...over });
+  const check = (over = {}) => impostorProblems({ report: report(), requests: asked, port: 8123, holder: HOLDER, listening: true, ...over });
 
   it('has nothing to say when the impostor got no header and no page (a proof request is allowed), still listens, and the window ends on the failed page that names the port and the program', () => {
     assert.deepEqual(check(), []);

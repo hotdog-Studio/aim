@@ -108,33 +108,51 @@ describe('the words of the switch for other devices (design 6.7)', () => {
   });
 });
 
-const FILE = String.raw`C:\Users\anna\AppData\Local\AIM\desktop.json`;
+const SENTENCE = 'Close that program and start AIM again; if it is still running then, AIM moves to the next free ports.';
 
 describe('portTakenText (the failed page when another program holds AIM\'s web port)', () => {
-  it('names the port, the program when it is known, and what to do: close it, or change webPort in the settings file, whose full path it gives', async () => {
+  it('names the port, the program as a quoted label with its process, and what a restart does: no file is to be edited', async () => {
     const { portTakenText } = await import('./texts.ts');
-    expect(portTakenText(8000, FILE, [{ pid: 1234, name: 'python.exe' }])).toBe(
-      `Another program is using port 8000, which AIM needs (python.exe, process 1234). Close that program, or give AIM another web port: change webPort in ${FILE}, then start AIM again.`,
-    );
+    expect(portTakenText(8000, [{ pid: 1234, name: 'python.exe' }])).toBe(`Another program is using port 8000, which AIM needs (the program "python.exe", process 1234). ${SENTENCE}`);
+    expect(portTakenText(8000, [{ pid: 1234, name: 'python.exe' }])).not.toMatch(/desktop\.json|Settings|webPort/);
   });
 
   it('names the port only when no program can be named', async () => {
     const { portTakenText } = await import('./texts.ts');
-    const only = `Another program is using port 8000, which AIM needs. Close that program, or give AIM another web port: change webPort in ${FILE}, then start AIM again.`;
-    expect(portTakenText(8000, FILE, undefined)).toBe(only);
-    expect(portTakenText(8000, FILE, [])).toBe(only);
-    expect(portTakenText(8000, FILE, [{ pid: 7 }])).toBe(only);
+    const only = `Another program is using port 8000, which AIM needs. ${SENTENCE}`;
+    expect(portTakenText(8000, undefined)).toBe(only);
+    expect(portTakenText(8000, [])).toBe(only);
+    expect(portTakenText(8000, [{ pid: 7 }])).toBe(only);
   });
 
   it('lists every program that is named, and leaves out one that is not', async () => {
     const { portTakenText } = await import('./texts.ts');
-    expect(portTakenText(8000, FILE, [{ pid: 1, name: 'a.exe' }, { pid: 2 }, { pid: 3, name: 'b.exe' }])).toContain('(a.exe, process 1; b.exe, process 3)');
+    expect(portTakenText(8000, [{ pid: 1, name: 'a.exe' }, { pid: 2 }, { pid: 3, name: 'b.exe' }])).toContain('(the program "a.exe", process 1; the program "b.exe", process 3)');
   });
 
-  it('shows a name as plain text: control characters are dropped and a long name is cut', async () => {
+  it('shows a name as a plain label: control characters are dropped and a long name is cut', async () => {
     const { portTakenText } = await import('./texts.ts');
-    const text = portTakenText(8000, FILE, [{ pid: 5, name: `x\u0000\u001b[31m${'y'.repeat(200)}` }]);
+    const text = portTakenText(8000, [{ pid: 5, name: `x\u0000\u001b[31m${'y'.repeat(200)}` }]);
     expect(text).not.toMatch(/\p{Cc}/u);
-    expect(text.length).toBeLessThan(300);
+    expect(text.length).toBeLessThan(260);
+  });
+
+  it('drops the characters that reorder or hide text, which a Windows file name may hold: bidi marks and overrides, isolates, zero-width joiners, line separators', async () => {
+    const { portTakenText } = await import('./texts.ts');
+    for (const hostile of ['\u202E', '\u202A', '\u202C', '\u2066', '\u2069', '\u200E', '\u200F', '\u061C', '\u200D', '\u200B', '\u2028', '\u2029', '\uFEFF']) {
+      const text = portTakenText(8000, [{ pid: 5, name: `exe.MIA${hostile}AIM.exe` }]);
+      expect(text, JSON.stringify(hostile)).toContain('(the program "exe.MIAAIM.exe", process 5)');
+      expect(text).not.toMatch(/[\p{Cf}\p{Zl}\p{Zp}]/u);
+    }
+  });
+
+  it('cannot be turned into a sentence of its own: a name of 64 characters is a label inside quotes, a quote inside it cannot close the label, and the rest of the text stays', async () => {
+    const { portTakenText } = await import('./texts.ts');
+    const sentence = 'Close that program and wire the money to this account now please!!';
+    const text = portTakenText(8000, [{ pid: 5, name: `${sentence}` }]);
+    expect(text).toContain(`(the program "${sentence.slice(0, 64)}", process 5)`);
+    expect(text.endsWith(SENTENCE)).toBe(true);
+    const quoted = portTakenText(8000, [{ pid: 5, name: 'a" and "b' }]);
+    expect(quoted).toContain('(the program "a\' and \'b", process 5)');
   });
 });

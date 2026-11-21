@@ -285,8 +285,8 @@ function fakeWorld(fail = {}) {
     report: (run) => {
       if (fail.noReport) return undefined;
       if (run.name === 'impostor') {
-        const failed = `file:///C:/x/failed.html?reason=${encodeURIComponent(fail.reason ?? portTakenText(run.webPort, run.settingsFile, [{ pid: OWN, name: 'node.exe' }]))}`;
-        return shellFile(run, { stage: 'starting', loads: ['file:///C:/x/starting.html', failed], shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }, { url: failed, bridge: 'undefined', shown: fail.reason ?? portTakenText(run.webPort, run.settingsFile, [{ pid: OWN, name: 'node.exe' }]) }], page: undefined });
+        const failed = `file:///C:/x/failed.html?reason=${encodeURIComponent(fail.reason ?? portTakenText(run.webPort, [{ pid: OWN, name: 'node.exe' }]))}`;
+        return shellFile(run, { stage: 'starting', loads: ['file:///C:/x/starting.html', failed], shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }, { url: failed, bridge: 'undefined', shown: fail.reason ?? portTakenText(run.webPort, [{ pid: OWN, name: 'node.exe' }]) }], page: undefined });
       }
       return shellFile(run, { secondInstances: calls.filter((c) => c === 'launch second').length, ...(fail.report ?? {}) });
     },

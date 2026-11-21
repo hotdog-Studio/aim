@@ -392,7 +392,7 @@ export function createShell(deps: ShellDeps): Shell {
   async function showPortTaken(port: number, holders: readonly PortHolder[] | undefined): Promise<void> {
     failedHeading = FAILED_HEADING;
     traySide.refresh();
-    await present(FAILED_HEADING, portTakenText(port, deps.paths.settingsFile, holders));
+    await present(FAILED_HEADING, portTakenText(port, holders));
   }
 
   /** True when the port is free, looked at every `PORT_FREE_POLL_MS` for at most `PORT_FREE_WAIT_MS`. */

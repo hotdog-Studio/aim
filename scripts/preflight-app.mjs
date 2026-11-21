@@ -504,7 +504,7 @@ export async function runApp(deps) {
     const placed = await d.placeImpostor(run);
     check(placed, `impostor run: expected an impostor to take port ${run.webPort} after the shell's free check and before the web, observed that the web held it first (or the supervisor never started)`);
     const holder = { pid: d.ownPid, name: d.ownName };
-    const expected = portTakenText(run.webPort, run.settingsFile, [holder]);
+    const expected = portTakenText(run.webPort, [holder]);
     const seen = { report: undefined };
     let redirected = false;
     const reached = await poll(async () => {
@@ -517,7 +517,7 @@ export async function runApp(deps) {
     }, LIMITS.failedPageMs);
     check(proc.result === undefined, `impostor run: expected the app to keep running with its failed page, observed ${json(proc.result)}`);
     check(reached && seen.report !== undefined, `impostor run: expected the failed page that names the port and the program within ${seconds(LIMITS.failedPageMs)}, observed ${stageOf(seen.report)}`);
-    demand('the impostor', impostorProblems({ report: seen.report, requests: d.impostorRequests(), port: run.webPort, settingsFile: run.settingsFile, holder, listening: d.impostorListening() }));
+    demand('the impostor', impostorProblems({ report: seen.report, requests: d.impostorRequests(), port: run.webPort, holder, listening: d.impostorListening() }));
     const asked = d.impostorRequests();
     const kinds = `${asked.filter((r) => r.url.startsWith('/api/health')).length} health, ${asked.filter((r) => r.url.startsWith('/api/desktop/proof')).length} proof`;
     d.log(`preflight:app: impostor run: the impostor on port ${run.webPort} got ${d.impostorRequests().length} requests, none with the header and no page (${kinds}), and was not ended; the window shows the failed page that names the port and ${holder.name} (process ${holder.pid})`);

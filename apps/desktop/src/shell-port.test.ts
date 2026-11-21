@@ -54,10 +54,9 @@ describe('a holder that is not AIM\'s own leftover is never ended', () => {
     const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
     await finishFirst();
     expect(holders.find).toHaveBeenCalledWith(8000);
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, [PYTHON]));
-    expect(reasons(h).at(-1)).toBe(`Another program is using port 8000, which AIM needs (python.exe, process 777). Close that program, or give AIM another web port: change webPort in ${h.deps.paths.settingsFile}, then start AIM again.`);
-    expect(h.deps.paths.settingsFile).toMatch(/desktop\.json$/);
-    expect(h.window.showFailure).toHaveBeenLastCalledWith({ heading: FAILED_HEADING, reason: portTakenText(8000, h.deps.paths.settingsFile, [PYTHON]), log: expect.arrayContaining(['Error: listen EADDRINUSE: address already in use 127.0.0.1:8000']) });
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
+    expect(reasons(h).at(-1)).toBe('Another program is using port 8000, which AIM needs (the program "python.exe", process 777). Close that program and start AIM again; if it is still running then, AIM moves to the next free ports.');
+    expect(h.window.showFailure).toHaveBeenLastCalledWith({ heading: FAILED_HEADING, reason: portTakenText(8000, [PYTHON]), log: expect.arrayContaining(['Error: listen EADDRINUSE: address already in use 127.0.0.1:8000']) });
     expect(holders.end).not.toHaveBeenCalled();
     expect(holders.lockHeld).not.toHaveBeenCalled();
     expect(h.deps.askProof).not.toHaveBeenCalled();
@@ -69,14 +68,14 @@ describe('a holder that is not AIM\'s own leftover is never ended', () => {
   it('is named at once, while the supervisor is still ending: the person is not made to wait for the stop', async () => {
     const holders = fakeHolders({ found: [PYTHON], own: false });
     const { h } = await webEndsDuringStart({ portHolders: holders.holders });
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, [PYTHON]));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
   });
 
   it('one foreign holder among two keeps both: nothing is ended, and both are named', async () => {
     const holders = fakeHolders({ found: [LEFTOVER, PYTHON], own: false });
     const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
     await finishFirst();
-    expect(reasons(h).at(-1)).toContain('(node.exe, process 4321; python.exe, process 777)');
+    expect(reasons(h).at(-1)).toContain('(the program "node.exe", process 4321; the program "python.exe", process 777)');
     expect(holders.end).not.toHaveBeenCalled();
   });
 
@@ -84,7 +83,7 @@ describe('a holder that is not AIM\'s own leftover is never ended', () => {
     const holders = fakeHolders({ found: [{ pid: 12 }], own: false });
     const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
     await finishFirst();
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, []));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, []));
     expect(reasons(h).at(-1)).not.toContain('process');
   });
 
@@ -94,7 +93,7 @@ describe('a holder that is not AIM\'s own leftover is never ended', () => {
     await finishFirst();
     expect(holders.lockHeld).toHaveBeenCalledTimes(1);
     expect(holders.end).not.toHaveBeenCalled();
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, [LEFTOVER]));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [LEFTOVER]));
     expect(h.startServer).toHaveBeenCalledTimes(1);
   });
 
@@ -103,7 +102,7 @@ describe('a holder that is not AIM\'s own leftover is never ended', () => {
     const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
     await finishFirst();
     expect(holders.end).toHaveBeenCalledTimes(1);
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, [LEFTOVER]));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [LEFTOVER]));
     expect(h.startServer).toHaveBeenCalledTimes(1);
     expect(h.note).not.toHaveBeenCalled();
   });
@@ -116,7 +115,7 @@ describe('a holder that is not AIM\'s own leftover is never ended', () => {
     h.server.fail(exited70());
     await started;
     await flush();
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, [PYTHON]));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
   });
 });
 
@@ -125,7 +124,7 @@ describe('the generic page stays when the port is not the reason', () => {
     const holders = fakeHolders({ found: [] });
     const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
     await finishFirst();
-    expect(reasons(h)).not.toContain(portTakenText(8000, h.deps.paths.settingsFile, []));
+    expect(reasons(h)).not.toContain(portTakenText(8000, []));
     expect(reasons(h).every((reason) => reason === WEB_ENDED_TEXT)).toBe(true);
     expect(holders.end).not.toHaveBeenCalled();
   });
@@ -209,7 +208,7 @@ describe('a leftover AIM of the user\'s own is ended, and the start goes on once
     expect(holders.end).toHaveBeenCalledTimes(1);
     expect(h.startServer).toHaveBeenCalledTimes(2);
     expect(h.shell.state()).toBe('failed');
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, [LEFTOVER]));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [LEFTOVER]));
   });
 
   it('a port that is still taken after the end is named, with no second start (the wait is bounded)', async () => {
@@ -217,11 +216,11 @@ describe('a leftover AIM of the user\'s own is ended, and the start goes on once
     const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
     vi.mocked(h.deps.isPortFree).mockResolvedValue(false);
     await finishFirst();
-    for (let round = 0; round < 80 && h.shell.state() === 'failed' && reasons(h).at(-1) !== portTakenText(8000, h.deps.paths.settingsFile, [LEFTOVER]); round++) {
+    for (let round = 0; round < 80 && h.shell.state() === 'failed' && reasons(h).at(-1) !== portTakenText(8000, [LEFTOVER]); round++) {
       for (const pause of h.sleeps.splice(0)) pause.end();
       await flush(); // NOSONAR S9382: one pause of the fake clock at a time
     }
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, [LEFTOVER]));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [LEFTOVER]));
     expect(h.startServer).toHaveBeenCalledTimes(1);
   });
 
@@ -230,7 +229,7 @@ describe('a leftover AIM of the user\'s own is ended, and the start goes on once
     const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders, rearmRefused: true });
     await finishFirst();
     expect(h.startServer).toHaveBeenCalledTimes(1);
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, [LEFTOVER]));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [LEFTOVER]));
   });
 
   it('a stop that comes while it waits (the window is closed) ends nothing and starts nothing', async () => {
@@ -250,7 +249,7 @@ describe('off Windows the port is named and nothing is ended', () => {
     const holders = fakeHolders({ unnamed: true });
     const { h, finishFirst } = await webEndsDuringStart({ platform: 'linux', portHolders: holders.holders }, (started) => vi.mocked(started.deps.isPortFree).mockResolvedValue(false));
     await finishFirst();
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, undefined));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, undefined));
     expect(holders.end).not.toHaveBeenCalled();
   });
 
@@ -278,7 +277,7 @@ describe('a start that fails on the proof is looked into the same way (a holder 
     const holders = fakeHolders({ found: [PYTHON], own: false });
     const h = await proofFails({ portHolders: holders.holders });
     expect(h.deps.askProof).toHaveBeenCalledTimes(1);
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, [PYTHON]));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
     expect(reasons(h)).not.toContain(WEB_ENDED_TEXT);
     expect(holders.end).not.toHaveBeenCalled();
     expect(h.startServer).toHaveBeenCalledTimes(1);
@@ -315,7 +314,7 @@ describe('a start that fails on the proof is looked into the same way (a holder 
     await flush();
     expect(holders.end).toHaveBeenCalledTimes(1);
     expect(h.startServer).toHaveBeenCalledTimes(2);
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, [LEFTOVER]));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, [LEFTOVER]));
   });
 
   it('the supervisor\'s own web, which the first look may have seen while it was ending, is not a leftover: when nothing holds the port after the stop, nothing is ended', async () => {
@@ -348,7 +347,7 @@ describe('a start that fails on the proof is looked into the same way (a holder 
     h.server.up();
     await started;
     await flush();
-    expect(reasons(h).at(-1)).toBe(portTakenText(8000, h.deps.paths.settingsFile, undefined));
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, undefined));
     expect(holders.end).not.toHaveBeenCalled();
   });
 

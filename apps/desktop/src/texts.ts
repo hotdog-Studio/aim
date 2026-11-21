@@ -150,16 +150,23 @@ export const WEB_ENDED_TEXT =
 /** The longest program name the page shows: what the system says a program is called is not the shell's to trust to any length. */
 const MAX_PROGRAM_NAME = 64;
 
+/** What the failed page says to do: a restart is what frees the port (an own leftover is ended at the start, anything else is stepped around), so no file is to be edited. */
+const PORT_TAKEN_ADVICE = 'Close that program and start AIM again; if it is still running then, AIM moves to the next free ports.';
+
+/** The characters a name may not carry onto the page: controls, the format characters that reorder or hide text (bidi marks, overrides and isolates, joiners) and the line separators. */
+const UNSAFE_IN_NAME = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
 /**
- * What the failed page says when the web could not take its port because another program holds it (and the holder is not a leftover AIM of the user's own, which is
- * ended instead): the port, the program when the system named it (`name`, process `pid`), and what the person can do: close it, or change `webPort` in `settingsFile`, the full path of the desktop.json this shell reads (the page's Settings cannot change the port, design 6.2). The reason replaces `WEB_ENDED_TEXT` only in this
- * case; the log's last lines stay below it. Shown as text, so a name is cut short and stripped of control characters, nothing more.
+ * What the failed page says when AIM's web port is held by a program that is not a leftover AIM of the user's own (which is ended instead): the port, the program when the
+ * system named it as a quoted label (`name`, process `pid`), and what a restart does. The reason replaces `WEB_ENDED_TEXT` and the old proof text only in this case; the log's
+ * last lines stay below it. A name comes from the system and may be anything a file name can be, so it is shown as a label: stripped of control, format (bidi, joiner) and
+ * separator characters, a quote in it made harmless, cut to 64 characters, and quoted, so it cannot pose as a sentence of its own or turn the rest of the text round.
  */
-export function portTakenText(port: number, settingsFile: string, holders: readonly { pid: number; name?: string }[] | undefined): string {
+export function portTakenText(port: number, holders: readonly { pid: number; name?: string }[] | undefined): string {
   const named = (holders ?? []).flatMap(({ pid, name }) => {
-    const shown = (name ?? '').replaceAll(/\p{Cc}/gu, '').slice(0, MAX_PROGRAM_NAME).trim();
-    return shown === '' ? [] : [`${shown}, process ${pid}`];
+    const shown = [...(name ?? '').replaceAll(UNSAFE_IN_NAME, '').replaceAll('"', "'").trim()].slice(0, MAX_PROGRAM_NAME).join('').trim();
+    return shown === '' ? [] : [`the program "${shown}", process ${pid}`];
   });
   const who = named.length === 0 ? '' : ` (${named.join('; ')})`;
-  return `Another program is using port ${port}, which AIM needs${who}. Close that program, or give AIM another web port: change webPort in ${settingsFile}, then start AIM again.`;
+  return `Another program is using port ${port}, which AIM needs${who}. ${PORT_TAKEN_ADVICE}`;
 }
