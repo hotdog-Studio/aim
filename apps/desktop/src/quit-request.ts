@@ -3,7 +3,8 @@
 //
 // A launch with this argument that finds the single-instance lock taken is, by Electron's own hand-over, a second launch of the running
 // instance, which reads the argument (`shell.secondInstance`) and quits the orderly way, as closing its window does. This launch starts
-// nothing: no server, no window, no settings read or written. It waits until the lock is free and tells the installer with its exit code.
+// nothing: no server, no window, no settings read or written. It waits until the lock is free AND the config folder's lock is free (the server of the run that is
+// ending holds its files, the install folder's among them, until it has let go of the lock) and tells the installer with its exit code.
 export const QUIT_ARGUMENT = '--quit';
 
 /**
@@ -27,6 +28,8 @@ export interface QuitDeps {
   tryLock: () => boolean;
   /** Electron's `app.releaseSingleInstanceLock()`. */
   releaseLock: () => void;
+  /** Whether a live AIM holds the config folder's lock (the port module's `lockIsHeld`): the server of the instance that is quitting, which outlives its window. */
+  configLockHeld: () => Promise<boolean>;
   sleep: (ms: number) => Promise<void>;
   /** The clock, in milliseconds: the bound is elapsed time, so an ask for the lock that itself blocks (it notifies a busy instance) uses up the wait. */
   now: () => number;
@@ -34,21 +37,32 @@ export interface QuitDeps {
 
 /**
  * The exit code of a `--quit` launch: 0 when no AIM is running now (none was, or the one that was has gone), 1 when one is still
- * running after `QUIT_WAIT_MS`. It only asks for the lock; it has no way to end the other instance, and never ends it by force.
+ * running after `QUIT_WAIT_MS`. No AIM is running when BOTH the single-instance lock is free (the shell has gone) AND the config folder's lock is free (the server has gone:
+ * it outlives the window by the supervisor's stop, and holds its files until then, so an installer that ran in that gap would meet open files). It only asks; it has no way to
+ * end the other instance, and never ends it by force.
  */
 export async function waitForOtherInstance(deps: QuitDeps): Promise<number> {
   const started = deps.now();
-  if (deps.tryLock()) {
-    deps.releaseLock();
-    return 0;
-  }
+  if (await bothFree(deps)) return 0;
   while (deps.now() - started < QUIT_WAIT_MS) {
     // One ask after another on purpose: each pause is the time the other instance is given.
     await deps.sleep(QUIT_POLL_MS); // NOSONAR S9382: sequential by design
-    if (deps.tryLock()) { // NOSONAR S9382: sequential by design
-      deps.releaseLock();
-      return 0;
-    }
+    if (await bothFree(deps)) return 0; // NOSONAR S9382: sequential by design
   }
   return 1;
+}
+
+/**
+ * True when the single-instance lock was taken (and is given back at once: nothing is held while the wait sleeps) and the config folder's lock is free. A look at the config lock
+ * that fails is not a lock that is free.
+ */
+async function bothFree(deps: QuitDeps): Promise<boolean> {
+  if (!deps.tryLock()) return false;
+  try {
+    return !(await deps.configLockHeld());
+  } catch {
+    return false;
+  } finally {
+    deps.releaseLock();
+  }
 }

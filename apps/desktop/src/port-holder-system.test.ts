@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { currentUser, processAlive, runTool, textOrUndefined } from './port-holder-system.ts';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { configLockHeld, currentUser, processAlive, runTool, textOrUndefined } from './port-holder-system.ts';
 
 describe('runTool (the real program behind the port holder, run here on this Node)', () => {
   it('resolves with what the program printed, given its arguments as an array and not through a shell', async () => {
@@ -70,5 +73,28 @@ describe('processAlive', () => {
     const calls: Array<[number, number]> = [];
     processAlive(4242, (pid, signal) => calls.push([pid, signal]));
     expect(calls).toEqual([[4242, 0]]);
+  });
+});
+
+describe('configLockHeld (the one reader of the config folder lock, over a real folder)', () => {
+  const folders: string[] = [];
+  const folderWith = async (lock: string | undefined): Promise<string> => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'aim-lock-'));
+    folders.push(folder);
+    if (lock !== undefined) await writeFile(path.join(folder, 'aim.lock'), lock);
+    return folder;
+  };
+  afterEach(async () => {
+    await Promise.all(folders.splice(0).map((folder) => rm(folder, { recursive: true, force: true })));
+  });
+
+  it('is false when there is no lock, or it names a process that is gone', async () => {
+    expect(await configLockHeld(await folderWith(undefined))).toBe(false);
+    expect(await configLockHeld(await folderWith(JSON.stringify({ pid: 2_147_483_000 })))).toBe(false);
+  });
+
+  it('is true when the lock names a live process (this one), and when it cannot be understood', async () => {
+    expect(await configLockHeld(await folderWith(JSON.stringify({ pid: process.pid })))).toBe(true);
+    expect(await configLockHeld(await folderWith('not json'))).toBe(true);
   });
 });

@@ -22,8 +22,8 @@ export interface EntryDeps {
   showError: (message: string) => void;
   /** Electron's `app.exit`. */
   exit: (code: number) => void;
-  /** `waitForOtherInstance` on Electron's lock: resolves 0 or 1. */
-  waitForQuit: () => Promise<number>;
+  /** `waitForOtherInstance` on Electron's lock and the plan's config folder: resolves 0 or 1. */
+  waitForQuit: (plan: Extract<BootPlan, { ok: true }>) => Promise<number>;
   /** Builds the shell and starts it (registers Electron's events and waits for `ready`). */
   runShell: (plan: Extract<BootPlan, { ok: true }>) => void;
 }
@@ -71,8 +71,9 @@ export function enter(deps: EntryDeps): void {
   if (mode === 'quit') {
     // The wait is exactly 0 or 1 for the installer, whatever it returns or throws.
     const exitWith = (code: number): void => attempt(() => deps.exit(code === 0 ? 0 : 1));
+    const ready = plan;
     void Promise.resolve()
-      .then(() => deps.waitForQuit())
+      .then(() => deps.waitForQuit(ready))
       .then(exitWith, () => exitWith(1));
     return;
   }

@@ -30,9 +30,13 @@ describe('isQuitRequest', () => {
   });
 });
 
-/** Deps on a clock of their own: a lock that is taken for `takenFor` asks and free after, each ask costing `askMs` (a real ask that notifies a busy instance can block). */
-function deps(takenFor: number, askMs = 0) {
+/**
+ * Deps on a clock of their own: the single-instance lock is taken for `takenFor` asks and free after, each ask costing `askMs` (a real ask that notifies a busy instance can block);
+ * the config folder's lock is held for `configHeldFor` looks (a server that still holds its files after the shell has gone) and free after.
+ */
+function deps(takenFor: number, askMs = 0, configHeldFor = 0) {
   let asks = 0;
+  let looks = 0;
   let time = 1_000;
   const events: string[] = [];
   const quitDeps: QuitDeps = {
@@ -43,20 +47,25 @@ function deps(takenFor: number, askMs = 0) {
       return asks > takenFor;
     }),
     releaseLock: vi.fn(() => events.push('release')),
+    configLockHeld: vi.fn(() => {
+      looks += 1;
+      events.push('look');
+      return Promise.resolve(looks <= configHeldFor);
+    }),
     sleep: vi.fn(async (ms: number) => {
       time += ms;
       events.push(`sleep ${ms}`);
     }),
     now: () => time,
   };
-  return { quitDeps, events, asks: () => asks, elapsed: () => time - 1_000 };
+  return { quitDeps, events, asks: () => asks, looks: () => looks, elapsed: () => time - 1_000 };
 }
 
 describe('waitForOtherInstance (what the installer runs: 0 = no AIM is running now, 1 = AIM is still running)', () => {
   it('exits 0 at once when no instance is running, starting nothing and waiting for nothing', async () => {
     const d = deps(0);
     await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(0);
-    expect(d.events).toEqual(['ask', 'release']);
+    expect(d.events).toEqual(['ask', 'look', 'release']);
     expect(d.quitDeps.sleep).not.toHaveBeenCalled();
   });
 
@@ -68,6 +77,7 @@ describe('waitForOtherInstance (what the installer runs: 0 = no AIM is running n
     expect(vi.mocked(d.quitDeps.sleep).mock.calls.every(([ms]) => ms === QUIT_POLL_MS)).toBe(true);
     expect(d.events.at(-1)).toBe('release');
     expect(d.events.filter((event) => event === 'release')).toHaveLength(1);
+    expect(d.looks()).toBe(1);
   });
 
   it('exits 1 when the instance is still there after the bound, which covers an import\'s own 30 seconds and the supervisor\'s bound', async () => {
@@ -97,6 +107,61 @@ describe('waitForOtherInstance (what the installer runs: 0 = no AIM is running n
 
   it('has no way to end the other instance: it only asks for the lock', () => {
     const d = deps(0);
-    expect(Object.keys(d.quitDeps).sort()).toEqual(['now', 'releaseLock', 'sleep', 'tryLock']);
+    expect(Object.keys(d.quitDeps).sort()).toEqual(['configLockHeld', 'now', 'releaseLock', 'sleep', 'tryLock']);
+  });
+});
+
+describe("waitForOtherInstance also waits for the config folder's lock (D2): the server may still hold the install folder's files after the shell has gone", () => {
+  it('does not answer 0 while the instance lock is free but the config lock is held: the lock is given back between looks, and 0 comes when the server has let go', async () => {
+    const d = deps(0, 0, 4);
+    await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(0);
+    expect(d.looks()).toBe(5);
+    expect(d.quitDeps.sleep).toHaveBeenCalledTimes(4);
+    // Every look at the config lock is made holding the instance lock and ends with its release: a launch of AIM is never refused by a quit that sleeps.
+    const round = ['ask', 'look', 'release', 'sleep 500'];
+    expect(d.events).toEqual([...round, ...round, ...round, ...round, 'ask', 'look', 'release']);
+  });
+
+  it('answers 0 only when BOTH are free: the instance goes first, the server later', async () => {
+    const d = deps(3, 0, 2);
+    await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(0);
+    // Asks 1 to 3 find the instance lock taken (no look); asks 4 and 5 hold it and find the config lock held, 6 finds both free.
+    expect(d.asks()).toBe(6);
+    expect(d.looks()).toBe(3);
+  });
+
+  it('answers 1 when the server still holds the config lock at the bound, as an instance still running does', async () => {
+    const d = deps(0, 0, Number.POSITIVE_INFINITY);
+    await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(1);
+    expect(d.elapsed()).toBe(QUIT_WAIT_MS);
+    expect(d.quitDeps.sleep).toHaveBeenCalledTimes(QUIT_WAIT_MS / QUIT_POLL_MS);
+    expect(d.quitDeps.releaseLock).toHaveBeenCalledTimes(d.looks());
+  });
+
+  it('a look at the config lock that fails counts as held, never as free: the wait goes on and ends with 1', async () => {
+    const d = deps(0);
+    vi.mocked(d.quitDeps.configLockHeld).mockRejectedValue(new Error('the lock cannot be read'));
+    await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(1);
+    expect(d.quitDeps.releaseLock).toHaveBeenCalled();
+  });
+
+  it('measures the bound in elapsed time here too: a look that itself takes long uses up the wait', async () => {
+    const d = deps(0);
+    let time = 0;
+    const slow: QuitDeps = {
+      ...d.quitDeps,
+      now: () => time,
+      sleep: (ms: number) => {
+        time += ms;
+        return Promise.resolve();
+      },
+      configLockHeld: () => {
+        time += 5_000;
+        return Promise.resolve(true);
+      },
+    };
+    await expect(waitForOtherInstance(slow)).resolves.toBe(1);
+    expect(time).toBeGreaterThanOrEqual(QUIT_WAIT_MS);
+    expect(time).toBeLessThan(QUIT_WAIT_MS + QUIT_POLL_MS + 5_000);
   });
 });

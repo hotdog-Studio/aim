@@ -5,7 +5,6 @@
 // (sonar-project.properties). Task 222's smoke test is what runs it.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { hostname, userInfo } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -17,8 +16,8 @@ import { enter } from './entry.ts';
 import { isPortFree } from './free-port.ts';
 import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
-import { createPortHolders, lockIsHeld } from './port-holder.ts';
-import { currentUser, processAlive, runTool, textOrUndefined } from './port-holder-system.ts';
+import { createPortHolders } from './port-holder.ts';
+import { configLockHeld, currentUser, runTool } from './port-holder-system.ts';
 import { askProof, newNonce } from './proof.ts';
 import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
@@ -137,11 +136,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
       run: runTool,
       serverNode: path.win32.join(plan.aimDir, 'node', 'node.exe'),
       user: currentUser(process.env, () => userInfo().username),
-      lockHeld: () =>
-        lockIsHeld({
-          read: () => textOrUndefined((file) => readFile(file, 'utf8'), path.join(plan.paths.configDir, 'aim.lock')),
-          isAlive: (pid) => processAlive(pid, (target, signal) => process.kill(target, signal)),
-        }),
+      lockHeld: () => configLockHeld(plan.paths.configDir),
     }),
     note: (line) => console.error(line),
     openPath: (folder) => electronShell.openPath(folder),
@@ -209,11 +204,12 @@ enter({
   showError: (message) => dialog.showErrorBox('AIM', message),
   exit: (code) => app.exit(code),
   // `AIM.exe --quit` (the installer): the running instance, if any, is told by the lock's hand-over to quit; this process waits until the
-  // lock is free and exits 0 (no AIM is running now) or 1 (one still is after the bound).
-  waitForQuit: () =>
+  // lock is free AND the config folder's lock is free (the instance's server has let go of its files) and exits 0 (no AIM is running now) or 1 (one still is after the bound).
+  waitForQuit: (plan) =>
     waitForOtherInstance({
       tryLock: () => app.requestSingleInstanceLock(),
       releaseLock: () => app.releaseSingleInstanceLock(),
+      configLockHeld: () => configLockHeld(plan.paths.configDir),
       sleep: (ms) => sleep(ms),
       now: () => Date.now(),
     }),

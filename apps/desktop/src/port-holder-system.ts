@@ -1,5 +1,8 @@
 // The real programs behind `port-holder.ts`: the one place the shell starts a system program for the port's holder. Nothing here loads Electron.
 import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { lockIsHeld } from './port-holder.ts';
 import type { RunTool } from './port-holder.ts';
 
 /** The most a system program may print (a netstat table of a busy machine is a few hundred KB). */
@@ -50,4 +53,15 @@ export function processAlive(pid: number, kill: (pid: number, signal: 0) => unkn
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
+}
+
+/**
+ * Whether a live AIM holds the config folder `configDir`'s lock (`aim.lock` names a live process; one that cannot be read counts as held): the shell's wait for a previous run and the
+ * installer's `--quit` both ask it, and the port module's judgement of a leftover (`lockIsHeld`, the one reader).
+ */
+export function configLockHeld(configDir: string): Promise<boolean> {
+  return lockIsHeld({
+    read: () => textOrUndefined((file) => readFile(file, 'utf8'), path.join(configDir, 'aim.lock')),
+    isAlive: (pid) => processAlive(pid, (target, signal) => process.kill(target, signal)),
+  });
 }

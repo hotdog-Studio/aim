@@ -127,6 +127,16 @@ describe('AIM.exe --quit: nothing is ever shown, and the process always ends wit
     }
   });
 
+  it('hands the plan to the wait, so it knows the config folder to look at', async () => {
+    const t = quitSetup();
+    enter(t.deps);
+    await t.settle();
+    expect(t.deps.waitForQuit).toHaveBeenCalledTimes(1);
+    const planned = planBoot({ ...WIN, argv: QUIT_ARGV });
+    expect(planned.ok).toBe(true);
+    expect(vi.mocked(t.deps.waitForQuit).mock.calls[0]?.[0]).toEqual(planned);
+  });
+
   it('exits 1 for any answer that is not 0 (the contract has two values)', async () => {
     for (const code of [2, -1, 137, Number.NaN]) {
       const t = quitSetup({ waitForQuit: async () => code });
