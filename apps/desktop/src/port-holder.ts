@@ -1,4 +1,4 @@
-// Who holds AIM's web port when the web could not bind it (design 6.7, R1328), and whether it is a leftover of the user's own AIM that may be ended.
+// Who holds AIM's web port when the web could not bind it (design 6.7), and whether it is a leftover of the user's own AIM that may be ended.
 // Plain logic: the system's programs, the clock and the lock come in as parameters, so every path is tested on fakes, and nothing here loads Electron.
 //
 // The rules, all of them about not harming a program that is not AIM's:

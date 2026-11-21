@@ -1,4 +1,4 @@
-// When AIM's web port is taken at the start (R1328): the web ends before AIM was ever ready, and the shell finds out who holds the port WITHOUT talking to it. A leftover
+// When AIM's web port is taken at the start: the web ends before AIM was ever ready, and the shell finds out who holds the port WITHOUT talking to it. A leftover
 // AIM of the user's own is ended and the start goes on once; anything else is never ended, and the page names the port and the program. Every case runs on fakes.
 import { describe, expect, it, vi } from 'vitest';
 import { ServerStartError } from './server.ts';

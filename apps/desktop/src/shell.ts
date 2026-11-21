@@ -54,7 +54,7 @@ export const OTHER_DEVICES_PATH = '/settings#other-devices';
 /** A stop, and the app's quit, wait this long for an off that is being written again, no longer (design 6.7): a disk that never answers must not keep AIM from stopping. */
 export const OFF_WRITE_WAIT_MS = 2000;
 
-/** After a leftover AIM was ended, the shell waits at most this long for its port to be free before it says the port is taken (R1328). */
+/** After a leftover AIM was ended, the shell waits at most this long for its port to be free before it says the port is taken. */
 export const PORT_FREE_WAIT_MS = 10_000;
 
 /** The pause between two looks at whether the port is free. */
@@ -376,7 +376,7 @@ export function createShell(deps: ShellDeps): Shell {
     // nobody owns: it is stopped in order, never left running and never ended by force.
     if (error instanceof ServerStartError && error.reason !== 'timeout') alive = false;
     askStop();
-    // The web ended before AIM was ready and the line that says so was lost: the exit code says it (R1328).
+    // The web ended before AIM was ready and the line that says so was lost: the exit code says it.
     if (error instanceof ServerStartError && error.reason === 'exited' && error.exitCode === WEB_ENDED_EXIT) void lookIntoPort(id);
     await present(FAILED_HEADING, failureText(error));
   }
@@ -419,7 +419,7 @@ export function createShell(deps: ShellDeps): Shell {
   }
 
   /**
-   * The web ended before AIM was ever ready (R1328): who holds the port? Nothing is sent to the holder. A program that is not provably a leftover AIM of this user (this
+   * The web ended before AIM was ever ready: who holds the port? Nothing is sent to the holder. A program that is not provably a leftover AIM of this user (this
    * install's server Node, this account, no live AIM holding the config lock) is never ended: the page names the port and the program. Nobody on the port: the page of the
    * web's end stays. A leftover is ended once (`endLeftover`).
    */

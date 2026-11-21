@@ -1,4 +1,4 @@
-// The real programs behind `port-holder.ts` (R1328): the one place the shell starts a system program for the port's holder. Nothing here loads Electron.
+// The real programs behind `port-holder.ts`: the one place the shell starts a system program for the port's holder. Nothing here loads Electron.
 import { execFile } from 'node:child_process';
 import type { RunTool } from './port-holder.ts';
 

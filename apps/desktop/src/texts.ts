@@ -145,7 +145,7 @@ export const STOPPING_UNASKED_DETAIL = 'AIM is ending and finishing what it is d
 export const WEB_ENDED_TEXT =
   "AIM's web part stopped, so AIM is being ended in order. Close this window or quit AIM from the tray, then start it again. An import that was running is being ended and is recorded as failed (interrupted); the files already copied stay copied. The next time AIM starts, a card or camera that is still plugged in imports again if automatic import is on, and skips the files already imported; otherwise start the import yourself.";
 
-// ── AIM's web port is taken (design 6.7, R1328) ───────────────────────────────────────────────────────────────────────────────────
+// ── AIM's web port is taken (design 6.7) ───────────────────────────────────────────────────────────────────────────────────
 
 /** The longest program name the page shows: what the system says a program is called is not the shell's to trust to any length. */
 const MAX_PROGRAM_NAME = 64;

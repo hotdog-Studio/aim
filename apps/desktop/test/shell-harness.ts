@@ -86,7 +86,7 @@ export interface Options {
   env?: NodeJS.ProcessEnv;
   /** The computer's name. Default: `anna-pc`. */
   hostName?: string;
-  /** The shell is given the port holders' reader (R1328); default: none. */
+  /** The shell is given the port holders' reader; default: none. */
   portHolders?: PortHolders;
   /** The window refuses to begin again (it was secured): what `rearm` answers. Default: it agrees. */
   rearmRefused?: boolean;

@@ -110,7 +110,7 @@ describe('the words of the switch for other devices (design 6.7)', () => {
 
 const FILE = String.raw`C:\Users\anna\AppData\Local\AIM\desktop.json`;
 
-describe('portTakenText (the failed page when another program holds AIM\'s web port, R1328)', () => {
+describe('portTakenText (the failed page when another program holds AIM\'s web port)', () => {
   it('names the port, the program when it is known, and what to do: close it, or change webPort in the settings file, whose full path it gives', async () => {
     const { portTakenText } = await import('./texts.ts');
     expect(portTakenText(8000, FILE, [{ pid: 1234, name: 'python.exe' }])).toBe(

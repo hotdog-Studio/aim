@@ -33,7 +33,7 @@ export interface WebTrustDeps {
   markFailed: (heading: string) => void;
   /** Shows the failed page with the log's last lines. */
   present: (heading: string, reason: string) => Promise<void>;
-  /** The web ended while AIM was still starting, before any page of the app was loaded (R1328): the shell looks at who holds the port. Called after the failed page is up. */
+  /** The web ended while AIM was still starting, before any page of the app was loaded: the shell looks at who holds the port. Called after the failed page is up. */
   webEndedWhileStarting: () => void;
   refreshTray: () => void;
   log: (error: unknown) => void;
@@ -66,7 +66,7 @@ export interface WebTrust {
   /** What the supervisor says on its standard output (`status-lines.ts`), already checked. */
   onStatus: (status: StatusLine) => void;
   /**
-   * The window may trust a web again: a start that was made again after the web's end (R1328). Only when no origin was ever trusted in this run (the distrust protected nothing then);
+   * The window may trust a web again: a start that was made again after the web's end. Only when no origin was ever trusted in this run (the distrust protected nothing then);
    * true when it was taken back, false when it was not (an origin was trusted once, and there is no way back from that).
    */
   rearm: () => boolean;
