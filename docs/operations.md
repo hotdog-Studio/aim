@@ -3098,7 +3098,7 @@ below about a network camera's behaviour holds for it: the card, its name and id
     shows ([Nikon Z 30 manual](https://onlinemanual.nikonimglib.com/z30/en/10-02.html)).
   - Sony: no pairing step is verified, and the Network camera source records Sony as "not supported over the network; use USB" ([the maker table](#network-cameras-what-each-maker-needs)).
   - Not verified for any maker: whether a camera paired for the maker's software lets AIM's client (or `gphoto2`, a different one) in, and how long a pairing lasts. No hardware check has settled it
-    (the owner's network camera check, sitting 13 step 9 of [testing.md](testing.md#checks-only-the-owner-can-make), is the first that would); a camera that stays `Camera not reachable` with the right
+    (the owner's network camera check, sitting 16 of [testing.md](testing.md#checks-only-the-owner-can-make), is the first that would); a camera that stays `Camera not reachable` with the right
     address and the right network is the sign that it refuses the client.
 - IPv6 and non-default ports are passed to `gphoto2` as written and have not been tried on a camera.
 
