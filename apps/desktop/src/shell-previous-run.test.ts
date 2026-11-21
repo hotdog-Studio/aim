@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PREVIOUS_RUN_POLL_MS, PREVIOUS_RUN_WAITING_LINE, PREVIOUS_RUN_WAIT_MS, previousRunStoppedLine } from './previous-run.ts';
 import type { PortHolders } from './port-holder.ts';
 import { ServerStartError } from './server.ts';
-import { PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, failureText } from './texts.ts';
+import { PREVIOUS_RUN_DETAIL, PROOF_NO_ANSWER_TEXT, STARTING_DETAIL, STARTING_HEADING, failureText } from './texts.ts';
 import { flush, harness } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
 
@@ -200,6 +200,74 @@ describe('a start that finds the earlier run still stopping (D1)', () => {
     await flush();
     expect(lock.lockHeld).not.toHaveBeenCalled();
     expect(h.shell.state()).toBe('failed');
+  });
+
+  describe('a supervisor whose "already running" exit comes AFTER the start failed on its proof (the web was ending with it; the real smoke saw it)', () => {
+    /** A start whose proof gets no answer twice (the web is already going), so the failed page of the proof is shown before the supervisor has exited. */
+    async function proofLostFirst() {
+      const lock = lockReader();
+      const h = harness({ portHolders: lock.holders, proof: 'silent', log: ['the last line'] });
+      void h.shell.start();
+      await flush();
+      h.server.up();
+      await flush();
+      await flush();
+      expect(h.window.showFailure).toHaveBeenLastCalledWith({ heading: 'AIM could not start', reason: PROOF_NO_ANSWER_TEXT, log: ['the last line'] });
+      return { h, lock };
+    }
+
+    it('is the same wait: the starting page says AIM waits for the previous run, and the start goes on when it is gone', async () => {
+      const { h, lock } = await proofLostFirst();
+      h.server.exit(3);
+      await flush();
+      expect(h.shell.state()).toBe('starting');
+      expect(h.window.showStatus).toHaveBeenLastCalledWith(STARTING_HEADING, PREVIOUS_RUN_DETAIL);
+      lock.free();
+      await passPauses(h, 1);
+      expect(h.startServer).toHaveBeenCalledTimes(2);
+    });
+
+    it('a stop meanwhile ends the wait at once', async () => {
+      const { h } = await proofLostFirst();
+      h.server.exit(3);
+      await flush();
+      h.shell.requestStop();
+      await flush();
+      expect(h.shell.state()).toBe('ended');
+      expect(h.startServer).toHaveBeenCalledTimes(1);
+    });
+
+    it('at the bound the already-running page is shown, which is what the exit code says', async () => {
+      const { h } = await proofLostFirst();
+      h.server.exit(3);
+      await flush();
+      await passPauses(h, Math.ceil(PREVIOUS_RUN_WAIT_MS / PREVIOUS_RUN_POLL_MS) + 2);
+      expect(h.shell.state()).toBe('failed');
+      expect(h.window.showFailure).toHaveBeenLastCalledWith({ heading: 'AIM could not start', reason: failureText(alreadyRunning()), log: ['the last line'] });
+    });
+
+    it('any other exit code leaves the page of the proof as it was', async () => {
+      const { h, lock } = await proofLostFirst();
+      const looks = lock.lockHeld.mock.calls.length;
+      h.server.exit(1);
+      await flush();
+      expect(h.shell.state()).toBe('failed');
+      expect(lock.lockHeld.mock.calls).toHaveLength(looks);
+      expect(h.window.showFailure).toHaveBeenCalledTimes(1);
+    });
+
+    it('with no reader of the lock the page of the proof stays', async () => {
+      const h = harness({ proof: 'silent', log: [] });
+      void h.shell.start();
+      await flush();
+      h.server.up();
+      await flush();
+      await flush();
+      h.server.exit(3);
+      await flush();
+      expect(h.window.showFailure).toHaveBeenCalledTimes(1);
+      expect(h.shell.state()).toBe('failed');
+    });
   });
 
   it('a supervisor that ended during the proof with exit code 3 is the same: the wait, then the start', async () => {

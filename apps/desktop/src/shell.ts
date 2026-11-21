@@ -90,6 +90,8 @@ export function createShell(deps: ShellDeps): Shell {
   /** The shell has waited for an earlier run that was still stopping in this run (once), and the controller of the wait that is open: a stop aborts it. */
   let previousRunWaited = false;
   let previousRunWait: AbortController | undefined;
+  /** The start whose proof got no answer at all (the web was going): if its supervisor then ends with "already running", that is the wait for the previous run too (`onExited`). */
+  let proofLostIn: number | undefined;
   /** The saved pair that `choosePorts` stepped around in this start (something held it, perhaps the old run's web, still ending): saved again when the wait for the previous run is over. */
   let pairSteppedAround: PortPair | undefined;
 
@@ -262,6 +264,9 @@ export function createShell(deps: ShellDeps): Shell {
     } else if (state === 'running' && code === WEB_ENDED_EXIT) {
       // The web's end, and the line that says so was not read first.
       trust.onWebEnded();
+    } else if (state === 'failed' && code === ALREADY_RUNNING_EXIT && proofLostIn === attemptId && deps.portHolders !== undefined) {
+      // The supervisor's "already running" came after the proof had failed (the web was ending with it): the same case as one that said so first.
+      void afterLateAlreadyRunning(attemptId);
     } else if (state === 'running') {
       failedHeading = UNEXPECTED_EXIT_HEADING;
       setState('failed');
@@ -401,6 +406,7 @@ export function createShell(deps: ShellDeps): Shell {
     // nobody owns: it is stopped in order, never left running and never ended by force.
     if (error instanceof ServerStartError && error.reason !== 'timeout') alive = false;
     askStop();
+    if (error instanceof ProofError && error.kind === 'none') proofLostIn = id;
     // The web ended before AIM was ready and the line that says so was lost: the exit code says it. Or a program answered the health route and gave the wrong proof: the same
     // look at who holds the port (a leftover AIM of an earlier run answers like that, with its old secret). A web that merely gave no proof in time is not a stranger.
     if (webEndedStart(error) || (error instanceof ProofError && error.kind === 'wrong')) void lookIntoPort(id);
@@ -613,6 +619,18 @@ export function createShell(deps: ShellDeps): Shell {
     const web = before?.webPort ?? (await store.read().catch(() => undefined))?.webPort;
     if (before !== undefined) await store.update(before).catch(() => undefined);
     if (web !== undefined) await portFreed(web);
+  }
+
+  /**
+   * The supervisor said "already running" only after the start had failed on a proof that got no answer (the web it started was ending with it): the starting page is back, and the wait
+   * for the previous run runs as it would have had the exit come first; when it is not to be waited for, the page is the one the exit code says.
+   */
+  async function afterLateAlreadyRunning(id: number): Promise<void> {
+    if (id !== attemptId || state !== 'failed') return;
+    setState('starting');
+    const error = new ServerStartError('already-running', 'AIM is already running on this config folder', ALREADY_RUNNING_EXIT);
+    if (await waitedForPreviousRun(error, id)) return;
+    await failStart(error, id);
   }
 
   /** One start's attempt: it succeeds in `running`, or fails with a page. */
