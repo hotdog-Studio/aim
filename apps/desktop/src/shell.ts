@@ -90,6 +90,8 @@ export function createShell(deps: ShellDeps): Shell {
   /** The shell has waited for an earlier run that was still stopping in this run (once), and the controller of the wait that is open: a stop aborts it. */
   let previousRunWaited = false;
   let previousRunWait: AbortController | undefined;
+  /** The saved pair that `choosePorts` stepped around in this start (something held it, perhaps the old run's web, still ending): saved again when the wait for the previous run is over. */
+  let pairSteppedAround: PortPair | undefined;
 
   /** The one chain every change of the settings file goes through, the page's among them; it remembers the document for the menu's check marks (`settings-store.ts`). */
   const store = createSettingsStore({
@@ -303,6 +305,7 @@ export function createShell(deps: ShellDeps): Shell {
     if (state === 'starting') await endLeftoverAtStart(saved.webPort);
     const ports = state === 'stopping' ? undefined : await choosePorts(saved, deps.isPortFree);
     if (ports?.changed === true) {
+      pairSteppedAround = { webPort: saved.webPort, workerPort: saved.workerPort };
       // The pair is remembered (the web's address is the page's origin). A file that cannot be written does not stop the start.
       await store.update({ webPort: ports.webPort, workerPort: ports.workerPort }).catch(() => undefined);
     }
@@ -596,8 +599,20 @@ export function createShell(deps: ShellDeps): Shell {
     if (!live(id)) return true;
     if (outcome !== 'free') return false;
     deps.note?.(previousRunStoppedLine(Math.round(deps.monotonic() - began)));
-    await portFreed((await store.read().catch(() => undefined))?.webPort ?? 0);
+    await readyPortsAfterWait();
     return live(id) && startAgain();
+  }
+
+  /**
+   * After the wait: a pair the first start stepped around (the old web held its web port) is saved again, so the start that follows takes it when it is free and the saved ports do
+   * not drift with every quick restart; then the shell waits, as at any start, for the web port to be free (the old web may still be ending).
+   */
+  async function readyPortsAfterWait(): Promise<void> {
+    const before = pairSteppedAround;
+    pairSteppedAround = undefined;
+    const web = before?.webPort ?? (await store.read().catch(() => undefined))?.webPort;
+    if (before !== undefined) await store.update(before).catch(() => undefined);
+    if (web !== undefined) await portFreed(web);
   }
 
   /** One start's attempt: it succeeds in `running`, or fails with a page. */

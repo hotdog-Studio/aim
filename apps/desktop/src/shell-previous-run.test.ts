@@ -104,6 +104,26 @@ describe('a start that finds the earlier run still stopping (D1)', () => {
     expect(looks).toBeGreaterThanOrEqual(3);
   });
 
+  it('saves the pair the first start stepped around again (the old web held it), so the start that follows takes it and the saved ports do not drift', async () => {
+    const lock = lockReader(true);
+    const h = harness({ portHolders: lock.holders });
+    let oldWeb = true;
+    (h.deps.isPortFree as ReturnType<typeof vi.fn>).mockImplementation((port: number) => Promise.resolve(!(port === 8000 && oldWeb)));
+    void h.shell.start();
+    await flush();
+    // The old web held 8000: the first start took the next pair and remembered it.
+    expect(h.file()).toMatchObject({ webPort: 8002, workerPort: 8003 });
+    h.server.exit(3);
+    h.server.fail(alreadyRunning());
+    await flush();
+    lock.free();
+    oldWeb = false;
+    await passPauses(h, 1);
+    expect(h.file()).toMatchObject({ webPort: 8000, workerPort: 8001 });
+    expect(h.startServer).toHaveBeenCalledTimes(2);
+    expect(h.startServer.mock.calls[1]?.[0].webPort).toBe(8000);
+  });
+
   it('ends the wait at the bound with the page that was always shown: the lock still held after the whole wait', async () => {
     const { h } = await alreadyRunningStart();
     const rounds = Math.ceil(PREVIOUS_RUN_WAIT_MS / PREVIOUS_RUN_POLL_MS);
