@@ -14,8 +14,10 @@ import {
   PARENT_LINE_MAX_BYTES,
   PARENT_STOP,
   STATUS_PREFIX,
+  STOP_BOUND_MARGIN_MS,
   WEB_ENDED_EXIT,
   childEnv,
+  childSpawnOptions,
   childStdio,
   createLineSplitter,
   createOutput,
@@ -38,7 +40,7 @@ const FAILED = { address: 'fd7a:115c:a1e0::1', family: 6, interface: 'Tailscale'
 const report = (held = [HELD], failed = [], port = 8000) => `${JSON.stringify({ held, failed, port })}\n`;
 
 /** A supervisor under the parent link (or not) on fake children and a fake clock. `refusal` is what `doorRefusal` says now. */
-function world({ platform = 'linux', link = true, refusal, withDoor = true, onStatus = () => undefined } = {}) {
+function world({ platform = 'linux', link = true, refusal, withDoor = true, stopBoundMs, onStatus = () => undefined } = {}) {
   let clock = 0;
   const timers = [];
   const children = [];
@@ -46,6 +48,7 @@ function world({ platform = 'linux', link = true, refusal, withDoor = true, onSt
   const stopLines = [];
   const statuses = [];
   const exits = [];
+  const hardExits = [];
   const asked = [];
   const state = { refusal, argv: DOOR };
   const supervisor = createSupervisor({
@@ -66,6 +69,8 @@ function world({ platform = 'linux', link = true, refusal, withDoor = true, onSt
     },
     log: (line) => lines.push(line),
     exit: (code) => exits.push(code),
+    hardExit: (code) => hardExits.push(code),
+    stopBoundMs,
     killAfterMs: 38_000,
     backoffMs: 1000,
     backoffMaxMs: 30_000,
@@ -101,7 +106,7 @@ function world({ platform = 'linux', link = true, refusal, withDoor = true, onSt
     clock = end;
   };
   const doors = () => children.filter((c) => c.role === 'door');
-  return { supervisor, state, children, lines, stopLines, statuses, exits, asked, advance, doors, worker: () => children[0], web: () => children[1], now: () => clock };
+  return { supervisor, state, children, lines, stopLines, statuses, exits, hardExits, asked, advance, doors, worker: () => children[0], web: () => children[1], now: () => clock };
 }
 
 const PLATFORMS = ['linux', 'win32'];
@@ -824,6 +829,77 @@ describe('the rules the supervisor reads', () => {
   it('the door is started inside the job and watched like the others: the same stdio rules, plus a pipe for its report', () => {
     assert.deepEqual(childStdio({ link: true, watch: true, door: true, logFd: 5 }), ['pipe', 'pipe', 5]);
     assert.deepEqual(childStdio({ link: true, watch: false, door: true, logFd: 5 }), ['pipe', 'pipe', 5], 'Windows too: a pipe of its own, which ends with the supervisor');
+  });
+});
+
+const STOP_BOUND_MS = 38_000 + STOP_BOUND_MARGIN_MS;
+
+describe("the supervisor's own bound (the app's stop, Task 222) meets the stops of the door and of a web that ended (Task 228a)", () => {
+  for (const platform of PLATFORMS) {
+    it(`${platform}: a stop that began because the web ended is bound too: whatever never ends, the supervisor is gone one bound after the web's end, with exit 1 and the line of its own`, () => {
+      const w = world({ platform, stopBoundMs: STOP_BOUND_MS });
+      w.web().emit('exit', 1, null);
+      w.advance(STOP_BOUND_MS - 1);
+      assert.deepEqual(w.hardExits, []);
+      assert.deepEqual(w.exits, []);
+      w.advance(1);
+      assert.deepEqual(w.hardExits, [1], 'the code is 1 whatever began the stop: the status lines already sent told the shell why');
+      assert.deepEqual(w.exits, [], "the helper's job is not let go first");
+      assert.deepEqual(w.statuses, [{ type: 'web', state: 'ended' }], 'the line that told the shell the web ended is the only one');
+      assert.equal(w.stopLines.at(-1), `start: stop: the supervisor's own bound (${STOP_BOUND_MS} ms) ran out with 1 child(ren) still running: ending now, exit 1`);
+    });
+
+    it(`${platform}: a stop with the door running is bound from the FIRST stop (the wait for the door is part of it), and the door counts as a child like the others`, () => {
+      const w = world({ platform, stopBoundMs: STOP_BOUND_MS });
+      w.supervisor.lan(true);
+      w.supervisor.forward(PARENT_STOP, 143);
+      assert.deepEqual(w.doors()[0].signals, ['SIGKILL']);
+      w.advance(STOP_BOUND_MS - 1);
+      assert.deepEqual(w.hardExits, [], 'the door that never goes held the stop back by DOOR_END_BOUND_MS: the bound did not move for it');
+      w.advance(1);
+      assert.deepEqual(w.hardExits, [1]);
+      assert.match(w.stopLines.at(-1), /ran out with 3 child\(ren\) still running: ending now, exit 1/);
+    });
+
+    it(`${platform}: the bound is gone when a web-ended stop ends in order: the code is WEB_ENDED_EXIT and nothing is ended later`, async () => {
+      const w = world({ platform, stopBoundMs: STOP_BOUND_MS });
+      w.supervisor.lan(true);
+      w.web().emit('exit', 1, null);
+      w.doors()[0].emit('exit', null, 'SIGKILL');
+      await Promise.resolve();
+      w.worker().emit('exit', 0, null);
+      assert.deepEqual(w.exits, [WEB_ENDED_EXIT]);
+      w.advance(STOP_BOUND_MS * 2);
+      assert.deepEqual(w.hardExits, []);
+    });
+
+    it(`${platform}: nothing is bound before a stop, and WITHOUT the link there is no bound even when a number is given (the link decides; the number only says how long)`, () => {
+      const open = world({ platform, stopBoundMs: STOP_BOUND_MS });
+      open.advance(STOP_BOUND_MS * 2);
+      assert.deepEqual(open.hardExits, []);
+      const w = world({ platform, link: false, stopBoundMs: STOP_BOUND_MS });
+      w.supervisor.forward('SIGTERM', 143);
+      w.advance(STOP_BOUND_MS * 2);
+      assert.deepEqual(w.hardExits, []);
+    });
+  }
+});
+
+describe('every child of the supervisor is started with windowsHide (a detached supervisor has no console: a child without it opens a visible one)', () => {
+  for (const role of ['worker', 'web', 'door']) {
+    it(`${role}: the options of its spawn hide the window, with the pipe watch and without it`, () => {
+      for (const watch of [true, false]) {
+        const options = childSpawnOptions({ cwd: String.raw`C:\app`, link: true, watch, logFd: 5, role, env: { A: '1' } });
+        assert.equal(options.windowsHide, true);
+        assert.equal(options.stdio[1], role === 'door' ? 'pipe' : 5, 'only the door reports on its standard output');
+      }
+    });
+  }
+
+  it('and the supervisor starts every one of them through that function: its only spawn has no options of its own', () => {
+    const source = readFileSync(new URL('./start.mjs', import.meta.url), 'utf8');
+    assert.equal(source.match(/spawn\(command, args, /g).length, 1);
+    assert.ok(source.includes('spawn(command, args, childSpawnOptions({ cwd: import.meta.dirname, link, watch, logFd, role, env }))'));
   });
 });
 

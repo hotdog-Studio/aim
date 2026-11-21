@@ -104,7 +104,7 @@ describe('the supervisor under a parent (both machines)', () => {
   const STOP_BOUND_MS = 38_000 + STOP_BOUND_MARGIN_MS;
 
   /** A supervisor on fake children and a fake clock; `stopLines` collects what `stopLog` is told. */
-  function world({ withStopLog = true, platform = 'win32', stopBoundMs } = {}) {
+  function world({ withStopLog = true, platform = 'win32', stopBoundMs, link = false } = {}) {
     let clock = 0;
     const timers = [];
     const children = [];
@@ -132,6 +132,7 @@ describe('the supervisor under a parent (both machines)', () => {
       exit: (code) => exits.push(code),
       hardExit: (code) => hardExits.push(code),
       stopBoundMs,
+      link,
       killAfterMs: 38_000,
       backoffMs: 1000,
       backoffMaxMs: 30_000,
@@ -158,7 +159,7 @@ describe('the supervisor under a parent (both machines)', () => {
   });
 
   it('its own bound: under a parent link, a stop whose children never end ends the supervisor itself, after the kill delay and the margin, with one line and exit 1', () => {
-    const w = world({ stopBoundMs: STOP_BOUND_MS });
+    const w = world({ stopBoundMs: STOP_BOUND_MS, link: true });
     w.supervisor.forward(PARENT_STOP, 143);
     w.advance(38_000);
     assert.deepEqual(w.hardExits, [], 'the kill delay is first: the forced end is tried');
@@ -172,7 +173,7 @@ describe('the supervisor under a parent (both machines)', () => {
 
   it('its bound is armed by the first stop only, on every platform, and is gone when the last child has ended', () => {
     for (const platform of ['win32', 'linux']) {
-      const w = world({ platform, stopBoundMs: STOP_BOUND_MS });
+      const w = world({ platform, stopBoundMs: STOP_BOUND_MS, link: true });
       w.advance(STOP_BOUND_MS * 2);
       assert.deepEqual(w.hardExits, [], `${platform}: nothing is bound before a stop`);
       w.supervisor.forward(PARENT_STOP, 143);
@@ -185,7 +186,7 @@ describe('the supervisor under a parent (both machines)', () => {
   });
 
   it('has no bound without the parent link (a container or a console run is stopped by its own signal, as before)', () => {
-    const w = world({});
+    const w = world({ stopBoundMs: STOP_BOUND_MS });
     w.supervisor.forward('SIGTERM', 143);
     w.advance(10 * STOP_BOUND_MS);
     assert.deepEqual(w.hardExits, []);

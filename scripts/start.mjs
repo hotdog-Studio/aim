@@ -345,12 +345,12 @@ export function childStdio({ link = false, watch = false, logFd, door = false } 
 }
 
 /**
- * The options of a supervised child's `spawn` (`door`: the door's standard output is a pipe, see `childStdio`). `windowsHide` is always on: it gives a child that has no stdio of its own to inherit no console window (libuv's
+ * The options of a supervised child's `spawn` (`role`: the door's, and only the door's, standard output is a pipe, see `childStdio`; all three roles the supervisor starts, the worker, the web and the door, come through here). `windowsHide` is always on: it gives a child that has no stdio of its own to inherit no console window (libuv's
  * CREATE_NO_WINDOW), which is what a supervisor with no console of its own (a detached one, started by the desktop app) needs, or each child would show a console window at
  * every start; a console run (stdio inherited) is not changed by it.
  */
-export function childSpawnOptions({ cwd, link = false, watch = false, logFd, door = false, env }) {
-  return { cwd, stdio: childStdio({ link, watch, logFd, door }), env, windowsHide: true };
+export function childSpawnOptions({ cwd, link = false, watch = false, logFd, role, env }) {
+  return { cwd, stdio: childStdio({ link, watch, logFd, door: role === 'door' }), env, windowsHide: true };
 }
 
 /**
@@ -1006,7 +1006,7 @@ const DOOR_REPORT_MAX_BYTES = 64 * 1024;
  * (`doorArgvOf()`, read at that moment: a child with the role 'door' whose standard output is its report) unless `doorRefusal()` says why not, and `lan(false)` ends it; a door
  * that dies is started again with the web's back-off while `lan(true)` holds. `status(object)` is told every event of the door: `{ type: 'door', state: 'on' | 'off' | 'down' |
  * 'refused', ... }`. The door is ended by force on every path (it has nothing to finish, and one that lingers forwards to whoever holds the port); a stop ends it first and goes
- * on to the worker when it has gone or after `DOOR_END_BOUND_MS`.
+ * on to the worker when it has gone or after `DOOR_END_BOUND_MS`. Under the link the FIRST stop (whatever began it) arms the supervisor's own bound `stopBoundMs` (`hardExit(1)`, with the door counted as a child); without the link there is none.
  */
 export function createSupervisor({
   spawnChild,
@@ -1038,7 +1038,11 @@ export function createSupervisor({
   // (143 for SIGTERM), so after that signal it is a clean stop like 0.
   const forwardedCodes = new Set();
   let killTimer;
-  /** The supervisor's own bound once a stop has begun (`stopBoundMs`, under a parent link only). */
+  /**
+   * The supervisor's own bound once a stop has begun. It belongs to the parent link: `link` decides whether there is one, and `stopBoundMs` (how long, from the first stop)
+   * is read only under it, so the two cannot disagree (`supervise` passes the number only under the link as well).
+   */
+  const boundMs = link ? stopBoundMs : undefined;
   let boundTimer;
   /** A stop is under way (`stopAll` or `stopWindows` has begun it): nothing is restarted any more. */
   let stopping = false;
@@ -1077,6 +1081,7 @@ export function createSupervisor({
   const ownCode = (code) => (link && code === WEB_ENDED_EXIT ? 1 : code);
   const sinceStop = () => Math.round(now() - stopBegan);
   const doorsAlive = () => door !== undefined || endingDoors.size > 0;
+  const childrenAlive = () => running.size + endingDoors.size + (door === undefined ? 0 : 1);
 
   /**
    * Under the parent link, a stop that the parent's own `stop` line (or the end of its pipe) did not begin starts with the status line `{ type: 'stopping' }`, once, before anything
@@ -1103,14 +1108,20 @@ export function createSupervisor({
       for (const child of running) child.kill('SIGKILL');
       for (const child of endingDoors.keys()) child.kill('SIGKILL');
     }, killAfterMs);
-    // The absolute bound: whatever the stop does (a forced end that fails, a child whose exit never arrives), the supervisor itself is gone within it. `hardExit` leaves the
-    // helper's job armed, so what is left is ended with the supervisor; `exit` would let the job go first.
-    if (stopBoundMs !== undefined) {
-      boundTimer ??= setTimer(() => {
-        stopLog(`start: stop: the supervisor's own bound (${stopBoundMs} ms) ran out with ${running.size} child(ren) still running: ending now, exit 1`);
-        hardExit(1);
-      }, stopBoundMs);
-    }
+  }
+
+  /**
+   * The absolute bound, armed by the FIRST stop whatever began it (a signal, the parent's `stop` line or the end of its pipe, the worker ending, the web ending under the link) and
+   * counted from then, so the wait for the door is part of it: whatever the stop does (a forced end that fails, a child whose exit never arrives, the door among them), the supervisor
+   * itself is gone within it, with exit 1 (the status lines already sent told the shell why). `hardExit` leaves the helper's job armed, so what is left is ended with the supervisor;
+   * `exit` would let the job go first.
+   */
+  function armBound() {
+    if (boundMs === undefined) return;
+    boundTimer ??= setTimer(() => {
+      stopLog(`start: stop: the supervisor's own bound (${boundMs} ms) ran out with ${childrenAlive()} child(ren) still running: ending now, exit 1`);
+      hardExit(1);
+    }, boundMs);
   }
 
   /** Sends `signal` to every child still running (the parent's stop is SIGTERM to them); the first call arms the SIGKILL escalation. */
@@ -1184,6 +1195,7 @@ export function createSupervisor({
    */
   function beginStop(next) {
     stopRequested = true;
+    armBound();
     clearRestarts();
     doorWanted = false;
     doorDeferred = false;
@@ -1491,7 +1503,7 @@ async function supervise() {
   const supervisor = createSupervisor({
     spawnChild: ([command, ...args], role) => {
       const env = childEnv({ role, env: process.env, helperPath: helperEnvPath, watch, doorPort: webPortOf(process.env) });
-      const child = spawn(command, args, childSpawnOptions({ cwd: import.meta.dirname, link, watch, logFd, door: role === 'door', env }));
+      const child = spawn(command, args, childSpawnOptions({ cwd: import.meta.dirname, link, watch, logFd, role, env }));
       // The pipe the supervisor holds as the child's standard input is never written to: it only ends when the supervisor does.
       child.stdin?.on('error', () => undefined);
       // The supervisor's stop and kill go through the platform's tree killer; the rest of the child is what spawn returned.
