@@ -1,7 +1,8 @@
 // The shell's one rule about listening (design 6.2, 6.7): nothing in the shell listens on an address other than loopback. Windows raises its
 // firewall question the first time a program with no rule listens on the wildcard address, even for a moment, and the question belongs to the
 // "Other devices" switch, which the supervisor's own `node.exe` answers for, never to AIM.exe at its first start. This reads every source file
-// of the shell (tests excepted) so that a later change cannot bring a wildcard listen back.
+// of the shell (tests excepted) so that a later change cannot bring a wildcard listen back. The reading of the text (comments and strings told from code) is
+// scripts/listen-scan.mjs, shared with scripts/listen-guard.test.mjs, which holds the same line for every test and script of the repository.
 //
 // What a source scan can see: every `.listen(` call, whose first argument must be an object literal with exactly one `host` member that is
 // `LOOPBACK` (the constant of `free-port.ts`, imported from there) or the literal '127.0.0.1', and no spread, computed or string-keyed member
@@ -13,6 +14,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { listenCalls, objectMembers, scan } from '../../../scripts/listen-scan.mjs';
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const FREE_PORT = 'free-port.ts';
@@ -26,109 +28,6 @@ function sourceFiles(dir: string = SRC): string[] {
       ? [path.relative(SRC, full)]
       : [];
   });
-}
-
-/** What a quoted string that is exactly the loopback address becomes in the skeleton (no real source spells this). */
-const LOOPBACK_LITERAL = '__LOOPBACK_LITERAL__';
-
-/** Where the string that starts at `start` ends: at its closing quote, or (single and double quotes) at the end of the line. */
-function stringEnd(text: string, start: number): number {
-  const quote = text.charAt(start);
-  let at = start + 1;
-  while (at < text.length) {
-    const ch = text.charAt(at);
-    if (ch === '\\') at += 2;
-    else if (ch === quote) return at + 1;
-    else if (ch === '\n' && quote !== '`') return at;
-    else at += 1;
-  }
-  return text.length;
-}
-
-/** Where the comment that starts at `at` ends (a line comment stops before its newline), or undefined when none starts there. */
-function commentEnd(text: string, at: number): number | undefined {
-  if (text.startsWith('//', at)) {
-    const newline = text.indexOf('\n', at);
-    return newline === -1 ? text.length : newline;
-  }
-  if (text.startsWith('/*', at)) {
-    const close = text.indexOf('*/', at + 2);
-    return close === -1 ? text.length : close + 2;
-  }
-  return undefined;
-}
-
-/**
- * The source read once, with strings respected. `stripped`: comments removed, strings kept. `skeleton`: comments removed and each string
- * replaced (by `""`, or by the loopback token when it is exactly the loopback address), so that brackets, commas and words inside a string
- * are never read as code.
- */
-function scan(text: string): { stripped: string; skeleton: string } {
-  let stripped = '';
-  let skeleton = '';
-  let at = 0;
-  while (at < text.length) {
-    const ch = text.charAt(at);
-    const endOfComment = commentEnd(text, at);
-    if (endOfComment !== undefined) {
-      stripped += ' ';
-      skeleton += ' ';
-      at = endOfComment;
-    } else if (ch === "'" || ch === '"' || ch === '`') {
-      const end = stringEnd(text, at);
-      const literal = text.slice(at, end);
-      stripped += literal;
-      skeleton += literal.slice(1, -1) === '127.0.0.1' ? LOOPBACK_LITERAL : '""';
-      at = end;
-    } else {
-      stripped += ch;
-      skeleton += ch;
-      at += 1;
-    }
-  }
-  return { stripped, skeleton };
-}
-
-/** The argument text of every `.listen(` call in a skeleton: from the opening parenthesis to its closing one. */
-function listenCalls(skeleton: string): string[] {
-  const calls: string[] = [];
-  for (const found of skeleton.matchAll(/\.listen\s*\(/g)) {
-    const open = found.index + found[0].length;
-    let depth = 1;
-    let at = open;
-    while (at < skeleton.length && depth > 0) {
-      const ch = skeleton.charAt(at);
-      if (ch === '(') depth += 1;
-      else if (ch === ')') depth -= 1;
-      at += 1;
-    }
-    calls.push(skeleton.slice(open, at - 1));
-  }
-  return calls;
-}
-
-/** The members of the object literal an argument starts with, trimmed, or undefined when it does not start with one. */
-function objectMembers(argument: string): string[] | undefined {
-  const text = argument.trim();
-  if (!text.startsWith('{')) return undefined;
-  const members: string[] = [];
-  let depth = 0;
-  let from = 1;
-  for (let at = 0; at < text.length; at += 1) {
-    const ch = text.charAt(at);
-    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
-    else if (ch === ',' && depth === 1) {
-      members.push(text.slice(from, at).trim());
-      from = at + 1;
-    } else if (ch === ')' || ch === ']' || ch === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        members.push(text.slice(from, at).trim());
-        return members.filter((member) => member !== '');
-      }
-    }
-  }
-  return undefined;
 }
 
 /** A member that could override or hide the host: a spread, a computed key or a string key. */
