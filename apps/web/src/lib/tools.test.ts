@@ -42,6 +42,22 @@ describe('needsNotes on a feature whose missing tools tools:fetch can fetch', ()
   });
 });
 
+describe('needsNotes on a feature whose missing tools a person installs (Linux, R1349)', () => {
+  const apt = (name: string, install: string, ...by: ToolView['neededBy']): ToolView => ({ ...missing(name, ...by), install });
+
+  it('says what to install in the note, each text once, and with the fetch command when a tool is also fetchable', () => {
+    const tools: ToolView[] = [apt('pto_gen', 'sudo apt install hugin-tools', need('transform', 'panorama')), apt('cpfind', 'sudo apt install hugin-tools', need('transform', 'panorama')), apt('hugin_executor', 'sudo apt install hugin-tools enblend', need('transform', 'panorama'))];
+    expect(needsNotes(tools, 'transform', 'panorama')).toEqual(['Needs pto_gen, cpfind and hugin_executor, which are not installed (install with sudo apt install hugin-tools; sudo apt install hugin-tools enblend)']);
+    const both: ToolView[] = [{ ...apt('ffmpeg', 'sudo apt install ffmpeg', need('transform', 'video')), fetchable: true }];
+    expect(needsNotes(both, 'transform', 'video')).toEqual(['Needs ffmpeg, which is not installed (run corepack pnpm tools:fetch, or install with sudo apt install ffmpeg)']);
+  });
+
+  it('adds nothing for a tool with no install text, a found tool, or a tool this system has no build of', () => {
+    expect(needsNotes([missing('dnglab', need('transform', 'dng'))], 'transform', 'dng')).toEqual(['Needs dnglab, which is not installed']);
+    expect(needsNotes([{ ...apt('lsblk', 'sudo apt install util-linux', need('source', 'block')), unavailable: true }], 'source', 'block')).toEqual(['Not available on Windows']);
+  });
+});
+
 describe('needsNotes (the line on a feature that needs a tool that is not usable)', () => {
   const tools = [
     missing('pano_modify', need('transform', 'panorama')),
@@ -159,6 +175,14 @@ describe('toolLine (a row of the Tools section)', () => {
     expect(toolLine({ ...fetchable, neededBy: [] }, names)).toBe('Not installed. Run corepack pnpm tools:fetch to get it');
     expect(toolLine(missing('ffmpeg', need('core', 'thumbnails')), names)).toBe('Not installed — needed by core:thumbnails');
     expect(toolLine({ ...fetchable, found: true, path: 'C:\\x\\ffmpeg.exe' }, names)).toBe('Found at C:\\x\\ffmpeg.exe');
+  });
+
+  it('says what to install for a missing tool that has an install text (Linux), after the fetch command when it has both', () => {
+    const tool: ToolView = { ...missing('gphoto2', need('source', 'ptp')), install: 'sudo apt install gphoto2' };
+    expect(toolLine(tool, names)).toBe('Not installed — needed by source:ptp. To install: sudo apt install gphoto2');
+    expect(toolLine({ ...tool, neededBy: [] }, names)).toBe('Not installed. To install: sudo apt install gphoto2');
+    expect(toolLine({ ...tool, fetchable: true }, names)).toBe('Not installed — needed by source:ptp. Run corepack pnpm tools:fetch to get it, or install it: sudo apt install gphoto2');
+    expect(toolLine({ ...tool, found: true, path: '/usr/bin/gphoto2' }, names)).toBe('Found at /usr/bin/gphoto2');
   });
 
   it('says a tool that ships with AIM is included with it, and where, on either platform\'s path style', () => {

@@ -1540,7 +1540,8 @@ components:
               runs: {type: string, description: 'With found: true, when path is a `.cmd` shim AIM does not run itself: the JavaScript entry it starts instead with its own Node (the Immich CLI npm installs).'}
               unavailable: {type: boolean, enum: [true], description: 'Present (true) when the worker''s system has no build of this tool for the features that need it (the Linux device tools on Windows): never counted as missing. Set by the worker.'}
               bundled: {type: boolean, enum: [true], description: 'Present (true) with found: true for what ships with AIM: the Immich CLI package (path is its JavaScript entry, started with AIM''s own Node) and a program from the folder `corepack pnpm tools:fetch` filled (path is the program). Absent for one in the tools folder or on PATH.'}
-              fetchable: {type: boolean, enum: [true], description: 'Present (true) on a missing tool that `corepack pnpm tools:fetch` fetches on the worker''s system (Windows): the browser says to run it. Set by the worker.'}
+              fetchable: {type: boolean, enum: [true], description: 'Present (true) on a missing tool that `corepack pnpm tools:fetch` fetches on the worker''s system (Windows, and Linux on x64 or arm64): the browser says to run it. Set by the worker.'}
+              install: {type: string, description: 'Present on a missing tool (found: false) that a person can install on the worker''s system, on Linux only: a short command or instruction such as `sudo apt install gphoto2`, written by the worker and shown by the browser as it is. Absent for a tool that is found, one with no text (the Immich CLI ships with AIM) and on every system but Linux.'}
               neededBy:
                 type: array
                 items:

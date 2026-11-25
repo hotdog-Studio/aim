@@ -22,7 +22,7 @@ export function ToolsSection({ tools, plugins }: Readonly<ToolsSectionProps>): R
       </h2>
       <p className={HINT}>
         Programs AIM starts for some features. Install one, or put it in the tools folder, and AIM finds it within a minute; this list is as the
-        page loaded, so reload the page to see it here. Where a missing one can be fetched, its row says which command does it. A missing tool
+        page loaded, so reload the page to see it here. Where a missing one can be fetched, its row says which command does it, and on Linux what to install. A missing tool
         stops only the features that need it.
       </p>
       {tools.length === 0 ? (

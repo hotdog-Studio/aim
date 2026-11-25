@@ -789,6 +789,19 @@ describe('<SettingsPage>', () => {
       cy.get(section('Pipeline')).find('li[aria-label="NAS"]').should('not.contain.text', 'Needs');
     });
 
+    it('says what to install for a missing tool the worker has a text for (Linux), in the Tools section and on the header, as the worker wrote it', () => {
+      const linux: ToolView[] = [
+        { name: 'lsblk', found: false, install: 'sudo apt install util-linux', neededBy: [need('source', 'block')] },
+        { name: 'ffmpeg', found: false, fetchable: true, install: 'sudo apt install ffmpeg', neededBy: [need('core', 'thumbnails'), need('transform', 'video')] },
+        { name: 'ffprobe', found: true, path: '/usr/bin/ffprobe', neededBy: [need('transform', 'video')] },
+      ];
+      mountWithTools(linux);
+      cy.get('section#tools li:contains("lsblk")').should('contain.text', 'Not installed — needed by Card reader. To install: sudo apt install util-linux');
+      cy.get('section#tools li:contains("ffmpeg")').should('contain.text', 'Run corepack pnpm tools:fetch to get it, or install it: sudo apt install ffmpeg');
+      cy.get('section#tools li:contains("ffprobe")').should('not.contain.text', 'install');
+      cy.get(section('Sources')).find('li[aria-label="Card reader"]').should('contain.text', 'Needs lsblk, which is not installed (install with sudo apt install util-linux)');
+    });
+
     it('says "Not available on Windows" for a tool with no build there, in the Tools section and on the header, never "Needs"', () => {
       const windows: ToolView[] = [
         { name: 'lsblk', found: false, unavailable: true, neededBy: [need('source', 'block')] },
