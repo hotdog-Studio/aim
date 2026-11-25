@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { fetchTools } from './tools-fetch.mjs';
 import { MARKER } from './tools-manifest.mjs';
-import { createSetUnpacker, findSystemTool, resolveSystemTools, unpackBz2, unpackMembers } from './tools-unpack.mjs';
+import { createSetUnpacker, findSystemTool, resolveSystemTools, unpackBz2, unpackEnv, unpackMembers } from './tools-unpack.mjs';
 
 const NOT_LINUX = process.platform !== 'linux' && 'Linux only: the real tar, gzip, bzip2 and dpkg-deb of the system (the same code runs against fakes on every machine)';
 const TOOLS = resolveSystemTools('linux');
@@ -63,7 +63,7 @@ const executable = (file) => (statSync(file).mode & 0o111) !== 0;
 /** `tar -c<flag>f` of the folder `top` inside `src`, as bytes. */
 function makeTar(src, flag, name = 'x.tar') {
   const file = path.join(folder('tar'), name);
-  execFileSync(TOOLS.tar, [`-c${flag}f`, file, '-C', src, 'top'], { env: { PATH: '/usr/bin:/bin' } });
+  execFileSync(TOOLS.tar, [`-c${flag}f`, file, '-C', src, 'top'], { env: unpackEnv() });
   return readFileSync(file);
 }
 
@@ -76,7 +76,7 @@ function makeDeb(name, files, links = {}) {
   for (const [file, value] of Object.entries(files)) write(root, file, typeof value === 'string' ? value : value.data, typeof value === 'string' ? 0o644 : value.mode);
   for (const [file, target] of Object.entries(links)) link(root, file, target);
   const deb = path.join(dir, `${name}_1.0-1_amd64.deb`);
-  execFileSync(TOOLS['dpkg-deb'], ['--root-owner-group', '-Zxz', '-b', root, deb], { env: { PATH: '/usr/bin:/bin' }, stdio: 'ignore' });
+  execFileSync(TOOLS['dpkg-deb'], ['--root-owner-group', '-Zxz', '-b', root, deb], { env: unpackEnv(), stdio: 'ignore' });
   return readFileSync(deb);
 }
 
@@ -149,7 +149,7 @@ describe('a bz2, with the real bzip2', { skip: NOT_LINUX }, () => {
   it('unpacks one compressed program and makes it executable', async () => {
     const src = folder('bz');
     write(src, 'restic_1_linux_amd64', '#!/bin/sh\necho restic 0.19.1\n');
-    execFileSync(findSystemTool('bzip2'), ['--', path.join(src, 'restic_1_linux_amd64')], { env: { PATH: '/usr/bin:/bin' } });
+    execFileSync(findSystemTool('bzip2'), ['--', path.join(src, 'restic_1_linux_amd64')], { env: unpackEnv() });
     const buffer = readFileSync(path.join(src, 'restic_1_linux_amd64.bz2'));
     const { tmp, stage } = areas();
     const done = await unpackBz2({ buffer, sha256: sha(buffer), file: 'restic_1_linux_amd64.bz2', output: 'restic', limits: { maxEntries: 1, maxUnpackedBytes: 1000 }, tmp, stage, tools: TOOLS, run });
