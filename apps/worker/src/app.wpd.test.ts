@@ -180,7 +180,7 @@ describe('the helper in the tools report (Task 205)', { timeout: 20_000 }, () =>
   });
 });
 
-describe('what to install, through GET /state (Task 230, R1349)', { timeout: 20_000 }, () => {
+describe('what to install, through GET /state (Task 230)', { timeout: 20_000 }, () => {
   // The module-level resolver is pinned to an empty PATH, so every tool is missing whatever this machine has installed.
   beforeEach(() => setToolResolver(createToolResolver({ platform: 'linux', env: { PATH: '' }, toolsDir: undefined })));
 

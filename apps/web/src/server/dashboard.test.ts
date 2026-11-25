@@ -135,7 +135,7 @@ describe('settingsHealth (the Settings page: R117 deliveries, SW-A-01 repairs, o
     expect((await settingsHealth()).tools).toEqual(flagged);
   });
 
-  it('keeps the install text a worker sends, and leaves out a tool whose install is not text (R1349)', async () => {
+  it('keeps the install text a worker sends, and leaves out a tool whose install is not text', async () => {
     const tool = { name: 'gphoto2', found: false, neededBy: [{ kind: 'source', typeId: 'ptp', enabled: true }] };
     const text = { ...tool, install: 'sudo apt install gphoto2' };
     await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [text, { ...tool, name: 'a', install: 4 }, { ...tool, name: 'b', install: null }] }) }) });

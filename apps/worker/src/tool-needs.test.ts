@@ -449,7 +449,7 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
   });
 });
 
-describe('toolsReport on Linux: what is fetched, what a person installs (R1349, R1348, R1357)', () => {
+describe('toolsReport on Linux: what is fetched, what a person installs (design 6.8)', () => {
   const everything = doc({
     transforms: [instance('v', 'video'), instance('d', 'dng'), instance('t', 'timelapse'), instance('h', 'hdr'), instance('f', 'focus-stack'), instance('p', 'panorama')],
     exporters: [instance('i', 'immich-cli'), instance('r', 'rclone'), instance('s', 'restic')],
@@ -506,7 +506,7 @@ describe('toolsReport on Linux: what is fetched, what a person installs (R1349, 
     expect(tools.find((t) => t.name === 'gphoto2')).not.toHaveProperty('fetchable');
   });
 
-  it('has a text for every tool the table names but the helper and the Immich CLI, and for ascmhl (R1357: no feature starts it yet; a person who wants the reference tool needs it)', () => {
+  it('has a text for every tool the table names but the helper and the Immich CLI, and for ascmhl (no feature starts it yet; a person who wants the reference tool needs it)', () => {
     const named = toolNames().filter((name) => name !== HELPER_TOOL && name !== 'immich');
     for (const name of named) expect(INSTALL_ON_LINUX[name], name).toBeTruthy();
     expect(Object.keys(INSTALL_ON_LINUX).filter((name) => !named.includes(name))).toEqual(['ascmhl']);

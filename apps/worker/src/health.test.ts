@@ -177,7 +177,7 @@ describe('HealthMonitor', () => {
         path: '/usr/bin/ffmpeg',
         neededBy: expect.arrayContaining([{ kind: 'core', typeId: 'thumbnails', enabled: true }]),
       });
-      // A missing tool on Linux carries what to install (R1349); `fetchable` follows the worker's own architecture, so it is not asserted here.
+      // A missing tool on Linux carries what to install; `fetchable` follows the worker's own architecture, so it is not asserted here.
       expect(tools.find((t) => t.name === 'dnglab')).toMatchObject({ name: 'dnglab', found: false, install: INSTALL_ON_LINUX.dnglab, neededBy: [{ kind: 'transform', typeId: 'dng', enabled: false }] });
     });
 

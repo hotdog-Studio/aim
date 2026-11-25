@@ -799,7 +799,7 @@ describe('AIM_BUNDLED_TOOLS_DIR: the bundled folder named by the environment (th
   });
 });
 
-describe('a fetched Linux tool: where its programs are and the environment its marker names (design 6.8, R1350)', () => {
+describe('a fetched Linux tool: where its programs are and the environment its marker names (design 6.8)', () => {
   const BUNDLED = (): string => path.join(root, 'vendor', 'tools', 'linux-x64');
   const RUN = { libraryPath: ['usr/lib/x86_64-linux-gnu', 'lib/x86_64-linux-gnu', 'usr/lib/hugin'], path: ['usr/bin'] };
   /** Writes `<bundled>/<tool>/.aim-tool.json`; a string is written as it is (garbled text), an object as JSON. */

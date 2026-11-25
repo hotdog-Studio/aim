@@ -42,7 +42,7 @@ describe('needsNotes on a feature whose missing tools tools:fetch can fetch', ()
   });
 });
 
-describe('needsNotes on a feature whose missing tools a person installs (Linux, R1349)', () => {
+describe('needsNotes on a feature whose missing tools a person installs (Linux, design 6.8)', () => {
   const apt = (name: string, install: string, ...by: ToolView['neededBy']): ToolView => ({ ...missing(name, ...by), install });
 
   it('says what to install in the note, each text once, and with the fetch command when a tool is also fetchable', () => {
