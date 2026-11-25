@@ -17,6 +17,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL, URL } from 'node:url';
+import { exitWords } from './exit-words.mjs';
 import { ascmhlVersion, dockerfilePin, probesFor, probesForHost } from './lane-tools.mjs';
 import { runner } from './run.mjs';
 import { loadManifest, platformKey, readFetchState, unavailableOnHost, vendorToolsDir } from './tools-manifest.mjs';
@@ -51,7 +52,8 @@ export function checkTools(probes, runSync) {
     }
     if (!OK_EXITS.has(res.status)) {
       const how = res.status ?? 'by ' + String(res.signal);
-      return { name, ok: false, problem: `exited ${how}` };
+      const words = exitWords(res.status); // 0xC0000135: the loader could not find a DLL the program needs (w3vcrt); the number stays
+      return { name, ok: false, problem: words === undefined ? `exited ${how}` : `exited ${how}: ${words}` };
     }
     const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;
     if (expect !== undefined && !expect(out)) {

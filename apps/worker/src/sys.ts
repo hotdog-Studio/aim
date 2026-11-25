@@ -6,6 +6,7 @@ import { access, open, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
+import { exitCodeWords } from './exit-words.ts';
 import { locateCommand, resolveTool } from './tools.ts';
 
 export interface RunResult {
@@ -58,7 +59,9 @@ export class SysError extends Error {
   constructor(cmd: string, args: string[], code: number | null, stderr: string, reason?: string, kind?: SysErrorKind) {
     const base = `${cmd} ${args.join(' ')}`;
     const trimmed = stderr.trim();
-    const head = reason ?? `${base} exited with code ${code}`;
+    // A Windows loader status (0xC0000135, a DLL the program needs is missing) is said in words and keeps its number; every other code reads as it always did.
+    const words = exitCodeWords(code);
+    const head = reason ?? (words === undefined ? `${base} exited with code ${code}` : `${base} exited with code ${code}: ${words}`);
     super(trimmed ? `${head}: ${trimmed}` : head);
     this.name = 'SysError';
     this.cmd = cmd;
