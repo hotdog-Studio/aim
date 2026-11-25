@@ -126,10 +126,20 @@ export const INSTALL_ON_LINUX: Readonly<Record<string, string>> = {
 export const installText = (name: string, platform: Platform): string | undefined => (platform === 'linux' ? INSTALL_ON_LINUX[name] : undefined);
 
 /**
- * Whether `corepack pnpm tools:fetch` has programs for the worker's system: Windows as it always was (a Windows worker is offered the fetch, whatever its
- * architecture), else only a platform and architecture the manifest has a key for (linux-x64, linux-arm64): another architecture and macOS fetch nothing.
+ * What the worker knows, once, about the fetch command: its architecture, and whether it runs from a checkout that HAS the command (`checkoutHasFetch`: an installed
+ * app and the Docker image have no `corepack pnpm tools:fetch`, so no row there says to run it, on any platform). Handed in; the report reads nothing itself.
  */
-const fetchesOn = (platform: Platform, arch: string): boolean => platform === 'win32' || BUNDLED_PLATFORM_KEYS.has(`${platform}-${arch}`);
+export interface ToolFetch {
+  arch: string;
+  checkout: boolean;
+}
+
+/**
+ * Whether a missing tool on `platform` is offered `corepack pnpm tools:fetch`: only where the command exists (a checkout) and has programs for the system: Windows as
+ * it always was (whatever its architecture), else a platform and architecture the manifest has a key for (linux-x64, linux-arm64); another architecture and macOS fetch nothing.
+ */
+const fetchesOn = (platform: Platform, fetch: ToolFetch | undefined): boolean =>
+  fetch?.checkout === true && (platform === 'win32' || BUNDLED_PLATFORM_KEYS.has(`${platform}-${fetch.arch}`));
 
 /** The answer to "where is this tool": `resolveTool` in the worker. Only looks at the file system; nothing is started. */
 export type ToolLookup = (name: string) => Promise<ResolvedTool | undefined>;
@@ -180,7 +190,7 @@ function settle(found: ResolvedTool | undefined): Settled {
  * Every tool in the table with whether AIM can start it (a `.cmd` shim is found on disk but cannot be started: `problem`),
  * where it is, and the features that need it with whether one of their instances is on in `doc`.
  */
-export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set(), arch: string = process.arch): Promise<ToolView[]> {
+export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set(), fetch?: ToolFetch): Promise<ToolView[]> {
   // A Windows-only need is not in the report off Windows, and its tool is not looked up.
   const needs = allNeeds().filter((need) => !absentOn(need, platform));
   const names = [...new Set(needs.flatMap((need) => need.tools))];
@@ -193,7 +203,7 @@ export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform
     const unavailable = users.every((need) => notOn(need, platform, usable, notUnpacked)) ? ({ unavailable: true } as const) : {};
     const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform, usable, notUnpacked)) }));
     // Missing, and `corepack pnpm tools:fetch` gets it on this system: said so, so a user who never ran it is not told the program cannot exist here.
-    const fetchable = fetchesOn(platform, arch) && FETCHED_TOOLS.has(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
+    const fetchable = fetchesOn(platform, fetch) && FETCHED_TOOLS.has(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
     // Missing, and a person can install it (Linux): said how. A tool that is found, bundled or not, never carries it.
     const installable = installText(name, platform);
     const install = installable === undefined ? {} : ({ install: installable } as const);

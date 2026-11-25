@@ -492,6 +492,22 @@ export function notUnpackedTools(env: NodeJS.ProcessEnv = process.env, platform:
   }
 }
 
+/**
+ * Whether the worker runs from a checkout that has the fetch command: `scripts/tools-fetch.mjs` three folders above `fromDir` (the worker's own module folder), the very place
+ * `bundledToolsDir` derives `vendor/tools/<platform>-<arch>` from. False in a build folder (`<app>/worker/dist`: three up holds no `scripts`) and in the Docker image. `isFile` is the test seam.
+ */
+export function checkoutHasFetch(fromDir: string = import.meta.dirname, isFile: (file: string) => boolean = isRegularFile): boolean {
+  return isFile(path.resolve(fromDir, '..', '..', '..', 'scripts', 'tools-fetch.mjs'));
+}
+
+function isRegularFile(file: string): boolean {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function isDirectory(dir: string): boolean {
   try {
     return statSync(dir).isDirectory();

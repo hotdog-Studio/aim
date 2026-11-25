@@ -23,6 +23,9 @@ function lookupOf(found: Record<string, string>, shims: string[] = []): ToolLook
   };
 }
 
+/** The fact the worker is given when it runs from a checkout that has `scripts/tools-fetch.mjs` (x64): the fetch command exists. */
+const CHECKOUT = { arch: 'x64', checkout: true };
+
 const doc = (parts: Record<string, unknown>): AppSettings => AppSettingsSchema.parse({ sources: [], ...parts });
 const instance = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, type, name: `${id} name`, config: {}, ...extra });
 
@@ -397,7 +400,7 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
   });
 
   it('NEVER fetched (no record that the installer failed): the eight tools are missing, counted, warned about and say they can be fetched: nothing reads "Not available"', async () => {
-    const report = await toolsReport(on, lookupOf({}), 'win32');
+    const report = await toolsReport(on, lookupOf({}), 'win32', new Set(), CHECKOUT);
     expect(unavailable(report.filter((t) => HUGIN.includes(t.name)))).toEqual([]);
     expect(counted(report).toSorted()).toEqual(['ffmpeg', ...HUGIN].toSorted());
     expect(report.filter((t) => HUGIN.includes(t.name)).every((t) => t.fetchable === true)).toBe(true);
@@ -428,11 +431,11 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
   });
 
   it('offers the fetch for the other fetched programs too (ffmpeg here), only on win32 and only while they are missing', async () => {
-    const win = await toolsReport(on, lookupOf({}), 'win32');
+    const win = await toolsReport(on, lookupOf({}), 'win32', new Set(), CHECKOUT);
     expect(win.find((t) => t.name === 'ffmpeg')?.fetchable).toBe(true);
     expect(win.find((t) => t.name === 'lsblk')).not.toHaveProperty('fetchable');
-    expect((await toolsReport(on, lookupOf({ ffmpeg: 'C:\\x\\ffmpeg.exe' }), 'win32')).find((t) => t.name === 'ffmpeg')).not.toHaveProperty('fetchable');
-    expect((await toolsReport(on, lookupOf({}), 'darwin', new Set(), 'arm64')).some((t) => 'fetchable' in t)).toBe(false);
+    expect((await toolsReport(on, lookupOf({ ffmpeg: 'C:\\x\\ffmpeg.exe' }), 'win32', new Set(), CHECKOUT)).find((t) => t.name === 'ffmpeg')).not.toHaveProperty('fetchable');
+    expect((await toolsReport(on, lookupOf({}), 'darwin', new Set(), { arch: 'arm64', checkout: true })).some((t) => 'fetchable' in t)).toBe(false);
   });
 
   it('on linux nothing changes: missing Hugin tools are counted and warned about, none is unavailable, the record is ignored', async () => {
@@ -455,7 +458,8 @@ describe('toolsReport on Linux: what is fetched, what a person installs (design 
     exporters: [instance('i', 'immich-cli'), instance('r', 'rclone'), instance('s', 'restic')],
     sources: [instance('b', 'block'), instance('g', 'ptp')],
   });
-  const report = (found: Record<string, string> = {}, arch = 'x64', platform: 'linux' | 'darwin' = 'linux') => toolsReport(everything, lookupOf(found), platform, new Set(), arch);
+  const report = (found: Record<string, string> = {}, arch = 'x64', platform: 'linux' | 'darwin' = 'linux', checkout = true) =>
+    toolsReport(everything, lookupOf(found), platform, new Set(), { arch, checkout });
   const BUNDLED_TOOLS = ['ffmpeg', 'ffprobe', 'dnglab', 'rclone', 'restic', 'align_image_stack', 'enfuse', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'];
 
   it('offers the fetch for a missing tool the fetch provides, on both bundled architectures (x64, arm64), and for nothing else', async () => {
@@ -471,7 +475,21 @@ describe('toolsReport on Linux: what is fetched, what a person installs (design 
       expect(tools.some((t) => 'fetchable' in t), `${platform}-${arch}`).toBe(false);
     }
     expect((await report({}, 'arm64', 'darwin')).some((t) => 'install' in t)).toBe(false);
-    expect((await toolsReport(everything, lookupOf({}), 'win32', new Set(), 'x64')).some((t) => 'install' in t)).toBe(false);
+    expect((await toolsReport(everything, lookupOf({}), 'win32', new Set(), CHECKOUT)).some((t) => 'install' in t)).toBe(false);
+  });
+
+  it('offers no fetch outside a checkout that has the command (an installed app, the image), on any platform, Windows included, and keeps the install text on Linux', async () => {
+    for (const platform of ['win32', 'linux', 'darwin'] as const) {
+      for (const fact of [undefined, { arch: 'x64', checkout: false }, { arch: 'arm64', checkout: false }]) {
+        const tools = await toolsReport(everything, lookupOf({}), platform, new Set(), fact);
+        expect(tools.some((t) => 'fetchable' in t), `${platform} ${JSON.stringify(fact)}`).toBe(false);
+      }
+    }
+    const linux = await report({}, 'x64', 'linux', false);
+    expect(linux.find((t) => t.name === 'ffmpeg')).toMatchObject({ found: false, install: 'sudo apt install ffmpeg' });
+    expect(linux.find((t) => t.name === 'ffmpeg')).not.toHaveProperty('fetchable');
+    // The same missing tool on Windows reads as any missing tool does, with nothing to run.
+    expect((await toolsReport(everything, lookupOf({}), 'win32', new Set(), { arch: 'x64', checkout: false })).find((t) => t.name === 'ffmpeg')).toEqual({ name: 'ffmpeg', found: false, neededBy: expect.any(Array) });
   });
 
   it('says what to install for every missing tool but the Immich CLI (which ships with AIM), the fetched ones included', async () => {

@@ -14,7 +14,7 @@ import type { NotifyQueue } from './notifiers/queue.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { dedupeRoots, rootKey, sameRoot } from './root-compare.ts';
 import { toolsReport } from './tool-needs.ts';
-import type { ToolLookup } from './tool-needs.ts';
+import type { ToolFetch, ToolLookup } from './tool-needs.ts';
 import { notUnpackedTools, resolveTool } from './tools.ts';
 
 export interface HealthMonitorDeps {
@@ -51,6 +51,8 @@ export interface HealthMonitorDeps {
   resolveTool?: ToolLookup;
   /** The fetched tools the last `tools:fetch` could not unpack (Hugin's installer): their features read "Not available on Windows". Default: the record in the bundled folder (`notUnpackedTools`). */
   notUnpacked?: () => ReadonlySet<string>;
+  /** What the worker knows about the fetch command (`tool-needs.ts` `ToolFetch`: its architecture, and whether it runs from a checkout that has the command). Default none: no row says to fetch. */
+  toolFetch?: ToolFetch;
   /** Called after a check whose view differs from the one before it. */
   onChange?: (view: HealthView) => void;
 }
@@ -279,7 +281,7 @@ export class HealthMonitor {
   /** The tools report for the stored settings (the lookups are file-system reads); the last one stands when it cannot be made. */
   private async checkTools(): Promise<HealthView['tools']> {
     try {
-      return await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(this.deps.env ?? process.env, this.platform)))());
+      return await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(this.deps.env ?? process.env, this.platform)))(), this.deps.toolFetch);
     } catch {
       return this.last.tools;
     }

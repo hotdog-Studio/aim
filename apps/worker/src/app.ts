@@ -66,7 +66,7 @@ import { ownRootsOf } from './sources/volume-own-roots.ts';
 import { volumesTypeFor } from './sources/volumes.ts';
 import { wpdTypeFor } from './sources/wpd.ts';
 import { run, setKillNote } from './sys.ts';
-import type { ToolLookup } from './tool-needs.ts';
+import type { ToolFetch, ToolLookup } from './tool-needs.ts';
 import { resolveTool } from './tools.ts';
 import { thumbsForJob } from './thumbs.ts';
 import { trueWithin } from './timing.ts';
@@ -86,6 +86,8 @@ export interface WorkerOptions {
   pingMs?: number;
   /** Gap between health checks. Default 60000. */
   healthIntervalMs?: number;
+  /** What the worker knows about `corepack pnpm tools:fetch` (its architecture; whether it runs from a checkout that has the command), established once by `main.ts`. Default none: no tool row says to fetch. */
+  toolFetch?: ToolFetch;
   /** The health monitor's clock, for its hourly alert gaps and the daily job log prune; default the system clock. Tests run it ahead. */
   healthNow?: () => Date;
   /** Worker log lines; tests pass a no-op. Default: console logging. */
@@ -538,6 +540,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       intervalMs: opts.healthIntervalMs,
       now: opts.healthNow,
       platform: opts.platform,
+      toolFetch: opts.toolFetch,
       resolveTool: toolLookup,
       repairs: () => settings.repairs(),
       // The job log's 90 days are kept daily as well as at start-up (GC8).

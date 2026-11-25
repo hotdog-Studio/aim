@@ -177,8 +177,8 @@ describe('HealthMonitor', () => {
         path: '/usr/bin/ffmpeg',
         neededBy: expect.arrayContaining([{ kind: 'core', typeId: 'thumbnails', enabled: true }]),
       });
-      // A missing tool on Linux carries what to install; `fetchable` follows the worker's own architecture, so it is not asserted here.
-      expect(tools.find((t) => t.name === 'dnglab')).toMatchObject({ name: 'dnglab', found: false, install: INSTALL_ON_LINUX.dnglab, neededBy: [{ kind: 'transform', typeId: 'dng', enabled: false }] });
+      // A missing tool on Linux carries what to install; this monitor was given no word that the fetch command exists, so nothing says to fetch.
+      expect(tools.find((t) => t.name === 'dnglab')).toEqual({ name: 'dnglab', found: false, install: INSTALL_ON_LINUX.dnglab, neededBy: [{ kind: 'transform', typeId: 'dng', enabled: false }] });
     });
 
     it('marks a feature enabled from the stored instances', async () => {
@@ -237,6 +237,18 @@ describe('HealthMonitor', () => {
       broken = true;
       await m.check();
       expect(m.view().tools).toEqual(before);
+    });
+
+    it.each(['win32', 'linux'] as const)('offers the fetch on %s only when the monitor was told the worker runs from a checkout with the command, and says so for no one else', async (platform) => {
+      settings = AppSettingsSchema.parse({});
+      const fetchables = async (toolFetch?: { arch: string; checkout: boolean }): Promise<string[]> => {
+        const m = monitorWith([], { platform, toolFetch });
+        await m.check();
+        return m.view().tools.filter((t) => t.fetchable === true).map((t) => t.name);
+      };
+      expect((await fetchables({ arch: 'x64', checkout: true })).toSorted()).toContain('ffmpeg');
+      expect(await fetchables({ arch: 'x64', checkout: false })).toEqual([]);
+      expect(await fetchables()).toEqual([]);
     });
 
     it.each([

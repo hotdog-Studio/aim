@@ -193,6 +193,20 @@ describe('what to install, through GET /state (Task 230)', { timeout: 20_000 }, 
     expect(tools.find((t) => t.name === 'ascmhl')).toBeUndefined();
   });
 
+  it('says to fetch only when the worker was told it runs from a checkout with the command, on Windows and on Linux alike', async () => {
+    for (const platform of ['win32', 'linux'] satisfies Platform[]) {
+      const helperPath = path.join(dir, 'nope', 'aim-helper.exe');
+      worker = await createWorker(options({ platform, healthIntervalMs: 60_000, helperPath, toolFetch: { arch: 'x64', checkout: true } }));
+      await expect.poll(async () => (await health(worker!)).tools.length).toBeGreaterThan(0);
+      expect((await health(worker)).tools.find((t) => t.name === 'ffmpeg'), platform).toMatchObject({ found: false, fetchable: true });
+      await worker.stop(1000);
+      worker = await createWorker(options({ platform, healthIntervalMs: 60_000, helperPath, toolFetch: { arch: 'x64', checkout: false } }));
+      await expect.poll(async () => (await health(worker!)).tools.length).toBeGreaterThan(0);
+      expect((await health(worker)).tools.some((t) => 'fetchable' in t), platform).toBe(false);
+      await worker.stop(1000);
+    }
+  });
+
   it('on win32 and darwin the report has no install text at all', async () => {
     for (const platform of ['win32', 'darwin'] satisfies Platform[]) {
       worker = await createWorker(options({ platform, healthIntervalMs: 60_000, helperPath: path.join(dir, 'nope', 'aim-helper.exe') }));

@@ -11,6 +11,7 @@ import {
   bundledRefusal,
   BUNDLED_PLATFORM_KEYS,
   bundledToolsDir,
+  checkoutHasFetch,
   notUnpackedTools,
   configureTools,
   createToolResolver,
@@ -982,6 +983,27 @@ describe('a fetched Linux tool: where its programs are and the environment its m
     expect(located).toEqual({ file: program, run: { libraryPath: RUN.libraryPath.map((entry) => inside(...entry.split('/'))), path: [inside('usr', 'bin')] } });
     expect(await locateCommand('ffmpeg')).toEqual({ file: path.join(BUNDLED(), 'ffmpeg', 'bin', 'ffmpeg') });
     expect(await locateCommand(program)).toEqual({ file: program });
+  });
+});
+
+describe('checkoutHasFetch: the fetch command exists only where the worker runs from a checkout (the one place bundledToolsDir derives vendor/tools from)', () => {
+  /** A made-up file system: these files exist. */
+  const has = (...files: string[]) => (file: string): boolean => files.map((f) => path.resolve(f)).includes(path.resolve(file));
+  const FETCH = path.join(path.sep, 'repo', 'scripts', 'tools-fetch.mjs');
+
+  it('is true from the worker\'s source and its built bundle in a checkout, when scripts/tools-fetch.mjs is there', () => {
+    for (const from of ['apps/worker/src', 'apps/worker/dist']) expect(checkoutHasFetch(path.join(path.sep, 'repo', from), has(FETCH)), from).toBe(true);
+  });
+
+  it('is false in a build folder, in the Docker image and in a checkout that lacks the script, whatever else is there', () => {
+    // <app>/worker/dist: three folders up is the folder that holds the app; <image>/app/worker/dist: the image's root.
+    expect(checkoutHasFetch(path.join(path.sep, 'app', 'worker', 'dist'), has(path.join(path.sep, 'app', 'tools', 'linux-x64'), path.join(path.sep, 'tools-fetch.mjs')))).toBe(false);
+    expect(checkoutHasFetch(path.join(path.sep, 'repo', 'apps', 'worker', 'src'), has(path.join(path.sep, 'repo', 'vendor', 'tools', 'linux-x64')))).toBe(false);
+    expect(checkoutHasFetch(path.join(path.sep, 'repo', 'apps', 'worker', 'src'), () => false)).toBe(false);
+  });
+
+  it('is true from this very checkout (the tests run from apps/worker/src)', () => {
+    expect(checkoutHasFetch(import.meta.dirname)).toBe(true);
   });
 });
 
