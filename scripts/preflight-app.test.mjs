@@ -488,7 +488,7 @@ describe('runApp', () => {
 
   it('keeps the two bounds that guard a product limit below what they guard: the early quit below the old 38 s kill delay, the tree after a kill below twice the orderly stop', () => {
     assert.ok(LIMITS.quitEarlyMs >= 10 * 1857, 'the early quit still has ten times its measured time');
-    assert.ok(LIMITS.quitEarlyMs < 38_000);
+    assert.ok(LIMITS.quitEarlyMs < 37_000);
     assert.ok(LIMITS.killGoneMs >= 6 * 8100, 'the tree after a kill takes 8 s at most here');
     assert.ok(LIMITS.killGoneMs <= 60_000, "the shell's own absolute stop bound is 43 s: a tree that is still there after 60 s is a defect, not a slow machine");
   });
@@ -611,7 +611,7 @@ describe('runApp', () => {
   it('gives the quit of the impostor run the early bound, a red if it takes the old kill delay again, and the other quits their own', async () => {
     const { world, limits, logLines } = fakeWorld();
     assert.equal(await runApp(world), 0, logLines.join('\n'));
-    assert.ok(LIMITS.quitEarlyMs < 38_000, 'below the kill delay a stop used to wait out');
+    assert.ok(LIMITS.quitEarlyMs < 37_000, 'below the kill delay a stop used to wait out');
     assert.ok(LIMITS.quitEarlyMs > 10_000, "above the worker's token wait (ASK_WAIT_MS)");
     assert.deepEqual(limits.filter(([run, what]) => run === 'impostor' && what === 'quit').map(([, , limit]) => limit), [LIMITS.quitEarlyMs]);
     assert.deepEqual(limits.filter(([run, what]) => run === 'main' && what === 'quit').map(([, , limit]) => limit), [LIMITS.quitNothingMs, LIMITS.quitNothingMs, LIMITS.quitMs, LIMITS.quitAfterKillMs]);
