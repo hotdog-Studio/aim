@@ -481,15 +481,25 @@ describe('toolsReport on Linux: what is fetched, what a person installs (design 
     expect(Object.fromEntries(tools.map((t) => [t.name, t.install]))).toMatchObject({
       ffmpeg: 'sudo apt install ffmpeg',
       ffprobe: 'sudo apt install ffmpeg',
-      rclone: 'sudo apt install rclone',
-      restic: 'sudo apt install restic',
+      rclone: 'the release for Linux from https://github.com/rclone/rclone/releases',
+      restic: 'the release for Linux from https://github.com/restic/restic/releases',
+      dnglab: 'the release .deb from https://github.com/dnglab/dnglab/releases',
       gphoto2: 'sudo apt install gphoto2',
       lsblk: 'sudo apt install util-linux',
-      enfuse: 'sudo apt install enfuse',
-      pto_gen: 'sudo apt install hugin-tools',
-      hugin_executor: 'sudo apt install hugin-tools enblend',
     });
-    expect(tools.find((t) => t.name === 'dnglab')?.install).toBe('download the .deb from https://github.com/dnglab/dnglab/releases and install it');
+  });
+
+  it('gives the whole Hugin family one text, the three packages of the Docker image apt line, so a feature names one command', async () => {
+    const tools = await report();
+    const family = ['align_image_stack', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor', 'enfuse'];
+    for (const name of family) expect(tools.find((t) => t.name === name)?.install, name).toBe('sudo apt install hugin-tools enblend enfuse');
+    expect(new Set(family.map((name) => installText(name, 'linux'))).size).toBe(1);
+  });
+
+  it('writes each text so that it reads after "To install: ": a command, or a noun phrase naming where the project release is, on one line with no full stop', () => {
+    for (const [name, text] of Object.entries(INSTALL_ON_LINUX)) {
+      expect(text, name).toMatch(/^(sudo apt install [a-z0-9 .+-]+|the release( \.deb| for Linux)? from https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9-]+\/releases)$/);
+    }
   });
 
   it('says nothing to install for a tool that is found, bundled or not', async () => {
@@ -506,11 +516,11 @@ describe('toolsReport on Linux: what is fetched, what a person installs (design 
     expect(tools.find((t) => t.name === 'gphoto2')).not.toHaveProperty('fetchable');
   });
 
-  it('has a text for every tool the table names but the helper and the Immich CLI, and for ascmhl (no feature starts it yet; a person who wants the reference tool needs it)', () => {
+  it('has a text for every tool the table names but the helper and the Immich CLI, and for nothing else (ascmhl is a checker the tests start, not a tool of the product)', () => {
     const named = toolNames().filter((name) => name !== HELPER_TOOL && name !== 'immich');
     for (const name of named) expect(INSTALL_ON_LINUX[name], name).toBeTruthy();
-    expect(Object.keys(INSTALL_ON_LINUX).filter((name) => !named.includes(name))).toEqual(['ascmhl']);
-    expect(installText('ascmhl', 'linux')).toBe('pipx install ascmhl (sudo apt install pipx first)');
+    expect(Object.keys(INSTALL_ON_LINUX).toSorted()).toEqual(named.toSorted());
+    expect(installText('ascmhl', 'linux')).toBeUndefined();
     expect(installText('ffmpeg', 'win32')).toBeUndefined();
     expect(installText('ffmpeg', 'darwin')).toBeUndefined();
     expect(installText('immich', 'linux')).toBeUndefined();

@@ -90,32 +90,36 @@ export const FETCHED_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * What a person types or does to get a tool the worker cannot find, on Linux (design 6.8: the desktop app carries its tools and a person installs the rest; the
- * Debian packages are those the Docker image installs, `Dockerfile`). Shown by the browser as it is. dnglab has no Debian package (the image takes the project's
- * release `.deb`). ascmhl is not started by any feature (only its tests run it), so no report row carries its text; the image does not install it either (the lane
- * image puts it in a virtual environment): Debian's Python is externally managed, so a person gets it through pipx. The Immich CLI ships with AIM and has none.
+ * What a person does to get a tool the worker cannot find, on Linux (design 6.8: the desktop app carries its tools and a person installs the rest). Each text
+ * reads after "To install: " and is shown by the browser as it is: a command, or a noun phrase naming where the project's own release is, on one line with no
+ * full stop. The Debian packages are those the Docker image's apt line installs (`Dockerfile`); the whole Hugin family shares ONE text, that line's three Hugin
+ * packages, so a feature that needs several of its programs names one command. rclone, restic and dnglab are the projects' own releases, as the image and the
+ * fetch use them (Debian's rclone is older than the pin, and the exit codes AIM reads are those of the pinned restic); the pages are those of
+ * `scripts/tools-manifest.json` (`builtBy.url`) without the release tag. The Immich CLI ships with AIM and has none. ascmhl is no tool of the product (only
+ * the tests start it), so it has none.
  */
+const HUGIN_FAMILY = 'sudo apt install hugin-tools enblend enfuse';
+const UTIL_LINUX = 'sudo apt install util-linux';
 export const INSTALL_ON_LINUX: Readonly<Record<string, string>> = {
   ffmpeg: 'sudo apt install ffmpeg',
   ffprobe: 'sudo apt install ffmpeg',
-  rclone: 'sudo apt install rclone',
-  restic: 'sudo apt install restic',
-  dnglab: 'download the .deb from https://github.com/dnglab/dnglab/releases and install it',
-  align_image_stack: 'sudo apt install hugin-tools',
-  pto_gen: 'sudo apt install hugin-tools',
-  cpfind: 'sudo apt install hugin-tools',
-  cpclean: 'sudo apt install hugin-tools',
-  autooptimiser: 'sudo apt install hugin-tools',
-  pano_modify: 'sudo apt install hugin-tools',
-  hugin_executor: 'sudo apt install hugin-tools enblend',
-  enfuse: 'sudo apt install enfuse',
+  rclone: 'the release for Linux from https://github.com/rclone/rclone/releases',
+  restic: 'the release for Linux from https://github.com/restic/restic/releases',
+  dnglab: 'the release .deb from https://github.com/dnglab/dnglab/releases',
+  align_image_stack: HUGIN_FAMILY,
+  pto_gen: HUGIN_FAMILY,
+  cpfind: HUGIN_FAMILY,
+  cpclean: HUGIN_FAMILY,
+  autooptimiser: HUGIN_FAMILY,
+  pano_modify: HUGIN_FAMILY,
+  hugin_executor: HUGIN_FAMILY,
+  enfuse: HUGIN_FAMILY,
   gphoto2: 'sudo apt install gphoto2',
-  lsblk: 'sudo apt install util-linux',
-  blkid: 'sudo apt install util-linux',
-  mount: 'sudo apt install util-linux',
-  umount: 'sudo apt install util-linux',
-  blockdev: 'sudo apt install util-linux',
-  ascmhl: 'pipx install ascmhl (sudo apt install pipx first)',
+  lsblk: UTIL_LINUX,
+  blkid: UTIL_LINUX,
+  mount: UTIL_LINUX,
+  umount: UTIL_LINUX,
+  blockdev: UTIL_LINUX,
 };
 
 /** What to install to get the tool `name` on `platform`: only Linux has texts; undefined for any other system and for a tool with none. */
