@@ -1054,6 +1054,148 @@ describe('what a program needs: the guard in the fetch (w3vcrt)', () => {
   });
 });
 
+describe("the runtime files an installer carries are kept beside its programs (w3vcrt: Hugin and Microsoft's Visual C++ runtime)", () => {
+  const RUNTIME = { into: 'bin', files: ['vc1.dll', 'vc2.dll'], name: 'Stand-in runtime', licenceUrl: 'https://example.org/licence', note: 'a stand-in for the Microsoft files' };
+  const x64 = (tag) => Buffer.concat([peBytes({ machine: 'x64', imports: ['kernel32.dll'] }), Buffer.from(tag)]);
+  const x86 = (tag) => Buffer.concat([peBytes({ machine: 'x86', imports: ['kernel32.dll'] }), Buffer.from(tag)]);
+  const GOOD_IMAGE = [{ at: 'SystemFolder/vc1.dll', data: x64('one') }, { at: 'SystemFolder/vc2.dll', data: x64('two') }];
+  const withRuntime = (runtime = RUNTIME) => {
+    const manifest = serveGood();
+    manifest.platforms['win32-x64'].tools.gamma.runtime = runtime;
+    return manifest;
+  };
+  const fetchGamma = (extra, { manifest = withRuntime(), deps } = {}) => runFetch(manifest, { only: ['gamma'] }, { runner: fakeRun({ image: { extra } }), deps });
+  const gammaLine = (lines) => toolLines(lines).find((l) => l.includes('gamma'));
+
+  it("finds each named file in the unpacked installer outside the product folder, puts it in the product folder's bin, records it in the marker and prints ONE line naming them", async () => {
+    const { exitCode, lines, results } = await fetchGamma(GOOD_IMAGE);
+    assert.equal(exitCode, 0, lines.join('\n'));
+    assert.equal(results[0].status, 'fetched');
+    const bin = path.join(platformDir(), 'gamma', 'bin');
+    assert.deepEqual(readFileSync(path.join(bin, 'vc1.dll')), x64('one'));
+    assert.deepEqual(readFileSync(path.join(bin, 'vc2.dll')), x64('two'));
+    const { runtime } = JSON.parse(readFileSync(path.join(platformDir(), 'gamma', MARKER), 'utf8'));
+    assert.deepEqual(runtime, [
+      { name: 'vc1.dll', from: 'SystemFolder/vc1.dll', size: x64('one').length, sha256: sha(x64('one')) },
+      { name: 'vc2.dll', from: 'SystemFolder/vc2.dll', size: x64('two').length, sha256: sha(x64('two')) },
+    ]);
+    const kept = lines.filter((l) => /^gamma: kept /.test(l));
+    assert.equal(kept.length, 1, lines.join('\n'));
+    assert.match(kept[0], /^gamma: kept 2 files of Stand-in runtime from the installer into bin: vc1\.dll \(SystemFolder\/vc1\.dll, \d+ bytes, sha256 [0-9a-f]{12}\), vc2\.dll \(SystemFolder\/vc2\.dll, \d+ bytes, sha256 [0-9a-f]{12}\)/);
+    assert.match(kept[0], /https:\/\/example\.org\/licence/);
+  });
+
+  it('with the real guard, a program that imports the runtime meets it ONLY because the fetch kept the files: without them the installer is "did not unpack"', async () => {
+    const gamma = peBytes({ imports: ['kernel32.dll', 'VC1.dll'] });
+    const nona = peBytes({ imports: ['kernel32.dll'] });
+    const deps = { programNeeds: undefined };
+    const have = await runFetch(withRuntime(), { only: ['gamma'] }, { runner: fakeRun({ image: { gamma, nona, extra: GOOD_IMAGE } }), deps });
+    assert.equal(have.exitCode, 0, have.lines.join('\n'));
+    rmSync(platformDir(), { recursive: true });
+    const without = await runFetch(serveGood(), { only: ['gamma'] }, { runner: fakeRun({ image: { gamma, nona, extra: GOOD_IMAGE } }), deps });
+    assert.equal(without.exitCode, 1);
+    assert.match(gammaLine(without.lines), /gamma\/gamma needs VC1\.dll/);
+  });
+
+  it("matches the name exactly and in any case, and keeps the manifest's spelling", async () => {
+    const { exitCode, lines } = await fetchGamma([{ at: 'SystemFolder/VC1.DLL', data: x64('one') }, { at: 'SystemFolder/vc2.dll', data: x64('two') }]);
+    assert.equal(exitCode, 0, lines.join('\n'));
+    assert.deepEqual(readdirSync(path.join(platformDir(), 'gamma', 'bin')).toSorted((a, b) => a.localeCompare(b)), ['gamma.exe', 'nona.exe', 'vc1.dll', 'vc2.dll']);
+    rmSync(platformDir(), { recursive: true });
+    const near = await fetchGamma([{ at: 'SystemFolder/vc1.dll.bak', data: x64('one') }, { at: 'SystemFolder/vc2.dll', data: x64('two') }]);
+    assert.equal(near.exitCode, 1, 'a name that only contains the wanted name is not the file');
+  });
+
+  it('is "did not unpack" when a file is nowhere, with the file named and what the installer holds listed (so the first real run tells the layout even when it fails)', async () => {
+    const { exitCode, results, lines } = await fetchGamma([{ at: 'SystemFolder/vc1.dll', data: x64('one') }, { at: 'SystemFolder/other.dll', data: x64('x') }, { at: 'Common/zlib1.dll', data: x64('z') }]);
+    assert.equal(exitCode, 1);
+    assert.equal(results[0].status, 'not-unpacked');
+    const line = gammaLine(lines);
+    assert.match(line, /no x64 vc2\.dll outside the product folder/);
+    assert.match(line, /SystemFolder\/ \(2 files\): other\.dll, vc1\.dll/);
+    assert.match(line, /Common\/ \(1 file\): zlib1\.dll/);
+    assert.equal(existsSync(path.join(platformDir(), 'gamma')), false);
+    assert.match(readFetchState(platformDir()).tools.gamma.reason, /no x64 vc2\.dll/);
+  });
+
+  it('says so when the installer holds no .dll outside the product folder at all, and lists the top of the image instead', async () => {
+    const { lines } = await fetchGamma([]);
+    assert.match(gammaLine(lines), /no x64 vc1\.dll outside the product folder.*no file named \*\.dll outside the product folder; the installer holds: .*PFiles/s);
+  });
+
+  it('does not take an x86 file of that name (or a file that is no PE image), and says it saw one', async () => {
+    const only86 = await fetchGamma([{ at: 'SystemFolder/vc1.dll', data: x86('one') }, { at: 'Other/vc1.dll', data: 'not a program' }, { at: 'SystemFolder/vc2.dll', data: x64('two') }]);
+    assert.equal(only86.exitCode, 1);
+    assert.match(gammaLine(only86.lines), /no x64 vc1\.dll outside the product folder/);
+    assert.match(gammaLine(only86.lines), /SystemFolder\/vc1\.dll is x86/);
+    assert.match(gammaLine(only86.lines), /Other\/vc1\.dll is not a PE image/);
+    rmSync(platformDir(), { recursive: true });
+    const mixed = await fetchGamma([{ at: 'SystemFolder/vc1.dll', data: x86('one') }, { at: 'System64Folder/vc1.dll', data: x64('one64') }, { at: 'SystemFolder/vc2.dll', data: x64('two') }]);
+    assert.equal(mixed.exitCode, 0, mixed.lines.join('\n'));
+    assert.deepEqual(readFileSync(path.join(platformDir(), 'gamma', 'bin', 'vc1.dll')), x64('one64'));
+  });
+
+  it('refuses two x64 files of the name that differ in bytes, naming both; two with the same bytes are one', async () => {
+    const differ = await fetchGamma([{ at: 'SystemFolder/vc1.dll', data: x64('a') }, { at: 'Other/vc1.dll', data: x64('b') }, { at: 'SystemFolder/vc2.dll', data: x64('two') }]);
+    assert.equal(differ.exitCode, 1);
+    assert.equal(differ.results[0].status, 'not-unpacked');
+    assert.match(gammaLine(differ.lines), /vc1\.dll is in the installer 2 times with different bytes \(Other\/vc1\.dll sha256 [0-9a-f]{12}, SystemFolder\/vc1\.dll sha256 [0-9a-f]{12}\)/);
+    rmSync(platformDir(), { recursive: true });
+    const same = await fetchGamma([{ at: 'SystemFolder/vc1.dll', data: x64('a') }, { at: 'Other/vc1.dll', data: x64('a') }, { at: 'SystemFolder/vc2.dll', data: x64('two') }]);
+    assert.equal(same.exitCode, 0, same.lines.join('\n'));
+    assert.match(JSON.parse(readFileSync(path.join(platformDir(), 'gamma', MARKER), 'utf8')).runtime[0].from, /^(Other|SystemFolder)\/vc1\.dll$/);
+  });
+
+  it('leaves a file that is already beside the programs alone, and says so (in the line and in the marker)', async () => {
+    const own = x64('shipped with the product');
+    const { exitCode, lines } = await fetchGamma([{ at: 'PFiles/Gamma/bin/vc1.dll', data: own }, { at: 'SystemFolder/vc1.dll', data: x64('merge module') }, { at: 'SystemFolder/vc2.dll', data: x64('two') }]);
+    assert.equal(exitCode, 0, lines.join('\n'));
+    assert.deepEqual(readFileSync(path.join(platformDir(), 'gamma', 'bin', 'vc1.dll')), own);
+    const marker = JSON.parse(readFileSync(path.join(platformDir(), 'gamma', MARKER), 'utf8'));
+    assert.deepEqual(marker.runtime[0], { name: 'vc1.dll', from: 'beside the programs already (left alone)', size: own.length, sha256: sha(own) });
+    assert.match(lines.find((l) => /^gamma: kept /.test(l)), /kept 1 file of Stand-in runtime from the installer into bin: vc2\.dll .*; left alone because the product folder already holds it: vc1\.dll/);
+  });
+
+  it('a tool with no runtime entry is unpacked exactly as before: nothing is searched, the marker has no runtime field', async () => {
+    const { exitCode } = await runFetch(serveGood(), { only: ['gamma'] }, { runner: fakeRun({ image: { extra: GOOD_IMAGE } }) });
+    assert.equal(exitCode, 0);
+    assert.equal(JSON.parse(readFileSync(path.join(platformDir(), 'gamma', MARKER), 'utf8')).runtime, undefined);
+    assert.equal(existsSync(path.join(platformDir(), 'gamma', 'bin', 'vc1.dll')), false);
+  });
+
+  it('a hostile name in the manifest (a path, a parent, another extension) stops the run before anything is fetched', async () => {
+    for (const hostile of ['../vc1.dll', 'sub/vc1.dll', 'vc1.exe', 'C:vc1.dll']) {
+      const { exitCode, lines, calls } = await fetchGamma(GOOD_IMAGE, { manifest: withRuntime({ ...RUNTIME, files: [hostile] }) });
+      assert.equal(exitCode, 1, hostile);
+      assert.match(lines.join('\n'), /manifest: .*runtime\.files/, hostile);
+      assert.equal(calls.length, 0, 'msiexec was not started');
+    }
+  });
+
+  it('a Hugin folder fetched before this task (no runtime files in its marker) is not current: tools:fetch refuses it, says why and how to fetch it again, and --dry-run says it would refuse', async () => {
+    await runFetch(serveGood(), { only: ['gamma'] }); // the folder as an earlier command left it: a marker of the same version and hash, no runtime
+    const before = server.requests.length;
+    const manifest = withRuntime();
+    const { exitCode, results, lines } = await runFetch(manifest, { only: ['gamma'] });
+    assert.equal(exitCode, 1);
+    assert.equal(results[0].status, 'refused');
+    assert.match(gammaLine(lines), /was fetched before AIM kept the Stand-in runtime files: its marker names none of vc1\.dll, vc2\.dll.*left alone \(delete that folder yourself to fetch again\)/);
+    assert.equal(server.requests.length, before, 'nothing is downloaded for a folder that is refused');
+    const dry = await runFetch(manifest, { only: ['gamma'], dryRun: true });
+    assert.match(dry.lines.join('\n'), /there but .*was fetched before AIM kept the Stand-in runtime files.*would refuse/s);
+  });
+
+  it('a folder whose marker names the runtime files but which lost one is not current either, and a folder that has them all is skipped', async () => {
+    await fetchGamma(GOOD_IMAGE);
+    const again = await runFetch(withRuntime(), { only: ['gamma'] });
+    assert.equal(again.results[0].status, 'skipped');
+    rmSync(path.join(platformDir(), 'gamma', 'bin', 'vc2.dll'));
+    const lost = await runFetch(withRuntime(), { only: ['gamma'] });
+    assert.equal(lost.results[0].status, 'refused');
+    assert.match(gammaLine(lost.lines), /lacks vc2\.dll beside its programs although its marker says it kept it/);
+  });
+});
+
 describe('the pieces a retry, a link and a cap need (W3-fetch fix round 1)', () => {
   const busy = (code, times) => {
     let calls = 0;

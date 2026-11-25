@@ -47,6 +47,7 @@ import { downloadFile, hashFile, loadVerified } from './tools-download.mjs';
 import { loadManifest, manifestProblems, MARKER, NODE_NAME, nodeOf, platformKey, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 import { createdAt, readWindows } from './test-processes.mjs';
 import { endProcessTree, runInstaller, runProgram, systemDirectory } from './tools-run.mjs';
+import { keepRuntime, runtimeGap } from './tools-runtime.mjs';
 import { unzipFiles } from './tools-zip.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -147,7 +148,9 @@ async function stateOfFolder(folder, name, tool, platform) {
     return { state: 'different', why: `${found}, not ${name} ${tool.version} (${String(tool.sha256 ?? '').slice(0, 12)}...)` };
   }
   const missing = missingPrograms(folder, tool.provides, platform);
-  return missing.length === 0 ? { state: 'in-place' } : { state: 'different', why: `lacks ${missing.join(', ')} although its marker says it is complete` };
+  if (missing.length > 0) return { state: 'different', why: `lacks ${missing.join(', ')} although its marker says it is complete` };
+  const gap = runtimeGap(folder, marker, tool.runtime, existsSync);
+  return gap === undefined ? { state: 'in-place' } : { state: 'different', why: gap };
 }
 
 const refusedMessage = (folder, why) => `${folder} is there and ${why}; it is left alone (delete that folder yourself to fetch again)`;
@@ -275,10 +278,28 @@ export async function unpackMsi({ copy, sha256, tmp, tool, name, deps, platform 
     await measureTree(target, tool.limits);
     const root = await findRootContaining(target, tool.root.containing);
     if (root === undefined) return { ok: false, reason: `msiexec finished but no folder holds ${tool.root.containing}; the installer holds: ${await topNames(target)}` };
-    return { ok: true, root };
+    return await withRuntime({ target, root, tool, name, deps });
   } catch (e) {
     return { ok: false, reason: `${e instanceof Error ? e.message : String(e)} (the caps are checked after msiexec has finished)` };
   }
+}
+
+/**
+ * The runtime files the tool's manifest names (`runtime`, scripts/tools-runtime.mjs: Hugin's installer carries Microsoft's Visual C++ runtime outside the product
+ * folder) are found in the unpacked image and copied beside the programs, before the product folder is moved. Returns `{ ok: true, root, runtime }` (`runtime`:
+ * what the marker records, undefined when the tool names none) or `{ ok: false, reason }`.
+ */
+async function withRuntime({ target, root, tool, name, deps }) {
+  if (tool.runtime === undefined) return { ok: true, root };
+  let kept;
+  try {
+    kept = await keepRuntime({ target, root, runtime: tool.runtime, toolName: name, topNames });
+  } catch (e) {
+    return { ok: false, reason: `${tool.runtime.name} could not be kept from the installer: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  if (!kept.ok) return { ok: false, reason: kept.reason };
+  deps.log(kept.line);
+  return { ok: true, root, runtime: kept.records };
 }
 
 // ── one tool ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -312,7 +333,7 @@ async function obtainArchive({ name, tool, tmp, from, deps, manifest }) {
   return { file, ...loaded, source: host };
 }
 
-const markerOf = (name, tool, archive, files, at) => ({ schema: 1, tool: name, version: tool.version, kind: tool.kind, sha256: tool.sha256, sourceUrl: tool.url, archiveBytes: archive.bytes, fetchedAt: at, files });
+const markerOf = (name, tool, archive, files, at, runtime) => ({ schema: 1, tool: name, version: tool.version, kind: tool.kind, sha256: tool.sha256, sourceUrl: tool.url, archiveBytes: archive.bytes, fetchedAt: at, files, ...(runtime === undefined ? {} : { runtime }) });
 
 /** Unpacks the verified bytes of `tool` into `stage`: a zip by its manifest, an MSI through Windows' installer. Returns `{ files }` or `{ failure }` for an MSI that did not unpack. */
 async function unpackInto(ctx, archive, tmp, stage) {
@@ -323,7 +344,7 @@ async function unpackInto(ctx, archive, tmp, stage) {
   const msi = await unpackMsi({ copy, sha256: archive.sha256, tmp, tool, name, deps, platform });
   if (!msi.ok) return { failure: msi };
   await renameInto(msi.root, stage, deps.sleep);
-  return { files: [{ to: '.', size: (await measureTree(stage, tool.limits)).bytes }] };
+  return { files: [{ to: '.', size: (await measureTree(stage, tool.limits)).bytes }], runtime: msi.runtime };
 }
 
 /**
@@ -359,7 +380,7 @@ async function fetchArchive(ctx) {
       if (tool.kind === 'msi-admin') return await recordNotUnpacked(ctx, name, tool, { reason: gap }, platformDir);
       throw new Error(`the archive was unpacked but ${gap}`);
     }
-    await writeJson(path.join(stage, MARKER), markerOf(name, tool, archive, unpacked.files, new Date(deps.now()).toISOString()));
+    await writeJson(path.join(stage, MARKER), markerOf(name, tool, archive, unpacked.files, new Date(deps.now()).toISOString(), unpacked.runtime));
     await at(deps, name, 'beforeRename', {});
     await renameInto(stage, folder, deps.sleep);
     await clearState(platformDir, name);
