@@ -76,8 +76,19 @@ function makeDeb(name, files, links = {}) {
   for (const [file, value] of Object.entries(files)) write(root, file, typeof value === 'string' ? value : value.data, typeof value === 'string' ? 0o644 : value.mode);
   for (const [file, target] of Object.entries(links)) link(root, file, target);
   const deb = path.join(dir, `${name}_1.0-1_amd64.deb`);
-  execFileSync(TOOLS['dpkg-deb'], ['--root-owner-group', '-Zxz', '-b', root, deb], { env: unpackEnv(), stdio: 'ignore' });
+  // eslint-disable-next-line no-control-regex -- a control character in a name is exactly what is looked for
+  if ([...Object.keys(files), ...Object.keys(links)].some((file) => /[\u0000-\u001f]/.test(file))) makeDebByHand(dir, root, deb);
+  else execFileSync(TOOLS['dpkg-deb'], ['--root-owner-group', '-Zxz', '-b', root, deb], { env: unpackEnv(), stdio: 'ignore' });
   return readFileSync(deb);
+}
+
+/** The .deb of a folder whose names hold control characters, which `dpkg-deb -b` refuses to pack: an ar archive of debian-binary, a control tar and a data tar made by tar (GNU tar packs any name). */
+function makeDebByHand(dir, root, deb) {
+  const env = unpackEnv();
+  writeFileSync(path.join(dir, 'debian-binary'), '2.0\n');
+  execFileSync(TOOLS.tar, ['-czf', path.join(dir, 'control.tar.gz'), '-C', path.join(root, 'DEBIAN'), '.'], { env });
+  execFileSync(TOOLS.tar, ['-czf', path.join(dir, 'data.tar.gz'), '--exclude=./DEBIAN', '-C', root, '.'], { env });
+  execFileSync(findSystemTool('ar'), ['rc', deb, 'debian-binary', 'control.tar.gz', 'data.tar.gz'], { env, cwd: dir });
 }
 
 const members = (over) => ({ files: [{ from: 'top/bin/prog', to: 'bin/prog' }, { from: 'top/LICENSE', to: 'LICENSE' }], limits: LIMITS, tools: TOOLS, run, ...over });
@@ -225,6 +236,31 @@ describe('a set of Debian packages, with the real dpkg-deb: the links rule', { s
     const both = makeDeb('both', { 'a/b/esc/outside/PWNED-DANGLING': 'outside the folder' }, { 'a/b/up': '../..' });
     await assert.rejects(merge([['dangling', dangling], ['both', both]]), /through the link a\/b\/esc: refused/);
     assert.equal(existsSync(landing()), false, 'nothing was written outside the stage');
+  });
+
+  describe('a name from an archive is printed as one line (a member called "x", a newline and an escape sequence cannot forge a console line)', () => {
+    // eslint-disable-next-line no-control-regex -- a control character in a message is exactly what is looked for
+    const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
+    const FORGED = '\n  hugin: fetched, all in place\u001b[2K';
+    const oneLine = (error) => {
+      assert.doesNotMatch(error.message, CONTROL, JSON.stringify(error.message));
+      assert.match(error.message, /\\x0a {2}hugin: fetched, all in place\\x1b\[2K/, 'the forged text is shown as text');
+      return true;
+    };
+
+    it('in the refusal of a link that leaves the folder: the link\'s name and its target', async () => {
+      const evil = makeDeb('evil', { 'usr/bin/x': 'x' }, { [`usr/lib/evil${FORGED}`]: `../../../etc/passwd${FORGED}` });
+      await assert.rejects(merge([['evil', evil]]), oneLine);
+    });
+
+    it('in the refusal of a file written through a link, and of a file two packages carry', async () => {
+      const links = makeDeb('links', { 'usr/bin/x': 'x' }, { [`a/b${FORGED}`]: '.' });
+      const through = makeDeb('through', { [`a/b${FORGED}/file`]: 'x' });
+      await assert.rejects(merge([['links', links], ['through', through]]), oneLine);
+      const one = makeDeb('one', { [`usr/bin/same${FORGED}`]: 'ONE' });
+      const two = makeDeb('two', { [`usr/bin/same${FORGED}`]: 'TWO' });
+      await assert.rejects(merge([['one', one], ['two', two]]), oneLine);
+    });
   });
 
   it('does not let a link hide that two packages carry one file: a package\'s file under a link to a folder of another is refused, not written over it', async () => {

@@ -49,6 +49,7 @@ import { createdAt, readWindows } from './test-processes.mjs';
 import { endProcessTree, runInstaller, runProgram, systemDirectory } from './tools-run.mjs';
 import { borrowedNames, borrowPass, comesLaterLine } from './tools-borrow.mjs';
 import { keepRuntime, runtimeGap } from './tools-runtime.mjs';
+import { printable } from './printable.mjs';
 import { createSetUnpacker, resolveSystemTools, systemToolProblem, unpackBz2, unpackMembers } from './tools-unpack.mjs';
 import { unzipFiles } from './tools-zip.mjs';
 
@@ -460,9 +461,9 @@ async function buildFromParts(ctx, tmp, stage) {
 }
 
 /** The line that names the links of a set that lead to nothing (they are left as they are), with the package each came from. */
-const danglingLine = (name, dangling) => {
+export const danglingLine = (name, dangling) => {
   const one = dangling.length === 1;
-  const shown = dangling.slice(0, 10).map((d) => `${d.at} (${d.part})`).join(', ');
+  const shown = dangling.slice(0, 10).map((d) => `${printable(d.at)} (${printable(d.part)})`).join(', ');
   return `  ${name}: ${dangling.length} link${one ? ' leads' : 's lead'} to nothing in the unpacked set and ${one ? 'is' : 'are'} left as ${one ? 'it is' : 'they are'}: ${shown}${dangling.length > 10 ? ', ...' : ''}`;
 };
 

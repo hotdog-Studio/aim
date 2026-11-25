@@ -15,6 +15,7 @@ import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync } from
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
+import { printable } from './printable.mjs';
 import { fetchedToolsDir, platformKey } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -215,7 +216,7 @@ export function versionProblems(versions, floor = FLOOR) {
   for (const { file, name } of versions) {
     const asked = versionOf(name);
     const limit = asked === undefined ? undefined : floor[asked.family];
-    if (limit !== undefined && compareVersions(asked.numbers, limit) > 0) problems.push(`asks for ${name} of ${file}, above the floor ${asked.family}_${limit.join('.')}`);
+    if (limit !== undefined && compareVersions(asked.numbers, limit) > 0) problems.push(`asks for ${printable(name)} of ${printable(file)}, above the floor ${asked.family}_${limit.join('.')}`);
   }
   return problems;
 }
@@ -257,7 +258,7 @@ function checkOne({ full, named }, floor) {
   const elf = parseElf(source);
   source.close();
   if (!elf.ok && elf.reason === 'not an ELF file') return { isElf: false, problems: named ? ['is not an ELF file'] : [] };
-  if (!elf.ok) return { isElf: true, problems: [`is an ELF file that cannot be read: ${elf.reason}`] };
+  if (!elf.ok) return { isElf: true, problems: [`is an ELF file that cannot be read: ${printable(elf.reason)}`] };
   return { isElf: true, problems: versionProblems(elf.versions, floor), elf };
 }
 
@@ -284,7 +285,7 @@ function checkNow(target, { floor = FLOOR, onElf } = {}) {
 }
 
 /** `checkNow` as a promise: a target that is not there rejects (the command says so), it does not throw at the caller. */
-export const checkPath = (target, options) => new Promise((resolve) => resolve(checkNow(target, options)));
+export const checkPath = (target, options) => Promise.resolve().then(() => checkNow(target, options));
 
 // ── the command ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -295,9 +296,9 @@ const versionText = (highest) => Object.keys(FLOOR).filter((family) => highest[f
 /** The line of `--verbose` for one ELF file. */
 function describe({ file, elf }) {
   const asks = versionText(highestOf(elf.versions, FLOOR));
-  const needs = elf.needed.length === 0 ? 'nothing' : elf.needed.join(', ');
+  const needs = elf.needed.length === 0 ? 'nothing' : elf.needed.map((name) => printable(name)).join(', ');
   const asked = asks === '' ? 'asks no versioned symbol' : 'asks ' + asks;
-  return `${file}: ${elf.machine}, needs ${needs}; ${asked}`;
+  return `${printable(file)}: ${elf.machine}, needs ${needs}; ${asked}`;
 }
 
 /** The target of a run: the argument, else this machine's tools folder, or undefined and the sentence that says there is none. */
@@ -316,7 +317,7 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 /** The lines a finished check prints, and the exit code: 0 within the floor, 1 otherwise. */
 function report(done, log) {
-  for (const { file, problem } of done.problems) log(`${file}: ${problem}`);
+  for (const { file, problem } of done.problems) log(`${printable(file)}: ${problem}`);
   const counts = `${done.files} files, ${done.elf} ELF`;
   if (done.problems.length === 0) {
     const highest = versionText(done.highest);

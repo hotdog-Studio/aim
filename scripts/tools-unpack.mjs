@@ -19,6 +19,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { printable } from './printable.mjs';
 import { hashFile } from './tools-download.mjs';
 
 /** Where the system's programs are looked for, in this order, and nowhere else. */
@@ -54,7 +55,7 @@ export function systemToolProblem(kind, tools) {
 export const unpackEnv = () => ({ PATH: SYSTEM_DIRS.join(':'), LC_ALL: 'C' });
 
 /** The last lines of a program's error output, for a message. */
-const tail = (text) => (text ?? '').trim().split('\n').slice(-3).join(' | ');
+const tail = (text) => printable((text ?? '').trim().split('\n').slice(-3).join(' | '), 400);
 
 /** Runs the system program `name` with `args` and throws what it said when it does not end with status 0. `on` names the file in the message. */
 async function runChecked({ run, tools, name, args, on }) {
@@ -96,9 +97,9 @@ async function takeOne({ from, spec, stage }) {
   try {
     stats = await lstat(source);
   } catch {
-    throw new Error(`the archive has no member ${spec.from}`);
+    throw new Error(`the archive has no member ${printable(spec.from)}`);
   }
-  if (!stats.isFile()) throw new Error(`${spec.from} is not a regular file in the archive (a link or a folder): refused`);
+  if (!stats.isFile()) throw new Error(`${printable(spec.from)} is not a regular file in the archive (a link or a folder): refused`);
   const dest = path.join(stage, ...spec.to.split('/'));
   await mkdir(path.dirname(dest), { recursive: true });
   await rename(source, dest);
@@ -159,9 +160,9 @@ export async function unpackBz2({ buffer, sha256, file, output, limits, tmp, sta
 
 /** Why a link at `at` with `target` may not stay: it points out of the folder (absolute, or up past the top), or undefined. Resolved lexically, link by link. */
 function linkProblem(at, target) {
-  if (target.includes('\\') || path.posix.isAbsolute(target)) return `points at ${target}, which is outside the folder`;
+  if (target.includes('\\') || path.posix.isAbsolute(target)) return `points at ${printable(target)}, which is outside the folder`;
   const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(at), target));
-  return resolved === '..' || resolved.startsWith('../') ? `points at ${target}, which leaves the folder` : undefined;
+  return resolved === '..' || resolved.startsWith('../') ? `points at ${printable(target)}, which leaves the folder` : undefined;
 }
 
 /** Whether the file at `at` of package `name` stays: everything outside the dropped folders, and (with keepCopyright) the package's own copyright file in them. */
@@ -195,14 +196,14 @@ async function refuseThroughLink(ctx, at) {
       if (e?.code === 'ENOENT') return; // nothing from here down exists yet: it is made fresh
       throw e;
     }
-    if (stats.isSymbolicLink()) throw new Error(`${at} of ${part.name} would be written through the link ${folders.slice(0, i + 1).join('/')}: refused`);
+    if (stats.isSymbolicLink()) throw new Error(`${printable(at)} of ${printable(part.name)} would be written through the link ${printable(folders.slice(0, i + 1).join('/'))}: refused`);
   }
 }
 
 /** Puts `source` (a file or a link) at `at` in the stage: refused when another package has it, or when a link lies above it; `mode` undefined for a link. */
 async function settle(ctx, source, at, mode) {
   const { state, part, stage } = ctx;
-  if (state.owner.has(at)) throw new Error(`${at} is in both ${state.owner.get(at)} and ${part.name}: refused`);
+  if (state.owner.has(at)) throw new Error(`${printable(at)} is in both ${printable(state.owner.get(at))} and ${printable(part.name)}: refused`);
   await refuseThroughLink(ctx, at);
   const dest = path.join(stage, ...at.split('/'));
   await mkdir(path.dirname(dest), { recursive: true });
@@ -217,7 +218,7 @@ async function placeLink(ctx, source, at) {
   const stays = staysIn(ctx.tool, ctx.part.name, at);
   if (!stays) return;
   const problem = linkProblem(at, await readlink(source));
-  if (problem !== undefined) throw new Error(`${at} of ${ctx.part.name} is a link that ${problem}: refused`);
+  if (problem !== undefined) throw new Error(`${printable(at)} of ${printable(ctx.part.name)} is a link that ${problem}: refused`);
   await settle(ctx, source, at);
   ctx.state.links.push(at);
 }
@@ -242,7 +243,7 @@ async function mergeFolder(ctx, dir, rel) {
     if (entry.isDirectory()) await mergeFolder(ctx, source, at); // NOSONAR S9382: depth first, the caps are checked in order
     else if (entry.isSymbolicLink()) await placeLink(ctx, source, at); // NOSONAR S9382: see above
     else if (entry.isFile()) await placeFile(ctx, source, at); // NOSONAR S9382: see above
-    else throw new Error(`${at} of ${ctx.part.name} is neither a file, a folder nor a link: refused`);
+    else throw new Error(`${printable(at)} of ${printable(ctx.part.name)} is neither a file, a folder nor a link: refused`);
   }
 }
 
@@ -273,7 +274,7 @@ async function checkLink(stage, root, at) {
   let current = await realpath(path.dirname(path.join(stage, ...at.split('/'))));
   for (const name of target.split('/').filter((part) => part !== '' && part !== '.')) {
     current = await stepOf(current, name); // NOSONAR S9382: the steps of one link, in order
-    if (!inside(root, current)) throw new Error(`${at} is a link that really leads outside the folder (to ${current}): refused`);
+    if (!inside(root, current)) throw new Error(`${printable(at)} is a link that really leads outside the folder (to ${printable(current)}): refused`);
   }
   try {
     await lstat(current);
