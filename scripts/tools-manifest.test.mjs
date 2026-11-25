@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import { URL } from 'node:url';
 import { git } from './git.mjs';
 import { ascmhlVersion, dockerfilePin } from './lane-tools.mjs';
-import { fetchedToolsDir, loadManifest, manifestProblems, nodeOf, nodePinProblems, pinProblems, platformKey, safeRelative, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
+import { fetchedToolsDir, loadManifest, manifestProblems, nodeOf, nodePinProblems, pinProblems, platformKey, runtimeFileName, safeRelative, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const manifest = loadManifest();
@@ -325,6 +325,8 @@ describe("the Visual C++ runtime files Hugin's own installer carries (a Windows 
     assert.match(runtime.note, /Microsoft/);
     assert.match(runtime.note, /Microsoft_VC143_CRT_x64\.msm/);
     assert.match(runtime.note, /Microsoft_VC143_OpenMP_x64\.msm/);
+    assert.match(runtime.note, /not been (seen|looked at)/, 'says what is not known: the unpacked installer has not been seen');
+    assert.doesNotMatch(runtime.note, /carries them: its source|because of them/, 'no firmer than what was measured');
     assert.deepEqual(manifestProblems(manifest), []);
   });
 
@@ -353,41 +355,78 @@ describe("the Visual C++ runtime files Hugin's own installer carries (a Windows 
     assert.match(mutate((tools) => { tools.hugin.runtime = 'bin'; }), /runtime is an object/);
   });
 
-  it('is only for an installer (msi-admin): a zip or a pip tool with a runtime entry is refused', () => {
+  it('keeps the installer form for an installer (msi-admin): a zip or a pip tool that carries one of its own is refused, and so is a borrowing entry on an installer', () => {
     const entry = { into: '.', files: ['vcruntime140.dll'], name: 'x', licenceUrl: 'https://example.org/licence', note: 'x' };
-    assert.match(mutate((tools) => { tools.rclone.runtime = entry; }), /rclone\.runtime.*msi-admin/);
-    assert.match(mutate((tools) => { tools.ascmhl.runtime = entry; }), /ascmhl\.runtime.*msi-admin/);
+    assert.match(mutate((tools) => { tools.rclone.runtime = entry; }), /rclone\.runtime.*installer form is only for kind msi-admin/);
+    assert.match(mutate((tools) => { tools.ascmhl.runtime = entry; }), /ascmhl\.runtime is only for kind msi-admin or a zip that borrows/);
+    assert.match(mutate((tools) => { tools.hugin.runtime.fromTool = 'dnglab'; }), /hugin\.runtime: an installer carries its files, it borrows none \(no fromTool\)/);
   });
 
-  it('keeps the node entry free of one too (it is not an installer)', () => {
+  it('keeps the node entry free of one too (it is not a tool and carries or borrows nothing)', () => {
     const m = win();
-    nodeOf(m, 'win32-x64').runtime = { into: '.', files: ['vcruntime140.dll'], name: 'x', licenceUrl: 'https://example.org/licence', note: 'x' };
-    assert.match(manifestProblems(m).join('\n'), /node\.runtime.*msi-admin/);
+    nodeOf(m, 'win32-x64').runtime = { into: '.', files: ['vcruntime140.dll'], fromTool: 'hugin', name: 'x', licenceUrl: 'https://example.org/licence', note: 'x' };
+    assert.match(manifestProblems(m).join('\n'), /node\.runtime is refused: Node is not a tool/);
   });
 });
 
-describe('knownNeeds: a load-time DLL a tool still lacks, measured and left to the owner (w3vcrt found it in dnglab)', () => {
+describe('a tool that borrows a runtime file from another tool (dnglab and the one Hugin carries)', () => {
   const mutate = (change) => {
     const m = win();
     change(toolsOf(m, 'win32-x64'));
     return manifestProblems(m).join('\n');
   };
+  const dnglab = () => toolsOf(manifest, 'win32-x64').dnglab;
 
-  it('names the one DLL dnglab 0.8.0 imports and its zip does not carry, with why it is accepted and what is open', () => {
-    const { knownNeeds } = toolsOf(manifest, 'win32-x64').dnglab;
-    assert.deepEqual(knownNeeds.files, ['vcruntime140.dll']);
-    assert.match(knownNeeds.note, /dnglab\.exe/);
-    assert.match(knownNeeds.note, /owner/);
-    assert.deepEqual(Object.keys(toolsOf(manifest, 'win32-x64')).filter((n) => toolsOf(manifest, 'win32-x64')[n].knownNeeds !== undefined), ['dnglab'], 'only the tool that was measured to lack one');
+  it("names vcruntime140.dll, from hugin, which carries that very file in its own entry, and no tool has a knownNeeds any more", () => {
+    const { runtime } = dnglab();
+    assert.equal(runtime.fromTool, 'hugin');
+    assert.equal(runtime.into, '.');
+    assert.deepEqual(runtime.files, ['vcruntime140.dll']);
+    assert.equal(runtime.name, toolsOf(manifest, 'win32-x64').hugin.runtime.name);
+    assert.equal(runtime.licenceUrl, toolsOf(manifest, 'win32-x64').hugin.runtime.licenceUrl);
+    assert.match(runtime.note, /dnglab\.exe/);
+    assert.ok(toolsOf(manifest, 'win32-x64').hugin.runtime.files.includes('vcruntime140.dll'));
+    for (const tool of Object.values(toolsOf(manifest, 'win32-x64'))) assert.equal(tool.knownNeeds, undefined, 'the guard has no acceptance mechanism');
+    assert.doesNotMatch(readFileSync(path.join(import.meta.dirname, 'tools-manifest.json'), 'utf8'), /knownNeeds/);
+    assert.deepEqual(manifestProblems(manifest), []);
   });
 
-  it('refuses an entry that is not plain: a path, another extension, nothing, no note, a pip tool', () => {
-    const bad = (change) => mutate((tools) => change(tools.dnglab));
-    assert.match(bad((t) => { t.knownNeeds.files = ['../vcruntime140.dll']; }), /knownNeeds\.files.*plain \.dll/);
-    assert.match(bad((t) => { t.knownNeeds.files = ['vcruntime140.exe']; }), /knownNeeds\.files/);
-    assert.match(bad((t) => { t.knownNeeds.files = []; }), /knownNeeds\.files is a non-empty list/);
-    assert.match(bad((t) => { delete t.knownNeeds.note; }), /knownNeeds\.note/);
-    assert.match(bad((t) => { t.knownNeeds = 'vcruntime140.dll'; }), /knownNeeds is an object/);
-    assert.match(mutate((tools) => { tools.ascmhl.knownNeeds = { files: ['x.dll'], note: 'x' }; }), /ascmhl\.knownNeeds.*zip or msi-admin/);
+  it('refuses an unknown tool, itself, a tool of another platform, a file the source does not list, and a chain', () => {
+    const bad = (change) => mutate((tools) => change(tools.dnglab.runtime, tools));
+    assert.match(bad((r) => { r.fromTool = 'nothing'; }), /dnglab\.runtime\.fromTool "nothing" is no tool of win32-x64/);
+    assert.match(bad((r) => { r.fromTool = 'dnglab'; }), /dnglab\.runtime\.fromTool is another tool, not dnglab itself/);
+    assert.match(bad((r) => { r.fromTool = 'node'; }), /dnglab\.runtime\.fromTool "node" is no tool of win32-x64/);
+    assert.match(bad((r) => { r.files = ['vcruntime140.dll', 'zlib1.dll']; }), /dnglab\.runtime\.files: hugin's runtime does not list zlib1\.dll/);
+    assert.equal(bad((r) => { r.files = ['VCRUNTIME140.DLL']; }), '', 'any case of a listed file is the same file');
+    assert.match(bad((r, tools) => { tools.rclone.runtime = { into: '.', files: ['vcruntime140.dll'], fromTool: 'dnglab', name: 'x', licenceUrl: 'https://example.org/licence', note: 'x' }; r.fromTool = 'rclone'; }), /dnglab\.runtime\.fromTool "rclone" borrows itself: a chain/);
+  });
+
+  it('refuses a borrowing entry whose source is a zip or has no runtime, and one with a missing note, name or licence page, a bad file name or folder', () => {
+    const bad = (change) => mutate((tools) => change(tools.dnglab.runtime, tools));
+    assert.match(bad((r, tools) => { delete tools.hugin.runtime; }), /dnglab\.runtime\.fromTool "hugin" carries no runtime/);
+    assert.match(bad((r) => { r.fromTool = 'restic'; }), /dnglab\.runtime\.fromTool "restic" carries no runtime/);
+    assert.match(bad((r) => { delete r.note; }), /dnglab\.runtime\.note/);
+    assert.match(bad((r) => { r.licenceUrl = 'http://example.org/x'; }), /dnglab\.runtime\.licenceUrl.*not https/);
+    assert.match(bad((r) => { r.files = ['../vcruntime140.dll']; }), /dnglab\.runtime\.files.*plain/);
+    assert.match(bad((r) => { r.into = '../x'; }), /dnglab\.runtime\.into/);
+    assert.match(bad((r) => { r.files = []; }), /dnglab\.runtime\.files is a non-empty list/);
+  });
+});
+
+describe('names Windows treats as devices, and lengths (review 1, S3)', () => {
+  it('safeRelative refuses COM and LPT with a superscript digit, as it refuses the ASCII ones, and a segment of more than 255 characters', () => {
+    for (const name of ['COM1', 'com\u00b9', 'COM\u00b2.txt', 'LPT\u00b3', 'bin/COM\u00b9']) assert.equal(safeRelative(name), false, name);
+    assert.equal(safeRelative('a'.repeat(255)), true);
+    assert.equal(safeRelative('a'.repeat(256)), false);
+    assert.equal(safeRelative(`bin/${'b'.repeat(256)}`), false);
+    assert.equal(safeRelative('COM\u2074'), true, 'only the three Windows names the superscripts of COM and LPT');
+  });
+
+  it('runtimeFileName takes no name of more than 255 characters, a device name or a superscript device name', () => {
+    assert.equal(runtimeFileName('vcruntime140.dll'), true);
+    assert.equal(runtimeFileName(`${'a'.repeat(251)}.dll`), true);
+    assert.equal(runtimeFileName(`${'a'.repeat(252)}.dll`), false);
+    assert.equal(runtimeFileName('nul.dll'), false);
+    assert.equal(runtimeFileName('com1.dll'), false);
   });
 });

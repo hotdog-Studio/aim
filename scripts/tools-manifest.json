@@ -109,9 +109,13 @@
           "size": 4418483,
           "maxBytes": 8388608,
           "files": [{ "find": "dnglab.exe", "to": "dnglab.exe", "beside": true }],
-          "knownNeeds": {
+          "runtime": {
+            "into": ".",
             "files": ["vcruntime140.dll"],
-            "note": "scripts/pe-needs.mjs reads dnglab.exe (0.8.0) as importing VCRUNTIME140.dll at load time, and the zip carries only dnglab.exe, so on a PC with no Visual C++ runtime it does not start (0xC0000135), as Hugin's programs did on the agent in Jenkins build 13; it ran there because some other program's folder on PATH holds a vcruntime140.dll. Nobody has ruled on it: the owner decides whether the fetch keeps a runtime for dnglab as well (the Hugin installer's x64 file is the one candidate) or the app tells a user to install Microsoft's runtime. Until then the guard accepts exactly this one DLL and says so on every run."
+            "fromTool": "hugin",
+            "name": "Microsoft Visual C++ Runtime 2015-2022",
+            "licenceUrl": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/",
+            "note": "dnglab.exe (0.8.0) imports VCRUNTIME140.dll at load time, as scripts/pe-needs.mjs reads it, and the zip carries only dnglab.exe, so on a PC with no Visual C++ runtime it would not start (0xC0000135); it ran on the build agent only because a folder on PATH held a copy. The file is Microsoft's, not the dnglab project's, and it is the SAME file Hugin's entry keeps from Hugin's installer: the last pass of tools:fetch copies it from Hugin's folder (checked against the hash recorded when Hugin was fetched) into dnglab's folder, once both are in place. Nothing is downloaded for it and nothing is taken from the PC's own System32."
           },
           "limits": { "maxEntries": 200, "maxUnpackedBytes": 134217728 },
           "ships": true,
@@ -138,7 +142,7 @@
             "files": ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "vcomp140.dll"],
             "name": "Microsoft Visual C++ Runtime 2015-2022",
             "licenceUrl": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/",
-            "note": "These four files are Microsoft's, not the Hugin project's. Hugin's own installer carries them: its source merges Microsoft's two merge modules, Microsoft_VC143_CRT_x64.msm and Microsoft_VC143_OpenMP_x64.msm, into the MSI (CMakeLists.txt and platforms/windows/wix/redist_vc17_x64.wxs of the Hugin project), and an installed Hugin starts on a PC that has no Visual C++ runtime because of them. The fetch keeps them from the same MSI it has already downloaded and hash-checked: it finds each by its exact name in the unpacked installer outside the product folder, takes only an x64 one, and puts them beside Hugin's programs, where Windows looks first. Nothing else is downloaded, nothing is copied from the machine's own System32 and no Microsoft installer is run. Their licence is Microsoft's, at the page named in licenceUrl."
+            "note": "These four files are Microsoft's, not the Hugin project's. The Hugin project's installer source (CMakeLists.txt and platforms/windows/wix/redist_vc17_x64.wxs) merges Microsoft's two merge modules, Microsoft_VC143_CRT_x64.msm and Microsoft_VC143_OpenMP_x64.msm, into the MSI, so the MSI this entry pins very probably carries the four files; the unpacked installer has not been looked at yet (no agent has fetched it with this code), so where it holds them has not been seen, and the first fetch says. The fetch keeps them from the MSI it has already downloaded and hash-checked: it finds each by its exact name in the unpacked installer outside the product folder, takes only an x64 one, and puts them beside Hugin's programs, where Windows looks first; it refuses the installer, with what the image holds, when they are not there. Nothing else is downloaded, nothing is copied from the machine's own System32 and no Microsoft installer is run. Their licence is Microsoft's, at the page named in licenceUrl."
           },
           "limits": { "maxEntries": 20000, "maxUnpackedBytes": 2147483648 },
           "ships": true,

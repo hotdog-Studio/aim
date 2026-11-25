@@ -30,8 +30,10 @@ const FILE_NAME = /^\w[\w.-]*$/;
 /** A runtime file the fetch keeps from an installer: a plain name ending in `.dll`, no separator, no `..`. */
 const RUNTIME_FILE = /^\w[\w.-]*\.dll$/i;
 const HOST = /^[a-z0-9]+(?:\.[a-z0-9]+)+$/;
-/** A Windows device name (`NUL`, `com1.txt`): a file by that name cannot be made or removed the ordinary way on older Windows. */
-const DEVICE_NAME = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$/i;
+/** A Windows device name (`NUL`, `com1.txt`, and since Windows 11 `COM¹` to `COM³` and `LPT¹` to `LPT³` too): a file by that name cannot be made or removed the ordinary way. */
+const DEVICE_NAME = /^(?:con|prn|aux|nul|com[\d\u00b9\u00b2\u00b3]|lpt[\d\u00b9\u00b2\u00b3])(?:\..*)?$/i;
+/** The longest a file or folder name may be on Windows (a name is cut off there; a longer one is a mistake or an attack). */
+const MAX_NAME = 255;
 
 /** `<platform>-<arch>`, the key of a manifest and the name of a folder under `vendor/tools`. */
 export const platformKey = (platform, arch) => `${platform}-${arch}`;
@@ -78,7 +80,7 @@ export function safeRelative(p) {
   if (typeof p !== 'string' || p === '' || p.startsWith('/')) return false;
   // eslint-disable-next-line no-control-regex -- a control character in a path is exactly what is refused
   if (/[\\:\u0000-\u001f]/.test(p)) return false;
-  return p.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..' && !/[. ]$/.test(segment) && !DEVICE_NAME.test(segment));
+  return p.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..' && segment.length <= MAX_NAME && !/[. ]$/.test(segment) && !DEVICE_NAME.test(segment));
 }
 
 /** Whether `hostname` is `suffix` or a subdomain of it. */
@@ -171,26 +173,22 @@ function entryProblems(label, entry) {
 }
 
 /** Whether `name` is a plain `.dll` file name that is safe to look for and to write: no separator, no `..`, no Windows device name. */
-export const runtimeFileName = (name) => typeof name === 'string' && RUNTIME_FILE.test(name) && !name.includes('..') && !DEVICE_NAME.test(name);
+export const runtimeFileName = (name) => typeof name === 'string' && name.length <= MAX_NAME && RUNTIME_FILE.test(name) && !name.includes('..') && !DEVICE_NAME.test(name);
 
-/**
- * `runtime` of an installer tool (Hugin): the files the installer carries that the fetch keeps beside the programs (Microsoft's Visual C++ runtime, which
- * a PC with nothing but Windows lacks). It names them (data, so the docs and the notices can read it), where they land (`into`, a folder inside the tool),
- * whose they are (`name`, `note`) and where their licence is (`licenceUrl`). Only for kind `msi-admin`: no other kind has an installer image to search.
- */
-function runtimeProblems(label, entry) {
-  if (entry.runtime === undefined) return [];
-  if (entry.kind !== 'msi-admin') return [`${label}.runtime is only for kind msi-admin (an installer's image is what is searched)`];
-  const { runtime } = entry;
-  if (!isObject(runtime)) return [`${label}.runtime is an object (into, files, name, licenceUrl, note), not ${JSON.stringify(runtime)}`];
+/** The files a `runtime` entry names: a non-empty list of plain `.dll` names, none twice. */
+function runtimeFilesProblems(label, runtime) {
+  if (!Array.isArray(runtime.files) || runtime.files.length === 0) return [`${label}.runtime.files is a non-empty list of file names`];
+  const problems = runtime.files.filter((f) => !runtimeFileName(f)).map((file) => `${label}.runtime.files: ${JSON.stringify(file)} is not a plain .dll file name (no folder, no ..)`);
+  const lower = runtime.files.map((f) => String(f).toLowerCase());
+  for (const file of new Set(lower.filter((f, i) => lower.indexOf(f) !== i))) problems.push(`${label}.runtime.files names ${file} twice`);
+  return problems;
+}
+
+/** What every `runtime` entry says about itself: where its files land, whose they are, why they are kept, and where the licence is. */
+function runtimeCommonProblems(label, runtime) {
   const problems = [];
   if (runtime.into !== '.' && !safeRelative(runtime.into)) problems.push(`${label}.runtime.into ${JSON.stringify(runtime.into)} is not a safe relative path inside the tool`);
-  if (!Array.isArray(runtime.files) || runtime.files.length === 0) problems.push(`${label}.runtime.files is a non-empty list of file names`);
-  else {
-    for (const file of runtime.files.filter((f) => !runtimeFileName(f))) problems.push(`${label}.runtime.files: ${JSON.stringify(file)} is not a plain .dll file name (no folder, no ..)`);
-    const lower = runtime.files.map((f) => String(f).toLowerCase());
-    for (const file of new Set(lower.filter((f, i) => lower.indexOf(f) !== i))) problems.push(`${label}.runtime.files names ${file} twice`);
-  }
+  problems.push(...runtimeFilesProblems(label, runtime));
   for (const field of ['name', 'note']) {
     if (typeof runtime[field] !== 'string' || runtime[field] === '') problems.push(`${label}.runtime.${field} is missing (whose files these are, and why the fetch keeps them)`);
   }
@@ -199,27 +197,44 @@ function runtimeProblems(label, entry) {
 }
 
 /**
- * `knownNeeds` of an archive or installer tool: load-time DLLs that a program of it imports and that neither the tool nor Windows carries, found by
- * `scripts/pe-needs.mjs` and left to the owner. The guard still says them on every run (an `ACCEPTED` line) and fails on any other unmet DLL; delete the entry and
- * the same guard fails on these too.
+ * The borrowing form of `runtime` (a zip tool): `fromTool` names ANOTHER tool of the same platform whose own `runtime` is the installer form (no chain) and lists
+ * every borrowed file. The last pass of `tools:fetch` copies each file from that tool's folder, after both are in place.
  */
-function knownNeedsProblems(label, tool) {
-  if (tool.knownNeeds === undefined) return [];
-  if (tool.kind !== 'zip' && tool.kind !== 'msi-admin') return [`${label}.knownNeeds is only for kind zip or msi-admin (the programs of an archive or an installer are what is read)`];
-  const { knownNeeds } = tool;
-  if (!isObject(knownNeeds)) return [`${label}.knownNeeds is an object (files, note), not ${JSON.stringify(knownNeeds)}`];
-  const problems = [];
-  if (!Array.isArray(knownNeeds.files) || knownNeeds.files.length === 0) problems.push(`${label}.knownNeeds.files is a non-empty list of file names`);
-  else for (const file of knownNeeds.files.filter((f) => !runtimeFileName(f))) problems.push(`${label}.knownNeeds.files: ${JSON.stringify(file)} is not a plain .dll file name (no folder, no ..)`);
-  if (typeof knownNeeds.note !== 'string' || knownNeeds.note === '') problems.push(`${label}.knownNeeds.note is missing (why it is accepted and who has to rule)`);
-  return problems;
+function borrowProblems(label, runtime, tools) {
+  const lender = typeof runtime.fromTool === 'string' ? tools[runtime.fromTool] : undefined;
+  const at = `${label}.runtime.fromTool`;
+  if (lender === undefined || !Object.hasOwn(tools, runtime.fromTool)) return [`${at} ${JSON.stringify(runtime.fromTool)} is no tool of ${label.split('/')[0]}`];
+  if (label.endsWith(`/${runtime.fromTool}`)) return [`${at} is another tool, not ${runtime.fromTool} itself`];
+  if (!isObject(lender.runtime)) return [`${at} ${JSON.stringify(runtime.fromTool)} carries no runtime of its own`];
+  if (lender.runtime.fromTool !== undefined) return [`${at} ${JSON.stringify(runtime.fromTool)} borrows itself: a chain`];
+  if (lender.kind !== 'msi-admin' || !Array.isArray(lender.runtime.files)) return [`${at} ${JSON.stringify(runtime.fromTool)} carries no runtime of its own (its installer form lists the files)`];
+  const carried = new Set(lender.runtime.files.map((f) => String(f).toLowerCase()));
+  return (Array.isArray(runtime.files) ? runtime.files : []).filter((f) => !carried.has(String(f).toLowerCase())).map((file) => `${label}.runtime.files: ${runtime.fromTool}'s runtime does not list ${file}`);
 }
 
-function toolProblems(label, tool, manifest) {
+/**
+ * `runtime` of a tool: the files of Microsoft's Visual C++ runtime that a PC with nothing but Windows lacks. Two forms. The INSTALLER form (kind `msi-admin`, Hugin): the
+ * installer carries the files outside the product folder and the fetch keeps them (`into`, a folder inside the tool, `files`, whose they are in `name` and `note`, and
+ * where the licence is in `licenceUrl`). The BORROWING form (a `zip` tool, dnglab): the same fields plus `fromTool`, a tool that carries the file in its own entry.
+ * Nothing else may have one: no pip tool, no Node, no installer that borrows, no zip that carries.
+ */
+function runtimeProblems(label, entry, tools = {}) {
+  if (entry.runtime === undefined) return [];
+  const { runtime } = entry;
+  if (!isObject(runtime)) return [`${label}.runtime is an object (into, files, name, licenceUrl, note), not ${JSON.stringify(runtime)}`];
+  if (entry.kind === 'msi-admin') {
+    return runtime.fromTool === undefined ? runtimeCommonProblems(label, runtime) : [`${label}.runtime: an installer carries its files, it borrows none (no fromTool)`];
+  }
+  if (entry.kind !== 'zip') return [`${label}.runtime is only for kind msi-admin or a zip that borrows (fromTool)`];
+  if (runtime.fromTool === undefined) return [`${label}.runtime: the installer form is only for kind msi-admin; a zip borrows its files (fromTool)`];
+  return [...runtimeCommonProblems(label, runtime), ...borrowProblems(label, runtime, tools)];
+}
+
+function toolProblems(label, tool, manifest, tools) {
   const problems = entryProblems(label, tool);
   if (typeof tool.ships !== 'boolean') problems.push(`${label}.ships is true or false`);
   if (tool.kind === 'zip' || tool.kind === 'msi-admin') problems.push(...downloadProblems(label, tool, manifest.allowedHosts));
-  problems.push(...runtimeProblems(label, tool), ...knownNeedsProblems(label, tool));
+  problems.push(...runtimeProblems(label, tool, tools));
   if (tool.kind === 'pip-venv') {
     if (!safeRelative(tool.requirements)) problems.push(`${label}.requirements ${JSON.stringify(tool.requirements)} is not a safe relative path`);
     if (!/^\d+\.\d+$/.test(tool.pythonMinimum ?? '')) problems.push(`${label}.pythonMinimum is major.minor`);
@@ -232,6 +247,15 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 
 /** The program of the Node entry of `key`, as the `to` of one of its files: the one `build:app --with-node` leaves in `<out>/node/` and the app starts. */
 export const nodeProgramOf = (key) => (key.startsWith('win32-') ? 'node.exe' : 'bin/node');
+
+/** The fields a tool has and Node, which is not one, must not: `ships`, `alsoChecks` and `runtime`. */
+function nodeRefusals(label, node) {
+  const problems = [];
+  if (node.ships !== undefined) problems.push(`${label} is not a tool: it has no ships field`);
+  if (node.alsoChecks !== undefined) problems.push(`${label}.alsoChecks is refused: the fetch checks the programs Node provides and nothing else`);
+  if (node.runtime !== undefined) problems.push(`${label}.runtime is refused: Node is not a tool and carries or borrows nothing`);
+  return problems;
+}
 
 /**
  * The Node entry of a platform: a zip from nodejs.org alone (not any host of the tools' list), providing the program `node` and nothing else, keeping
@@ -251,9 +275,7 @@ function nodeProblems(key, node, manifest) {
   }
   if (host !== NODE_HOST) problems.push(`${label}.url: Node is fetched from ${NODE_HOST} only, not ${String(host)}`);
   if (node.provides?.length !== 1 || node.provides[0] !== NODE_NAME) problems.push(`${label}.provides is exactly ["${NODE_NAME}"]`);
-  if (node.ships !== undefined) problems.push(`${label} is not a tool: it has no ships field`);
-  if (node.alsoChecks !== undefined) problems.push(`${label}.alsoChecks is refused: the fetch checks the programs Node provides and nothing else`);
-  problems.push(...runtimeProblems(label, node));
+  problems.push(...nodeRefusals(label, node));
   if (Array.isArray(node.files)) {
     for (const wanted of [nodeProgramOf(key), 'LICENSE']) {
       if (!node.files.some((file) => file.to === wanted)) problems.push(`${label}.files keeps no ${wanted} (the program and Node's licence travel together)`);
@@ -276,7 +298,7 @@ function platformProblems(key, platform, manifest) {
   const providedBy = new Map();
   if (platform.node !== undefined) problems.push(...(isObject(platform.node) ? nodeProblems(key, platform.node, manifest) : [`${key}/${NODE_NAME} is an object (the Node entry), not ${JSON.stringify(platform.node)}`]));
   for (const [name, tool] of Object.entries(platform.tools ?? {})) {
-    problems.push(...toolNameProblems(key, name, tool), ...toolProblems(`${key}/${name}`, tool, manifest));
+    problems.push(...toolNameProblems(key, name, tool), ...toolProblems(`${key}/${name}`, tool, manifest, platform.tools));
     for (const program of Array.isArray(tool.provides) ? tool.provides : []) {
       if (providedBy.has(program)) problems.push(`${key}: ${program} is provided by both ${providedBy.get(program)} and ${name}`);
       providedBy.set(program, name);
