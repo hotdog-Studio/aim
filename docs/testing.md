@@ -700,7 +700,7 @@ Every line of this section is one of four kinds, and says which. **Tested with s
 - The window's stored data between runs (the theme kept), the shell's behaviour with a scanner holding `desktop.json`, and a real `AIM.exe` on a PC with Smart App Control on, if one is at hand (D120).
 - The manual move of a native install's settings ([deploy.md](deploy.md#moving-a-native-installs-settings-into-the-app)) from a real `v1.18` install; two Windows accounts signed in at once, each with its own AIM.
 - A real card in a reader and a real camera: the Windows device checks below are run **on the installed app after this sprint** (D102); [the list below](#checks-only-the-owner-can-make) starts from the installer.
-- The Jenkins lane's last stages ([The Windows app lane](#the-windows-app-lane)): the lane has run three times on the agent and has not yet reached `preflight:app`, `build:desktop` or the hand-over there.
+- The Jenkins lane's last stages ([The Windows app lane](#the-windows-app-lane)): the lane has run four times on the agent and has not yet reached `preflight:app`, `build:desktop` or the hand-over there.
 - **Wave 3's tray, notifications, start entry and other devices**: run with stand-ins for Electron and Windows only (the smoke does not touch them: it never changes a setting and has no tray to read). Each is an item of the owner's list below.
 - That anyone has used the app.
 
