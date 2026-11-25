@@ -307,3 +307,61 @@ describe('the tools manifest', () => {
     for (const bad of ['', '/a', '../a', 'a/../b', 'a/./b', 'a//b', 'a\\b', 'C:/a', 'C:a', 'a/b/', 'a\u0000b', 'a/b ', 'a/b.', 'a:b', 'nul', 'NUL.dll', 'bin/COM1', 'a/lpt9.txt', 'aux', 'Con.exe', 'prn']) assert.equal(safeRelative(bad), false, JSON.stringify(bad));
   });
 });
+
+describe("the Visual C++ runtime files Hugin's own installer carries (a Windows PC with nothing but Windows has none of them)", () => {
+  const hugin = () => toolsOf(manifest, 'win32-x64').hugin;
+  const mutate = (change) => {
+    const m = win();
+    change(toolsOf(m, 'win32-x64'), m);
+    return manifestProblems(m).join('\n');
+  };
+
+  it('names the four files, where they land, whose they are and where their licence is read', () => {
+    const { runtime } = hugin();
+    assert.equal(runtime.into, 'bin');
+    assert.deepEqual(runtime.files, ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'vcomp140.dll']);
+    assert.equal(runtime.name, 'Microsoft Visual C++ Runtime 2015-2022');
+    assert.equal(runtime.licenceUrl, 'https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/');
+    assert.match(runtime.note, /Microsoft/);
+    assert.match(runtime.note, /Microsoft_VC143_CRT_x64\.msm/);
+    assert.match(runtime.note, /Microsoft_VC143_OpenMP_x64\.msm/);
+    assert.deepEqual(manifestProblems(manifest), []);
+  });
+
+  it('refuses a runtime entry that is not plain: a path, a parent, another extension, a device name, a repeat, nothing, a folder outside the tool', () => {
+    const bad = (change) => mutate((tools) => change(tools.hugin.runtime));
+    assert.match(bad((r) => { r.files = ['sub/vcruntime140.dll']; }), /runtime\.files.*sub\/vcruntime140\.dll.*plain/);
+    assert.match(bad((r) => { r.files = ['..\vcruntime140.dll']; }), /runtime\.files/);
+    assert.match(bad((r) => { r.files = ['..']; }), /runtime\.files/);
+    assert.match(bad((r) => { r.files = ['a..b.dll']; }), /runtime\.files/);
+    assert.match(bad((r) => { r.files = ['vcruntime140.exe']; }), /runtime\.files.*\.dll/);
+    assert.match(bad((r) => { r.files = ['nul.dll']; }), /runtime\.files/);
+    assert.match(bad((r) => { r.files = ['msvcp140.dll', 'MSVCP140.DLL']; }), /runtime\.files.*twice/);
+    assert.match(bad((r) => { r.files = []; }), /runtime\.files is a non-empty list/);
+    assert.match(bad((r) => { r.files = 'vcruntime140.dll'; }), /runtime\.files is a non-empty list/);
+    assert.match(bad((r) => { r.into = '../bin'; }), /runtime\.into/);
+    assert.match(bad((r) => { r.into = 'C:/bin'; }), /runtime\.into/);
+    assert.match(bad((r) => { r.into = ''; }), /runtime\.into/);
+  });
+
+  it('wants its note, its name and an https licence page', () => {
+    const bad = (change) => mutate((tools) => change(tools.hugin.runtime));
+    assert.match(bad((r) => { delete r.note; }), /runtime\.note/);
+    assert.match(bad((r) => { delete r.name; }), /runtime\.name/);
+    assert.match(bad((r) => { r.licenceUrl = 'http://visualstudio.microsoft.com/license-terms/vs2022-cruntime/'; }), /runtime\.licenceUrl.*not https/);
+    assert.match(bad((r) => { delete r.licenceUrl; }), /runtime\.licenceUrl/);
+    assert.match(mutate((tools) => { tools.hugin.runtime = 'bin'; }), /runtime is an object/);
+  });
+
+  it('is only for an installer (msi-admin): a zip or a pip tool with a runtime entry is refused', () => {
+    const entry = { into: '.', files: ['vcruntime140.dll'], name: 'x', licenceUrl: 'https://example.org/licence', note: 'x' };
+    assert.match(mutate((tools) => { tools.rclone.runtime = entry; }), /rclone\.runtime.*msi-admin/);
+    assert.match(mutate((tools) => { tools.ascmhl.runtime = entry; }), /ascmhl\.runtime.*msi-admin/);
+  });
+
+  it('keeps the node entry free of one too (it is not an installer)', () => {
+    const m = win();
+    nodeOf(m, 'win32-x64').runtime = { into: '.', files: ['vcruntime140.dll'], name: 'x', licenceUrl: 'https://example.org/licence', note: 'x' };
+    assert.match(manifestProblems(m).join('\n'), /node\.runtime.*msi-admin/);
+  });
+});

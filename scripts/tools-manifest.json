@@ -129,6 +129,13 @@
           "maxBytes": 67108864,
           "root": { "containing": "bin/hugin_executor.exe" },
           "alsoChecks": ["nona"],
+          "runtime": {
+            "into": "bin",
+            "files": ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "vcomp140.dll"],
+            "name": "Microsoft Visual C++ Runtime 2015-2022",
+            "licenceUrl": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/",
+            "note": "These four files are Microsoft's, not the Hugin project's. Hugin's own installer carries them: its source merges Microsoft's two merge modules, Microsoft_VC143_CRT_x64.msm and Microsoft_VC143_OpenMP_x64.msm, into the MSI (CMakeLists.txt and platforms/windows/wix/redist_vc17_x64.wxs of the Hugin project), and an installed Hugin starts on a PC that has no Visual C++ runtime because of them. The fetch keeps them from the same MSI it has already downloaded and hash-checked: it finds each by its exact name in the unpacked installer outside the product folder, takes only an x64 one, and puts them beside Hugin's programs, where Windows looks first. Nothing else is downloaded, nothing is copied from the machine's own System32 and no Microsoft installer is run. Their licence is Microsoft's, at the page named in licenceUrl."
+          },
           "limits": { "maxEntries": 20000, "maxUnpackedBytes": 2147483648 },
           "ships": true,
           "licence": "GPL-2.0",

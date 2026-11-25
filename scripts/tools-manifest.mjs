@@ -27,6 +27,8 @@ const PROGRAM = /^[\w-]+$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const FILE_NAME = /^\w[\w.-]*$/;
+/** A runtime file the fetch keeps from an installer: a plain name ending in `.dll`, no separator, no `..`. */
+const RUNTIME_FILE = /^\w[\w.-]*\.dll$/i;
 const HOST = /^[a-z0-9]+(?:\.[a-z0-9]+)+$/;
 /** A Windows device name (`NUL`, `com1.txt`): a file by that name cannot be made or removed the ordinary way on older Windows. */
 const DEVICE_NAME = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$/i;
@@ -168,10 +170,39 @@ function entryProblems(label, entry) {
   return problems;
 }
 
+/** Whether `name` is a plain `.dll` file name that is safe to look for and to write: no separator, no `..`, no Windows device name. */
+export const runtimeFileName = (name) => typeof name === 'string' && RUNTIME_FILE.test(name) && !name.includes('..') && !DEVICE_NAME.test(name);
+
+/**
+ * `runtime` of an installer tool (Hugin): the files the installer carries that the fetch keeps beside the programs (Microsoft's Visual C++ runtime, which
+ * a PC with nothing but Windows lacks). It names them (data, so the docs and the notices can read it), where they land (`into`, a folder inside the tool),
+ * whose they are (`name`, `note`) and where their licence is (`licenceUrl`). Only for kind `msi-admin`: no other kind has an installer image to search.
+ */
+function runtimeProblems(label, entry) {
+  if (entry.runtime === undefined) return [];
+  if (entry.kind !== 'msi-admin') return [`${label}.runtime is only for kind msi-admin (an installer's image is what is searched)`];
+  const { runtime } = entry;
+  if (!isObject(runtime)) return [`${label}.runtime is an object (into, files, name, licenceUrl, note), not ${JSON.stringify(runtime)}`];
+  const problems = [];
+  if (runtime.into !== '.' && !safeRelative(runtime.into)) problems.push(`${label}.runtime.into ${JSON.stringify(runtime.into)} is not a safe relative path inside the tool`);
+  if (!Array.isArray(runtime.files) || runtime.files.length === 0) problems.push(`${label}.runtime.files is a non-empty list of file names`);
+  else {
+    for (const file of runtime.files.filter((f) => !runtimeFileName(f))) problems.push(`${label}.runtime.files: ${JSON.stringify(file)} is not a plain .dll file name (no folder, no ..)`);
+    const lower = runtime.files.map((f) => String(f).toLowerCase());
+    for (const file of new Set(lower.filter((f, i) => lower.indexOf(f) !== i))) problems.push(`${label}.runtime.files names ${file} twice`);
+  }
+  for (const field of ['name', 'note']) {
+    if (typeof runtime[field] !== 'string' || runtime[field] === '') problems.push(`${label}.runtime.${field} is missing (whose files these are, and why the fetch keeps them)`);
+  }
+  problems.push(...urlProblems(`${label}.runtime.licenceUrl`, runtime.licenceUrl));
+  return problems;
+}
+
 function toolProblems(label, tool, manifest) {
   const problems = entryProblems(label, tool);
   if (typeof tool.ships !== 'boolean') problems.push(`${label}.ships is true or false`);
   if (tool.kind === 'zip' || tool.kind === 'msi-admin') problems.push(...downloadProblems(label, tool, manifest.allowedHosts));
+  problems.push(...runtimeProblems(label, tool));
   if (tool.kind === 'pip-venv') {
     if (!safeRelative(tool.requirements)) problems.push(`${label}.requirements ${JSON.stringify(tool.requirements)} is not a safe relative path`);
     if (!/^\d+\.\d+$/.test(tool.pythonMinimum ?? '')) problems.push(`${label}.pythonMinimum is major.minor`);
@@ -205,6 +236,7 @@ function nodeProblems(key, node, manifest) {
   if (node.provides?.length !== 1 || node.provides[0] !== NODE_NAME) problems.push(`${label}.provides is exactly ["${NODE_NAME}"]`);
   if (node.ships !== undefined) problems.push(`${label} is not a tool: it has no ships field`);
   if (node.alsoChecks !== undefined) problems.push(`${label}.alsoChecks is refused: the fetch checks the programs Node provides and nothing else`);
+  problems.push(...runtimeProblems(label, node));
   if (Array.isArray(node.files)) {
     for (const wanted of [nodeProgramOf(key), 'LICENSE']) {
       if (!node.files.some((file) => file.to === wanted)) problems.push(`${label}.files keeps no ${wanted} (the program and Node's licence travel together)`);
