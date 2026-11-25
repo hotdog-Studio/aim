@@ -284,6 +284,23 @@ describe('the Linux entries of the real manifest (every value read from the find
     assert.deepEqual(tools('linux-x64').hugin.provides, loadManifest().platforms['win32-x64'].tools.hugin.provides, 'the programs of the Windows Hugin');
   });
 
+  it('has a script beside tools:fetch that checks a fetched folder against the glibc floor, which no preflight, build or test runs', () => {
+    const scripts = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts;
+    assert.equal(scripts['tools:elf-needs'], 'node scripts/elf-needs.mjs');
+    for (const [name, line] of Object.entries(scripts)) assert.ok(name === 'tools:elf-needs' || !line.includes('elf-needs'), `${name} runs the floor check`);
+  });
+
+  it('lists only the snapshot binfiles page as the source of the Hugin set (the current index is no source for a pin that holds debian-security files), and says which values it derived and that two licence texts are not carried', () => {
+    for (const key of KEYS) {
+      const { hugin } = tools(key);
+      assert.deepEqual(hugin.sources, ['https://snapshot.debian.org/mr/binary/hugin-tools/2022.0.0%2Bdfsg-2/binfiles?fileinfo=1']);
+      assert.match(hugin.builtByNote, /sourceUrl .* are derived from the finding's URLs and Debian's own URL forms, not read from a page/);
+      assert.match(hugin.builtByNote, /libgomp1 and libpython3.11 have no copyright file of their own.*THIRD-PARTY-NOTICES/);
+      for (const name of ['rclone', 'restic', 'dnglab']) assert.match(tools(key)[name].builtByNote, /sourceUrl .* is derived from the version, not read from a page/, name);
+      assert.match(real.platforms[key].node.builtByNote, /sourceUrl .* is derived from the version/);
+    }
+  });
+
   it('adds snapshot.debian.org to both host lists, and the lists stay short', () => {
     assert.ok(real.allowedHosts.includes('snapshot.debian.org'));
     assert.ok(real.redirectHosts.includes('snapshot.debian.org'));
