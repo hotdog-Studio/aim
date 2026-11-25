@@ -4,7 +4,7 @@
 // `sys.ts` runs everything through it, so a bare name is never handed to `execFile` or `spawn` (Sonar S4036), and a `.cmd` or `.bat`
 // shim, which Node cannot start without a shell, is reported instead of run (design 5.4).
 import { constants, readFileSync, statSync } from 'node:fs';
-import { access, readdir, stat } from 'node:fs/promises';
+import { access, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { configDirOf, currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
@@ -22,6 +22,17 @@ export interface RunnableTool {
   runnable: true;
   /** Set for the Immich CLI that ships as a package: `path` is its JavaScript entry, never a command. A bundled program has no `entry`. */
   entry?: true;
+  /** What a fetched program of a set (Hugin on Linux) needs to start, from its tool's marker: only that program's spawn gets it (`withRunSettings`). */
+  run?: RunSettings;
+}
+
+/** The marker the fetch writes last in a tool's folder (`MARKER` in `scripts/tools-manifest.mjs`; a script test pins the two names together). */
+export const TOOL_MARKER = '.aim-tool.json';
+
+/** The marker's `run` made absolute: library folders for `LD_LIBRARY_PATH`, program folders for `PATH`, both inside the tool's own folder. */
+export interface RunSettings {
+  libraryPath: string[];
+  path: string[];
 }
 
 /** A tool that was found but is a `.cmd` or `.bat` shim, which AIM never runs. */
@@ -115,6 +126,60 @@ async function subfolders(dir: string): Promise<string[]> {
 interface Place {
   dir: string;
   via: ToolSource;
+  /** The run settings of the fetched tool whose folder this place is in (a bundled tool of a set only). */
+  run?: RunSettings;
+}
+
+/** A relative entry of a marker's `run` lists made absolute under `dir`; undefined when it is not text, is empty, is absolute, would split a list, or leaves `dir`. */
+function insideTool(dir: string, entry: unknown): string | undefined {
+  if (typeof entry !== 'string' || entry === '' || /[\0\\:;]/.test(entry) || path.posix.isAbsolute(entry) || path.win32.isAbsolute(entry)) return undefined;
+  const absolute = path.resolve(dir, entry);
+  const inside = path.relative(dir, absolute);
+  return inside === '..' || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside) ? undefined : absolute;
+}
+
+/** One list of a marker's `run` made absolute: an absent one is empty; undefined when it is not a list or one entry is refused. */
+function runList(dir: string, list: unknown): string[] | undefined {
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) return undefined;
+  const entries = list.map((entry: unknown) => insideTool(dir, entry));
+  return entries.every((entry) => entry !== undefined) ? entries : undefined;
+}
+
+/**
+ * The run settings of the fetched tool in `dir`, from its marker (`.aim-tool.json`: `run: { libraryPath, path }`, relative to the tool's folder).
+ * Undefined, never a guess, when the tool has none (a single archive), the marker cannot be read or is not the schema 1 this reads, `run` is
+ * not two lists, an entry is refused (`insideTool`), or the folder's own name would split a list.
+ */
+async function readRunSettings(dir: string): Promise<RunSettings | undefined> {
+  if (dir.includes(path.delimiter)) return undefined;
+  let marker: unknown;
+  try {
+    marker = JSON.parse(await readFile(path.join(dir, TOOL_MARKER), 'utf8'));
+  } catch {
+    return undefined;
+  }
+  if (typeof marker !== 'object' || marker === null || (marker as { schema?: unknown }).schema !== 1) return undefined;
+  const run: unknown = (marker as { run?: unknown }).run;
+  if (typeof run !== 'object' || run === null || Array.isArray(run)) return undefined;
+  const libraryPath = runList(dir, (run as { libraryPath?: unknown }).libraryPath);
+  const programs = runList(dir, (run as { path?: unknown }).path);
+  if (libraryPath === undefined || programs === undefined || (libraryPath.length === 0 && programs.length === 0)) return undefined;
+  return { libraryPath, path: programs };
+}
+
+/** `front` and then `rest` (when there is any) as one list of the machine's delimiter. */
+const listWith = (front: readonly string[], rest: string | undefined): string => [...front, ...(rest === undefined || rest === '' ? [] : [rest])].join(path.delimiter);
+
+/**
+ * `env` for ONE tool's spawn: the tool's library folders in front of `LD_LIBRARY_PATH` and its program folders in front of `PATH` (Hugin's
+ * `hugin_executor` starts `nona` and `enblend` by name). A new object; `env` and the worker's own environment are never changed.
+ */
+export function withRunSettings<E extends Record<string, string | undefined>>(env: E, run: RunSettings | undefined): E {
+  const next: Record<string, string | undefined> = { ...env };
+  if (run !== undefined && run.libraryPath.length > 0) next.LD_LIBRARY_PATH = listWith(run.libraryPath, env.LD_LIBRARY_PATH);
+  if (run !== undefined && run.path.length > 0) next.PATH = listWith(run.path, env.PATH);
+  return next as E;
 }
 
 /**
@@ -174,6 +239,25 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
     return [folder, ...subs, ...subs.map((sub) => path.join(sub, 'bin'))].map((dir): Place => ({ dir, via }));
   };
 
+  /**
+   * The places of the folder of the programs that ship with AIM. Off Windows each tool's marker is read: a set adds the folders its
+   * `run.path` names (Debian's `usr/bin`), and every place of a tool whose marker has run settings carries them. A tool whose marker says
+   * nothing usable has the folder and its `bin` only, as a single archive does.
+   */
+  const bundledPlaces = async (folder: string | undefined): Promise<Place[]> => {
+    if (platform === 'win32' || folder === undefined || folder === '') return toolsPlaces(folder, 'bundled');
+    const subs = await subfolders(folder);
+    const runs = await Promise.all(subs.map((sub) => readRunSettings(sub)));
+    const tools = subs.map((sub, i) => ({ sub, run: runs[i] }));
+    const placeOf = (dir: string, run: RunSettings | undefined): Place => ({ dir, via: 'bundled', ...(run === undefined ? {} : { run }) });
+    return [
+      { dir: folder, via: 'bundled' },
+      ...tools.map(({ sub, run }) => placeOf(sub, run)),
+      ...tools.map(({ sub, run }) => placeOf(path.join(sub, 'bin'), run)),
+      ...tools.flatMap(({ run }) => (run === undefined ? [] : run.path.map((dir) => placeOf(dir, run)))),
+    ];
+  };
+
   /** The first file of `name` in `places`, in order. */
   const searchPlaces = async (name: string, places: Place[]): Promise<ResolvedTool | undefined> => {
     for (const place of places) {
@@ -181,7 +265,7 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
         const file = path.resolve(place.dir, name + ext);
         if (!(await runnableFile(file, platform))) continue; // NOSONAR S9382: the first hit in the lookup order wins, so the probes are one after the other
         if (platform === 'win32' && isShimName(file)) return { name, path: file, via: place.via, runnable: false, reason: 'cmd-shim' };
-        return { name, path: file, via: place.via, runnable: true };
+        return { name, path: file, via: place.via, runnable: true, ...(place.run === undefined ? {} : { run: place.run }) };
       }
     }
     return undefined;
@@ -192,7 +276,7 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
     if (own !== undefined) return own;
     const entry = opts.bundled?.(name);
     if (entry !== undefined) return { name, path: entry, via: 'bundled', runnable: true, entry: true };
-    const shipped = await searchPlaces(name, await toolsPlaces(opts.bundledDir?.(), 'bundled'));
+    const shipped = await searchPlaces(name, await bundledPlaces(opts.bundledDir?.()));
     if (shipped !== undefined) return shipped;
     return searchPlaces(name, pathEntries(env, platform).map((dir): Place => ({ dir, via: 'path' })));
   };
@@ -266,7 +350,7 @@ export const toolsPlatform = (): Platform => current().platform;
  * Where the command `cmd` runs from: a name is resolved; a path is taken as written, except a `.cmd` or `.bat` on Windows, which is
  * refused. `missing` when a name is nowhere (the caller then reports what the system says, as it always has).
  */
-export type Located = { file: string } | { refused: string } | { missing: true };
+export type Located = { file: string; run?: RunSettings } | { refused: string } | { missing: true };
 
 export async function locateCommand(cmd: string): Promise<Located> {
   if (/[\\/]/.test(cmd)) {
@@ -275,7 +359,7 @@ export async function locateCommand(cmd: string): Promise<Located> {
   const found = await resolveTool(cmd);
   if (found === undefined) return { missing: true };
   if (!found.runnable) return { refused: shimRefusal(found) };
-  return found.runnable && found.entry === true ? { refused: bundledRefusal(found.name, found.path) } : { file: found.path };
+  return found.runnable && found.entry === true ? { refused: bundledRefusal(found.name, found.path) } : { file: found.path, ...(found.run === undefined ? {} : { run: found.run }) };
 }
 
 /**

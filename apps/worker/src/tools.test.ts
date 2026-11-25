@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Platform } from '@aim/core/platform';
 import {
   TOOL_CACHE_MS,
+  TOOL_MARKER,
   bundledImmichEntry,
   bundledDirOf,
   bundledRefusal,
@@ -23,6 +24,7 @@ import {
   shimRefusal,
   toolsDir,
   toolsPlatform,
+  withRunSettings,
 } from './tools.ts';
 
 let root: string;
@@ -794,5 +796,156 @@ describe('AIM_BUNDLED_TOOLS_DIR: the bundled folder named by the environment (th
     expect(await resolveTool('ffmpeg')).toEqual({ name: 'ffmpeg', path: program, via: 'bundled', runnable: true });
     configureTools({ configDir: path.join(root, 'config'), env: { PATH: '', AIM_BUNDLED_TOOLS_DIR: '' }, platform });
     expect(await resolveTool('ffmpeg')).toBeUndefined();
+  });
+});
+
+describe('a fetched Linux tool: where its programs are and the environment its marker names (design 6.8, R1350)', () => {
+  const BUNDLED = (): string => path.join(root, 'vendor', 'tools', 'linux-x64');
+  const RUN = { libraryPath: ['usr/lib/x86_64-linux-gnu', 'lib/x86_64-linux-gnu', 'usr/lib/hugin'], path: ['usr/bin'] };
+  /** Writes `<bundled>/<tool>/.aim-tool.json`; a string is written as it is (garbled text), an object as JSON. */
+  const marker = (tool: string, body: object | string): void => {
+    const file = path.join(BUNDLED(), tool, TOOL_MARKER);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, typeof body === 'string' ? body : JSON.stringify(body));
+  };
+  const single = { schema: 1, tool: 'ffmpeg', version: '1', kind: 'tar.xz', files: [] };
+  const setOf = (run: unknown) => ({ schema: 1, tool: 'hugin', version: '1', kind: 'deb-set', files: [], run });
+  /** An empty PATH: every program found is found in the bundled folder. */
+  const resolver = (platform: Platform = 'linux') => createToolResolver({ platform, env: { PATH: '' }, toolsDir: undefined, now: () => 0, bundledDir: () => BUNDLED() });
+  const nona = (): string => touch('vendor/tools/linux-x64/hugin/usr/bin/nona');
+  const inside = (...parts: string[]): string => path.join(BUNDLED(), 'hugin', ...parts);
+
+  it('finds each kind of bundled tool where the fetch put it, with an empty PATH: at the folder, in bin, and in a set\'s run.path', async () => {
+    const ffmpeg = touch('vendor/tools/linux-x64/ffmpeg/bin/ffmpeg');
+    const rclone = touch('vendor/tools/linux-x64/rclone/rclone');
+    const dnglab = touch('vendor/tools/linux-x64/dnglab/dnglab');
+    const program = nona();
+    marker('ffmpeg', single);
+    marker('rclone', { ...single, tool: 'rclone', kind: 'zip' });
+    marker('dnglab', { ...single, tool: 'dnglab', kind: 'deb' });
+    marker('hugin', setOf(RUN));
+    const found = resolver();
+    expect(await found.resolve('ffmpeg')).toEqual({ name: 'ffmpeg', path: ffmpeg, via: 'bundled', runnable: true });
+    expect(await found.resolve('rclone')).toEqual({ name: 'rclone', path: rclone, via: 'bundled', runnable: true });
+    expect(await found.resolve('dnglab')).toEqual({ name: 'dnglab', path: dnglab, via: 'bundled', runnable: true });
+    expect(await found.resolve('nona')).toEqual({
+      name: 'nona',
+      path: program,
+      via: 'bundled',
+      runnable: true,
+      run: { libraryPath: RUN.libraryPath.map((entry) => inside(...entry.split('/'))), path: [inside('usr', 'bin')] },
+    });
+  });
+
+  it('gives a single archive no run settings, and a set\'s other programs the same ones', async () => {
+    touch('vendor/tools/linux-x64/ffmpeg/bin/ffmpeg');
+    touch('vendor/tools/linux-x64/hugin/usr/bin/enfuse');
+    nona();
+    marker('ffmpeg', single);
+    marker('hugin', setOf(RUN));
+    const found = resolver();
+    expect(await found.resolve('ffmpeg')).not.toHaveProperty('run');
+    const [a, b] = [await found.resolve('enfuse'), await found.resolve('nona')];
+    expect(a).toHaveProperty('run');
+    expect((a as { run?: unknown }).run).toEqual((b as { run?: unknown }).run);
+  });
+
+  it.each<[string, string | object | undefined]>([
+    ['no marker', undefined],
+    ['text that is not JSON', '{"schema": 1, "run": '],
+    ['a marker that is not an object', '[1]'],
+    ['a schema this worker does not know', { ...setOf(RUN), schema: 2 }],
+    ['a run that is not an object', setOf('usr/bin')],
+    ['a library path that is not a list', setOf({ libraryPath: 'usr/lib', path: ['usr/bin'] })],
+    ['a path that is not a list', setOf({ libraryPath: ['usr/lib'], path: 'usr/bin' })],
+    ['an entry that is not text', setOf({ libraryPath: [4], path: ['usr/bin'] })],
+    ['an empty entry', setOf({ libraryPath: [''], path: ['usr/bin'] })],
+    ['an entry that goes up', setOf({ libraryPath: ['../other/lib'], path: ['usr/bin'] })],
+    ['an entry that goes up in the middle', setOf({ libraryPath: ['usr/../../lib'], path: ['usr/bin'] })],
+    ['an absolute entry', setOf({ libraryPath: ['/usr/lib'], path: ['usr/bin'] })],
+    ['a Windows drive entry', setOf({ libraryPath: ['C:/lib'], path: ['usr/bin'] })],
+    ['an entry with a backslash', setOf({ libraryPath: ['usr\\lib'], path: ['usr/bin'] })],
+    ['an entry that would split the list', setOf({ libraryPath: [`usr${path.delimiter}lib`], path: ['usr/bin'] })],
+    ['a path entry that goes up', setOf({ libraryPath: ['usr/lib'], path: ['../bin'] })],
+    ['a run with nothing in it', setOf({ libraryPath: [], path: [] })],
+  ])('gives a set with %s no run settings and finds none of its programs (as for a broken tool: it is reported missing)', async (_label, body) => {
+    nona();
+    if (body !== undefined) marker('hugin', body);
+    const found = await resolver().resolve('nona');
+    expect(found).toBeUndefined();
+  });
+
+  it('still finds a single archive\'s program when its marker is missing or garbled, with no run settings (its folder and bin need none)', async () => {
+    const program = touch('vendor/tools/linux-x64/ffmpeg/bin/ffmpeg');
+    for (const body of [undefined, 'not json', { schema: 1, run: { libraryPath: ['../x'], path: [] } }]) {
+      fs.rmSync(path.join(BUNDLED(), 'ffmpeg', TOOL_MARKER), { force: true });
+      if (body !== undefined) marker('ffmpeg', body);
+      const found = await resolver().resolve('ffmpeg');
+      expect(found, JSON.stringify(body)).toEqual({ name: 'ffmpeg', path: program, via: 'bundled', runnable: true });
+    }
+  });
+
+  it('keeps a set\'s places after the folder and bin places, and after the tools folder, and before PATH', async () => {
+    const program = nona();
+    marker('hugin', setOf(RUN));
+    const onPath = touch('onpath/nona');
+    const env = { PATH: path.join(root, 'onpath') };
+    const withPath = createToolResolver({ platform: 'linux', env, toolsDir: path.join(root, 'tools'), now: () => 0, bundledDir: () => BUNDLED() });
+    expect(await withPath.resolve('nona')).toMatchObject({ path: program, via: 'bundled' });
+    const own = touch('tools/nona');
+    withPath.forget();
+    expect(await withPath.resolve('nona')).toMatchObject({ path: own, via: 'tools' });
+    expect(await withPath.resolve('nona')).not.toHaveProperty('run');
+    fs.rmSync(path.join(BUNDLED(), 'hugin'), { recursive: true });
+    fs.rmSync(path.join(root, 'tools'), { recursive: true });
+    withPath.forget();
+    expect(await withPath.resolve('nona')).toMatchObject({ path: onPath, via: 'path' });
+  });
+
+  it('reads no marker and searches no set place on Windows: the lookup there is as it was', async () => {
+    const program = touch('vendor/tools/linux-x64/hugin/usr/bin/nona.exe');
+    marker('hugin', setOf(RUN));
+    touch('vendor/tools/linux-x64/ffmpeg/ffmpeg.exe');
+    const found = resolver('win32');
+    expect(await found.resolve('nona')).toBeUndefined();
+    expect(await found.resolve('ffmpeg')).toEqual({ name: 'ffmpeg', path: path.join(BUNDLED(), 'ffmpeg', 'ffmpeg.exe'), via: 'bundled', runnable: true });
+    expect(program).toContain('nona.exe');
+  });
+
+  it('locateCommand hands the run settings on with the file, and none for a path as written or a program with none', async () => {
+    const program = nona();
+    touch('vendor/tools/linux-x64/ffmpeg/bin/ffmpeg');
+    marker('hugin', setOf(RUN));
+    marker('ffmpeg', single);
+    setToolResolver(resolver());
+    const located = await locateCommand('nona');
+    expect(located).toEqual({ file: program, run: { libraryPath: RUN.libraryPath.map((entry) => inside(...entry.split('/'))), path: [inside('usr', 'bin')] } });
+    expect(await locateCommand('ffmpeg')).toEqual({ file: path.join(BUNDLED(), 'ffmpeg', 'bin', 'ffmpeg') });
+    expect(await locateCommand(program)).toEqual({ file: program });
+  });
+});
+
+describe('withRunSettings: the environment of one tool\'s spawn', () => {
+  const run = { libraryPath: [path.join(path.sep, 'a', 'lib'), path.join(path.sep, 'a', 'lib2')], path: [path.join(path.sep, 'a', 'bin')] };
+
+  it('puts the tool\'s folders before an existing LD_LIBRARY_PATH and PATH, and leaves everything else as it is', () => {
+    const base = { LD_LIBRARY_PATH: '/system/lib', PATH: '/usr/bin', HOME: '/home/x', GONE: undefined };
+    const env = withRunSettings(base, run);
+    expect(env.LD_LIBRARY_PATH).toBe([...run.libraryPath, '/system/lib'].join(path.delimiter));
+    expect(env.PATH).toBe([...run.path, '/usr/bin'].join(path.delimiter));
+    expect(env.HOME).toBe('/home/x');
+    expect(base).toEqual({ LD_LIBRARY_PATH: '/system/lib', PATH: '/usr/bin', HOME: '/home/x', GONE: undefined });
+  });
+
+  it('sets the variables when there is no old value, with no trailing delimiter, and treats an empty one as none', () => {
+    expect(withRunSettings({}, run)).toEqual({ LD_LIBRARY_PATH: run.libraryPath.join(path.delimiter), PATH: run.path.join(path.delimiter) });
+    expect(withRunSettings({ LD_LIBRARY_PATH: '', PATH: '' }, run)).toEqual({ LD_LIBRARY_PATH: run.libraryPath.join(path.delimiter), PATH: run.path.join(path.delimiter) });
+  });
+
+  it('is the same environment, as a new object, with no run settings, and touches only the lists the settings have', () => {
+    const base = { PATH: '/usr/bin' };
+    expect(withRunSettings(base, undefined)).toEqual(base);
+    expect(withRunSettings(base, undefined)).not.toBe(base);
+    expect(withRunSettings(base, { libraryPath: run.libraryPath, path: [] })).toEqual({ PATH: '/usr/bin', LD_LIBRARY_PATH: run.libraryPath.join(path.delimiter) });
   });
 });

@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import { URL } from 'node:url';
 import { git } from './git.mjs';
 import { ascmhlVersion, dockerfilePin } from './lane-tools.mjs';
-import { fetchedToolsDir, loadManifest, manifestProblems, nodeOf, nodePinProblems, pinProblems, platformKey, runtimeFileName, safeRelative, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
+import { fetchedToolsDir, loadManifest, manifestProblems, MARKER, nodeOf, nodePinProblems, pinProblems, platformKey, runtimeFileName, safeRelative, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const manifest = loadManifest();
@@ -291,6 +291,7 @@ describe('the tools manifest', () => {
   it('keeps the two lists of the worker of fetched things in step with the manifest: the platforms that have a bundled place, and the programs offered for fetching', async () => {
     const tools = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
     const needs = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
+    assert.equal(tools.TOOL_MARKER, MARKER, 'the worker reads the marker file the fetch writes');
     assert.deepEqual([...tools.BUNDLED_PLATFORM_KEYS].toSorted((a, b) => a.localeCompare(b)), Object.keys(manifest.platforms).toSorted((a, b) => a.localeCompare(b)));
     const provided = Object.entries(toolsOf(manifest, 'win32-x64')).filter(([, t]) => t.ships).flatMap(([, t]) => t.provides);
     const asked = new Set(needs.toolNames());
