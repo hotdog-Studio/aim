@@ -220,6 +220,12 @@ describe('the guard itself (so a pass means something)', () => {
     ["a stand-in's source in a single-quoted string", String.raw`const script = 'require(\'node:net\').createServer().listen(port)';`],
     ["a stand-in's source with a wildcard host", `const script = "net.createServer().listen({ port: 1, host: '${WILDCARD_V4}' })";`],
     ['a computed listen', "server['listen'](0)"],
+    ['an optional call', 'server.listen?.(0)'],
+    ['an optional call on an optional receiver', 'server?.listen?.(0, () => {})'],
+    ['a non-null assertion call', 'server.listen!(port)'],
+    ['a parenthesised method', '(server.listen)(0)'],
+    ['a parenthesised method with a wildcard host', `(server.listen)(port, '${WILDCARD_V4}')`],
+    ['an optional call inside a stand-in string', "const script = `net.createServer().listen?.(0)`;"],
     ['listen through call', 'server.listen.call(server, 0)'],
     ['a destructured listen', 'const { listen } = server;'],
     ['a UDP socket', "import dgram from 'node:dgram';"],
@@ -234,6 +240,9 @@ describe('the guard itself (so a pass means something)', () => {
 
   const allowed = [
     ['loopback as the second argument', "server.listen(0, '127.0.0.1', () => resolve())"],
+    ['an optional call on loopback', "server.listen?.(0, '127.0.0.1')"],
+    ['a non-null assertion call on loopback', "server.listen!({ port, host: '127.0.0.1' })"],
+    ['a parenthesised method on loopback', "(server.listen)(0, '127.0.0.1')"],
     ['loopback in an object', "server.listen({ port: 0, host: '127.0.0.1' }, resolve)"],
     ['loopback with exclusive', "server.listen({ port, host: '127.0.0.1', exclusive: true }, () => {})"],
     ['another address of 127.0.0.0/8', "probe.listen(port, '127.0.0.2', resolve)"],
@@ -251,6 +260,10 @@ describe('the guard itself (so a pass means something)', () => {
       assert.deepEqual(problemsOf(source), [], source);
     });
   }
+
+  it('reads the arguments of each form of call, so a host written after them is found', () => {
+    assert.deepEqual(listenSites(scan("a.listen?.(0, '127.0.0.1'); b.listen!(1); (c.listen)(2);", isLoopbackLiteral).skeleton).map((site) => site.args), [`0, ${LOOPBACK_LITERAL}`, '1', '2']);
+  });
 
   it('says the line of a listen, in a file with comments and strings that span lines', () => {
     const source = '/* a\n comment */\nconst a = `x\ny`;\n\nserver.listen(0);\n';

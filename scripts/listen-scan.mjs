@@ -89,14 +89,18 @@ export function scan(text, isLoopbackLiteral = IPV4_LOOPBACK) {
 /** The line (from 1) of `index` in `text`. */
 export const lineAt = (text, index) => text.slice(0, index).split('\n').length;
 
+/** The ways to call `.listen`: plain, optional (`?.(`), non-null (`!(`), or the method taken in parentheses first (`(x.listen)(`). The match ends on the opening parenthesis of the arguments. */
+const LISTEN_CALL = /\.listen\s*(?:\?\.\s*|!\s*)?\(|\.listen\s*\)\s*\(/g;
+
 /**
- * Every `.listen(` call of a skeleton, as `{ args, line }`: `args` is the argument text from the opening parenthesis to its closing one, `line` the line of the `.listen`.
+ * Every call of a method named `listen` in a skeleton: `.listen(`, the optional `.listen?.(`, the TypeScript non-null `.listen!(` and the parenthesised `(x.listen)(`. Each is
+ * `{ args, line }`: `args` is the argument text from the opening parenthesis to its closing one, `line` the line of the `.listen`.
  * @param {string} skeleton
  * @returns {{ args: string, line: number }[]}
  */
 export function listenSites(skeleton) {
   const sites = [];
-  for (const found of skeleton.matchAll(/\.listen\s*\(/g)) {
+  for (const found of skeleton.matchAll(LISTEN_CALL)) {
     const open = found.index + found[0].length;
     let depth = 1;
     let at = open;
