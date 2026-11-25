@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
-  bufferSource, checkToolsFolder, describeNeeds, importsOf, isWindowsOwn, machineOf, main, meets, PeError, programFile, programNeeds, readHeaders, toolNeeds, toolNeedsMessage, WINDOWS_OWN, withFileSource,
+  bufferSource, checkToolsFolder, describeNeeds, fixOf, importsOf, isWindowsOwn, machineOf, main, meets, PeError, programFile, programNeeds, readHeaders, toolNeeds, toolNeedsMessage, WINDOWS_OWN, withFileSource,
 } from './pe-needs.mjs';
 import { buildPe, peBytes } from './test-pe.mjs';
 import { MARKER } from './tools-manifest.mjs';
@@ -345,7 +345,7 @@ describe('the command over a tools folder already in place', () => {
     assert.ok(out.some((l) => /^NEEDS +hugin\/align needs msvcp140\.dll, vcruntime140\.dll, which are neither/.test(l)), out.join('\n'));
     assert.ok(out.some((l) => /^not in place +absent: /.test(l)), out.join('\n'));
     assert.ok(!out.some((l) => /pip/.test(l)), 'a pip environment holds launchers, not programs of its own');
-    assert.match(err.join('\n'), /1 of 3 tools hold a program that would start only on a PC that happens to have the DLLs named above.*tools:fetch --only=<tool>/s);
+    assert.match(err.join('\n'), /1 of 3 tools hold a program that would start only on a PC that happens to have the DLLs named above\.\nhugin: delete the folder of hugin under the tools folder, then run corepack pnpm tools:fetch --only=hugin/);
   });
 
   it('exits 0 when every program found meets its imports', async () => {
@@ -479,6 +479,34 @@ describe('what a person is shown (review 1: M2, S4, S6, M7)', () => {
       assert.equal(failed, 1);
       assert.ok(lines.some((l) => /^NEEDS +bare\/bare needs vcruntime140\.dll/.test(l)), lines.join('\n'));
       assert.ok(lines.some((l) => /^not in place +gone: there is no folder /.test(l)), lines.join('\n'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('what to run for a tool that fails (fixOf, failedTools, only)', () => {
+  it('names the one command: delete-and-fetch for a tool of its own, a plain fetch for one that borrows a runtime file', () => {
+    assert.equal(fixOf('hugin', { kind: 'msi-admin' }), 'hugin: delete the folder of hugin under the tools folder, then run corepack pnpm tools:fetch --only=hugin');
+    assert.equal(fixOf('dnglab', { kind: 'zip', runtime: { fromTool: 'hugin' } }), 'dnglab: run corepack pnpm tools:fetch (its last pass copies the runtime file from hugin once hugin is in place)');
+  });
+
+  it('checkToolsFolder says which tools failed and can be limited to the tools a build placed', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-pe-only-'));
+    try {
+      for (const name of ['a', 'b', 'c']) {
+        mkdirSync(path.join(dir, name));
+        writeFileSync(path.join(dir, name, `${name}.exe`), peBytes({ imports: name === 'a' ? ['vcruntime140.dll'] : ['kernel32.dll'] }));
+      }
+      const tool = (name) => ({ kind: 'zip', provides: [name] });
+      const manifest = { schema: 1, platforms: { 'win32-x64': { tools: { a: tool('a'), b: tool('b'), c: tool('c') } } } };
+      const all = await checkToolsFolder(dir, manifest, 'win32-x64');
+      assert.deepEqual(all.failedTools.map((f) => f.name), ['a']);
+      assert.equal(all.checked, 3);
+      const some = await checkToolsFolder(dir, manifest, 'win32-x64', undefined, { only: ['b', 'c'] });
+      assert.equal(some.checked, 2);
+      assert.deepEqual(some.failedTools, []);
+      assert.ok(!some.lines.some((l) => /\ba\b/.test(l)), some.lines.join('\n'));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

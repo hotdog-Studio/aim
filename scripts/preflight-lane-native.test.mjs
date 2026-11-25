@@ -123,7 +123,7 @@ describe('the stage (a fake world)', () => {
     assert.equal(w.errs.length, 1);
     assert.match(w.errs[0], /would start only on a PC that happens to have the DLLs named above/);
     assert.match(w.errs[0], /corepack pnpm tools:pe-needs/);
-    assert.match(w.errs[0], /corepack pnpm tools:fetch/);
+    assert.match(w.errs[0], /the one command for each tool is in the lines above/);
     assert.match(w.out.join('\n'), /preflight:lane:native FAILED with exit 1/);
   });
 

@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, copyWebServer, findFetchedNode, findFetchedTools, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { peBytes } from './test-pe.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
 let dir;
@@ -714,7 +715,7 @@ describe('the fetched tools in the build folder (W3-fetch, D75)', () => {
   it('places the tools a build ships under tools/<platform>-<arch>, where the worker finds them from its own module folder', async () => {
     fetched('ffmpeg', { 'bin/ffmpeg.exe': 'FFMPEG', 'bin/ffprobe.exe': 'FFPROBE' });
     fetched('rclone', { 'rclone.exe': 'RCLONE' });
-    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, programNeeds: passing, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
     const base = path.join(out, 'tools', KEY);
     assert.equal(readFileSync(path.join(base, 'ffmpeg', 'bin', 'ffmpeg.exe'), 'utf8'), 'FFMPEG');
     assert.equal(readFileSync(path.join(base, 'rclone', 'rclone.exe'), 'utf8'), 'RCLONE');
@@ -728,17 +729,17 @@ describe('the fetched tools in the build folder (W3-fetch, D75)', () => {
   it('leaves out what a build does not ship (the test-only ascmhl), what is not fetched, and what has no marker (not complete)', async () => {
     fetched('ascmhl', { 'bin/ascmhl.exe': 'X' });
     put(path.join(vendor(), 'hugin', 'bin', 'enfuse.exe'), 'half'); // no marker
-    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, programNeeds: passing, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
     assert.equal(existsSync(path.join(out, 'tools')), false, 'no tools folder when nothing shipped was fetched');
   });
 
   it('says what it placed, or that nothing was fetched and the app will look on PATH and in the tools folder', async () => {
     const lines = [];
-    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: (l) => lines.push(l) });
+    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, programNeeds: passing, run: fakeRun([]), buildHelper: fakeHelper, log: (l) => lines.push(l) });
     assert.ok(lines.some((l) => /no fetched tools.*corepack pnpm tools:fetch/.test(l)), lines.join('\n'));
     fetched('rclone', { 'rclone.exe': 'RCLONE' });
     lines.length = 0;
-    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: (l) => lines.push(l) });
+    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, programNeeds: passing, run: fakeRun([]), buildHelper: fakeHelper, log: (l) => lines.push(l) });
     assert.ok(lines.some((l) => /tools: rclone \(\d+ files, \d+ linked, \d+ copied\)/.test(l)), lines.join('\n'));
   });
 
@@ -802,7 +803,7 @@ describe("AIM's own Node in the build folder (design 6.1, D106)", () => {
     put(path.join(base, 'node', 'LICENSE'), 'Node.js is licensed for use as follows');
     put(path.join(base, 'node', '.aim-tool.json'), JSON.stringify({ tool: 'node', version: '24.9.9', sha256: SHA, ...over }));
   }
-  const build = (options = {}) => buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, env: {}, ...options });
+  const build = (options = {}) => buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, env: {}, programNeeds: passing, ...options });
   /** Every file of the folder with its size, by relative path. */
   const listing = (folder) => readdirSync(folder, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `${path.relative(folder, path.join(e.parentPath, e.name))}:${statSync(path.join(e.parentPath, e.name)).size}`).toSorted((a, b) => a.localeCompare(b));
 
@@ -948,7 +949,7 @@ describe('the tools of the desktop build come from where Node comes from (Task 2
     fetchedIn(base, 'ffmpeg', { 'bin/ffmpeg.exe': 'FFMPEG' });
     fetchedIn(base, 'rclone', { 'rclone.exe': 'RCLONE', 'sub/x.dll': 'DLL' });
   };
-  const build = (options = {}) => buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, env: {}, ...options });
+  const build = (options = {}) => buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, env: {}, programNeeds: passing, ...options });
 
   it('takes the tools from the folder AIM_BUNDLED_TOOLS_DIR names, outside the checkout, when the option is on', async () => {
     fetchBoth(elsewhere());
@@ -1019,5 +1020,89 @@ describe('the tools of the desktop build come from where Node comes from (Task 2
     assert.equal(none.ok, false);
     assert.deepEqual(none.missing, ['ffmpeg', 'rclone']);
     assert.equal(findFetchedTools({ root, platform: 'linux', arch: 'x64', manifest, env: {} }).ok, true, 'a platform whose manifest lists none has nothing to be missing');
+  });
+});
+
+/** A guard that finds nothing wrong: the programs of the tests above are a few letters, not PE images. */
+const passing = async (file) => ({ program: file, unmet: [], delayed: [], unreadable: [], read: 1 });
+
+describe('a build never places a Windows program the guard refuses (build:app runs scripts/pe-needs.mjs on the build folder)', () => {
+  const KEY = 'win32-x64';
+  const tool = (over = {}) => ({ provides: ['p'], version: '1', kind: 'zip', ships: true, ...over });
+  const RUNTIME = { into: 'bin', files: ['vcruntime140.dll'], name: 'Stand-in runtime', licenceUrl: 'https://example.org/licence', note: 'x' };
+  const manifest = {
+    platforms: {
+      [KEY]: {
+        tools: {
+          ffmpeg: tool({ provides: ['ffmpeg'] }),
+          hugin: tool({ provides: ['enfuse'], kind: 'msi-admin', runtime: RUNTIME }),
+          dnglab: tool({ provides: ['dnglab'], runtime: { ...RUNTIME, into: '.', fromTool: 'hugin' } }),
+        },
+      },
+    },
+  };
+  const vendor = () => path.join(root, 'vendor', 'tools', KEY);
+  const lay = (name, relative, imports) => {
+    writeFileSync(path.join(vendor(), name, ...relative.split('/')), peBytes({ imports }));
+  };
+  const fetched = (name, files) => {
+    for (const [relative, imports] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(vendor(), name, ...relative.split('/'))), { recursive: true });
+      lay(name, relative, imports);
+    }
+    writeFileSync(path.join(vendor(), name, '.aim-tool.json'), '{}');
+  };
+  const build = (options = {}) => buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, ...options });
+
+  it('passes, and says so, when every program it placed meets its imports (a runtime DLL beside it counts)', async () => {
+    fetched('ffmpeg', { 'bin/ffmpeg.exe': ['kernel32.dll'] });
+    fetched('hugin', { 'bin/enfuse.exe': ['kernel32.dll', 'vcruntime140.dll'], 'bin/vcruntime140.dll': ['kernel32.dll'] });
+    const lines = [];
+    await build({ log: (l) => lines.push(l) });
+    assert.ok(lines.some((l) => /^build-app: the programs of the tools it placed meet their imports \(2 tools checked in the build folder\)$/.test(l)), lines.join('\n'));
+  });
+
+  it('fails the build with the guard\'s own lines and the one command that fixes it for an old Hugin without its runtime files', async () => {
+    fetched('ffmpeg', { 'bin/ffmpeg.exe': ['kernel32.dll'] });
+    fetched('hugin', { 'bin/enfuse.exe': ['kernel32.dll', 'MSVCP140.dll', 'vcruntime140.dll'] });
+    await assert.rejects(build(), (e) => {
+      assert.match(e.message, /^build-app: the build folder .* would carry a program that starts only on a PC that happens to have DLLs it does not carry:\nNEEDS +hugin\/enfuse needs MSVCP140\.dll, vcruntime140\.dll, which are neither beside it nor among Windows' own DLLs/);
+      assert.match(e.message, /hugin: delete the folder of hugin under the tools folder, then run corepack pnpm tools:fetch --only=hugin/);
+      assert.doesNotMatch(e.message, /ffmpeg/, 'a tool that meets its imports is not named');
+      return true;
+    });
+  });
+
+  it('says a borrowing tool is completed by a plain tools:fetch (its last pass), not by deleting anything', async () => {
+    fetched('hugin', { 'bin/enfuse.exe': ['kernel32.dll'] });
+    fetched('dnglab', { 'dnglab.exe': ['kernel32.dll', 'VCRUNTIME140.dll'] });
+    await assert.rejects(build(), (e) => {
+      assert.match(e.message, /NEEDS +dnglab\/dnglab needs VCRUNTIME140\.dll/);
+      assert.match(e.message, /dnglab: run corepack pnpm tools:fetch \(its last pass copies the runtime file from hugin once hugin is in place\)/);
+      assert.doesNotMatch(e.message, /delete the folder of dnglab/);
+      return true;
+    });
+  });
+
+  it('checks the files IN THE BUILD FOLDER (what a person installs), not the ones it copied from', async () => {
+    fetched('ffmpeg', { 'bin/ffmpeg.exe': ['kernel32.dll'] });
+    const copy = (from, to) => writeFileSync(to, peBytes({ imports: ['kernel32.dll', 'only-in-the-copy.dll'] }));
+    await assert.rejects(build({ toolsIo: { link: () => { throw new Error('no links'); }, copy } }), /ffmpeg\/ffmpeg needs only-in-the-copy\.dll/);
+  });
+
+  it('is for Windows: another platform places no Windows program and the guard is not run', async () => {
+    fetched('ffmpeg', { 'bin/ffmpeg.exe': ['nothing-of-windows.dll'] });
+    const lines = [];
+    await build({ platform: 'linux', log: (l) => lines.push(l) });
+    assert.ok(!lines.some((l) => /meet their imports/.test(l)));
+  });
+
+  it('runs on the tools of the desktop build too (it goes through buildApp), from where tools:fetch put them', async () => {
+    const elsewhere = path.join(dir, 'main-checkout', 'vendor', 'tools', KEY);
+    mkdirSync(path.join(elsewhere, 'ffmpeg', 'bin'), { recursive: true });
+    writeFileSync(path.join(elsewhere, 'ffmpeg', 'bin', 'ffmpeg.exe'), peBytes({ imports: ['kernel32.dll', 'zzz.dll'] }));
+    writeFileSync(path.join(elsewhere, 'ffmpeg', '.aim-tool.json'), '{}');
+    const only = { platforms: { [KEY]: { tools: { ffmpeg: tool({ provides: ['ffmpeg'] }) } } } };
+    await assert.rejects(build({ manifest: only, toolsFromFetchedDir: true, env: { AIM_BUNDLED_TOOLS_DIR: elsewhere } }), /NEEDS +ffmpeg\/ffmpeg needs zzz\.dll/);
   });
 });

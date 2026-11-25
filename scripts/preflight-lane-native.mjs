@@ -75,7 +75,7 @@ export async function runNativeLane(deps) {
     return 0;
   }
   if ((await deps.checkNeeds()) !== 0) {
-    err('preflight:lane:native: a bundled program would start only on a PC that happens to have the DLLs named above (corepack pnpm tools:pe-needs says which, from the import tables of the fetched programs). Delete the folder of that tool under the tools folder and fetch it again with corepack pnpm tools:fetch --only=<tool>, then run this again.');
+    err('preflight:lane:native: a bundled program would start only on a PC that happens to have the DLLs named above (corepack pnpm tools:pe-needs says which, from the import tables of the fetched programs; the one command for each tool is in the lines above). Run it, then run this again.');
     log('preflight:lane:native FAILED with exit 1');
     return 1;
   }

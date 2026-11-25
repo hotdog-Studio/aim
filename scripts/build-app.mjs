@@ -30,6 +30,7 @@ import process from 'node:process';
 import { pathToFileURL, URL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { build as buildWinHelper } from './build-win-helper.mjs';
+import { checkToolsFolder, fixOf, programNeeds as realProgramNeeds } from './pe-needs.mjs';
 import { runner } from './run.mjs';
 import { resolveCommand } from './sdd/lib.mjs';
 import { fetchedToolsDir, loadManifest, MARKER, NODE_NAME, nodeOf, platformKey, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
@@ -596,6 +597,7 @@ function assembleWeb(root, webOut, log) {
  * { cwd, env })` resolves with an exit code, `buildHelper({ platform, out })` compiles the helper. `withNode` adds `node/` (the fetched Node, found through
  * `env`'s AIM_BUNDLED_TOOLS_DIR as the tools are) and fails BEFORE anything is built when it is not fetched; without it the folder has no `node/`.
  * `toolsFromFetchedDir` (the desktop build) takes the tools from where `fetchedToolsDir` finds what `tools:fetch` fetched, as `withNode` finds Node (`AIM_BUNDLED_TOOLS_DIR`, else the checkout's `vendor/tools`), and checks that every shipped tool is there before it builds anything; without it the tools come from the checkout's own `vendor/tools` only, as before.
+ * On win32 the programs of the tools it placed are read in the build folder by the guard of scripts/pe-needs.mjs after the copy, and the build fails when one needs a DLL it does not carry (`programNeeds`: the tests' seam for the guard's reader).
  * Returns `{ out, version }`.
  */
 export async function buildApp({
@@ -612,6 +614,7 @@ export async function buildApp({
   withNode = false,
   toolsFromFetchedDir = false,
   env = process.env,
+  programNeeds,
 } = {}) {
   const version = versionOf(root);
   assertSafeOut(root, out);
@@ -650,13 +653,34 @@ export async function buildApp({
 
   assembleWeb(root, path.join(out, 'web'), log);
   await buildHelper({ platform, out: path.join(out, 'helper', 'aim-helper.exe') });
-  copyTools({ root, out, platform, arch, manifest, log, ...(toolsFromFetchedDir ? { env, fromFetched: true } : {}), ...toolsIo });
+  const { placed } = copyTools({ root, out, platform, arch, manifest, log, ...(toolsFromFetchedDir ? { env, fromFetched: true } : {}), ...toolsIo });
   if (fetchedNode !== undefined) copyNode({ out, found: fetchedNode, log });
+  await assertPlacedProgramsStart({ out, platform, arch, manifest, placed: placed.map((p) => p.name), programNeeds, log });
 
   const links = findLinks(out);
   if (links.length > 0) throw new Error(`the build folder holds ${links.length} link(s), for example ${links[0]}: it must hold copies only`);
   log(`build-app: ${out} is ready (version ${version})`);
   return { out, version };
+}
+
+/**
+ * A build never places a Windows program that starts only on a PC that happens to have its DLLs (Jenkins build 13: Hugin on a fresh Windows 11): the guard of
+ * scripts/pe-needs.mjs, the same function `tools:fetch` and the real-tool gate use, reads the programs of the tools the build PLACED, in the build folder (what a person
+ * installs is what is checked, not the folder it was copied from). A refusal fails the build with the guard's own lines and the one command that fixes each tool.
+ * Windows only (a PE image is what it reads); nothing to say when no tool was placed.
+ */
+async function assertPlacedProgramsStart({ out, platform, arch, manifest, placed, programNeeds = realProgramNeeds, log }) {
+  if (platform !== 'win32' || placed.length === 0) return;
+  const key = platformKey(platform, arch);
+  const base = path.join(out, 'tools', key);
+  const { lines, failedTools, checked } = await checkToolsFolder(base, manifest, key, programNeeds, { only: placed });
+  if (failedTools.length === 0) {
+    log(`build-app: the programs of the tools it placed meet their imports (${checked} tools checked in the build folder)`);
+    return;
+  }
+  const head = `build-app: the build folder ${out} would carry a program that starts only on a PC that happens to have DLLs it does not carry:`;
+  const fixes = failedTools.map((f) => fixOf(f.name, f.tool));
+  throw new Error([head, ...lines.filter((l) => l.startsWith('NEEDS')), ...fixes, 'Nothing is packaged from this build folder.'].join('\n'));
 }
 
 /** One command of the build; a non-zero exit stops the build with its command line. */

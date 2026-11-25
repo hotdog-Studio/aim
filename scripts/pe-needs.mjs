@@ -391,6 +391,17 @@ export function delayedLine(label, dlls) {
   return `${label} delay-loads ${dlls.join(', ')}, which ${dlls.length === 1 ? 'is' : 'are'} neither beside it nor among Windows' own DLLs (not a failure: it starts without ${pronoun} and fails only when it calls into ${pronoun})`;
 }
 
+/**
+ * The one thing to run for a tool whose programs need DLLs they will not find. A tool of its own (Hugin, an archive tool): its folder predates what the fetch keeps
+ * now, and `tools:fetch` leaves a folder that is not current alone, so the folder goes first. A tool that borrows a runtime file from another (`runtime.fromTool`) is
+ * completed by the fetch's last pass without a download, so a plain fetch is the command.
+ */
+export function fixOf(name, tool) {
+  const lender = tool.runtime?.fromTool;
+  if (lender !== undefined) return `${name}: run corepack pnpm tools:fetch (its last pass copies the runtime file from ${lender} once ${lender} is in place)`;
+  return `${name}: delete the folder of ${name} under the tools folder, then run corepack pnpm tools:fetch --only=${name}`;
+}
+
 /** The entries of the manifest the check covers for `key`: its archive and installer tools, and Node (a zip of its own). */
 function coveredEntries(manifest, key) {
   const entries = Object.entries(toolsOf(manifest, key)).filter(([, tool]) => tool.kind === 'zip' || tool.kind === 'msi-admin');
@@ -399,14 +410,15 @@ function coveredEntries(manifest, key) {
 }
 
 /**
- * Checks a tools folder already in place: each covered entry whose folder exists is read. Resolves with `{ lines, failed, checked }`
+ * Checks a tools folder already in place: each covered entry whose folder exists is read (`options.only`: just the entries of those names, which is how
+ * `build:app` checks the tools it placed). Resolves with `{ lines, failed, failedTools: [{ name, tool }], checked }`
  * (`lines`: what to print; a tool whose folder is not there is said and is not a failure here: the tool check that follows asks for it).
  */
-export async function checkToolsFolder(dir, manifest, key, check = programNeeds) {
+export async function checkToolsFolder(dir, manifest, key, check = programNeeds, { only } = {}) {
   const lines = [];
-  let failed = 0;
+  const failedTools = [];
   let checked = 0;
-  for (const [name, tool] of coveredEntries(manifest, key)) {
+  for (const [name, tool] of coveredEntries(manifest, key).filter(([name]) => only === undefined || only.includes(name))) {
     const folder = path.join(dir, name);
     // A folder that is there is checked, marker or not: it may be the very one that does not start. Only a folder that is not there is "not in place".
     if (!existsSync(folder)) {
@@ -417,10 +429,10 @@ export async function checkToolsFolder(dir, manifest, key, check = programNeeds)
     checked += 1;
     for (const { name: program, dlls } of delayed) lines.push('note          ' + delayedLine(name + '/' + program, dlls));
     if (failing.length === 0) lines.push(`ok            ${name}: ${programsOf(tool).join(', ')} meet their imports`);
-    else failed += 1;
+    else failedTools.push({ name, tool });
     for (const { name: program, result } of failing) lines.push('NEEDS         ' + describeNeeds(result, name + '/' + program));
   }
-  return { lines, failed, checked };
+  return { lines, failed: failedTools.length, failedTools, checked };
 }
 
 // ── the command ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -454,10 +466,10 @@ export async function main(argv, io = {}) {
     log(`tools:pe-needs: no tools folder (${dir ?? 'AIM_BUNDLED_TOOLS_DIR is set to nothing'}); nothing to check (corepack pnpm tools:fetch puts the tools there)`);
     return 0;
   }
-  const { lines, failed, checked } = await checkToolsFolder(dir, manifest ?? loadManifest(), key);
+  const { lines, failed, failedTools, checked } = await checkToolsFolder(dir, manifest ?? loadManifest(), key);
   for (const line of lines) log(line);
   if (failed > 0) {
-    err(`tools:pe-needs: ${failed} of ${checked} tools hold a program that would start only on a PC that happens to have the DLLs named above. Fetch again after deleting the tool's folder: corepack pnpm tools:fetch --only=<tool>`);
+    err([`tools:pe-needs: ${failed} of ${checked} tools hold a program that would start only on a PC that happens to have the DLLs named above.`, ...failedTools.map((f) => fixOf(f.name, f.tool))].join('\n'));
     return 1;
   }
   log(`tools:pe-needs: ${checked} tools in ${dir} meet their imports`);
