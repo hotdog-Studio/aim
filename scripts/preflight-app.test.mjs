@@ -12,6 +12,7 @@ import { SMOKE_VARIABLE, SMOKE_FORMAT, STATE_WAIT_MS } from '../apps/desktop/src
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
+import { ENCODE_LIMIT_MS } from './preflight-native.mjs';
 import {
   APP_FOLDER, LIMITS, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, endOf, hasRunAsNode, impostorServer, main, manifestOf, printedOf, runApp,
   runPaths, stageOf, standinProcess, stepFailure,
@@ -463,6 +464,35 @@ describe('runApp', () => {
     assert.match(failed, new RegExp(`first start: expected the shell's file to reach the stage within ${LIMITS.startMs / 1000} s, observed no file`));
   });
 
+  // Timed on a fast PC (two stamped runs, task w3clip round 3), in ms: the slowest sample of each wait. Every bound that is not the regression guard of a product limit leaves at least 10 times that,
+  // so a 2-core VM several times slower still passes; the guards stay below what they guard.
+  it('leaves each wait at least ten times what it took on the PC that timed it (task w3clip)', () => {
+    const measured = {
+      quitMs: 3345, // --quit of the running app: the orderly stop
+      quitNothingMs: 6672, // --quit with no AIM running (a cold Electron start, the install-folder listing)
+      tidyQuitMs: 3345, // the same orderly quit, on a red step
+      secondLaunchMs: 147,
+      toldMs: 1,
+      windowMs: 1848, // one inspection of the app's windows (WMI/PowerShell): each attempt of the wait costs that
+      encodeMs: 6051, // plug the card -> device poll -> scan -> a visible encode
+      goneMs: 902,
+      quitAfterKillMs: 4251,
+      failedPageMs: 1523,
+      standinMs: 11,
+      impostorMs: 313,
+      lockMs: 1,
+    };
+    for (const [name, ms] of Object.entries(measured)) assert.ok(LIMITS[name] >= 10 * ms, `${name}: ${LIMITS[name]} < 10 x ${ms}`);
+    assert.equal(LIMITS.encodeMs, ENCODE_LIMIT_MS, 'the same wait as the native smoke has');
+  });
+
+  it('keeps the two bounds that guard a product limit below what they guard: the early quit below the old 38 s kill delay, the tree after a kill below twice the orderly stop', () => {
+    assert.ok(LIMITS.quitEarlyMs >= 10 * 1857, 'the early quit still has ten times its measured time');
+    assert.ok(LIMITS.quitEarlyMs < 38_000);
+    assert.ok(LIMITS.killGoneMs >= 6 * 8100, 'the tree after a kill takes 8 s at most here');
+    assert.ok(LIMITS.killGoneMs <= 60_000, "the shell's own absolute stop bound is 43 s: a tree that is still there after 60 s is a defect, not a slow machine");
+  });
+
   it('gives every start, besides its own work, the time the shell waits for a worker that answers later than the web (task w3clip)', () => {
     assert.equal(LIMITS.startMs, 150_000 + STATE_WAIT_MS);
     assert.equal(LIMITS.leftoverMs, 270_000 + STATE_WAIT_MS);
@@ -563,7 +593,7 @@ describe('runApp', () => {
   it('is red when the restarted app never encodes the card plugged for the second kill (the quit would prove nothing)', async () => {
     const { world, logLines } = fakeWorld({ noSecondEncode: true });
     assert.equal(await runApp(world), 1);
-    assert.match(logLines.find((l) => l.includes('FAILED at')), /quit right after a kill: expected an ffmpeg to be encoding the long clip within 60 s of plugging its card in the restarted app, observed none/);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), new RegExp(`quit right after a kill: expected an ffmpeg to be encoding the long clip within ${LIMITS.encodeMs / 1000} s of plugging its card in the restarted app, observed none`));
   });
 
   it('is red when the killed app was already gone when --quit began: the check would prove no wait (M6)', async () => {
@@ -616,7 +646,7 @@ describe('runApp', () => {
   it('is red when no ffmpeg ever encodes the long clip', async () => {
     const { world, logLines } = fakeWorld({ noEncode: true });
     assert.equal(await runApp(world), 1);
-    assert.match(logLines.find((l) => l.includes('FAILED at')), /kill run: expected an ffmpeg to be encoding the long clip within 60 s of plugging its card, observed none/);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), new RegExp(`kill run: expected an ffmpeg to be encoding the long clip within ${LIMITS.encodeMs / 1000} s of plugging its card, observed none`));
   });
 
   it('is red when the supervisor\'s log does not show the stop after the kill, but goes on with the checks that do not depend on it', async () => {

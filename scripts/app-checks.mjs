@@ -47,7 +47,7 @@ function pageProblems(page, ex) {
   // The worker may answer later than the web: the shell asked the state again for `stateWaitedMs` (apps/desktop/src/smoke.ts), and what is judged is its last answer.
   const waited = page.stateWaitedMs === undefined ? '' : ` (asked again for ${page.stateWaitedMs / 1000} s)`;
   need(problems, page.stateStatus === 200, 'the page asked the web who it is (/api/state, with the header the window adds)', 'status 200: signed in', `${page.stateStatus}${waited}`);
-  need(problems, page.serviceOk === true, "the dashboard's status strip", "Service ok (the page's own stream to the worker)", `not ok${waited}`);
+  need(problems, page.serviceOk === true, "the dashboard's status strip", "Service ok (the page's own status strip, its stream once it has connected)", `not ok${waited}`);
   need(problems, page.hasRequire === false && page.hasProcess === false, 'Node in the page', 'no `require` and no `process`', json({ require: page.hasRequire, process: page.hasProcess }));
   need(problems, page.bridge !== null && json(page.bridge.keys) === json(BRIDGE_KEYS), 'the bridge window.aimDesktop', `the keys ${BRIDGE_KEYS.join(', ')}`, page.bridge === null ? 'none' : page.bridge.keys.join(', '));
   need(problems, page.bridge?.version === ex.version && page.bridge?.platform === 'win32', 'the bridge\'s information', `version ${ex.version}, platform win32`, json({ version: page.bridge?.version, platform: page.bridge?.platform }));

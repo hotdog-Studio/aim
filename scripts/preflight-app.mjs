@@ -50,7 +50,7 @@ import {
   previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
-import { appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
+import { ENCODE_LIMIT_MS, appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
 import { execBounded } from './bounds.mjs';
 import { runner } from './run.mjs';
 import { NATIVE_TOOLS } from './smoke-options.mjs';
@@ -68,7 +68,11 @@ export const LOGS_DIR = path.join(ROOT, 'dist', 'desktop-smoke-logs');
 export const APP_FOLDER = 'Jos\u00e9 M\u00fcller app';
 export const USER_FOLDER = 'Jos\u00e9 M\u00fcller';
 
-/** Every bound of the run, in one place: a wait is a bound with its number, and no bare sleep proves anything. */
+/**
+ * Every bound of the run, in one place: a wait is a bound with its number, and no bare sleep proves anything. A bound is a limit, not an expectation: each one that waits for work that scales
+ * with the machine leaves at least ten times the slowest time it took on the PC that timed it (task w3clip, two stamped runs); the two that guard a product limit (`quitEarlyMs`, `killGoneMs`)
+ * stay below what they guard.
+ */
 export const LIMITS = {
   /**
    * From the launch to the shell's file saying the app's page was loaded and asked: the first start migrates the database and starts Next (150 s), and the shell then waits up to
@@ -98,14 +102,14 @@ export const LIMITS = {
   afterKillStartMs: 210_000 + STATE_WAIT_MS,
   /** `AIM.exe --quit` right after the app was killed: it answers only once the old server is gone (its bound is 90 s). */
   quitAfterKillMs: 100_000,
-  /** `AIM.exe --quit` with no AIM running exits at once. */
-  quitNothingMs: 15_000,
-  /** The quit of an app still up when the run ends on a red step. */
-  tidyQuitMs: 20_000,
+  /** `AIM.exe --quit` with no AIM running: a cold Electron start and the install-folder listing (2 to 6.7 s measured; the first of a run is the slowest). */
+  quitNothingMs: 70_000,
+  /** The quit of an app still up when the run ends on a red step: the orderly quit of `quitMs` (1.3 to 3.3 s measured). */
+  tidyQuitMs: 40_000,
   /** A second launch of the app exits at once. */
   secondLaunchMs: 20_000,
-  /** The app's own window is listed among the visible windows of its processes (it is made visible at once). */
-  windowMs: 10_000,
+  /** The app's own window is listed among the visible windows of its processes (it is made visible at once; each look is one WMI/PowerShell inspection, 1.8 s measured, so this is ten of them at the least). */
+  windowMs: 30_000,
   /** The first instance is told of the second launch (it writes the count into its file) within this after the second one exited. */
   toldMs: 10_000,
   /** One program the script runs and reads (icacls, taskkill, the clip's ffmpeg). */
@@ -117,8 +121,8 @@ export const LIMITS = {
   goneMs: 20_000,
   /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import gets 30 s) and the shell's children end with it. */
   killGoneMs: 60_000,
-  /** After the long card is plugged, an ffmpeg encoding it must appear. */
-  encodeMs: 60_000,
+  /** After the long card is plugged, an ffmpeg encoding it must appear: the device poll (3 s), the scan, then the encode (4 to 6 s measured); the native smoke's own wait. */
+  encodeMs: ENCODE_LIMIT_MS,
   /** The impostor must be placed within this after the supervisor's log file appears. */
   impostorMs: 30_000,
   /** One browser request. */

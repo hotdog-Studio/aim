@@ -65,7 +65,7 @@ export interface PageFacts {
   url: string;
   title: string;
   stateStatus: number;
-  /** Whether the page's own dashboard shows the service up (its live stream has reached the worker). */
+  /** Whether the page's own status strip reads "Service ok" (its stream once it has connected, the server-rendered state before). */
   serviceOk?: boolean;
   /** When the worker answered later than the web: how many more times the state was asked and how long the shell waited (absent when the first answer was the worker's). */
   stateAsks?: number;
@@ -267,8 +267,9 @@ export const PAGE_SCRIPT = String.raw`(async () => {
 
 /**
  * The page's state again, for a worker that answered later than the web (the web is healthy once the database is migrated; the worker listens after it has loaded its drop-ins): the
- * same call the page makes, and whether the dashboard's own live stream has reached the worker (its status strip reads "Service ok", which the page's event hub brings about by
- * retrying every few seconds; case does not matter, whatever the stylesheet does to it).
+ * same call the page makes, and whether the page's own status strip reads "Service ok" (case does not matter, whatever the stylesheet does to it). The strip shows its stream once the
+ * page's event hub has connected, which the hub brings about by retrying every few seconds; until the hub has reached the worker it shows the state the server rendered the page with
+ * (Dashboard.tsx falls back to `serviceOk` until then), so a page that loaded while the worker was late reads "down" until the hub connects.
  */
 export const STATE_SCRIPT = String.raw`(async () => {
   const facts = {};
@@ -283,7 +284,7 @@ export const STATE_SCRIPT = String.raw`(async () => {
 })()`;
 
 /**
- * How long the shell waits, from the page's load, for the worker's first answer and the page's live stream, asking the state every STATE_POLL_MS. The worker's start (its drop-ins, the
+ * How long the shell waits, from the page's load, for the worker's first answer and the page's status strip to read "Service ok", asking the state every STATE_POLL_MS. The worker's start (its drop-ins, the
  * recovery of what a hard end left) is CPU work after the database is migrated, and the web answers its health route at that point: on a 2-core VM several times slower than the PC this
  * was written on, the worker comes later than the page. 60 s is far beyond that gap (the event hub's own retry is 10 s at most) and still ends a page that never recovers.
  */

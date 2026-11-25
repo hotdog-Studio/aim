@@ -143,7 +143,7 @@ describe('reportProblems', () => {
     ['a page of another origin than the web', (r) => { r.page.url = 'http://127.0.0.1:9/'; }, /the window's page: expected an address on http:\/\/127\.0\.0\.1:8123/],
     ['not signed in', (r) => { r.page.stateStatus = 401; }, /expected status 200: signed in, observed 401/],
     ['a worker that never answered', (r) => { r.page.stateStatus = 503; r.page.stateAsks = 120; r.page.stateWaitedMs = 60_000; delete r.page.tools; }, /expected status 200: signed in, observed 503 \(asked again for 60 s\)/],
-    ['a page whose own stream never reached the worker', (r) => { r.page.serviceOk = false; r.page.stateAsks = 120; r.page.stateWaitedMs = 60_000; }, /the dashboard's status strip: expected Service ok \(the page's own stream to the worker\), observed not ok \(asked again for 60 s\)/],
+    ['a page whose own stream never reached the worker', (r) => { r.page.serviceOk = false; r.page.stateAsks = 120; r.page.stateWaitedMs = 60_000; }, /the dashboard's status strip: expected Service ok \(the page's own status strip, its stream once it has connected\), observed not ok \(asked again for 60 s\)/],
     ['a page that shows no status at all', (r) => { delete r.page.serviceOk; }, /the dashboard's status strip: expected Service ok.*observed not ok/],
     ['Node in the page', (r) => { r.page.hasRequire = true; }, /Node in the page: expected no `require` and no `process`/],
     ['a bridge with another set of members', (r) => { r.page.bridge.keys = ['getSettings']; }, /the bridge window\.aimDesktop: expected the keys/],
