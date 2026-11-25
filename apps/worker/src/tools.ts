@@ -4,7 +4,7 @@
 // `sys.ts` runs everything through it, so a bare name is never handed to `execFile` or `spawn` (Sonar S4036), and a `.cmd` or `.bat`
 // shim, which Node cannot start without a shell, is reported instead of run (design 5.4).
 import { constants, readFileSync, statSync } from 'node:fs';
-import { access, readdir, readFile, stat } from 'node:fs/promises';
+import { access, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { configDirOf, currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
@@ -130,26 +130,52 @@ interface Place {
   run?: RunSettings;
 }
 
-/** A relative entry of a marker's `run` lists made absolute under `dir`; undefined when it is not text, is empty, is absolute, would split a list, or leaves `dir`. */
+/** The most entries a marker's two `run` lists hold together (Hugin's has four), and the longest one: a marker beyond them is refused whole. */
+const MAX_RUN_ENTRIES = 32;
+const MAX_ENTRY_LENGTH = 512;
+/** A backslash, either list delimiter, and any control character (NUL, a newline, a tab, DEL): none belongs in a folder entry, and a newline would split the variable's text. */
+const REFUSED_IN_ENTRY = /[\\:;\p{Cc}]/u;
+
+/** Whether `inside` (a `path.relative` result) stays in the folder it is relative to. */
+const staysInside = (inside: string): boolean => inside !== '..' && !inside.startsWith(`..${path.sep}`) && !path.isAbsolute(inside);
+
+/** A relative entry of a marker's `run` lists made absolute under `dir`, judged as text; undefined when it is not text, is empty or over-long, has a refused character, is absolute, or leaves `dir`. */
 function insideTool(dir: string, entry: unknown): string | undefined {
-  if (typeof entry !== 'string' || entry === '' || /[\0\\:;]/.test(entry) || path.posix.isAbsolute(entry) || path.win32.isAbsolute(entry)) return undefined;
+  if (typeof entry !== 'string' || entry === '' || entry.length > MAX_ENTRY_LENGTH || REFUSED_IN_ENTRY.test(entry)) return undefined;
+  if (path.posix.isAbsolute(entry) || path.win32.isAbsolute(entry)) return undefined;
   const absolute = path.resolve(dir, entry);
-  const inside = path.relative(dir, absolute);
-  return inside === '..' || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside) ? undefined : absolute;
+  return staysInside(path.relative(dir, absolute)) ? absolute : undefined;
 }
 
-/** One list of a marker's `run` made absolute: an absent one is empty; undefined when it is not a list or one entry is refused. */
-function runList(dir: string, list: unknown): string[] | undefined {
-  if (list === undefined) return [];
-  if (!Array.isArray(list)) return undefined;
-  const entries = list.map((entry: unknown) => insideTool(dir, entry));
-  return entries.every((entry) => entry !== undefined) ? entries : undefined;
+/**
+ * Whether what `at` is, or the nearest folder above it that exists, really is inside `realDir` (the tool folder's real path): a link that leads out is refused, one
+ * that leads to another place inside is kept. A place that is not there is kept as text (the merged set may not have a library folder the manifest names; nothing can be
+ * loaded from a folder that is not there), judged by the part that is.
+ */
+async function reallyInside(realDir: string, at: string): Promise<boolean> {
+  try {
+    return staysInside(path.relative(realDir, await realpath(at)));
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    const parent = path.dirname(at);
+    return (code === 'ENOENT' || code === 'ENOTDIR') && parent !== at ? reallyInside(realDir, parent) : false;
+  }
+}
+
+/** The entries of the two lists made absolute (judged as text), or undefined when a list is not a list, they hold too many together, or one is refused. */
+function runEntries(dir: string, run: { libraryPath?: unknown; path?: unknown }): RunSettings | undefined {
+  const lists = [run.libraryPath ?? [], run.path ?? []];
+  if (!lists.every((list) => Array.isArray(list)) || lists.reduce((sum, list) => sum + (list as unknown[]).length, 0) > MAX_RUN_ENTRIES) return undefined;
+  const [libraryPath, programs] = lists.map((list) => (list as unknown[]).map((entry) => insideTool(dir, entry)));
+  if (libraryPath === undefined || programs === undefined || libraryPath.includes(undefined) || programs.includes(undefined)) return undefined;
+  return { libraryPath: libraryPath as string[], path: programs as string[] };
 }
 
 /**
  * The run settings of the fetched tool in `dir`, from its marker (`.aim-tool.json`: `run: { libraryPath, path }`, relative to the tool's folder).
  * Undefined, never a guess, when the tool has none (a single archive), the marker cannot be read or is not the schema 1 this reads, `run` is
- * not two lists, an entry is refused (`insideTool`), or the folder's own name would split a list.
+ * not two lists, they hold more than `MAX_RUN_ENTRIES` together, an entry is refused (`insideTool`: as text; `reallyInside`: a link out), or the tool folder's
+ * absolute path holds the list delimiter (it would split the variable: the set then reads as missing, which is the safe side).
  */
 async function readRunSettings(dir: string): Promise<RunSettings | undefined> {
   if (dir.includes(path.delimiter)) return undefined;
@@ -162,10 +188,16 @@ async function readRunSettings(dir: string): Promise<RunSettings | undefined> {
   if (typeof marker !== 'object' || marker === null || (marker as { schema?: unknown }).schema !== 1) return undefined;
   const run: unknown = (marker as { run?: unknown }).run;
   if (typeof run !== 'object' || run === null || Array.isArray(run)) return undefined;
-  const libraryPath = runList(dir, (run as { libraryPath?: unknown }).libraryPath);
-  const programs = runList(dir, (run as { path?: unknown }).path);
-  if (libraryPath === undefined || programs === undefined || (libraryPath.length === 0 && programs.length === 0)) return undefined;
-  return { libraryPath, path: programs };
+  const settings = runEntries(dir, run);
+  if (settings === undefined || (settings.libraryPath.length === 0 && settings.path.length === 0)) return undefined;
+  let realDir: string;
+  try {
+    realDir = await realpath(dir);
+  } catch {
+    return undefined;
+  }
+  const inside = await Promise.all([...settings.libraryPath, ...settings.path].map((entry) => reallyInside(realDir, entry)));
+  return inside.every(Boolean) ? settings : undefined;
 }
 
 /** `front` and then `rest` (when there is any) as one list of the machine's delimiter. */
@@ -242,7 +274,8 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
   /**
    * The places of the folder of the programs that ship with AIM. Off Windows each tool's marker is read: a set adds the folders its
    * `run.path` names (Debian's `usr/bin`), and every place of a tool whose marker has run settings carries them. A tool whose marker says
-   * nothing usable has the folder and its `bin` only, as a single archive does.
+   * nothing usable has the folder and its `bin` only, as a single archive does: a single archive's marker carries nothing the worker needs, so a garbled
+   * one costs that tool nothing and it still resolves (Windows reads no marker at all); only a set, whose programs are in `run.path`, is lost with its marker.
    */
   const bundledPlaces = async (folder: string | undefined): Promise<Place[]> => {
     if (platform === 'win32' || folder === undefined || folder === '') return toolsPlaces(folder, 'bundled');

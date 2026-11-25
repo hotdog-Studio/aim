@@ -868,6 +868,12 @@ describe('a fetched Linux tool: where its programs are and the environment its m
     ['an entry that would split the list', setOf({ libraryPath: [`usr${path.delimiter}lib`], path: ['usr/bin'] })],
     ['a path entry that goes up', setOf({ libraryPath: ['usr/lib'], path: ['../bin'] })],
     ['a run with nothing in it', setOf({ libraryPath: [], path: [] })],
+    ['an entry with a newline', setOf({ libraryPath: ['usr/lib\nusr/evil'], path: ['usr/bin'] })],
+    ['an entry with a tab', setOf({ libraryPath: ['usr/\tlib'], path: ['usr/bin'] })],
+    ['an entry with a delete character', setOf({ libraryPath: ['usr/\u007flib'], path: ['usr/bin'] })],
+    ['an entry of 513 characters', setOf({ libraryPath: [`usr/${'a'.repeat(509)}`], path: ['usr/bin'] })],
+    ['33 entries in the two lists together', setOf({ libraryPath: Array.from({ length: 17 }, (_, i) => `usr/lib${i}`), path: [...Array.from({ length: 15 }, (_, i) => `usr/bin${i}`), 'usr/bin'] })],
+    ['200000 entries', setOf({ libraryPath: Array.from({ length: 200_000 }, () => 'usr/lib'), path: ['usr/bin'] })],
   ])('gives a set with %s no run settings and finds none of its programs (as for a broken tool: it is reported missing)', async (_label, body) => {
     nona();
     if (body !== undefined) marker('hugin', body);
@@ -875,7 +881,61 @@ describe('a fetched Linux tool: where its programs are and the environment its m
     expect(found).toBeUndefined();
   });
 
-  it('still finds a single archive\'s program when its marker is missing or garbled, with no run settings (its folder and bin need none)', async () => {
+  it('keeps what is at the limits: an entry of 512 characters and 32 entries together', async () => {
+    nona();
+    marker('hugin', setOf({ libraryPath: [`usr/${'a'.repeat(508)}`], path: ['usr/bin'] }));
+    expect(await resolver().resolve('nona')).toHaveProperty('run');
+    marker('hugin', setOf({ libraryPath: Array.from({ length: 16 }, (_, i) => `usr/lib${i}`), path: ['usr/bin', ...Array.from({ length: 15 }, (_, i) => `usr/bin${i}`)] }));
+    expect(await resolver().resolve('nona')).toHaveProperty('run');
+  });
+
+  describe("an entry that exists must really be inside the tool's folder (a link is followed); one that does not exist is kept as text", () => {
+    // A junction (a directory link that needs no privilege on Windows) is a plain symbolic link on Linux.
+    const link = (from: string, to: string): void => {
+      fs.mkdirSync(path.dirname(from), { recursive: true });
+      fs.symlinkSync(to, from, 'junction');
+    };
+    const outside = (): string => {
+      const dir = path.join(root, 'outside');
+      fs.mkdirSync(path.join(dir, 'lib'), { recursive: true });
+      return dir;
+    };
+
+    it('refuses an entry that is a link leading outside, and an entry that passes through one (even to a place that is not there)', async () => {
+      nona();
+      link(inside('escape'), outside());
+      for (const entry of ['escape', 'escape/lib', 'escape/not/there']) {
+        marker('hugin', setOf({ libraryPath: [entry], path: ['usr/bin'] }));
+        expect(await resolver().resolve('nona'), entry).toBeUndefined();
+      }
+      marker('hugin', setOf({ libraryPath: ['usr/lib'], path: ['escape'] }));
+      expect(await resolver().resolve('nona'), 'a path entry').toBeUndefined();
+    });
+
+    it('keeps an entry that is a link to a place inside the folder, and one that does not exist (the merged set may not have that library folder)', async () => {
+      const program = nona();
+      fs.mkdirSync(inside('usr', 'real-lib'), { recursive: true });
+      link(inside('usr', 'lib-link'), inside('usr', 'real-lib'));
+      marker('hugin', setOf({ libraryPath: ['usr/lib-link', 'usr/not-there', 'lib/not-there/either'], path: ['usr/bin'] }));
+      const found = await resolver().resolve('nona');
+      expect(found).toMatchObject({ path: program, run: { libraryPath: [inside('usr', 'lib-link'), inside('usr', 'not-there'), inside('lib', 'not-there', 'either')] } });
+    });
+
+    it("still works when the tool's own folder is reached through a link (its real path is the base)", async () => {
+      const real = path.join(root, 'elsewhere', 'hugin');
+      fs.mkdirSync(path.join(real, 'usr', 'bin'), { recursive: true });
+      fs.mkdirSync(path.join(real, 'usr', 'lib'), { recursive: true });
+      const program = path.join(real, 'usr', 'bin', 'nona');
+      fs.writeFileSync(program, '');
+      fs.chmodSync(program, 0o755);
+      fs.mkdirSync(BUNDLED(), { recursive: true });
+      link(path.join(BUNDLED(), 'hugin'), real);
+      fs.writeFileSync(path.join(real, TOOL_MARKER), JSON.stringify(setOf({ libraryPath: ['usr/lib'], path: ['usr/bin'] })));
+      expect(await resolver().resolve('nona')).toMatchObject({ run: { libraryPath: [inside('usr', 'lib')], path: [inside('usr', 'bin')] } });
+    });
+  });
+
+  it('still finds a single archive program when its marker is missing or garbled, with no run settings (its folder and bin need none)', async () => {
     const program = touch('vendor/tools/linux-x64/ffmpeg/bin/ffmpeg');
     for (const body of [undefined, 'not json', { schema: 1, run: { libraryPath: ['../x'], path: [] } }]) {
       fs.rmSync(path.join(BUNDLED(), 'ffmpeg', TOOL_MARKER), { force: true });
