@@ -46,11 +46,13 @@ export function dockerfilePin(dockerfile, name) {
  * @immich/cli: the release the Dockerfile's `ARG IMMICH_CLI_VERSION=` pins (SC-04): the immich-cli exporter's lane runs the real CLI
  * against a fake Immich server.
  * make g++ (python3 is above): the toolchain node-gyp falls back to when better-sqlite3's prebuilt download fails (R554).
+ * bzip2 and xz-utils: what `corepack pnpm tools:fetch` unpacks the Linux kinds with (design 6.8): the system's tar starts xz for a tar.xz, bzip2 unpacks restic's .bz2; tar, gzip and
+ * dpkg-deb are Debian's base. The Debian slim images have neither (Task 230a), so a Linux gate that runs the fetch needs them in the image.
  */
 export function toolSteps(ascmhlPin) {
   return [
     'apt-get update -qq >/dev/null',
-    'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv ffmpeg libheif-examples hugin-tools enfuse enblend bzip2 make g++ >/dev/null',
+    'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv ffmpeg libheif-examples hugin-tools enfuse enblend bzip2 xz-utils make g++ >/dev/null',
     'RCLONE_VERSION=$(sed -n "s/^ARG RCLONE_VERSION=//p" Dockerfile)',
     'test -n "$RCLONE_VERSION"',
     'curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v$RCLONE_VERSION/rclone-v$RCLONE_VERSION-linux-$(dpkg --print-architecture).zip"',

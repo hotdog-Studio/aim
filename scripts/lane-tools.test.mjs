@@ -202,6 +202,14 @@ describe('the lane image', () => {
     assert.ok(text.endsWith('\n'));
   });
 
+  it("installs xz-utils and bzip2, the programs tools:fetch unpacks the Linux kinds with (tar, gzip and dpkg-deb are Debian's base), in the one apt step the image and preflight:linux share", () => {
+    const install = (text) => text.split('\n').flatMap((line) => line.split(' && ')).find((step) => step.includes('apt-get install'));
+    for (const step of [install(laneDockerfile('1.2')), toolSteps('1.2').find((s) => s.includes('apt-get install'))]) {
+      const packages = step.split(/\s+/);
+      for (const wanted of ['xz-utils', 'bzip2']) assert.ok(packages.includes(wanted), `${wanted} is in ${step}`);
+    }
+  });
+
   it('is tagged by a hash of the lane Dockerfile and every file it is built from: any change is a new image, nothing else is', () => {
     const docker = laneDockerfile('1.2');
     const base = laneTag(docker, files());

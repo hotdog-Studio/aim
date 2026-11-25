@@ -340,8 +340,7 @@ export async function main(argv, deps = {}) {
   const error = deps.error ?? ((line) => console.error(line));
   const args = parseArgs(argv);
   if (args.problem !== undefined) {
-    error(`elf-needs: ${args.problem}
-${USAGE}`);
+    error(`elf-needs: ${args.problem}\n${USAGE}`);
     return 2;
   }
   const { target, why } = targetOf(args.positional, deps);
