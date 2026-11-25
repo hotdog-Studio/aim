@@ -433,6 +433,18 @@
       "cases": 3
     },
     {
+      "file": "scripts/build-app.test.mjs",
+      "title": "a Linux tool with its links in the build folder (Task 230c, design 6.8)",
+      "group": "posix-fs",
+      "cases": 10
+    },
+    {
+      "file": "scripts/build-app.test.mjs",
+      "title": "AIM's own Node on Linux: node/bin/node (Task 230c, design 6.1)",
+      "group": "posix-modes",
+      "cases": 2
+    },
+    {
       "file": "scripts/build-win-helper.test.mjs",
       "title": "off Windows prints one line and exits 0",
       "group": "posix-no-op",

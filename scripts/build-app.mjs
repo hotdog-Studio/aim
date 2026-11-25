@@ -10,20 +10,21 @@
 //     lan-door.mjs          the door the supervisor starts when the desktop app lets other devices in (design 6.7): it imports nothing but Node's own modules (scripts/lan-door.mjs)
 //     helper/aim-helper.exe the Windows helper (Windows only; scripts/build-win-helper.mjs compiles it)
 //     tools/<platform>-<arch>/<tool>/   the programs `corepack pnpm tools:fetch` fetched that a build ships (big files hard-linked, the rest copied)
-//     node/                 AIM's own Node (design 6.1, D106): only with --with-node; the program and Node's LICENSE, copied from what `tools:fetch --only=node` fetched
+//     node/                 AIM's own Node (design 6.1, D106): only with --with-node; the program (node.exe on Windows, bin/node on Linux, design 6.1) and Node's LICENSE, copied from what `tools:fetch --only=node` fetched
 //     VERSION               the version of the root package.json
 //
-//   corepack pnpm build:app [--out=<folder>] [--with-node]       default dist/aim; --with-node adds node/ (the desktop app starts `node/node start.mjs`)
+//   corepack pnpm build:app [--out=<folder>] [--with-node]       default dist/aim; --with-node adds node/ (the desktop app starts `node/node.exe start.mjs`, on Linux `node/bin/node start.mjs`)
 //   node dist/aim/start.mjs                        start it; `node dist/aim/start.mjs stop` stops it
 //
-// It copies and never links, bar one thing: the big executables of the fetched tools are hard links, real files to everything but a count (see `copyTools`).
+// It copies and never links, bar two things: the big executables of the fetched tools are hard links, real files to everything but a count, and the Linux build folder carries a tool's
+// symbolic links that lead inside that tool's own folder (Hugin's Debian libraries) as the same relative links (design 6.8; see `copyTools` and scripts/tool-links.mjs).
 // The folder can be moved or packaged. The worker is deployed with pnpm's hoisted linker (a flat
 // node_modules of real folders), because the default linker joins the virtual store with absolute Windows junctions that break the
 // moment the folder moves. The deploy is not pnpm's `--legacy` one: that one ignores the lockfile under the hoisted linker (it resolved
 // newer versions than the ones tested), where the shared-lockfile deploy (`inject-workspace-packages`) installs the locked set, the same
 // one the Dockerfile's deploy installs. Next's standalone output holds absolute junctions too; they are copied as the folders they point
-// to. Whatever link is left anywhere under the folder fails the build. The Dockerfile does not use this script.
-import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+// to. Whatever other link is left anywhere under the folder fails the build. The Dockerfile does not use this script.
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
@@ -34,7 +35,8 @@ import { modulesWord, nativeModules } from './native-modules.mjs';
 import { checkToolsFolder, describeNeeds, fixOf, programNeeds as realProgramNeeds, toolNeeds } from './pe-needs.mjs';
 import { runner } from './run.mjs';
 import { resolveCommand } from './sdd/lib.mjs';
-import { fetchedToolsDir, loadManifest, MARKER, NODE_NAME, nodeOf, platformKey, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
+import { toolLinkProblem } from './tool-links.mjs';
+import { fetchedToolsDir, loadManifest, MARKER, NODE_NAME, nodeOf, nodeProgramOf, platformKey, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 export const DEFAULT_OUT = path.join(ROOT, 'dist', 'aim');
@@ -389,37 +391,70 @@ function tryLink(io, source, target) {
  */
 export const LINK_MIN_BYTES = 4 * 1024 * 1024;
 
-/** Every file of `src` into `dest`: a big one by hard link where that works, any other (or one the volume cannot link) by copy; a link inside `src` is refused. Returns the counts. */
-function placeTree(src, dest, io) {
+/** The platforms whose build folder may carry a tool's links (design 6.8): the Linux one, for Debian's libraries. Every other build folder holds copies only. */
+const PLATFORMS_WITH_TOOL_LINKS = new Set(['linux']);
+
+/** `a` before `b` by plain code points: the same order on every machine. */
+const byCodePoint = (a, b) => (a < b ? -1 : Number(a > b));
+
+/**
+ * Makes the links a tool's folder holds, once every folder and file is in place. Each link of `found` (`{ source, to, target, at }`: where it is in the fetched folder, where it goes,
+ * its text, its name below the tool's folder) is first checked against the fetched folder by the rule of scripts/tool-links.mjs (relative, and leading inside `src`), and the first
+ * that breaks it fails the build; then every link is made with the SAME text (never resolved to a copy, never made absolute: the folder moves when it is packaged and installed). Made
+ * last and in the order of their names, so that no file or folder is ever placed below one; each is made by `symlink`, which never follows its last name and refuses a place that exists.
+ */
+function placeLinks(src, found, io) {
+  for (const entry of found) {
+    const problem = toolLinkProblem(src, entry.source);
+    if (problem !== undefined) throw new Error(problem);
+  }
+  for (const entry of found.toSorted((a, b) => byCodePoint(a.at, b.at))) io.symlink(entry.target, entry.to);
+}
+
+/**
+ * Every file of the tool folder `src` into `dest`: a big one by hard link where that works, any other (or one the volume cannot link) by copy. A link inside `src` is refused, unless
+ * `links` says this build folder may carry the tool's links (design 6.8): then it is left for `placeLinks`, which makes it after the last file. Nothing is written through a link: the walk
+ * reads `src` with lstat and never goes into a link; every folder of `dest` is made new (a place that exists, a link too, fails with EEXIST) and every file is made by a copy or a link that
+ * refuse a name that exists, so nothing written is ever below a link, and the links come last. Returns `{ counts, links }`: the counts of the files and the links that were made.
+ */
+function placeTree(src, dest, io, { links = false } = {}) {
   const counts = { files: 0, linked: 0, copied: 0, bytes: 0 };
-  const walk = (from, to) => {
-    mkdirSync(to, { recursive: true });
+  const found = [];
+  const walk = (from, to, below) => {
+    mkdirSync(to);
     for (const name of readdirSync(from)) {
       const source = path.join(from, name);
       const target = path.join(to, name);
+      const at = below === '' ? name : `${below}/${name}`;
       const stats = lstatSync(source);
-      if (stats.isSymbolicLink()) throw new Error(`${source} is a link: a build folder holds copies only`);
-      if (stats.isDirectory()) {
-        walk(source, target);
-        continue;
-      }
-      counts.files += 1;
-      counts.bytes += stats.size;
-      if (stats.size >= LINK_MIN_BYTES && tryLink(io, source, target)) counts.linked += 1;
-      else {
-        io.copy(source, target);
-        counts.copied += 1;
+      if (stats.isSymbolicLink()) {
+        if (!links) throw new Error(`${source} is a link: a build folder holds copies only`);
+        found.push({ source, to: target, target: readlinkSync(source), at });
+      } else if (stats.isDirectory()) {
+        walk(source, target, at);
+      } else {
+        counts.files += 1;
+        counts.bytes += stats.size;
+        if (stats.size >= LINK_MIN_BYTES && tryLink(io, source, target)) counts.linked += 1;
+        else {
+          io.copy(source, target);
+          counts.copied += 1;
+        }
       }
     }
   };
-  walk(src, dest);
-  return counts;
+  mkdirSync(path.dirname(dest), { recursive: true });
+  walk(src, dest, '');
+  placeLinks(src, found, io);
+  return { counts, links: found };
 }
 
-/** `name (3 files, 3 linked, 0 copied)` */
-function describePlaced({ name, files, linked, copied }) {
+/** `name (3 files, 3 linked, 0 copied)`, and `, 7 links` when the tool carries links. */
+function describePlaced({ name, files, linked, copied }, links = 0) {
   const noun = files === 1 ? 'file' : 'files';
-  return `${name} (${files} ${noun}, ${linked} linked, ${copied} copied)`;
+  const linkWord = links === 1 ? 'link' : 'links';
+  const more = links === 0 ? '' : `, ${links} ${linkWord}`;
+  return `${name} (${files} ${noun}, ${linked} linked, ${copied} copied${more})`;
 }
 
 /**
@@ -429,27 +464,61 @@ function describePlaced({ name, files, linked, copied }) {
  * copied (as is every file where the volume or file system cannot link). A hard link is a real file to a packager and to a move within the volume; it
  * is a second name for the same bytes, and nothing here writes through it. A later step that changes a file in place (signing the executables, for
  * the Electron sprint) would change `vendor`'s copy too: copy first, or break the links, before such a step. After a build `dist/aim/tools` therefore
- * holds links or copies of what `vendor/tools` holds, and deleting `vendor/tools` does not free the linked files while the build folder exists. Returns `{ key, placed: [{ name, files, linked, copied, bytes }] }`; a tool that was not fetched is left out.
+ * holds links or copies of what `vendor/tools` holds, and deleting `vendor/tools` does not free the linked files while the build folder exists. Returns `{ key, placed: [{ name, files, linked, copied, bytes }], links: [{ tool, at, target }] }`; a tool that was not fetched is left out. A link inside a tool's folder is refused, with one exception: the Linux build folder
+ * carries a link that is relative and leads inside that same tool's folder (design 6.8: Debian's library links, in Hugin's set) as the same relative link, made after every file and folder of the tool (`placeTree`), counted
+ * in `links` and not in `placed`; a link that leaves the folder, an absolute one, and a link in any other platform's build folder fail the build.
  */
-export function copyTools({ root, out, platform, arch, manifest, link = linkSync, copy = copyFileSync, log = () => undefined, env = process.env, fromFetched = false }) {
+export function copyTools({ root, out, platform, arch, manifest, link = linkSync, copy = copyFileSync, symlink = symlinkSync, log = () => undefined, env = process.env, fromFetched = false }) {
   const key = platformKey(platform, arch);
   const listed = Object.entries(toolsOf(manifest, key));
   const placed = [];
+  const links = [];
+  const withLinks = PLATFORMS_WITH_TOOL_LINKS.has(platform);
   // The tools come from the checkout's own vendor/tools, or with `fromFetched` (the desktop build) from where `fetchedToolsDir` finds what `tools:fetch` fetched, as Node is found.
   const base = fromFetched ? fetchedToolsDir(root, key, env) : vendorToolsDir(root, key);
   for (const [name, tool] of listed) {
     if (base === undefined) break;
     const src = path.join(base, name);
     if (tool.ships !== true || !existsSync(path.join(src, MARKER))) continue;
-    placed.push({ name, ...placeTree(src, path.join(out, 'tools', key, name), { link, copy: (a, b) => copy(a, b, 1) }) });
+    const done = placeTree(src, path.join(out, 'tools', key, name), { link, copy: (a, b) => copy(a, b, 1), symlink }, { links: withLinks });
+    placed.push({ name, ...done.counts });
+    links.push(...done.links.map((l) => ({ tool: name, at: `${name}/${l.at}`, target: l.target })));
   }
-  if (placed.length > 0) log(`build-app: tools: ${placed.map((p) => describePlaced(p)).join(', ')}`);
+  if (placed.length > 0) log(`build-app: tools: ${placed.map((p) => describePlaced(p, links.filter((l) => l.tool === p.name).length)).join(', ')}`);
   else if (listed.length === 0) log(`build-app: the manifest lists no fetched tools for ${key}: the app looks for its programs on PATH and in the tools folder`);
   else {
     const variable = env.AIM_BUNDLED_TOOLS_DIR ? `; AIM_BUNDLED_TOOLS_DIR is set (${env.AIM_BUNDLED_TOOLS_DIR}), so a run from this folder finds them there and this folder carries none of its own` : '';
     log(`build-app: no fetched tools in ${path.join('vendor', 'tools', key)} (run corepack pnpm tools:fetch): the app looks for its programs on PATH and in the tools folder${variable}`);
   }
-  return { key, placed };
+  return { key, placed, links };
+}
+
+/** The name of the placed tool whose folder holds `found` somewhere below its top, or undefined (it is in none of them, or it is a tool's folder itself). */
+function toolHolding(toolsFolder, found, tools) {
+  const relative = path.relative(toolsFolder, found);
+  const [first, ...rest] = relative.split(path.sep);
+  return first !== '..' && rest.length > 0 && !path.isAbsolute(relative) && tools.includes(first) ? first : undefined;
+}
+
+/**
+ * The links under `out` that a build folder may not hold, in two lists (each in the order of the names): `stray`, the links that are anywhere but in a tool this build placed (or any link at all, where the
+ * platform's build folder carries none), and `broken`, the sentences for a link in a placed tool that breaks the rule of scripts/tool-links.mjs (design 6.8). A link in a tool that passes it is no problem: the
+ * build folder carries exactly those, and `copyTools` made them. The check reads the BUILD folder, not what `copyTools` meant to make, so a link made or changed by anything after the copy is judged too.
+ */
+export function findForbiddenLinks(out, { platform, key, tools }) {
+  const toolsFolder = path.join(out, 'tools', key);
+  const stray = [];
+  const broken = [];
+  for (const found of findLinks(out)) {
+    const owner = PLATFORMS_WITH_TOOL_LINKS.has(platform) ? toolHolding(toolsFolder, found, tools) : undefined;
+    if (owner === undefined) {
+      stray.push(found);
+      continue;
+    }
+    const problem = toolLinkProblem(path.join(toolsFolder, owner), found);
+    if (problem !== undefined) broken.push(problem);
+  }
+  return { stray: stray.toSorted(byCodePoint), broken: broken.toSorted(byCodePoint) };
 }
 
 /** The command that fetches only Node (`tools:fetch` also fetches it with the other tools). */
@@ -464,17 +533,21 @@ function lstatOrUndefined(file) {
   }
 }
 
-/** What is wrong with a fetched file of Node in `folder`: it is missing, a link or not a file; undefined when it is a plain file. */
-function nodeFileProblem(folder, file) {
+/**
+ * What is wrong with a fetched file of Node in `folder`: it is missing, a link or not a file, or (the `program`, where the platform has execute bits) not executable; undefined when it is a plain
+ * file as it should be. The program is `bin/node` on Linux and `node.exe` on Windows (`nodeProgramOf`).
+ */
+function nodeFileProblem(folder, file, { program, platform }) {
   const target = path.join(folder, ...file.to.split('/'));
   const stats = lstatOrUndefined(target);
   if (stats === undefined) return `${folder} lacks ${file.to}; delete that folder, then fetch`;
   if (stats.isSymbolicLink()) return `${target} is a link: a build folder holds copies only`;
-  return stats.isFile() ? undefined : `${target} is not a file`;
+  if (!stats.isFile()) return `${target} is not a file`;
+  return file.to === program && platform !== 'win32' && (stats.mode & 0o111) === 0 ? `${target} is not executable: the fetched program lost its execute bit; delete that folder, then fetch` : undefined;
 }
 
-/** What is wrong with the fetched Node in `folder` as a sentence (it is not the one `node` pins, or not complete, or holds a link), or undefined. */
-function nodeFolderProblem(folder, node) {
+/** What is wrong with the fetched Node in `folder` as a sentence (it is not the one `node` pins, or not complete, or holds a link, or its program cannot be run), or undefined. */
+function nodeFolderProblem(folder, node, { key, platform }) {
   if (lstatOrUndefined(folder) === undefined) return `Node ${node.version} is not fetched (there is no ${folder})`;
   let marker;
   try {
@@ -485,7 +558,8 @@ function nodeFolderProblem(folder, node) {
   const holds = `${marker?.tool === NODE_NAME ? 'Node' : String(marker?.tool ?? '?')} ${String(marker?.version ?? '?')}`;
   if (marker?.tool !== NODE_NAME || marker.version !== node.version) return `${folder} holds ${holds}, not ${node.version}; delete that folder, then fetch`;
   if (marker.sha256 !== node.sha256) return `${folder} holds another archive than the manifest pins for Node ${node.version}; delete that folder, then fetch`;
-  return node.files.map((file) => nodeFileProblem(folder, file)).find((problem) => problem !== undefined);
+  const check = { program: nodeProgramOf(key), platform };
+  return node.files.map((file) => nodeFileProblem(folder, file, check)).find((problem) => problem !== undefined);
 }
 
 /**
@@ -513,7 +587,7 @@ export function findFetchedNode({ root, platform, arch, manifest, env }) {
   const base = fetchedToolsDir(root, key, env);
   if (base === undefined) return { ok: false, key, node, reason: 'AIM_BUNDLED_TOOLS_DIR is set to nothing (no fetched tools here), so no fetched Node is looked for: unset it, or name the folder that holds Node' };
   const folder = path.join(base, NODE_NAME);
-  const problem = nodeFolderProblem(folder, node);
+  const problem = nodeFolderProblem(folder, node, { key, platform });
   if (problem === undefined) return { ok: true, key, node, folder };
   if (!env.AIM_BUNDLED_TOOLS_DIR) return { ok: false, key, node, reason: problem, command: NODE_FETCH_COMMAND };
   // Forward slashes (Node and tools:fetch take them on Windows) so that Git Bash has no backslash to eat, and a quoting that both shells read the same.
@@ -656,13 +730,14 @@ export async function buildApp({
 
   assembleWeb(root, path.join(out, 'web'), log);
   await buildHelper({ platform, out: path.join(out, 'helper', 'aim-helper.exe') });
-  const { placed } = copyTools({ root, out, platform, arch, manifest, log, ...(toolsFromFetchedDir ? { env, fromFetched: true } : {}), ...toolsIo });
+  const copied = copyTools({ root, out, platform, arch, manifest, log, ...(toolsFromFetchedDir ? { env, fromFetched: true } : {}), ...toolsIo });
   if (fetchedNode !== undefined) copyNode({ out, found: fetchedNode, log });
   await completeNativeModules({ out, root, platform, arch, manifest, env, programNeeds, log, strict: toolsFromFetchedDir });
-  await assertPlacedProgramsStart({ out, platform, arch, manifest, placed: placed.map((p) => p.name), withNode: fetchedNode !== undefined, programNeeds, log });
+  await assertPlacedProgramsStart({ out, platform, arch, manifest, placed: copied.placed.map((p) => p.name), withNode: fetchedNode !== undefined, programNeeds, log });
 
-  const links = findLinks(out);
-  if (links.length > 0) throw new Error(`the build folder holds ${links.length} link(s), for example ${links[0]}: it must hold copies only`);
+  const { stray, broken } = findForbiddenLinks(out, { platform, key: copied.key, tools: copied.placed.map((p) => p.name) });
+  if (stray.length > 0) throw new Error(`the build folder holds ${stray.length} link(s), for example ${stray[0]}: it must hold copies only`);
+  if (broken.length > 0) throw new Error(broken[0]);
   log(`build-app: ${out} is ready (version ${version})`);
   return { out, version };
 }

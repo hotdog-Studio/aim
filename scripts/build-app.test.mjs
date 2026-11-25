@@ -4,14 +4,14 @@
 // the real build runs in scripts/preflight-native.mjs. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, copyWebServer, findFetchedNode, findFetchedTools, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, copyWebServer, findFetchedNode, findFetchedTools, findForbiddenLinks, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
 import { peBytes } from './test-pe.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
@@ -1204,5 +1204,282 @@ describe("the native modules of the build folder load on a PC with nothing but W
     const lines = [];
     await build({ platform: 'linux', arch: 'x64', log: (l) => lines.push(l) });
     assert.equal(lines.some((l) => l.includes('native module')), false);
+  });
+});
+
+// ── Linux: a bundled tool's links in the build folder, and AIM's Linux Node (Task 230c, design 6.1 and 6.8) ─────────────────────────────────────────────────────────────────────
+// Hugin's Debian libraries are full of links. The rule (scripts/tool-links.mjs, proven over a made-up tree on every machine in tool-links.test.mjs): a link INSIDE a tool's folder is carried as the
+// same RELATIVE link when it leads inside that folder; any other link fails the build. The cases that make a real relative link need a privilege on Windows, so they run on Linux
+// (scripts/platform-skips.json: `posix-fs`); the rules that hold everywhere (a Windows build folder holds copies only, a junction is never a relative link) are the cases first below.
+
+describe('a link in a tool folder, on every machine', () => {
+  const tool = { provides: ['enfuse'], version: '1', kind: 'deb-set', ships: true };
+
+  it('a Windows build folder holds copies only: a link in a tool is refused as it always was, with the words it always had', () => {
+    const base = path.join(root, 'vendor', 'tools', 'win32-x64', 'hugin');
+    put(path.join(base, 'enfuse.exe'), 'E');
+    put(path.join(base, '.aim-tool.json'), '{}');
+    link(path.join(root, 'apps'), path.join(base, 'junction'));
+    const manifest = { platforms: { 'win32-x64': { tools: { hugin: tool } } } };
+    assert.throws(() => copyTools({ root, out: path.join(dir, 'w'), platform: 'win32', arch: 'x64', manifest, log: () => undefined }), (e) => e.message === `${path.join(base, 'junction')} is a link: a build folder holds copies only`);
+  });
+
+  it('a Linux build folder refuses a link that is not relative (a junction or an absolute link leads to an absolute place), naming the link and making no link', () => {
+    const base = path.join(root, 'vendor', 'tools', 'linux-x64', 'hugin');
+    put(path.join(base, 'usr', 'bin', 'enfuse'), 'E');
+    put(path.join(base, '.aim-tool.json'), '{}');
+    link(path.join(root, 'apps'), path.join(base, 'usr', 'abs'));
+    const manifest = { platforms: { 'linux-x64': { tools: { hugin: tool } } } };
+    const made = path.join(dir, 'l');
+    assert.throws(() => copyTools({ root, out: made, platform: 'linux', arch: 'x64', manifest, log: () => undefined }), (e) => e.message.startsWith(`${path.join(base, 'usr', 'abs')} is a link to `) && /absolute path|backslash/.test(e.message));
+    assert.deepEqual(findLinks(made), [], 'no link was made');
+  });
+
+  it('only Linux has a tool link: macOS, like Windows, holds copies only', () => {
+    const base = path.join(root, 'vendor', 'tools', 'darwin-arm64', 'hugin');
+    put(path.join(base, 'enfuse'), 'E');
+    put(path.join(base, '.aim-tool.json'), '{}');
+    link(path.join(root, 'apps'), path.join(base, 'junction'));
+    const manifest = { platforms: { 'darwin-arm64': { tools: { hugin: tool } } } };
+    assert.throws(() => copyTools({ root, out: path.join(dir, 'm'), platform: 'darwin', arch: 'arm64', manifest, log: () => undefined }), /is a link: a build folder holds copies only/);
+  });
+
+  it('the final check refuses every link under a build folder that is not a tool link (the stray ones are counted, the tool names are what was placed)', () => {
+    const made = path.join(dir, 'f');
+    put(path.join(made, 'worker', 'x'), 'x');
+    link(path.join(root, 'apps'), path.join(made, 'worker', 'link'));
+    put(path.join(made, 'tools', 'linux-x64', 'hugin', 'x'), 'x');
+    link(path.join(root, 'apps'), path.join(made, 'tools', 'linux-x64', 'hugin', 'abs'));
+    link(path.join(root, 'apps'), path.join(made, 'tools', 'linux-x64', 'unknown'));
+    const found = findForbiddenLinks(made, { platform: 'linux', key: 'linux-x64', tools: ['hugin'] });
+    assert.deepEqual(found.stray, [path.join(made, 'tools', 'linux-x64', 'unknown'), path.join(made, 'worker', 'link')]);
+    assert.equal(found.broken.length, 1);
+    assert.ok(found.broken[0].startsWith(`${path.join(made, 'tools', 'linux-x64', 'hugin', 'abs')} is a link to `), found.broken[0]);
+    const windows = findForbiddenLinks(made, { platform: 'win32', key: 'win32-x64', tools: ['hugin'] });
+    assert.equal(windows.stray.length, 3, 'on Windows every link is a stray one');
+    assert.deepEqual(windows.broken, []);
+  });
+});
+
+const NOT_LINUX = process.platform !== 'linux' && 'Linux only: a relative symbolic link needs a privilege on Windows, and an execute bit has no meaning there (the rule runs over a made-up tree in tool-links.test.mjs on every machine)';
+
+describe('a Linux tool with its links in the build folder (Task 230c, design 6.8)', { skip: NOT_LINUX }, () => {
+  const KEY = 'linux-x64';
+  const tool = (over = {}) => ({ provides: ['p'], version: '1', kind: 'deb-set', ships: true, ...over });
+  const manifest = { platforms: { [KEY]: { tools: { hugin: tool({ provides: ['enfuse'] }), ffmpeg: tool({ provides: ['ffmpeg'], kind: 'tar.xz' }) } } } };
+  const vendor = () => path.join(dir, 'vendor', 'tools', KEY);
+  const BIG = 'B'.repeat(LINK_MIN_BYTES);
+  const MARKER_TEXT = JSON.stringify({ schema: 1, tool: 'hugin', run: { libraryPath: ['usr/lib/x86_64-linux-gnu'], path: ['usr/bin'] } });
+  const byName = (a, b) => a.localeCompare(b);
+
+  /** A relative link `target` at `at`, made with its folder. */
+  const sym = (target, at) => {
+    mkdirSync(path.dirname(at), { recursive: true });
+    symlinkSync(target, at);
+  };
+  /** A file with the exact mode (the umask does not touch a chmod). */
+  const file = (at, text, mode) => {
+    put(at, text);
+    chmodSync(at, mode);
+  };
+
+  /** What the set of Debian packages leaves: the library chain, a merged /lib, a folder link, a dangling one, a link up and over, and one that sorts before the folders it leads to. */
+  const LINKS = {
+    'usr/lib/x86_64-linux-gnu/libfoo.so.1': 'libfoo.so.1.2.3',
+    'usr/lib/x86_64-linux-gnu/libfoo.so': 'libfoo.so.1',
+    'usr/lib/hugin': 'x86_64-linux-gnu',
+    lib: 'usr/lib',
+    'usr/lib/gone': 'missing/target',
+    'usr/share/doc/foo': '../../lib/x86_64-linux-gnu',
+    'a-first': 'usr/lib/x86_64-linux-gnu',
+  };
+  const LINK_PATHS = Object.keys(LINKS).map((l) => `hugin/${l}`).toSorted(byName);
+  function fakeHugin(base) {
+    const hugin = path.join(base, 'hugin');
+    file(path.join(hugin, 'usr', 'bin', 'enfuse'), 'ENFUSE', 0o755);
+    file(path.join(hugin, 'usr', 'bin', 'notes.txt'), 'NOTES', 0o644);
+    file(path.join(hugin, 'usr', 'lib', 'x86_64-linux-gnu', 'libfoo.so.1.2.3'), 'LIBFOO', 0o644);
+    file(path.join(hugin, 'usr', 'lib', 'x86_64-linux-gnu', 'libbig.so'), BIG, 0o644);
+    for (const [at, target] of Object.entries(LINKS)) sym(target, path.join(hugin, ...at.split('/')));
+    put(path.join(hugin, '.aim-tool.json'), MARKER_TEXT);
+    return hugin;
+  }
+  const placedBase = (made) => path.join(made, 'tools', KEY);
+  const copy = (base, made, options = {}) => copyTools({ root, out: made, platform: 'linux', arch: 'x64', manifest, log: () => undefined, env: { AIM_BUNDLED_TOOLS_DIR: base }, fromFetched: true, ...options });
+  /** Every entry of a folder, by relative path with `/`. */
+  const entries = (folder) => readdirSync(folder, { recursive: true }).map((n) => n.replaceAll('\\', '/')).toSorted(byName);
+
+  it('carries the links as the very same relative links, never as copies: nothing is resolved or made absolute, no file is doubled, a dangling one stays dangling', () => {
+    const base = vendor();
+    const hugin = fakeHugin(base);
+    const made = path.join(dir, 'a');
+    const result = copy(base, made);
+    for (const [at, target] of Object.entries(LINKS)) {
+      const placed = path.join(placedBase(made), 'hugin', ...at.split('/'));
+      assert.equal(lstatSync(placed).isSymbolicLink(), true, at);
+      assert.equal(readlinkSync(placed), target, `${at} keeps its text`);
+    }
+    const lib = path.join(placedBase(made), 'hugin', 'usr', 'lib');
+    assert.equal(readFileSync(path.join(lib, 'x86_64-linux-gnu', 'libfoo.so.1.2.3'), 'utf8'), 'LIBFOO');
+    assert.equal(existsSync(path.join(lib, 'gone')), false, 'the dangling link leads to nothing');
+    assert.equal(readFileSync(path.join(placedBase(made), 'hugin', 'lib', 'x86_64-linux-gnu', 'libfoo.so'), 'utf8'), 'LIBFOO', 'a chain through a folder link reads the library');
+    assert.deepEqual(entries(path.join(placedBase(made), 'hugin')), entries(hugin), 'the same names as the fetched folder');
+    assert.deepEqual(findLinks(path.join(placedBase(made), 'hugin')).map((l) => path.relative(placedBase(made), l).replaceAll('\\', '/')).toSorted(byName), LINK_PATHS);
+    const bytes = 'ENFUSE'.length + 'NOTES'.length + 'LIBFOO'.length + BIG.length + MARKER_TEXT.length;
+    assert.deepEqual(result.placed, [{ name: 'hugin', files: 5, linked: 1, copied: 4, bytes }], 'the links are no files and no bytes');
+    assert.deepEqual(result.links.map((l) => l.at).toSorted(byName), LINK_PATHS);
+  });
+
+  it('keeps the execute bit of a program and the marker of the tool (what the worker reads to run it)', () => {
+    const base = vendor();
+    fakeHugin(base);
+    const made = path.join(dir, 'b');
+    copy(base, made);
+    const placed = path.join(placedBase(made), 'hugin');
+    assert.equal(statSync(path.join(placed, 'usr', 'bin', 'enfuse')).mode & 0o111, 0o111);
+    assert.equal(statSync(path.join(placed, 'usr', 'bin', 'notes.txt')).mode & 0o111, 0, 'a plain file has none');
+    assert.equal(readFileSync(path.join(placed, '.aim-tool.json'), 'utf8'), MARKER_TEXT, 'the marker is copied as it is');
+  });
+
+  it('writes every folder and file before the first link, never into a place that exists, and never through a link: a spy sees each write, links named to sort first', () => {
+    const base = vendor();
+    fakeHugin(base);
+    const made = path.join(dir, 'c');
+    const events = [];
+    /** What must hold at each write: nothing is at `target` yet, and no folder from the tool's own down to its folder is a link. */
+    const guard = (kind, target) => {
+      assert.throws(() => lstatSync(target), { code: 'ENOENT' }, `${kind} ${target}: the place is free`);
+      let current = path.join(placedBase(made), 'hugin');
+      for (const part of path.relative(current, path.dirname(target)).split(path.sep).filter((p) => p !== '')) {
+        current = path.join(current, part);
+        assert.equal(lstatSync(current).isSymbolicLink(), false, `${kind} ${target}: ${current} is no link`);
+      }
+      events.push(kind);
+    };
+    const io = {
+      link: (s, t) => {
+        guard('link', t);
+        linkSync(s, t);
+      },
+      copy: (s, t, flag) => {
+        guard('copy', t);
+        copyFileSync(s, t, flag);
+      },
+      symlink: (target, at) => {
+        guard('symlink', at);
+        symlinkSync(target, at);
+      },
+    };
+    copy(base, made, io);
+    assert.equal(events.filter((e) => e === 'symlink').length, Object.keys(LINKS).length);
+    assert.equal(events.includes('link'), true, 'the big file went by hard link');
+    assert.equal(events.lastIndexOf('copy') < events.indexOf('symlink') && events.lastIndexOf('link') < events.indexOf('symlink'), true, `links last: ${events.join(' ')}`);
+  });
+
+  it('never reuses a place that exists: a tool folder that is already a link to somewhere is not written into, and the build stops', () => {
+    const base = vendor();
+    fakeHugin(base);
+    const made = path.join(dir, 'd');
+    const outside = path.join(dir, 'outside');
+    put(path.join(outside, 'sentinel'), 'S');
+    sym(outside, path.join(placedBase(made), 'hugin'));
+    assert.throws(() => copy(base, made), { code: 'EEXIST' });
+    assert.deepEqual(readdirSync(outside), ['sentinel'], 'nothing was written through the link');
+  });
+
+  /** One link added to the fetched folder that the rule refuses, and the words the build says about it. */
+  const refusals = [
+    ['a link to another tool (inside the tools folder, not inside its own tool)', (hugin) => sym('../../../ffmpeg/bin/ffmpeg', path.join(hugin, 'usr', 'lib', 'sibling')), "leads outside its tool's folder"],
+    ['an absolute link', (hugin) => sym('/usr/lib/libx.so.1', path.join(hugin, 'usr', 'lib', 'absolute')), 'an absolute path'],
+    ['a link up past the top of the tool', (hugin) => sym('../../../../elsewhere', path.join(hugin, 'usr', 'lib', 'above')), "leads outside its tool's folder"],
+    [
+      'two links that each stay inside as text and together leave (up -> .., esc -> up/..)',
+      (hugin) => {
+        sym('..', path.join(hugin, 'a', 'up'));
+        sym('up/..', path.join(hugin, 'a', 'esc'));
+      },
+      "leads outside its tool's folder",
+    ],
+  ];
+  for (const [title, add, words] of refusals) {
+    it(`refuses ${title}, naming it, with nothing written outside the tool's folder and no link made`, () => {
+      const base = vendor();
+      const hugin = fakeHugin(base);
+      put(path.join(base, 'ffmpeg', 'bin', 'ffmpeg'), 'F');
+      put(path.join(base, 'ffmpeg', '.aim-tool.json'), '{}');
+      add(hugin);
+      const made = path.join(dir, 'e');
+      assert.throws(() => copy(base, made), (e) => e.message.includes(words) && e.message.includes(path.join(base, 'hugin')) && e.message.includes('relative'), title);
+      assert.deepEqual(findLinks(made), [], 'no link was made');
+      assert.deepEqual(readdirSync(placedBase(made)), ['hugin'], 'only the tool folder it was placing');
+      assert.equal(existsSync(path.join(dir, 'elsewhere')), false);
+    });
+  }
+
+  it('the build ends with exactly those links: a link left in the worker by the deploy is still refused, counted alone', async () => {
+    const base = vendor();
+    fakeHugin(base);
+    put(path.join(base, 'ffmpeg', 'bin', 'ffmpeg'), 'F');
+    put(path.join(base, 'ffmpeg', '.aim-tool.json'), '{}');
+    const build = (options = {}) => buildApp({ root, out, platform: 'linux', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, env: { AIM_BUNDLED_TOOLS_DIR: base }, toolsFromFetchedDir: true, ...options });
+    const lines = [];
+    await build({ log: (l) => lines.push(l) });
+    assert.deepEqual(findLinks(out).map((l) => path.relative(out, l).replaceAll('\\', '/')).toSorted(byName), LINK_PATHS.map((l) => `tools/${KEY}/${l}`).toSorted(byName));
+    assert.ok(lines.some((l) => /tools: hugin \(5 files, 1 linked, 4 copied, 7 links\), ffmpeg \(2 files, 0 linked, 2 copied\)/.test(l)), lines.join('\n'));
+    const stray = fakeRun([], { afterDeploy: (target) => sym('better-sqlite3', path.join(target, 'node_modules', 'linked')) });
+    await assert.rejects(build({ run: stray }), /the build folder holds 1 link\(s\), for example .*linked: it must hold copies only/);
+  });
+
+  it('a link that leaves its tool, seen by the final check (made after the copy): refused with the same words', () => {
+    const base = vendor();
+    fakeHugin(base);
+    const made = path.join(dir, 'g');
+    copy(base, made);
+    sym('../../../worker', path.join(placedBase(made), 'hugin', 'usr', 'bin', 'later'));
+    const found = findForbiddenLinks(made, { platform: 'linux', key: KEY, tools: ['hugin'] });
+    assert.deepEqual(found.stray, []);
+    assert.equal(found.broken.length, 1);
+    assert.ok(found.broken[0].startsWith(`${path.join(placedBase(made), 'hugin', 'usr', 'bin', 'later')} is a link that leads outside its tool's folder`), found.broken[0]);
+  });
+});
+
+describe("AIM's own Node on Linux: node/bin/node (Task 230c, design 6.1)", { skip: NOT_LINUX }, () => {
+  const KEY = 'linux-x64';
+  const SHA = 'ab'.repeat(32);
+  const node = () => ({ provides: ['node'], version: '24.9.9', kind: 'tar.gz', sha256: SHA, files: [{ from: 'node-v24.9.9-linux-x64/bin/node', to: 'bin/node' }, { from: 'node-v24.9.9-linux-x64/LICENSE', to: 'LICENSE' }] });
+  const manifest = { platforms: { [KEY]: { node: node(), tools: {} } } };
+  const vendor = () => path.join(root, 'vendor', 'tools', KEY);
+
+  /** Node as `tools:fetch --only=node` leaves it on Linux: bin/node with its execute bit, the licence and the marker. */
+  function fetchedNode(mode = 0o755) {
+    const program = path.join(vendor(), 'node', 'bin', 'node');
+    put(program, 'NODE-ELF');
+    chmodSync(program, mode);
+    put(path.join(vendor(), 'node', 'LICENSE'), 'Node.js is licensed for use as follows');
+    put(path.join(vendor(), 'node', '.aim-tool.json'), JSON.stringify({ tool: 'node', version: '24.9.9', sha256: SHA }));
+  }
+  const build = (options = {}) => buildApp({ root, out, platform: 'linux', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, env: {}, ...options });
+
+  it('--with-node puts bin/node (executable) and the licence in <out>/node/, and not a node/node', async () => {
+    fetchedNode();
+    await build({ withNode: true });
+    assert.deepEqual(readdirSync(path.join(out, 'node'), { recursive: true }).map((n) => n.replaceAll('\\', '/')).toSorted((a, b) => a.localeCompare(b)), ['bin', 'bin/node', 'LICENSE']);
+    assert.equal(readFileSync(path.join(out, 'node', 'bin', 'node'), 'utf8'), 'NODE-ELF');
+    assert.equal(statSync(path.join(out, 'node', 'bin', 'node')).mode & 0o111, 0o111, 'the copy keeps the execute bit');
+    assert.equal(statSync(path.join(out, 'node', 'bin', 'node')).nlink, 1, 'a copy, not a link to the fetched file');
+  });
+
+  it('refuses a fetched Node whose program has no execute bit, one that lacks its licence and one whose program is a link, naming what is wrong', async () => {
+    fetchedNode(0o644);
+    await assert.rejects(build({ withNode: true }), (e) => e.message.includes(path.join(vendor(), 'node', 'bin', 'node')) && /is not executable/.test(e.message) && /delete that folder, then fetch/.test(e.message));
+    rmSync(path.join(vendor(), 'node'), { recursive: true });
+    fetchedNode();
+    rmSync(path.join(vendor(), 'node', 'LICENSE'));
+    await assert.rejects(build({ withNode: true }), /lacks LICENSE/);
+    rmSync(path.join(vendor(), 'node'), { recursive: true });
+    fetchedNode();
+    rmSync(path.join(vendor(), 'node', 'bin', 'node'));
+    symlinkSync('/usr/bin/node', path.join(vendor(), 'node', 'bin', 'node'));
+    await assert.rejects(build({ withNode: true }), /bin[\\/]node is a link: a build folder holds copies only/);
   });
 });
