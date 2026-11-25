@@ -44,7 +44,10 @@ function fakeFs(spec) {
   };
   return {
     lstat: (place) => {
-      const entry = entries.get(keyOf(place));
+      const key = keyOf(place);
+      const parts = key.split('/');
+      for (let i = 1; i < parts.length; i += 1) if (entries.get(parts.slice(0, i).join('/')) === 'file') throw missing('ENOTDIR', place);
+      const entry = entries.get(key);
       if (entry === undefined) throw missing('ENOENT', place);
       return { isSymbolicLink: () => typeof entry === 'object' };
     },
@@ -114,6 +117,19 @@ describe('a link that may not stay (design 6.8)', () => {
   it('a link that leaves through another link: a folder that is a link, then up', () => {
     const tree = { 'opt/real/f': 'file', 'usr/alias': { link: '../opt/real' }, 'usr/lib/x': { link: '../alias/../../../out' } };
     assert.match(problem(tree, 'usr/lib/x'), /leads outside its tool's folder/);
+  });
+
+  it('a target that runs through a regular file as if it were a folder is refused, naming the link and the target (not a raw lstat error)', () => {
+    const found = problem({ f: 'file', dang: { link: 'f/x/y' } }, 'dang');
+    assert.ok(found?.startsWith(`${at('dang')} is a link to f/x/y, which runs through a file that is not a folder`), found);
+    assert.match(found, /relative/);
+  });
+
+  it('a target that leaves the folder when it is read as text is refused though the walk through a link would stay inside (the fetch refuses the same link)', () => {
+    const tree = { 'a/b/c/f': 'file', lnk: { link: 'a/b/c' }, x: { link: 'lnk/../..' } };
+    assert.equal(problem(tree, 'lnk'), undefined);
+    const found = problem(tree, 'x');
+    assert.ok(found?.startsWith(`${at('x')} is a link to lnk/../.., which leaves its tool's folder when read as text`), found);
   });
 
   it('prints a name from the disk as one line: a newline and an escape in the link name or the target are shown as text', () => {

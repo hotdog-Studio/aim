@@ -41,19 +41,38 @@ function stepOf(io, current, name) {
   }
 }
 
+/** Whether the target, read as text from the folder the link is in (`at` below `root`), goes up past the top of the tool: the fetch (scripts/tools-unpack.mjs `linkProblem`) refuses such a link whatever the walk says. */
+function leavesAsText(root, at, target) {
+  const relative = path.relative(root, at).split(path.sep).join('/');
+  const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(relative), target));
+  return resolved === '..' || resolved.startsWith('../');
+}
+
+/** The first step of the target of the link `at`, walked from its folder, that goes outside `top` or through a file, as a sentence; undefined when every step stays inside. */
+function walkProblem(io, top, at, target) {
+  let current = io.realpath(path.dirname(at));
+  for (const name of target.split('/').filter((part) => part !== '' && part !== '.')) {
+    try {
+      current = stepOf(io, current, name);
+    } catch (e) {
+      if (e?.code !== 'ENOTDIR') throw e;
+      return `${printable(at)} is a link to ${printable(target)}, which runs through a file that is not a folder: ${RULE}`;
+    }
+    if (!inside(top, current)) return `${printable(at)} is a link that leads outside its tool's folder (to ${printable(current)}): ${RULE}`;
+  }
+  return undefined;
+}
+
 /**
  * Why the link at `at` (a path whose folder is a real folder, not a link) may not stay in the tool folder `root`, as a sentence that names it; undefined when it may. The
- * target is read from the file system, so the link must exist there.
+ * target is read from the file system, so the link must exist there. The verdict is the fetch's (scripts/tools-unpack.mjs): the same links stay, the same are refused
+ * (scripts/tool-links-parity.test.mjs holds the two to it).
  */
 export function toolLinkProblem(root, at, io = REAL) {
   const target = io.readlink(at);
   const text = targetProblem(target);
   if (text !== undefined) return `${printable(at)} is a link to ${printable(target)}, ${text}: ${RULE}`;
-  const top = io.realpath(root);
-  let current = io.realpath(path.dirname(at));
-  for (const name of target.split('/').filter((part) => part !== '' && part !== '.')) {
-    current = stepOf(io, current, name);
-    if (!inside(top, current)) return `${printable(at)} is a link that leads outside its tool's folder (to ${printable(current)}): ${RULE}`;
-  }
-  return undefined;
+  const walked = walkProblem(io, io.realpath(root), at, target);
+  if (walked !== undefined) return walked;
+  return leavesAsText(root, at, target) ? `${printable(at)} is a link to ${printable(target)}, which leaves its tool's folder when read as text: ${RULE}` : undefined;
 }

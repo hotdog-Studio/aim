@@ -445,6 +445,12 @@
       "cases": 2
     },
     {
+      "file": "scripts/tool-links-parity.test.mjs",
+      "title": "the fetch and the build keep the same links (Task 230c)",
+      "group": "posix-fs",
+      "cases": 14
+    },
+    {
       "file": "scripts/build-win-helper.test.mjs",
       "title": "off Windows prints one line and exits 0",
       "group": "posix-no-op",
