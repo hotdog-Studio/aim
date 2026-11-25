@@ -389,6 +389,54 @@ describe('the command over a tools folder already in place', () => {
   });
 });
 
+describe('a walk is bounded (review 1, S1): distinct names, files read, and the time they take', () => {
+  let dir;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'aim-pe-bound-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const put = (name, options) => writeFileSync(path.join(dir, name), peBytes(options));
+  const missing = (prefix, count) => Array.from({ length: count }, (_, j) => `${prefix}${j}.dll`);
+
+  it('20,000 distinct missing names end in a refusal at 4,096, quickly, and say so', async () => {
+    const holders = Array.from({ length: 20 }, (_, i) => `h${i}.dll`);
+    holders.forEach((name, i) => put(name, { imports: missing(`m${i}x`, 1000) }));
+    put('a.exe', { imports: holders });
+    const started = Date.now();
+    const result = await programNeeds(path.join(dir, 'a.exe'));
+    assert.ok(Date.now() - started < 5000, 'a wide bound: the point is that the walk stops at the cap and is not quadratic');
+    assert.equal(meets(result), false);
+    assert.ok(result.unmet.length <= 4096, `${result.unmet.length} names kept`);
+    assert.equal(result.unreadable.length, 1);
+    assert.match(result.unreadable[0].reason, /needs more than 4096 distinct DLL names that are neither beside it nor Windows' own: refused/);
+  });
+
+  it('names the first spelling of a name that several files import in other cases, once', async () => {
+    put('x.dll', { imports: ['Zlib1.dll'] });
+    put('y.dll', { imports: ['ZLIB1.DLL'] });
+    put('a.exe', { imports: ['x.dll', 'y.dll'] });
+    const result = await programNeeds(path.join(dir, 'a.exe'));
+    assert.deepEqual(result.unmet, [{ dll: 'Zlib1.dll', neededBy: ['x.dll', 'y.dll'] }]);
+  });
+
+  it('a chain of more than 1,024 DLLs is refused after 1,024 files, with the number said', async () => {
+    for (let i = 0; i < 1100; i += 1) put(`c${i}.dll`, { imports: [`c${i + 1}.dll`] });
+    put('a.exe', { imports: ['c0.dll'] });
+    const result = await programNeeds(path.join(dir, 'a.exe'));
+    assert.equal(meets(result), false);
+    assert.equal(result.read, 1024);
+    assert.match(result.unreadable.at(-1).reason, /would read more than 1024 files: refused/);
+  });
+
+  it('delayed names are kept under the same cap', async () => {
+    const holders = Array.from({ length: 6 }, (_, i) => `h${i}.dll`);
+    holders.forEach((name, i) => put(name, { delayImports: missing(`d${i}x`, 1000) }));
+    put('a.exe', { imports: holders });
+    const result = await programNeeds(path.join(dir, 'a.exe'));
+    assert.match(result.unreadable[0].reason, /more than 4096 distinct DLL names/);
+  });
+});
+
 describe('the repository wiring', () => {
   const scripts = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts;
   it('has the command, as a script that is not part of any other', () => {

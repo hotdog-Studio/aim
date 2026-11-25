@@ -48,6 +48,13 @@ const DELAY_DIRECTORY = 13;
 const IMPORT_SIZE = 20;
 const DELAY_SIZE = 32;
 const SECTION_SIZE = 40;
+/**
+ * The caps of one program's walk. Distinct DLL names that are unmet: a real program needs a handful, 4,096 is far above any and keeps the lists and the messages small.
+ * Files read: Hugin's folder holds about 84 files and the biggest closure of any bundled program is a fraction of that; 1,024 is far above any and stops a folder of
+ * thousands of DLLs that import one another (each is read once, but a hostile or broken archive could make the walk read all of them).
+ */
+const MAX_NAMES = 4096;
+const MAX_FILES = 1024;
 
 // ── Windows' own DLLs ───────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -250,16 +257,22 @@ export async function programNeeds(program) {
   const here = await filesOf(folder);
   const state = { unmet: new Map(), delayed: new Map(), unreadable: [], visited: new Set() };
   const queue = [path.join(folder, here.get(path.basename(program).toLowerCase()) ?? path.basename(program))];
-  while (queue.length > 0) {
-    const file = queue.shift();
-    if (state.visited.has(file.toLowerCase())) continue;
-    state.visited.add(file.toLowerCase());
-    queue.push(...(await visitFile(file, folder, here, state))); // NOSONAR S9382: breadth first, one file at a time
+  try {
+    while (queue.length > 0) {
+      const file = queue.shift();
+      if (state.visited.has(file.toLowerCase())) continue;
+      if (state.visited.size >= MAX_FILES) throw new PeError(`the walk of what it needs would read more than ${MAX_FILES} files: refused`);
+      state.visited.add(file.toLowerCase());
+      queue.push(...(await visitFile(file, folder, here, state))); // NOSONAR S9382: breadth first, one file at a time
+    }
+  } catch (e) {
+    if (!(e instanceof PeError)) throw e;
+    state.unreadable.push({ file: path.basename(program), reason: e.message });
   }
   return {
     program,
-    unmet: [...state.unmet].map(([dll, neededBy]) => ({ dll, neededBy })).toSorted((a, b) => a.dll.localeCompare(b.dll)),
-    delayed: [...state.delayed.keys()].toSorted((a, b) => a.localeCompare(b)),
+    unmet: [...state.unmet.values()].toSorted((a, b) => a.dll.localeCompare(b.dll)),
+    delayed: [...state.delayed.values()].map((entry) => entry.dll).toSorted((a, b) => a.localeCompare(b)),
     unreadable: state.unreadable,
     read: state.visited.size,
   };
@@ -282,10 +295,16 @@ async function visitFile(file, folder, here, state) {
   return next;
 }
 
-/** Records that `file` needs `dll`, under the first spelling seen. */
+/** Records that `file` needs `dll`, keyed by the lower-case name (so a lookup is one step, not a scan of every name), under the first spelling seen; a PeError past MAX_NAMES distinct names. */
 function note(into, dll, file) {
-  const key = [...into.keys()].find((k) => k.toLowerCase() === dll.toLowerCase()) ?? dll;
-  into.set(key, [...(into.get(key) ?? []), file]);
+  const key = dll.toLowerCase();
+  const known = into.get(key);
+  if (known !== undefined) {
+    if (!known.neededBy.includes(file)) known.neededBy.push(file);
+    return;
+  }
+  if (into.size >= MAX_NAMES) throw new PeError(`it needs more than ${MAX_NAMES} distinct DLL names that are neither beside it nor Windows' own: refused`);
+  into.set(key, { dll, neededBy: [file] });
 }
 
 /** One file's imports, or the reason it cannot be read. */
