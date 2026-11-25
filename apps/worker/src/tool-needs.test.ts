@@ -514,10 +514,17 @@ describe('toolsReport on Linux: what is fetched, what a person installs (design 
     expect(new Set(family.map((name) => installText(name, 'linux'))).size).toBe(1);
   });
 
+  // A Debian package name may hold a dot or a plus inside, never at its end; a text ends in a letter or a digit, so no full stop and no space.
+  const READS_AFTER_TO_INSTALL = /^(sudo apt install [a-z0-9][a-z0-9 .+-]*[a-z0-9]|the release( \.deb| for Linux)? from https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9-]+\/releases)$/;
+
   it('writes each text so that it reads after "To install: ": a command, or a noun phrase naming where the project release is, on one line with no full stop', () => {
-    for (const [name, text] of Object.entries(INSTALL_ON_LINUX)) {
-      expect(text, name).toMatch(/^(sudo apt install [a-z0-9 .+-]+|the release( \.deb| for Linux)? from https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9-]+\/releases)$/);
-    }
+    for (const [name, text] of Object.entries(INSTALL_ON_LINUX)) expect(text, name).toMatch(READS_AFTER_TO_INSTALL);
+  });
+
+  it('has a pin that refuses a trailing full stop or space, a second line, and a text that is not one of the two shapes', () => {
+    const bad = ['sudo apt install ffmpeg.', 'sudo apt install ffmpeg ', 'sudo apt install ffmpeg\nsudo apt install x', 'sudo apt install', 'the release for Linux from https://github.com/rclone/rclone/releases.', 'download ffmpeg'];
+    for (const text of bad) expect(text).not.toMatch(READS_AFTER_TO_INSTALL);
+    for (const good of ['sudo apt install ffmpeg', 'sudo apt install hugin-tools enblend enfuse', 'sudo apt install libfoo1.2+dfsg']) expect(good).toMatch(READS_AFTER_TO_INSTALL);
   });
 
   it('says nothing to install for a tool that is found, bundled or not', async () => {
