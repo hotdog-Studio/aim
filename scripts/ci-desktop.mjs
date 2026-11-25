@@ -5,17 +5,23 @@
 //   node scripts/ci-desktop.mjs collect   (agent, after build:desktop) copy the installer and the zip out of dist/desktop into aim-desktop/ and write the record aim-desktop-record.json
 //   node scripts/ci-desktop.mjs verify    (controller, before the tag) the unstashed aim-desktop/ holds exactly those two files for VERSION, neither empty, and agrees with the record
 //   node scripts/ci-desktop.mjs sums      (controller, after the tag) write aim-desktop/SHA256SUMS: `<sha256>  <name>` for every artifact, sorted, LF
-//   node scripts/ci-desktop.mjs baseline  (agent, right after the checkout) record the crash dialogs already open, so the clean-up does not charge one to this lane
-//   node scripts/ci-desktop.mjs clean     (agent, last, whatever happened) end every process still running from this workspace and report it by name and pid
+//   node scripts/ci-desktop.mjs baseline  (agent, right after the checkout) record the crash dialogs and the system dialogs already open, so the clean-up does not charge one to this lane
+//   node scripts/ci-desktop.mjs clean     (agent, last, whatever happened) end every process still running from this workspace and report it by name and pid; fail on a system dialog
+//                                         ("Windows Security", the firewall's question) that was not there at the baseline: it is named and left as it is, never clicked or ended
 //
 // Inputs: VERSION (what scripts/ci-version.sh printed, as the Jenkinsfile's Version stage decided it) for every command but clean. Exit codes: 0 done; 1 a check
-// failed, or `clean` found something left running; 2 a bad command line, or `baseline` or `clean` on a machine that is not Windows; 3 `baseline` or `clean` could not read the process list.
+// failed, or `clean` found something left running or a new system dialog; 2 a bad command line, or `baseline` or `clean` on a machine that is not Windows; 3 `baseline` or `clean` could not
+// read the process list or the window list.
 //
 // The names are the ones `corepack pnpm build:desktop` makes (`AIM-<version>-win-x64-setup.exe` and `AIM-<version>-win-x64.zip` in dist/desktop). The lane's folder is
 // a copy of exactly those two, because the packager leaves other output beside them (the unpacked app, block maps, its debug file) that is not a release artifact.
 // `clean` is the build agent's hygiene (the agent's README, rule 3: the Windows desktop is shared with the next build) and the only place a leftover AIM may be ended by
-// force: it runs only on that agent, at the end of the lane. Everything that touches the system (the process list, the process killer, the log) is injected, so
+// force: it runs only on that agent, at the end of the lane. A SYSTEM DIALOG is the other thing the next build must not inherit: a program with no firewall rule that listens beyond
+// loopback makes Windows ask its firewall question ("Windows Security", PickerHost.exe, window class Shell_SystemDialog), which stays on the shared desktop until someone answers it and
+// breaks every other project's GUI tests there (2026-11-25). `clean` does not answer it, close it or end its process: the answer is the owner's (it adds or withholds a firewall rule).
+// Everything that touches the system (the process list, the window list, the process killer, the log) is injected, so
 // scripts/ci-desktop.test.mjs drives it with fakes; `main` wires the real ones.
+import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import console from 'node:console';
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -295,6 +301,84 @@ export async function listWindowsProcesses(run = exec) {
   return (Array.isArray(data) ? data : [data]).map((p) => ({ pid: p.pid, ppid: p.ppid, name: p.name, path: p.path ?? null }));
 }
 
+// The window list, written as a C# helper for PowerShell's Add-Type (EnumWindows over the top-level windows of this desktop, the visible ones) and handed to PowerShell as an encoded
+// command so that no quoting touches it. Read only: it asks Windows for each window's handle, process, class and title, and nothing else.
+const WINDOW_LIST_SCRIPT = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class AimWindowLister {
+  delegate bool EnumProc(IntPtr hwnd, IntPtr lparam);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr lparam);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int max);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  public static List<string[]> All() {
+    var found = new List<string[]>();
+    EnumWindows((hwnd, lparam) => {
+      if (!IsWindowVisible(hwnd)) return true;
+      var className = new StringBuilder(256);
+      GetClassName(hwnd, className, 256);
+      var title = new StringBuilder(512);
+      GetWindowText(hwnd, title, 512);
+      uint pid;
+      GetWindowThreadProcessId(hwnd, out pid);
+      found.Add(new string[] { hwnd.ToInt64().ToString(), pid.ToString(), className.ToString(), title.ToString() });
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+'@
+$all = @([AimWindowLister]::All() | ForEach-Object {
+  $name = $null
+  try { $name = ([Diagnostics.Process]::GetProcessById([int]$_[1])).ProcessName + '.exe' } catch { $name = $null }
+  [pscustomobject]@{ hwnd = [int64]$_[0]; pid = [int]$_[1]; name = $name; className = $_[2]; title = $_[3] }
+})
+ConvertTo-Json -InputObject $all -Compress
+`;
+
+/** The real window list: `{ hwnd, pid, name, className, title }` of every visible top-level window of this desktop (`name` null when the process is gone or will not say). PowerShell by its own full path, no shell. `run` is the seam. */
+export async function listWindowsWindows(run = exec) {
+  const encoded = Buffer.from(WINDOW_LIST_SCRIPT, 'utf16le').toString('base64');
+  const { stdout } = await run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, timeout: 60_000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' });
+  const text = stdout.replace(/^\uFEFF/, '').trim();
+  if (text === '') return [];
+  const data = JSON.parse(text);
+  return (Array.isArray(data) ? data : [data]).map((w) => ({ hwnd: w.hwnd, pid: w.pid, name: w.name ?? null, className: w.className ?? '', title: w.title ?? '' }));
+}
+
+/** The window class of the dialogs the shell raises for the system (the firewall's question among them), and the program and title of that question, compared without regard to case. */
+const SYSTEM_DIALOG_CLASS = 'shell_systemdialog';
+const FIREWALL_QUESTION_PROGRAM = 'pickerhost.exe';
+const FIREWALL_QUESTION_TITLE = 'windows security';
+
+/** The windows of a window list that are system dialogs: of class Shell_SystemDialog, or a PickerHost.exe window titled "Windows Security" (the firewall's question, whatever its class). */
+export const systemDialogsOf = (windows) =>
+  windows.filter((w) => w.className?.toLowerCase() === SYSTEM_DIALOG_CLASS || (w.name?.toLowerCase() === FIREWALL_QUESTION_PROGRAM && w.title?.toLowerCase() === FIREWALL_QUESTION_TITLE));
+
+/**
+ * The system dialogs of `windows` split against the baseline (`recorded`: the dialogs the lane found open when it began, or undefined when none was recorded): `fresh` appeared since, `already`
+ * were there. A window is the same one when handle and process are. With no baseline nothing can be told from an old dialog, so none is fresh (as with the crash dialogs).
+ */
+export function newSystemDialogsOf(windows, recorded) {
+  const dialogs = systemDialogsOf(windows);
+  if (!Array.isArray(recorded)) return { fresh: [], already: [] };
+  const fresh = dialogs.filter((d) => !recorded.some((r) => r.hwnd === d.hwnd && r.pid === d.pid));
+  return { fresh, already: dialogs.filter((d) => !fresh.includes(d)) };
+}
+
+/** A system dialog as the baseline file keeps it and the log names it. */
+const dialogRecord = ({ hwnd, pid, name, className, title }) => ({ hwnd, pid, name, className, title });
+const dialogName = (d) => `${d.name ?? 'a program'} pid ${d.pid}`;
+/** A system dialog named for a line of the log: its program and process, then its title (after `join`). */
+const describeDialog = (d, join) => `${dialogName(d)}${join}${d.title}`;
+const firstLine = (error) => String(error?.message ?? error).split(/\r?\n/)[0];
+
 /** The real process killer: taskkill of that one pid, forced. `run` is the seam. */
 export async function endWindowsProcess(pid, run = exec) {
   await run(TASKKILL, ['/F', '/PID', String(pid)], { windowsHide: true, timeout: 60_000 });
@@ -303,7 +387,7 @@ export async function endWindowsProcess(pid, run = exec) {
 /** Where `baseline` writes what the lane found open when it began, and `clean` reads it. */
 export const BASELINE_FILE = '.aim-ci-baseline.json';
 
-/** `baseline` (agent, right after the checkout): the crash dialogs already open, so `clean` does not charge one to the lane. Returns an exit code: 0, 2 not Windows, 3 the process list could not be read. */
+/** `baseline` (agent, right after the checkout): the crash dialogs and the system dialogs already open, so `clean` does not charge one to the lane. Returns an exit code: 0, 2 not Windows, 3 the process list or the window list could not be read. */
 async function baseline({ root, deps, log }) {
   if ((deps.platform ?? process.platform) !== 'win32') {
     log('ci-desktop: baseline is the Windows build agent\'s hygiene and runs only there (this machine is not Windows)');
@@ -316,26 +400,61 @@ async function baseline({ root, deps, log }) {
     log(`ci-desktop: baseline could not read the process list: ${error.message}`);
     return 3;
   }
+  let windows;
+  try {
+    windows = await (deps.windows ?? listWindowsWindows)();
+  } catch (error) {
+    log(`ci-desktop: baseline could not read the window list (${firstLine(error)}): the clean-up could not tell an old system dialog from a new one`);
+    return 3;
+  }
   const dialogs = crashDialogsOf(processes);
-  await writeFile(path.join(root, BASELINE_FILE), `${JSON.stringify({ crashDialogs: dialogs })}\n`);
+  const systemDialogs = systemDialogsOf(windows).map((d) => dialogRecord(d));
+  await writeFile(path.join(root, BASELINE_FILE), `${JSON.stringify({ crashDialogs: dialogs, systemDialogs })}\n`);
   const which = dialogs.length > 0 ? ` (pid ${dialogs.join(', ')}), not charged to this lane` : '';
   log(`baseline: ${dialogs.length} crash dialog(s) already open${which}`);
+  const whose = systemDialogs.length > 0 ? ` (${systemDialogs.map((d) => describeDialog(d, ': ')).join('; ')}), not charged to this lane` : '';
+  log(`baseline: ${systemDialogs.length} system dialog(s) already open${whose}`);
   return 0;
 }
 
-/** The baseline's crash-dialog pids, or undefined when there is none (the file is missing or unreadable: then no crash dialog is counted). */
+/** What the baseline file recorded: `{ crashDialogs, systemDialogs }`, each undefined when the file is missing or unreadable or does not have it (a file written before the check existed). */
 async function readBaseline(root) {
   try {
-    const { crashDialogs } = JSON.parse(await readFile(path.join(root, BASELINE_FILE), 'utf8'));
-    return Array.isArray(crashDialogs) ? crashDialogs : undefined;
+    const { crashDialogs, systemDialogs } = JSON.parse(await readFile(path.join(root, BASELINE_FILE), 'utf8'));
+    return { crashDialogs: Array.isArray(crashDialogs) ? crashDialogs : undefined, systemDialogs: Array.isArray(systemDialogs) ? systemDialogs : undefined };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
+/** The window list for `clean`: `{ windows }` read, or `{ windows: [], error }` when it could not be (the dialogs of the desktop are then not known). */
+async function windowsForClean(deps) {
+  try {
+    return { windows: await (deps.windows ?? listWindowsWindows)() };
+  } catch (error) {
+    return { windows: [], error };
+  }
+}
+
+/** What `clean` says of a system dialog that appeared during this build (and is left as it is). */
+const dialogSentence = (d) =>
+  `SYSTEM DIALOG '${d.title}' (${d.name ?? 'a program'} pid ${d.pid}, class ${d.className}) is open and was not there when this lane began. Windows shows it when a program with no firewall rule listens beyond loopback (0.0.0.0, :: or a LAN address); it stays on the shared desktop until someone answers it and breaks the next build's GUI tests. It is not clicked, closed or ended here: the answer to the firewall's question is the owner's`;
+
+/** Says what the clean-up found about the system dialogs, and returns how many are this lane's. */
+function reportDialogs({ fresh, already }, recorded, windows, log) {
+  if (already.length > 0) log(`${already.length} system dialog(s) already there when the lane began, not charged to this lane: ${already.map((d) => describeDialog(d, ' ')).join('; ')}`);
+  if (!Array.isArray(recorded) && systemDialogsOf(windows).length > 0) {
+    log('there is no record of the system dialogs open when the lane began (the baseline file is missing, or older than this check): none can be charged to this lane');
+  }
+  for (const d of fresh) log(dialogSentence(d));
+  if (fresh.length > 0) log('the lane left a system dialog on the shared desktop: that is a failure of the lane (find the test, script or step that listened beyond loopback: scripts/listen-guard.test.mjs is meant to keep that out)');
+  return fresh.length;
+}
+
 /**
- * `clean`: reports and ends what is left of this workspace's run. Returns the exit code: 0 clean, 1 something was left (ended or not), 2 not the Windows agent,
- * 3 the process list could not be read (the desktop is NOT known to be clean: the lane says so and fails, and does not call it a leftover).
+ * `clean`: reports and ends what is left of this workspace's run, and fails on a system dialog that was not open when the lane began (it names it and leaves it: the answer to the
+ * firewall's question is the owner's). Returns the exit code: 0 clean, 1 something was left (ended or not) or a new system dialog is open, 2 not the Windows agent, 3 the process list
+ * (or, with nothing else wrong, the window list) could not be read (the desktop is NOT known to be clean: the lane says so and fails, and does not call it a leftover).
  */
 async function clean({ root, deps, log }) {
   if ((deps.platform ?? process.platform) !== 'win32') {
@@ -344,17 +463,24 @@ async function clean({ root, deps, log }) {
   }
   const list = deps.list ?? listWindowsProcesses;
   const end = deps.end ?? endWindowsProcess;
-  const where = { workspace: deps.workspace ?? root, ownPid: deps.ownPid ?? process.pid, baseline: deps.baseline ?? (await readBaseline(root)) };
+  const recorded = await readBaseline(root);
+  const where = { workspace: deps.workspace ?? root, ownPid: deps.ownPid ?? process.pid, baseline: deps.baseline ?? recorded.crashDialogs };
   let before;
   try {
     before = await list();
   } catch (error) {
-    log(`ci-desktop: clean could not read the process list (${String(error.message).split(/\r?\n/)[0]}): it is not known whether the desktop is clean`);
+    log(`ci-desktop: clean could not read the process list (${firstLine(error)}): it is not known whether the desktop is clean`);
     return 3;
   }
+  const seen = await windowsForClean(deps);
+  if (seen.error !== undefined) log(`ci-desktop: clean could not read the window list (${firstLine(seen.error)}): it is not known whether a system dialog is open`);
+  const dialogs = newSystemDialogsOf(seen.windows, recorded.systemDialogs);
+  const newDialogs = reportDialogs(dialogs, recorded.systemDialogs, seen.windows, log);
   const left = leftoversOf(before, where);
   if (left.length === 0) {
-    log(`the desktop is clean: nothing of ${where.workspace} is running`);
+    if (newDialogs > 0) return 1;
+    if (seen.error !== undefined) return 3;
+    log(`the desktop is clean: nothing of ${where.workspace} is running and no system dialog came up`);
     return 0;
   }
   for (const item of left) log(`LEFTOVER ${item.name} pid ${item.pid} (${item.why}): ${item.path || 'no program path'}`);

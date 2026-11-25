@@ -422,10 +422,10 @@ node {
                             if (fileExists('scripts/ci-desktop.mjs')) {
                                 def status = bat(returnStatus: true, script: 'node scripts/ci-desktop.mjs clean')
                                 if (status == 1) {
-                                    leftover = "the Windows app left the shared desktop dirty: a process of the built app was still running (ended by the clean-up, or it could not be ended); the console names it by name and pid. That is a failure of the smoke"
+                                    leftover = "the Windows app left the shared desktop dirty: a process of the built app was still running (ended by the clean-up, or it could not be ended), or a system dialog (Windows' firewall question, 'Windows Security') came up that was not there when the lane began (left as it is: its answer is the owner's); the console names it. That is a failure of the smoke"
                                     currentBuild.description = leftover
                                 } else if (status != 0) {
-                                    leftover = "the Windows agent's clean-up could not tell whether the shared desktop is clean (exit ${status}: it could not run or could not read the process list); see the console. This is not a finding about the smoke"
+                                    leftover = "the Windows agent's clean-up could not tell whether the shared desktop is clean (exit ${status}: it could not run or could not read the process list or the window list); see the console. This is not a finding about the smoke"
                                     currentBuild.description = leftover
                                 }
                             } else {

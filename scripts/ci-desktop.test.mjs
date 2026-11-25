@@ -2,6 +2,7 @@
 // its record, the sums file, the version stamp and the clean-up's decision of what counts as a leftover. The files are made in throwaway folders and
 // the process list and the process killer are fakes; nothing here needs Windows or Jenkins. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -22,6 +23,8 @@ import {
   folderProblems,
   leftoversOf,
   listWindowsProcesses,
+  listWindowsWindows,
+  newSystemDialogsOf,
   parseRecord,
   RECORD_FILE,
   recordText,
@@ -29,6 +32,7 @@ import {
   SUMS_FILE,
   sumsProblems,
   sumsText,
+  systemDialogsOf,
 } from './ci-desktop.mjs';
 
 const VERSION = '1.19.3';
@@ -309,6 +313,19 @@ describe('the real process list and the real end of a process (Windows only)', {
       await rm(folder, { recursive: true, force: true });
     }
   });
+
+  it('lists the real windows of this desktop, each with a handle, a process, a class and a title (read only: it opens nothing and answers nothing)', { timeout: 60_000 }, async () => {
+    const windows = await listWindowsWindows();
+    assert.ok(Array.isArray(windows));
+    for (const w of windows) {
+      assert.ok(Number.isSafeInteger(w.hwnd) && w.hwnd > 0, 'a window handle');
+      assert.ok(Number.isSafeInteger(w.pid) && w.pid > 0, 'a process id');
+      assert.equal(typeof w.className, 'string');
+      assert.equal(typeof w.title, 'string');
+      assert.ok(w.name === null || typeof w.name === 'string');
+    }
+    assert.ok(Array.isArray(systemDialogsOf(windows)));
+  });
 });
 
 /** A throwaway checkout: a folder the commands treat as the workspace. */
@@ -502,7 +519,7 @@ describe('clean: the lane leaves the desktop as the next build expects it', () =
       },
     };
   }
-  const asWindows = { platform: 'win32', workspace: String.raw`C:\agent\ws`, ownPid: 999 };
+  const asWindows = { platform: 'win32', workspace: String.raw`C:\agent\ws`, ownPid: 999, windows: async () => [] };
 
   it('exits 0 and says so when nothing of this workspace is running', async () => {
     const fake = machine([{ ...inside('node.exe'), pid: 5, path: String.raw`C:\Program Files\nodejs\node.exe` }]);
@@ -577,16 +594,183 @@ describe('clean: the lane leaves the desktop as the next build expects it', () =
 describe('baseline: the crash dialogs already open when the lane begins', () => {
   it('writes the pids of the WerFault.exe processes it finds and says so', async () => {
     const list = async () => [{ pid: 7, ppid: 4, name: 'WerFault.exe', path: null }, { pid: 8, ppid: 4, name: 'node.exe', path: null }];
-    const { code, text } = await run(['baseline'], { VERSION: '' }, { platform: 'win32', list });
+    const { code, text } = await run(['baseline'], { VERSION: '' }, { platform: 'win32', list, windows: async () => [] });
     assert.equal(code, 0, text);
-    assert.deepEqual(JSON.parse(await readFile(path.join(root, BASELINE_FILE), 'utf8')), { crashDialogs: [7] });
+    assert.deepEqual(JSON.parse(await readFile(path.join(root, BASELINE_FILE), 'utf8')), { crashDialogs: [7], systemDialogs: [] });
     assert.match(text, /1 crash dialog\(s\) already open \(pid 7\)/);
   });
 
   it('needs no VERSION, refuses off Windows (2) and exits 3 when the list cannot be read, writing nothing then', async () => {
     assert.equal((await run(['baseline'], {}, { platform: 'linux', list: async () => [] })).code, 2);
-    const failing = await run(['baseline'], {}, { platform: 'win32', list: async () => { throw new Error('no'); } });
+    const failing = await run(['baseline'], {}, { platform: 'win32', list: async () => { throw new Error('no'); }, windows: async () => [] });
     assert.equal(failing.code, 3);
+    assert.deepEqual(await readdir(root), []);
+  });
+});
+
+describe('the system dialogs of a shared desktop (the firewall question a listen beyond loopback raises, Task w3listen)', () => {
+  const win = (extra) => ({ hwnd: 1000, pid: 4242, name: 'explorer.exe', className: 'CabinetWClass', title: 'Downloads', ...extra });
+  const firewall = win({ hwnd: 2001, pid: 5150, name: 'PickerHost.exe', className: 'Shell_SystemDialog', title: 'Windows Security' });
+  const other = win({ hwnd: 2002, pid: 5151, name: 'PickerHost.exe', className: 'Shell_SystemDialog', title: 'Select a folder' });
+
+  it('are the windows of class Shell_SystemDialog, and the PickerHost.exe window titled Windows Security, whatever the case', () => {
+    assert.deepEqual(systemDialogsOf([win(), firewall, other]), [firewall, other]);
+    const shouting = win({ className: 'SHELL_SYSTEMDIALOG', name: null, title: '' });
+    assert.deepEqual(systemDialogsOf([shouting]), [shouting]);
+    const titled = win({ name: 'pickerhost.EXE', className: 'SomethingElse', title: 'Windows Security' });
+    assert.deepEqual(systemDialogsOf([titled]), [titled]);
+  });
+
+  it('are not an ordinary window, the Windows Security app itself, or a PickerHost window of another title and class', () => {
+    const app = win({ name: 'ApplicationFrameHost.exe', className: 'ApplicationFrameWindow', title: 'Windows Security' });
+    const picker = win({ name: 'PickerHost.exe', className: 'SomethingElse', title: 'Open' });
+    assert.deepEqual(systemDialogsOf([win(), app, picker, win({ title: 'Windows Security' })]), []);
+  });
+
+  it('are new only when the baseline did not have that window of that process; with no baseline none can be told from an old one', () => {
+    const now = [firewall, other];
+    const recorded = { hwnd: 2001, pid: 5150, name: 'PickerHost.exe', className: 'Shell_SystemDialog', title: 'Windows Security' };
+    assert.deepEqual(newSystemDialogsOf(now, [recorded]), { fresh: [other], already: [firewall] });
+    assert.deepEqual(newSystemDialogsOf(now, []), { fresh: now, already: [] });
+    assert.deepEqual(newSystemDialogsOf(now, undefined), { fresh: [], already: [] }, 'nothing was recorded at the start');
+    assert.deepEqual(newSystemDialogsOf([{ ...firewall, pid: 6000 }], [recorded]).fresh.length, 1, 'the same window handle of another process is another window');
+    assert.deepEqual(newSystemDialogsOf([win()], []), { fresh: [], already: [] });
+  });
+});
+
+describe('the window list as PowerShell prints it (through a fake of the command)', () => {
+  it('asks PowerShell by its own path for UTF-8 and an encoded command, and reads one window or many, with or without a BOM', async () => {
+    let asked;
+    const run = async (file, args, options) => {
+      asked = { file, args, options };
+      return { stdout: `\uFEFF${JSON.stringify([{ hwnd: 1, pid: 2, name: 'a.exe', className: 'A', title: 'José' }, { hwnd: 3, pid: 4, name: null, className: 'B', title: '' }])}` };
+    };
+    const list = await listWindowsWindows(run);
+    assert.match(asked.file, /powershell\.exe$/i);
+    assert.deepEqual(asked.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-EncodedCommand']);
+    const script = Buffer.from(asked.args[3], 'base64').toString('utf16le');
+    assert.match(script, /OutputEncoding = \[Text\.UTF8Encoding\]::new\(\$false\)/);
+    assert.match(script, /EnumWindows/);
+    assert.match(script, /GetClassName/);
+    assert.ok(asked.options.timeout > 0 && asked.options.timeout <= 60_000, 'it is bounded');
+    assert.deepEqual(list, [
+      { hwnd: 1, pid: 2, name: 'a.exe', className: 'A', title: 'José' },
+      { hwnd: 3, pid: 4, name: null, className: 'B', title: '' },
+    ]);
+    const single = await listWindowsWindows(async () => ({ stdout: JSON.stringify({ hwnd: 5, pid: 6, name: 'c.exe', className: 'C', title: 't' }) }));
+    assert.deepEqual(single, [{ hwnd: 5, pid: 6, name: 'c.exe', className: 'C', title: 't' }]);
+    assert.deepEqual(await listWindowsWindows(async () => ({ stdout: '' })), [], 'a desktop with no window prints nothing');
+  });
+});
+
+describe('clean: a system dialog the lane leaves on the shared desktop fails it (and is never clicked, closed or ended)', () => {
+  const asWindows = { platform: 'win32', workspace: String.raw`C:\agent\ws`, ownPid: 999 };
+  const firewall = { hwnd: 2001, pid: 5150, name: 'PickerHost.exe', className: 'Shell_SystemDialog', title: 'Windows Security' };
+  const ordinary = { hwnd: 1000, pid: 4242, name: 'explorer.exe', className: 'CabinetWClass', title: 'Downloads' };
+  const noProcesses = async () => [{ pid: 5150, ppid: 4, name: 'PickerHost.exe', path: String.raw`C:\Windows\System32\PickerHost.exe` }];
+  const neverEnd = (ended) => async (pid) => {
+    ended.push(pid);
+  };
+
+  it('exits 1 for a dialog that was not there at the start, naming it and what raises it, and ends nothing', async () => {
+    await writeFile(path.join(root, BASELINE_FILE), JSON.stringify({ crashDialogs: [], systemDialogs: [] }));
+    const ended = [];
+    const { code, text } = await run(['clean'], {}, { ...asWindows, workspace: root, list: noProcesses, windows: async () => [ordinary, firewall], end: neverEnd(ended) });
+    assert.equal(code, 1, text);
+    assert.deepEqual(ended, [], 'the dialog is not ended: an answer to the firewall is the owner\'s');
+    assert.match(text, /SYSTEM DIALOG 'Windows Security' \(PickerHost\.exe pid 5150, class Shell_SystemDialog\)/);
+    assert.match(text, /firewall/i);
+    assert.match(text, /listens? beyond loopback/);
+    assert.match(text, /not clicked, closed or ended/);
+    assert.match(text, /failure of the lane/);
+    assert.ok(!/the desktop is clean/.test(text));
+  });
+
+  it('does not charge a dialog that was already open at the start: it says it was already there, and exits 0', async () => {
+    await writeFile(path.join(root, BASELINE_FILE), JSON.stringify({ crashDialogs: [], systemDialogs: [firewall] }));
+    const { code, text } = await run(['clean'], {}, { ...asWindows, workspace: root, list: async () => [], windows: async () => [firewall] });
+    assert.equal(code, 0, text);
+    assert.match(text, /already there/);
+    assert.match(text, /Windows Security/);
+    assert.match(text, /not charged to this lane/);
+  });
+
+  it('charges only the new one when an old one is still there too', async () => {
+    const second = { ...firewall, hwnd: 2002, pid: 5151 };
+    await writeFile(path.join(root, BASELINE_FILE), JSON.stringify({ crashDialogs: [], systemDialogs: [firewall] }));
+    const { code, text } = await run(['clean'], {}, { ...asWindows, workspace: root, list: async () => [], windows: async () => [firewall, second] });
+    assert.equal(code, 1);
+    assert.match(text, /pid 5151/);
+    assert.match(text, /already there[^\n]*pid 5150/);
+  });
+
+  it('with no baseline file (or one that predates this check) counts none, and says it could not tell', async () => {
+    const { code, text } = await run(['clean'], {}, { ...asWindows, workspace: root, list: async () => [], windows: async () => [firewall] });
+    assert.equal(code, 0, text);
+    assert.match(text, /no record of the system dialogs open when the lane began/);
+    await writeFile(path.join(root, BASELINE_FILE), JSON.stringify({ crashDialogs: [] }));
+    assert.equal((await run(['clean'], {}, { ...asWindows, workspace: root, list: async () => [], windows: async () => [firewall] })).code, 0);
+  });
+
+  it('says the desktop is clean when no system dialog is open, and counts an ordinary window as nothing', async () => {
+    await writeFile(path.join(root, BASELINE_FILE), JSON.stringify({ crashDialogs: [], systemDialogs: [] }));
+    const { code, text } = await run(['clean'], {}, { ...asWindows, workspace: root, list: async () => [], windows: async () => [ordinary] });
+    assert.equal(code, 0, text);
+    assert.match(text, /desktop is clean/);
+  });
+
+  it('exits 3 when the window list cannot be read and nothing else is wrong: it is not known whether a dialog is open', async () => {
+    const windows = async () => {
+      throw new Error('Add-Type failed');
+    };
+    const { code, text } = await run(['clean'], {}, { ...asWindows, workspace: root, list: async () => [], windows });
+    assert.equal(code, 3);
+    assert.match(text, /could not read the window list \(Add-Type failed\).*not known whether a system dialog is open/);
+    assert.ok(!/desktop is clean/.test(text));
+  });
+
+  it('still ends a leftover process, and exits 1, when the window list cannot be read', async () => {
+    const left = [{ pid: 21, ppid: 4, name: 'AIM.exe', path: String.raw`C:\agent\ws\AIM.exe` }];
+    const ended = [];
+    const windows = async () => {
+      throw new Error('no');
+    };
+    const { code } = await run(['clean'], {}, { ...asWindows, list: async () => left.filter((p) => !ended.includes(p.pid)), windows, end: neverEnd(ended) });
+    assert.equal(code, 1);
+    assert.deepEqual(ended, [21]);
+  });
+
+  it('reports a leftover process and a new dialog together, ends only the process, and exits 1', async () => {
+    await writeFile(path.join(root, BASELINE_FILE), JSON.stringify({ crashDialogs: [], systemDialogs: [] }));
+    const left = [{ pid: 21, ppid: 4, name: 'AIM.exe', path: `${root}\\AIM.exe` }];
+    const ended = [];
+    const list = async () => left.filter((p) => !ended.includes(p.pid));
+    const { code, text } = await run(['clean'], {}, { ...asWindows, workspace: root, list, windows: async () => [firewall], end: neverEnd(ended) });
+    assert.equal(code, 1);
+    assert.deepEqual(ended, [21]);
+    assert.match(text, /LEFTOVER AIM\.exe pid 21/);
+    assert.match(text, /SYSTEM DIALOG/);
+  });
+});
+
+describe('baseline: the system dialogs already open when the lane begins', () => {
+  const firewall = { hwnd: 2001, pid: 5150, name: 'PickerHost.exe', className: 'Shell_SystemDialog', title: 'Windows Security' };
+
+  it('writes the system dialogs it finds (and not the ordinary windows), and says which are not charged to the lane', async () => {
+    const windows = async () => [{ hwnd: 1, pid: 2, name: 'explorer.exe', className: 'CabinetWClass', title: 'x' }, firewall];
+    const { code, text } = await run(['baseline'], { VERSION: '' }, { platform: 'win32', list: async () => [], windows });
+    assert.equal(code, 0, text);
+    assert.deepEqual(JSON.parse(await readFile(path.join(root, BASELINE_FILE), 'utf8')), { crashDialogs: [], systemDialogs: [firewall] });
+    assert.match(text, /1 system dialog\(s\) already open \(PickerHost\.exe pid 5150: Windows Security\), not charged to this lane/);
+  });
+
+  it('exits 3 and writes nothing when the window list cannot be read: the clean-up could not tell an old dialog from a new one', async () => {
+    const windows = async () => {
+      throw new Error('no windows');
+    };
+    const { code, text } = await run(['baseline'], {}, { platform: 'win32', list: async () => [], windows });
+    assert.equal(code, 3);
+    assert.match(text, /could not read the window list \(no windows\)/);
     assert.deepEqual(await readdir(root), []);
   });
 });
