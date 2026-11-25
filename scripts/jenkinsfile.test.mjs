@@ -442,9 +442,9 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.match(stageText('Windows app: checkout'), /def got = checkout scm[\s\S]*bat 'node scripts\/ci-desktop\.mjs baseline'/);
   });
 
-  it('tells a leftover (clean exit 1: a failure of the smoke) from a clean-up that could not tell (any other exit: not a finding about the smoke)', () => {
+  it('tells a leftover or a new system dialog (clean exit 1: a failure of the lane) from a clean-up that could not tell (any other exit: not a finding about the smoke)', () => {
     const clean = stageText(CLEAN_STAGE);
-    assert.match(clean, /if \(status == 1\) \{\s+leftover = "[^"]*a failure of the smoke"\s+currentBuild\.description = leftover\s+\} else if \(status != 0\) \{\s+leftover = "[^"]*could not tell whether the shared desktop is clean \(exit \$\{status\}[^"]*not a finding about the smoke"\s+currentBuild\.description = leftover\s+\}/);
+    assert.match(clean, /if \(status == 1\) \{\s+leftover = "[^"]*a failure of the lane"\s+currentBuild\.description = leftover\s+\} else if \(status != 0\) \{\s+leftover = "[^"]*could not tell whether the shared desktop is clean \(exit \$\{status\}[^"]*not a finding about the smoke"\s+currentBuild\.description = leftover\s+\}/);
   });
 
   it('stops at the step that fails: no catchError around a step (the stages after it never start, so the stage view does not show them), and the one in the lane is the red marker\'s', () => {

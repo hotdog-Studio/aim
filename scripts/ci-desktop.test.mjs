@@ -519,7 +519,7 @@ describe('clean: the lane leaves the desktop as the next build expects it', () =
       },
     };
   }
-  const asWindows = { platform: 'win32', workspace: String.raw`C:\agent\ws`, ownPid: 999, windows: async () => [] };
+  const asWindows = { platform: 'win32', workspace: String.raw`C:\agent\ws`, ownPid: 999, windows: async () => [TASKBAR] };
 
   it('exits 0 and says so when nothing of this workspace is running', async () => {
     const fake = machine([{ ...inside('node.exe'), pid: 5, path: String.raw`C:\Program Files\nodejs\node.exe` }]);
@@ -594,7 +594,7 @@ describe('clean: the lane leaves the desktop as the next build expects it', () =
 describe('baseline: the crash dialogs already open when the lane begins', () => {
   it('writes the pids of the WerFault.exe processes it finds and says so', async () => {
     const list = async () => [{ pid: 7, ppid: 4, name: 'WerFault.exe', path: null }, { pid: 8, ppid: 4, name: 'node.exe', path: null }];
-    const { code, text } = await run(['baseline'], { VERSION: '' }, { platform: 'win32', list, windows: async () => [] });
+    const { code, text } = await run(['baseline'], { VERSION: '' }, { platform: 'win32', list, windows: async () => [TASKBAR] });
     assert.equal(code, 0, text);
     assert.deepEqual(JSON.parse(await readFile(path.join(root, BASELINE_FILE), 'utf8')), { crashDialogs: [7], systemDialogs: [] });
     assert.match(text, /1 crash dialog\(s\) already open \(pid 7\)/);
@@ -607,6 +607,8 @@ describe('baseline: the crash dialogs already open when the lane begins', () => 
     assert.deepEqual(await readdir(root), []);
   });
 });
+
+const TASKBAR = { hwnd: 7, pid: 1, name: 'explorer.exe', className: 'Shell_TrayWnd', title: '' };
 
 describe('the system dialogs of a shared desktop (the firewall question a listen beyond loopback raises, Task w3listen)', () => {
   const win = (extra) => ({ hwnd: 1000, pid: 4242, name: 'explorer.exe', className: 'CabinetWClass', title: 'Downloads', ...extra });
@@ -772,6 +774,75 @@ describe('baseline: the system dialogs already open when the lane begins', () =>
     assert.equal(code, 3);
     assert.match(text, /could not read the window list \(no windows\)/);
     assert.deepEqual(await readdir(root), []);
+  });
+});
+
+describe('a window list that is empty or hostile (the check must never be blind or be written to by a title)', () => {
+  const asWindows = { platform: 'win32', workspace: String.raw`C:\agent\ws`, ownPid: 999 };
+  const firewall = { hwnd: 2001, pid: 5150, name: 'PickerHost.exe', className: 'Shell_SystemDialog', title: 'Windows Security' };
+
+  it('clean exits 3 for an EMPTY window list (a session with no desktop sees nothing: the check would never fire), and says how many windows it read', async () => {
+    const { code, text } = await run(['clean'], {}, { ...asWindows, workspace: root, list: async () => [], windows: async () => [] });
+    assert.equal(code, 3, text);
+    assert.match(text, /could not read the window list \(no top-level window was found[^)]*\).*not known whether a system dialog is open/);
+    assert.ok(!/desktop is clean/.test(text));
+  });
+
+  it('baseline exits 3 for an EMPTY window list and writes nothing', async () => {
+    const { code, text } = await run(['baseline'], {}, { platform: 'win32', list: async () => [], windows: async () => [] });
+    assert.equal(code, 3, text);
+    assert.match(text, /could not read the window list \(no top-level window was found/);
+    assert.deepEqual(await readdir(root), []);
+  });
+
+  it('both say how many top-level windows they read', async () => {
+    const three = [TASKBAR, { ...TASKBAR, hwnd: 8 }, { ...TASKBAR, hwnd: 9 }];
+    const made = await run(['baseline'], {}, { platform: 'win32', list: async () => [], windows: async () => three });
+    assert.match(made.text, /baseline: 3 windows read/);
+    const cleaned = await run(['clean'], {}, { ...asWindows, workspace: root, list: async () => [], windows: async () => three.slice(0, 2) });
+    assert.equal(cleaned.code, 0, cleaned.text);
+    assert.match(cleaned.text, /clean: 2 windows read/);
+    assert.match((await run(['clean'], {}, { ...asWindows, workspace: root, list: async () => [], windows: async () => [TASKBAR] })).text, /clean: 1 window read/);
+  });
+
+  it('clean still ends a leftover process and exits 1 when the window list is empty', async () => {
+    const left = [{ pid: 21, ppid: 4, name: 'AIM.exe', path: String.raw`C:\agent\ws\AIM.exe` }];
+    const ended = [];
+    const { code } = await run(['clean'], {}, { ...asWindows, list: async () => left.filter((p) => !ended.includes(p.pid)), windows: async () => [], end: async (pid) => { ended.push(pid); } });
+    assert.equal(code, 1);
+    assert.deepEqual(ended, [21]);
+  });
+
+  it('prints a title and a program name as plain text on ONE line: control characters and line breaks are removed, and a long title is cut', async () => {
+    await writeFile(path.join(root, BASELINE_FILE), JSON.stringify({ crashDialogs: [], systemDialogs: [] }));
+    const hostile = { ...firewall, name: 'Pick\r\nerHost.exe', className: 'Shell_SystemDialog', title: `Windows Security\r\nLEFTOVER ghost pid 1\u0007\u001b[31m${'x'.repeat(500)}` };
+    const { code, said } = await run(['clean'], {}, { ...asWindows, workspace: root, list: async () => [], windows: async () => [TASKBAR, hostile] });
+    assert.equal(code, 1);
+    const line = said.find((entry) => entry.startsWith('SYSTEM DIALOG'));
+    assert.ok(line, 'the dialog is named');
+    const isControl = (char) => char.codePointAt(0) < 32 || (char.codePointAt(0) >= 127 && char.codePointAt(0) <= 159);
+    assert.ok(![...said.join('')].some((char) => isControl(char)), 'no control character reaches the console');
+    assert.ok(said.every((entry) => !entry.includes('\n')), 'no entry holds a line break');
+    assert.ok(!said.some((entry) => entry.startsWith('LEFTOVER ghost')), 'a title cannot add a console line');
+    assert.ok(line.length < 900, 'a long title is cut');
+  });
+
+  it('words the cause as an example, since a "Windows Security" window may also be a credential or certificate prompt (still a failure of the lane)', async () => {
+    await writeFile(path.join(root, BASELINE_FILE), JSON.stringify({ crashDialogs: [], systemDialogs: [] }));
+    const { code, text } = await run(['clean'], {}, { ...asWindows, workspace: root, list: async () => [], windows: async () => [TASKBAR, firewall] });
+    assert.equal(code, 1);
+    assert.match(text, /Windows shows this, for example, when a program with no firewall rule listens beyond loopback/);
+    assert.match(text, /failure of the lane/);
+  });
+
+  it('also strips controls from the dialogs the baseline reports as already there', async () => {
+    const hostile = { ...firewall, title: 'Windows Security\nLEFTOVER ghost' };
+    await writeFile(path.join(root, BASELINE_FILE), JSON.stringify({ crashDialogs: [], systemDialogs: [hostile] }));
+    const { code, said } = await run(['clean'], {}, { ...asWindows, workspace: root, list: async () => [], windows: async () => [TASKBAR, hostile] });
+    assert.equal(code, 0);
+    assert.ok(said.every((entry) => !entry.includes('\n')));
+    const made = await run(['baseline'], {}, { platform: 'win32', list: async () => [], windows: async () => [TASKBAR, hostile] });
+    assert.ok(made.said.every((entry) => !entry.includes('\n')));
   });
 });
 

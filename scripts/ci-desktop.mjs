@@ -374,9 +374,32 @@ export function newSystemDialogsOf(windows, recorded) {
 
 /** A system dialog as the baseline file keeps it and the log names it. */
 const dialogRecord = ({ hwnd, pid, name, className, title }) => ({ hwnd, pid, name, className, title });
-const dialogName = (d) => `${d.name ?? 'a program'} pid ${d.pid}`;
+/** Text that another program chose (a window's title, class or program name), made safe for one line of the log: control characters and line breaks become spaces, and it is cut at 120 characters. */
+function plain(text) {
+  const cleaned = [...String(text ?? '')].map((char) => (isControlCharacter(char) ? ' ' : char)).join('').replaceAll(/ {2,}/g, ' ').trim();
+  return cleaned.length > 120 ? `${cleaned.slice(0, 120)}...` : cleaned;
+}
+/** A control character: C0, DEL, C1, or the Unicode line and paragraph separators. */
+function isControlCharacter(char) {
+  const code = char.codePointAt(0);
+  return code < 32 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029;
+}
+const dialogName = (d) => `${plain(d.name) || 'a program'} pid ${Number(d.pid)}`;
 /** A system dialog named for a line of the log: its program and process, then its title (after `join`). */
-const describeDialog = (d, join) => `${dialogName(d)}${join}${d.title}`;
+const describeDialog = (d, join) => `${dialogName(d)}${join}${plain(d.title)}`;
+
+/** How many windows a count says: `1 window`, `3 windows`. */
+const windowsRead = (count) => `${count} ${count === 1 ? 'window' : 'windows'} read`;
+
+/**
+ * The window list of this desktop, or a thrown reason. A list with no window at all is NOT a list: a logged-in desktop always has at least the taskbar, so an empty answer means this
+ * process sees no desktop (a service session, a lister that failed quietly) and a check made on it could never fire.
+ */
+async function readWindowList(deps) {
+  const windows = await (deps.windows ?? listWindowsWindows)();
+  if (windows.length === 0) throw new Error('no top-level window was found: this session may have no desktop, and a dialog could not be seen');
+  return windows;
+}
 const firstLine = (error) => String(error?.message ?? error).split(/\r?\n/)[0];
 
 /** The real process killer: taskkill of that one pid, forced. `run` is the seam. */
@@ -402,7 +425,7 @@ async function baseline({ root, deps, log }) {
   }
   let windows;
   try {
-    windows = await (deps.windows ?? listWindowsWindows)();
+    windows = await readWindowList(deps);
   } catch (error) {
     log(`ci-desktop: baseline could not read the window list (${firstLine(error)}): the clean-up could not tell an old system dialog from a new one`);
     return 3;
@@ -411,6 +434,7 @@ async function baseline({ root, deps, log }) {
   const systemDialogs = systemDialogsOf(windows).map((d) => dialogRecord(d));
   await writeFile(path.join(root, BASELINE_FILE), `${JSON.stringify({ crashDialogs: dialogs, systemDialogs })}\n`);
   const which = dialogs.length > 0 ? ` (pid ${dialogs.join(', ')}), not charged to this lane` : '';
+  log(`baseline: ${windowsRead(windows.length)}`);
   log(`baseline: ${dialogs.length} crash dialog(s) already open${which}`);
   const whose = systemDialogs.length > 0 ? ` (${systemDialogs.map((d) => describeDialog(d, ': ')).join('; ')}), not charged to this lane` : '';
   log(`baseline: ${systemDialogs.length} system dialog(s) already open${whose}`);
@@ -430,7 +454,7 @@ async function readBaseline(root) {
 /** The window list for `clean`: `{ windows }` read, or `{ windows: [], error }` when it could not be (the dialogs of the desktop are then not known). */
 async function windowsForClean(deps) {
   try {
-    return { windows: await (deps.windows ?? listWindowsWindows)() };
+    return { windows: await readWindowList(deps) };
   } catch (error) {
     return { windows: [], error };
   }
@@ -438,7 +462,7 @@ async function windowsForClean(deps) {
 
 /** What `clean` says of a system dialog that appeared during this build (and is left as it is). */
 const dialogSentence = (d) =>
-  `SYSTEM DIALOG '${d.title}' (${d.name ?? 'a program'} pid ${d.pid}, class ${d.className}) is open and was not there when this lane began. Windows shows it when a program with no firewall rule listens beyond loopback (0.0.0.0, :: or a LAN address); it stays on the shared desktop until someone answers it and breaks the next build's GUI tests. It is not clicked, closed or ended here: the answer to the firewall's question is the owner's`;
+  `SYSTEM DIALOG '${plain(d.title)}' (${dialogName(d)}, class ${plain(d.className)}) is open and was not there when this lane began. Windows shows this, for example, when a program with no firewall rule listens beyond loopback (0.0.0.0, :: or a LAN address), and it can be another prompt of the system (a credential or a certificate); it stays on the shared desktop until someone answers it and breaks the next build's GUI tests. It is not clicked, closed or ended here: the answer is the owner's`;
 
 /** Says what the clean-up found about the system dialogs, and returns how many are this lane's. */
 function reportDialogs({ fresh, already }, recorded, windows, log) {
@@ -474,6 +498,7 @@ async function clean({ root, deps, log }) {
   }
   const seen = await windowsForClean(deps);
   if (seen.error !== undefined) log(`ci-desktop: clean could not read the window list (${firstLine(seen.error)}): it is not known whether a system dialog is open`);
+  if (seen.error === undefined) log(`clean: ${windowsRead(seen.windows.length)}`);
   const dialogs = newSystemDialogsOf(seen.windows, recorded.systemDialogs);
   const newDialogs = reportDialogs(dialogs, recorded.systemDialogs, seen.windows, log);
   const left = leftoversOf(before, where);
