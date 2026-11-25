@@ -9,7 +9,7 @@ import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { exitedWithCode } from '../exit-words.ts';
 import { endTree as endProcessTree, SysError } from '../sys.ts';
-import { resolveTool as resolveRclone, shimRefusal } from '../tools.ts';
+import { resolveTool as resolveRclone, shimRefusal, withRunSettings } from '../tools.ts';
 
 /** How AIM starts and reaches `rclone rcd`. */
 export interface RcdOptions {
@@ -630,7 +630,7 @@ export class Rcd {
       this.spawnFn(found.path, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
-        env: { ...rcdEnv(this.env ?? process.env), ...endpoint.env() },
+        env: withRunSettings({ ...rcdEnv(this.env ?? process.env), ...endpoint.env() }, found.run),
       }),
       endpoint,
     );

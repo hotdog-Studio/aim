@@ -1807,6 +1807,42 @@ describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', (
     expect(((await stream('faketool', [], { signal: controller.signal }).catch((e: unknown) => e)) as SysError).kind).toBe('aborted');
   });
 
+  describe('the run settings of a bundled program are the environment of its spawn only (design 6.8)', () => {
+    const lib = path.join(path.sep, 'fetched', 'hugin', 'usr', 'lib');
+    const bin = path.join(path.sep, 'fetched', 'hugin', 'usr', 'bin');
+    const withRun = { ...fakeNode, via: 'bundled' as const, run: { libraryPath: [lib], path: [bin] } };
+    const SHOW = 'console.log(JSON.stringify([process.env.LD_LIBRARY_PATH ?? null, process.env.PATH ?? null]))';
+    // Windows keeps the system's `Path`; unsetting it leaves the one PATH this case sets (an undefined value unsets the inherited key).
+    const base = { Path: undefined, PATH: path.dirname(node), LD_LIBRARY_PATH: path.join(path.sep, 'system', 'lib') };
+    const answers = (resolve: (name: string) => typeof withRun | typeof fakeNode): void =>
+      setToolResolver({ platform: 'linux', resolve: (name) => Promise.resolve(resolve(name)), forget: () => undefined });
+    const seen = (stdout: string): [string | null, string | null] => JSON.parse(stdout) as [string | null, string | null];
+
+    it('run: the tool\'s folders come before the caller\'s LD_LIBRARY_PATH and PATH, for that spawn; the worker\'s own environment is as it was, and another tool gets none', async () => {
+      answers((name) => (name === 'nona' ? withRun : fakeNode));
+      const before = { ld: process.env.LD_LIBRARY_PATH, path: process.env.PATH };
+      const [ld, onPath] = seen((await realRun('nona', ['-e', SHOW], { env: base })).stdout);
+      expect(ld).toBe([lib, base.LD_LIBRARY_PATH].join(path.delimiter));
+      expect(onPath?.split(path.delimiter).slice(0, 2)).toEqual([bin, base.PATH]);
+      expect(seen((await realRun('other', ['-e', SHOW], { env: base })).stdout)).toEqual([base.LD_LIBRARY_PATH, base.PATH]);
+      expect({ ld: process.env.LD_LIBRARY_PATH, path: process.env.PATH }).toEqual(before);
+    });
+
+    it('stream: the same, line by line', async () => {
+      answers(() => withRun);
+      const lines: string[] = [];
+      await stream('nona', ['-e', SHOW], { env: base, onStdoutLine: (line) => lines.push(line) });
+      expect(seen(lines.join('\n'))[0]).toBe([lib, base.LD_LIBRARY_PATH].join(path.delimiter));
+    });
+
+    it('sets the variables when the caller has none, and a program without run settings gets the caller\'s environment as it was', async () => {
+      answers((name) => (name === 'nona' ? withRun : fakeNode));
+      const bare = { Path: undefined, PATH: path.dirname(node), LD_LIBRARY_PATH: undefined };
+      expect(seen((await realRun('nona', ['-e', SHOW], { env: bare })).stdout)[0]).toBe(lib);
+      expect(seen((await realRun('other', ['-e', SHOW], { env: bare })).stdout)[0]).toBeNull();
+    });
+  });
+
   it('commandExists: a name is found through the resolver (a shim is found, not run); a path is a file check', async () => {
     resolverFor('win32', shim);
     expect(await commandExists('immich')).toBe(true);

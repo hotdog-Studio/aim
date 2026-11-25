@@ -7,7 +7,8 @@ import path from 'node:path';
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { exitedWithCode } from './exit-words.ts';
-import { locateCommand, resolveTool } from './tools.ts';
+import { locateCommand, resolveTool, withRunSettings } from './tools.ts';
+import type { RunSettings } from './tools.ts';
 
 export interface RunResult {
   stdout: string;
@@ -76,11 +77,19 @@ export class SysError extends Error {
  * `.bat` shim is refused (design 5.4). A name that is nowhere starts nothing, and never goes to the system by its bare name (on
  * Windows that would search the working directory first): it fails with the error a spawn of a missing program always gave.
  */
-async function programOf(cmd: string, args: string[]): Promise<string> {
+async function programOf(cmd: string, args: string[]): Promise<{ file: string; run?: RunSettings }> {
   const located = await locateCommand(cmd);
   if ('refused' in located) throw new SysError(cmd, args, null, '', located.refused, 'failed');
   if ('missing' in located) throw new SysError(cmd, args, null, `spawn ${cmd} ENOENT`, `${cmd} ${args.join(' ')} failed`, 'failed');
-  return located.file;
+  return located;
+}
+
+/**
+ * The environment of ONE spawn: the worker's own plus the caller's, with the run settings of a fetched program (its marker's library and
+ * program folders) in front of `LD_LIBRARY_PATH` and `PATH`. `process.env` itself is never changed, so no other tool sees them.
+ */
+function spawnEnv(callers: Record<string, string | undefined> | undefined, run: RunSettings | undefined): NodeJS.ProcessEnv {
+  return withRunSettings({ ...process.env, ...callers }, run);
 }
 
 /** Runs a command with execFile (never a shell). Throws SysError on non-zero unless allowNonZero. */
@@ -88,7 +97,7 @@ export async function realRun(cmd: string, args: string[], opts: RunOptions = {}
   const { signal } = opts;
   const aborted = (stderr: string): SysError => new SysError(cmd, args, null, stderr, `${cmd} ${args.join(' ')} aborted`, 'aborted');
   if (signal?.aborted) throw aborted('');
-  const program = await programOf(cmd, args);
+  const { file: program, run } = await programOf(cmd, args);
   // The signal may have aborted while the lookup ran; a listener added now would never hear it.
   if (signal?.aborted) throw aborted('');
   return new Promise((resolve, reject) => {
@@ -110,7 +119,7 @@ export async function realRun(cmd: string, args: string[], opts: RunOptions = {}
       args,
       {
         cwd: opts.cwd,
-        env: { ...process.env, ...opts.env },
+        env: spawnEnv(opts.env, run),
         maxBuffer: opts.maxBuffer ?? DEFAULT_MAX_BUFFER,
         encoding: opts.encoding ?? 'utf8',
         windowsHide: true,
@@ -814,7 +823,7 @@ async function realStream(cmd: string, args: string[], opts: StreamOptions = {})
     const keep = opts.stderrTailLines ?? DEFAULT_STDERR_TAIL;
     const child: ChildProcessByStdio<Writable | null, Readable, Readable> = spawn(located.file, args, {
       cwd: opts.cwd,
-      env: { ...process.env, ...opts.env },
+      env: spawnEnv(opts.env, located.run),
       stdio: [opts.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       windowsHide: true,
       detached: GROUPS,

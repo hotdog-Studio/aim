@@ -306,6 +306,16 @@ describe('Rcd.ensure finds rclone through the tool resolver (Task 186)', () => {
     );
   });
 
+  it('gives rclone its own run settings, in front of what the environment it was given holds, for this spawn only', async () => {
+    const run = { libraryPath: ['/opt/aim/tools/rclone/lib'], path: ['/opt/aim/tools/rclone/bin'] };
+    const resolveTool = vi.fn(async (name: string) => ({ name, path: '/opt/aim/tools/rclone/rclone', via: 'bundled' as const, runnable: true as const, run }));
+    const h = harness({ resolveTool, env: { LD_LIBRARY_PATH: '/system/lib', PATH: '/usr/bin' } });
+    await h.rcd.ensure();
+    const env = h.spawnMock.mock.calls[0]![2].env!;
+    expect(env.LD_LIBRARY_PATH).toBe(['/opt/aim/tools/rclone/lib', '/system/lib'].join(path.delimiter));
+    expect(env.PATH).toBe(['/opt/aim/tools/rclone/bin', '/usr/bin'].join(path.delimiter));
+  });
+
   it('refuses a .cmd shim without starting anything, the way a failed start reads', async () => {
     const h = harness({ resolveTool: found('C:\\scoop\\shims\\rclone.cmd', false) });
     const err = (await h.rcd.ensure().catch((e: unknown) => e)) as SysError;
