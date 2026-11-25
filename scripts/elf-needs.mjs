@@ -249,6 +249,19 @@ function filesUnder(target) {
 }
 
 /**
+ * One file: `{ isElf, problems: [string], elf }`. A file that is no ELF file is not one (and a problem only when it was `named` directly); an ELF file that cannot be read is one with a problem;
+ * one that reads is judged against `floor`.
+ */
+function checkOne({ full, named }, floor) {
+  const source = fileSource(full);
+  const elf = parseElf(source);
+  source.close();
+  if (!elf.ok && elf.reason === 'not an ELF file') return { isElf: false, problems: named ? ['is not an ELF file'] : [] };
+  if (!elf.ok) return { isElf: true, problems: [`is an ELF file that cannot be read: ${elf.reason}`] };
+  return { isElf: true, problems: versionProblems(elf.versions, floor), elf };
+}
+
+/**
  * Checks every file under `target` (a folder, or one file) against `floor`: `{ files, elf, problems: [{ file, problem }], highest }`. A file that is no ELF file is skipped
  * in a folder and is a problem when it is `target` itself; an ELF file that cannot be read, and a folder with no ELF file at all, are problems. `onElf({ file, elf })` is called
  * for each ELF file read (the verbose listing). Throws when `target` is not there.
@@ -258,22 +271,13 @@ function checkNow(target, { floor = FLOOR, onElf } = {}) {
   const problems = [];
   const all = [];
   let elfCount = 0;
-  for (const { full, relative, named } of files) {
-    const source = fileSource(full);
-    const elf = parseElf(source);
-    source.close();
-    if (!elf.ok && elf.reason === 'not an ELF file') {
-      if (named) problems.push({ file: relative, problem: 'is not an ELF file' });
-      continue;
-    }
-    elfCount += 1;
-    if (!elf.ok) {
-      problems.push({ file: relative, problem: `is an ELF file that cannot be read: ${elf.reason}` });
-      continue;
-    }
-    all.push(...elf.versions);
-    for (const problem of versionProblems(elf.versions, floor)) problems.push({ file: relative, problem });
-    onElf?.({ file: relative, elf });
+  for (const entry of files) {
+    const one = checkOne(entry, floor);
+    if (one.isElf) elfCount += 1;
+    for (const problem of one.problems) problems.push({ file: entry.relative, problem });
+    if (one.elf === undefined) continue;
+    all.push(...one.elf.versions);
+    onElf?.({ file: entry.relative, elf: one.elf });
   }
   if (elfCount === 0 && problems.length === 0) problems.push({ file: '.', problem: 'holds no ELF file: nothing was checked' });
   return { files: files.length, elf: elfCount, problems, highest: highestOf(all, floor) };

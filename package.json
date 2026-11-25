@@ -14,6 +14,7 @@
     "build:app": "node scripts/build-app.mjs",
     "build:desktop": "node scripts/build-desktop.mjs",
     "tools:fetch": "node scripts/tools-fetch.mjs",
+    "tools:elf-needs": "node scripts/elf-needs.mjs",
     "tools:pe-needs": "node scripts/pe-needs.mjs",
     "test": "vitest run",
     "test:unit": "vitest run",

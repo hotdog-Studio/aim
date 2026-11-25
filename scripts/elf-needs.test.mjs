@@ -150,7 +150,7 @@ describe('checking a folder of fetched tools', () => {
     const done = await checkPath(dir);
     assert.equal(done.files, 8);
     assert.equal(done.elf, 6);
-    assert.deepEqual(done.problems.map((p) => [p.file, p.problem]).toSorted(), [
+    assert.deepEqual(done.problems.map((p) => [p.file, p.problem]).toSorted((a, b) => a[0].localeCompare(b[0])), [
       ['bad/usr/bin/newcpp', 'asks for GLIBCXX_3.4.32 of libstdc++.so.6, above the floor GLIBCXX_3.4.30'],
       ['bad/usr/lib/libnew.so.1', 'asks for GLIBC_2.38 of libc.so.6, above the floor GLIBC_2.36'],
       ['broken/cut.so', `is an ELF file that cannot be read: ${parse(makeElf({ needed: NEEDED, verneed: [LIBC('GLIBC_2.28')] }).subarray(0, 100)).reason}`],
