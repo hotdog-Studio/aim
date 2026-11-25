@@ -4,7 +4,7 @@
 // `sys.ts` runs everything through it, so a bare name is never handed to `execFile` or `spawn` (Sonar S4036), and a `.cmd` or `.bat`
 // shim, which Node cannot start without a shell, is reported instead of run (design 5.4).
 import { constants, readFileSync, statSync } from 'node:fs';
-import { access, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { access, lstat, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { configDirOf, currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
@@ -147,24 +147,70 @@ function insideTool(dir: string, entry: unknown): string | undefined {
   return staysInside(path.relative(dir, absolute)) ? absolute : undefined;
 }
 
+/** How many links one entry may lead through before it is refused (a loop of links, or a chain no real set has). */
+const MAX_LINK_DEPTH = 40;
+
 /**
- * Whether what `at` is, or the nearest folder above it that exists, really is inside `realDir` (the tool folder's real path): a link that leads out is refused, one
- * that leads to another place inside is kept. A place that is not there is kept as text (the merged set may not have a library folder the manifest names; nothing can be
- * loaded from a folder that is not there), judged by the part that is.
+ * Whether `absolute` (a place under `realDir`, the tool folder's REAL path) really stays inside it: what exists is judged by its real path (a link that leads out is
+ * refused, one that leads to another place inside is kept); what does not exist is kept as text (the merged set may not have a library folder the manifest names; nothing can
+ * be loaded from a folder that is not there), but only after the part that is there has been walked name by name (`walkMissing`), so a link whose target is not there yet is judged by
+ * where it points.
  */
-async function reallyInside(realDir: string, at: string): Promise<boolean> {
+async function reallyInside(realDir: string, absolute: string, depth = 0): Promise<boolean> {
   try {
-    return staysInside(path.relative(realDir, await realpath(at)));
+    return staysInside(path.relative(realDir, await realpath(absolute)));
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
-    const parent = path.dirname(at);
-    return (code === 'ENOENT' || code === 'ENOTDIR') && parent !== at ? reallyInside(realDir, parent) : false;
+    if ((code !== 'ENOENT' && code !== 'ENOTDIR') || depth > MAX_LINK_DEPTH) return false;
+    try {
+      const inside = path.relative(realDir, await canonicalised(absolute));
+      return staysInside(inside) && (await walkMissing(realDir, realDir, inside.split(path.sep).filter((part) => part !== ''), depth));
+    } catch {
+      return false;
+    }
+  }
+}
+
+/** `absolute` with the part that exists in its real spelling (a link target may be written another way: a short Windows name, a link in the middle), and the part that does not as it is. */
+async function canonicalised(absolute: string): Promise<string> {
+  try {
+    return await realpath(absolute);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    const parent = path.dirname(absolute);
+    if ((code !== 'ENOENT' && code !== 'ENOTDIR') || parent === absolute) throw e;
+    return path.join(await canonicalised(parent), path.basename(absolute));
+  }
+}
+
+/**
+ * Walks `rest` from `current` (a real folder inside `realDir`) one name at a time with `lstat`. A name that is not there ends the walk: what is below it does not exist either. A name that is a link is read, and
+ * its target, resolved from the folder the link is in, with the rest of the names after it, is judged again (`reallyInside`): an absolute target or one that leaves is refused; a relative one that
+ * stays inside and is merely missing is fine.
+ */
+async function walkMissing(realDir: string, current: string, rest: string[], depth: number): Promise<boolean> {
+  const [part, ...after] = rest;
+  if (part === undefined) return true;
+  const next = path.join(current, part);
+  let isLink: boolean;
+  try {
+    isLink = (await lstat(next)).isSymbolicLink();
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+  if (!isLink) return walkMissing(realDir, next, after, depth);
+  try {
+    return await reallyInside(realDir, path.join(path.resolve(current, await readlink(next)), ...after), depth + 1);
+  } catch {
+    return false;
   }
 }
 
 /** The entries of the two lists made absolute (judged as text), or undefined when a list is not a list, they hold too many together, or one is refused. */
 function runEntries(dir: string, run: { libraryPath?: unknown; path?: unknown }): RunSettings | undefined {
-  const lists = [run.libraryPath ?? [], run.path ?? []];
+  // Only a list that is missing is absent: `null` is a garbled marker, refused by the array check below.
+  const lists = [run.libraryPath === undefined ? [] : run.libraryPath, run.path === undefined ? [] : run.path];
   if (!lists.every((list) => Array.isArray(list)) || lists.reduce((sum, list) => sum + (list as unknown[]).length, 0) > MAX_RUN_ENTRIES) return undefined;
   const [libraryPath, programs] = lists.map((list) => (list as unknown[]).map((entry) => insideTool(dir, entry)));
   if (libraryPath === undefined || programs === undefined || libraryPath.includes(undefined) || programs.includes(undefined)) return undefined;
@@ -196,7 +242,7 @@ async function readRunSettings(dir: string): Promise<RunSettings | undefined> {
   } catch {
     return undefined;
   }
-  const inside = await Promise.all([...settings.libraryPath, ...settings.path].map((entry) => reallyInside(realDir, entry)));
+  const inside = await Promise.all([...settings.libraryPath, ...settings.path].map((entry) => reallyInside(realDir, path.join(realDir, path.relative(dir, entry)))));
   return inside.every(Boolean) ? settings : undefined;
 }
 

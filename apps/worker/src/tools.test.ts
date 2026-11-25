@@ -859,6 +859,8 @@ describe('a fetched Linux tool: where its programs are and the environment its m
     ['a run that is not an object', setOf('usr/bin')],
     ['a library path that is not a list', setOf({ libraryPath: 'usr/lib', path: ['usr/bin'] })],
     ['a path that is not a list', setOf({ libraryPath: ['usr/lib'], path: 'usr/bin' })],
+    ['a null library path (only a missing list is absent)', setOf({ libraryPath: null, path: ['usr/bin'] })],
+    ['a null path', setOf({ libraryPath: ['usr/lib'], path: null })],
     ['an entry that is not text', setOf({ libraryPath: [4], path: ['usr/bin'] })],
     ['an empty entry', setOf({ libraryPath: [''], path: ['usr/bin'] })],
     ['an entry that goes up', setOf({ libraryPath: ['../other/lib'], path: ['usr/bin'] })],
@@ -914,6 +916,21 @@ describe('a fetched Linux tool: where its programs are and the environment its m
       }
       marker('hugin', setOf({ libraryPath: ['usr/lib'], path: ['escape'] }));
       expect(await resolver().resolve('nona'), 'a path entry').toBeUndefined();
+    });
+
+    it('refuses an entry that is a DANGLING link whose target (not there yet) is outside, and one below it; keeps one whose missing target is inside', async () => {
+      const program = nona();
+      link(inside('dangling'), path.join(root, 'outside-not-yet'));
+      for (const entry of ['dangling', 'dangling/sub', 'dangling/sub/deeper']) {
+        marker('hugin', setOf({ libraryPath: [entry], path: ['usr/bin'] }));
+        expect(await resolver().resolve('nona'), entry).toBeUndefined();
+      }
+      marker('hugin', setOf({ libraryPath: ['usr/lib'], path: ['dangling'] }));
+      expect(await resolver().resolve('nona'), 'a path entry').toBeUndefined();
+      // A link that points at a place inside the folder that is merely not there yet is as good as that place not being there.
+      link(inside('usr', 'later-link'), inside('usr', 'later'));
+      marker('hugin', setOf({ libraryPath: ['usr/later-link', 'usr/later-link/sub'], path: ['usr/bin'] }));
+      expect(await resolver().resolve('nona')).toMatchObject({ path: program, run: { libraryPath: [inside('usr', 'later-link'), inside('usr', 'later-link', 'sub')] } });
     });
 
     it('keeps an entry that is a link to a place inside the folder, and one that does not exist (the merged set may not have that library folder)', async () => {
