@@ -19,14 +19,38 @@ afterEach(async () => {
   );
 });
 
-/** Listens on `host` (none: Node's own default, IPv4 and IPv6 together) and an ephemeral port (0) or the given one; resolves with the port. */
-function hold(host: string | undefined, port = 0): Promise<number> {
+/** Resolves with the port a server listens on once it does, and holds the server open (closed after the test). */
+function listening(server: net.Server, listen: (ready: () => void) => void): Promise<number> {
   return new Promise((resolve, reject) => {
-    const server = net.createServer();
     held.push(server);
     server.once('error', reject);
-    server.listen({ port, host }, () => resolve((server.address() as net.AddressInfo).port));
+    listen(() => resolve((server.address() as net.AddressInfo).port));
   });
+}
+
+/** Listens on a loopback address (the IPv4 or the IPv6 one) and an ephemeral port (0) or the given one; resolves with the port. The address is written out in each listen: nothing here may listen beyond loopback. */
+function holdLoopback(address: '127.0.0.1' | '::1', port = 0): Promise<number> {
+  const server = net.createServer();
+  return listening(server, (ready) =>
+    address === '::1'
+      ? server.listen({ port, host: '::1' }, ready)
+      : server.listen({ port, host: '127.0.0.1' }, ready),
+  );
+}
+
+/**
+ * Whether this machine may be asked Windows' firewall question (docs/testing.md): AIM_TEST_WILDCARD_LISTEN=1. A program with no firewall rule that listens on the wildcard address
+ * (or on Node's default, which is every address) makes Windows show "Windows Security" on the desktop, and on the Jenkins Windows agent that desktop is shared by every project.
+ * The development PC's node.exe has a rule, so a developer may set the variable by hand; neither the local gate nor the Jenkins lane ever does.
+ */
+const WILDCARD_LISTEN = process.env.AIM_TEST_WILDCARD_LISTEN === '1';
+const NEEDS_WILDCARD = '(needs AIM_TEST_WILDCARD_LISTEN=1: a listen beyond loopback raises the firewall question)';
+
+/** Listens on a WILDCARD address (`host` none: Node's own default, IPv4 and IPv6 together) and an ephemeral port; refuses to listen at all unless the machine may be asked. */
+function holdWildcard(host: string | undefined): Promise<number> {
+  if (!WILDCARD_LISTEN) throw new Error('holdWildcard listens beyond loopback: it runs only with AIM_TEST_WILDCARD_LISTEN=1 (WILDCARD_LISTEN)');
+  const server = net.createServer();
+  return listening(server, (ready) => server.listen({ port: 0, host }, ready));
 }
 
 /** Whether this host can listen on the IPv6 loopback address (a container or a CI host may have none: the bind then says EADDRNOTAVAIL). */
@@ -141,24 +165,24 @@ describe('isPortFree with real sockets', () => {
   }, 5000);
 
   it('is false while a program listens on the loopback address', async () => {
-    const port = await hold('127.0.0.1');
+    const port = await holdLoopback('127.0.0.1');
     await expect(isPortFree(port)).resolves.toBe(false);
   }, 5000);
 
-  it('is false while a program listens on the wildcard address (the check itself never listens there)', async () => {
-    const port = await hold('0.0.0.0');
+  it.skipIf(!WILDCARD_LISTEN)(`is false while a program listens on the wildcard address (the check itself never listens there) ${NEEDS_WILDCARD}`, async () => {
+    const port = await holdWildcard('0.0.0.0');
     await expect(isPortFree(port)).resolves.toBe(false);
   }, 5000);
 
-  it("is false while a program listens on IPv4 and IPv6 together (Node's default listen, no host)", async () => {
-    const port = await hold(undefined);
+  it.skipIf(!WILDCARD_LISTEN)(`is false while a program listens on IPv4 and IPv6 together (Node's default listen, no host) ${NEEDS_WILDCARD}`, async () => {
+    const port = await holdWildcard(undefined);
     await expect(isPortFree(port)).resolves.toBe(false);
   }, 5000);
 
   it.skipIf(!HAS_IPV6_LOOPBACK)(
     "is true while a program listens only on ::1 (skipped on a host with no IPv6 loopback): AIM's web binds 127.0.0.1 and starts beside it",
     async () => {
-      const port = await hold('::1');
+      const port = await holdLoopback('::1');
       await expect(isPortFree(port)).resolves.toBe(true);
     },
     5000,
@@ -168,12 +192,12 @@ describe('isPortFree with real sockets', () => {
     const port = await unusedPort();
     await expect(isPortFree(port)).resolves.toBe(true);
     await expect(isPortFree(port)).resolves.toBe(true);
-    const again = await hold('127.0.0.1', port);
+    const again = await holdLoopback('127.0.0.1', port);
     expect(again).toBe(port);
   }, 5000);
 
   it('bindOnce says false for a port that is taken on the loopback address and true for one that is not', async () => {
-    const port = await hold('127.0.0.1');
+    const port = await holdLoopback('127.0.0.1');
     await expect(bindOnce(port)).resolves.toBe(false);
     await expect(bindOnce(await unusedPort())).resolves.toBe(true);
   }, 5000);
