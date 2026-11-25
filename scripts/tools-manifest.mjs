@@ -7,6 +7,7 @@
 //   vendor/tools/<platform>-<arch>/<tool>/.aim-tool.json     what was fetched (written last: its presence means the tool is complete)
 //   vendor/tools/<platform>-<arch>/node/...          AIM's own Node (design 6.1, D106): fetched the same way, but NOT a tool (see `nodeOf`)
 //   vendor/tools/<platform>-<arch>/.fetch-state.json         what the last run could not do (Hugin's MSI did not unpack)
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { URL } from 'node:url';
@@ -19,7 +20,15 @@ export const VENDOR_TOOLS = path.join('vendor', 'tools');
 export const MARKER = '.aim-tool.json';
 /** The file inside the platform's folder that says what the last run could not do. */
 export const STATE_FILE = '.fetch-state.json';
-export const KINDS = ['zip', 'msi-admin', 'pip-venv'];
+/**
+ * What a tool's entry can be (design 6.8, R1354): a zip, Hugin's MSI, a pip environment, and for Linux a tar (gz or xz) or a .deb of which the manifest's `files` take
+ * named members, one bz2 file (restic's program), and a SET of Debian packages (`deb-set`: Hugin, enblend and enfuse, from many parts and with run settings).
+ */
+export const KINDS = ['zip', 'msi-admin', 'pip-venv', 'tar.gz', 'tar.xz', 'bz2', 'deb', 'deb-set'];
+/** The kinds whose archive holds many files, of which the entry's `files` take some by their exact member names (the zip also by `find`). */
+const MEMBER_KINDS = new Set(['tar.gz', 'tar.xz', 'deb']);
+/** The only host a Debian package of a set comes from: a snapshot URL, which answers with a redirect to `/file/<sha1>/...` on the same host. */
+export const SNAPSHOT_HOST = 'snapshot.debian.org';
 
 const KEY = /^(?:win32|linux|darwin)-(?:x64|arm64)$/;
 const TOOL_NAME = /^[a-z][a-z0-9-]*$/;
@@ -29,6 +38,9 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const FILE_NAME = /^\w[\w.-]*$/;
 /** A runtime file the fetch keeps from an installer: a plain name ending in `.dll`, no separator, no `..`. */
 const RUNTIME_FILE = /^\w[\w.-]*\.dll$/i;
+/** A Debian package's name, and its file as the pool names it (a `+` or a `~` in the version, no epoch). */
+const PART_NAME = /^[a-z0-9][a-z0-9+.-]*$/;
+const PART_FILE = /^[a-z0-9][a-z0-9+.~_-]*\.deb$/;
 const HOST = /^[a-z0-9]+(?:\.[a-z0-9]+)+$/;
 /** A Windows device name (`NUL`, `com1.txt`, and since Windows 11 `COM¹` to `COM³` and `LPT¹` to `LPT³` too): a file by that name cannot be made or removed the ordinary way. */
 const DEVICE_NAME = /^(?:con|prn|aux|nul|com[\d\u00b9\u00b2\u00b3]|lpt[\d\u00b9\u00b2\u00b3])(?:\..*)?$/i;
@@ -122,24 +134,117 @@ function limitProblems(label, tool) {
   return problems;
 }
 
-/** Which files a zip takes, and where they land. */
-function zipFilesProblems(label, tool) {
+/** A member entry of a tar or a .deb: the exact name of one member (`from`, no `find`, no `beside`) and where it lands. */
+function memberEntryProblems(label, kind, file) {
+  if (file.from === undefined || file.find !== undefined || file.beside !== undefined) return [`${label}: a ${kind} takes files by from (the exact member name) and nothing else`];
+  return fileEntryProblems(label, file);
+}
+
+/** Which files an archive takes, and where they land: a zip by `from` or `find`, a tar or a .deb by `from` alone. */
+function filesProblems(label, tool) {
   if (!Array.isArray(tool.files) || tool.files.length === 0) return [`${label}.files is a non-empty list`];
-  const problems = tool.files.flatMap((file, i) => fileEntryProblems(`${label}.files[${i}]`, file));
+  const each = MEMBER_KINDS.has(tool.kind) ? (at, file) => memberEntryProblems(at, tool.kind, file) : fileEntryProblems;
+  const problems = tool.files.flatMap((file, i) => each(`${label}.files[${i}]`, file));
   const targets = tool.files.map((f) => f.to);
   if (new Set(targets).size !== targets.length) problems.push(`${label}.files lands two files at one path`);
   return problems;
+}
+
+/** A bz2 entry is one compressed file: `output` is the name the program lands under, and it must be one of the entry's programs. */
+function bz2Problems(label, tool) {
+  const problems = [];
+  if (typeof tool.file === 'string' && !tool.file.endsWith('.bz2')) problems.push(`${label}.file ${tool.file} ends in .bz2 (bzip2 names the unpacked file by it)`);
+  if (!safeRelative(tool.output)) problems.push(`${label}.output ${JSON.stringify(tool.output)} is not a safe relative path`);
+  else if (!(tool.provides ?? []).includes(tool.output)) problems.push(`${label}: output ${tool.output} is not among what it provides`);
+  return problems;
+}
+
+/** What each kind says about where its files come from and land. */
+function layoutProblems(label, tool) {
+  if (tool.kind === 'zip' || MEMBER_KINDS.has(tool.kind)) return filesProblems(label, tool);
+  if (tool.kind === 'bz2') return bz2Problems(label, tool);
+  return safeRelative(tool.root?.containing) ? [] : [`${label}.root.containing ${JSON.stringify(tool.root?.containing)} is not a safe relative path`];
 }
 
 function downloadProblems(label, tool, hosts) {
   const problems = urlProblems(`${label}.url`, tool.url, hosts);
   if (typeof tool.file !== 'string' || !FILE_NAME.test(tool.file)) problems.push(`${label}.file ${JSON.stringify(tool.file)} is not a plain file name`);
   if (typeof tool.sha256 !== 'string' || !SHA256.test(tool.sha256)) problems.push(`${label}.sha256 is not 64 lower-case hex digits`);
-  problems.push(...limitProblems(label, tool));
-  if (tool.kind === 'zip') problems.push(...zipFilesProblems(label, tool));
-  else if (!safeRelative(tool.root?.containing)) problems.push(`${label}.root.containing ${JSON.stringify(tool.root?.containing)} is not a safe relative path`);
+  problems.push(...limitProblems(label, tool), ...layoutProblems(label, tool));
   return problems;
 }
+
+/** The last path segment of `value`, percent-decoded (a snapshot URL spells `+` as `%2B`), or undefined when it is no URL. */
+function urlFileName(value) {
+  try {
+    return decodeURIComponent(new URL(value).pathname.split('/').at(-1));
+  } catch {
+    return undefined;
+  }
+}
+
+/** One Debian package of a set: where it comes from (snapshot.debian.org alone), what it is called, its hash and its size within the per-part cap. */
+function partProblems(label, part, tool, hosts) {
+  const problems = urlProblems(`${label}.url`, part.url, hosts);
+  if (urlFileName(part.url) !== undefined && !hostMatches(new URL(part.url).hostname, SNAPSHOT_HOST)) problems.push(`${label}.url: a Debian package comes from ${SNAPSHOT_HOST} only`);
+  if (typeof part.name !== 'string' || !PART_NAME.test(part.name)) problems.push(`${label}.name ${JSON.stringify(part.name)} is not a Debian package name`);
+  if (typeof part.version !== 'string' || part.version === '') problems.push(`${label}.version is the package's version`);
+  if (typeof part.file !== 'string' || !PART_FILE.test(part.file)) problems.push(`${label}.file ${JSON.stringify(part.file)} is not a Debian package file name`);
+  else if (urlFileName(part.url) !== undefined && urlFileName(part.url) !== part.file) problems.push(`${label}.url ends in ${urlFileName(part.url)}, not in ${part.file}`);
+  if (typeof part.sha256 !== 'string' || !SHA256.test(part.sha256)) problems.push(`${label}.sha256 is not 64 lower-case hex digits`);
+  if (!Number.isInteger(part.size) || part.size <= 0) problems.push(`${label}.size is a positive integer`);
+  else if (Number.isInteger(tool.maxBytes) && part.size > tool.maxBytes) problems.push(`${label}.size ${part.size} is above its maxBytes ${tool.maxBytes}`);
+  return problems;
+}
+
+/** The names and files of the parts of a set are each used once. */
+function partsUniqueProblems(label, parts) {
+  const problems = [];
+  for (const field of ['name', 'file']) {
+    const seen = new Set();
+    for (const part of parts) {
+      if (seen.has(part[field])) problems.push(`${label}: two parts ${field === 'name' ? 'are named' : 'have the file name'} ${String(part[field])}`);
+      seen.add(part[field]);
+    }
+  }
+  return problems;
+}
+
+/** A list of safe relative paths inside the tool's folder, not empty unless `empty` allows it. */
+function pathListProblems(label, list, empty = false) {
+  if (!Array.isArray(list) || (!empty && list.length === 0)) return [`${label} is a non-empty list of safe relative paths`];
+  return list.filter((p) => !safeRelative(p)).map((p) => `${label}: ${JSON.stringify(p)} is not a safe relative path`);
+}
+
+/** What a set says about the tool it makes: the run settings the worker applies to its spawn, what is dropped from the unpacked packages and whether each licence file stays. */
+function runProblems(label, tool) {
+  const problems = [...pathListProblems(`${label}.run.libraryPath`, tool.run?.libraryPath), ...pathListProblems(`${label}.run.path`, tool.run?.path)];
+  if (tool.run === undefined) problems.push(`${label}.run says the library path and the PATH entries of the set`);
+  problems.push(...pathListProblems(`${label}.drop`, tool.drop, true));
+  if (typeof tool.keepCopyright !== 'boolean') problems.push(`${label}.keepCopyright is true or false (each package keeps its own usr/share/doc/<package>/copyright)`);
+  return problems;
+}
+
+/** A tool made of many Debian packages (R1350): the parts, the per-part cap, the caps of the whole set, the run settings; no archive of its own. */
+function setProblems(label, tool, manifest) {
+  const problems = [];
+  for (const field of ['url', 'file', 'sha256', 'size']) if (tool[field] !== undefined) problems.push(`${label}: a set has parts, not a ${field}`);
+  if (!Number.isInteger(tool.maxBytes) || tool.maxBytes <= 0) problems.push(`${label}.maxBytes is a positive integer (the cap of one part)`);
+  if (!Number.isInteger(tool.limits?.maxEntries) || !Number.isInteger(tool.limits?.maxUnpackedBytes)) problems.push(`${label}.limits needs integer maxEntries and maxUnpackedBytes (of the whole set)`);
+  if (!Array.isArray(tool.parts) || tool.parts.length === 0) return [...problems, `${label}.parts is a non-empty list`];
+  problems.push(...tool.parts.flatMap((part, i) => partProblems(`${label}.parts[${i}]`, part, tool, manifest.allowedHosts)), ...partsUniqueProblems(label, tool.parts), ...runProblems(label, tool));
+  return problems;
+}
+
+/** The identity of a tool's files: a single archive is its own SHA-256, a set is a SHA-256 over its sorted part hashes (one per line), whatever the order of the parts. */
+export function identityOf(tool) {
+  if (tool.kind !== 'deb-set') return tool.sha256;
+  const lines = tool.parts.map((part) => `${part.sha256}\n`).toSorted((a, b) => a.localeCompare(b, 'en'));
+  return createHash('sha256').update(lines.join('')).digest('hex');
+}
+
+/** Where the programs of a tool are looked for under its folder: the folder itself, `bin`, and a set's PATH entries (Debian's `usr/bin`). */
+export const programPlaces = (tool) => ['.', 'bin', ...(tool.run?.path ?? [])];
 
 /** `alsoChecks`: programs the command verifies after an unpack although the gate has no probe for them (nona, which hugin_executor starts). */
 function alsoChecksProblems(label, tool) {
@@ -233,7 +338,8 @@ function runtimeProblems(label, entry, tools = {}) {
 function toolProblems(label, tool, manifest, tools) {
   const problems = entryProblems(label, tool);
   if (typeof tool.ships !== 'boolean') problems.push(`${label}.ships is true or false`);
-  if (tool.kind === 'zip' || tool.kind === 'msi-admin') problems.push(...downloadProblems(label, tool, manifest.allowedHosts));
+  if (tool.kind === 'deb-set') problems.push(...setProblems(label, tool, manifest));
+  else if (KINDS.includes(tool.kind) && tool.kind !== 'pip-venv') problems.push(...downloadProblems(label, tool, manifest.allowedHosts));
   problems.push(...runtimeProblems(label, tool, tools));
   if (tool.kind === 'pip-venv') {
     if (!safeRelative(tool.requirements)) problems.push(`${label}.requirements ${JSON.stringify(tool.requirements)} is not a safe relative path`);
@@ -256,16 +362,18 @@ function nodeRefusals(label, node) {
   if (node.runtime !== undefined) problems.push(`${label}.runtime is refused: Node is not a tool and carries or borrows nothing`);
   return problems;
 }
+/** The archive kind of the Node build nodejs.org publishes for `key`: a zip for Windows, a tar.gz (which the system's tar and gzip unpack) for Linux. */
+export const nodeKindOf = (key) => (key.startsWith('win32-') ? 'zip' : 'tar.gz');
 
 /**
- * The Node entry of a platform: a zip from nodejs.org alone (not any host of the tools' list), providing the program `node` and nothing else, keeping
+ * The Node entry of a platform: a zip (Windows) or a tar.gz (Linux) from nodejs.org alone (not any host of the tools' list), providing the program `node` and nothing else, keeping
  * the program and Node's LICENSE. It is not a tool: it carries no `ships` field, and a tool of the same name, or one that provides `node`, is refused
  * (see `platformProblems`), so the entry cannot be taken for a tool nor a tool for the entry.
  */
 function nodeProblems(key, node, manifest) {
   const label = `${key}/${NODE_NAME}`;
   const problems = entryProblems(label, node);
-  if (node.kind !== 'zip') problems.push(`${label}.kind is zip (the only archive kind of Node's Windows build)`);
+  if (node.kind !== nodeKindOf(key)) problems.push(`${label}.kind is ${nodeKindOf(key)} (the archive nodejs.org publishes for ${key})`);
   else problems.push(...downloadProblems(label, node, manifest.allowedHosts));
   let host;
   try {
@@ -333,9 +441,30 @@ export function nodePinProblems(manifest, text) {
   return problems;
 }
 
+/** The Dockerfile ARG that holds the SHA-256 of the file a Linux entry downloads, per tool, before the architecture (`_AMD64`, `_ARM64`). */
+const HASH_PINS = { dnglab: 'DNGLAB_SHA256', restic: 'RESTIC_SHA256' };
+const ARCH_SUFFIX = { x64: 'AMD64', arm64: 'ARM64' };
+
+/** Where a Linux entry's hash (the .deb of dnglab, the .bz2 of restic: the very files the image and the lane use) disagrees with the Dockerfile's ARG of its architecture. */
+function hashPinProblems(key, platform, dockerfile) {
+  const suffix = ARCH_SUFFIX[key.replace(/^linux-/, '')];
+  if (!key.startsWith('linux-') || suffix === undefined) return [];
+  const problems = [];
+  for (const [name, prefix] of Object.entries(HASH_PINS)) {
+    const tool = platform.tools?.[name];
+    if (tool === undefined) continue;
+    const arg = `${prefix}_${suffix}`;
+    const pin = dockerfilePin(dockerfile, arg);
+    if (pin === undefined) problems.push(`${name}: the Dockerfile has no ARG ${arg} to compare ${key}'s hash with`);
+    else if (tool.sha256 !== pin) problems.push(`${name}: ${key} has SHA-256 ${String(tool.sha256).slice(0, 12)} but the Dockerfile's ${arg} is ${pin.slice(0, 12)}`);
+  }
+  return problems;
+}
+
 /**
  * Where the manifest's versions disagree with their one source of truth: rclone, restic and dnglab with the Dockerfile's ARG lines, ascmhl
- * with the `ascmhl==` pin of its requirements file. Only the platform keys that list the tool are checked.
+ * with the `ascmhl==` pin of its requirements file. Only the platform keys that list the tool are checked. The Linux keys' dnglab and restic
+ * hashes are compared too: they are the files the image and the lane download.
  */
 export function pinProblems(manifest, dockerfile, requirements) {
   const pins = {
@@ -352,6 +481,7 @@ export function pinProblems(manifest, dockerfile, requirements) {
       if (pin === undefined) problems.push(`${name}: the repo has no pin to compare ${key}'s ${tool.version} with`);
       else if (tool.version !== pin) problems.push(`${name}: ${key} says ${tool.version} but the pin is ${pin} (the Dockerfile, or scripts/ascmhl-requirements.txt for ascmhl)`);
     }
+    problems.push(...hashPinProblems(key, platform, dockerfile));
   }
   return problems;
 }
