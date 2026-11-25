@@ -35,6 +35,14 @@ export const REQUEST_TIMEOUT_MS = 10_000;
 /** The variables whose folders and paths are the shell's default: a non-empty value already in the shell's environment wins (design 6.1). */
 const OVERRIDABLE = ['AIM_CONFIG_DIR', 'AIM_IMPORT_ROOT', 'AIM_LOG_FILE', 'AIM_BUNDLED_TOOLS_DIR', 'AIM_HELPER_PATH'] as const;
 
+/**
+ * The config folder the worker keeps `aim.lock` in: the shell's own `AIM_CONFIG_DIR` when it is not blank (`serverEnv` lets it win, design 6.1), else the plan's. Every reader of the
+ * lock the shell wires (the wait for the worker, the wait for a previous run, `--quit`, the port module) reads THIS folder, never the plan's alone.
+ */
+export function effectiveConfigDir(env: NodeJS.ProcessEnv, defaultDir: string): string {
+  return named(env, 'AIM_CONFIG_DIR') ?? defaultDir;
+}
+
 export interface ServerEnvOptions {
   platform: DesktopPlatform;
   /** The CPU architecture of this machine (`process.arch`), which names the folder of bundled tools: `tools/<platform>-<arch>`. */

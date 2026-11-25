@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { desktopPaths } from './paths.ts';
-import { ALREADY_RUNNING_EXIT, POLL_MS, READY_TIMEOUT_MS, REQUEST_TIMEOUT_MS, STOP_WAIT_MARGIN_MS, STOP_WAIT_MS, SUPERVISOR_STOP_BOUND_MS, ServerStartError, serverEnv, startServer } from './server.ts';
+import { ALREADY_RUNNING_EXIT, POLL_MS, effectiveConfigDir, READY_TIMEOUT_MS, REQUEST_TIMEOUT_MS, STOP_WAIT_MARGIN_MS, STOP_WAIT_MS, SUPERVISOR_STOP_BOUND_MS, ServerStartError, serverEnv, startServer } from './server.ts';
 import type { ServerChild, ServerDeps, SpawnFn } from './server.ts';
 import type { StatusLine } from './status-lines.ts';
 
@@ -14,6 +14,13 @@ const LINUX_AIM = '/opt/AIM/resources/aim';
 
 const winPaths = desktopPaths('win32', WIN_ENV, WIN_KNOWN);
 const linuxPaths = desktopPaths('linux', { HOME: '/home/anna' }, { pictures: '/home/anna/Pictures', home: '/home/anna' });
+
+describe('effectiveConfigDir is the folder serverEnv gives the worker', () => {
+  it.each([[{ AIM_CONFIG_DIR: '/mine/config' }], [{ AIM_CONFIG_DIR: '' }], [{ AIM_CONFIG_DIR: '  ' }], [{}]])('for the environment %j', (env) => {
+    const given = serverEnv({ platform: 'win32', arch: 'x64', aimDir: WIN_AIM, paths: winPaths, webPort: 8000, workerPort: 8001, secret: 'ab'.repeat(32), env });
+    expect(effectiveConfigDir(env, winPaths.configDir)).toBe(given.AIM_CONFIG_DIR);
+  });
+});
 
 describe('serverEnv', () => {
   const base = {

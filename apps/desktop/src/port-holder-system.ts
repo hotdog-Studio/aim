@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { lockIsHeld, lockPipeName, lockTokenOf, somethingListensOn } from './lock-reader.ts';
 import type { RunTool } from './port-holder.ts';
+import { effectiveConfigDir } from './server.ts';
 
 /** The most a system program may print (a netstat table of a busy machine is a few hundred KB). */
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -100,4 +101,13 @@ export async function configLockToken(configDir: string): Promise<string | undef
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The three readers of the config folder's lock the shell wires, for the folder the worker really uses (`effectiveConfigDir`: the shell's own `AIM_CONFIG_DIR` over the plan's):
+ * whether a live AIM holds it (D1's wait, `--quit` and the port module) and its token (the wait for a start's worker).
+ */
+export function lockReadersFor(env: NodeJS.ProcessEnv, defaultDir: string): { lockHeld: () => Promise<boolean>; lockToken: () => Promise<string | undefined> } {
+  const dir = effectiveConfigDir(env, defaultDir);
+  return { lockHeld: () => configLockHeld(dir), lockToken: () => configLockToken(dir) };
 }

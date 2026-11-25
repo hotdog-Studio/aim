@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { lockPipeName } from './lock-reader.ts';
-import { configLockHeld, configLockToken, currentUser, processAlive, runTool, textOrUndefined } from './port-holder-system.ts';
+import { effectiveConfigDir } from './server.ts';
+import { configLockHeld, configLockToken, currentUser, lockReadersFor, processAlive, runTool, textOrUndefined } from './port-holder-system.ts';
 
 describe('runTool (the real program behind the port holder, run here on this Node)', () => {
   it('resolves with what the program printed, given its arguments as an array and not through a shell', async () => {
@@ -131,5 +132,53 @@ describe('configLockToken (over a real folder)', () => {
     await writeFile(path.join(folder, 'aim.lock'), 'not json');
     expect(await configLockToken(folder)).toBeUndefined();
     expect(await configLockToken(path.join(folder, 'no-such-folder'))).toBeUndefined();
+  });
+});
+
+describe('the config folder the shell reads is the one the worker uses (serverEnv\'s override rule)', () => {
+  const folders: string[] = [];
+  afterEach(async () => {
+    await Promise.all(folders.splice(0).map((folder) => rm(folder, { recursive: true, force: true })));
+  });
+  const folder = async (lock?: Record<string, unknown>): Promise<string> => {
+    const made = await mkdtemp(path.join(tmpdir(), 'aim-eff-'));
+    folders.push(made);
+    if (lock !== undefined) await writeFile(path.join(made, 'aim.lock'), JSON.stringify(lock));
+    return made;
+  };
+  const held = { pid: process.pid, token: 'live-token' };
+
+  it('is the shell\'s AIM_CONFIG_DIR when it is not blank, else the plan\'s (the rule of serverEnv)', () => {
+    expect(effectiveConfigDir({ AIM_CONFIG_DIR: '/mine/config' }, '/default/config')).toBe('/mine/config');
+    for (const blank of [undefined, '', '   ']) expect(effectiveConfigDir({ AIM_CONFIG_DIR: blank }, '/default/config')).toBe('/default/config');
+    expect(effectiveConfigDir({}, '/default/config')).toBe('/default/config');
+  });
+
+  it('every reader reads the override\'s folder: a lock placed only there is seen, a lock placed only in the default folder is not', async () => {
+    const override = await folder({ ...held, token: 'in-override' });
+    const fallback = await folder({ ...held, token: 'in-default' });
+    const withOverride = lockReadersFor({ AIM_CONFIG_DIR: override }, fallback);
+    expect(await withOverride.lockToken()).toBe('in-override');
+    expect(await withOverride.lockHeld()).toBe(true);
+    // A folder with no lock of its own is free, whatever the default folder holds.
+    const empty = await folder();
+    const readers = lockReadersFor({ AIM_CONFIG_DIR: empty }, fallback);
+    expect(await readers.lockToken()).toBeUndefined();
+    expect(await readers.lockHeld()).toBe(false);
+    // With no override the plan's folder is read.
+    const plain = lockReadersFor({}, fallback);
+    expect(await plain.lockToken()).toBe('in-default');
+    expect(await plain.lockHeld()).toBe(true);
+  });
+
+  it('a start with the override is not delayed: the worker\'s new token in the override\'s folder is seen as a change from the one before', async () => {
+    const override = await folder({ ...held, token: 'previous-run' });
+    const readers = lockReadersFor({ AIM_CONFIG_DIR: override }, await folder());
+    const before = await readers.lockToken();
+    await writeFile(path.join(override, 'aim.lock'), JSON.stringify({ ...held, token: 'this-start' }));
+    const now = await readers.lockToken();
+    expect(before).toBe('previous-run');
+    expect(now).toBe('this-start');
+    expect(now).not.toBe(before);
   });
 });

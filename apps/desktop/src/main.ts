@@ -18,7 +18,7 @@ import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
 import { createProgramsRunning } from './install-programs.ts';
 import { createPortHolders } from './port-holder.ts';
-import { configLockHeld, configLockToken, currentUser, runTool } from './port-holder-system.ts';
+import { currentUser, lockReadersFor, runTool } from './port-holder-system.ts';
 import { askProof, newNonce } from './proof.ts';
 import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
@@ -85,6 +85,9 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   // Windows finds the app's notifications and Start menu entry by this id: it is set before anything is shown.
   applyAppUserModelId(plan.platform, (id) => app.setAppUserModelId(id));
 
+  // The lock the shell reads is the one the worker keeps in ITS config folder: the shell's AIM_CONFIG_DIR over the plan's.
+  const locks = lockReadersFor(process.env, plan.paths.configDir);
+
   const aim = createShell({
     platform: plan.platform,
     arch: process.arch,
@@ -137,11 +140,11 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
       run: runTool,
       serverNode: path.win32.join(plan.aimDir, 'node', 'node.exe'),
       user: currentUser(process.env, () => userInfo().username),
-      lockHeld: () => configLockHeld(plan.paths.configDir),
+      lockHeld: locks.lockHeld,
     }),
     note: (line) => console.error(line),
     // The token of this config folder's lock: a start's web is not taken for AIM until its worker has taken the folder (worker-lock.ts).
-    lockToken: () => configLockToken(plan.paths.configDir),
+    lockToken: locks.lockToken,
     openPath: (folder) => electronShell.openPath(folder),
     createTray: (control) =>
       createTray({
@@ -212,7 +215,7 @@ enter({
     waitForOtherInstance({
       tryLock: () => app.requestSingleInstanceLock(),
       releaseLock: () => app.releaseSingleInstanceLock(),
-      configLockHeld: () => configLockHeld(plan.paths.configDir),
+      configLockHeld: lockReadersFor(process.env, plan.paths.configDir).lockHeld,
       programsRunning: createProgramsRunning({ platform: plan.platform, env: process.env, run: runTool, installDir: plan.aimDir }),
       sleep: (ms) => sleep(ms),
       now: () => Date.now(),
