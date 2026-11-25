@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { loopbackRequest, startLoopback } from './test-loopback.mjs';
+import { peBytes } from './test-pe.mjs';
 import { makeZip } from './test-zip.mjs';
 import { downloadFile } from './tools-download.mjs';
 import { buildingMarker, cleanLeftovers, fetchTools, findPython, main, measureTree, parseArgs, renameInto, STALE_MS, TEMP_SENTINEL } from './tools-fetch.mjs';
@@ -104,7 +105,7 @@ function serveGood(manifest = manifestFor()) {
  * The fake of everything that starts a process: Windows' installer through `runInstaller` (async, as the real one), the system Python through
  * `run` (version check, `-m venv --clear`, `-m pip install`). Records every call in `calls`.
  */
-function fakeRun({ platform = 'win32', msi = 'ok', pip = 'ok', python = 'ok', hook } = {}) {
+function fakeRun({ platform = 'win32', msi = 'ok', pip = 'ok', python = 'ok', hook, image } = {}) {
   const calls = [];
   const exe = platform === 'win32' ? '.exe' : '';
   const run = (file, args, options = {}) => {
@@ -113,7 +114,7 @@ function fakeRun({ platform = 'win32', msi = 'ok', pip = 'ok', python = 'ok', ho
   };
   const runInstaller = async (file, args, options = {}) => {
     calls.push({ file, args, options });
-    return fakeMsiexec(msi, args, exe);
+    return fakeMsiexec(msi, args, exe, image);
   };
   return { run, runInstaller, calls };
 }
@@ -134,6 +135,9 @@ const harnessDeps = () => ({
   sleep: () => Promise.resolve(),
   systemDirectory: () => String.raw`C:\Windows\System32`,
   identityOf: async (pid) => (pid === process.pid ? 'self' : undefined),
+  // The stand-in programs of most tests are a few letters, not PE images: the guard (scripts/pe-needs.mjs) is stood in for, and the tests of the guard in the fetch
+  // ("what a program needs") put it back with `deps: { programNeeds: undefined }` and PE bytes built in the test.
+  programNeeds: async (file) => ({ program: file, unmet: [], delayed: [], unreadable: [], read: 1 }),
 });
 
 /** The result lines of a run (one per tool), without the summary and the notices. */
@@ -964,6 +968,89 @@ describe('certificate checking cannot be switched off (W3-fetch fix round 1)', (
     assert.deepEqual(server.requests, []);
     assert.equal(existsSync(platformDir()), false);
     assert.equal((await runFetch(serveGood(), { dryRun: true }, { deps: { env } })).exitCode, 0);
+  });
+});
+
+describe('what a program needs: the guard in the fetch (w3vcrt)', () => {
+  const real = { programNeeds: undefined }; // the real guard (scripts/pe-needs.mjs), over PE images built in the test
+  const alphaOf = (exe) => makeZip([{ name: 'alpha-1.0/alpha.exe', data: exe }]);
+  const manifestWith = (alpha, edit = () => undefined) => {
+    const manifest = serveGood(manifestFor({ alpha }));
+    served.set('/alpha.zip', alpha);
+    edit(manifest.platforms['win32-x64'].tools);
+    return manifest;
+  };
+
+  it('an archive tool whose program imports a DLL that is neither in the archive nor Windows\' own fails, naming the program and the DLL, and puts nothing in place', async () => {
+    const manifest = manifestWith(alphaOf(peBytes({ imports: ['kernel32.dll', 'ZZZ.dll'] })));
+    const { exitCode, results, lines } = await runFetch(manifest, { only: ['alpha'] }, { deps: real });
+    assert.equal(exitCode, 1);
+    assert.equal(results[0].status, 'failed');
+    assert.match(toolLines(lines)[0], /alpha\/alpha needs ZZZ\.dll, which is neither beside it nor among Windows' own DLLs: it would start only on a PC that happens to have it/);
+    assert.equal(existsSync(path.join(platformDir(), 'alpha')), false);
+    assert.deepEqual(readdirSync(platformDir()).filter((n) => n.startsWith('.tmp-')), []);
+  });
+
+  it('a program that is no PE image is refused with the file named (a stand-in of a few letters is not a Windows program)', async () => {
+    const manifest = manifestWith(alphaOf('ALPHA-EXE'));
+    const { results, lines } = await runFetch(manifest, { only: ['alpha'] }, { deps: real });
+    assert.equal(results[0].status, 'failed');
+    assert.match(toolLines(lines)[0], /alpha\/alpha: alpha\.exe cannot be read as a Windows program \(.*too short for a DOS header/);
+  });
+
+  it('an import that the archive itself carries beside the program is met, and the DLL is read in turn', async () => {
+    const beta = makeZip([{ name: 'beta/bin/beta.exe', data: peBytes({ imports: ['kernel32.dll', 'beta.dll'] }) }, { name: 'beta/bin/beta.dll', data: peBytes({ imports: ['KERNEL32.dll'] }) }]);
+    const manifest = serveGood(manifestFor({ beta }));
+    served.set('/beta.zip', beta);
+    const { exitCode, lines } = await runFetch(manifest, { only: ['beta'] }, { deps: real });
+    assert.equal(exitCode, 0, lines.join('\n'));
+    const worse = makeZip([{ name: 'beta/bin/beta.exe', data: peBytes({ imports: ['beta.dll'] }) }, { name: 'beta/bin/beta.dll', data: peBytes({ imports: ['msvcp140.dll'] }) }]);
+    rmSync(platformDir(), { recursive: true });
+    const again = serveGood(manifestFor({ beta: worse }));
+    served.set('/beta.zip', worse);
+    const second = await runFetch(again, { only: ['beta'] }, { deps: real });
+    assert.equal(second.exitCode, 1);
+    assert.match(toolLines(second.lines)[0], /beta\/beta needs msvcp140\.dll/);
+  });
+
+  it('an installer tool whose program imports a DLL the image does not carry is "did not unpack", with the reason, the state recorded and nothing in place', async () => {
+    const runner = fakeRun({ image: { gamma: peBytes({ imports: ['kernel32.dll', 'vcruntime140.dll'] }), nona: peBytes({ imports: ['kernel32.dll'] }) } });
+    const { exitCode, results, lines } = await runFetch(serveGood(), { only: ['gamma'] }, { runner, deps: real });
+    assert.equal(exitCode, 1);
+    assert.equal(results[0].status, 'not-unpacked');
+    assert.match(toolLines(lines)[0], /gamma\/gamma needs vcruntime140\.dll, which is neither beside it nor among Windows' own DLLs: it would start only on a PC that happens to have it/);
+    assert.equal(existsSync(path.join(platformDir(), 'gamma')), false);
+    assert.match(readFetchState(platformDir()).tools.gamma.reason, /gamma\/gamma needs vcruntime140\.dll/);
+  });
+
+  it('a program that meets its imports is fetched, with the real guard', async () => {
+    const runner = fakeRun({ image: { gamma: peBytes({ imports: ['kernel32.dll', 'api-ms-win-crt-runtime-l1-1-0.dll'] }), nona: peBytes({ imports: ['kernel32.dll'] }) } });
+    const { exitCode, lines } = await runFetch(serveGood(), { only: ['gamma'] }, { runner, deps: real });
+    assert.equal(exitCode, 0, lines.join('\n'));
+  });
+
+  it('a tool whose manifest accepts a DLL (knownNeeds) is fetched and SAYS so: the accepted gap is on the progress lines, any other gap still fails', async () => {
+    const alpha = alphaOf(peBytes({ imports: ['kernel32.dll', 'ZZZ.dll'] }));
+    const accepted = manifestWith(alpha, (tools) => { tools.alpha.knownNeeds = { files: ['zzz.dll'], note: 'the owner rules' }; });
+    const first = await runFetch(accepted, { only: ['alpha'] }, { deps: real });
+    assert.equal(first.exitCode, 0, first.lines.join('\n'));
+    assert.ok(first.progress.some((l) => /alpha\/alpha needs ZZZ\.dll, which is not beside it; the manifest accepts that \(knownNeeds\): the owner rules/.test(l)), first.progress.join('\n'));
+    rmSync(platformDir(), { recursive: true });
+    const other = alphaOf(peBytes({ imports: ['ZZZ.dll', 'other.dll'] }));
+    const second = await runFetch(manifestWith(other, (tools) => { tools.alpha.knownNeeds = { files: ['zzz.dll'], note: 'the owner rules' }; }), { only: ['alpha'] }, { deps: real });
+    assert.equal(second.exitCode, 1);
+    assert.match(toolLines(second.lines)[0], /alpha\/alpha needs other\.dll/);
+    assert.doesNotMatch(toolLines(second.lines)[0], /ZZZ/);
+  });
+
+  it('is not run off Windows (a PE image is what it reads): a stand-in program of letters is fetched on linux', async () => {
+    const alpha = makeZip([{ name: 'alpha-1.0/alpha', data: 'ALPHA' }]);
+    const manifest = manifestWith(alpha);
+    const linux = serveGood(manifestFor({ key: 'linux-x64', exe: '', alpha }));
+    served.set('/alpha.zip', alpha);
+    const { results } = await runFetch(linux, { platform: 'linux', only: ['alpha'] }, { runner: fakeRun({ platform: 'linux' }), deps: real });
+    assert.equal(results[0].status, 'fetched');
+    assert.ok(manifest);
   });
 });
 

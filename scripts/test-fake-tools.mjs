@@ -6,8 +6,12 @@ import path from 'node:path';
 
 const MSI_STATUSES = { admin: 1925, policy: 1625, other: 1603, empty: 0 };
 
-/** The fake msiexec: writes `PFiles/Gamma/bin/gamma(.exe)` (and `nona`) into TARGETDIR, or fails as `scenario` says. */
-export function fakeMsiexec(scenario, args, exe) {
+/**
+ * The fake msiexec: writes `PFiles/Gamma/bin/gamma(.exe)` (and `nona`) into TARGETDIR, or fails as `scenario` says. `image` (Task w3vcrt) shapes what it
+ * lays down: `gamma` and `nona` are the bytes of those two programs (default: a few letters, not a PE), and `extra` lists more files as `{ at, data }`, `at`
+ * being a path under TARGETDIR with forward slashes (a merge module's files land in a system-folder directory of the image, beside the product folder).
+ */
+export function fakeMsiexec(scenario, args, exe, image = {}) {
   const target = args.find((a) => a.startsWith('TARGETDIR=')).slice('TARGETDIR='.length);
   writeFileSync(args[args.indexOf('/L*V') + 1], 'msi log\n');
   if (scenario === 'timeout') return { error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), status: null, ended: true };
@@ -15,8 +19,13 @@ export function fakeMsiexec(scenario, args, exe) {
   if (scenario in MSI_STATUSES) return { status: MSI_STATUSES[scenario] };
   mkdirSync(path.join(target, 'PFiles', 'Gamma', 'bin'), { recursive: true });
   mkdirSync(path.join(target, 'PFiles', 'Gamma', 'share'), { recursive: true });
-  writeFileSync(path.join(target, 'PFiles', 'Gamma', 'bin', `gamma${exe}`), 'GAMMA');
-  if (scenario !== 'no-nona') writeFileSync(path.join(target, 'PFiles', 'Gamma', 'bin', `nona${exe}`), 'NONA');
+  writeFileSync(path.join(target, 'PFiles', 'Gamma', 'bin', `gamma${exe}`), image.gamma ?? 'GAMMA');
+  if (scenario !== 'no-nona') writeFileSync(path.join(target, 'PFiles', 'Gamma', 'bin', `nona${exe}`), image.nona ?? 'NONA');
+  for (const { at, data } of image.extra ?? []) {
+    const file = path.join(target, ...at.split('/'));
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, data);
+  }
   writeFileSync(path.join(target, 'PFiles', 'Gamma', 'share', 'data.txt'), 'data');
   writeFileSync(path.join(target, 'gamma-1.0.msi'), 'a copy of the installer, as an administrative image keeps');
   return { status: scenario === 'reboot' ? 3010 : 0 };

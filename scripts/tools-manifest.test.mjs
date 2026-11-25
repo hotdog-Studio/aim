@@ -365,3 +365,29 @@ describe("the Visual C++ runtime files Hugin's own installer carries (a Windows 
     assert.match(manifestProblems(m).join('\n'), /node\.runtime.*msi-admin/);
   });
 });
+
+describe('knownNeeds: a load-time DLL a tool still lacks, measured and left to the owner (w3vcrt found it in dnglab)', () => {
+  const mutate = (change) => {
+    const m = win();
+    change(toolsOf(m, 'win32-x64'));
+    return manifestProblems(m).join('\n');
+  };
+
+  it('names the one DLL dnglab 0.8.0 imports and its zip does not carry, with why it is accepted and what is open', () => {
+    const { knownNeeds } = toolsOf(manifest, 'win32-x64').dnglab;
+    assert.deepEqual(knownNeeds.files, ['vcruntime140.dll']);
+    assert.match(knownNeeds.note, /dnglab\.exe/);
+    assert.match(knownNeeds.note, /owner/);
+    assert.deepEqual(Object.keys(toolsOf(manifest, 'win32-x64')).filter((n) => toolsOf(manifest, 'win32-x64')[n].knownNeeds !== undefined), ['dnglab'], 'only the tool that was measured to lack one');
+  });
+
+  it('refuses an entry that is not plain: a path, another extension, nothing, no note, a pip tool', () => {
+    const bad = (change) => mutate((tools) => change(tools.dnglab));
+    assert.match(bad((t) => { t.knownNeeds.files = ['../vcruntime140.dll']; }), /knownNeeds\.files.*plain \.dll/);
+    assert.match(bad((t) => { t.knownNeeds.files = ['vcruntime140.exe']; }), /knownNeeds\.files/);
+    assert.match(bad((t) => { t.knownNeeds.files = []; }), /knownNeeds\.files is a non-empty list/);
+    assert.match(bad((t) => { delete t.knownNeeds.note; }), /knownNeeds\.note/);
+    assert.match(bad((t) => { t.knownNeeds = 'vcruntime140.dll'; }), /knownNeeds is an object/);
+    assert.match(mutate((tools) => { tools.ascmhl.knownNeeds = { files: ['x.dll'], note: 'x' }; }), /ascmhl\.knownNeeds.*zip or msi-admin/);
+  });
+});

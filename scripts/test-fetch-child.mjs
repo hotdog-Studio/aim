@@ -28,6 +28,7 @@ await fetchTools(
     identityOf: (pid) => Promise.resolve(pid === process.pid ? 'child' : undefined),
     now: () => Date.now(),
     sleep: () => Promise.resolve(),
+    programNeeds: (file) => Promise.resolve({ program: file, unmet: [], delayed: [], unreadable: [], read: 1 }), // the stand-in programs are not PE images
     env: { PATH: input.pyDir ?? '' },
     log: () => undefined,
     progress: () => undefined,

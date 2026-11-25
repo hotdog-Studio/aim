@@ -56,7 +56,7 @@ describe('the stage (a fake world)', () => {
   const GOOD = probesFor(PINS).map(({ name }) => ({ name, ok: true, problem: undefined }));
 
   /** A world where `results` are what the tools check finds, vitest ends with `vitest`, and the report check with `check`. */
-  function world({ platform = 'win32', results = GOOD, vitest = 0, check = 0, report = true } = {}) {
+  function world({ platform = 'win32', results = GOOD, vitest = 0, check = 0, report = true, needs = 0 } = {}) {
     const calls = [];
     const out = [];
     const errs = [];
@@ -68,6 +68,10 @@ describe('the stage (a fake world)', () => {
         platform,
         deployText,
         suites: LANE_SUITES,
+        checkNeeds: async () => {
+          calls.push('needs');
+          return needs;
+        },
         checkTools: async () => {
           calls.push('tools');
           return { results, where: new Map(results.map((r) => [r.name, `C:\\tools\\${r.name}.exe`])) };
@@ -97,18 +101,30 @@ describe('the stage (a fake world)', () => {
     }
   });
 
-  it('asks the tools first, then removes the old report, runs every lane suite on the host, then judges the report with the Windows list', async () => {
+  it('asks what the programs need first (tools:pe-needs), then the tools, then removes the old report, runs every lane suite on the host, then judges the report with the Windows list', async () => {
     const w = world();
     assert.equal(await runNativeLane(w.deps), 0);
-    assert.equal(w.calls[0], 'tools');
-    assert.equal(w.calls[1], 'remove');
-    const [kind, args, env] = w.calls[2];
+    assert.equal(w.calls[0], 'needs');
+    assert.equal(w.calls[1], 'tools');
+    assert.equal(w.calls[2], 'remove');
+    const [kind, args, env] = w.calls[3];
     assert.equal(kind, 'vitest');
     assert.deepEqual(args, vitestArgs(LANE_SUITES));
     assert.deepEqual(env, LANE_RUN_ENV, 'the lane is the one run of the worker project whose lane suites start the fetched tools (apps/worker/test/hermetic-tools.ts)');
-    assert.deepEqual(w.calls[3], ['check', REPORT, []]);
+    assert.deepEqual(w.calls[4], ['check', REPORT, []]);
     assert.equal(w.errs.length, 0);
     assert.match(w.out.join('\n'), /preflight:lane:native PASSED/);
+  });
+
+  it('stops at once when a program would start only on a PC that happens to have its DLLs (tools:pe-needs failed): no tool is asked, no suite runs, and the failure says what to do', async () => {
+    const w = world({ needs: 1 });
+    assert.equal(await runNativeLane(w.deps), 1);
+    assert.deepEqual(w.calls, ['needs']);
+    assert.equal(w.errs.length, 1);
+    assert.match(w.errs[0], /would start only on a PC that happens to have the DLLs named above/);
+    assert.match(w.errs[0], /corepack pnpm tools:pe-needs/);
+    assert.match(w.errs[0], /corepack pnpm tools:fetch/);
+    assert.match(w.out.join('\n'), /preflight:lane:native FAILED with exit 1/);
   });
 
   it('runs vitest on the worker project with the lane suites, the junit reporter and no pass-with-no-tests', () => {
@@ -124,7 +140,7 @@ describe('the stage (a fake world)', () => {
   it('stops at once, with ONE message naming every missing tool and its line of docs/deploy.md, and runs no suite', async () => {
     const w = world({ results: [...GOOD.filter((r) => !['ffmpeg', 'ffprobe', 'rclone'].includes(r.name)), ...BAD] });
     assert.equal(await runNativeLane(w.deps), 1);
-    assert.deepEqual(w.calls, ['tools']);
+    assert.deepEqual(w.calls, ['needs', 'tools']);
     assert.equal(w.errs.length, 1, 'one message, not one per tool');
     const message = w.errs[0];
     for (const bad of BAD) assert.ok(message.includes(bad.name), `${bad.name} is not named`);
@@ -582,6 +598,7 @@ describe("Hugin's installer did not unpack (a supported state: the gate skips Hu
       platform: 'win32',
       deployText,
       suites: LANE_SUITES,
+      checkNeeds: async () => 0,
       checkTools: async () => ({ results, where: new Map() }),
       removeReport: async () => undefined,
       runVitest: async () => 0,

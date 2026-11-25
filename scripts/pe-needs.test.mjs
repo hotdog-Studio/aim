@@ -1,0 +1,407 @@
+// Tests for scripts/pe-needs.mjs (Task w3vcrt): the reader of a PE image's import tables and the guard that says which DLLs a Windows program needs that are
+// neither beside it nor Windows' own. Every PE here is made of bytes built in the test (scripts/test-pe.mjs): no program is downloaded and no real folder of
+// tools is an input. Run with `corepack pnpm test:scripts`.
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import {
+  acceptedLine, bufferSource, checkToolsFolder, describeNeeds, importsOf, isWindowsOwn, machineOf, main, meets, PeError, programFile, programNeeds, readHeaders, toolNeeds, toolNeedsMessage, WINDOWS_OWN, withFileSource,
+} from './pe-needs.mjs';
+import { buildPe, peBytes } from './test-pe.mjs';
+import { MARKER } from './tools-manifest.mjs';
+
+const ROOT = path.join(import.meta.dirname, '..');
+const imported = (options) => importsOf(bufferSource(peBytes(options)));
+
+describe('the reader of a PE image', () => {
+  it('reads the load-time and the delay-load imports of a PE32+ (x64) image apart, with its machine and bitness', async () => {
+    const found = await imported({ imports: ['KERNEL32.dll', 'VCRUNTIME140.dll'], delayImports: ['comdlg32.dll'] });
+    assert.deepEqual(found, { machine: 'x64', bits: 64, imports: ['KERNEL32.dll', 'VCRUNTIME140.dll'], delayImports: ['comdlg32.dll'] });
+  });
+
+  it('reads a PE32 (x86) image too, and an arm64 one', async () => {
+    assert.deepEqual(await imported({ machine: 'x86', imports: ['msvcrt.dll'], delayImports: ['ole32.dll'] }), { machine: 'x86', bits: 32, imports: ['msvcrt.dll'], delayImports: ['ole32.dll'] });
+    assert.equal((await imported({ machine: 'arm64' })).machine, 'arm64');
+    assert.equal(await machineOf(bufferSource(peBytes({ machine: 'x86' }))), 'x86');
+  });
+
+  it('reads a delay import whose name field is a virtual address (no RVA bit), and none for an image with no import table', async () => {
+    const built = buildPe({ machine: 'x86', delayImports: ['ole32.dll'] });
+    const at = built.layout.delaysAt;
+    built.bytes.writeUInt32LE(0, at); // attributes: bit 0 clear, the name is a virtual address (the image base of the stand-in is 0x400000)
+    built.bytes.writeUInt32LE(0x400000 + built.bytes.readUInt32LE(at + 4), at + 4);
+    assert.deepEqual((await importsOf(bufferSource(built.bytes))).delayImports, ['ole32.dll']);
+    assert.deepEqual(await imported({}), { machine: 'x64', bits: 64, imports: [], delayImports: [] });
+  });
+
+  it('names a DLL once, whatever the case it is imported in', async () => {
+    assert.deepEqual((await imported({ imports: ['a.dll', 'A.DLL', 'b.dll'] })).imports, ['a.dll', 'b.dll']);
+  });
+
+  describe('refuses what is not a PE image, or lies about itself, with a PeError and never a crash', () => {
+    /** The message of the PeError that `importsOf` throws for `bytes` (a failed assertion when it throws anything else, or nothing). */
+    const refusal = async (bytes) => {
+      try {
+        await importsOf(bufferSource(bytes));
+      } catch (e) {
+        assert.ok(e instanceof PeError, `not a PeError: ${e}`);
+        return e.message;
+      }
+      return 'it was not refused';
+    };
+    const good = () => buildPe({ imports: ['kernel32.dll', 'vcruntime140.dll'], delayImports: ['ole32.dll'] });
+
+    it('a file too short for a DOS header, and an empty one', async () => {
+      assert.match(await refusal(Buffer.alloc(0)), /too short for a DOS header/);
+      assert.match(await refusal(peBytes({}).subarray(0, 63)), /too short for a DOS header/);
+    });
+
+    it('a file that is not MZ, or has no PE signature, or points its PE header outside itself', async () => {
+      const text = Buffer.from('this is a text file, not a program. '.repeat(4));
+      assert.match(await refusal(text), /does not start with MZ/);
+      const noSignature = good();
+      noSignature.bytes.write('XX', noSignature.layout.peAt, 'latin1');
+      assert.match(await refusal(noSignature.bytes), /no PE signature/);
+      const far = good();
+      far.bytes.writeUInt32LE(0x7fffff00, 0x3c);
+      assert.match(await refusal(far.bytes), /outside a file/);
+      const low = good();
+      low.bytes.writeUInt32LE(8, 0x3c);
+      assert.match(await refusal(low.bytes), /outside a file/);
+    });
+
+    it('truncated headers: cut inside the COFF header, the optional header, the section table', async () => {
+      const { bytes, layout } = good();
+      assert.match(await refusal(bytes.subarray(0, layout.peAt + 10)), /outside a file/);
+      assert.match(await refusal(bytes.subarray(0, layout.optionalAt + 40)), /points outside the file/);
+      assert.match(await refusal(bytes.subarray(0, layout.sectionHeaderAt + 10)), /points outside the file/);
+    });
+
+    it('an optional header of another magic, one that is too short, and a section count that cannot be true', async () => {
+      const magic = good();
+      magic.bytes.writeUInt16LE(0x107, magic.layout.optionalAt);
+      assert.match(await refusal(magic.bytes), /neither PE32 nor PE32\+/);
+      const short = good();
+      short.bytes.writeUInt16LE(40, short.layout.peAt + 20);
+      assert.match(await refusal(short.bytes), /optional header is too short/);
+      const sections = good();
+      sections.bytes.writeUInt16LE(5000, sections.layout.peAt + 6);
+      assert.match(await refusal(sections.bytes), /5000 sections/);
+      const directories = good();
+      directories.bytes.writeUInt16LE(130, directories.layout.peAt + 20);
+      assert.match(await refusal(directories.bytes), /does not hold the data directories/);
+    });
+
+    it('an import table that points outside the file, or into no section, or whose entries run off the end', async () => {
+      const nowhere = good();
+      nowhere.bytes.writeUInt32LE(0x900000, nowhere.layout.importDirectoryAt);
+      assert.match(await refusal(nowhere.bytes), /is in no section/);
+      const offEnd = good();
+      offEnd.bytes.writeUInt32LE(offEnd.layout.rva(offEnd.bytes.length - 8), offEnd.layout.importDirectoryAt);
+      assert.match(await refusal(offEnd.bytes), /points outside the file/);
+      const delay = good();
+      delay.bytes.writeUInt32LE(0x900000, delay.layout.delayDirectoryAt);
+      assert.match(await refusal(delay.bytes), /is in no section/);
+    });
+
+    it('a section whose raw data lies about where it is', async () => {
+      const lies = good();
+      lies.bytes.writeUInt32LE(lies.bytes.length + 0x1000, lies.layout.sectionHeaderAt + 20);
+      assert.match(await refusal(lies.bytes), /points outside the file/);
+    });
+
+    it('a name with no terminator (the file ends in the middle of it, or 260 bytes pass), an empty name, one with a control character', async () => {
+      const endless = good();
+      const from = endless.layout.nameAt('kernel32.dll');
+      endless.bytes.fill(0x41, from);
+      assert.match(await refusal(endless.bytes), /no terminator within 260 bytes/);
+      const long = buildPe({ imports: ['x'.repeat(300)] });
+      assert.match(await refusal(long.bytes), /no terminator within 260 bytes/);
+      const empty = good();
+      empty.bytes[empty.layout.nameAt('kernel32.dll')] = 0;
+      assert.match(await refusal(empty.bytes), /is empty/);
+      const control = good();
+      control.bytes[control.layout.nameAt('kernel32.dll')] = 7;
+      assert.match(await refusal(control.bytes), /control character/);
+    });
+
+    it('an entry that has fields but no name, and a table that never ends', async () => {
+      const unnamed = good();
+      unnamed.bytes.writeUInt32LE(0, unnamed.layout.importsAt + 12);
+      unnamed.bytes.writeUInt32LE(1, unnamed.layout.importsAt + 4);
+      assert.match(await refusal(unnamed.bytes), /entry of its import table has no name/);
+      const many = Array.from({ length: 1100 }, (_, i) => `d${i}.dll`);
+      assert.match(await refusal(buildPe({ imports: many }).bytes), /no terminator within 1024 entries/);
+    });
+
+    it('bufferSource never reads outside its buffer', async () => {
+      const source = bufferSource(Buffer.alloc(10));
+      await assert.rejects(source.read(5, 10), PeError);
+      await assert.rejects(source.read(-1, 2), PeError);
+      await assert.rejects(source.read(0, 5 * 1024 * 1024), PeError);
+      assert.equal((await source.read(10, 0)).length, 0);
+    });
+
+    it('readHeaders says the sections it read', async () => {
+      const headers = await readHeaders(bufferSource(good().bytes));
+      assert.equal(headers.sections.length, 1);
+      assert.equal(headers.bits, 64);
+    });
+  });
+
+  describe('from a file', () => {
+    let dir;
+    beforeEach(() => {
+      dir = mkdtempSync(path.join(tmpdir(), 'aim-pe-test-'));
+    });
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    it('reads with positional reads and closes the file; a file cut short is a PeError, not a crash', async () => {
+      const file = path.join(dir, 'a.exe');
+      writeFileSync(file, peBytes({ imports: ['kernel32.dll'] }));
+      assert.deepEqual((await withFileSource(file, importsOf)).imports, ['kernel32.dll']);
+      writeFileSync(file, peBytes({ imports: ['kernel32.dll'] }).subarray(0, 0x180));
+      await assert.rejects(withFileSource(file, importsOf), PeError);
+      writeFileSync(file, '');
+      await assert.rejects(withFileSource(file, importsOf), PeError);
+    });
+  });
+});
+
+describe("Windows' own DLLs", () => {
+  it("accepts the api-ms-win and ext-ms sets and the measured list, in any case, and nothing else", () => {
+    for (const name of ['api-ms-win-crt-runtime-l1-1-0.dll', 'API-MS-WIN-CORE-FILE-L1-1-0.DLL', 'ext-ms-win-ntuser-window-l1-1-0.dll', 'KERNEL32.dll', 'Ws2_32.dll', 'winspool.drv', 'msvcrt.dll', 'bcryptprimitives.dll']) {
+      assert.equal(isWindowsOwn(name), true, name);
+    }
+    for (const name of ['vcruntime140.dll', 'zlib1.dll', 'libpng16.dll', 'msvcr100.dll', 'ucrtbase.dll', 'kernel32.exe', '']) assert.equal(isWindowsOwn(name), false, name);
+    assert.equal(WINDOWS_OWN.size, 34, 'the 34 names measured on a fresh Windows 11');
+  });
+
+  it("never takes a name of Microsoft's redistributable families as Windows' own, whatever the list says", () => {
+    const names = ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'vcomp140.dll', 'concrt140.dll', 'vccorlib140.dll', 'mfc140u.dll', 'atl140.dll', 'MSVCP140.DLL'];
+    try {
+      for (const name of names) WINDOWS_OWN.add(name.toLowerCase());
+      for (const name of names) assert.equal(isWindowsOwn(name), false, name);
+    } finally {
+      for (const name of names) WINDOWS_OWN.delete(name.toLowerCase());
+    }
+    assert.equal(WINDOWS_OWN.size, 34);
+  });
+});
+
+describe('the guard: what a program needs', () => {
+  let dir;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'aim-pe-needs-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const put = (name, options) => {
+    writeFileSync(path.join(dir, name), peBytes(options));
+    return path.join(dir, name);
+  };
+
+  it("passes a program that imports only Windows' own DLLs (any case)", async () => {
+    const result = await programNeeds(put('a.exe', { imports: ['KERNEL32.dll', 'api-ms-win-crt-heap-l1-1-0.dll', 'WS2_32.dll'] }));
+    assert.deepEqual(result.unmet, []);
+    assert.equal(meets(result), true);
+    assert.equal(result.read, 1);
+  });
+
+  it('names a load-time import that is neither beside it nor Windows\' own, once, with who imports it', async () => {
+    const result = await programNeeds(put('a.exe', { imports: ['kernel32.dll', 'VCRUNTIME140.dll', 'msvcp140.dll'] }));
+    assert.deepEqual(result.unmet, [{ dll: 'msvcp140.dll', neededBy: ['a.exe'] }, { dll: 'VCRUNTIME140.dll', neededBy: ['a.exe'] }]);
+    assert.equal(meets(result), false);
+    assert.match(describeNeeds(result), /^a\.exe needs msvcp140\.dll, VCRUNTIME140\.dll, which are neither beside it nor among Windows' own DLLs: it would start only on a PC that happens to have them$/);
+    assert.match(describeNeeds(result, 'hugin/enfuse'), /^hugin\/enfuse needs /);
+  });
+
+  it('a DLL beside the program (any case of its name) meets the import, and is read in turn: what it needs counts too', async () => {
+    put('b.dll', { imports: ['kernel32.dll', 'msvcp140.dll', 'vcomp140.dll'] });
+    const result = await programNeeds(put('a.exe', { imports: ['B.DLL'] }));
+    assert.deepEqual(result.unmet.map((u) => [u.dll, u.neededBy]), [['msvcp140.dll', ['b.dll']], ['vcomp140.dll', ['b.dll']]]);
+    assert.equal(result.read, 2);
+    put('msvcp140.dll', { imports: ['kernel32.dll'] });
+    put('vcomp140.dll', { imports: [] });
+    const now = await programNeeds(path.join(dir, 'a.exe'));
+    assert.deepEqual(now.unmet, []);
+    assert.equal(now.read, 4);
+  });
+
+  it('two DLLs that import each other end the walk, each read once', async () => {
+    put('x.dll', { imports: ['y.dll', 'kernel32.dll'] });
+    put('y.dll', { imports: ['x.dll', 'a.exe', 'kernel32.dll'] });
+    const result = await programNeeds(put('a.exe', { imports: ['x.dll'] }));
+    assert.deepEqual(result.unmet, []);
+    assert.equal(result.read, 3);
+  });
+
+  it('a delay-load import that is nowhere is reported apart: it is not a load failure', async () => {
+    const result = await programNeeds(put('a.exe', { imports: ['kernel32.dll'], delayImports: ['vcruntime140_1.dll', 'ole32.dll'] }));
+    assert.deepEqual(result.unmet, []);
+    assert.deepEqual(result.delayed, ['vcruntime140_1.dll']);
+    assert.equal(meets(result), true);
+  });
+
+  it('a folder or a file that is no PE is not a DLL that meets the need: the first is unmet, the second unreadable and said', async () => {
+    mkdirSync(path.join(dir, 'msvcp140.dll'));
+    writeFileSync(path.join(dir, 'broken.dll'), 'MZ, but not really');
+    const result = await programNeeds(put('a.exe', { imports: ['msvcp140.dll', 'broken.dll'] }));
+    assert.deepEqual(result.unmet.map((u) => u.dll), ['msvcp140.dll']);
+    assert.equal(result.unreadable.length, 1);
+    assert.equal(result.unreadable[0].file, 'broken.dll');
+    assert.match(result.unreadable[0].reason, /too short for a DOS header/);
+    assert.equal(meets(result), false);
+    assert.match(describeNeeds(result), /broken\.dll cannot be read as a Windows program \(.*too short/);
+  });
+
+  it('a program that is not a PE, or is not there, is unreadable and says so', async () => {
+    writeFileSync(path.join(dir, 'text.exe'), 'GAMMA');
+    const garbled = await programNeeds(path.join(dir, 'text.exe'));
+    assert.equal(garbled.unreadable[0].file, 'text.exe');
+    assert.equal(meets(garbled), false);
+    const missing = await programNeeds(path.join(dir, 'gone.exe'));
+    assert.match(missing.unreadable[0].reason, /cannot be read \(ENOENT\)/);
+  });
+
+  it('toolNeeds checks each program of provides and alsoChecks that is found in the folder or its bin, and names the failing ones', async () => {
+    mkdirSync(path.join(dir, 'bin'));
+    writeFileSync(path.join(dir, 'bin', 'one.exe'), peBytes({ imports: ['kernel32.dll'] }));
+    writeFileSync(path.join(dir, 'bin', 'two.exe'), peBytes({ imports: ['vcruntime140.dll'] }));
+    writeFileSync(path.join(dir, 'three.exe'), peBytes({ imports: ['msvcp140.dll'] }));
+    const tool = { provides: ['one', 'two'], alsoChecks: ['three', 'absent'] };
+    assert.equal(programFile(dir, 'one'), path.join(dir, 'bin', 'one.exe'));
+    assert.equal(programFile(dir, 'three'), path.join(dir, 'three.exe'));
+    assert.equal(programFile(dir, 'absent'), undefined);
+    const { failing, accepted } = await toolNeeds(dir, tool);
+    assert.deepEqual(accepted, []);
+    assert.deepEqual(failing.map((f) => f.name), ['two', 'three']);
+    assert.match(toolNeedsMessage('gamma', failing), /^gamma\/two needs vcruntime140\.dll, which is neither beside it nor among Windows' own DLLs: it would start only on a PC that happens to have it; gamma\/three needs msvcp140\.dll/);
+  });
+});
+
+describe("a gap the manifest accepts (knownNeeds) is said, never silent, and only that DLL is accepted", () => {
+  let dir;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'aim-pe-known-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('moves the accepted DLL (any case) from failing to accepted, keeps any other unmet one failing', async () => {
+    writeFileSync(path.join(dir, 'one.exe'), peBytes({ imports: ['kernel32.dll', 'VCRUNTIME140.dll'] }));
+    writeFileSync(path.join(dir, 'two.exe'), peBytes({ imports: ['VCRUNTIME140.dll', 'msvcp140.dll'] }));
+    const tool = { provides: ['one', 'two'], knownNeeds: { files: ['vcruntime140.dll'], note: 'the owner rules' } };
+    const { failing, accepted } = await toolNeeds(dir, tool);
+    assert.deepEqual(accepted, [{ name: 'one', dlls: ['VCRUNTIME140.dll'] }, { name: 'two', dlls: ['VCRUNTIME140.dll'] }]);
+    assert.deepEqual(failing.map((f) => [f.name, f.result.unmet.map((u) => u.dll)]), [['two', ['msvcp140.dll']]]);
+    assert.match(acceptedLine('t', accepted, tool), /^t: t\/one needs VCRUNTIME140\.dll; t\/two needs VCRUNTIME140\.dll, which is not beside it; the manifest accepts that \(knownNeeds\): the owner rules$/);
+  });
+
+  it('the folder check prints an ACCEPTED line (and no ok line) for a tool whose only gap is accepted, and still exits 0', async () => {
+    mkdirSync(path.join(dir, 'dng'));
+    writeFileSync(path.join(dir, 'dng', 'dng.exe'), peBytes({ imports: ['VCRUNTIME140.dll'] }));
+    writeFileSync(path.join(dir, 'dng', MARKER), '{}');
+    const manifest = { schema: 1, platforms: { 'win32-x64': { tools: { dng: { kind: 'zip', provides: ['dng'], knownNeeds: { files: ['vcruntime140.dll'], note: 'the owner rules' } } } } } };
+    const out = [];
+    const code = await main([`--dir=${dir}`], { log: (l) => out.push(l), err: (l) => out.push(l), platform: 'win32', arch: 'x64', manifest });
+    assert.equal(code, 0, out.join('\n'));
+    assert.match(out[0], /^ACCEPTED +dng: dng\/dng needs VCRUNTIME140\.dll/);
+    assert.ok(!out.some((l) => /^ok /.test(l)), out.join('\n'));
+  });
+});
+
+describe('the command over a tools folder already in place', () => {
+  let dir;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'aim-pe-folder-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const entry = (provides, own = {}) => ({ kind: 'zip', provides, ...own });
+  const manifest = {
+    schema: 1,
+    platforms: {
+      'win32-x64': {
+        tools: { fine: entry(['fine']), hugin: entry(['enfuse', 'align'], { kind: 'msi-admin', alsoChecks: ['nona'] }), absent: entry(['absent']), pip: entry(['pip'], { kind: 'pip-venv' }) },
+        node: entry(['node']),
+      },
+    },
+  };
+  const lay = (relative, options, marker = true) => {
+    const file = path.join(dir, ...relative.split('/'));
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, peBytes(options));
+    if (marker) writeFileSync(path.join(dir, relative.split('/')[0], MARKER), '{}');
+  };
+  const run = async (argv, over = {}) => {
+    const out = [];
+    const err = [];
+    const code = await main(argv, { log: (l) => out.push(l), err: (l) => err.push(l), platform: 'win32', arch: 'x64', manifest, ...over });
+    return { code, out, err };
+  };
+
+  it('prints one line per tool (ok, NEEDS, not in place), covers Node, skips a pip tool, and exits 1 when one tool fails', async () => {
+    lay('fine/fine.exe', { imports: ['kernel32.dll'] });
+    lay('hugin/bin/enfuse.exe', { imports: ['kernel32.dll', 'vcruntime140.dll'] });
+    lay('hugin/bin/align.exe', { imports: ['msvcp140.dll', 'vcruntime140.dll'] });
+    lay('hugin/bin/nona.exe', { imports: ['kernel32.dll'] }, false);
+    lay('node/node.exe', { imports: ['advapi32.dll'] });
+    const { code, out, err } = await run([`--dir=${dir}`]);
+    assert.equal(code, 1, out.join('\n'));
+    assert.ok(out.some((l) => /^ok +fine: fine meet their imports$/.test(l)), out.join('\n'));
+    assert.ok(out.some((l) => /^ok +node: node meet their imports$/.test(l)), out.join('\n'));
+    assert.ok(out.some((l) => /^NEEDS +hugin\/enfuse needs vcruntime140\.dll, which is neither/.test(l)), out.join('\n'));
+    assert.ok(out.some((l) => /^NEEDS +hugin\/align needs msvcp140\.dll, vcruntime140\.dll, which are neither/.test(l)), out.join('\n'));
+    assert.ok(out.some((l) => /^not in place +absent: /.test(l)), out.join('\n'));
+    assert.ok(!out.some((l) => /pip/.test(l)), 'a pip environment holds launchers, not programs of its own');
+    assert.match(err.join('\n'), /1 of 3 tools hold a program that would start only on a PC that happens to have the DLLs named above.*tools:fetch --only=<tool>/s);
+  });
+
+  it('exits 0 when every program found meets its imports', async () => {
+    lay('fine/fine.exe', { imports: ['kernel32.dll'] });
+    const { code, out, err } = await run([`--dir=${dir}`]);
+    assert.equal(code, 0);
+    assert.equal(err.length, 0);
+    assert.match(out.at(-1), /tools:pe-needs: 1 tools in .* meet their imports/);
+  });
+
+  it('is not a Windows check elsewhere, says so when there is no folder, and refuses an unknown or empty option', async () => {
+    assert.equal((await run([`--dir=${dir}`], { platform: 'linux' })).code, 0);
+    const none = await run([`--dir=${path.join(dir, 'nowhere')}`]);
+    assert.equal(none.code, 0);
+    assert.match(none.out[0], /no tools folder .*nothing to check/);
+    const bad = await run(['--dir=']);
+    assert.equal(bad.code, 2);
+    assert.match(bad.err[0], /unknown or incomplete option --dir=/);
+    assert.equal((await run(['--all'])).code, 2);
+  });
+
+  it('checkToolsFolder takes its check as a seam', async () => {
+    lay('fine/fine.exe', { imports: ['kernel32.dll'] });
+    const seen = [];
+    const { checked } = await checkToolsFolder(dir, manifest, 'win32-x64', async (file) => {
+      seen.push(path.basename(file));
+      return { program: file, unmet: [], unreadable: [], delayed: [], read: 1 };
+    });
+    assert.deepEqual(seen, ['fine.exe']);
+    assert.equal(checked, 1);
+  });
+});
+
+describe('the repository wiring', () => {
+  const scripts = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts;
+  it('has the command, as a script that is not part of any other', () => {
+    assert.equal(scripts['tools:pe-needs'], 'node scripts/pe-needs.mjs');
+  });
+
+  it('is run by preflight:lane:native, on the real file, before it asks the tools', () => {
+    const text = readFileSync(path.join(ROOT, 'scripts', 'preflight-lane-native.mjs'), 'utf8');
+    assert.match(text, /checkNeeds: \(\) => runHere\(process\.execPath, \[path\.join\(ROOT, 'scripts', 'pe-needs\.mjs'\)\]\)/);
+    assert.ok(text.indexOf('await deps.checkNeeds()') < text.indexOf('await deps.checkTools()'));
+  });
+
+  it('is not part of tools:fetch, build or test: the fetch calls the guard itself, and no other script runs the command', () => {
+    for (const [name, line] of Object.entries(scripts)) assert.ok(name === 'tools:pe-needs' || !line.includes('pe-needs'), `${name} runs the guard`);
+  });
+});

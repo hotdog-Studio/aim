@@ -109,6 +109,10 @@
           "size": 4418483,
           "maxBytes": 8388608,
           "files": [{ "find": "dnglab.exe", "to": "dnglab.exe", "beside": true }],
+          "knownNeeds": {
+            "files": ["vcruntime140.dll"],
+            "note": "scripts/pe-needs.mjs reads dnglab.exe (0.8.0) as importing VCRUNTIME140.dll at load time, and the zip carries only dnglab.exe, so on a PC with no Visual C++ runtime it does not start (0xC0000135), as Hugin's programs did on the agent in Jenkins build 13; it ran there because some other program's folder on PATH holds a vcruntime140.dll. Nobody has ruled on it: the owner decides whether the fetch keeps a runtime for dnglab as well (the Hugin installer's x64 file is the one candidate) or the app tells a user to install Microsoft's runtime. Until then the guard accepts exactly this one DLL and says so on every run."
+          },
           "limits": { "maxEntries": 200, "maxUnpackedBytes": 134217728 },
           "ships": true,
           "licence": "LGPL-2.1",

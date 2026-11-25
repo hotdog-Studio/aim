@@ -6,7 +6,10 @@
 //   corepack pnpm preflight:lane:native
 //
 // What makes it a gate and not a skip, as the Linux lane is (R534):
-//   1. every tool is asked first (scripts/assert-lane-tools.mjs --host): found the way the product finds it (the worker's resolver: the
+//   0. what the bundled programs need is read first (scripts/pe-needs.mjs, `corepack pnpm tools:pe-needs`): a program whose DLLs are neither beside it nor
+//      Windows' own would start only on a PC that happens to have them (Jenkins build 13: Hugin on a fresh Windows 11, 0xC0000135), and a PC that has them
+//      (this one) cannot tell. It fails the stage at once, naming the program and the DLLs;
+//   1. every tool is asked next (scripts/assert-lane-tools.mjs --host): found the way the product finds it (the worker's resolver: the
 //      tools folder, then PATH, never a .cmd) and held to the Dockerfile's pins. A tool that is missing or wrong fails the stage AT ONCE
 //      with ONE message naming every such tool and the line of docs/deploy.md to follow; no suite starts;
 //   2. the suites run on the worker project with the junit reporter, and with `LANE_RUN_ENV` set: the lane is the one run of the worker project in which a
@@ -62,7 +65,7 @@ export function missingToolsMessage(bad, deployText, total) {
 
 /**
  * The stage. `deps`: `platform`, `deployText`, `suites`; `checkTools()` resolving with `{ results, where }`; `removeReport(file)`;
- * `runVitest(args, env)` (`env`: what the run adds to its environment, `LANE_RUN_ENV`) and `checkReport(file, extraArgs)` resolving with exit codes; `reportExists(file)`; `log(line)` and `err(line)`. Resolves with
+ * `checkNeeds()` resolving with the exit code of `tools:pe-needs` (it prints its own lines), `runVitest(args, env)` (`env`: what the run adds to its environment, `LANE_RUN_ENV`) and `checkReport(file, extraArgs)` resolving with exit codes; `reportExists(file)`; `log(line)` and `err(line)`. Resolves with
  * the exit code.
  */
 export async function runNativeLane(deps) {
@@ -70,6 +73,11 @@ export async function runNativeLane(deps) {
   if (deps.platform !== 'win32') {
     log('preflight:lane:native: not Windows, nothing to do (the real-tool lane of the Linux image is `corepack pnpm preflight:lane`)');
     return 0;
+  }
+  if ((await deps.checkNeeds()) !== 0) {
+    err('preflight:lane:native: a bundled program would start only on a PC that happens to have the DLLs named above (corepack pnpm tools:pe-needs says which, from the import tables of the fetched programs). Delete the folder of that tool under the tools folder and fetch it again with corepack pnpm tools:fetch --only=<tool>, then run this again.');
+    log('preflight:lane:native FAILED with exit 1');
+    return 1;
   }
   const { results, where } = await deps.checkTools();
   const bad = results.filter((r) => !r.ok);
@@ -115,6 +123,7 @@ async function main() {
     platform: process.platform,
     deployText: await readFile(path.join(ROOT, 'docs', 'deploy.md'), 'utf8'),
     suites: LANE_SUITES,
+    checkNeeds: () => runHere(process.execPath, [path.join(ROOT, 'scripts', 'pe-needs.mjs')]),
     checkTools: async () => checkToolsOnHost(probesForHost(pinsOf(dockerfile, requirements), process.platform), await hostDeps()),
     removeReport: (file) => rm(path.join(ROOT, file), { force: true }),
     runVitest: (args, env) => runHere(process.execPath, [path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs'), ...args], env),

@@ -42,6 +42,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL, URL } from 'node:url';
+import { acceptedLine, programNeeds, programsOf, toolNeeds, toolNeedsMessage } from './pe-needs.mjs';
 import { downloadFile, hashFile, loadVerified } from './tools-download.mjs';
 import { loadManifest, manifestProblems, MARKER, NODE_NAME, nodeOf, platformKey, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 import { createdAt, readWindows } from './test-processes.mjs';
@@ -313,9 +314,6 @@ async function obtainArchive({ name, tool, tmp, from, deps, manifest }) {
 
 const markerOf = (name, tool, archive, files, at) => ({ schema: 1, tool: name, version: tool.version, kind: tool.kind, sha256: tool.sha256, sourceUrl: tool.url, archiveBytes: archive.bytes, fetchedAt: at, files });
 
-/** The programs the command checks after an unpack: what the tool provides, and what only has to be there (`alsoChecks`). */
-const programsOf = (tool) => [...tool.provides, ...(tool.alsoChecks ?? [])];
-
 /** Unpacks the verified bytes of `tool` into `stage`: a zip by its manifest, an MSI through Windows' installer. Returns `{ files }` or `{ failure }` for an MSI that did not unpack. */
 async function unpackInto(ctx, archive, tmp, stage) {
   const { name, tool, deps, platform } = ctx;
@@ -326,6 +324,19 @@ async function unpackInto(ctx, archive, tmp, stage) {
   if (!msi.ok) return { failure: msi };
   await renameInto(msi.root, stage, deps.sleep);
   return { files: [{ to: '.', size: (await measureTree(stage, tool.limits)).bytes }] };
+}
+
+/**
+ * What the unpacked programs need (scripts/pe-needs.mjs): each program of the tool must find every load-time DLL beside itself or among Windows' own, never
+ * "wherever this PC happens to have it" (Jenkins build 13: Hugin on a fresh Windows 11). Returns the sentence that says what is missing, or undefined when
+ * nothing is. Windows programs only; a gap the manifest accepts (`knownNeeds`) is said on the progress lines and is not a failure.
+ */
+async function programGap(ctx, stage) {
+  const { name, tool, deps, platform } = ctx;
+  if (platform !== 'win32') return undefined;
+  const { failing, accepted } = await toolNeeds(stage, tool, deps.programNeeds ?? programNeeds);
+  if (accepted.length > 0) deps.progress(acceptedLine(name, accepted, tool));
+  return failing.length === 0 ? undefined : toolNeedsMessage(name, failing);
 }
 
 async function fetchArchive(ctx) {
@@ -342,6 +353,11 @@ async function fetchArchive(ctx) {
     if (missing.length > 0) {
       if (tool.kind === 'msi-admin') return await recordNotUnpacked(ctx, name, tool, { reason: `the unpacked installer lacks ${missing.join(', ')}` }, platformDir);
       throw new Error(`the archive was unpacked but ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not among the files; the manifest and the archive disagree`);
+    }
+    const gap = await programGap(ctx, stage);
+    if (gap !== undefined) {
+      if (tool.kind === 'msi-admin') return await recordNotUnpacked(ctx, name, tool, { reason: gap }, platformDir);
+      throw new Error(`the archive was unpacked but ${gap}`);
     }
     await writeJson(path.join(stage, MARKER), markerOf(name, tool, archive, unpacked.files, new Date(deps.now()).toISOString()));
     await at(deps, name, 'beforeRename', {});

@@ -198,11 +198,28 @@ function runtimeProblems(label, entry) {
   return problems;
 }
 
+/**
+ * `knownNeeds` of an archive or installer tool: load-time DLLs that a program of it imports and that neither the tool nor Windows carries, found by
+ * `scripts/pe-needs.mjs` and left to the owner. The guard still says them on every run (an `ACCEPTED` line) and fails on any other unmet DLL; delete the entry and
+ * the same guard fails on these too.
+ */
+function knownNeedsProblems(label, tool) {
+  if (tool.knownNeeds === undefined) return [];
+  if (tool.kind !== 'zip' && tool.kind !== 'msi-admin') return [`${label}.knownNeeds is only for kind zip or msi-admin (the programs of an archive or an installer are what is read)`];
+  const { knownNeeds } = tool;
+  if (!isObject(knownNeeds)) return [`${label}.knownNeeds is an object (files, note), not ${JSON.stringify(knownNeeds)}`];
+  const problems = [];
+  if (!Array.isArray(knownNeeds.files) || knownNeeds.files.length === 0) problems.push(`${label}.knownNeeds.files is a non-empty list of file names`);
+  else for (const file of knownNeeds.files.filter((f) => !runtimeFileName(f))) problems.push(`${label}.knownNeeds.files: ${JSON.stringify(file)} is not a plain .dll file name (no folder, no ..)`);
+  if (typeof knownNeeds.note !== 'string' || knownNeeds.note === '') problems.push(`${label}.knownNeeds.note is missing (why it is accepted and who has to rule)`);
+  return problems;
+}
+
 function toolProblems(label, tool, manifest) {
   const problems = entryProblems(label, tool);
   if (typeof tool.ships !== 'boolean') problems.push(`${label}.ships is true or false`);
   if (tool.kind === 'zip' || tool.kind === 'msi-admin') problems.push(...downloadProblems(label, tool, manifest.allowedHosts));
-  problems.push(...runtimeProblems(label, tool));
+  problems.push(...runtimeProblems(label, tool), ...knownNeedsProblems(label, tool));
   if (tool.kind === 'pip-venv') {
     if (!safeRelative(tool.requirements)) problems.push(`${label}.requirements ${JSON.stringify(tool.requirements)} is not a safe relative path`);
     if (!/^\d+\.\d+$/.test(tool.pythonMinimum ?? '')) problems.push(`${label}.pythonMinimum is major.minor`);
