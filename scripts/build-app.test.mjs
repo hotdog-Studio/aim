@@ -1090,6 +1090,25 @@ describe('a build never places a Windows program the guard refuses (build:app ru
     await assert.rejects(build({ toolsIo: { link: () => { throw new Error('no links'); }, copy } }), /ffmpeg\/ffmpeg needs only-in-the-copy\.dll/);
   });
 
+  it('checks AIM\'s own Node too (it is placed at <out>/node, not under tools): its program is read in the build folder with the same function', async () => {
+    const SHA = 'ab'.repeat(32);
+    const withNode = { platforms: { [KEY]: { node: { provides: ['node'], version: '24.9.9', kind: 'zip', sha256: SHA, files: [{ from: 'node.exe', to: 'node.exe' }, { from: 'LICENSE', to: 'LICENSE' }] }, tools: { ffmpeg: tool({ provides: ['ffmpeg'] }) } } } };
+    fetched('ffmpeg', { 'bin/ffmpeg.exe': ['kernel32.dll'] });
+    mkdirSync(path.join(vendor(), 'node'), { recursive: true });
+    writeFileSync(path.join(vendor(), 'node', 'node.exe'), peBytes({ imports: ['kernel32.dll', 'zzz.dll'] }));
+    writeFileSync(path.join(vendor(), 'node', 'LICENSE'), 'Node.js is licensed for use as follows');
+    writeFileSync(path.join(vendor(), 'node', '.aim-tool.json'), JSON.stringify({ tool: 'node', version: '24.9.9', sha256: SHA }));
+    await assert.rejects(build({ manifest: withNode, withNode: true }), (e) => {
+      assert.match(e.message, /NEEDS +node\/node needs zzz\.dll/);
+      assert.match(e.message, /node: delete the folder of node under the tools folder, then run corepack pnpm tools:fetch --only=node/);
+      return true;
+    });
+    writeFileSync(path.join(vendor(), 'node', 'node.exe'), peBytes({ imports: ['kernel32.dll'] }));
+    const lines = [];
+    await build({ manifest: withNode, withNode: true, log: (l) => lines.push(l) });
+    assert.ok(lines.some((l) => /meet their imports \(2 tools checked in the build folder\)/.test(l)), lines.join('\n'));
+  });
+
   it('is for Windows: another platform places no Windows program and the guard is not run', async () => {
     fetched('ffmpeg', { 'bin/ffmpeg.exe': ['nothing-of-windows.dll'] });
     const lines = [];

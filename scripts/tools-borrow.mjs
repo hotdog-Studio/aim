@@ -5,7 +5,7 @@
 // The pass runs after every tool was handled, on every run (also when everything was in place, also with --only or --skip), for every tool of the platform that is in
 // place and borrows, and is idempotent. For a borrower T from a lender S it decides everything before it writes anything:
 //   - the source is S's own file, `<S>/<S's runtime.into>/<file>`, taken only when S is in place and current and its marker records the file; it must be a regular file
-//     on a way with no link, an x64 PE image, and its bytes must hash to what S's marker recorded when S was fetched (bytes the manifest's pin does not reach are never placed);
+//     on a way with no link, an x64 PE image, and its bytes must hash to what S's marker recorded when S was fetched (that is what is checked: a change to the file alone is caught; the marker itself is the user's own file);
 //   - the destination is `<T>/<into>/<file>`, every component lstat-ed (a link is refused): absent is copied with the exclusive flag, present with the same bytes is left
 //     alone, present with other bytes is refused and NEVER overwritten;
 //   - then T's marker gains (or keeps) `runtime: [{ name, from: S, size, sha256 }]`, written atomically and only when it changes, and T's programs are read by the guard
@@ -15,7 +15,7 @@
 import { constants } from 'node:fs';
 import { lstat, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { machineOf, toolNeeds, toolNeedsMessage, withFileSource } from './pe-needs.mjs';
+import { fixSentence, machineOf, toolNeeds, toolNeedsMessage, withFileSource } from './pe-needs.mjs';
 import { hashFile } from './tools-download.mjs';
 import { MARKER } from './tools-manifest.mjs';
 import { firstLink } from './tools-runtime.mjs';
@@ -51,8 +51,12 @@ function lenderWhy(lender, state, fetchState) {
 }
 
 /** The sentence for a borrower that has to wait for its lender. */
-const waitSentence = ({ name, files, lender, why }) =>
-  `lacks ${files.join(', ')}, which comes from ${lender}'s installer (${why}); ${name} starts only on a PC that has Microsoft's Visual C++ runtime until then. When ${lender} is in place, run: corepack pnpm tools:fetch`;
+const waitSentence = ({ name, files, lender, why, fix }) => {
+  const head = `lacks ${files.join(', ')}, which comes from ${lender}'s installer (${why}); ${name} starts only on a PC that has Microsoft's Visual C++ runtime until then.`;
+  // A lender that is a folder that is not current is left alone by a plain fetch: its own fix goes first, and the same run completes this tool.
+  if (fix !== undefined) return `${head} To put ${lender} in place: ${fix} (that run completes ${name} too)`;
+  return `${head} When ${lender} is in place, run: corepack pnpm tools:fetch`;
+};
 
 /**
  * The source of `file` in the lender's folder, checked: `{ file, size, sha256 }` or `{ refused }`. The way down to it holds no link, it is a regular file and an x64 PE
@@ -66,12 +70,13 @@ async function sourceOf({ lender, lenderFolder, lenderRuntime, file, record, pla
   if (link !== undefined) return { refused: `${slash(path.relative(platformDir, link))} is a link (a junction or a symbolic link): refused, ${label} is not taken through it` };
   const source = path.join(into, file);
   const info = await lstatOf(source);
+  // A source that is a hard link is taken as the regular file it is: it is only read, and whoever could make one could write the destination directly.
   if (!info?.isFile()) return { refused: `${label} is not a regular file in ${lender}'s folder: refused` };
   const machine = await withFileSource(source, machineOf).catch(() => 'not a PE image');
   if (machine !== 'x64') return { refused: `${label} is ${machine}, not x64: refused` };
   const sha256 = await hashFile(source);
   if (record?.sha256 !== sha256) {
-    return { refused: `${label} changed since ${lender} was fetched (its marker records sha256 ${record?.sha256 === undefined ? 'none' : short(record.sha256)}, the file hashes to ${short(sha256)}): not copied; bytes the manifest's pin does not reach are never placed` };
+    return { refused: `${label} changed since ${lender} was fetched (its marker records sha256 ${record?.sha256 === undefined ? 'none' : short(record.sha256)}, the file hashes to ${short(sha256)}): not copied; the bytes must be those ${lender}'s marker recorded when ${lender} was fetched` };
   }
   return { file: source, rel: slash(path.relative(lenderFolder, source)), size: info.size, sha256 };
 }
@@ -90,7 +95,7 @@ async function decide(ctx, { name, tool, folder, file, recorded }) {
   const mine = recorded.get(file.toLowerCase());
   if (destSha !== undefined && mine?.sha256 === destSha) return { file, action: 'have', record: { name: file, from: mine.from, size: info.size, sha256: destSha } };
   const state = await ctx.stateOf(lender);
-  if (state.state !== 'in-place') return { file, action: 'wait', why: lenderWhy(lender, state, ctx.fetchState) };
+  if (state.state !== 'in-place') return { file, action: 'wait', why: lenderWhy(lender, state, ctx.fetchState), fix: state.state === 'different' ? fixSentence(lender, ctx.tools[lender]) : undefined };
   const lenderTool = ctx.tools[lender];
   const record = recordedOf(state.marker).get(file.toLowerCase());
   const source = await sourceOf({ lender, lenderFolder: path.join(ctx.platformDir, lender), lenderRuntime: lenderTool.runtime, file, record, platformDir: ctx.platformDir });
@@ -107,7 +112,7 @@ function blockedBy(name, tool, decisions) {
   if (refused.length > 0) return { name, status: 'refused', message: refused.map((d) => d.why).join('; ') };
   const waiting = decisions.filter((d) => d.action === 'wait');
   if (waiting.length === 0) return undefined;
-  return { name, status: 'not-ready', message: waitSentence({ name, files: waiting.map((d) => d.file), lender: tool.runtime.fromTool, why: waiting[0].why }) };
+  return { name, status: 'not-ready', message: waitSentence({ name, files: waiting.map((d) => d.file), lender: tool.runtime.fromTool, why: waiting[0].why, fix: waiting[0].fix }) };
 }
 
 /** What `--dry-run` says of the decisions: one sentence, nothing written. */

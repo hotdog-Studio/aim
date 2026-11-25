@@ -673,6 +673,7 @@ async function viewOf(ctx, name) {
  * whatever `--only` and `--skip` said. Logs one line per tool it speaks of and returns the results (`dryRun`: what it would do, nothing written).
  */
 async function lastPass({ platformDir, platform, root, deps, tools, dryRun }) {
+  if (platform !== 'win32') return []; // the files it moves are Windows programs' DLLs: nothing is read or written for another platform's folder
   const ctx = {
     tools,
     platformDir,

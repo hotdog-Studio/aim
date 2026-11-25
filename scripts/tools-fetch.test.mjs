@@ -1283,6 +1283,8 @@ describe('a tool that borrows a runtime file from another: the last pass of tool
     const { exitCode, lines } = await runIt(manifestOf(), { only: ['alpha'] }, OLD);
     assert.equal(exitCode, 1);
     assert.match(alphaLine(lines).join('\n'), /not-ready\s+alpha: lacks vc1\.dll, which comes from gamma's installer \(gamma was fetched before AIM kept the Stand-in runtime files/);
+    assert.match(alphaLine(lines).join('\n'), /until then\. To put gamma in place: delete the folder of gamma under the tools folder, then run corepack pnpm tools:fetch --only=gamma \(that run completes alpha too\)$/m);
+    assert.doesNotMatch(alphaLine(lines).join('\n'), /When gamma is in place, run/, 'a plain fetch would refuse the old folder again');
   });
 
   it('refuses a source whose bytes changed after gamma was fetched (its marker records another hash), copies nothing', async () => {
@@ -1290,7 +1292,7 @@ describe('a tool that borrows a runtime file from another: the last pass of tool
     writeFileSync(path.join(platformDir(), 'gamma', 'bin', 'vc1.dll'), x64('changed'));
     const { exitCode, lines } = await runIt(manifestOf(), { only: ['alpha'] });
     assert.equal(exitCode, 1);
-    assert.match(alphaLine(lines).join('\n'), /refused\s+alpha: gamma\/vc1\.dll changed since gamma was fetched \(its marker records sha256 [0-9a-f]{12}, the file hashes to [0-9a-f]{12}\): not copied; bytes the manifest's pin does not reach are never placed/);
+    assert.match(alphaLine(lines).join('\n'), /refused\s+alpha: gamma\/vc1\.dll changed since gamma was fetched \(its marker records sha256 [0-9a-f]{12}, the file hashes to [0-9a-f]{12}\): not copied; the bytes must be those gamma's marker recorded when gamma was fetched/);
     assert.equal(existsSync(path.join(alphaDir(), 'vc1.dll')), false);
   });
 
@@ -1480,6 +1482,22 @@ describe('a tool that borrows a runtime file from another: the last pass of tool
       assert.match(alphaLine(lines).join('\n'), /failed\s+alpha: the last pass failed: cannot write \.aim-tool\.json/);
       assert.deepEqual(listing(alphaDir()), before, 'vc1.dll was there before and stays');
     });
+  });
+});
+
+describe('the last pass is for Windows (the files it moves are Windows programs\' DLLs)', () => {
+  it('does nothing on another platform: a borrower there is not touched and the run does not say it is not ready', async () => {
+    const alpha = makeZip([{ name: 'alpha-1.0/alpha', data: 'ALPHA' }]);
+    const manifest = serveGood(manifestFor({ key: 'linux-x64', exe: '', alpha }));
+    served.set('/alpha.zip', alpha);
+    const { tools } = manifest.platforms['linux-x64'];
+    tools.gamma.runtime = { into: 'bin', files: ['vc1.dll'], name: 'x', licenceUrl: 'https://example.org/l', note: 'x' };
+    tools.alpha.runtime = { into: '.', files: ['vc1.dll'], fromTool: 'gamma', name: 'x', licenceUrl: 'https://example.org/l', note: 'x' };
+    const { exitCode, lines, results } = await runFetch(manifest, { platform: 'linux', only: ['alpha'] }, { runner: fakeRun({ platform: 'linux' }), deps: { programNeeds: undefined } });
+    assert.equal(exitCode, 0, lines.join('\n'));
+    assert.deepEqual(results.map((r) => [r.name, r.status]), [['alpha', 'fetched']]);
+    assert.ok(!lines.some((l) => /not-ready|last pass/.test(l)), lines.join('\n'));
+    assert.deepEqual(readdirSync(path.join(platformDir('linux-x64'), 'alpha')).filter((n) => /\.dll$/i.test(n)), []);
   });
 });
 

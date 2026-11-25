@@ -30,7 +30,7 @@ import process from 'node:process';
 import { pathToFileURL, URL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { build as buildWinHelper } from './build-win-helper.mjs';
-import { checkToolsFolder, fixOf, programNeeds as realProgramNeeds } from './pe-needs.mjs';
+import { checkToolsFolder, describeNeeds, fixOf, programNeeds as realProgramNeeds, toolNeeds } from './pe-needs.mjs';
 import { runner } from './run.mjs';
 import { resolveCommand } from './sdd/lib.mjs';
 import { fetchedToolsDir, loadManifest, MARKER, NODE_NAME, nodeOf, platformKey, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
@@ -655,7 +655,7 @@ export async function buildApp({
   await buildHelper({ platform, out: path.join(out, 'helper', 'aim-helper.exe') });
   const { placed } = copyTools({ root, out, platform, arch, manifest, log, ...(toolsFromFetchedDir ? { env, fromFetched: true } : {}), ...toolsIo });
   if (fetchedNode !== undefined) copyNode({ out, found: fetchedNode, log });
-  await assertPlacedProgramsStart({ out, platform, arch, manifest, placed: placed.map((p) => p.name), programNeeds, log });
+  await assertPlacedProgramsStart({ out, platform, arch, manifest, placed: placed.map((p) => p.name), withNode: fetchedNode !== undefined, programNeeds, log });
 
   const links = findLinks(out);
   if (links.length > 0) throw new Error(`the build folder holds ${links.length} link(s), for example ${links[0]}: it must hold copies only`);
@@ -667,20 +667,26 @@ export async function buildApp({
  * A build never places a Windows program that starts only on a PC that happens to have its DLLs (Jenkins build 13: Hugin on a fresh Windows 11): the guard of
  * scripts/pe-needs.mjs, the same function `tools:fetch` and the real-tool gate use, reads the programs of the tools the build PLACED, in the build folder (what a person
  * installs is what is checked, not the folder it was copied from). A refusal fails the build with the guard's own lines and the one command that fixes each tool.
- * Windows only (a PE image is what it reads); nothing to say when no tool was placed.
+ * AIM's own Node is a program the build places too (`<out>/node`, not under tools): its program is read the same way when the build carries it.
+ * Windows only (a PE image is what it reads); nothing to say when nothing was placed. A refusal leaves the build folder on disk, as every earlier failure of
+ * `buildApp` does: nothing packages it (`build:desktop` reaches the packager only when the build succeeded).
  */
-async function assertPlacedProgramsStart({ out, platform, arch, manifest, placed, programNeeds = realProgramNeeds, log }) {
-  if (platform !== 'win32' || placed.length === 0) return;
+async function assertPlacedProgramsStart({ out, platform, arch, manifest, placed, withNode, programNeeds = realProgramNeeds, log }) {
+  if (platform !== 'win32') return;
   const key = platformKey(platform, arch);
-  const base = path.join(out, 'tools', key);
-  const { lines, failedTools, checked } = await checkToolsFolder(base, manifest, key, programNeeds, { only: placed });
-  if (failedTools.length === 0) {
-    log(`build-app: the programs of the tools it placed meet their imports (${checked} tools checked in the build folder)`);
+  const none = { lines: [], failedTools: [], checked: 0 };
+  const { lines, failedTools, checked } = placed.length === 0 ? none : await checkToolsFolder(path.join(out, 'tools', key), manifest, key, programNeeds, { only: placed });
+  const nodeEntry = withNode ? nodeOf(manifest, key) : undefined;
+  const nodeFailing = nodeEntry === undefined ? [] : (await toolNeeds(path.join(out, NODE_NAME), nodeEntry, programNeeds)).failing;
+  const total = checked + (nodeEntry === undefined ? 0 : 1);
+  if (failedTools.length === 0 && nodeFailing.length === 0) {
+    if (total > 0) log(`build-app: the programs of the tools it placed meet their imports (${total} tools checked in the build folder)`);
     return;
   }
   const head = `build-app: the build folder ${out} would carry a program that starts only on a PC that happens to have DLLs it does not carry:`;
-  const fixes = failedTools.map((f) => fixOf(f.name, f.tool));
-  throw new Error([head, ...lines.filter((l) => l.startsWith('NEEDS')), ...fixes, 'Nothing is packaged from this build folder.'].join('\n'));
+  const nodeLines = nodeFailing.map((f) => 'NEEDS         ' + describeNeeds(f.result, `${NODE_NAME}/${f.name}`));
+  const fixes = [...failedTools.map((f) => fixOf(f.name, f.tool)), ...(nodeFailing.length > 0 ? [fixOf(NODE_NAME, nodeEntry)] : [])];
+  throw new Error([head, ...lines.filter((l) => l.startsWith('NEEDS')), ...nodeLines, ...fixes, 'Nothing is packaged from this build folder.'].join('\n'));
 }
 
 /** One command of the build; a non-zero exit stops the build with its command line. */

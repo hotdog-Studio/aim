@@ -397,9 +397,14 @@ export function delayedLine(label, dlls) {
  * completed by the fetch's last pass without a download, so a plain fetch is the command.
  */
 export function fixOf(name, tool) {
+  return `${name}: ${fixSentence(name, tool)}`;
+}
+
+/** What `fixOf` says without the tool's name in front: the sentence itself, for a line that already names the tool. */
+export function fixSentence(name, tool) {
   const lender = tool.runtime?.fromTool;
-  if (lender !== undefined) return `${name}: run corepack pnpm tools:fetch (its last pass copies the runtime file from ${lender} once ${lender} is in place)`;
-  return `${name}: delete the folder of ${name} under the tools folder, then run corepack pnpm tools:fetch --only=${name}`;
+  if (lender !== undefined) return `run corepack pnpm tools:fetch (its last pass copies the runtime file from ${lender} once ${lender} is in place)`;
+  return `delete the folder of ${name} under the tools folder, then run corepack pnpm tools:fetch --only=${name}`;
 }
 
 /** The entries of the manifest the check covers for `key`: its archive and installer tools, and Node (a zip of its own). */
