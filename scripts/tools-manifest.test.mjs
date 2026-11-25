@@ -19,9 +19,9 @@ const { structuredClone } = globalThis;
 const win = () => structuredClone(manifest);
 
 describe('the tools manifest', () => {
-  it('is valid, and says win32-x64 now', () => {
+  it('is valid, and says win32-x64, linux-x64 and linux-arm64', () => {
     assert.deepEqual(manifestProblems(manifest), []);
-    assert.deepEqual(Object.keys(manifest.platforms), ['win32-x64']);
+    assert.deepEqual(Object.keys(manifest.platforms), ['win32-x64', 'linux-x64', 'linux-arm64']);
     assert.deepEqual(Object.keys(toolsOf(manifest, 'win32-x64')), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin', 'ascmhl']);
     assert.equal(platformKey('win32', 'x64'), 'win32-x64');
   });
@@ -162,7 +162,7 @@ describe('the tools manifest', () => {
   it('has no http URL anywhere, and every download host is on the short allow-list', () => {
     const text = readFileSync(path.join(import.meta.dirname, 'tools-manifest.json'), 'utf8');
     assert.doesNotMatch(text, /http:\/\//);
-    assert.deepEqual(manifest.allowedHosts, ['github.com', 'sourceforge.net', 'nodejs.org']);
+    assert.deepEqual(manifest.allowedHosts, ['github.com', 'sourceforge.net', 'nodejs.org', 'snapshot.debian.org']);
     for (const tool of Object.values(toolsOf(manifest, 'win32-x64'))) {
       if (tool.url === undefined) continue;
       const { protocol, hostname } = new URL(tool.url);

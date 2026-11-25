@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { URL } from 'node:url';
 import { dockerfilePin } from './lane-tools.mjs';
-import { identityOf, KINDS, loadManifest, manifestProblems, pinProblems, programPlaces } from './tools-manifest.mjs';
+import { identityOf, KINDS, loadManifest, manifestProblems, nodePinProblems, pinProblems, programPlaces } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const dockerfile = readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
@@ -188,5 +189,104 @@ describe('the Linux archive kinds of the tools manifest', () => {
     it('leaves Windows alone (its tools are other files than the ones the Dockerfile fetches)', () => {
       assert.deepEqual(pinProblems(loadManifest(), dockerfile, requirements), []);
     });
+  });
+});
+
+describe('the Linux entries of the real manifest (every value read from the finding, docs/superpowers/specs/2026-11-17-desktop-tools-finding.md)', () => {
+  const real = loadManifest();
+  const KEYS = ['linux-x64', 'linux-arm64'];
+  const tools = (key) => real.platforms[key].tools;
+  const arch = { 'linux-x64': ['x64', 'amd64', 'linux64', 'x86_64-linux-gnu'], 'linux-arm64': ['arm64', 'arm64', 'linuxarm64', 'aarch64-linux-gnu'] };
+  const HASHES = {
+    'linux-x64': { node: '061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2', ffmpeg: '73e29a56974ae5a651133a04584c7483b21afe941e17dc91d79814a758b608d3', rclone: '349ac8fba6ff65d6247043f1750cdcb518ec5d500ef91463a10d37c0ccdf3702' },
+    'linux-arm64': { node: '261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8', ffmpeg: '6cad88ae5bcec356cfc5d7979a036cc4007128201928a0cf243df3db483276cc', rclone: '7e1e8d69654941b7b7df84ee74c5f7fb09cce7d5496947fb7bf16b55ff427d10' },
+  };
+
+  it('is sound, has the same five tools on both architectures, and keeps Node beside them as the platform\'s own entry', () => {
+    assert.deepEqual(manifestProblems(real), []);
+    for (const key of KEYS) {
+      assert.deepEqual(Object.keys(tools(key)), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin'], key);
+      assert.equal(real.platforms[key].node.provides[0], 'node');
+      assert.ok(!Object.hasOwn(tools(key), 'node'));
+    }
+  });
+
+  it('pins Node 24.22.3 as the official tar.gz of nodejs.org, keeping bin/node and the licence (R1347), the same major as .node-version', () => {
+    const nodeVersion = readFileSync(path.join(ROOT, '.node-version'), 'utf8');
+    assert.deepEqual(nodePinProblems(real, nodeVersion), []);
+    for (const key of KEYS) {
+      const node = real.platforms[key].node;
+      const top = `node-v24.22.3-linux-${arch[key][0]}`;
+      assert.equal(node.version, '24.22.3');
+      assert.equal(node.kind, 'tar.gz');
+      assert.equal(node.url, `https://nodejs.org/dist/v24.22.3/${top}.tar.gz`);
+      assert.equal(node.sha256, HASHES[key].node);
+      assert.deepEqual(node.files, [{ from: `${top}/bin/node`, to: 'bin/node' }, { from: `${top}/LICENSE`, to: 'LICENSE' }]);
+    }
+    assert.equal(real.platforms['linux-x64'].node.size, 58_330_843);
+    assert.equal(real.platforms['linux-arm64'].node.size, 58_051_304);
+  });
+
+  it("pins BtbN's GPL static ffmpeg, monthly build autobuild-2026-10-31-12-59, and says in its note when the URL is deleted (R1269)", () => {
+    for (const key of KEYS) {
+      const ffmpeg = tools(key).ffmpeg;
+      assert.equal(ffmpeg.kind, 'tar.xz');
+      assert.equal(ffmpeg.url, `https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-${arch[key][2]}-gpl-9.0.tar.xz`);
+      assert.equal(ffmpeg.sha256, HASHES[key].ffmpeg);
+      assert.deepEqual(ffmpeg.files.map((f) => f.to), ['bin/ffmpeg', 'bin/ffprobe', 'LICENSE.txt']);
+      assert.deepEqual(ffmpeg.provides, ['ffmpeg', 'ffprobe']);
+      assert.match(ffmpeg.builtByNote, /DELETED ABOUT 2028-10/);
+      assert.match(ffmpeg.licence, /GPL/);
+      assert.equal(ffmpeg.builtBy.thirdParty, true);
+    }
+    assert.equal(tools('linux-x64').ffmpeg.size, 153_175_100);
+    assert.equal(tools('linux-arm64').ffmpeg.size, 128_664_064);
+  });
+
+  it('takes rclone as the release zip, restic as the .bz2 and dnglab as the release .deb (what the image and the lane use), each at the Dockerfile\'s version', () => {
+    assert.deepEqual(pinProblems(real, dockerfile, requirements), []);
+    for (const key of KEYS) {
+      const [, goArch] = arch[key];
+      assert.equal(tools(key).rclone.url, `https://github.com/rclone/rclone/releases/download/v1.75.2/rclone-v1.75.2-linux-${goArch}.zip`);
+      assert.equal(tools(key).rclone.sha256, HASHES[key].rclone);
+      assert.deepEqual(tools(key).rclone.files, [{ from: `rclone-v1.75.2-linux-${goArch}/rclone`, to: 'rclone' }]);
+      assert.equal(tools(key).restic.url, `https://github.com/restic/restic/releases/download/v0.19.1/restic_0.19.1_linux_${goArch}.bz2`);
+      assert.equal(tools(key).restic.output, 'restic');
+      assert.equal(tools(key).dnglab.url, `https://github.com/dnglab/dnglab/releases/download/v0.8.0/dnglab_0.8.0-1_${goArch}.deb`);
+      assert.deepEqual(tools(key).dnglab.files, [{ from: 'usr/bin/dnglab', to: 'dnglab' }]);
+    }
+  });
+
+  it('carries Hugin, enblend and enfuse as 105 Debian 12 packages per architecture from snapshot.debian.org, the same names and versions on both (R1270)', () => {
+    const sums = { 'linux-x64': 43_754_076, 'linux-arm64': 39_770_930 };
+    const names = (key) => tools(key).hugin.parts.map((p) => `${p.name}@${p.version}`);
+    assert.deepEqual(names('linux-x64'), names('linux-arm64'));
+    for (const key of KEYS) {
+      const { parts } = tools(key).hugin;
+      assert.equal(parts.length, 105);
+      assert.equal(parts.reduce((sum, p) => sum + p.size, 0), sums[key]);
+      for (const wanted of ['hugin-tools', 'enblend', 'enfuse', 'libexpat1']) assert.ok(parts.some((p) => p.name === wanted), wanted);
+      assert.ok(parts.every((p) => new URL(p.url).hostname === 'snapshot.debian.org' && p.file.endsWith(`_${arch[key][1]}.deb`)), 'every part is a snapshot URL of this architecture');
+      assert.equal(parts.find((p) => p.name === 'hugin-tools').version, '2022.0.0+dfsg-2');
+      assert.equal(new Set(parts.map((p) => p.sha256)).size, 105, 'no two parts share a hash');
+    }
+  });
+
+  it('gives the set its run settings (finding 6.3: three library directories and usr/bin on PATH), drops doc, man and locale and keeps each copyright file, and checks nona too', () => {
+    for (const key of KEYS) {
+      const { hugin } = tools(key);
+      const multiarch = arch[key][3];
+      assert.deepEqual(hugin.run, { libraryPath: [`usr/lib/${multiarch}`, `lib/${multiarch}`, 'usr/lib/hugin'], path: ['usr/bin'] });
+      assert.deepEqual(hugin.drop, ['usr/share/doc', 'usr/share/man', 'usr/share/locale']);
+      assert.equal(hugin.keepCopyright, true);
+      assert.deepEqual(hugin.alsoChecks, ['nona']);
+    }
+    assert.deepEqual(tools('linux-x64').hugin.provides, loadManifest().platforms['win32-x64'].tools.hugin.provides, 'the programs of the Windows Hugin');
+  });
+
+  it('adds snapshot.debian.org to both host lists, and the lists stay short', () => {
+    assert.ok(real.allowedHosts.includes('snapshot.debian.org'));
+    assert.ok(real.redirectHosts.includes('snapshot.debian.org'));
+    assert.ok(real.redirectHosts.length <= 4);
   });
 });

@@ -718,18 +718,29 @@ describe('bundledToolsDir: the programs that ship with the worker are at a KNOWN
     expect(bundledToolsDir(path.join(root, 'a', 'b', 'c', 'd', 'e', 'worker', 'dist'), 'win32', 'x64')).toBeUndefined();
   });
 
-  it('has a place for a platform only when the manifest has its key (win32-x64 now): Linux, macOS and other architectures have none, whatever folder is there', () => {
-    folder('repo/vendor/tools/linux-x64');
+  it('has a place for a platform only when the manifest has its key (win32-x64, linux-x64 and linux-arm64): macOS and the other architectures have none, whatever folder is there', () => {
     folder('repo/vendor/tools/win32-arm64');
     folder('repo/vendor/tools/darwin-arm64');
-    folder('app/tools/linux-x64');
+    folder('repo/vendor/tools/linux-riscv64');
+    folder('app/tools/darwin-x64');
     const src = path.join(root, 'repo', 'apps', 'worker', 'src');
-    for (const [platform, arch] of [['linux', 'x64'], ['win32', 'arm64'], ['darwin', 'arm64'], ['linux', 'arm64']] as const) {
+    for (const [platform, arch] of [['win32', 'arm64'], ['darwin', 'arm64'], ['darwin', 'x64'], ['linux', 'riscv64']] as const) {
       expect(bundledToolsDir(src, platform, arch), `${platform}-${arch}`).toBeUndefined();
       expect(bundledDirOf({}, platform, src, arch), `${platform}-${arch}`).toBeUndefined();
     }
-    expect(bundledDirOf({}, 'linux', path.join(root, 'app', 'worker', 'dist'), 'x64')).toBeUndefined();
-    expect([...BUNDLED_PLATFORM_KEYS]).toEqual(['win32-x64']);
+    expect([...BUNDLED_PLATFORM_KEYS]).toEqual(['win32-x64', 'linux-x64', 'linux-arm64']);
+  });
+
+  it('has a place on Linux for both architectures of the desktop app, in a checkout and in a build folder, and none until the folder exists', () => {
+    const src = path.join(root, 'repo', 'apps', 'worker', 'src');
+    expect(bundledToolsDir(src, 'linux', 'x64')).toBeUndefined();
+    const x64 = folder('repo/vendor/tools/linux-x64');
+    const arm64 = folder('repo/vendor/tools/linux-arm64');
+    expect(bundledToolsDir(src, 'linux', 'x64')).toBe(x64);
+    expect(bundledDirOf({}, 'linux', src, 'arm64')).toBe(arm64);
+    const app = folder('app/tools/linux-x64');
+    expect(bundledToolsDir(path.join(root, 'app', 'worker', 'dist'), 'linux', 'x64')).toBe(app);
+    expect(bundledToolsDir(path.join(root, 'app', 'worker', 'dist'), 'linux', 'arm64')).toBeUndefined();
   });
 
   it('never reads the working folder', () => {

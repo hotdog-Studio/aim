@@ -329,17 +329,17 @@ function bundledEntry(name: string): string | undefined {
 }
 
 /**
- * The platform-arch keys that have a bundled place: the ones `scripts/tools-manifest.json` has tools for (a script test pins the two together). On every
- * other platform (Linux and the Docker image among them) there is none, so no folder anywhere can change a lookup there.
+ * The platform-arch keys that have a bundled place: the ones `scripts/tools-manifest.json` has tools for (a script test pins the two together): Windows x64 and
+ * the two Linux targets of the desktop app. On every other platform there is none, so no folder anywhere can change a lookup there.
  */
-export const BUNDLED_PLATFORM_KEYS: ReadonlySet<string> = new Set(['win32-x64']);
+export const BUNDLED_PLATFORM_KEYS: ReadonlySet<string> = new Set(['win32-x64', 'linux-x64', 'linux-arm64']);
 
 /**
  * The folder of the programs that ship with AIM for `platform` and `arch`, at a KNOWN place relative to `fromDir` (the worker's own module folder,
  * never the working folder), never searched for up the tree: in a checkout `<repo>/vendor/tools/<platform>-<arch>` (the worker's code is `<repo>/apps/worker/src`
  * or `<repo>/apps/worker/dist`: three folders up; `corepack pnpm tools:fetch` puts the programs there and git ignores it), in a build folder
  * `<app>/tools/<platform>-<arch>` (the bundle is `<app>/worker/dist`: two folders up; `scripts/build-app.mjs` copies the fetched tools there). Undefined when
- * the platform has no bundled place (`BUNDLED_PLATFORM_KEYS`: Linux and the Docker image have none) or neither folder exists. `isFolder` is the test seam.
+ * the platform has no bundled place (`BUNDLED_PLATFORM_KEYS`: macOS and the other architectures have none) or neither folder exists. `isFolder` is the test seam.
  */
 export function bundledToolsDir(fromDir: string, platform: Platform, arch: string, isFolder: (dir: string) => boolean = isDirectory): string | undefined {
   const key = `${platform}-${arch}`;
