@@ -12,10 +12,10 @@ const shimmed = (tool: ToolView): boolean => tool.problem === 'cmd-shim';
 /** What a missing tool that `corepack pnpm tools:fetch` fetches is told: the one command. */
 const FETCH_HINT = 'run corepack pnpm tools:fetch';
 
-/** What the worker says a person installs for the tools in `tools` (Linux): each text once, in the report's order, as one hint; none when no tool has one. */
-function installHints(tools: readonly ToolView[]): string[] {
+/** What the worker says a person installs for the tools in `tools` (Linux), as the sentence that ends a note: ". To install: a; b", each distinct text once in the report's order; empty when no tool has one. */
+function installSentence(tools: readonly ToolView[]): string {
   const texts = [...new Set(tools.map((tool) => tool.install).filter((text): text is string => text !== undefined && text !== ''))];
-  return texts.length === 0 ? [] : [`install with ${texts.join('; ')}`];
+  return texts.length === 0 ? '' : `. To install: ${texts.join('; ')}`;
 }
 
 /** The Windows helper: built with AIM and found by its own path, never installed by the user, so a missing one is worded apart. */
@@ -55,8 +55,7 @@ export function needsNotes(tools: readonly ToolView[], kind: Need['kind'], typeI
   const notes: string[] = [];
   const absentTools = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.name !== HELPER);
   const absent = absentTools.map((tool) => tool.name);
-  const hints = [...(absentTools.some((tool) => tool.fetchable === true) ? [FETCH_HINT] : []), ...installHints(absentTools)];
-  const how = hints.length === 0 ? '' : ` (${hints.join(', or ')})`;
+  const how = (absentTools.some((tool) => tool.fetchable === true) ? ` (${FETCH_HINT})` : '') + installSentence(absentTools);
   if (absent.length > 0) notes.push(`Needs ${listed(absent)}, which ${absent.length === 1 ? 'is' : 'are'} not installed${how}`);
   if (needed.some((tool) => tool.name === HELPER && !shimmed(tool) && tool.unavailable !== true)) notes.push(`Needs ${HELPER}, which is ${HELPER_MISSING}`);
   for (const tool of needed.filter((t) => shimmed(t))) notes.push(`Needs ${tool.name}, which is a .cmd shim AIM cannot run`);
@@ -96,10 +95,9 @@ function shimLine(tool: ToolView, by: string): string {
   return by === '' ? why : `${why} Needed by ${by}`;
 }
 
-/** The sentence that ends a not-installed row: the fetch command and/or the install text; empty when there is neither. */
+/** The sentences that end a not-installed row: the fetch command, then ". To install: <text>"; empty when there is neither. */
 function howToGet(fetched: string | undefined, install: string | undefined): string {
-  if (fetched !== undefined) return install === undefined ? `. ${fetched}` : `. ${fetched}, or install it: ${install}`;
-  return install === undefined ? '' : `. To install: ${install}`;
+  return (fetched === undefined ? '' : `. ${fetched}`) + (install === undefined ? '' : `. To install: ${install}`);
 }
 
 /** A tool that is nowhere, what needs it, and (when `tools:fetch` fetches it here) the command that gets it. */

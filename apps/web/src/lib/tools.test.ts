@@ -45,11 +45,19 @@ describe('needsNotes on a feature whose missing tools tools:fetch can fetch', ()
 describe('needsNotes on a feature whose missing tools a person installs (Linux, design 6.8)', () => {
   const apt = (name: string, install: string, ...by: ToolView['neededBy']): ToolView => ({ ...missing(name, ...by), install });
 
-  it('says what to install in the note, each text once, and with the fetch command when a tool is also fetchable', () => {
-    const tools: ToolView[] = [apt('pto_gen', 'sudo apt install hugin-tools', need('transform', 'panorama')), apt('cpfind', 'sudo apt install hugin-tools', need('transform', 'panorama')), apt('hugin_executor', 'sudo apt install hugin-tools enblend', need('transform', 'panorama'))];
-    expect(needsNotes(tools, 'transform', 'panorama')).toEqual(['Needs pto_gen, cpfind and hugin_executor, which are not installed (install with sudo apt install hugin-tools; sudo apt install hugin-tools enblend)']);
+  it('ends the note with "To install: " and each distinct text once: the Hugin family is one command, a project release a phrase', () => {
+    const hugin = 'sudo apt install hugin-tools enblend enfuse';
+    const tools: ToolView[] = [apt('pto_gen', hugin, need('transform', 'panorama')), apt('cpfind', hugin, need('transform', 'panorama')), apt('hugin_executor', hugin, need('transform', 'panorama'))];
+    expect(needsNotes(tools, 'transform', 'panorama')).toEqual(['Needs pto_gen, cpfind and hugin_executor, which are not installed. To install: sudo apt install hugin-tools enblend enfuse']);
+    const dnglab = 'the release .deb from https://github.com/dnglab/dnglab/releases';
+    expect(needsNotes([apt('dnglab', dnglab, need('transform', 'dng'))], 'transform', 'dng')).toEqual([`Needs dnglab, which is not installed. To install: ${dnglab}`]);
+    const mixed: ToolView[] = [apt('ffmpeg', 'sudo apt install ffmpeg', need('transform', 'video')), apt('rclone', 'the release for Linux from https://github.com/rclone/rclone/releases', need('transform', 'video'))];
+    expect(needsNotes(mixed, 'transform', 'video')).toEqual(['Needs ffmpeg and rclone, which are not installed. To install: sudo apt install ffmpeg; the release for Linux from https://github.com/rclone/rclone/releases']);
+  });
+
+  it('puts the fetch command first, in the brackets as before, when a tool is also fetchable', () => {
     const both: ToolView[] = [{ ...apt('ffmpeg', 'sudo apt install ffmpeg', need('transform', 'video')), fetchable: true }];
-    expect(needsNotes(both, 'transform', 'video')).toEqual(['Needs ffmpeg, which is not installed (run corepack pnpm tools:fetch, or install with sudo apt install ffmpeg)']);
+    expect(needsNotes(both, 'transform', 'video')).toEqual(['Needs ffmpeg, which is not installed (run corepack pnpm tools:fetch). To install: sudo apt install ffmpeg']);
   });
 
   it('adds nothing for a tool with no install text, a found tool, or a tool this system has no build of', () => {
@@ -181,7 +189,7 @@ describe('toolLine (a row of the Tools section)', () => {
     const tool: ToolView = { ...missing('gphoto2', need('source', 'ptp')), install: 'sudo apt install gphoto2' };
     expect(toolLine(tool, names)).toBe('Not installed — needed by source:ptp. To install: sudo apt install gphoto2');
     expect(toolLine({ ...tool, neededBy: [] }, names)).toBe('Not installed. To install: sudo apt install gphoto2');
-    expect(toolLine({ ...tool, fetchable: true }, names)).toBe('Not installed — needed by source:ptp. Run corepack pnpm tools:fetch to get it, or install it: sudo apt install gphoto2');
+    expect(toolLine({ ...tool, fetchable: true }, names)).toBe('Not installed — needed by source:ptp. Run corepack pnpm tools:fetch to get it. To install: sudo apt install gphoto2');
     expect(toolLine({ ...tool, found: true, path: '/usr/bin/gphoto2' }, names)).toBe('Found at /usr/bin/gphoto2');
   });
 

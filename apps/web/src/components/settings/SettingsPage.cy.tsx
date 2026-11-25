@@ -797,9 +797,27 @@ describe('<SettingsPage>', () => {
       ];
       mountWithTools(linux);
       cy.get('section#tools li:contains("lsblk")').should('contain.text', 'Not installed — needed by Card reader. To install: sudo apt install util-linux');
-      cy.get('section#tools li:contains("ffmpeg")').should('contain.text', 'Run corepack pnpm tools:fetch to get it, or install it: sudo apt install ffmpeg');
+      cy.get('section#tools li:contains("ffmpeg")').should('contain.text', 'Run corepack pnpm tools:fetch to get it. To install: sudo apt install ffmpeg');
       cy.get('section#tools li:contains("ffprobe")').should('not.contain.text', 'install');
-      cy.get(section('Sources')).find('li[aria-label="Card reader"]').should('contain.text', 'Needs lsblk, which is not installed (install with sudo apt install util-linux)');
+      cy.get(section('Sources')).find('li[aria-label="Card reader"]').should('contain.text', 'Needs lsblk, which is not installed. To install: sudo apt install util-linux');
+    });
+
+    it('words a feature header that needs a project release (dnglab) and one that needs the whole Hugin family as one sentence each: "To install: <text>", the one command of the family once', () => {
+      const hugin = 'sudo apt install hugin-tools enblend enfuse';
+      const dnglab = 'the release .deb from https://github.com/dnglab/dnglab/releases';
+      const linux: ToolView[] = [
+        { name: 'dnglab', found: false, install: dnglab, neededBy: [need('transform', 'dng')] },
+        ...['pto_gen', 'cpfind', 'hugin_executor'].map((name) => ({ name, found: false, install: hugin, neededBy: [need('transform', 'panorama')] })),
+      ];
+      const from: MaskedSettings = {
+        ...withVideo,
+        settings: AppSettingsSchema.parse({ ...doc, transforms: [{ id: 'dng1', type: 'dng', name: 'DNG', config: {} }, { id: 'pan1', type: 'panorama', name: 'Pano', config: {} }] }),
+        plugins: [...plugins, described('transformer', 'dng', {}), described('transformer', 'panorama', {})],
+      };
+      mountWithTools(linux, from);
+      cy.get(section('Pipeline')).find('li[aria-label="DNG"]').should('contain.text', `Needs dnglab, which is not installed. To install: ${dnglab}`);
+      cy.get(section('Pipeline')).find('li[aria-label="Pano"]').should('contain.text', `Needs pto_gen, cpfind and hugin_executor, which are not installed. To install: ${hugin}`).and('not.contain.text', `${hugin}; `);
+      cy.get('section#tools li:contains("dnglab")').should('contain.text', `To install: ${dnglab}`);
     });
 
     it('says "Not available on Windows" for a tool with no build there, in the Tools section and on the header, never "Needs"', () => {
