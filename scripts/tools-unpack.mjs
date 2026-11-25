@@ -173,10 +173,34 @@ function countEntry(state, limits) {
   if (state.entries > limits.maxEntries) throw new Error(`the set holds more than ${limits.maxEntries} entries: refused`);
 }
 
-/** Puts `source` (a file or a link) at `at` in the stage: refused when another package has it; `mode` undefined for a link. */
+/**
+ * Refuses to put `at` anywhere below a symbolic link that is already in the stage: every folder above it is looked at (lstat, no link followed) BEFORE anything is made or moved. A file placed
+ * through a link goes where the link leads, which two links that each pass the text check can make a place OUTSIDE the folder (the final walk would refuse the set, but only after the file was
+ * written), and which also hides that two packages carry one file (the owner map would record the path under the link and the file would land under another). So nothing is ever placed
+ * through a link, and a step that fails leaves nothing outside the stage. (The other way, placing every link last, would also cover it; this one fails at the offending entry, and says which.)
+ */
+async function refuseThroughLink(ctx, at) {
+  const { stage, part } = ctx;
+  const folders = at.split('/').slice(0, -1);
+  let current = stage;
+  for (let i = 0; i < folders.length; i += 1) {
+    current = path.join(current, folders[i]);
+    let stats;
+    try {
+      stats = await lstat(current); // NOSONAR S9382: the folders above one place, top down
+    } catch (e) {
+      if (e?.code === 'ENOENT') return; // nothing from here down exists yet: it is made fresh
+      throw e;
+    }
+    if (stats.isSymbolicLink()) throw new Error(`${at} of ${part.name} would be written through the link ${folders.slice(0, i + 1).join('/')}: refused`);
+  }
+}
+
+/** Puts `source` (a file or a link) at `at` in the stage: refused when another package has it, or when a link lies above it; `mode` undefined for a link. */
 async function settle(ctx, source, at, mode) {
   const { state, part, stage } = ctx;
   if (state.owner.has(at)) throw new Error(`${at} is in both ${state.owner.get(at)} and ${part.name}: refused`);
+  await refuseThroughLink(ctx, at);
   const dest = path.join(stage, ...at.split('/'));
   await mkdir(path.dirname(dest), { recursive: true });
   await rename(source, dest);

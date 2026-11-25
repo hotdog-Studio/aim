@@ -209,6 +209,33 @@ describe('a set of Debian packages, with the real dpkg-deb: the links rule', { s
     const { stage } = await merge([['one', one]]);
     assert.equal(statSync(path.join(stage, 'usr', 'bin', 'suid')).mode & 0o7000, 0);
   });
+
+  /** Where the two links lead from the stage (two folders above it): a write through them lands in `outside` there, in the test's own temporary folder. */
+  const landing = () => path.join(work, 'outside');
+
+  it('never writes through a link: two links that each stay inside by their own text cannot send a later package\'s file out of the folder (nothing is written outside)', async () => {
+    const links = makeDeb('links', { 'usr/bin/x': 'x' }, { 'a/b/up': '../..', 'a/b/esc': 'up/../..' });
+    const file = makeDeb('file', { 'a/b/esc/outside/PWNED-SET': 'outside the folder' });
+    await assert.rejects(merge([['links', links], ['file', file]]), /a\/b\/esc\/outside\/PWNED-SET of file would be written through the link a\/b\/esc: refused/);
+    assert.equal(existsSync(landing()), false, 'nothing was written outside the stage');
+  });
+
+  it('never writes through a link that was dangling when it was placed and is satisfied by a later link of the same package', async () => {
+    const dangling = makeDeb('dangling', { 'usr/bin/x': 'x' }, { 'a/b/esc': 'up/../..' });
+    const both = makeDeb('both', { 'a/b/esc/outside/PWNED-DANGLING': 'outside the folder' }, { 'a/b/up': '../..' });
+    await assert.rejects(merge([['dangling', dangling], ['both', both]]), /through the link a\/b\/esc: refused/);
+    assert.equal(existsSync(landing()), false, 'nothing was written outside the stage');
+  });
+
+  it('does not let a link hide that two packages carry one file: a package\'s file under a link to a folder of another is refused, not written over it', async () => {
+    const first = makeDeb('first', { 'opt/libx.so': 'FIRST' }, { 'usr/lib/foo': '../../opt' });
+    const second = makeDeb('second', { 'usr/lib/foo/libx.so': 'SECOND' });
+    const areasOf = areas();
+    const set = createSetUnpacker({ tool, ...areasOf, tools: TOOLS, run });
+    await set.add(partOf('first', first).part, first);
+    await assert.rejects(set.add(partOf('second', second).part, second), /usr\/lib\/foo\/libx\.so of second would be written through the link usr\/lib\/foo: refused/);
+    assert.equal(readFileSync(path.join(areasOf.stage, 'opt', 'libx.so'), 'utf8'), 'FIRST');
+  });
 });
 
 describe('the whole fetch with the real programs, from a folder, with no network', { skip: NOT_LINUX }, () => {
