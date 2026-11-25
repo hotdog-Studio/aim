@@ -126,10 +126,15 @@ export async function measureTree(dir, limits) {
 }
 
 /** Writes `value` as JSON to `file` through a temporary name, so a reader never sees half of it. */
-async function writeJson(file, value) {
+export async function writeJson(file, value) {
   const part = `${file}.${randomBytes(4).toString('hex')}.part`;
   await writeFile(part, `${JSON.stringify(value, null, 2)}\n`);
-  await rename(part, file);
+  try {
+    await rename(part, file);
+  } catch (e) {
+    await rm(part, { force: true }); // the rename failed (a file that is read only or held by a scan): no half-written file stays beside it
+    throw e;
+  }
 }
 
 async function readMarker(folder) {
@@ -675,7 +680,8 @@ async function lastPass({ platformDir, platform, root, deps, tools, dryRun }) {
     root,
     stateOf: (name) => viewOf({ platformDir, platform, root, tools }, name),
     fetchState: readFetchState(platformDir).tools,
-    writeJson,
+    writeJson: deps.writeJson ?? writeJson,
+    copyFile: deps.copyFile ?? copyFile,
     check: deps.programNeeds ?? programNeeds,
     log: (line) => deps.log(line),
     dryRun,

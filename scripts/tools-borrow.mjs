@@ -13,7 +13,7 @@
 // S not in place (not fetched, did not unpack, a folder that is not current) leaves T as it is, and the pass says in plain words what T lacks, that it comes from S's
 // installer, what that means and the command to run. A recorded file that is gone is copied again. `--dry-run` runs the same decisions and writes nothing.
 import { constants } from 'node:fs';
-import { copyFile, lstat, mkdir } from 'node:fs/promises';
+import { lstat, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { machineOf, toolNeeds, toolNeedsMessage, withFileSource } from './pe-needs.mjs';
 import { hashFile } from './tools-download.mjs';
@@ -130,19 +130,23 @@ function keptLine(name, tool, d) {
 /** Writes what the decisions say: the copies (exclusive), then the marker when it changes. Returns whether anything was written. */
 async function apply(ctx, { name, tool, folder, marker, decisions }) {
   const into = intoOf(folder, tool.runtime);
-  let changed = false;
-  for (const d of decisions.filter((x) => x.action === 'copy')) {
-    await mkdir(into, { recursive: true }); // NOSONAR S9382: a handful of files, one after the other
-    await copyFile(d.source.file, path.join(into, d.file), constants.COPYFILE_EXCL); // NOSONAR S9382: see above
-    ctx.log(keptLine(name, tool, d));
-    changed = true;
+  const copied = [];
+  try {
+    for (const d of decisions.filter((x) => x.action === 'copy')) {
+      await mkdir(into, { recursive: true }); // NOSONAR S9382: a handful of files, one after the other
+      await ctx.copyFile(d.source.file, path.join(into, d.file), constants.COPYFILE_EXCL); // NOSONAR S9382: see above
+      copied.push({ decision: d, file: path.join(into, d.file) });
+    }
+    const records = decisions.map((d) => d.record);
+    const write = JSON.stringify(marker.runtime) !== JSON.stringify(records);
+    if (write) await ctx.writeJson(path.join(folder, MARKER), { ...marker, runtime: records });
+    for (const { decision } of copied) ctx.log(keptLine(name, tool, decision)); // said once it is whole: the marker names what is there
+    return copied.length > 0 || write;
+  } catch (e) {
+    // Only what THIS run copied is undone (a file that was there before is never touched), so the folder is as it was and the next run starts clean.
+    for (const { file } of copied) await rm(file, { force: true }); // NOSONAR S9382: a handful of files, one after the other
+    throw e;
   }
-  const records = decisions.map((d) => d.record);
-  if (JSON.stringify(marker.runtime) !== JSON.stringify(records)) {
-    await ctx.writeJson(path.join(folder, MARKER), { ...marker, runtime: records });
-    changed = true;
-  }
-  return changed;
 }
 
 /** One borrower: the result of the pass for it, or undefined when it is not in place (its own step said why). */
@@ -176,8 +180,13 @@ async function completeOne(ctx, name, tool) {
 export async function borrowPass(ctx) {
   const results = [];
   for (const [name, tool] of borrowersOf(ctx.tools)) {
-    const done = await completeOne(ctx, name, tool); // NOSONAR S9382: one tool after the other, so the lines come in the manifest's order
-    if (done !== undefined) results.push(done);
+    try {
+      const done = await completeOne(ctx, name, tool); // NOSONAR S9382: one tool after the other, so the lines come in the manifest's order
+      if (done !== undefined) results.push(done);
+    } catch (e) {
+      // As every other step does: a tool's exception is its result, never the end of the command (the summary and the other tools' results stay).
+      results.push({ name, status: 'failed', message: `the last pass failed: ${e instanceof Error ? e.message : String(e)}` });
+    }
   }
   return results;
 }

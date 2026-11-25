@@ -20,7 +20,7 @@ import { loopbackRequest, startLoopback } from './test-loopback.mjs';
 import { peBytes } from './test-pe.mjs';
 import { makeZip } from './test-zip.mjs';
 import { downloadFile } from './tools-download.mjs';
-import { buildingMarker, cleanLeftovers, fetchTools, findPython, main, measureTree, parseArgs, renameInto, STALE_MS, TEMP_SENTINEL } from './tools-fetch.mjs';
+import { buildingMarker, cleanLeftovers, fetchTools, findPython, main, measureTree, parseArgs, renameInto, STALE_MS, TEMP_SENTINEL, writeJson } from './tools-fetch.mjs';
 import { fakeMsiexec, fakePython } from './test-fake-tools.mjs';
 import { MARKER, readFetchState, STATE_FILE, vendorToolsDir } from './tools-manifest.mjs';
 
@@ -1441,6 +1441,63 @@ describe('a tool that borrows a runtime file from another: the last pass of tool
     assert.equal(exitCode, 1, lines.join('\n'));
     assert.match(alphaLine(lines).join('\n'), /refused\s+alpha: gamma is a link \(a junction or a symbolic link\): refused, gamma\/vc1\.dll is not taken through it/);
     assert.equal(existsSync(path.join(alphaDir(), 'vc1.dll')), false);
+  });
+
+  describe('an error in the pass is a failed tool, not a crash (and a failed write leaves nothing behind)', () => {
+    const busy = () => Object.assign(new Error('EBUSY: resource busy or locked, copyfile'), { code: 'EBUSY' });
+    const seams = (more) => ({ deps: { programNeeds: undefined, ...more } });
+
+    it('a copy that throws: alpha is "failed" with the error named, the others and the summary are there, the exit code is 1, nothing is left in alpha', async () => {
+      await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, OLD);
+      const before = listing(alphaDir());
+      const { exitCode, results, lines } = await runIt(manifestOf(), { only: ['gamma'] }, seams({ copyFile: () => Promise.reject(busy()) }));
+      assert.equal(exitCode, 1, lines.join('\n'));
+      assert.ok(results.some((r) => r.name === 'gamma' && r.status === 'fetched'), 'the other tool\'s result is kept');
+      assert.ok(results.some((r) => r.name === 'alpha' && r.status === 'failed'));
+      assert.match(alphaLine(lines).join('\n'), /failed\s+alpha: the last pass failed: EBUSY: resource busy or locked, copyfile/);
+      assert.match(lines.at(-1), /INCOMPLETE: .*failed \(alpha\)/);
+      assert.deepEqual(listing(alphaDir()), before);
+    });
+
+    it('a marker write that throws after the file was copied: the file this run copied is removed, the folder is exactly as it was, and alpha is "failed"', async () => {
+      await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, OLD);
+      const before = listing(alphaDir());
+      const failing = (file) => (file.endsWith(MARKER) ? Promise.reject(Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })) : writeJson(file, {}));
+      const { exitCode, lines } = await runIt(manifestOf(), { only: ['gamma'] }, seams({ writeJson: failing }));
+      assert.equal(exitCode, 1);
+      assert.match(alphaLine(lines).join('\n'), /failed\s+alpha: the last pass failed: EPERM: operation not permitted, rename/);
+      assert.deepEqual(listing(alphaDir()), before, 'the DLL it copied is gone again');
+    });
+
+    it('a file that was there before is never removed by that clean-up (the pass only undoes what it copied in this run)', async () => {
+      await runIt(manifestOf(), { only: ['alpha', 'gamma'] });
+      const marker = markerOf('alpha');
+      delete marker.runtime;
+      writeFileSync(path.join(alphaDir(), MARKER), JSON.stringify(marker));
+      const before = listing(alphaDir());
+      const failing = (file) => Promise.reject(new Error(`cannot write ${path.basename(file)}`));
+      const { lines } = await runIt(manifestOf(), { only: ['alpha'] }, seams({ writeJson: failing }));
+      assert.match(alphaLine(lines).join('\n'), /failed\s+alpha: the last pass failed: cannot write \.aim-tool\.json/);
+      assert.deepEqual(listing(alphaDir()), before, 'vc1.dll was there before and stays');
+    });
+  });
+});
+
+describe('writeJson leaves no half-written file behind', () => {
+  it('removes its .part when the rename fails (the target is a folder that is not empty), for every caller, and says why it failed', async () => {
+    const target = path.join(root, 'target.json');
+    mkdirSync(target);
+    writeFileSync(path.join(target, 'inside'), 'x');
+    await assert.rejects(writeJson(target, { a: 1 }), (e) => typeof e.code === 'string');
+    assert.deepEqual(readdirSync(root).filter((n) => n.endsWith('.part')), []);
+    assert.deepEqual(readdirSync(target), ['inside']);
+  });
+
+  it('writes a file whole when nothing is in the way', async () => {
+    const file = path.join(root, 'ok.json');
+    await writeJson(file, { a: 1 });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { a: 1 });
+    assert.deepEqual(readdirSync(root).filter((n) => n.endsWith('.part')), []);
   });
 });
 
