@@ -399,6 +399,7 @@ describe('the desktop app\'s section (design 6.10, Task 221): Electron, Node and
 describe("Microsoft's Visual C++ runtime files that Hugin's installer carries (Task w3vcrt): the notices name them, say whose they are and where their licence is", () => {
   const manifest = JSON.parse(readFileSync(path.join(root, 'scripts', 'tools-manifest.json'), 'utf8'));
   const { runtime } = manifest.platforms['win32-x64'].tools.hugin;
+  const borrowed = manifest.platforms['win32-x64'].tools.dnglab.runtime;
   const notices = current(root);
   const fetched = notices.slice(notices.indexOf('## Programs that'), notices.indexOf('## The desktop app (Windows x64)'));
   const app = notices.slice(notices.indexOf('## The desktop app (Windows x64)'), notices.indexOf('## Not in the list'));
@@ -410,6 +411,9 @@ describe("Microsoft's Visual C++ runtime files that Hugin's installer carries (T
     assert.match(fetched, /Microsoft's, not the Hugin project's/);
     assert.match(fetched, /Hugin's own installer/);
     assert.match(fetched, /beside Hugin's programs/);
+    assert.match(fetched, /very probably carries them/, 'says what is known (the project\'s source merges the modules) and not more');
+    assert.match(fetched, /the unpacked installer has not been looked at yet/, 'and what is not known');
+    assert.doesNotMatch(fetched, /is built to carry them/);
     assert.equal(runtime.licenceUrl, 'https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/');
   });
 
@@ -420,6 +424,14 @@ describe("Microsoft's Visual C++ runtime files that Hugin's installer carries (T
     assert.ok(row.includes(runtime.licenceUrl));
     assert.match(row, /\| Microsoft \(carried by Hugin's installer\) \|/);
     assert.match(row, /not carried in the app \(licence page: /);
+  });
+
+  it('names the second place too: dnglab\'s folder holds vcruntime140.dll, the SAME file Hugin\'s installer carries, copied from Hugin\'s folder at the end of tools:fetch', () => {
+    assert.deepEqual(borrowed.files, ['vcruntime140.dll']);
+    assert.equal(borrowed.fromTool, 'hugin');
+    assert.match(fetched, /vcruntime140\.dll, is also placed beside Dnglab's program \(the same file, copied from Hugin's folder at the end of `corepack pnpm tools:fetch`, because dnglab\.exe imports it\)/);
+    const row = app.split('\n').find((l) => l.startsWith(`| ${runtime.name} (`));
+    assert.match(row, /\(vcruntime140\.dll, vcruntime140_1\.dll, msvcp140\.dll, vcomp140\.dll in Hugin's bin; vcruntime140\.dll in Dnglab's folder\)/);
   });
 
   it('draws no legal conclusion about them', () => {

@@ -223,8 +223,18 @@ export const TOOLS_MANIFEST = 'scripts/tools-manifest.json';
 /** `hugin` as `Hugin`: how the notices name a tool in a sentence. */
 const labelOf = (name) => name.charAt(0).toUpperCase() + name.slice(1);
 
-/** The tools of `platform` that name runtime files an installer carries (`runtime` in the manifest): `[name, tool]` pairs. */
-const withRuntime = (tools) => tools.filter(([, tool]) => tool.runtime !== undefined);
+/** The tools of `platform` whose installer carries runtime files (`runtime` in the manifest, the installer form): `[name, tool]` pairs. */
+const withRuntime = (tools) => tools.filter(([, tool]) => tool.runtime !== undefined && tool.runtime.fromTool === undefined);
+
+/** The tools that borrow a runtime file from `lender` (`runtime.fromTool`): `[name, tool]` pairs. */
+const borrowing = (tools, lender) => tools.filter(([, tool]) => tool.runtime?.fromTool === lender);
+
+/** "One of them, vcruntime140.dll" or "Some of them, a.dll, b.dll": how a borrowed file list opens its sentence. */
+const alsoOf = (files) => `${files.length === 1 ? 'One' : 'Some'} of them, ${files.join(', ')}`;
+
+/** Where the runtime files are in the app: the carrying tool's folder, then each borrowing tool's. */
+const placesOf = (name, tool, shipped) =>
+  [tool.runtime.files.join(', ') + ' in ' + labelOf(name) + "'s " + tool.runtime.into, ...borrowing(shipped, name).map(([other, b]) => b.runtime.files.join(', ') + ' in ' + labelOf(other) + "'s folder")].join('; ');
 
 /**
  * The notices section for the programs `corepack pnpm tools:fetch` downloads for `key`, as lines, from the manifest: name, version, licence, who
@@ -253,9 +263,11 @@ export function fetchedToolsSection(manifest, key = FETCHED_KEY) {
     '',
     ...withRuntime(tools).flatMap(([name, tool]) => [
       `The files ${tool.runtime.files.join(', ')} in ${labelOf(name)}'s \`${tool.runtime.into}\` folder are Microsoft's, not ${tool.builtBy.name}'s: ${tool.runtime.name}.`,
-      `${labelOf(name)}'s own installer is built to carry them (${tool.builtBy.name} merges Microsoft's merge modules into its MSI); \`corepack pnpm tools:fetch\` keeps them from that installer and puts them`,
-      `beside ${labelOf(name)}'s programs, so that the programs start on a PC that has no Microsoft Visual C++ runtime of its own, and refuses the installer when they are not in it. Nothing else is downloaded for`,
-      `them. Their licence is Microsoft's: ${tool.runtime.licenceUrl}`,
+      `${labelOf(name)}'s own installer very probably carries them (${tool.builtBy.name} merges Microsoft's merge modules into its MSI; the unpacked installer has not been looked at yet, so where it holds them is not known);`,
+      `\`corepack pnpm tools:fetch\` keeps them from that installer and puts them beside ${labelOf(name)}'s programs, so that the programs start on a PC that has no Microsoft Visual C++ runtime of its own, and refuses the`,
+      'installer when they are not in it.',
+      ...borrowing(tools, name).map(([other, borrower]) => `${alsoOf(borrower.runtime.files)}, is also placed beside ${labelOf(other)}'s program (the same file, copied from ${labelOf(name)}'s folder at the end of \`corepack pnpm tools:fetch\`, because ${borrower.provides[0]}.exe imports it).`),
+      `Nothing else is downloaded for them. Their licence is Microsoft's: ${tool.runtime.licenceUrl}`,
       '',
     ]),
   ];
@@ -281,7 +293,7 @@ export function desktopAppSection(manifest, electronVersion, key = FETCHED_KEY) 
     `| Electron, with Chromium | ${electronVersion} | ${ELECTRON_LICENCE}; Chromium and its dependencies carry others | \`LICENSE.electron.txt\` and \`LICENSES.chromium.html\`, beside \`AIM.exe\` | the Electron project | https://github.com/electron/electron/tree/v${electronVersion} |`,
     `| Node.js (AIM's own, the program that runs the server) | ${node.version} | ${node.licence}; its file also holds the licences of the dependencies Node bundles | \`resources/aim/node/LICENSE\` | ${built(node)} | ${node.sourceUrl} |`,
     ...shipped.map(([name, tool]) => `| ${name} (${tool.provides.join(', ')}) | ${tool.version} | ${tool.licence} | not carried in the app (the source has it) | ${built(tool)} | ${tool.sourceUrl} |`),
-    ...withRuntime(shipped).map(([name, tool]) => `| ${tool.runtime.name} (${tool.runtime.files.join(', ')}) | the ones in ${labelOf(name)} ${tool.version}'s installer | Microsoft's, at its licence page | not carried in the app (licence page: ${tool.runtime.licenceUrl}) | Microsoft (carried by ${labelOf(name)}'s installer) | not published by this project: see the licence page |`),
+    ...withRuntime(shipped).map(([name, tool]) => `| ${tool.runtime.name} (${placesOf(name, tool, shipped)}) | the ones in ${labelOf(name)} ${tool.version}'s installer | Microsoft's, at its licence page | not carried in the app (licence page: ${tool.runtime.licenceUrl}) | Microsoft (carried by ${labelOf(name)}'s installer) | not published by this project: see the licence page |`),
   ];
   return [
     '## The desktop app (Windows x64)',
