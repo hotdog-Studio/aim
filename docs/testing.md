@@ -235,7 +235,7 @@ the Windows means, a case run through an injected platform on both machines, or 
 skip reason; node:test prints its `skip` string, which says it the same way). The list is `scripts/platform-skips.json` (file, title, group, how many cases the skip covers); the groups
 and their reasons are in the same file. `scripts/platform-skips.test.mjs` (in `test:scripts`) reads the test sources, finds every platform skip and fails when one is
 not on the list, when a listed one is gone or renamed, when a vitest title that must carry its reason does not, and when this table differs from the list: each group's
-skips and cases, the "N cases in M places" figures (a skip counts as one place) and the two per-machine case totals below are compared. It reads
+skips and cases, the "N cases in M places" figures (a skip counts as one place) and the two per-machine case totals below are compared; the case count of a skip on a `describe` is also compared with the tests the file holds under it (found by indent; not where the describe has an `.each`, a template-literal title or a loop that makes tests: the list holds what its writer counted there). It reads
 sources only, so it gives the same answer on Windows and on Linux. `node scripts/platform-skips.mjs` prints what it finds.
 
 **A list that is pinned is refreshed in the change that moves it.** A change that adds, removes or renames a platform skip edits `scripts/platform-skips.json` and this table in the same
@@ -251,16 +251,16 @@ run on Windows now, the group and the `fs-probe` one are gone, and no real-tool 
 | `posix-fs` | 4 | 4 | Windows | ENAMETOOLONG at ext4, a file symlink, a folder named with `:` or `?` |
 | `posix-signals` | 7 | 7 | Windows | SIGTERM and SIGINT to a supervisor; the Windows stops are tested in `start-stop`, `start-console`, `start-job` |
 | `posix-no-op` | 1 | 1 | Windows | a script that does nothing off Windows |
-| `posix-archive-tools` | 5 | 15 | Windows | the system's real `tar`, `gzip`, `bzip2` and `dpkg-deb` (by absolute path in `/usr/bin`) on real archives the case builds with them: the Linux kinds of `tools:fetch` (design 6.8); the same code runs against fakes on both machines |
+| `posix-archive-tools` | 5 | 20 | Windows | the system's real `tar`, `gzip`, `bzip2` and `dpkg-deb` (by absolute path in `/usr/bin`) on real archives the case builds with them: the Linux kinds of `tools:fetch` (design 6.8); the same code runs against fakes on both machines |
 | `linux-real-elf` | 1 | 1 | Windows | the machine's own Node program, an ELF file only on Linux, read by `scripts/elf-needs.mjs` and compared with `readelf -V`; the reader's rules run on both machines over ELF files written byte by byte |
 | `symlink-privilege` | 2 | 1 | Windows | a runtime skip where the account may not make a link (a file symlink needs Developer Mode or administrator rights); the junction cases run everywhere |
-| `windows-real-os` | 20 | 29 | Linux | real icacls and access lists (the twins skip, with the reason in their title, where the temp folder keeps no access lists), PATHEXT, taskkill trees, PowerShell's real process list and `taskkill` of a real child under a folder with a space and a non-ASCII letter (`ci-desktop.test.mjs`), the read of another process's environment and command line through its PEB (`app-inspect.test.mjs`), console events, the job object; the injected-platform tests of the same code run on both |
+| `windows-real-os` | 20 | 35 | Linux | real icacls and access lists (the twins skip, with the reason in their title, where the temp folder keeps no access lists), PATHEXT, taskkill trees, PowerShell's real process list and `taskkill` of a real child under a folder with a space and a non-ASCII letter (`ci-desktop.test.mjs`), the read of another process's environment and command line through its PEB (`app-inspect.test.mjs`), console events, the job object; the injected-platform tests of the same code run on both |
 | `windows-real-helper` | 6 | 57 | Linux | the real `aim-helper.exe` (needs Windows and the in-box C# compiler); the fake helper runs on both |
 | `root` | 5 | 15 | neither | the locked half of `read-only.test.ts` as root (the Linux lane runs as the node user) |
 | `fixture-gap` | 2 | 2 | neither | not a platform skip: the transformer contract skips when a fixture lacks something |
 | `skip-reason-helper` | 6 | 0 | neither | not a skip: an early return whose answer a suite skips on (`realHelperSkipReason()`, `aclsOnTemp()`), the `beforeAll` of a real-helper suite that returns when the suite is skipped, and `loopSuiteEnabled()` |
 
-Skipped on Windows: **93** cases in 46 places. Skipped on Linux: **86** cases in 26 places.
+Skipped on Windows: **98** cases in 46 places. Skipped on Linux: **92** cases in 26 places.
 
 What the list sees: `skipIf` and `runIf` on `it`, `test` and `describe`, a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`), a node:test `{ skip: }` or `{skip:` on the line of its
 call, the one-line early return `if (…) return` (judged like a `skipIf` condition), and a static `.skip(`/`xit(`, whose condition reads the HOST's platform: `process.platform` (also `process['platform']`), `process.env.OS`, `os.platform()`, `currentPlatform()`, `getuid`, `os.type`, `posix`,

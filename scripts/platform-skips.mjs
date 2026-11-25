@@ -214,6 +214,37 @@ function enclosingTitle(text, index) {
   return undefined;
 }
 
+/** A line that starts a test: `it(`, `test(`, or a dotted form (`it.skipIf(c)(`, `it.concurrent(`). */
+const TEST_START = /^(?:it|test)(?:\.\w+)*\(/;
+
+/** Whether the lines make tests from data: an `.each`, a title built with a template literal, or a loop (`for (...)`, `.forEach(...)`) whose body starts with `it(` or `test(`. */
+function makesTests(lines) {
+  return lines.some((raw, i) => {
+    const text = raw.trim();
+    const start = TEST_START.exec(text);
+    if (text.includes('.each(') || text.includes('.each`') || (start !== null && text.slice(start[0].length).trimStart().startsWith('`'))) return true;
+    const at = Math.max(text.indexOf('for ('), text.indexOf('.forEach('));
+    return at >= 0 && (TEST_START.test(text.slice(at)) || /[{>] *(?:it|test)\b/.test(text) || TEST_START.test((lines[i + 1] ?? '').trim()));
+  });
+}
+
+/**
+ * The number of tests under the describe that starts on the 1-based `line` of `source`: the `it(` and `test(` calls (dotted forms too, nested describes included) between that line and
+ * the first line that closes it (a `}` at the describe's own indent: found by indent, not by brackets, so a quote in a comment cannot move the end), or undefined when the text does not say:
+ * an `.each`, a title made with a template literal or a loop that makes tests builds them from data, and the list's `cases` then holds what the writer counted. The pin compares the list
+ * with this wherever the text holds the answer, so a test added under a skipped describe cannot leave a count behind.
+ */
+export function casesBelow(source, line) {
+  const lines = source.split('\n');
+  const first = lines[line - 1] ?? '';
+  const prefix = ' '.repeat(first.length - first.trimStart().length);
+  if (first.trimEnd().endsWith('});')) return 0;
+  const end = lines.findIndex((text, i) => i >= line && text.startsWith(`${prefix}}`));
+  if (end === -1) return undefined;
+  const body = lines.slice(line, end);
+  return makesTests(body) ? undefined : body.filter((text) => TEST_START.test(text.trim())).length;
+}
+
 /** A skipIf / runIf call's own title: the first string after the call's closing bracket (`it.skipIf(c)('title', ...)`). */
 function conditionForms(file, source) {
   const found = [];
@@ -226,7 +257,9 @@ function conditionForms(file, source) {
         const condition = balanced(source, at + needle.length - 1);
         if (condition === undefined) continue;
         const title = titleAfter(source, at + needle.length + condition.length + 1);
-        found.push({ file, line: lineOf(source, at), kind: `${call}.${form}`, title: title ?? '(no title)', condition, platform: isPlatformCondition(condition, source) });
+        const line = lineOf(source, at);
+        const cases = call === 'describe' ? casesBelow(source, line) : undefined;
+        found.push({ file, line, kind: `${call}.${form}`, title: title ?? '(no title)', condition, platform: isPlatformCondition(condition, source), cases });
       }
     }
   }
@@ -266,6 +299,7 @@ function nodeTestForms(file, source) {
       file,
       line: i + 1,
       kind: 'node:test skip',
+      cases: call.name === 'describe' ? casesBelow(source, i + 1) : undefined,
       title: titleAfter(text, call.at + call.name.length) ?? '(no title)',
       condition: expression.trim(),
       platform: isPlatformCondition(expression, source),

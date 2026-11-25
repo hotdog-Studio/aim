@@ -101,6 +101,14 @@ describe('the scanner reads every form of a skip', () => {
     assert.deepEqual(found("const a = process.platform;\nconst b = a;\nit.skipIf(b)('two hops', () => {});"), []);
   });
 
+  it('counts the tests under a describe-level skip, nested ones too, and leaves the count out for a describe that holds an .each or a skip that is not a describe', () => {
+    const cases = (source) => scanSource('x.test.ts', source).filter((s) => s.platform).map((s) => s.cases);
+    assert.deepEqual(cases("describe('d', { skip: process.platform !== 'win32' && 'y' }, () => {\n  it('a', () => {});\n  describe('inner', () => {\n    it('b', () => {});\n    test('c', () => {});\n  });\n});"), [3]);
+    assert.deepEqual(cases("describe.skipIf(isMac)('m', () => {\n  it('a', () => {});\n  it.skipIf(x)('b', () => {});\n});"), [2]);
+    assert.deepEqual(cases("describe.skipIf(isMac)('m', () => {\n  it.each([1, 2])('a %i', () => {});\n});"), [undefined]);
+    assert.deepEqual(cases("it.skipIf(isMac)('one', () => {});"), [undefined]);
+  });
+
   it('reads a condition with brackets and quotes in it to its end', () => {
     assert.equal(balanced("f(a === ')' && (b), c)", 1), "a === ')' && (b), c");
     assert.equal(balanced('f(never closed', 1), undefined);
@@ -144,6 +152,16 @@ describe('the recorded platform skips', () => {
       keysOf(LIST.skips).filter((key) => !present.has(key)),
       [],
       'entries of scripts/platform-skips.json that no skip in the test sources matches (renamed title, removed skip)',
+    );
+  });
+
+  it('count the tests under a describe-level skip as the list says (the list is written by hand: a test added under a skipped describe is a case the machine skips)', () => {
+    const counted = new Map(actual.filter((skip) => skip.cases !== undefined).map((skip) => [`${skip.file} :: ${skip.title}`, skip.cases]));
+    const keyOf = (entry) => `${entry.file} :: ${entry.title}`;
+    const wrong = LIST.skips.filter((entry) => counted.has(keyOf(entry)) && counted.get(keyOf(entry)) !== entry.cases);
+    assert.deepEqual(
+      wrong.map((entry) => `${keyOf(entry)}: the list says ${entry.cases}, the file holds ${counted.get(keyOf(entry))}`),
+      [],
     );
   });
 

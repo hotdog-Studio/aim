@@ -274,7 +274,7 @@
       "file": "apps/worker/src/sys.test.ts",
       "title": "and what the tool started, on Windows (Task 187) (Windows only: taskkill and real process trees)",
       "group": "windows-real-os",
-      "cases": 4
+      "cases": 6
     },
     {
       "file": "apps/worker/src/sys.test.ts",
@@ -448,7 +448,7 @@
       "file": "scripts/ci-desktop.test.mjs",
       "title": "the real process list and the real end of a process (Windows only)",
       "group": "windows-real-os",
-      "cases": 2
+      "cases": 3
     },
     {
       "file": "scripts/dev.test.mjs",
@@ -484,7 +484,7 @@
       "file": "scripts/start-end-tree.test.mjs",
       "title": "endTree for real",
       "group": "windows-real-os",
-      "cases": 1
+      "cases": 4
     },
     {
       "file": "scripts/start-job.test.mjs",
@@ -526,7 +526,7 @@
       "file": "scripts/tools-unpack-real.test.mjs",
       "title": "a set of Debian packages, with the real dpkg-deb: the links rule",
       "group": "posix-archive-tools",
-      "cases": 4
+      "cases": 9
     },
     {
       "file": "scripts/tools-unpack-real.test.mjs",
