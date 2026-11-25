@@ -47,6 +47,7 @@ import { downloadFile, hashFile, loadVerified } from './tools-download.mjs';
 import { loadManifest, manifestProblems, MARKER, NODE_NAME, nodeOf, platformKey, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 import { createdAt, readWindows } from './test-processes.mjs';
 import { endProcessTree, runInstaller, runProgram, systemDirectory } from './tools-run.mjs';
+import { borrowedNames, borrowPass, comesLaterLine } from './tools-borrow.mjs';
 import { keepRuntime, runtimeGap } from './tools-runtime.mjs';
 import { unzipFiles } from './tools-zip.mjs';
 
@@ -139,17 +140,22 @@ async function readMarker(folder) {
   }
 }
 
+/** Why a marker is not the one this tool's manifest entry would write (its version and hash), or undefined when it is. */
+function identityGap(marker, name, tool) {
+  if (marker === undefined) return `has no marker of this command, not ${name} ${tool.version} (${String(tool.sha256 ?? '').slice(0, 12)}...)`;
+  if (marker.tool === name && marker.version === tool.version && marker.sha256 === tool.sha256) return undefined;
+  return `holds ${marker.tool ?? '?'} ${marker.version ?? '?'} (${String(marker.sha256 ?? '').slice(0, 12)}...), not ${name} ${tool.version} (${String(tool.sha256 ?? '').slice(0, 12)}...)`;
+}
+
 /** What a folder that is already there is: `in-place` (the marker names this tool's version and hash, and every program is there), or `different`. */
 async function stateOfFolder(folder, name, tool, platform) {
   const marker = await readMarker(folder);
-  const same = marker !== undefined && marker.tool === name && marker.version === tool.version && marker.sha256 === tool.sha256;
-  if (!same) {
-    const found = marker === undefined ? 'has no marker of this command' : `holds ${marker.tool ?? '?'} ${marker.version ?? '?'} (${String(marker.sha256 ?? '').slice(0, 12)}...)`;
-    return { state: 'different', why: `${found}, not ${name} ${tool.version} (${String(tool.sha256 ?? '').slice(0, 12)}...)` };
-  }
+  const different = identityGap(marker, name, tool);
+  if (different !== undefined) return { state: 'different', why: different };
   const missing = missingPrograms(folder, tool.provides, platform);
   if (missing.length > 0) return { state: 'different', why: `lacks ${missing.join(', ')} although its marker says it is complete` };
-  const gap = runtimeGap(folder, marker, tool.runtime, existsSync);
+  // A borrower's file is the last pass's business (scripts/tools-borrow.mjs), not part of its folder's identity; an installer's own kept files are.
+  const gap = tool.runtime?.fromTool === undefined ? runtimeGap(folder, marker, tool.runtime, existsSync) : undefined;
   return gap === undefined ? { state: 'in-place' } : { state: 'different', why: gap };
 }
 
@@ -355,12 +361,13 @@ async function unpackInto(ctx, archive, tmp, stage) {
 /**
  * What the unpacked programs need (scripts/pe-needs.mjs): each program of the tool must find every load-time DLL beside itself or among Windows' own, never
  * "wherever this PC happens to have it" (Jenkins build 13: Hugin on a fresh Windows 11). Returns the sentence that says what is missing, or undefined when
- * nothing is. Windows programs only.
+ * nothing is. Windows programs only. A tool that borrows a runtime file (`runtime.fromTool`) is not failed for the borrowed names here: they are placed by the last pass, and said.
  */
 async function programGap(ctx, stage) {
   const { name, tool, deps, platform } = ctx;
   if (platform !== 'win32') return undefined;
-  const { failing } = await toolNeeds(stage, tool, deps.programNeeds ?? programNeeds);
+  const { failing, waived } = await toolNeeds(stage, tool, deps.programNeeds ?? programNeeds, { waive: borrowedNames(tool) });
+  if (waived.length > 0) deps.progress(comesLaterLine(name, tool, [...new Set(waived.flatMap((w) => w.dlls.map((d) => d.toLowerCase())))]));
   return failing.length === 0 ? undefined : toolNeedsMessage(name, failing);
 }
 
@@ -591,9 +598,10 @@ async function planLine(name, tool, platformDir, platform, root) {
 
 function summaryOf(results) {
   const count = (status) => results.filter((r) => r.status === status).length;
-  const parts = [['fetched', 'fetched'], ['skipped', 'already in place'], ['refused', 'refused'], ['failed', 'failed'], ['not-unpacked', 'did not unpack'], ['not-fetched', 'not fetched']]
+  const namesOf = (status) => [...new Set(results.filter((r) => r.status === status).map((r) => r.name))];
+  const parts = [['fetched', 'fetched'], ['completed', 'completed with a borrowed runtime file'], ['skipped', 'already in place'], ['refused', 'refused'], ['failed', 'failed'], ['not-unpacked', 'did not unpack'], ['not-ready', 'not ready'], ['not-fetched', 'not fetched']]
     .filter(([status]) => count(status) > 0)
-    .map(([status, words]) => `${count(status)} ${words} (${results.filter((r) => r.status === status).map((r) => r.name).join(', ')})`);
+    .map(([status, words]) => `${namesOf(status).length} ${words} (${namesOf(status).join(', ')})`);
   return parts.join('; ');
 }
 
@@ -603,6 +611,7 @@ async function dryRun({ names, all, platformDir, platform, root, key }, deps) {
   for (const name of names) deps.log(await planLine(name, all[name], platformDir, platform, root)); // NOSONAR S9382: in the order they would be fetched
   const total = names.reduce((sum, n) => sum + (all[n].size ?? all[n].maxBytes ?? 0), 0);
   deps.log(`total download: up to ${megabytes(total)}; the tools folder is ${platformDir}`);
+  await lastPass({ platformDir, platform, root, deps, tools: toolsOf(deps.manifest, key), dryRun: true });
   return { exitCode: 0, results: [] };
 }
 
@@ -644,6 +653,36 @@ function chooseTools(options, deps, key) {
     return { end: { exitCode: 2, results: [] } };
   }
   return { all, names };
+}
+
+/** A tool's folder as the last pass needs to see it: `{ state: 'in-place' | 'different' | 'absent', why?, marker? }`. */
+async function viewOf(ctx, name) {
+  const folder = path.join(ctx.platformDir, name);
+  if (!existsSync(folder)) return { state: 'absent' };
+  const here = await folderState({ name, tool: ctx.tools[name], platform: ctx.platform, root: ctx.root }, folder);
+  return { ...here, marker: await readMarker(folder) };
+}
+
+/**
+ * The last pass (scripts/tools-borrow.mjs): after every tool was handled, a tool that borrows a runtime file from another and is in place gets it, on every run and
+ * whatever `--only` and `--skip` said. Logs one line per tool it speaks of and returns the results (`dryRun`: what it would do, nothing written).
+ */
+async function lastPass({ platformDir, platform, root, deps, tools, dryRun }) {
+  const ctx = {
+    tools,
+    platformDir,
+    platform,
+    root,
+    stateOf: (name) => viewOf({ platformDir, platform, root, tools }, name),
+    fetchState: readFetchState(platformDir).tools,
+    writeJson,
+    check: deps.programNeeds ?? programNeeds,
+    log: (line) => deps.log(line),
+    dryRun,
+  };
+  const results = await borrowPass(ctx);
+  for (const r of results) deps.log(r.status === 'plan' ? r.message : `${r.status.padEnd(12)} ${r.name}: ${r.message}`);
+  return results.filter((r) => r.status !== 'plan');
 }
 
 /** The file in the platform folder that says a run is fetching; a second run stops at it. */
@@ -699,7 +738,7 @@ export async function acquireLock(platformDir, deps) {
   return { held: 'could not take the fetch lock (another run keeps taking it); run this again' };
 }
 
-const IN_PLACE = new Set(['fetched', 'skipped']);
+const IN_PLACE = new Set(['fetched', 'skipped', 'completed']);
 
 /** Fetches `names` one after the other under the lock; returns the results. */
 async function fetchAll({ names, all, platformDir, platform, root, options }, deps) {
@@ -746,6 +785,7 @@ export async function fetchTools(options, deps) {
   try {
     for (const line of await cleanLeftovers(platformDir, deps.now)) deps.progress(line);
     const results = await fetchAll({ names, all, platformDir, platform, root, options }, deps);
+    results.push(...(await lastPass({ platformDir, platform, root, deps, tools: toolsOf(deps.manifest, key), dryRun: false })));
     const ok = results.every((r) => IN_PLACE.has(r.status));
     deps.log(`tools:fetch ${ok ? 'done' : 'INCOMPLETE'}: ${summaryOf(results)}. Tools folder: ${platformDir}`);
     return { exitCode: ok ? 0 : 1, results };

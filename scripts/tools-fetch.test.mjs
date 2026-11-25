@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -141,7 +141,7 @@ const harnessDeps = () => ({
 });
 
 /** The result lines of a run (one per tool), without the summary and the notices. */
-const toolLines = (lines) => lines.filter((l) => /^(?:fetched|skipped|refused|failed|not-unpacked|not-fetched)\s/.test(l));
+const toolLines = (lines) => lines.filter((l) => /^(?:fetched|skipped|refused|failed|not-unpacked|not-fetched|completed|not-ready)\s/.test(l));
 
 /** Runs the command with the stand-in world; returns the exit code, the printed lines (stdout), the progress lines and what was run. */
 async function runFetch(manifest, options = {}, over = {}) {
@@ -1179,6 +1179,226 @@ describe("the runtime files an installer carries are kept beside its programs (w
     const lost = await runFetch(withRuntime(), { only: ['gamma'] });
     assert.equal(lost.results[0].status, 'refused');
     assert.match(gammaLine(lost.lines), /lacks vc2\.dll beside its programs although its marker says it kept it/);
+  });
+});
+
+describe('a tool that borrows a runtime file from another: the last pass of tools:fetch (alpha borrows vc1.dll from gamma, whose installer carries it)', () => {
+  const RUNTIME = { into: 'bin', files: ['vc1.dll', 'vc2.dll'], name: 'Stand-in runtime', licenceUrl: 'https://example.org/licence', note: 'a stand-in for the Microsoft files' };
+  const x64 = (tag) => Buffer.concat([peBytes({ machine: 'x64', imports: ['kernel32.dll'] }), Buffer.from(tag)]);
+  const IMAGE = [{ at: 'SystemFolder/vc1.dll', data: x64('one') }, { at: 'SystemFolder/vc2.dll', data: x64('two') }];
+  const ALPHA_EXE = peBytes({ imports: ['kernel32.dll', 'VC1.dll'] });
+  const alphaZip = makeZip([{ name: 'alpha-1.0/alpha.exe', data: ALPHA_EXE }]);
+  const SHA_ONE = sha(x64('one'));
+
+  /** The manifest: gamma (the installer) keeps vc1 and vc2; alpha (a zip) borrows vc1 from it, into `into`. `borrow: false` is a manifest from before. */
+  function manifestOf({ into = '.', borrow = true } = {}) {
+    const manifest = serveGood(manifestFor({ alpha: alphaZip }));
+    served.set('/alpha.zip', alphaZip);
+    const { tools } = manifest.platforms['win32-x64'];
+    if (borrow) {
+      tools.gamma.runtime = RUNTIME;
+      tools.alpha.runtime = { ...RUNTIME, into, files: ['vc1.dll'], fromTool: 'gamma' };
+    }
+    return manifest;
+  }
+  const PROGRAM = peBytes({ imports: ['kernel32.dll'] });
+  const image = (extra = IMAGE) => ({ gamma: PROGRAM, nona: PROGRAM, extra });
+  /** Run with the harness's stand-in guard (alpha's own step would refuse an exe that imports a DLL which is not beside it yet, as a manifest from before could not know). */
+  const OLD = { deps: {} };
+  const runIt = (manifest, options = {}, { extra = IMAGE, deps = { programNeeds: undefined }, runner = fakeRun({ image: image(extra) }) } = {}) => runFetch(manifest, { only: ['alpha', 'gamma'], ...options }, { runner, deps });
+  const alphaDir = () => path.join(platformDir(), 'alpha');
+  const alphaLine = (lines) => lines.filter((l) => /^(?:fetched|skipped|refused|failed|completed|not-ready)\s+alpha:/.test(l));
+  const markerOf = (name) => JSON.parse(readFileSync(path.join(platformDir(), name, MARKER), 'utf8'));
+
+  it('a whole fetch: both are in place, alpha holds the file with the hash gamma\'s marker records, its marker has the record, one line says so, and the strict guard passes', async () => {
+    const { exitCode, lines, progress, results } = await runIt(manifestOf());
+    assert.equal(exitCode, 0, lines.join('\n'));
+    assert.equal(readFileSync(path.join(alphaDir(), 'vc1.dll')).length, x64('one').length);
+    assert.equal(sha(readFileSync(path.join(alphaDir(), 'vc1.dll'))), SHA_ONE);
+    assert.equal(markerOf('gamma').runtime.find((r) => r.name === 'vc1.dll').sha256, SHA_ONE);
+    assert.deepEqual(markerOf('alpha').runtime, [{ name: 'vc1.dll', from: 'gamma', size: x64('one').length, sha256: SHA_ONE }]);
+    assert.equal(existsSync(path.join(alphaDir(), 'vc2.dll')), false, 'only the files alpha names');
+    assert.ok(progress.some((l) => /^alpha: vc1\.dll comes with gamma and is placed at the end of the command; until then alpha starts only on a PC that has Microsoft's Visual C\+\+ runtime$/.test(l)), progress.join('\n'));
+    const kept = lines.filter((l) => /^alpha: kept /.test(l));
+    assert.equal(kept.length, 1, lines.join('\n'));
+    assert.match(kept[0], /^alpha: kept vc1\.dll of Stand-in runtime from gamma \(bin\/vc1\.dll, \d+ bytes, sha256 [0-9a-f]{12}\); it is Microsoft's, not the project's: licence https:\/\/example\.org\/licence$/);
+    assert.match(alphaLine(lines).join('\n'), /completed\s+alpha: vc1\.dll beside it \(from gamma\); every program meets its imports/);
+    assert.match(lines.at(-1), /done: .*completed/);
+    assert.deepEqual(statuses(results.filter((r) => r.name === 'gamma')), { gamma: 'fetched' });
+  });
+
+  it('alpha already in place with an old marker, gamma fetched in this run: alpha is completed, and alpha\'s archive is NOT downloaded again', async () => {
+    const first = await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, OLD);
+    assert.equal(first.exitCode, 0);
+    assert.equal(markerOf('alpha').runtime, undefined);
+    const before = server.requests.filter((r) => r === '/alpha.zip').length;
+    const second = await runIt(manifestOf(), { only: ['gamma'] });
+    assert.equal(second.exitCode, 0, second.lines.join('\n'));
+    assert.equal(server.requests.filter((r) => r === '/alpha.zip').length, before, 'no download of alpha');
+    assert.equal(sha(readFileSync(path.join(alphaDir(), 'vc1.dll'))), SHA_ONE);
+    assert.equal(markerOf('alpha').runtime[0].from, 'gamma');
+    assert.match(alphaLine(second.lines).join('\n'), /completed\s+alpha: /);
+  });
+
+  it('a second run copies nothing and rewrites nothing (the file and the marker are as they were), and says nothing of kept files', async () => {
+    await runIt(manifestOf());
+    const marker = readFileSync(path.join(alphaDir(), MARKER), 'utf8');
+    const dll = statSync(path.join(alphaDir(), 'vc1.dll')).mtimeMs;
+    clock += 5000;
+    const again = await runIt(manifestOf());
+    assert.equal(again.exitCode, 0, again.lines.join('\n'));
+    assert.equal(readFileSync(path.join(alphaDir(), MARKER), 'utf8'), marker);
+    assert.equal(statSync(path.join(alphaDir(), 'vc1.dll')).mtimeMs, dll);
+    assert.ok(!again.lines.some((l) => /kept /.test(l)), again.lines.join('\n'));
+    assert.match(alphaLine(again.lines).join('\n'), /skipped\s+alpha: .*already beside it/);
+  });
+
+  it('a recorded file that is gone is copied again', async () => {
+    await runIt(manifestOf());
+    rmSync(path.join(alphaDir(), 'vc1.dll'));
+    const again = await runIt(manifestOf());
+    assert.equal(again.exitCode, 0, again.lines.join('\n'));
+    assert.equal(sha(readFileSync(path.join(alphaDir(), 'vc1.dll'))), SHA_ONE);
+  });
+
+  it('gamma left out (--only=alpha, never fetched): alpha stays as it is, the pass says what it lacks, where it comes from, what that means and the command, and the result is not ready', async () => {
+    const { exitCode, lines, results } = await runIt(manifestOf(), { only: ['alpha'] });
+    assert.equal(exitCode, 1);
+    assert.equal(existsSync(path.join(alphaDir(), 'vc1.dll')), false);
+    assert.equal(statuses(results).alpha, 'not-ready');
+    const line = alphaLine(lines).find((l) => l.startsWith('not-ready'));
+    assert.match(line, /alpha: lacks vc1\.dll, which comes from gamma's installer \(gamma is not fetched\); alpha starts only on a PC that has Microsoft's Visual C\+\+ runtime until then\. When gamma is in place, run: corepack pnpm tools:fetch/);
+    assert.match(lines.at(-1), /INCOMPLETE: .*not ready \(alpha\)/);
+  });
+
+  it('gamma that did not unpack (msiexec failed): the same, with the reason; the others go on', async () => {
+    const { exitCode, lines } = await runIt(manifestOf(), {}, { runner: fakeRun({ msi: 'admin' }) });
+    assert.equal(exitCode, 1);
+    assert.match(alphaLine(lines).join('\n'), /not-ready\s+alpha: lacks vc1\.dll, which comes from gamma's installer \(gamma did not unpack: msiexec ended with code 1925/);
+    assert.ok(existsSync(path.join(alphaDir(), 'alpha.exe')), 'alpha itself is in place');
+  });
+
+  it('gamma in place but not current (a folder of an older fetch, refused): the same, naming why', async () => {
+    await runIt(manifestOf({ borrow: false }), { only: ['gamma'] }, OLD);
+    const { exitCode, lines } = await runIt(manifestOf(), { only: ['alpha'] }, OLD);
+    assert.equal(exitCode, 1);
+    assert.match(alphaLine(lines).join('\n'), /not-ready\s+alpha: lacks vc1\.dll, which comes from gamma's installer \(gamma was fetched before AIM kept the Stand-in runtime files/);
+  });
+
+  it('refuses a source whose bytes changed after gamma was fetched (its marker records another hash), copies nothing', async () => {
+    await runIt(manifestOf(), { only: ['gamma'] });
+    writeFileSync(path.join(platformDir(), 'gamma', 'bin', 'vc1.dll'), x64('changed'));
+    const { exitCode, lines } = await runIt(manifestOf(), { only: ['alpha'] });
+    assert.equal(exitCode, 1);
+    assert.match(alphaLine(lines).join('\n'), /refused\s+alpha: gamma\/vc1\.dll changed since gamma was fetched \(its marker records sha256 [0-9a-f]{12}, the file hashes to [0-9a-f]{12}\): not copied; bytes the manifest's pin does not reach are never placed/);
+    assert.equal(existsSync(path.join(alphaDir(), 'vc1.dll')), false);
+  });
+
+  it('refuses a source that is not an x64 PE image, and one whose folder on the way is a link', async () => {
+    await runIt(manifestOf(), { only: ['gamma'] });
+    const record = markerOf('gamma');
+    const source = path.join(platformDir(), 'gamma', 'bin', 'vc1.dll');
+    writeFileSync(source, x64('x'));
+    const x86 = Buffer.concat([peBytes({ machine: 'x86', imports: [] }), Buffer.from('x')]);
+    writeFileSync(source, x86);
+    for (const r of record.runtime) if (r.name === 'vc1.dll') r.sha256 = sha(x86);
+    writeFileSync(path.join(platformDir(), 'gamma', MARKER), JSON.stringify(record));
+    const first = await runIt(manifestOf(), { only: ['alpha'] });
+    assert.match(alphaLine(first.lines).join('\n'), /refused\s+alpha: gamma\/vc1\.dll is x86, not x64/);
+    // a junction in place of gamma's bin
+    const real = path.join(root, 'real-bin');
+    renameSync(path.join(platformDir(), 'gamma', 'bin'), real);
+    symlinkSync(real, path.join(platformDir(), 'gamma', 'bin'), 'junction');
+    const second = await runIt(manifestOf(), { only: ['alpha'] });
+    assert.match(alphaLine(second.lines).join('\n'), /refused\s+alpha: .*gamma.*bin is a link \(a junction or a symbolic link\): refused/);
+    assert.equal(existsSync(path.join(alphaDir(), 'vc1.dll')), false);
+  });
+
+  it('refuses a destination that is there with other bytes, naming both hashes, and never overwrites it', async () => {
+    await runIt(manifestOf(), { only: ['alpha', 'gamma'] });
+    rmSync(path.join(alphaDir(), 'vc1.dll'));
+    writeFileSync(path.join(alphaDir(), 'vc1.dll'), 'somebody else\'s file');
+    const marker = readFileSync(path.join(alphaDir(), MARKER), 'utf8');
+    const { exitCode, lines } = await runIt(manifestOf(), { only: ['alpha'] });
+    assert.equal(exitCode, 1);
+    assert.match(alphaLine(lines).join('\n'), /refused\s+alpha: alpha\/vc1\.dll is already there with other bytes \(sha256 [0-9a-f]{12}, gamma's is [0-9a-f]{12}\): refused, never overwritten/);
+    assert.equal(readFileSync(path.join(alphaDir(), 'vc1.dll'), 'utf8'), 'somebody else\'s file');
+    assert.equal(readFileSync(path.join(alphaDir(), MARKER), 'utf8'), marker, 'the marker is not touched either');
+  });
+
+  it('a destination file that is already there with the same bytes is recorded in the marker and left as it is', async () => {
+    await runIt(manifestOf(), { only: ['alpha', 'gamma'] });
+    const dll = statSync(path.join(alphaDir(), 'vc1.dll')).mtimeMs;
+    const marker = markerOf('alpha');
+    delete marker.runtime;
+    writeFileSync(path.join(alphaDir(), MARKER), JSON.stringify(marker));
+    const again = await runIt(manifestOf(), { only: ['alpha'] });
+    assert.equal(again.exitCode, 0, again.lines.join('\n'));
+    assert.equal(statSync(path.join(alphaDir(), 'vc1.dll')).mtimeMs, dll);
+    assert.equal(markerOf('alpha').runtime[0].sha256, SHA_ONE);
+  });
+
+  it('refuses a destination folder that is a junction, and copies nothing through it', async () => {
+    const outside = path.join(root, 'outside');
+    mkdirSync(outside);
+    const manifest = manifestOf({ into: 'sub' });
+    await runIt(manifest, { only: ['gamma'] });
+    await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, OLD);
+    symlinkSync(outside, path.join(alphaDir(), 'sub'), 'junction');
+    const { exitCode, lines } = await runIt(manifest, { only: ['alpha'] });
+    assert.equal(exitCode, 1);
+    assert.match(alphaLine(lines).join('\n'), /refused\s+alpha: .*sub is a link \(a junction or a symbolic link\): refused, nothing is copied through it/);
+    assert.deepEqual(readdirSync(outside), []);
+  });
+
+  it('then runs the guard on alpha STRICTLY: a program that needs something else is not ready, with the guard\'s words, and no DLL is waived', async () => {
+    const bad = makeZip([{ name: 'alpha-1.0/alpha.exe', data: peBytes({ imports: ['kernel32.dll', 'VC1.dll', 'other.dll'] }) }]);
+    const manifest = serveGood(manifestFor({ alpha: bad }));
+    served.set('/alpha.zip', bad);
+    manifest.platforms['win32-x64'].tools.gamma.runtime = RUNTIME;
+    manifest.platforms['win32-x64'].tools.alpha.runtime = { ...RUNTIME, into: '.', files: ['vc1.dll'], fromTool: 'gamma' };
+    const { exitCode, results, lines, progress } = await runIt(manifest);
+    assert.equal(exitCode, 1);
+    assert.equal(statuses(results).alpha, 'failed', 'alpha\'s own step: the guard does not waive other.dll');
+    assert.match(toolLines(lines).join('\n'), /alpha\/alpha needs other\.dll/);
+    assert.ok(progress.some((l) => /vc1\.dll comes with gamma/.test(l)), 'only the borrowed name is said to come later');
+  });
+
+  it('is not ready when the strict guard still finds a need after the file was placed (the pass keeps the file and says what is missing)', async () => {
+    const wants = peBytes({ imports: ['kernel32.dll', 'VC1.dll', 'VC2.dll'] });
+    const zip = makeZip([{ name: 'alpha-1.0/alpha.exe', data: wants }]);
+    const manifest = serveGood(manifestFor({ alpha: zip }));
+    served.set('/alpha.zip', zip);
+    manifest.platforms['win32-x64'].tools.gamma.runtime = RUNTIME;
+    const old = globalThis.structuredClone(manifest); // a folder of alpha fetched before anything was known of the runtime
+    manifest.platforms['win32-x64'].tools.alpha.runtime = { ...RUNTIME, into: '.', files: ['vc1.dll'], fromTool: 'gamma' };
+    await runIt(old, { only: ['alpha'] }, OLD);
+    const { exitCode, lines } = await runIt(manifest, { only: ['gamma'] });
+    assert.equal(exitCode, 1);
+    assert.match(alphaLine(lines).join('\n'), /not-ready\s+alpha: alpha\/alpha needs VC2\.dll/);
+    assert.ok(existsSync(path.join(alphaDir(), 'vc1.dll')), 'the file that was borrowed stays');
+  });
+
+  it('--dry-run says what the pass would do and changes nothing', async () => {
+    await runIt(manifestOf(), { only: ['alpha', 'gamma'] });
+    rmSync(path.join(alphaDir(), 'vc1.dll'));
+    const snapshot = () => readdirSync(platformDir(), { recursive: true }).toSorted((a, b) => a.localeCompare(b)).map((p) => `${p}:${statSync(path.join(platformDir(), p)).isFile() ? statSync(path.join(platformDir(), p)).size : 'dir'}`);
+    const before = snapshot();
+    const dry = await runIt(manifestOf(), { only: ['alpha'], dryRun: true });
+    assert.match(dry.lines.join('\n'), /alpha: the last pass would copy vc1\.dll \(\d+ bytes\) from gamma's bin\/vc1\.dll into alpha's folder/);
+    assert.deepEqual(snapshot(), before);
+    assert.equal(existsSync(path.join(alphaDir(), 'vc1.dll')), false);
+  });
+
+  it('runs on every run for a tool that is in place, also with --skip, and leaves a tool that is not in place to its own result', async () => {
+    await runIt(manifestOf(), { only: ['gamma'] });
+    await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, OLD);
+    const skipped = await runIt(manifestOf(), { only: undefined, skip: ['gamma', 'delta', 'beta'] });
+    assert.equal(skipped.exitCode, 0, skipped.lines.join('\n'));
+    assert.equal(sha(readFileSync(path.join(alphaDir(), 'vc1.dll'))), SHA_ONE);
+    rmSync(alphaDir(), { recursive: true });
+    const none = await runIt(manifestOf(), { only: ['gamma'] });
+    assert.equal(alphaLine(none.lines).length, 0, 'alpha is not in place: the pass says nothing of it');
   });
 });
 

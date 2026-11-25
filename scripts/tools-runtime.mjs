@@ -100,7 +100,7 @@ async function chooseFile(name, candidates, context) {
  * and each component of `into` that exists. So the module copies nothing through a link whatever its caller checked before (the caller measures the tree first, which
  * refuses one, but a module that copies must not rely on it). Undefined when the way is plain; a component that does not exist yet is made by the caller, inside `root`.
  */
-async function firstLink(target, root, into) {
+export async function firstLink(target, root, into) {
   const steps = [...path.relative(target, root).split(path.sep), ...path.relative(root, into).split(path.sep)].filter((part) => part !== '');
   let at = target;
   for (const part of steps) {
