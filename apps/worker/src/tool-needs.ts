@@ -8,6 +8,7 @@ import type { Platform } from '@aim/core/platform';
 import type { AppSettings } from '@aim/core/settings';
 import { cliCommandFor } from './exporters/immich-cli.ts';
 import { usesRclone } from './exporters/restic.ts';
+import { BUNDLED_PLATFORM_KEYS } from './tools.ts';
 import type { ResolvedTool } from './tools.ts';
 
 export type NeedKind = ToolView['neededBy'][number]['kind'];
@@ -79,13 +80,52 @@ export const allNeeds = (): ToolNeed[] => Object.values(TOOL_NEEDS).flat();
 export const toolNames = (): string[] => [...new Set(allNeeds().flatMap((need) => need.tools))];
 
 /**
- * The programs `corepack pnpm tools:fetch` fetches on Windows that AIM starts (the manifest's `provides`, less ascmhl, which only the tests use, and enblend, which no
- * need lists); `scripts/tools-manifest.test.mjs` pins it to the manifest. On a Windows worker a missing one is offered with the command that gets it.
+ * The programs `corepack pnpm tools:fetch` fetches that AIM starts (the manifest's `provides`, the same on win32-x64, linux-x64 and linux-arm64, less ascmhl, which only the
+ * tests use, and enblend, which no need lists); `scripts/tools-manifest.test.mjs` pins it to the manifest's three keys. Where the fetch has a key for the worker's system
+ * (`fetchesOn`), a missing one is offered with the command that gets it.
  */
-export const FETCHED_ON_WINDOWS: ReadonlySet<string> = new Set([
+export const FETCHED_TOOLS: ReadonlySet<string> = new Set([
   'ffmpeg', 'ffprobe', 'rclone', 'restic', 'dnglab',
   'align_image_stack', 'enfuse', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor',
 ]);
+
+/**
+ * What a person types or does to get a tool the worker cannot find, on Linux (design 6.8: the desktop app carries its tools and a person installs the rest; the
+ * Debian packages are those the Docker image installs, `Dockerfile`). Shown by the browser as it is. dnglab has no Debian package (the image takes the project's
+ * release `.deb`). ascmhl is not started by any feature (only its tests run it), so no report row carries its text; the image does not install it either (the lane
+ * image puts it in a virtual environment): Debian's Python is externally managed, so a person gets it through pipx. The Immich CLI ships with AIM and has none.
+ */
+export const INSTALL_ON_LINUX: Readonly<Record<string, string>> = {
+  ffmpeg: 'sudo apt install ffmpeg',
+  ffprobe: 'sudo apt install ffmpeg',
+  rclone: 'sudo apt install rclone',
+  restic: 'sudo apt install restic',
+  dnglab: 'download the .deb from https://github.com/dnglab/dnglab/releases and install it',
+  align_image_stack: 'sudo apt install hugin-tools',
+  pto_gen: 'sudo apt install hugin-tools',
+  cpfind: 'sudo apt install hugin-tools',
+  cpclean: 'sudo apt install hugin-tools',
+  autooptimiser: 'sudo apt install hugin-tools',
+  pano_modify: 'sudo apt install hugin-tools',
+  hugin_executor: 'sudo apt install hugin-tools enblend',
+  enfuse: 'sudo apt install enfuse',
+  gphoto2: 'sudo apt install gphoto2',
+  lsblk: 'sudo apt install util-linux',
+  blkid: 'sudo apt install util-linux',
+  mount: 'sudo apt install util-linux',
+  umount: 'sudo apt install util-linux',
+  blockdev: 'sudo apt install util-linux',
+  ascmhl: 'pipx install ascmhl (sudo apt install pipx first)',
+};
+
+/** What to install to get the tool `name` on `platform`: only Linux has texts; undefined for any other system and for a tool with none. */
+export const installText = (name: string, platform: Platform): string | undefined => (platform === 'linux' ? INSTALL_ON_LINUX[name] : undefined);
+
+/**
+ * Whether `corepack pnpm tools:fetch` has programs for the worker's system: Windows as it always was (a Windows worker is offered the fetch, whatever its
+ * architecture), else only a platform and architecture the manifest has a key for (linux-x64, linux-arm64): another architecture and macOS fetch nothing.
+ */
+const fetchesOn = (platform: Platform, arch: string): boolean => platform === 'win32' || BUNDLED_PLATFORM_KEYS.has(`${platform}-${arch}`);
 
 /** The answer to "where is this tool": `resolveTool` in the worker. Only looks at the file system; nothing is started. */
 export type ToolLookup = (name: string) => Promise<ResolvedTool | undefined>;
@@ -136,7 +176,7 @@ function settle(found: ResolvedTool | undefined): Settled {
  * Every tool in the table with whether AIM can start it (a `.cmd` shim is found on disk but cannot be started: `problem`),
  * where it is, and the features that need it with whether one of their instances is on in `doc`.
  */
-export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set()): Promise<ToolView[]> {
+export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set(), arch: string = process.arch): Promise<ToolView[]> {
   // A Windows-only need is not in the report off Windows, and its tool is not looked up.
   const needs = allNeeds().filter((need) => !absentOn(need, platform));
   const names = [...new Set(needs.flatMap((need) => need.tools))];
@@ -149,8 +189,11 @@ export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform
     const unavailable = users.every((need) => notOn(need, platform, usable, notUnpacked)) ? ({ unavailable: true } as const) : {};
     const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform, usable, notUnpacked)) }));
     // Missing, and `corepack pnpm tools:fetch` gets it on this system: said so, so a user who never ran it is not told the program cannot exist here.
-    const fetchable = platform === 'win32' && FETCHED_ON_WINDOWS.has(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
-    if (found === undefined) return { name, found: false, ...unavailable, ...fetchable, neededBy };
+    const fetchable = fetchesOn(platform, arch) && FETCHED_TOOLS.has(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
+    // Missing, and a person can install it (Linux): said how. A tool that is found, bundled or not, never carries it.
+    const installable = installText(name, platform);
+    const install = installable === undefined ? {} : ({ install: installable } as const);
+    if (found === undefined) return { name, found: false, ...unavailable, ...fetchable, ...install, neededBy };
     if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, ...unavailable, ...fetchable, neededBy };
     // Shipped with AIM (the Immich CLI, a fetched program).
     const bundled = found.via === 'bundled' ? ({ bundled: true } as const) : {};

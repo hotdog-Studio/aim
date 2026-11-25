@@ -180,6 +180,29 @@ describe('the helper in the tools report (Task 205)', { timeout: 20_000 }, () =>
   });
 });
 
+describe('what to install, through GET /state (Task 230, R1349)', { timeout: 20_000 }, () => {
+  // The module-level resolver is pinned to an empty PATH, so every tool is missing whatever this machine has installed.
+  beforeEach(() => setToolResolver(createToolResolver({ platform: 'linux', env: { PATH: '' }, toolsDir: undefined })));
+
+  it('on linux a missing tool carries its install text in the tools report, and a found one carries none', async () => {
+    worker = await createWorker(options({ platform: 'linux', healthIntervalMs: 60_000 }));
+    await expect.poll(async () => (await health(worker!)).tools.length).toBeGreaterThan(0);
+    const tools = (await health(worker)).tools;
+    expect(tools.find((t) => t.name === 'gphoto2')).toMatchObject({ found: false, install: 'sudo apt install gphoto2' });
+    expect(tools.find((t) => t.name === 'lsblk')).toMatchObject({ found: false, install: 'sudo apt install util-linux' });
+    expect(tools.find((t) => t.name === 'ascmhl')).toBeUndefined();
+  });
+
+  it('on win32 and darwin the report has no install text at all', async () => {
+    for (const platform of ['win32', 'darwin'] satisfies Platform[]) {
+      worker = await createWorker(options({ platform, healthIntervalMs: 60_000, helperPath: path.join(dir, 'nope', 'aim-helper.exe') }));
+      await expect.poll(async () => (await health(worker!)).tools.length).toBeGreaterThan(0);
+      expect((await health(worker)).tools.some((t) => 'install' in t), platform).toBe(false);
+      await worker.stop();
+    }
+  });
+});
+
 describe('the helper in the save-time warnings (Task 205)', { timeout: 20_000 }, () => {
   // The module-level resolver is pinned to Linux, as it is on the Linux lane: the route must take its platform from the worker, not from it.
   beforeEach(() => setToolResolver(createToolResolver({ platform: 'linux', env: { PATH: '' }, toolsDir: undefined })));

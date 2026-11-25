@@ -55,7 +55,7 @@ describe('the tools manifest', () => {
       assert.ok(!Object.values(toolsOf(manifest, 'win32-x64')).some((t) => t.provides.includes('node')));
       const needs = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
       assert.ok(!needs.toolNames().includes('node'), 'the worker asks for no program named node');
-      assert.ok(!needs.FETCHED_ON_WINDOWS.has('node'), 'node is not offered as a fetched tool');
+      assert.ok(!needs.FETCHED_TOOLS.has('node'), 'node is not offered as a fetched tool');
     });
 
     it("refuses a major that is not .node-version's, and a .node-version that has no major", () => {
@@ -293,10 +293,12 @@ describe('the tools manifest', () => {
     const needs = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
     assert.equal(tools.TOOL_MARKER, MARKER, 'the worker reads the marker file the fetch writes');
     assert.deepEqual([...tools.BUNDLED_PLATFORM_KEYS].toSorted((a, b) => a.localeCompare(b)), Object.keys(manifest.platforms).toSorted((a, b) => a.localeCompare(b)));
-    const provided = Object.entries(toolsOf(manifest, 'win32-x64')).filter(([, t]) => t.ships).flatMap(([, t]) => t.provides);
     const asked = new Set(needs.toolNames());
-    assert.deepEqual([...needs.FETCHED_ON_WINDOWS].toSorted((a, b) => a.localeCompare(b)), provided.filter((p) => asked.has(p)).toSorted((a, b) => a.localeCompare(b)));
-    for (const need of needs.allNeeds().filter((n) => n.windows === 'when-found')) assert.ok(Object.hasOwn(toolsOf(manifest, 'win32-x64'), need.fetchedBy), `${need.typeId} names a tool the manifest has`);
+    for (const key of Object.keys(manifest.platforms)) {
+      const provided = Object.entries(toolsOf(manifest, key)).filter(([, t]) => t.ships).flatMap(([, t]) => t.provides);
+      assert.deepEqual([...needs.FETCHED_TOOLS].toSorted((a, b) => a.localeCompare(b)), provided.filter((p) => asked.has(p)).toSorted((a, b) => a.localeCompare(b)), `the worker's list of fetched programs is what ${key} fetches`);
+      for (const need of needs.allNeeds().filter((n) => n.windows === 'when-found')) assert.ok(Object.hasOwn(toolsOf(manifest, key), need.fetchedBy), `${need.typeId} names a tool ${key} has`);
+    }
   });
 
   it('is left alone by the linter: eslint ignores vendor, where a fetched install may hold script files', () => {
