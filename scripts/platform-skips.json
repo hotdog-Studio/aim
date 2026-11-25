@@ -35,6 +35,11 @@
       "titleNote": true,
       "reason": "The case runs the system's own tar, gzip, bzip2 or dpkg-deb by their absolute path in /usr/bin on real archives it builds with them (design 6.8: the fetch unpacks the Linux kinds with those and no JavaScript decoder); Windows has none of them. The same code, with the same rules, runs against the fakes of scripts/test-linux-fakes.mjs on both machines (tools-unpack.test.mjs, tools-fetch-linux.test.mjs)."
     },
+    "linux-real-elf": {
+      "skippedOn": "windows",
+      "titleNote": true,
+      "reason": "The case reads the machine's own Node program, which is an ELF file only on Linux, with scripts/elf-needs.mjs and compares what it finds with `readelf -V` where the machine has readelf. Every rule of the reader runs on both machines against the ELF files scripts/elf-fixture.mjs writes byte by byte."
+    },
     "windows-real-os": {
       "skippedOn": "linux",
       "titleNote": true,
@@ -455,6 +460,12 @@
       "file": "scripts/dev.test.mjs",
       "title": "stops both on SIGTERM too",
       "group": "posix-signals",
+      "cases": 1
+    },
+    {
+      "file": "scripts/elf-needs.test.mjs",
+      "title": "the machine's own Node program, a real ELF file",
+      "group": "linux-real-elf",
       "cases": 1
     },
     {
