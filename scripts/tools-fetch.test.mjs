@@ -1400,6 +1400,48 @@ describe('a tool that borrows a runtime file from another: the last pass of tool
     const none = await runIt(manifestOf(), { only: ['gamma'] });
     assert.equal(alphaLine(none.lines).length, 0, 'alpha is not in place: the pass says nothing of it');
   });
+
+  /** Every file of a folder with the hash of its bytes: what a test compares before and after to show that nothing was written there. */
+  const listing = (folder) => readdirSync(folder).toSorted((a, b) => a.localeCompare(b)).map((n) => `${n}:${sha(readFileSync(path.join(folder, n)))}`);
+  const gammaDir = () => path.join(platformDir(), 'gamma');
+
+  it('refuses a borrower whose own folder is a junction (the tool folder is the first step of the way), and nothing lands outside the tools folder', async () => {
+    await runIt(manifestOf(), { only: ['gamma'] });
+    await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, OLD);
+    const outside = path.join(root, 'moved-alpha');
+    renameSync(alphaDir(), outside);
+    symlinkSync(outside, alphaDir(), 'junction');
+    const before = listing(outside);
+    const { exitCode, lines } = await runIt(manifestOf(), { only: ['gamma'] });
+    assert.equal(exitCode, 1, lines.join('\n'));
+    assert.match(alphaLine(lines).join('\n'), /refused\s+alpha: alpha is a link \(a junction or a symbolic link\): refused, nothing is copied through it/);
+    assert.deepEqual(listing(outside), before, 'the DLL, the marker and a .part would have landed here');
+  });
+
+  it('refuses a borrower whose folder is a junction also when the files go into a subfolder', async () => {
+    const manifest = manifestOf({ into: 'sub' });
+    await runIt(manifest, { only: ['gamma'] });
+    await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, OLD);
+    const outside = path.join(root, 'moved-alpha');
+    renameSync(alphaDir(), outside);
+    symlinkSync(outside, alphaDir(), 'junction');
+    const before = listing(outside);
+    const { lines } = await runIt(manifest, { only: ['gamma'] });
+    assert.match(alphaLine(lines).join('\n'), /refused\s+alpha: alpha is a link/);
+    assert.deepEqual(listing(outside), before);
+  });
+
+  it('refuses a lender whose own folder is a junction: nothing is copied from outside the tools folder', async () => {
+    await runIt(manifestOf(), { only: ['gamma'] });
+    await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, OLD);
+    const moved = path.join(root, 'moved-gamma');
+    renameSync(gammaDir(), moved);
+    symlinkSync(moved, gammaDir(), 'junction');
+    const { exitCode, lines } = await runIt(manifestOf(), { only: ['alpha'] });
+    assert.equal(exitCode, 1, lines.join('\n'));
+    assert.match(alphaLine(lines).join('\n'), /refused\s+alpha: gamma is a link \(a junction or a symbolic link\): refused, gamma\/vc1\.dll is not taken through it/);
+    assert.equal(existsSync(path.join(alphaDir(), 'vc1.dll')), false);
+  });
 });
 
 describe('the pieces a retry, a link and a cap need (W3-fetch fix round 1)', () => {

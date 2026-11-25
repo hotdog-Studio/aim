@@ -61,11 +61,12 @@ const waitSentence = ({ name, files, lender, why }) =>
 async function sourceOf({ lender, lenderFolder, lenderRuntime, file, record, platformDir }) {
   const into = intoOf(lenderFolder, lenderRuntime);
   const label = `${lender}/${file}`;
-  const link = await firstLink(lenderFolder, lenderFolder, into);
+  // From the platform folder down, so the lender's own folder is the first step of the way (a lender that is a link would be read from outside the tools folder).
+  const link = await firstLink(platformDir, lenderFolder, into);
   if (link !== undefined) return { refused: `${slash(path.relative(platformDir, link))} is a link (a junction or a symbolic link): refused, ${label} is not taken through it` };
   const source = path.join(into, file);
   const info = await lstatOf(source);
-  if (info === undefined || !info.isFile()) return { refused: `${label} is not a regular file in ${lender}'s folder: refused` };
+  if (!info?.isFile()) return { refused: `${label} is not a regular file in ${lender}'s folder: refused` };
   const machine = await withFileSource(source, machineOf).catch(() => 'not a PE image');
   if (machine !== 'x64') return { refused: `${label} is ${machine}, not x64: refused` };
   const sha256 = await hashFile(source);
@@ -84,7 +85,7 @@ async function decide(ctx, { name, tool, folder, file, recorded }) {
   const into = intoOf(folder, tool.runtime);
   const dest = path.join(into, file);
   const info = await lstatOf(dest);
-  if (info !== undefined && !info.isFile()) return { file, action: 'refuse', why: `${name}/${file} is not a regular file (a link or a folder): refused` };
+  if (info?.isFile() === false) return { file, action: 'refuse', why: `${name}/${file} is not a regular file (a link or a folder): refused` };
   const destSha = info === undefined ? undefined : await hashFile(dest);
   const mine = recorded.get(file.toLowerCase());
   if (destSha !== undefined && mine?.sha256 === destSha) return { file, action: 'have', record: { name: file, from: mine.from, size: info.size, sha256: destSha } };
@@ -149,7 +150,9 @@ async function completeOne(ctx, name, tool) {
   const own = await ctx.stateOf(name);
   if (own.state !== 'in-place') return undefined;
   const folder = path.join(ctx.platformDir, name);
-  const link = await firstLink(folder, folder, intoOf(folder, tool.runtime));
+  // From the platform folder down: the borrower's own folder is the first step (a borrower that is a link would have the file and its marker written outside the tools
+  // folder). The fetch's general view of a tool folder that is a link is not changed here: only this pass refuses it.
+  const link = await firstLink(ctx.platformDir, folder, intoOf(folder, tool.runtime));
   if (link !== undefined) return { name, status: 'refused', message: `${slash(path.relative(ctx.platformDir, link))} is a link (a junction or a symbolic link): refused, nothing is copied through it` };
   const recorded = recordedOf(own.marker);
   const decisions = [];
