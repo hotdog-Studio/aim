@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { lockPipeName, lockIsHeld, somethingListensOn } from './lock-reader.ts';
+import { lockIsHeld, lockPipeName, lockTokenOf, somethingListensOn } from './lock-reader.ts';
 import type { RunTool } from './port-holder.ts';
 
 /** The most a system program may print (a netstat table of a busy machine is a few hundred KB). */
@@ -90,4 +90,14 @@ export function configLockHeld(configDir: string): Promise<boolean> {
     startTimeOf: processStartTime,
     bootId: processBootId,
   });
+}
+
+/** The token of the config folder's lock now (`lockTokenOf`); undefined when there is no lock, or it cannot be read or names none. Never rejects. */
+export async function configLockToken(configDir: string): Promise<string | undefined> {
+  try {
+    const text = await textOrUndefined((file) => readFile(file, 'utf8'), path.join(configDir, 'aim.lock'));
+    return text === undefined ? undefined : lockTokenOf(text);
+  } catch {
+    return undefined;
+  }
 }

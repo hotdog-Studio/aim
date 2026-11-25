@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { BOOT_SLACK_MS, PROOF_TIMEOUT_MS, lockIsHeld, lockPipeName, somethingListensOn } from './lock-reader.ts';
+import { BOOT_SLACK_MS, PROOF_TIMEOUT_MS, lockIsHeld, lockPipeName, lockTokenOf, somethingListensOn } from './lock-reader.ts';
 import type { LockEvidence } from './lock-reader.ts';
 
 const NOW = new Date('2026-11-21T12:00:00.000Z');
@@ -72,6 +72,14 @@ describe('lockIsHeld: the worker\'s evidence, in the worker\'s order', () => {
 
   it('a probe that throws is held, never free', async () => {
     expect(await held(lockOf(), { pipeAnswers: () => Promise.reject(new Error('boom')) })).toBe(true);
+  });
+});
+
+describe('lockTokenOf', () => {
+  it('is the token a lock names, and undefined for a lock that names none or is not one', () => {
+    expect(lockTokenOf(lockOf())).toBe('tok-1');
+    expect(lockTokenOf(lockOf({ token: undefined }))).toBeUndefined();
+    for (const text of ['', 'not json', 'null', '{}', JSON.stringify({ pid: 0, token: 'x' })]) expect(lockTokenOf(text), text).toBeUndefined();
   });
 });
 

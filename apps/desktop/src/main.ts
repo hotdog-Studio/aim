@@ -18,7 +18,7 @@ import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
 import { createProgramsRunning } from './install-programs.ts';
 import { createPortHolders } from './port-holder.ts';
-import { configLockHeld, currentUser, runTool } from './port-holder-system.ts';
+import { configLockHeld, configLockToken, currentUser, runTool } from './port-holder-system.ts';
 import { askProof, newNonce } from './proof.ts';
 import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
@@ -140,6 +140,8 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
       lockHeld: () => configLockHeld(plan.paths.configDir),
     }),
     note: (line) => console.error(line),
+    // The token of this config folder's lock: a start's web is not taken for AIM until its worker has taken the folder (worker-lock.ts).
+    lockToken: () => configLockToken(plan.paths.configDir),
     openPath: (folder) => electronShell.openPath(folder),
     createTray: (control) =>
       createTray({

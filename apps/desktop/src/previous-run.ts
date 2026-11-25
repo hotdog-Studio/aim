@@ -9,6 +9,9 @@
  */
 export const PREVIOUS_RUN_WAIT_MS = 60_000;
 
+/** How many times one run waits for the folder: a second "already running" after a start that went on is waited for too, within the same minute, but a flapping folder does not keep the shell in a loop. */
+export const MAX_PREVIOUS_RUN_WAITS = 3;
+
 /** The pause between two looks at the lock. */
 export const PREVIOUS_RUN_POLL_MS = 250;
 

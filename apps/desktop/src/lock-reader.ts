@@ -62,6 +62,11 @@ function holderOf(text: string): Holder | undefined {
   }
 }
 
+/** The token the lock's text names (every acquisition writes one); undefined when the text is not a lock or names none. */
+export function lockTokenOf(text: string): string | undefined {
+  return holderOf(text)?.token;
+}
+
 export interface LockEvidence {
   /** Whether a process with this id is running (`process.kill(pid, 0)`; EPERM counts as running). */
   isAlive: (pid: number) => boolean;

@@ -32,7 +32,7 @@ import { createAutostartFollow } from './autostart-follow.ts';
 import { createPageSide } from './page-side.ts';
 import type { PortHolder, PortHolders } from './port-holder.ts';
 import { choosePorts } from './ports.ts';
-import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine, waitForPreviousRun } from './previous-run.ts';
+import { MAX_PREVIOUS_RUN_WAITS, PREVIOUS_RUN_WAITING_LINE, PREVIOUS_RUN_WAIT_MS, previousRunStoppedLine, waitForPreviousRun } from './previous-run.ts';
 import type { PortPair } from './ports.ts';
 import { ProofError, proofMatches } from './proof.ts';
 import { createQuitFlow } from './quit-flow.ts';
@@ -44,6 +44,7 @@ import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts
 import { ClearStateError, FAILED_HEADING, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, portTakenText, unexpectedExitText } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
 import { createWebTrust } from './web-trust.ts';
+import { waitForWorkerLock } from './worker-lock.ts';
 import { createWindowVisibility } from './window-visibility.ts';
 
 export type { Shell, ShellDeps, ShellState, ShellWindow, WindowHandlers } from './shell-types.ts';
@@ -90,7 +91,9 @@ export function createShell(deps: ShellDeps): Shell {
    */
   let portPageAsked = false;
   /** The shell has waited for an earlier run that was still stopping in this run (once), and the controller of the wait that is open: a stop aborts it. */
-  let previousRunWaited = false;
+  let previousRunWaits = 0;
+  /** What the waits of this run have used of the one minute (`PREVIOUS_RUN_WAIT_MS`), by the monotonic clock: a second "already running" is waited for too, within the same bound. */
+  let previousRunSpentMs = 0;
   let previousRunWait: AbortController | undefined;
   /** The start whose proof got no answer at all (the web was going): if its supervisor then ends with "already running", that is the wait for the previous run too (`onExited`). */
   let proofLostIn: number | undefined;
@@ -269,6 +272,11 @@ export function createShell(deps: ShellDeps): Shell {
     } else if (state === 'failed' && code === ALREADY_RUNNING_EXIT && proofLostIn === attemptId && deps.portHolders !== undefined) {
       // The supervisor's "already running" came after the proof had failed (the web was ending with it): the same case as one that said so first.
       void afterLateAlreadyRunning(attemptId);
+    } else if (state === 'running' && code === ALREADY_RUNNING_EXIT) {
+      // Never "stopped unexpectedly (exit code 3)": a refusal of the folder is what the exit code says it is (the start waits for the lock first, so this is the last resort).
+      failedHeading = FAILED_HEADING;
+      setState('failed');
+      void present(FAILED_HEADING, failureText(supervisorEnded()));
     } else if (state === 'running') {
       failedHeading = UNEXPECTED_EXIT_HEADING;
       setState('failed');
@@ -347,6 +355,8 @@ export function createShell(deps: ShellDeps): Shell {
     });
     trust.serverIs(ports.webPort, env);
     startedPort = ports.webPort;
+    // The lock's token as it is before this start's worker can take the folder: the start's worker holds it once the token is another one (`worker-lock.ts`).
+    const lockBefore = await deps.lockToken?.().catch(() => undefined);
     const server = deps.startServer({ platform: deps.platform, aimDir: deps.aimDir, env, webPort: ports.webPort, spawn: deps.spawn, fetch: deps.fetch, clock: deps.clock, onStatus: trust.onStatus, log: deps.log, note: deps.note });
     handle = server;
     alive = true;
@@ -356,6 +366,7 @@ export function createShell(deps: ShellDeps): Shell {
     });
     await server.ready;
     if (!live(id)) return;
+    if (!(await workerHoldsFolder(server, lockBefore, id))) return;
     // Whatever answers the health route is not yet known to be AIM's web: another program may have taken the port after the free check.
     // The web proves it holds the secret, and only then does anything go into the window (design 6.4).
     if (!(await proveWeb(ports.webPort, secret, id))) return;
@@ -375,6 +386,21 @@ export function createShell(deps: ShellDeps): Shell {
     shown.loadApp(origin);
     // A switch that was left on opens the door now, with no question, and only after the proof (design 6.7).
     trust.devices.started();
+  }
+
+  /**
+   * The web is healthy once the database is migrated, long before the worker has taken the config folder's lock; a worker that is refused it (the previous run's still stops) makes the
+   * supervisor end with "already running" a moment later, and a window that had gone to `running` could only say "stopped unexpectedly". So the start goes on to the proof and the page only
+   * when the lock has changed hands (or after the bound, as it always did). False when a stop or a start again took this start over. The supervisor's end is thrown as the start's own, which
+   * an exit code 3 makes the wait for the previous run.
+   */
+  async function workerHoldsFolder(server: ServerHandle, before: string | undefined, id: number): Promise<boolean> {
+    const read = deps.lockToken;
+    if (read === undefined) return true;
+    await waitForWorkerLock({ before, read, sleep: (ms, signal) => deps.clock.sleep(ms, signal), exited: server.exited, live: () => live(id) });
+    if (!live(id)) return false;
+    if (!alive) throw supervisorEnded();
+    return true;
   }
 
   /** The error of a start whose supervisor has ended on its own: what the failed page says is that, not another program. */
@@ -595,8 +621,8 @@ export function createShell(deps: ShellDeps): Shell {
    */
   async function waitedForPreviousRun(error: unknown, id: number): Promise<boolean> {
     const lockHeld = deps.portHolders?.lockHeld;
-    if (!(error instanceof ServerStartError) || error.reason !== 'already-running' || previousRunWaited || lockHeld === undefined || !live(id)) return false;
-    previousRunWaited = true;
+    if (!(error instanceof ServerStartError) || error.reason !== 'already-running' || previousRunWaits >= MAX_PREVIOUS_RUN_WAITS || previousRunSpentMs >= PREVIOUS_RUN_WAIT_MS || lockHeld === undefined || !live(id)) return false;
+    previousRunWaits += 1;
     // The supervisor that said so has ended; a stop meanwhile has nothing to wait for and quits the app.
     alive = false;
     const waiting = new AbortController();
@@ -604,7 +630,8 @@ export function createShell(deps: ShellDeps): Shell {
     const began = deps.monotonic();
     deps.note?.(PREVIOUS_RUN_WAITING_LINE);
     attempt(() => window?.showStatus(STARTING_HEADING, PREVIOUS_RUN_DETAIL));
-    const outcome = await waitForPreviousRun({ lockHeld, sleep: (ms, signal) => deps.clock.sleep(ms, signal), signal: waiting.signal });
+    const outcome = await waitForPreviousRun({ lockHeld, sleep: (ms, signal) => deps.clock.sleep(ms, signal), signal: waiting.signal, waitMs: PREVIOUS_RUN_WAIT_MS - previousRunSpentMs });
+    previousRunSpentMs += Math.max(0, Math.round(deps.monotonic() - began));
     if (previousRunWait === waiting) previousRunWait = undefined;
     if (!live(id)) return true;
     if (outcome !== 'free') return false;

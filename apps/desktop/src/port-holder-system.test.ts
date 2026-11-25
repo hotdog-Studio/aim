@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { lockPipeName } from './lock-reader.ts';
-import { configLockHeld, currentUser, processAlive, runTool, textOrUndefined } from './port-holder-system.ts';
+import { configLockHeld, configLockToken, currentUser, processAlive, runTool, textOrUndefined } from './port-holder-system.ts';
 
 describe('runTool (the real program behind the port holder, run here on this Node)', () => {
   it('resolves with what the program printed, given its arguments as an array and not through a shell', async () => {
@@ -111,5 +111,25 @@ describe('configLockHeld (the one reader of the config folder lock, over a real 
   it('is true when the lock names a live process (this one), and when it cannot be understood', async () => {
     expect(await configLockHeld(await folderWith(JSON.stringify({ pid: process.pid })))).toBe(true);
     expect(await configLockHeld(await folderWith('not json'))).toBe(true);
+  });
+});
+
+describe('configLockToken (over a real folder)', () => {
+  const folders: string[] = [];
+  afterEach(async () => {
+    await Promise.all(folders.splice(0).map((folder) => rm(folder, { recursive: true, force: true })));
+  });
+
+  it("is the lock's token, and undefined with no lock, a lock with no token, or a lock that is not one", async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'aim-token-'));
+    folders.push(folder);
+    expect(await configLockToken(folder)).toBeUndefined();
+    await writeFile(path.join(folder, 'aim.lock'), JSON.stringify({ pid: 4242, token: 'abc' }));
+    expect(await configLockToken(folder)).toBe('abc');
+    await writeFile(path.join(folder, 'aim.lock'), JSON.stringify({ pid: 4242 }));
+    expect(await configLockToken(folder)).toBeUndefined();
+    await writeFile(path.join(folder, 'aim.lock'), 'not json');
+    expect(await configLockToken(folder)).toBeUndefined();
+    expect(await configLockToken(path.join(folder, 'no-such-folder'))).toBeUndefined();
   });
 });

@@ -88,6 +88,8 @@ export interface Options {
   hostName?: string;
   /** The shell is given the port holders' reader; default: none. */
   portHolders?: PortHolders;
+  /** The shell is given the lock's token (`ShellDeps.lockToken`); default: none. */
+  lockToken?: () => Promise<string | undefined>;
   /** The window refuses to begin again (it was secured): what `canRearm` answers. Default: it agrees. */
   rearmRefused?: boolean;
 }
@@ -267,6 +269,7 @@ export function harness(options: Options = {}) {
     monotonic: () => monotonicNow,
     note,
     ...(options.portHolders === undefined ? {} : { portHolders: options.portHolders }),
+    ...(options.lockToken === undefined ? {} : { lockToken: options.lockToken }),
     ...(options.startHidden === undefined ? {} : { startHidden: options.startHidden }),
     ...(options.autostart === undefined ? {} : { autostart }),
     ...(options.tray === true || options.trayThrows === true ? { createTray, notify } : {}),

@@ -159,16 +159,27 @@ describe('a start that finds the earlier run still stopping (D1)', () => {
     expect(h.startServer).toHaveBeenCalledTimes(1);
   });
 
-  it('waits once in a run: a second "already running" after the start again is the failed page', async () => {
+  it('a second "already running" after the start again is waited for too (the folder was taken again), and a run does not wait for ever: after MAX_PREVIOUS_RUN_WAITS the failed page', async () => {
     const { h, lock } = await alreadyRunningStart();
     lock.free();
     await passPauses(h, 1);
     expect(h.startServer).toHaveBeenCalledTimes(2);
+    // The second start's supervisor says so too: the wait again (the lock is free now, so the third start follows), not the failed page.
     h.servers[1]?.exit(3);
     h.servers[1]?.fail(alreadyRunning());
     await flush();
+    expect(h.window.showFailure).not.toHaveBeenCalled();
+    expect(h.startServer).toHaveBeenCalledTimes(3);
+    h.servers[2]?.exit(3);
+    h.servers[2]?.fail(alreadyRunning());
+    await flush();
+    expect(h.startServer).toHaveBeenCalledTimes(4);
+    // The fourth refusal is past the third wait: the page.
+    h.servers[3]?.exit(3);
+    h.servers[3]?.fail(alreadyRunning());
+    await flush();
     expect(h.window.showFailure).toHaveBeenCalledTimes(1);
-    expect(h.startServer).toHaveBeenCalledTimes(2);
+    expect(h.startServer).toHaveBeenCalledTimes(4);
     expect(h.shell.state()).toBe('failed');
   });
 

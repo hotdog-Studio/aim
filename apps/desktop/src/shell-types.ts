@@ -132,6 +132,11 @@ export interface ShellDeps {
    * ready. Absent: the failed page says the web ended, as it did.
    */
   portHolders?: PortHolders;
+  /**
+   * The token of the config folder's lock (`aim.lock`) now, undefined when there is no lock or it cannot be read (`worker-lock.ts`). Read before a start's server is spawned and while the shell
+   * waits for that server's worker to take the folder, so that a web that answers before its worker was refused does not take the window to `running`. Absent: nothing is waited for.
+   */
+  lockToken?: () => Promise<string | undefined>;
   /** Says one line in the main process's log (what the shell ended, and why): not an error, so not `log`. Absent: nothing is said. */
   note?: (line: string) => void;
   /** The system's start entry (`autostart.ts`): read once at each start, and made to follow every change of `startAtSignIn`. Absent: the switch is only stored. */
