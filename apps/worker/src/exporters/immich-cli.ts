@@ -8,6 +8,7 @@ import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } f
 import { messageOf } from '../errors.ts';
 import { freeBytes, WORK_RESERVE_BYTES } from '../fsutil.ts';
 import { hashingCopy, isSourceError } from '../hash.ts';
+import { exitedWithCode } from '../exit-words.ts';
 import { commandExists, run, SysError } from '../sys.ts';
 import type { RunResult } from '../sys.ts';
 import { nodeEntryOf, resolveTool, shimRefusal } from '../tools.ts';
@@ -133,7 +134,7 @@ async function runCli(args: string[], env: CliEnv, timeoutMs: number, signal?: A
     return { ok: false, error: thrownFailure(sub, err, timeoutMs), ...(err instanceof SysError && err.kind === 'aborted' ? { aborted: true as const } : {}) };
   }
   if (r.code === 0) return { ok: true, stdout: r.stdout };
-  return { ok: false, error: cliFailure(r.stderr, r.stdout) ?? `${IMMICH} ${sub} exited with code ${r.code}` };
+  return { ok: false, error: cliFailure(r.stderr, r.stdout) ?? `${IMMICH} ${sub} ${exitedWithCode(r.code)}` };
 }
 
 async function validateCli(cfg: ImmichConfig): Promise<string[]> {

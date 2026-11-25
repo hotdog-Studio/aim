@@ -9,6 +9,7 @@ import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, Sour
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { underAllowedFolders } from '../fsdirs.ts';
+import { exitWordsAfter } from '../exit-words.ts';
 import { commandExists, run, stream, SysError } from '../sys.ts';
 import { resolveTool, shimRefusal } from '../tools.ts';
 import { pathFor } from '../root-compare.ts';
@@ -520,7 +521,7 @@ function snapshotProblem(log: BackupLog, ending: Ending, config: ResticConfig): 
   if ('failed' in ending) return scrub(ending.failed, config);
   if (log.snapshot !== undefined && (ending.code === 0 || ending.code === 3)) return undefined;
   const said = [...log.general, ...ending.tail].map((line) => scrub(line, config)).filter((line) => line !== '');
-  const head = ending.code === 0 ? 'restic made no snapshot' : `restic backup failed (exit ${ending.code})`;
+  const head = ending.code === 0 ? 'restic made no snapshot' : `restic backup failed (exit ${ending.code}${exitWordsAfter(ending.code)})`;
   return said.length === 0 ? head : `${head}: ${said.join('; ')}`;
 }
 

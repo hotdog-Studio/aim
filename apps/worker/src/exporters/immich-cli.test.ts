@@ -999,6 +999,11 @@ describe('test()', () => {
     expect(await exporterWith().test!()).toEqual({ ok: false, message: 'Error: connect ECONNREFUSED 127.0.0.1:59999' });
   });
 
+  it('says what exit 0xC0000135 is when the CLI says nothing (the number stays)', async () => {
+    stubCli(() => Promise.resolve({ stdout: '', stderr: '', code: 3221225781 }));
+    expect(await exporterWith().test!()).toEqual({ ok: false, message: 'immich server-info exited with code 3221225781: Windows could not start it: a DLL it needs is missing (0xC0000135)' });
+  });
+
   it('is not ok with the exit code when it says nothing', async () => {
     stubCli(() => Promise.resolve({ stdout: '', stderr: '', code: 1 }));
     expect(await exporterWith().test!()).toEqual({ ok: false, message: 'immich server-info exited with code 1' });

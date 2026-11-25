@@ -203,6 +203,19 @@ describe('runTool', () => {
     expect(error.cause).toBeInstanceOf(SysError);
   });
 
+  it('says in words what the job log shows when Windows could not start a bundled tool (0xC0000135), keeping the number and the tool\'s own last lines', async () => {
+    fake(async () => {
+      throw new SysError('align_image_stack', ['a.tif'], 3221225781, 'nothing else');
+    });
+    const error = (await runTool('align_image_stack', ['a.tif'], { ctx }).catch((e: unknown) => e)) as ToolError;
+    expect(error.message).toBe('align_image_stack exited with code 3221225781: Windows could not start it: a DLL it needs is missing (0xC0000135): nothing else');
+    expect(error).toMatchObject({ tool: 'align_image_stack', kind: 'exit', code: 3221225781 });
+    fake(async () => {
+      throw new SysError('enfuse', [], 3221225781, '');
+    });
+    expect(((await runTool('enfuse', [], { ctx }).catch((e: unknown) => e)) as Error).message).toBe('enfuse exited with code 3221225781: Windows could not start it: a DLL it needs is missing (0xC0000135)');
+  });
+
   it('says a timeout in the tool\'s words', async () => {
     fake(async () => {
       throw new SysError('exiftool', ['x'], null, 'partial', 'exiftool x timed out after 50ms', 'timeout');

@@ -516,6 +516,18 @@ describe('Rcd.ensure', () => {
     expect(lines).toHaveLength(1);
   });
 
+  it('says what exit 0xC0000135 is when rclone could not start (the number stays)', async () => {
+    const broken = harness({
+      route: refused,
+      child: () => {
+        const c = new FakeChild();
+        c.exit(3221225781);
+        return c;
+      },
+    });
+    await expect(broken.rcd.ensure()).rejects.toThrow('rclone rcd exited with code 3221225781: Windows could not start it: a DLL it needs is missing (0xC0000135) before answering');
+  });
+
   // The child said it listens, yet another program's pid answers (a port taken with a reuse flag, say): its password has gone to nobody who matters
   // only if the pid is checked, as it is.
   it('keeps polling while another rcd answers with its own pid, then fails naming the holder', async () => {

@@ -9,6 +9,17 @@ export const DLL_NOT_FOUND_WORDS = 'Windows could not start it: a DLL it needs i
 /** STATUS_DLL_NOT_FOUND as Node reports it (unsigned) and as a signed 32-bit number. */
 const DLL_NOT_FOUND: ReadonlySet<number> = new Set([0xc0000135, -1_073_741_515]);
 
+/** `: <words>` for a code this knows, else nothing: what follows an exit number that a sentence of its own already shows. */
+export function exitWordsAfter(code: number | null): string {
+  const words = exitCodeWords(code);
+  return words === undefined ? '' : `: ${words}`;
+}
+
+/** `exited with code 3` as every failed tool run says it, with the words after the number when the code is one this knows (a bundled tool the loader could not start). */
+export function exitedWithCode(code: number | null): string {
+  return `exited with code ${code}${exitWordsAfter(code)}`;
+}
+
 /** The words for a tool's exit code, or undefined when it is not one this knows. */
 export function exitCodeWords(code: number | null): string | undefined {
   return code !== null && DLL_NOT_FOUND.has(code) ? DLL_NOT_FOUND_WORDS : undefined;

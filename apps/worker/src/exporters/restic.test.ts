@@ -361,6 +361,12 @@ describe('restic backup', () => {
     expect(results[1]!.error).toBe(`${READ_ERROR_PREFIX}open x: permission denied`);
   });
 
+  it('says what exit 0xC0000135 is when restic could not start (the number stays)', async () => {
+    scriptBackup({ stdout: files.map((f) => verbose(f, 'new')), code: 3221225781 });
+    const results = await exportFiles(configOf());
+    expect(results[0]!.error).toBe('restic backup failed (exit 3221225781: Windows could not start it: a DLL it needs is missing (0xC0000135))');
+  });
+
   it('fails every file with restic\'s last lines when there is no snapshot', async () => {
     scriptBackup({ stdout: files.map((f) => verbose(f, 'new')), code: 1, tail: ['Fatal: unable to create lock in backend'] });
     const results = await exportFiles(configOf());

@@ -7,6 +7,7 @@ import type { Readable } from 'node:stream';
 import { messageOf } from '../errors.ts';
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
+import { exitedWithCode } from '../exit-words.ts';
 import { endTree as endProcessTree, SysError } from '../sys.ts';
 import { resolveTool as resolveRclone, shimRefusal } from '../tools.ts';
 
@@ -336,7 +337,7 @@ class RcdChild {
   /** Why the child ended before it answered. */
   endReason(): string {
     if (this.spawnError) return `rclone rcd could not start: ${this.spawnError.message}`;
-    const how = this.signal ? `was killed by ${this.signal}` : `exited with code ${this.code}`;
+    const how = this.signal ? `was killed by ${this.signal}` : exitedWithCode(this.code);
     return `rclone rcd ${how} before answering`;
   }
 

@@ -1,4 +1,5 @@
 import type { ExportContext } from '@aim/core/plugins';
+import { exitedWithCode } from '../exit-words.ts';
 import { stream, SysError } from '../sys.ts';
 import type { SysErrorKind } from '../sys.ts';
 
@@ -95,7 +96,7 @@ export class ToolError extends Error {
 
 /** The phrase for each way a command fails, after the tool's name. A cancel never gets here (the caller says "cancelled"). */
 function reasonOf(error: SysError, timeoutMs: number | undefined): string {
-  if (error.kind === 'exit') return `exited with code ${error.code}`;
+  if (error.kind === 'exit') return exitedWithCode(error.code); // the words of 0xC0000135 too: this text, not the SysError's, is what the job log shows
   return error.kind === 'timeout' ? `timed out after ${timeoutMs}ms` : 'could not run';
 }
 
