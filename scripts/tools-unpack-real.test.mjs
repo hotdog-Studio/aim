@@ -285,4 +285,68 @@ describe('the whole fetch with the real programs, from a folder, with no network
     const again = await fetchTools(options, deps);
     assert.deepEqual(again.results.map((r) => r.status), ['skipped', 'skipped']);
   });
+
+  /** A fetch of one tar.gz tool and one set from a folder, with the real programs: `progMode` is the mode the tar member was packed with, `links` the links of the set. */
+  async function smallFetch({ progMode = 0o755, links = {} } = {}) {
+    const root = folder('root');
+    const from = folder('from');
+    const src = folder('src');
+    write(src, 'top/bin/prog', '#!/bin/sh\necho prog\n', progMode);
+    const targz = makeTar(src, 'z', 'p.tar.gz');
+    const setDeb = makeDeb('hugin-tools', { 'usr/bin/pto_gen': { data: '#!/bin/sh\n', mode: 0o755 }, 'usr/share/doc/hugin-tools/copyright': 'C' }, links);
+    writeFileSync(path.join(from, 'p-1.tar.gz'), targz);
+    writeFileSync(path.join(from, 'hugin-tools_1.0-1_amd64.deb'), setDeb);
+    const own = (provides, fields) => ({ provides, version: '1.0', ships: true, licence: 'MIT', sourceUrl: 'https://example.org/s', builtBy: { name: 'p', thirdParty: false, url: 'https://example.org/b' }, builtByNote: 'x', readOn: '2026-11-18', sources: ['https://example.org/s'], limits: LIMITS, maxBytes: 1_000_000, ...fields });
+    const manifest = {
+      schema: 1,
+      allowedHosts: ['example.org', 'snapshot.debian.org'],
+      redirectHosts: ['example.org', 'snapshot.debian.org'],
+      platforms: {
+        'linux-x64': {
+          tools: {
+            prog: own(['prog'], { kind: 'tar.gz', url: 'https://example.org/p-1.tar.gz', file: 'p-1.tar.gz', sha256: sha(targz), size: targz.length, files: [{ from: 'top/bin/prog', to: 'bin/prog' }] }),
+            hugin: own(['pto_gen'], {
+              kind: 'deb-set',
+              parts: [{ name: 'hugin-tools', version: '1.0-1', file: 'hugin-tools_1.0-1_amd64.deb', url: 'https://snapshot.debian.org/archive/debian/20230101T000000Z/pool/main/h/hugin-tools/hugin-tools_1.0-1_amd64.deb', sha256: sha(setDeb), size: setDeb.length }],
+              run: { libraryPath: ['usr/lib/x86_64-linux-gnu'], path: ['usr/bin'] },
+              drop: ['usr/share/doc', 'usr/share/man', 'usr/share/locale'],
+              keepCopyright: true,
+            }),
+          },
+        },
+      },
+    };
+    const lines = [];
+    const temporaryModes = [];
+    const watching = (file, args, options) => {
+      const copy = args.find((arg) => typeof arg === 'string' && arg.includes('verified-p-1'));
+      if (copy !== undefined) temporaryModes.push(statSync(path.dirname(copy)).mode & 0o777);
+      return run(file, args, options);
+    };
+    const deps = { manifest, download: () => Promise.reject(new Error('the network was used')), run: watching, systemTools: TOOLS, now: () => Date.now(), sleep: () => Promise.resolve(), identityOf: (pid) => Promise.resolve(pid === process.pid ? 'self' : undefined), env: {}, log: (line) => lines.push(line), progress: (line) => lines.push(line) };
+    const done = await fetchTools({ root, platform: 'linux', arch: 'x64', from }, deps);
+    return { done, lines, temporaryModes, platformDir: path.join(root, 'vendor', 'tools', 'linux-x64') };
+  }
+
+  it('fails a program that was packed without an execute bit, at the fetch and not at the resolver: nothing of that tool is put in place', async () => {
+    const { done, platformDir } = await smallFetch({ progMode: 0o644 });
+    const prog = done.results.find((r) => r.name === 'prog');
+    assert.equal(prog.status, 'failed');
+    assert.match(prog.message, /prog has no execute bit: the program was packed so; the manifest and the archive disagree/);
+    assert.equal(existsSync(path.join(platformDir, 'prog')), false);
+    assert.equal(done.results.find((r) => r.name === 'hugin').status, 'fetched', 'the others are fetched all the same');
+  });
+
+  it('says which links of a set lead to nothing, with their package, in a progress line and in the marker (the first real fetch shows them), and leaves them', async () => {
+    const { done, lines, platformDir } = await smallFetch({ links: { 'usr/lib/nothing': 'not-there', 'usr/lib/libok.so.1': '../bin/pto_gen' } });
+    assert.equal(done.exitCode, 0, lines.join('\n'));
+    assert.ok(lines.includes('  hugin: 1 link leads to nothing in the unpacked set and is left as it is: usr/lib/nothing (hugin-tools)'), lines.join('\n'));
+    assert.equal(JSON.parse(readFileSync(path.join(platformDir, 'hugin', MARKER), 'utf8')).danglingLinks, 1);
+    assert.equal(lstatSync(path.join(platformDir, 'hugin', 'usr', 'lib', 'nothing')).isSymbolicLink(), true);
+  });
+
+  it('makes the command\'s temporary folder private (0700) while the packages are unpacked into it', async () => {
+    const { temporaryModes } = await smallFetch();
+    assert.deepEqual(temporaryModes, [0o700]);
+  });
 });

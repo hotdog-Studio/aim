@@ -532,7 +532,7 @@
       "file": "scripts/tools-unpack-real.test.mjs",
       "title": "the whole fetch with the real programs, from a folder, with no network",
       "group": "posix-archive-tools",
-      "cases": 1
+      "cases": 4
     },
     {
       "file": "scripts/start.test.mjs",

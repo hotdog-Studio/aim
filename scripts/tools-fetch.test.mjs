@@ -233,8 +233,8 @@ describe('a good fetch', () => {
   });
 
   it('takes the Linux shape too (another key, no .exe, bin/python): the manifest and the code need no redesign', async () => {
-    const alpha = makeZip([{ name: 'alpha-1.0/alpha', data: 'ALPHA' }]);
-    const beta = makeZip([{ name: 'beta/bin/beta', data: 'BETA' }, { name: 'beta/bin/libbeta.so', data: 'SO' }]);
+    const alpha = makeZip([{ name: 'alpha-1.0/alpha', data: 'ALPHA', unixMode: 0o100755 }]);
+    const beta = makeZip([{ name: 'beta/bin/beta', data: 'BETA', unixMode: 0o100755 }, { name: 'beta/bin/libbeta.so', data: 'SO' }]);
     const manifest = serveGood(manifestFor({ key: 'linux-x64', exe: '', alpha, beta }));
     served.set('/alpha.zip', alpha);
     served.set('/beta.zip', beta);

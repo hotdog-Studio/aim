@@ -11,6 +11,9 @@
 //                      `drop` folders are dropped but for each package's own copyright file; a file two packages both carry is refused; a symbolic link is allowed when
 //                      its target resolves inside the folder, and any other fails the step
 //
+// Both caps (the entry count and the unpacked bytes) are checked AFTER the program has written, as the MSI's are: a hostile package could fill the disk within the ten-minute bound before it is refused,
+// and the fetch's clean-up then removes everything the run made. The inputs are hash-pinned, so this is accepted as it is.
+//
 // Every program here gets its modes from this module, not from the archive: a file is 0755 when the archive gave it an execute bit and 0644 otherwise (the resolver
 // needs X_OK on a program, and a setuid bit is never carried). `run(file, args, { timeout, env })` is the fetch's process runner (the test seam: scripts/test-linux-fakes.mjs).
 import { existsSync, statSync } from 'node:fs';
@@ -263,7 +266,7 @@ async function stepOf(current, name) {
 
 /**
  * Where the link at `at` leads, walked name by name from the folder it is in (so that `b/../x` goes through where `b` really is, which a lexical reading does not): an error as soon as a step
- * is outside the folder. A name that is not there is not followed (a link to nothing leads nowhere; the programs' own check says what is missing).
+ * is outside the folder. A name that is not there is not followed. Resolves with whether the link leads to nothing (dangling): such a link is left, and listed by `finish`.
  */
 async function checkLink(stage, root, at) {
   const target = await readlink(path.join(stage, ...at.split('/')));
@@ -272,19 +275,30 @@ async function checkLink(stage, root, at) {
     current = await stepOf(current, name); // NOSONAR S9382: the steps of one link, in order
     if (!inside(root, current)) throw new Error(`${at} is a link that really leads outside the folder (to ${current}): refused`);
   }
+  try {
+    await lstat(current);
+    return false;
+  } catch (e) {
+    if (e?.code === 'ENOENT') return true;
+    throw e;
+  }
 }
 
-/** After the last package: every link that was kept, and where it really leads (through another link, or a folder that is a link): inside the folder, or not at all. */
-async function checkLinks(stage, links) {
+/** After the last package: every link that was kept, and where it really leads (through another link, or a folder that is a link): inside the folder, or not at all. Resolves with the links that lead to nothing, `[{ at, part }]`. */
+async function checkLinks(stage, links, owner) {
   const root = await realpath(stage);
-  for (const at of links) await checkLink(stage, root, at); // NOSONAR S9382: a few hundred links, one after the other
+  const dangling = [];
+  for (const at of links) {
+    if (await checkLink(stage, root, at)) dangling.push({ at, part: owner.get(at) }); // NOSONAR S9382: a few hundred links, one after the other
+  }
+  return dangling;
 }
 
 /**
  * The unpacker of a set: `add(part, buffer)` for each package in turn (the verified bytes), then `finish()`. `tool` is the manifest entry (`limits` for the whole set,
  * `drop`, `keepCopyright`); `stage` is the folder the set is merged into. `add` resolves with `{ name, version, file, sha256, bytes, copyright }` (`copyright`: whether the
- * package's own copyright file stayed); `finish` with `{ entries, bytes, kept, keptBytes }`: every entry and byte the packages held (dropped ones included, which is what the caps bound),
- * the files and links that stayed and the bytes of those files.
+ * package's own copyright file stayed); `finish` with `{ entries, bytes, kept, keptBytes, dangling }`: every entry and byte the packages held (dropped ones included, which is what the caps bound),
+ * the files and links that stayed, the bytes of those files and the links that lead to nothing (`[{ at, part }]`: left, and said, so the first real fetch shows which packages have one).
  */
 export function createSetUnpacker({ tool, tmp, stage, tools, run }) {
   const state = { entries: 0, bytes: 0, kept: 0, keptBytes: 0, index: 0, owner: new Map(), links: [] };
@@ -304,8 +318,8 @@ export function createSetUnpacker({ tool, tmp, stage, tools, run }) {
     },
     async finish() {
       await mkdir(stage, { recursive: true });
-      await checkLinks(stage, state.links);
-      return { entries: state.entries, bytes: state.bytes, kept: state.kept, keptBytes: state.keptBytes };
+      const dangling = await checkLinks(stage, state.links, state.owner);
+      return { entries: state.entries, bytes: state.bytes, kept: state.kept, keptBytes: state.keptBytes, dangling };
     },
   };
 }

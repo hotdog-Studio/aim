@@ -156,7 +156,7 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     assert.equal(ffmpeg.sha256, sha(FFMPEG));
     assert.deepEqual(ffmpeg.files.map((f) => f.to), ['bin/ffmpeg', 'bin/ffprobe']);
     const hugin = marker('hugin');
-    assert.deepEqual(Object.keys(hugin), ['schema', 'tool', 'version', 'kind', 'sha256', 'archiveBytes', 'fetchedAt', 'files', 'parts', 'run']);
+    assert.deepEqual(Object.keys(hugin), ['schema', 'tool', 'version', 'kind', 'sha256', 'archiveBytes', 'fetchedAt', 'files', 'parts', 'run', 'danglingLinks']);
     assert.equal(hugin.kind, 'deb-set');
     assert.equal(hugin.sha256, archiveIdentity(manifest.platforms['linux-x64'].tools.hugin), 'the identity is a hash over the sorted part hashes');
     assert.equal(hugin.sourceUrl, undefined, 'a set has no URL of its own');
@@ -165,6 +165,7 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     assert.deepEqual(hugin.parts.map((p) => p.sha256), manifest.platforms['linux-x64'].tools.hugin.parts.map((p) => p.sha256));
     assert.equal(hugin.archiveBytes, Object.values(PART_BYTES).reduce((sum, bytes) => sum + bytes.length, 0));
     assert.equal(hugin.files[0].to, '.');
+    assert.equal(hugin.danglingLinks, 0, 'no link of this set leads to nothing');
   });
 
   it('says it is in place on the next run (a set by its identity and every part\'s hash) and unpacks nothing then', async () => {
@@ -193,7 +194,7 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
       return { done, run };
     };
     for (const [what, change] of [['the identity', (m) => (m.sha256 = '0'.repeat(64))], ['a part\'s hash', (m) => (m.parts[1].sha256 = '1'.repeat(64))], ['a part', (m) => m.parts.pop()]]) {
-      const { done, run } = await trial(change);
+      const { done, run } = await trial(change); // NOSONAR S9382: each trial changes the one marker file and reads the answer, one after the other
       assert.equal(done.exitCode, 1, what);
       assert.equal(done.results[0].status, 'refused', what);
       assert.equal(run.unpack.calls.length, 0, what);

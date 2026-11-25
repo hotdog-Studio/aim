@@ -36,8 +36,8 @@
 // drives it against stand-in archives served from 127.0.0.1 and a fake msiexec and pip. `main` wires the real ones.
 import { createHash, randomBytes } from 'node:crypto';
 import console from 'node:console';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
+import { chmod, copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
@@ -85,6 +85,26 @@ const isFile = (p) => existsSync(p) && statSync(p).isFile();
 export function missingPrograms(dir, provides, platform, places = ['.', 'bin']) {
   const suffix = platform === 'win32' ? '.exe' : '';
   return provides.filter((name) => !places.some((place) => isFile(path.join(dir, place, name + suffix))));
+}
+
+/**
+ * The programs of `provides` that are there (see `missingPrograms`) but that the system will not run: off Windows a program with no execute bit (the resolver asks X_OK, so a member
+ * packed without the bit must fail the fetch and not the resolver later). On Windows nothing is asked: a file is run by its name.
+ */
+export function unrunnablePrograms(dir, provides, platform, places = ['.', 'bin']) {
+  if (platform === 'win32') return [];
+  const runs = (file) => {
+    try {
+      accessSync(file, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  return provides.filter((name) => {
+    const found = places.map((place) => path.join(dir, place, name)).find((file) => isFile(file));
+    return found !== undefined && !runs(found);
+  });
 }
 
 /**
@@ -174,6 +194,8 @@ async function stateOfFolder(folder, name, tool, platform) {
   if (different !== undefined) return { state: 'different', why: different };
   const missing = missingPrograms(folder, tool.provides, platform, programPlaces(tool));
   if (missing.length > 0) return { state: 'different', why: `lacks ${missing.join(', ')} although its marker says it is complete` };
+  const unrunnable = unrunnablePrograms(folder, tool.provides, platform, programPlaces(tool));
+  if (unrunnable.length > 0) return { state: 'different', why: `has ${unrunnable.join(', ')} without an execute bit although its marker says it is complete` };
   // A borrower's file is the last pass's business (scripts/tools-borrow.mjs), not part of its folder's identity; an installer's own kept files are.
   const gap = tool.runtime?.fromTool === undefined ? runtimeGap(folder, marker, tool.runtime, existsSync) : undefined;
   return gap === undefined ? { state: 'in-place' } : { state: 'different', why: gap };
@@ -187,6 +209,7 @@ const refusedMessage = (folder, why) => `${folder} is there and ${why}; it is le
 async function makeTemp(platformDir, name) {
   const dir = path.join(platformDir, `${TEMP_PREFIX}${name}-${randomBytes(4).toString('hex')}`);
   await mkdir(dir, { recursive: true });
+  await chmod(dir, 0o700); // until a file is moved and its mode set, what a package carried (a setuid or world-writable file) is here: nobody else may enter
   await writeFile(path.join(dir, TEMP_SENTINEL), 'temporary folder of tools:fetch; safe to delete\n');
   return dir;
 }
@@ -432,11 +455,36 @@ async function buildFromParts(ctx, tmp, stage) {
   }
   const done = await set.finish();
   const files = [{ to: '.', size: done.keptBytes, entries: done.kept }];
-  return { files, archiveBytes, source: ctx.from === undefined ? new URL(tool.parts[0].url).hostname : 'a folder given with --from', extra: { parts, run: tool.run }, amount: `${parts.length} packages, ${done.kept} files and links` };
+  if (done.dangling.length > 0) deps.progress(danglingLine(name, done.dangling));
+  return { files, archiveBytes, source: ctx.from === undefined ? new URL(tool.parts[0].url).hostname : 'a folder given with --from', extra: { parts, run: tool.run, danglingLinks: done.dangling.length }, amount: `${parts.length} packages, ${done.kept} files and links` };
+}
+
+/** The line that names the links of a set that lead to nothing (they are left as they are), with the package each came from. */
+const danglingLine = (name, dangling) => {
+  const one = dangling.length === 1;
+  const shown = dangling.slice(0, 10).map((d) => `${d.at} (${d.part})`).join(', ');
+  return `  ${name}: ${dangling.length} link${one ? ' leads' : 's lead'} to nothing in the unpacked set and ${one ? 'is' : 'are'} left as ${one ? 'it is' : 'they are'}: ${shown}${dangling.length > 10 ? ', ...' : ''}`;
+};
+
+/**
+ * After an unpack: every program the tool provides (and what only has to be there) must be in the stage and, off Windows, executable. Resolves with the "did not unpack" result of an MSI
+ * that lacks one, undefined when all is well, and throws for the others (the manifest and the archive disagree: a program the archive does not hold, or holds without an execute bit).
+ */
+async function refuseBadPrograms(ctx, stage) {
+  const { name, tool, platformDir, platform } = ctx;
+  const programs = programsOf(tool);
+  const missing = missingPrograms(stage, programs, platform, programPlaces(tool));
+  if (missing.length > 0) {
+    if (tool.kind === 'msi-admin') return await recordNotUnpacked(ctx, name, tool, { reason: `the unpacked installer lacks ${missing.join(', ')}` }, platformDir);
+    throw new Error(`the archive was unpacked but ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not among the files; the manifest and the archive disagree`);
+  }
+  const unrunnable = unrunnablePrograms(stage, programs, platform, programPlaces(tool));
+  if (unrunnable.length > 0) throw new Error(`the archive was unpacked but ${unrunnable.join(', ')} ${unrunnable.length === 1 ? 'has' : 'have'} no execute bit: the program was packed so; the manifest and the archive disagree`);
+  return undefined;
 }
 
 async function fetchArchive(ctx) {
-  const { name, tool, platformDir, deps, platform } = ctx;
+  const { name, tool, platformDir, deps } = ctx;
   const folder = path.join(platformDir, name);
   const lacking = systemToolProblem(tool.kind, deps.systemTools ?? {});
   if (lacking !== undefined) throw new Error(lacking);
@@ -446,11 +494,8 @@ async function fetchArchive(ctx) {
     const made = await (tool.kind === 'deb-set' ? buildFromParts(ctx, tmp, stage) : buildFromArchive(ctx, tmp, stage));
     if (made.failure !== undefined) return await recordNotUnpacked(ctx, name, tool, made.failure, platformDir);
     await at(deps, name, 'unpacked', { stage });
-    const missing = missingPrograms(stage, programsOf(tool), platform, programPlaces(tool));
-    if (missing.length > 0) {
-      if (tool.kind === 'msi-admin') return await recordNotUnpacked(ctx, name, tool, { reason: `the unpacked installer lacks ${missing.join(', ')}` }, platformDir);
-      throw new Error(`the archive was unpacked but ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not among the files; the manifest and the archive disagree`);
-    }
+    const refused = await refuseBadPrograms(ctx, stage);
+    if (refused !== undefined) return refused;
     const gap = await programGap(ctx, stage);
     if (gap !== undefined) {
       if (tool.kind === 'msi-admin') return await recordNotUnpacked(ctx, name, tool, { reason: gap }, platformDir);
