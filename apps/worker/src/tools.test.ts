@@ -884,7 +884,10 @@ describe('a fetched Linux tool: where its programs are and the environment its m
 
   it('keeps what is at the limits: an entry of 512 characters and 32 entries together', async () => {
     nona();
-    marker('hugin', setOf({ libraryPath: [`usr/${'a'.repeat(508)}`], path: ['usr/bin'] }));
+    // Several folders, so that no one name is longer than a file system allows (255): the entry is 512 characters in all.
+    const longest = `usr/${Array.from({ length: 4 }, () => 'a'.repeat(100)).join('/')}/${'a'.repeat(104)}`;
+    expect(longest).toHaveLength(512);
+    marker('hugin', setOf({ libraryPath: [longest], path: ['usr/bin'] }));
     expect(await resolver().resolve('nona')).toHaveProperty('run');
     marker('hugin', setOf({ libraryPath: Array.from({ length: 16 }, (_, i) => `usr/lib${i}`), path: ['usr/bin', ...Array.from({ length: 15 }, (_, i) => `usr/bin${i}`)] }));
     expect(await resolver().resolve('nona')).toHaveProperty('run');
