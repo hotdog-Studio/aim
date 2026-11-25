@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { desktopPaths } from './paths.ts';
-import { ALREADY_RUNNING_EXIT, POLL_MS, effectiveConfigDir, READY_TIMEOUT_MS, REQUEST_TIMEOUT_MS, STOP_WAIT_MARGIN_MS, STOP_WAIT_MS, SUPERVISOR_STOP_BOUND_MS, ServerStartError, serverEnv, startServer } from './server.ts';
+import { ALREADY_RUNNING_EXIT, POLL_MS, effectiveConfigDir, READY_TIMEOUT_MS, REQUEST_TIMEOUT_MS, STOP_WAIT_MARGIN_MS, STOP_WAIT_MS, SUPERVISOR_STOP_BOUND_MS, ServerStartError, serverEnv, serverNodePath, startServer } from './server.ts';
 import type { ServerChild, ServerDeps, SpawnFn } from './server.ts';
 import type { StatusLine } from './status-lines.ts';
 
@@ -276,11 +276,19 @@ describe('startServer: the process', () => {
     ]);
   });
 
-  it('Linux: starts <aim>/node/node with <aim>/start.mjs', () => {
+  it('Linux: starts <aim>/node/bin/node (where the fetched Node is, not node/node) with <aim>/start.mjs', () => {
     const w = world({}, 'linux');
     startServer(w.deps);
-    expect(w.spawned[0]).toMatchObject({ file: '/opt/AIM/resources/aim/node/node', args: ['/opt/AIM/resources/aim/start.mjs'] });
+    expect(w.spawned[0]).toMatchObject({ file: '/opt/AIM/resources/aim/node/bin/node', args: ['/opt/AIM/resources/aim/start.mjs'] });
     expect(w.spawned[0].options).toMatchObject({ cwd: LINUX_AIM, stdio: ['pipe', 'pipe', 'ignore'] });
+  });
+
+  it("names AIM's own Node per platform: node\\node.exe on Windows, node/bin/node on Linux (where the fetched Node keeps it), the same path the process is started with", () => {
+    expect(serverNodePath('win32', String.raw`C:\Program Files\AIM\resources\aim`)).toBe(String.raw`C:\Program Files\AIM\resources\aim\node\node.exe`);
+    expect(serverNodePath('linux', '/opt/AIM/resources/aim')).toBe('/opt/AIM/resources/aim/node/bin/node');
+    const linux = world({}, 'linux');
+    startServer(linux.deps);
+    expect(linux.spawned[0].file).toBe(serverNodePath('linux', LINUX_AIM));
   });
 
   it('Windows: the supervisor is detached from the shell (Node puts a child that is not in a job that ends with its parent, which would cut off a stop in order); Linux: it is not', () => {

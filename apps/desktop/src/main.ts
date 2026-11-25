@@ -25,7 +25,7 @@ import { askProof, newNonce } from './proof.ts';
 import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
 import { newSecret } from './secret.ts';
-import { startServer } from './server.ts';
+import { serverNodePath, startServer } from './server.ts';
 import { atomicWrite, chooseOpener, pathFacts, startSmoke, writeSmokeLine } from './smoke.ts';
 import type { AppFacts } from './smoke.ts';
 import { readSettings, writeSettings } from './settings.ts';
@@ -156,7 +156,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
       platform: plan.platform,
       env: process.env,
       run: runTool,
-      serverNode: path.win32.join(plan.aimDir, 'node', 'node.exe'),
+      serverNode: serverNodePath(plan.platform, plan.aimDir),
       // The account of the shell's own token (whoami's SID), read once by the first look at the port.
       userSid: () => tokenSid(process.env, runTool),
       lockHeld: locks.lockHeld,

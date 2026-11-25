@@ -24,7 +24,7 @@
 //
 // Which Node starts AIM (Task 216, design 6.1, D106): when the fetched Node is there (`corepack pnpm tools:fetch --only=node`, found where the other fetched
 // tools are, AIM_BUNDLED_TOOLS_DIR included) the build is made with `--with-node`, the run proves the folder's own Node loads better-sqlite3 (`proveOwnNode`) and
-// AIM is started as the desktop app starts it, `<out>/node/node <out>/start.mjs`: the supervisor and its children then run under that Node. When it is not there the
+// AIM is started as the desktop app starts it, `<out>/node/node.exe <out>/start.mjs` (`<out>/node/bin/node` on Linux): the supervisor and its children then run under that Node. When it is not there the
 // run is what it was, with this machine's Node, and one line at the start says so with the command that fetches it (`chooseNode`).
 //
 // It leaves nothing behind: every start is followed by the stop command or an end of its tree, and the temp folder is removed, also when a
@@ -344,14 +344,15 @@ export async function proveHeifChild({ run, node, childFile, src, out, read }) {
 
 /**
  * Which Node starts AIM in the smoke. When the fetched Node is there (`found`, from `findFetchedNode`) the build is made with `--with-node` and AIM is started as
- * the desktop app starts it, `<out>/node/node start.mjs` (design 6.1, D106): the supervisor, and with it the worker and the web, run under the folder's own Node.
+ * the desktop app starts it, `<out>/node/node.exe start.mjs` (`<out>/node/bin/node start.mjs` on Linux; design 6.1, D106): the supervisor, and with it the worker and the web, run under the folder's own Node.
  * When it is not there the smoke runs as it always did, with this machine's Node, and the line says so with the reason and the command that fetches it: the two
  * runs never differ silently. Resolves `{ withNode, node, version, line }`; `line` is one line of output.
  */
 export function chooseNode({ found, out, machineNode }) {
   if (found.ok) {
-    const node = path.join(out, 'node', ...nodeProgramOf(found.key).split('/'));
-    return { withNode: true, node, version: found.node.version, line: `preflight:native: Node: the build folder's own ${found.node.version} (${node}); AIM starts as the app starts it: node/node start.mjs` };
+    const program = nodeProgramOf(found.key);
+    const node = path.join(out, 'node', ...program.split('/'));
+    return { withNode: true, node, version: found.node.version, line: `preflight:native: Node: the build folder's own ${found.node.version} (${node}); AIM starts as the app starts it: node/${program} start.mjs` };
   }
   const fetchWith = found.command === undefined ? '' : '; fetch it with: ' + found.command;
   return { withNode: false, node: machineNode, version: undefined, line: `preflight:native: Node: no fetched Node: ${found.reason}; AIM starts with this machine's Node (${machineNode}), not the build folder's own${fetchWith}` };

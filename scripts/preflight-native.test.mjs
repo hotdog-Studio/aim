@@ -1085,9 +1085,10 @@ describe("the Node the smoke starts AIM with (design 6.1, D106): the build folde
     assert.equal(choice.node, path.join(out, 'node', 'node.exe'));
     assert.equal(choice.version, '24.22.3');
     assert.ok(!choice.line.includes('\n'), 'one line');
-    assert.match(choice.line, /^preflight:native: Node: the build folder's own 24\.22\.3 \(.*node\.exe\); AIM starts as the app starts it: node\/node start\.mjs$/);
+    assert.match(choice.line, /^preflight:native: Node: the build folder's own 24\.22\.3 \(.*node\.exe\); AIM starts as the app starts it: node\/node\.exe start\.mjs$/);
     const linux = chooseNode({ found: { ...pinned, key: 'linux-x64' }, out, machineNode: '/usr/bin/node' });
     assert.equal(linux.node, path.join(out, 'node', 'bin', 'node'), "Linux's program is bin/node");
+    assert.match(linux.line, /AIM starts as the app starts it: node\/bin\/node start\.mjs$/, "the line names Linux's own program");
   });
 
   it("chooses this machine's Node when it is not there, builds without --with-node, and says so in one plain line with the reason and the command that fetches it", () => {

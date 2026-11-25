@@ -165,7 +165,7 @@ export type SpawnFn = (file: string, args: string[], options: SpawnOptions) => S
 
 export interface ServerDeps {
   platform: DesktopPlatform;
-  /** The server folder: `node/node` (`node/node.exe` on Windows) and `start.mjs` are in it. */
+  /** The server folder: `node/bin/node` (`node/node.exe` on Windows) and `start.mjs` are in it. */
   aimDir: string;
   /** The supervisor's environment, from `serverEnv`. */
   env: NodeJS.ProcessEnv;
@@ -209,6 +209,17 @@ export interface ServerHandle {
   lan: (command: 'on' | 'off') => void;
 }
 
+/**
+ * AIM's own Node in the server folder: `<aimDir>
+ode
+ode.exe` on Windows, `<aimDir>/node/bin/node` everywhere else (the fetched Node's archive keeps its program in bin/, and the build folder copies
+ * what the manifest keeps at the same place: scripts/tools-manifest.mjs `nodeProgramOf`, design 6.1).
+ */
+export function serverNodePath(platform: DesktopPlatform, aimDir: string): string {
+  const p = pathOf(platform);
+  return platform === 'win32' ? p.join(aimDir, 'node', 'node.exe') : p.join(aimDir, 'node', 'bin', 'node');
+}
+
 /** The result of one arm of the race that ends the wait for the web. */
 type Outcome = { kind: 'up' } | { kind: 'timeout' } | { kind: 'stop' } | { kind: 'exit'; code: number };
 
@@ -219,7 +230,7 @@ const ignore = (): void => undefined;
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
- * Starts AIM's server: `<aimDir>/node/node <aimDir>/start.mjs` with `deps.env` (design 6.1: nothing else is started). The supervisor
+ * Starts AIM's server: `<aimDir>/node/node.exe <aimDir>/start.mjs` (`<aimDir>/node/bin/node` off Windows: where the fetched Node's archive keeps it) with `deps.env` (design 6.1: nothing else is started). The supervisor
  * reads the parent link on its standard input: the line `stop` stops AIM in order, and so does this process ending, however it ends.
  * `ready` waits for the web's health route, which is 503 until the database is migrated.
  */
@@ -240,7 +251,7 @@ export function startServer(deps: ServerDeps): ServerHandle {
 
   let child: ServerChild | undefined;
   try {
-    child = deps.spawn(p.join(deps.aimDir, 'node', deps.platform === 'win32' ? 'node.exe' : 'node'), [p.join(deps.aimDir, 'start.mjs')], {
+    child = deps.spawn(serverNodePath(deps.platform, deps.aimDir), [p.join(deps.aimDir, 'start.mjs')], {
       cwd: deps.aimDir,
       env: deps.env,
       stdio: ['pipe', 'pipe', 'ignore'],
