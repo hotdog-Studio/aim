@@ -395,3 +395,34 @@ describe('the desktop app\'s section (design 6.10, Task 221): Electron, Node and
     assert.match(render([], [], ['## The desktop app (Windows x64)']), /## The desktop app \(Windows x64\)\n## Not in the list/);
   });
 });
+
+describe("Microsoft's Visual C++ runtime files that Hugin's installer carries (Task w3vcrt): the notices name them, say whose they are and where their licence is", () => {
+  const manifest = JSON.parse(readFileSync(path.join(root, 'scripts', 'tools-manifest.json'), 'utf8'));
+  const { runtime } = manifest.platforms['win32-x64'].tools.hugin;
+  const notices = current(root);
+  const fetched = notices.slice(notices.indexOf('## Programs that'), notices.indexOf('## The desktop app (Windows x64)'));
+  const app = notices.slice(notices.indexOf('## The desktop app (Windows x64)'), notices.indexOf('## Not in the list'));
+
+  it('the fetched-programs section says which files they are, that they are Microsoft\'s and not the Hugin project\'s, that Hugin\'s installer carries them, and links Microsoft\'s licence page', () => {
+    for (const file of runtime.files) assert.ok(fetched.includes(file), `${file} is not named`);
+    assert.ok(fetched.includes(runtime.name));
+    assert.ok(fetched.includes(runtime.licenceUrl));
+    assert.match(fetched, /Microsoft's, not the Hugin project's/);
+    assert.match(fetched, /Hugin's own installer/);
+    assert.match(fetched, /beside Hugin's programs/);
+    assert.equal(runtime.licenceUrl, 'https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/');
+  });
+
+  it('the desktop app\'s table has a row for them: the files, Microsoft as the builder, the licence page as the licence text, and no source claimed', () => {
+    const row = app.split('\n').find((l) => l.startsWith(`| ${runtime.name} (`));
+    assert.ok(row, 'no row for the runtime');
+    for (const file of runtime.files) assert.ok(row.includes(file), file);
+    assert.ok(row.includes(runtime.licenceUrl));
+    assert.match(row, /\| Microsoft \(carried by Hugin's installer\) \|/);
+    assert.match(row, /not carried in the app \(licence page: /);
+  });
+
+  it('draws no legal conclusion about them', () => {
+    for (const section of [fetched, app]) assert.doesNotMatch(section, /\b(?:complies|compliant|permitted|is allowed|may be distributed|no obligation|redistributable under)\b/i);
+  });
+});

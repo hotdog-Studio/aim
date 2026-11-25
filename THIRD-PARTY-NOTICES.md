@@ -199,6 +199,11 @@ installer (`msiexec /a`, its copy-the-files mode, into a folder inside the check
 what the mode writes outside that folder is not known. What releasing a build folder that carries these programs obliges
 is for the packaging release to settle with the licences of each; this file states the facts and nothing about that.
 
+The files vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, vcomp140.dll in Hugin's `bin` folder are Microsoft's, not the Hugin project's: Microsoft Visual C++ Runtime 2015-2022.
+Hugin's own installer is built to carry them (the Hugin project merges Microsoft's merge modules into its MSI); `corepack pnpm tools:fetch` keeps them from that installer and puts them
+beside Hugin's programs, so that the programs start on a PC that has no Microsoft Visual C++ runtime of its own, and refuses the installer when they are not in it. Nothing else is downloaded for
+them. Their licence is Microsoft's: https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/
+
 ## The desktop app (Windows x64)
 
 The desktop app (`corepack pnpm build:desktop`) is Electron's program, a small shell of AIM's own (`resources/app.asar`) and AIM's server folder (`resources/aim/`: the packages listed above with their
@@ -215,6 +220,7 @@ Each program keeps its own licence; the table says where the text of each lies i
 | restic (restic) | 0.19.1 | BSD-2-Clause | not carried in the app (the source has it) | the restic project | https://github.com/restic/restic/tree/v0.19.1 |
 | dnglab (dnglab) | 0.8.0 | LGPL-2.1 | not carried in the app (the source has it) | the dnglab project | https://github.com/dnglab/dnglab/tree/v0.8.0 |
 | hugin (align_image_stack, enfuse, enblend, pto_gen, cpfind, cpclean, autooptimiser, pano_modify, hugin_executor) | 2025.0.1 | GPL-2.0 | not carried in the app (the source has it) | the Hugin project | https://sourceforge.net/projects/hugin/files/hugin/hugin-2025.0/hugin-2025.0.1.tar.bz2/download |
+| Microsoft Visual C++ Runtime 2015-2022 (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, vcomp140.dll) | the ones in Hugin 2025.0.1's installer | Microsoft's, at its licence page | not carried in the app (licence page: https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/) | Microsoft (carried by Hugin's installer) | not published by this project: see the licence page |
 
 ## Not in the list
 
