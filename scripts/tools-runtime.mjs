@@ -5,10 +5,11 @@
 // exact name (any case, no link followed, the product folder not searched) in the unpacked image, takes only an x64 PE file, and copies it into the product folder
 // where Windows' loader looks first. It decides nothing it cannot: none found, or candidates that differ in bytes, is a refusal whose words name the file and list
 // what the image holds, so the first real run says the layout even when it fails.
-import { copyFile, mkdir, readdir, stat } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readdir, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { machineOf, PeError, withFileSource } from './pe-needs.mjs';
+import { plain } from './plain-text.mjs';
 import { hashFile } from './tools-download.mjs';
 
 /** How deep under the unpacked image a file is looked for: the root search's own bound. */
@@ -19,6 +20,8 @@ const LISTED_NAMES = 8;
 export const ALREADY_THERE = 'beside the programs already (left alone)';
 
 const slash = (p) => p.split(path.sep).join('/');
+/** A path or name out of the image, shown on one line without the control characters somebody else's folder may hold. */
+const shown = (rel) => plain(rel);
 const short = (sha256) => sha256.slice(0, 12);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -52,8 +55,8 @@ function dllListing(files) {
   if (dlls.length === 0) return undefined;
   const byFolder = new Map();
   for (const { rel, name } of dlls) {
-    const folder = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/') + 1) : './';
-    byFolder.set(folder, [...(byFolder.get(folder) ?? []), name]);
+    const folder = shown(rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/') + 1) : './');
+    byFolder.set(folder, [...(byFolder.get(folder) ?? []), shown(name)]);
   }
   const folders = [...byFolder].toSorted(([a], [b]) => a.localeCompare(b));
   const lines = folders.slice(0, LISTED_FOLDERS).map(([folder, names]) => {
@@ -84,15 +87,38 @@ async function chooseFile(name, candidates, context) {
   if (x64.length > 0 && distinct.size === 1) return { file: x64[0], from: x64[0].rel };
   const where = context.where;
   if (distinct.size > 1) {
-    const list = x64.map((c) => `${c.rel} sha256 ${short(c.sha256)}`).join(', ');
+    const list = x64.map((c) => `${shown(c.rel)} sha256 ${short(c.sha256)}`).join(', ');
     return { reason: `${context.name}: ${name} is in the installer ${x64.length} times with different bytes (${list}): which one the tool needs is not known` };
   }
-  const seen = probed.map((c) => c.rel + (c.machine === 'not a PE image' ? ' is not a PE image' : ' is ' + c.machine));
+  const seen = probed.map((c) => shown(c.rel) + (c.machine === 'not a PE image' ? ' is not a PE image' : ' is ' + c.machine));
   const said = seen.length === 0 ? '' : `; of that name it holds: ${seen.join('; ')}`;
   return { reason: `${context.name}: no x64 ${name} outside the product folder (${where}) of the unpacked installer${said}; ${await holdings(context.files, context.target, context.topNames)}` };
 }
 
-/** The files already in `dir` by lower-case name. */
+/**
+ * The first link (a symbolic link or a junction, which `lstat` reports as one) on the way from `target` down to `into`: every folder between them, the product folder
+ * and each component of `into` that exists. So the module copies nothing through a link whatever its caller checked before (the caller measures the tree first, which
+ * refuses one, but a module that copies must not rely on it). Undefined when the way is plain; a component that does not exist yet is made by the caller, inside `root`.
+ */
+async function firstLink(target, root, into) {
+  const steps = [...path.relative(target, root).split(path.sep), ...path.relative(root, into).split(path.sep)].filter((part) => part !== '');
+  let at = target;
+  for (const part of steps) {
+    at = path.join(at, part);
+    try {
+      if ((await lstat(at)).isSymbolicLink()) return at; // NOSONAR S9382: a short walk down one path, in order
+    } catch (e) {
+      if (e?.code === 'ENOENT') return undefined;
+      throw e;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The files already in `dir` by lower-case name. A file that is already there is checked for existence and recorded with its hash, not compared with anything (as the
+ * programs are not): it is what the product folder shipped. A hard link in the image is taken as the regular file it is, read only; the installer's copy mode cannot make one.
+ */
 async function entriesOf(dir) {
   const here = new Map();
   for (const entry of await readdir(dir, { withFileTypes: true })) if (entry.isFile()) here.set(entry.name.toLowerCase(), entry.name);
@@ -101,7 +127,7 @@ async function entriesOf(dir) {
 
 /** The sentence the fetch prints, once, for what it kept. */
 function keptLine({ toolName, runtime, kept, left }) {
-  const files = kept.map((k) => `${k.name} (${k.from}, ${k.size} bytes, sha256 ${short(k.sha256)})`).join(', ');
+  const files = kept.map((k) => `${k.name} (${shown(k.from)}, ${k.size} bytes, sha256 ${short(k.sha256)})`).join(', ');
   const alone = left.length === 0 ? '' : `; left alone because the product folder already holds it: ${left.join(', ')}`;
   const head = kept.length === 0
     ? `${toolName}: the product folder already holds every file of ${runtime.name}`
@@ -117,6 +143,9 @@ function keptLine({ toolName, runtime, kept, left }) {
 export async function keepRuntime({ target, root, runtime, toolName, topNames }) {
   const into = runtime.into === '.' ? root : path.join(root, ...runtime.into.split('/'));
   if (path.relative(root, into).startsWith('..') || path.isAbsolute(path.relative(root, into))) return { ok: false, reason: `${runtime.name}: ${runtime.into} is outside the product folder` };
+  if (path.resolve(root) === path.resolve(target)) return { ok: false, reason: `${runtime.name}: the product folder is the whole unpacked installer, so there is nothing outside it to keep these files from` };
+  const linked = await firstLink(target, root, into);
+  if (linked !== undefined) return { ok: false, reason: `${runtime.name}: ${shown(slash(path.relative(target, linked)))} is a link (a junction or a symbolic link): refused, nothing is copied through it` };
   await mkdir(into, { recursive: true });
   const files = await filesOutside(target, root);
   const here = await entriesOf(into);
