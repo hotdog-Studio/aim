@@ -274,6 +274,11 @@ export async function unpackMsi({ copy, sha256, tmp, tool, name, deps, platform 
   const outcome = await deps.runInstaller(msiexec, ['/a', copy, '/qn', `TARGETDIR=${target}`, '/L*V', log], { timeout: MSIEXEC_TIMEOUT_MS });
   const failure = await installerFailure(outcome, target);
   if (failure !== undefined) return { ok: false, reason: failure, log };
+  return await productOf({ target, tool, name, deps });
+}
+
+/** After msiexec: the caps, the folder that holds the programs, and the runtime files that go beside them. `{ ok: true, root, runtime? }` or `{ ok: false, reason }`. */
+async function productOf({ target, tool, name, deps }) {
   try {
     await measureTree(target, tool.limits);
     const root = await findRootContaining(target, tool.root.containing);

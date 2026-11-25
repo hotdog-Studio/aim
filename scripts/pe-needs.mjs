@@ -210,12 +210,15 @@ async function tableNames(source, headers, directory, { size, nameRvaOf, label }
   const names = [];
   if (directory === undefined || directory.rva === 0) return names;
   const start = offsetOf(headers, directory.rva, source.size);
+  // One read for the whole table (at most MAX_DESCRIPTORS entries, and never past the end of the file), then the entries are looked at in memory.
+  const table = await source.read(start, Math.max(0, Math.min(MAX_DESCRIPTORS * size, source.size - start)));
   for (let i = 0; i < MAX_DESCRIPTORS; i += 1) {
-    const entry = await source.read(start + i * size, size); // NOSONAR S9382: the table is read entry by entry, in order, until its terminator
+    if ((i + 1) * size > table.length) throw new PeError(`it points outside the file (its ${label} table runs past the end of a file of ${source.size} bytes)`);
+    const entry = table.subarray(i * size, (i + 1) * size);
     if (entry.every((byte) => byte === 0)) return names;
     const rva = nameRvaOf(entry);
     if (rva === 0) throw new PeError(`an entry of its ${label} table has no name`);
-    names.push(await nameAt(source, headers, rva)); // NOSONAR S9382: see above
+    names.push(await nameAt(source, headers, rva)); // NOSONAR S9382: the names are read one by one, in the table's order
   }
   throw new PeError(`its ${label} table has no terminator within ${MAX_DESCRIPTORS} entries`);
 }
@@ -435,9 +438,7 @@ const unknownOptions = (argv) => argv.filter((a) => !a.startsWith('--dir=') || a
 
 /** The command; `io` carries `log`, `err`, `platform`, `arch`, `env`, `manifest` for the tests. Resolves with the exit code. */
 export async function main(argv, io = {}) {
-  const log = io.log ?? ((line) => console.log(line));
-  const err = io.err ?? ((line) => console.error(line));
-  const platform = io.platform ?? process.platform;
+  const { log, err, platform, arch, manifest } = { log: (line) => console.log(line), err: (line) => console.error(line), platform: process.platform, arch: process.arch, manifest: undefined, ...io };
   const unknown = unknownOptions(argv);
   if (unknown.length > 0) {
     err(`tools:pe-needs: unknown or incomplete option ${unknown[0]}\n${USAGE}`);
@@ -447,13 +448,13 @@ export async function main(argv, io = {}) {
     log('tools:pe-needs: not Windows, nothing to do (it reads Windows programs)');
     return 0;
   }
-  const key = platformKey(platform, io.arch ?? process.arch);
+  const key = platformKey(platform, arch);
   const dir = folderOf(argv, io, key);
   if (dir === undefined || !existsSync(dir)) {
     log(`tools:pe-needs: no tools folder (${dir ?? 'AIM_BUNDLED_TOOLS_DIR is set to nothing'}); nothing to check (corepack pnpm tools:fetch puts the tools there)`);
     return 0;
   }
-  const { lines, failed, checked } = await checkToolsFolder(dir, io.manifest ?? loadManifest(), key);
+  const { lines, failed, checked } = await checkToolsFolder(dir, manifest ?? loadManifest(), key);
   for (const line of lines) log(line);
   if (failed > 0) {
     err(`tools:pe-needs: ${failed} of ${checked} tools hold a program that would start only on a PC that happens to have the DLLs named above. Fetch again after deleting the tool's folder: corepack pnpm tools:fetch --only=<tool>`);
