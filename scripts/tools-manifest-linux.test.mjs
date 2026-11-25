@@ -7,7 +7,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { URL } from 'node:url';
 import { dockerfilePin } from './lane-tools.mjs';
-import { identityOf, KINDS, loadManifest, manifestProblems, nodePinProblems, pinProblems, programPlaces } from './tools-manifest.mjs';
+import { archiveIdentity, KINDS, loadManifest, manifestProblems, nodePinProblems, pinProblems, programPlaces } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const dockerfile = readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
@@ -93,10 +93,10 @@ describe('the Linux archive kinds of the tools manifest', () => {
     const { hugin } = sample().platforms['linux-x64'].tools;
     assert.deepEqual(programPlaces(hugin), ['.', 'bin', 'usr/bin']);
     assert.deepEqual(programPlaces({ kind: 'zip' }), ['.', 'bin']);
-    assert.equal(identityOf(hugin), identityOf({ ...hugin, parts: hugin.parts.toReversed() }));
-    assert.match(identityOf(hugin), /^[0-9a-f]{64}$/);
-    assert.notEqual(identityOf(hugin), identityOf({ ...hugin, parts: [hugin.parts[0]] }));
-    assert.equal(identityOf({ kind: 'zip', sha256: hash('9') }), hash('9'), 'a single archive is its own hash');
+    assert.equal(archiveIdentity(hugin), archiveIdentity({ ...hugin, parts: hugin.parts.toReversed() }));
+    assert.match(archiveIdentity(hugin), /^[0-9a-f]{64}$/);
+    assert.notEqual(archiveIdentity(hugin), archiveIdentity({ ...hugin, parts: [hugin.parts[0]] }));
+    assert.equal(archiveIdentity({ kind: 'zip', sha256: hash('9') }), hash('9'), 'a single archive is its own hash');
   });
 
   it('refuses a Node that is a zip on Linux or a tar.gz on Windows, and a Linux Node that keeps no bin/node', () => {
@@ -211,7 +211,7 @@ describe('the Linux entries of the real manifest (every value read from the find
     }
   });
 
-  it('pins Node 24.22.3 as the official tar.gz of nodejs.org, keeping bin/node and the licence (R1347), the same major as .node-version', () => {
+  it('pins Node 24.22.3 as the official tar.gz of nodejs.org, keeping bin/node and the licence, the same major as .node-version', () => {
     const nodeVersion = readFileSync(path.join(ROOT, '.node-version'), 'utf8');
     assert.deepEqual(nodePinProblems(real, nodeVersion), []);
     for (const key of KEYS) {

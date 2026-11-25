@@ -30,6 +30,11 @@
       "titleNote": true,
       "reason": "The script under test does nothing off Windows, so its no-op case can only run elsewhere."
     },
+    "posix-archive-tools": {
+      "skippedOn": "windows",
+      "titleNote": true,
+      "reason": "The case runs the system's own tar, gzip, bzip2 or dpkg-deb by their absolute path in /usr/bin on real archives it builds with them (design 6.8: the fetch unpacks the Linux kinds with those and no JavaScript decoder); Windows has none of them. The same code, with the same rules, runs against the fakes of scripts/test-linux-fakes.mjs on both machines (tools-unpack.test.mjs, tools-fetch-linux.test.mjs)."
+    },
     "windows-real-os": {
       "skippedOn": "linux",
       "titleNote": true,
@@ -480,6 +485,42 @@
       "file": "scripts/tools-run.test.mjs",
       "title": "on Windows the real report names a System32 that holds msiexec.exe and taskkill.exe, whatever SystemRoot says",
       "group": "windows-real-os",
+      "cases": 1
+    },
+    {
+      "file": "scripts/tools-zip.test.mjs",
+      "title": "is kept: an entry the archive made executable is written executable, one that it did not is not",
+      "group": "posix-modes",
+      "cases": 1
+    },
+    {
+      "file": "scripts/tools-unpack-real.test.mjs",
+      "title": "a tar, with the real tar",
+      "group": "posix-archive-tools",
+      "cases": 4
+    },
+    {
+      "file": "scripts/tools-unpack-real.test.mjs",
+      "title": "a .deb, with the real dpkg-deb (xz-compressed data, no xz program involved)",
+      "group": "posix-archive-tools",
+      "cases": 2
+    },
+    {
+      "file": "scripts/tools-unpack-real.test.mjs",
+      "title": "a bz2, with the real bzip2",
+      "group": "posix-archive-tools",
+      "cases": 1
+    },
+    {
+      "file": "scripts/tools-unpack-real.test.mjs",
+      "title": "a set of Debian packages, with the real dpkg-deb: the links rule",
+      "group": "posix-archive-tools",
+      "cases": 4
+    },
+    {
+      "file": "scripts/tools-unpack-real.test.mjs",
+      "title": "the whole fetch with the real programs, from a folder, with no network",
+      "group": "posix-archive-tools",
       "cases": 1
     },
     {

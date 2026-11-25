@@ -271,6 +271,12 @@ function destinationOf(destDir, to) {
   return dest;
 }
 
+/**
+ * The mode a file gets when its entry is a Unix one (host 3) with an execute bit: 0755 (a program: the resolver needs X_OK on it; rclone's zip holds its program so).
+ * Every other entry gets the default mode: a zip from another system says nothing about a mode, and a bit that is not execute is never carried (no setuid, no write for others).
+ */
+const modeOf = (entry) => (entry.host === 3 && ((entry.external >>> 16) & 0o111) !== 0 ? 0o755 : undefined);
+
 /** One entry into its own file: `{ to, size, sha256 }`. A file that fails is removed again. */
 async function extractOne({ bytes, entry, to, destDir }) {
   const problem = unpackProblem(entry);
@@ -281,10 +287,10 @@ async function extractOne({ bytes, entry, to, destDir }) {
   const { stream, state } = counting(entry.size, entry.name);
   try {
     if (entry.compressedSize === 0) {
-      await writeFile(dest, '', { flag: 'wx' });
+      await writeFile(dest, '', { flag: 'wx', mode: modeOf(entry) });
     } else {
       const source = Readable.from([data], { objectMode: false });
-      const sink = createWriteStream(dest, { flags: 'wx' });
+      const sink = createWriteStream(dest, { flags: 'wx', mode: modeOf(entry) });
       await (entry.method === 8 ? pipeline(source, createInflateRaw(), stream, sink) : pipeline(source, stream, sink));
     }
     if (state.bytes !== entry.size) throw refuse(`entry ${JSON.stringify(entry.name)} unpacked to ${state.bytes} bytes where its directory says ${entry.size}: refused`);

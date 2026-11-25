@@ -1,0 +1,261 @@
+// The REAL programs, on real archives (Task 230a, design 6.8): the system's tar (gzip, xz), bzip2 and dpkg-deb unpack what `corepack pnpm tools:fetch` hands them, by absolute
+// path with argument arrays. The fixtures are built here with the same system tools (tar, bzip2, dpkg-deb), so the lane image and the Jenkins agents (which have them, and
+// xz-utils and bzip2 since the lane image's Dockerfile gained them) run all of it; Windows has none of them and skips these cases (scripts/test-linux-fakes.mjs and
+// scripts/tools-unpack.test.mjs run every rule of the same code against fakes on every machine). A case that needs `xz` and finds none says so and skips.
+// What these prove that the fakes cannot: the argument list works with GNU tar and dpkg-deb, the execute bit survives, a link that stays is kept and a link that leaves is refused.
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { execFile, execFileSync } from 'node:child_process';
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
+import { fetchTools } from './tools-fetch.mjs';
+import { MARKER } from './tools-manifest.mjs';
+import { createSetUnpacker, findSystemTool, resolveSystemTools, unpackBz2, unpackMembers } from './tools-unpack.mjs';
+
+const NOT_LINUX = process.platform !== 'linux' && 'Linux only: the real tar, gzip, bzip2 and dpkg-deb of the system (the same code runs against fakes on every machine)';
+const TOOLS = resolveSystemTools('linux');
+const XZ = TOOLS.xz === undefined ? "xz is not installed here (the lane image has xz-utils since Task 230a; Debian's slim images do not)" : false;
+const execFileAsync = promisify(execFile);
+const sha = (buffer) => createHash('sha256').update(buffer).digest('hex');
+const LIMITS = { maxEntries: 1000, maxUnpackedBytes: 10_000_000 };
+
+/** The fetch's `run`, over the real child process: what `tools:fetch` does with `runProgram`, without its timeout and tree killer. */
+async function run(file, args, { env }) {
+  try {
+    const done = await execFileAsync(file, args, { env, maxBuffer: 10_000_000 });
+    return { status: 0, stdout: done.stdout, stderr: done.stderr };
+  } catch (e) {
+    return typeof e.code === 'number' ? { status: e.code, stdout: e.stdout, stderr: e.stderr } : { status: null, error: e, stdout: '', stderr: '' };
+  }
+}
+
+let work;
+let count = 0;
+beforeEach(() => {
+  work = mkdtempSync(path.join(tmpdir(), 'aim-unpack-real-'));
+  count = 0;
+});
+afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+/** A new folder of this test. */
+const folder = (name) => {
+  count += 1;
+  const dir = path.join(work, `${count}-${name}`);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+};
+const write = (dir, file, text, mode = 0o644) => {
+  mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+  writeFileSync(path.join(dir, file), text, { mode });
+};
+const link = (dir, file, target) => {
+  mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+  symlinkSync(target, path.join(dir, file));
+};
+const names = (dir) => readdirSync(dir, { recursive: true }).map((n) => n.replaceAll('\\', '/')).toSorted();
+const executable = (file) => (statSync(file).mode & 0o111) !== 0;
+
+/** `tar -c<flag>f` of the folder `top` inside `src`, as bytes. */
+function makeTar(src, flag, name = 'x.tar') {
+  const file = path.join(folder('tar'), name);
+  execFileSync(TOOLS.tar, [`-c${flag}f`, file, '-C', src, 'top'], { env: { PATH: '/usr/bin:/bin' } });
+  return readFileSync(file);
+}
+
+/** A .deb of `files` (`{ path: text | { data, mode } }`) and `links` (`{ path: target }`), made by dpkg-deb with xz-compressed data (which needs no xz program: dpkg-deb has the library). */
+function makeDeb(name, files, links = {}) {
+  const dir = folder(`deb-${name}`);
+  const root = path.join(dir, 'root');
+  mkdirSync(path.join(root, 'DEBIAN'), { recursive: true });
+  writeFileSync(path.join(root, 'DEBIAN', 'control'), `Package: ${name}\nVersion: 1.0-1\nArchitecture: amd64\nMaintainer: test <test@example.org>\nDescription: a test package\n`);
+  for (const [file, value] of Object.entries(files)) write(root, file, typeof value === 'string' ? value : value.data, typeof value === 'string' ? 0o644 : value.mode);
+  for (const [file, target] of Object.entries(links)) link(root, file, target);
+  const deb = path.join(dir, `${name}_1.0-1_amd64.deb`);
+  execFileSync(TOOLS['dpkg-deb'], ['--root-owner-group', '-Zxz', '-b', root, deb], { env: { PATH: '/usr/bin:/bin' }, stdio: 'ignore' });
+  return readFileSync(deb);
+}
+
+const members = (over) => ({ files: [{ from: 'top/bin/prog', to: 'bin/prog' }, { from: 'top/LICENSE', to: 'LICENSE' }], limits: LIMITS, tools: TOOLS, run, ...over });
+const areas = () => ({ tmp: folder('tmp'), stage: path.join(folder('stage'), 'out') });
+
+describe('a tar, with the real tar', { skip: NOT_LINUX }, () => {
+  /** A source folder for an archive: a program, a licence, a header nobody asked for and a link. */
+  const source = () => {
+    const src = folder('src');
+    write(src, 'top/bin/prog', '#!/bin/sh\necho prog\n', 0o755);
+    write(src, 'top/LICENSE', 'LICENCE');
+    write(src, 'top/include/x.h', 'header');
+    link(src, 'top/bin/prog-link', 'prog');
+    return src;
+  };
+
+  it('unpacks a tar.gz by exact member names, keeps the execute bit of a program, and writes nothing that was not named', async () => {
+    const buffer = makeTar(source(), 'z', 'x.tar.gz');
+    const { tmp, stage } = areas();
+    const done = await unpackMembers(members({ kind: 'tar.gz', buffer, sha256: sha(buffer), file: 'top-1.tar.gz', tmp, stage }));
+    assert.deepEqual(done.files.map((f) => f.to), ['bin/prog', 'LICENSE']);
+    assert.deepEqual(names(stage), ['LICENSE', 'bin', 'bin/prog']);
+    assert.equal(executable(path.join(stage, 'bin', 'prog')), true, 'a program is executable: the resolver asks for X_OK');
+    accessSync(path.join(stage, 'bin', 'prog'), constants.X_OK);
+    assert.equal(executable(path.join(stage, 'LICENSE')), false);
+    assert.equal(readFileSync(path.join(stage, 'LICENSE'), 'utf8'), 'LICENCE');
+  });
+
+  it('refuses a named member that is a link, says what tar said for a member that is not there, and refuses a member over the cap', async () => {
+    const buffer = makeTar(source(), 'z', 'x.tar.gz');
+    const base = { kind: 'tar.gz', buffer, sha256: sha(buffer), file: 'top-1.tar.gz' };
+    await assert.rejects(unpackMembers(members({ ...base, ...areas(), files: [{ from: 'top/bin/prog-link', to: 'prog' }] })), /top\/bin\/prog-link is not a regular file in the archive/);
+    await assert.rejects(unpackMembers(members({ ...base, ...areas(), files: [{ from: 'top/nothing', to: 'x' }] })), /tar failed \(exit 2\) on top-1\.tar\.gz.*top\/nothing: Not found in archive/s);
+    await assert.rejects(unpackMembers(members({ ...base, ...areas(), limits: { maxEntries: 10, maxUnpackedBytes: 5 } })), /more than 5 bytes: refused/);
+  });
+
+  it('refuses bytes that are not a tar of that kind, with what gzip or tar said', async () => {
+    const bytes = Buffer.from('this is not an archive at all');
+    await assert.rejects(unpackMembers(members({ kind: 'tar.gz', buffer: bytes, sha256: sha(bytes), file: 'bad.tar.gz', ...areas() })), /tar failed \(exit 2\) on bad\.tar\.gz/);
+  });
+
+  it('unpacks a tar.xz when xz is installed (tar starts it by the PATH the unpack gives: the system folders)', { skip: XZ }, async () => {
+    const buffer = makeTar(source(), 'J', 'x.tar.xz');
+    const { tmp, stage } = areas();
+    const done = await unpackMembers(members({ kind: 'tar.xz', buffer, sha256: sha(buffer), file: 'top-1.tar.xz', tmp, stage }));
+    assert.deepEqual(done.files.map((f) => f.to), ['bin/prog', 'LICENSE']);
+    assert.equal(executable(path.join(stage, 'bin', 'prog')), true);
+  });
+});
+
+describe('a .deb, with the real dpkg-deb (xz-compressed data, no xz program involved)', { skip: NOT_LINUX }, () => {
+  it('takes usr/bin/dnglab out, executable, and runs no maintainer script', async () => {
+    const buffer = makeDeb('dnglab', { 'usr/bin/dnglab': { data: '#!/bin/sh\necho dnglab 0.8.0\n', mode: 0o755 }, 'usr/share/doc/dnglab/copyright': 'c' });
+    const { tmp, stage } = areas();
+    const done = await unpackMembers({ kind: 'deb', buffer, sha256: sha(buffer), file: 'dnglab_1.0-1_amd64.deb', files: [{ from: 'usr/bin/dnglab', to: 'dnglab' }], limits: LIMITS, tmp, stage, tools: TOOLS, run });
+    assert.deepEqual(done.files.map((f) => f.to), ['dnglab']);
+    assert.equal(executable(path.join(stage, 'dnglab')), true);
+    accessSync(path.join(stage, 'dnglab'), constants.X_OK);
+    assert.equal(execFileSync(path.join(stage, 'dnglab'), { encoding: 'utf8' }), 'dnglab 0.8.0\n', 'it runs');
+  });
+
+  it('says what dpkg-deb said when the bytes are no package', async () => {
+    const bytes = Buffer.from('not a debian package');
+    await assert.rejects(unpackMembers({ kind: 'deb', buffer: bytes, sha256: sha(bytes), file: 'bad.deb', files: [{ from: 'a', to: 'a' }], limits: LIMITS, ...areas(), tools: TOOLS, run }), /dpkg-deb failed \(exit 2\) on bad\.deb/);
+  });
+});
+
+describe('a bz2, with the real bzip2', { skip: NOT_LINUX }, () => {
+  it('unpacks one compressed program and makes it executable', async () => {
+    const src = folder('bz');
+    write(src, 'restic_1_linux_amd64', '#!/bin/sh\necho restic 0.19.1\n');
+    execFileSync(findSystemTool('bzip2'), ['--', path.join(src, 'restic_1_linux_amd64')], { env: { PATH: '/usr/bin:/bin' } });
+    const buffer = readFileSync(path.join(src, 'restic_1_linux_amd64.bz2'));
+    const { tmp, stage } = areas();
+    const done = await unpackBz2({ buffer, sha256: sha(buffer), file: 'restic_1_linux_amd64.bz2', output: 'restic', limits: { maxEntries: 1, maxUnpackedBytes: 1000 }, tmp, stage, tools: TOOLS, run });
+    assert.equal(done.files[0].to, 'restic');
+    assert.equal(executable(path.join(stage, 'restic')), true);
+    assert.equal(execFileSync(path.join(stage, 'restic'), { encoding: 'utf8' }), 'restic 0.19.1\n');
+    const bad = Buffer.from('plain text, no bzip2');
+    await assert.rejects(unpackBz2({ buffer: bad, sha256: sha(bad), file: 'bad.bz2', output: 'x', limits: { maxEntries: 1, maxUnpackedBytes: 1000 }, ...areas(), tools: TOOLS, run }), /bzip2 failed \(exit 2\) on bad\.bz2/);
+  });
+});
+
+describe('a set of Debian packages, with the real dpkg-deb: the links rule', { skip: NOT_LINUX }, () => {
+  const tool = { limits: { maxEntries: 1000, maxUnpackedBytes: 10_000_000 }, drop: ['usr/share/doc', 'usr/share/man', 'usr/share/locale'], keepCopyright: true };
+  const lib = 'usr/lib/x86_64-linux-gnu';
+  const partOf = (name, buffer) => ({ part: { name, version: '1.0-1', file: `${name}_1.0-1_amd64.deb`, sha256: sha(buffer), size: buffer.length }, buffer });
+  const merge = async (debs, over = {}) => {
+    const areasOf = areas();
+    const set = createSetUnpacker({ tool, ...areasOf, tools: TOOLS, run, ...over });
+    for (const [name, buffer] of debs) await set.add(partOf(name, buffer).part, buffer); // NOSONAR S9382: one package after the other
+    return { done: await set.finish(), stage: areasOf.stage };
+  };
+
+  it('keeps Debian\'s links between library names (their targets resolve inside the folder), the modes, and each package\'s copyright file', async () => {
+    const tools = makeDeb('tools', { 'usr/bin/tool': { data: '#!/bin/sh\n', mode: 0o755 }, [`${lib}/libz.so.1.2.3`]: 'LIBZ', 'usr/share/doc/tools/copyright': 'C1', 'usr/share/man/man1/tool.1': 'MAN' }, { [`${lib}/libz.so.1`]: 'libz.so.1.2.3', 'usr/lib/hugin-link': `x86_64-linux-gnu/libz.so.1` });
+    const libs = makeDeb('libb', { [`${lib}/libb.so.0.0.1`]: 'LIBB', 'usr/share/doc/libb/copyright': 'C2' }, { [`${lib}/libb.so.0`]: 'libb.so.0.0.1', [`${lib}/libz-too.so.1`]: '../x86_64-linux-gnu/libz.so.1' });
+    const { done, stage } = await merge([['tools', tools], ['libb', libs]]);
+    assert.equal(lstatSync(path.join(stage, lib, 'libz.so.1')).isSymbolicLink(), true);
+    assert.equal(readlinkSync(path.join(stage, lib, 'libz.so.1')), 'libz.so.1.2.3');
+    assert.equal(readFileSync(path.join(stage, lib, 'libz.so.1'), 'utf8'), 'LIBZ', 'and it leads to the library');
+    assert.equal(readFileSync(path.join(stage, lib, 'libz-too.so.1'), 'utf8'), 'LIBZ', 'a link into another package\'s file, through a ..');
+    assert.equal(executable(path.join(stage, 'usr', 'bin', 'tool')), true);
+    assert.equal(executable(path.join(stage, lib, 'libz.so.1.2.3')), false);
+    assert.equal(existsSync(path.join(stage, 'usr', 'share', 'man')), false);
+    assert.equal(readFileSync(path.join(stage, 'usr', 'share', 'doc', 'libb', 'copyright'), 'utf8'), 'C2');
+    assert.equal(done.kept, 9, 'the files and the links that stay: 3 and 2 links of the first package, 2 and 2 links of the second');
+  });
+
+  it('refuses a link whose target leaves the folder: up, absolute, or through another link that goes up', async () => {
+    const up = makeDeb('up', { 'usr/bin/x': 'x' }, { 'usr/lib/evil': '../../../etc/passwd' });
+    await assert.rejects(merge([['up', up]]), /usr\/lib\/evil of up is a link that points at \.\.\/\.\.\/\.\.\/etc\/passwd, which leaves the folder/);
+    const absolute = makeDeb('absolute', { 'usr/bin/x': 'x' }, { 'usr/lib/abs': '/etc/passwd' });
+    await assert.rejects(merge([['absolute', absolute]]), /usr\/lib\/abs of absolute is a link that points at \/etc\/passwd, which is outside the folder/);
+    const sneaky = makeDeb('sneaky', { 'usr/bin/x': 'x' }, { 'usr/b': '..', 'usr/c': 'b/../../outside' });
+    await assert.rejects(merge([['sneaky', sneaky]]), /usr\/c is a link that really leads outside the folder/);
+  });
+
+  it('does not run a link\'s target, and a link to nothing is left (it leads nowhere)', async () => {
+    const dangling = makeDeb('dangling', { 'usr/bin/x': 'x' }, { 'usr/lib/nothing': 'not-there' });
+    const { stage } = await merge([['dangling', dangling]]);
+    assert.equal(lstatSync(path.join(stage, 'usr', 'lib', 'nothing')).isSymbolicLink(), true);
+  });
+
+  it('refuses a file that two packages carry, and carries no setuid bit through', async () => {
+    const one = makeDeb('one', { 'usr/bin/same': 'ONE', 'usr/bin/suid': { data: 'SUID', mode: 0o4755 } });
+    const two = makeDeb('two', { 'usr/bin/same': 'TWO' });
+    await assert.rejects(merge([['one', one], ['two', two]]), /usr\/bin\/same is in both one and two/);
+    const { stage } = await merge([['one', one]]);
+    assert.equal(statSync(path.join(stage, 'usr', 'bin', 'suid')).mode & 0o7000, 0);
+  });
+});
+
+describe('the whole fetch with the real programs, from a folder, with no network', { skip: NOT_LINUX }, () => {
+  it('fetches a tar.gz, a bz2, a .deb and a set into folders whose programs the resolver can run (X_OK), then finds them in place', async () => {
+    const root = folder('root');
+    const from = folder('from');
+    const src = folder('src');
+    write(src, 'top/bin/prog', '#!/bin/sh\necho prog\n', 0o755);
+    write(src, 'top/LICENSE', 'LICENCE');
+    const targz = makeTar(src, 'z', 'p.tar.gz');
+    const setDeb = makeDeb('hugin-tools', { 'usr/bin/pto_gen': { data: '#!/bin/sh\necho pto_gen\n', mode: 0o755 }, 'usr/bin/nona': { data: '#!/bin/sh\n', mode: 0o755 }, [`${'usr/lib/x86_64-linux-gnu'}/libh.so.1.0`]: 'LIBH', 'usr/share/doc/hugin-tools/copyright': 'C' }, { 'usr/lib/x86_64-linux-gnu/libh.so.1': 'libh.so.1.0' });
+    writeFileSync(path.join(from, 'p-1.tar.gz'), targz);
+    writeFileSync(path.join(from, 'hugin-tools_1.0-1_amd64.deb'), setDeb);
+    const own = (provides, fields) => ({ provides, version: '1.0', ships: true, licence: 'MIT', sourceUrl: 'https://example.org/s', builtBy: { name: 'p', thirdParty: false, url: 'https://example.org/b' }, builtByNote: 'x', readOn: '2026-11-18', sources: ['https://example.org/s'], limits: LIMITS, maxBytes: 1_000_000, ...fields });
+    const manifest = {
+      schema: 1,
+      allowedHosts: ['example.org', 'snapshot.debian.org'],
+      redirectHosts: ['example.org', 'snapshot.debian.org'],
+      platforms: {
+        'linux-x64': {
+          tools: {
+            prog: own(['prog'], { kind: 'tar.gz', url: 'https://example.org/p-1.tar.gz', file: 'p-1.tar.gz', sha256: sha(targz), size: targz.length, files: [{ from: 'top/bin/prog', to: 'bin/prog' }] }),
+            hugin: own(['pto_gen'], {
+              kind: 'deb-set',
+              alsoChecks: ['nona'],
+              parts: [{ name: 'hugin-tools', version: '1.0-1', file: 'hugin-tools_1.0-1_amd64.deb', url: 'https://snapshot.debian.org/archive/debian/20230101T000000Z/pool/main/h/hugin-tools/hugin-tools_1.0-1_amd64.deb', sha256: sha(setDeb), size: setDeb.length }],
+              run: { libraryPath: ['usr/lib/x86_64-linux-gnu'], path: ['usr/bin'] },
+              drop: ['usr/share/doc', 'usr/share/man', 'usr/share/locale'],
+              keepCopyright: true,
+            }),
+          },
+        },
+      },
+    };
+    const lines = [];
+    const deps = { manifest, download: () => Promise.reject(new Error('the network was used')), run, systemTools: TOOLS, now: () => Date.now(), sleep: () => Promise.resolve(), identityOf: (pid) => Promise.resolve(pid === process.pid ? 'self' : undefined), env: {}, log: (line) => lines.push(line), progress: (line) => lines.push(line) };
+    const options = { root, platform: 'linux', arch: 'x64', from };
+    const done = await fetchTools(options, deps);
+    assert.equal(done.exitCode, 0, lines.join('\n'));
+    const platformDir = path.join(root, 'vendor', 'tools', 'linux-x64');
+    for (const program of ['prog/bin/prog', 'hugin/usr/bin/pto_gen', 'hugin/usr/bin/nona']) accessSync(path.join(platformDir, program), constants.X_OK);
+    assert.equal(execFileSync(path.join(platformDir, 'hugin', 'usr', 'bin', 'pto_gen'), { encoding: 'utf8' }), 'pto_gen\n');
+    assert.equal(lstatSync(path.join(platformDir, 'hugin', 'usr', 'lib', 'x86_64-linux-gnu', 'libh.so.1')).isSymbolicLink(), true);
+    const marker = JSON.parse(readFileSync(path.join(platformDir, 'hugin', MARKER), 'utf8'));
+    assert.equal(marker.parts[0].copyright, true);
+    assert.deepEqual(marker.run, { libraryPath: ['usr/lib/x86_64-linux-gnu'], path: ['usr/bin'] });
+    const again = await fetchTools(options, deps);
+    assert.deepEqual(again.results.map((r) => r.status), ['skipped', 'skipped']);
+  });
+});

@@ -3,9 +3,10 @@
 // archive with one bad entry writes nothing. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { makeZip } from './test-zip.mjs';
 import { checkEntries, extractSelected, listZip, selectFiles, unzipFiles } from './tools-zip.mjs';
@@ -70,6 +71,26 @@ describe('listing and extracting', () => {
     const { entries } = await open(makeZip(sample), LIMITS);
     assert.throws(() => selectFiles(entries, [{ from: 'pkg/readme.txt', to: '../x' }]), /not a safe relative path/);
     assert.throws(() => selectFiles(entries, [{ from: 'pkg/readme.txt', to: 'a' }, { from: 'pkg/bin/tool.dll', to: 'a' }]), /two files at a/);
+  });
+});
+
+describe('the execute bit of a Unix entry (Linux tools: rclone is a program in a zip)', () => {
+  it('is kept: an entry the archive made executable is written executable, one that it did not is not', { skip: process.platform === 'win32' && 'POSIX only: the execute bit of a file' }, async () => {
+    const zip = makeZip([
+      { name: 'rclone-1/rclone', data: 'PROGRAM', unixMode: 0o100755 },
+      { name: 'rclone-1/README.txt', data: 'text', unixMode: 0o100644 },
+      { name: 'rclone-1/empty-tool', data: '', method: 'store', unixMode: 0o100755 },
+      { name: 'rclone-1/plain', data: 'dos entry, no unix attributes' },
+    ]);
+    const { file, entries } = await open(zip, LIMITS);
+    const picked = selectFiles(entries, [{ from: 'rclone-1/rclone', to: 'rclone' }, { from: 'rclone-1/README.txt', to: 'README.txt' }, { from: 'rclone-1/empty-tool', to: 'empty-tool' }, { from: 'rclone-1/plain', to: 'plain' }]);
+    const target = out();
+    await extractSelected(file, picked, target, LIMITS);
+    const executable = (name) => (statSync(path.join(target, name)).mode & 0o111) !== 0;
+    assert.equal(executable('rclone'), true);
+    assert.equal(executable('empty-tool'), true, 'also an empty file');
+    assert.equal(executable('README.txt'), false);
+    assert.equal(executable('plain'), false);
   });
 });
 

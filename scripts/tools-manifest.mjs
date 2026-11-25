@@ -21,7 +21,7 @@ export const MARKER = '.aim-tool.json';
 /** The file inside the platform's folder that says what the last run could not do. */
 export const STATE_FILE = '.fetch-state.json';
 /**
- * What a tool's entry can be (design 6.8, R1354): a zip, Hugin's MSI, a pip environment, and for Linux a tar (gz or xz) or a .deb of which the manifest's `files` take
+ * What a tool's entry can be (design 6.8): a zip, Hugin's MSI, a pip environment, and for Linux a tar (gz or xz) or a .deb of which the manifest's `files` take
  * named members, one bz2 file (restic's program), and a SET of Debian packages (`deb-set`: Hugin, enblend and enfuse, from many parts and with run settings).
  */
 export const KINDS = ['zip', 'msi-admin', 'pip-venv', 'tar.gz', 'tar.xz', 'bz2', 'deb', 'deb-set'];
@@ -225,7 +225,7 @@ function runProblems(label, tool) {
   return problems;
 }
 
-/** A tool made of many Debian packages (R1350): the parts, the per-part cap, the caps of the whole set, the run settings; no archive of its own. */
+/** A tool made of many Debian packages: the parts, the per-part cap, the caps of the whole set, the run settings; no archive of its own. */
 function setProblems(label, tool, manifest) {
   const problems = [];
   for (const field of ['url', 'file', 'sha256', 'size']) if (tool[field] !== undefined) problems.push(`${label}: a set has parts, not a ${field}`);
@@ -237,7 +237,7 @@ function setProblems(label, tool, manifest) {
 }
 
 /** The identity of a tool's files: a single archive is its own SHA-256, a set is a SHA-256 over its sorted part hashes (one per line), whatever the order of the parts. */
-export function identityOf(tool) {
+export function archiveIdentity(tool) {
   if (tool.kind !== 'deb-set') return tool.sha256;
   const lines = tool.parts.map((part) => `${part.sha256}\n`).toSorted((a, b) => a.localeCompare(b, 'en'));
   return createHash('sha256').update(lines.join('')).digest('hex');

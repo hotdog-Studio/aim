@@ -245,12 +245,13 @@ run on Windows now, the group and the `fs-probe` one are gone, and no real-tool 
 
 | group | skips | cases | skipped on | why |
 |---|---|---|---|---|
-| `posix-modes` | 14 | 16 | Windows | mode bits (chmod 000/555, the execute bit); an ACL deny or a real access list is the Windows twin where the product does the real operation |
+| `posix-modes` | 15 | 17 | Windows | mode bits (chmod 000/555, the execute bit); an ACL deny or a real access list is the Windows twin where the product does the real operation |
 | `posix-processes` | 8 | 14 | Windows | sh, /proc, process groups, a grandchild holding its parent's pipes; the Windows twin kills a real tree with taskkill |
 | `posix-shell` | 3 | 33 | Windows | `#!/bin/sh` files: shell hooks (Node `.mjs` twins on both machines), the fake `gphoto2`, `with-loop-lock.sh` |
 | `posix-fs` | 4 | 4 | Windows | ENAMETOOLONG at ext4, a file symlink, a folder named with `:` or `?` |
 | `posix-signals` | 7 | 7 | Windows | SIGTERM and SIGINT to a supervisor; the Windows stops are tested in `start-stop`, `start-console`, `start-job` |
 | `posix-no-op` | 1 | 1 | Windows | a script that does nothing off Windows |
+| `posix-archive-tools` | 5 | 12 | Windows | the system's real `tar`, `gzip`, `bzip2` and `dpkg-deb` (by absolute path in `/usr/bin`) on real archives the case builds with them: the Linux kinds of `tools:fetch` (design 6.8); the same code runs against fakes on both machines |
 | `symlink-privilege` | 2 | 1 | Windows | a runtime skip where the account may not make a link (a file symlink needs Developer Mode or administrator rights); the junction cases run everywhere |
 | `windows-real-os` | 20 | 29 | Linux | real icacls and access lists (the twins skip, with the reason in their title, where the temp folder keeps no access lists), PATHEXT, taskkill trees, PowerShell's real process list and `taskkill` of a real child under a folder with a space and a non-ASCII letter (`ci-desktop.test.mjs`), the read of another process's environment and command line through its PEB (`app-inspect.test.mjs`), console events, the job object; the injected-platform tests of the same code run on both |
 | `windows-real-helper` | 6 | 57 | Linux | the real `aim-helper.exe` (needs Windows and the in-box C# compiler); the fake helper runs on both |
@@ -258,7 +259,7 @@ run on Windows now, the group and the `fs-probe` one are gone, and no real-tool 
 | `fixture-gap` | 2 | 2 | neither | not a platform skip: the transformer contract skips when a fixture lacks something |
 | `skip-reason-helper` | 6 | 0 | neither | not a skip: an early return whose answer a suite skips on (`realHelperSkipReason()`, `aclsOnTemp()`), the `beforeAll` of a real-helper suite that returns when the suite is skipped, and `loopSuiteEnabled()` |
 
-Skipped on Windows: **76** cases in 39 places. Skipped on Linux: **86** cases in 26 places.
+Skipped on Windows: **89** cases in 45 places. Skipped on Linux: **86** cases in 26 places.
 
 What the list sees: `skipIf` and `runIf` on `it`, `test` and `describe`, a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`), a node:test `{ skip: }` or `{skip:` on the line of its
 call, the one-line early return `if (…) return` (judged like a `skipIf` condition), and a static `.skip(`/`xit(`, whose condition reads the HOST's platform: `process.platform` (also `process['platform']`), `process.env.OS`, `os.platform()`, `currentPlatform()`, `getuid`, `os.type`, `posix`,

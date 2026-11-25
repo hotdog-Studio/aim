@@ -44,11 +44,12 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL, URL } from 'node:url';
 import { programNeeds, programsOf, toolNeeds, toolNeedsMessage } from './pe-needs.mjs';
 import { downloadFile, hashFile, loadVerified } from './tools-download.mjs';
-import { loadManifest, manifestProblems, MARKER, NODE_NAME, nodeOf, platformKey, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
+import { archiveIdentity, loadManifest, manifestProblems, MARKER, NODE_NAME, nodeOf, platformKey, programPlaces, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 import { createdAt, readWindows } from './test-processes.mjs';
 import { endProcessTree, runInstaller, runProgram, systemDirectory } from './tools-run.mjs';
 import { borrowedNames, borrowPass, comesLaterLine } from './tools-borrow.mjs';
 import { keepRuntime, runtimeGap } from './tools-runtime.mjs';
+import { createSetUnpacker, resolveSystemTools, systemToolProblem, unpackBz2, unpackMembers } from './tools-unpack.mjs';
 import { unzipFiles } from './tools-zip.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -72,12 +73,18 @@ const NEEDS_ADMIN = new Map([[740, 'it needs administrator rights'], [1925, 'it 
 
 const megabytes = (bytes) => `${(bytes / 1_000_000).toFixed(1)} MB`;
 
+/** Whether `p` is an existing file. */
+const isFile = (p) => existsSync(p) && statSync(p).isFile();
+
 // ── small file-system helpers ────────────────────────────────────────────────────────────────────────────────────────
 
-/** The programs of `provides` that are not in `dir` or `dir/bin` as `<name>.exe` (`<name>` off Windows). */
-export function missingPrograms(dir, provides, platform) {
+/**
+ * The programs of `provides` that are not in `dir` or `dir/bin` (or in `places`, relative to `dir`: a set's PATH entries, Debian's `usr/bin`) as `<name>.exe` (`<name>` off Windows).
+ * A program that is there must be a file (a folder called `rclone` is not rclone).
+ */
+export function missingPrograms(dir, provides, platform, places = ['.', 'bin']) {
   const suffix = platform === 'win32' ? '.exe' : '';
-  return provides.filter((name) => ![dir, path.join(dir, 'bin')].some((place) => existsSync(path.join(place, name + suffix))));
+  return provides.filter((name) => !places.some((place) => isFile(path.join(dir, place, name + suffix))));
 }
 
 /**
@@ -145,19 +152,27 @@ async function readMarker(folder) {
   }
 }
 
-/** Why a marker is not the one this tool's manifest entry would write (its version and hash), or undefined when it is. */
+/** Whether the marker of a set lists exactly the parts the manifest lists, each with its hash (the identity says so too; this names a part that differs). */
+const sameParts = (marker, tool) => tool.kind !== 'deb-set' || (Array.isArray(marker.parts) && marker.parts.length === tool.parts.length && tool.parts.every((part) => marker.parts.some((made) => made.name === part.name && made.sha256 === part.sha256)));
+
+/**
+ * Why a marker is not the one this tool's manifest entry would write (its version and its archive's identity: the archive's hash, or for a set the identity of its parts
+ * and each part's hash), or undefined when it is.
+ */
 function identityGap(marker, name, tool) {
-  if (marker === undefined) return `has no marker of this command, not ${name} ${tool.version} (${String(tool.sha256 ?? '').slice(0, 12)}...)`;
-  if (marker.tool === name && marker.version === tool.version && marker.sha256 === tool.sha256) return undefined;
-  return `holds ${marker.tool ?? '?'} ${marker.version ?? '?'} (${String(marker.sha256 ?? '').slice(0, 12)}...), not ${name} ${tool.version} (${String(tool.sha256 ?? '').slice(0, 12)}...)`;
+  const identity = archiveIdentity(tool);
+  const wanted = `${name} ${tool.version} (${String(identity ?? '').slice(0, 12)}...)`;
+  if (marker === undefined) return `has no marker of this command, not ${wanted}`;
+  if (marker.tool === name && marker.version === tool.version && marker.sha256 === identity && sameParts(marker, tool)) return undefined;
+  return `holds ${marker.tool ?? '?'} ${marker.version ?? '?'} (${String(marker.sha256 ?? '').slice(0, 12)}...), not ${wanted}`;
 }
 
-/** What a folder that is already there is: `in-place` (the marker names this tool's version and hash, and every program is there), or `different`. */
+/** What a folder that is already there is: `in-place` (the marker names this tool's version and identity, and every program is there), or `different`. */
 async function stateOfFolder(folder, name, tool, platform) {
   const marker = await readMarker(folder);
   const different = identityGap(marker, name, tool);
   if (different !== undefined) return { state: 'different', why: different };
-  const missing = missingPrograms(folder, tool.provides, platform);
+  const missing = missingPrograms(folder, tool.provides, platform, programPlaces(tool));
   if (missing.length > 0) return { state: 'different', why: `lacks ${missing.join(', ')} although its marker says it is complete` };
   // A borrower's file is the last pass's business (scripts/tools-borrow.mjs), not part of its folder's identity; an installer's own kept files are.
   const gap = tool.runtime?.fromTool === undefined ? runtimeGap(folder, marker, tool.runtime, existsSync) : undefined;
@@ -349,12 +364,30 @@ async function obtainArchive({ name, tool, tmp, from, deps, manifest }) {
   return { file, ...loaded, source: host };
 }
 
-const markerOf = (name, tool, archive, files, at, runtime) => ({ schema: 1, tool: name, version: tool.version, kind: tool.kind, sha256: tool.sha256, sourceUrl: tool.url, archiveBytes: archive.bytes, fetchedAt: at, files, ...(runtime === undefined ? {} : { runtime }) });
+/**
+ * What the marker of a fetched tool says (written last: its presence means the tool is complete): the tool, its version and kind, `sha256` (the archive's hash, or a set's identity: a hash over
+ * its sorted part hashes), where it came from, how many bytes were downloaded, when, and the files. `made.extra` adds what only some have: an installer tool's `runtime` (the files kept from the installer), and a set's `parts` (each package's name, version, file, hash,
+ * size and whether its copyright file stayed) and `run` (the library path and PATH entries, relative to the tool's folder, that the worker adds to the tool's spawn: tools-manifest.json).
+ */
+const markerOf = (name, tool, made, at) => ({ schema: 1, tool: name, version: tool.version, kind: tool.kind, sha256: archiveIdentity(tool), sourceUrl: tool.url, archiveBytes: made.archiveBytes, fetchedAt: at, files: made.files, ...made.extra });
 
-/** Unpacks the verified bytes of `tool` into `stage`: a zip by its manifest, an MSI through Windows' installer. Returns `{ files }` or `{ failure }` for an MSI that did not unpack. */
+/** What a tar, a .deb or a bz2 needs of the system, and what each kind does with the verified bytes: the unpackers of scripts/tools-unpack.mjs, with the fetch's own process runner. */
+const unpackers = {
+  zip: ({ archive, tool, stage }) => unzipFiles(archive.buffer, tool.files, stage, tool.limits),
+  'tar.gz': (a) => unpackMembers(membersOf(a)),
+  'tar.xz': (a) => unpackMembers(membersOf(a)),
+  deb: (a) => unpackMembers(membersOf(a)),
+  bz2: ({ archive, tool, tmp, stage, deps }) => unpackBz2({ buffer: archive.buffer, sha256: archive.sha256, file: tool.file, output: tool.output, limits: tool.limits, tmp, stage, tools: deps.systemTools ?? {}, run: deps.run }),
+};
+
+/** The arguments of `unpackMembers` for the archive of one tool. */
+const membersOf = ({ archive, tool, tmp, stage, deps }) => ({ kind: tool.kind, buffer: archive.buffer, sha256: archive.sha256, file: tool.file, files: tool.files, limits: tool.limits, tmp, stage, tools: deps.systemTools ?? {}, run: deps.run });
+
+/** Unpacks the verified bytes of `tool` into `stage`: a zip, a tar, a .deb or a bz2 by its manifest, an MSI through Windows' installer. Returns `{ files }` or `{ failure }` for an MSI that did not unpack. */
 async function unpackInto(ctx, archive, tmp, stage) {
   const { name, tool, deps, platform } = ctx;
-  if (tool.kind === 'zip') return { files: (await unzipFiles(archive.buffer, tool.files, stage, tool.limits)).files };
+  const unpack = unpackers[tool.kind];
+  if (unpack !== undefined) return { files: (await unpack({ archive, tool, tmp, stage, deps })).files };
   const copy = path.join(tmp, `verified-${tool.file}`);
   await writeFile(copy, archive.buffer, { flag: 'wx' }); // the installer needs a path: a copy of the verified bytes in the command's own folder
   const msi = await unpackMsi({ copy, sha256: archive.sha256, tmp, tool, name, deps, platform });
@@ -376,17 +409,44 @@ async function programGap(ctx, stage) {
   return failing.length === 0 ? undefined : toolNeedsMessage(name, failing);
 }
 
+/** What one archive made: the files, the bytes downloaded, where from, and how to say how much there is. */
+async function buildFromArchive(ctx, tmp, stage) {
+  const archive = await obtainArchive({ name: ctx.name, tool: ctx.tool, tmp, from: ctx.from, deps: ctx.deps, manifest: ctx.manifest });
+  const unpacked = await unpackInto(ctx, archive, tmp, stage);
+  if (unpacked.failure !== undefined) return { failure: unpacked.failure };
+  const count = unpacked.files.length;
+  return { files: unpacked.files, archiveBytes: archive.bytes, source: archive.source, extra: unpacked.runtime === undefined ? {} : { runtime: unpacked.runtime }, amount: `${count} file${count === 1 ? '' : 's'}` };
+}
+
+/** What a set made: each package is fetched, verified and merged in turn (so only one is in memory), and the marker records the packages and the run settings. */
+async function buildFromParts(ctx, tmp, stage) {
+  const { name, tool, deps } = ctx;
+  const set = createSetUnpacker({ tool, tmp, stage, tools: deps.systemTools ?? {}, run: deps.run });
+  const parts = [];
+  let archiveBytes = 0;
+  for (const part of tool.parts) {
+    const archive = await obtainArchive({ name, tool: { ...part, maxBytes: tool.maxBytes }, tmp, from: ctx.from, deps, manifest: ctx.manifest }); // NOSONAR S9382: one package after the other, so the output and the disk use stay readable
+    parts.push(await set.add(part, archive.buffer)); // NOSONAR S9382: see above
+    archiveBytes += archive.bytes;
+    if (ctx.from === undefined) await rm(archive.file, { force: true }); // NOSONAR S9382: a downloaded package is not kept once it is merged (a file given with --from is never touched)
+  }
+  const done = await set.finish();
+  const files = [{ to: '.', size: done.keptBytes, entries: done.kept }];
+  return { files, archiveBytes, source: ctx.from === undefined ? new URL(tool.parts[0].url).hostname : 'a folder given with --from', extra: { parts, run: tool.run }, amount: `${parts.length} packages, ${done.kept} files and links` };
+}
+
 async function fetchArchive(ctx) {
   const { name, tool, platformDir, deps, platform } = ctx;
   const folder = path.join(platformDir, name);
+  const lacking = systemToolProblem(tool.kind, deps.systemTools ?? {});
+  if (lacking !== undefined) throw new Error(lacking);
   const tmp = await makeTemp(platformDir, name);
   try {
-    const archive = await obtainArchive({ name, tool, tmp, from: ctx.from, deps, manifest: ctx.manifest });
     const stage = path.join(tmp, 'stage');
-    const unpacked = await unpackInto(ctx, archive, tmp, stage);
-    if (unpacked.failure !== undefined) return await recordNotUnpacked(ctx, name, tool, unpacked.failure, platformDir);
+    const made = await (tool.kind === 'deb-set' ? buildFromParts(ctx, tmp, stage) : buildFromArchive(ctx, tmp, stage));
+    if (made.failure !== undefined) return await recordNotUnpacked(ctx, name, tool, made.failure, platformDir);
     await at(deps, name, 'unpacked', { stage });
-    const missing = missingPrograms(stage, programsOf(tool), platform);
+    const missing = missingPrograms(stage, programsOf(tool), platform, programPlaces(tool));
     if (missing.length > 0) {
       if (tool.kind === 'msi-admin') return await recordNotUnpacked(ctx, name, tool, { reason: `the unpacked installer lacks ${missing.join(', ')}` }, platformDir);
       throw new Error(`the archive was unpacked but ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not among the files; the manifest and the archive disagree`);
@@ -396,12 +456,11 @@ async function fetchArchive(ctx) {
       if (tool.kind === 'msi-admin') return await recordNotUnpacked(ctx, name, tool, { reason: gap }, platformDir);
       throw new Error(`the archive was unpacked but ${gap}`);
     }
-    await writeJson(path.join(stage, MARKER), markerOf(name, tool, archive, unpacked.files, new Date(deps.now()).toISOString(), unpacked.runtime));
+    await writeJson(path.join(stage, MARKER), markerOf(name, tool, made, new Date(deps.now()).toISOString()));
     await at(deps, name, 'beforeRename', {});
     await renameInto(stage, folder, deps.sleep);
     await clearState(platformDir, name);
-    const count = unpacked.files.length;
-    return result(name, 'fetched', `${tool.version}: fetched (${megabytes(archive.bytes)} from ${archive.source}, ${count} file${count === 1 ? '' : 's'}) -> ${folder}`);
+    return result(name, 'fetched', `${tool.version}: fetched (${megabytes(made.archiveBytes)} from ${made.source}, ${made.amount}) -> ${folder}`);
   } finally {
     await removeQuietly(tmp, deps);
   }
@@ -584,6 +643,20 @@ async function fetchOne(ctx) {
   }
 }
 
+/** How each kind is unpacked, for the plan line. */
+const HOW = {
+  zip: 'unzip',
+  'msi-admin': "msiexec /a (Windows' installer in its copy-the-files mode; an installer can run its own steps with your rights)",
+  'tar.gz': "the system's tar and gzip, the named members only",
+  'tar.xz': "the system's tar and xz, the named members only",
+  bz2: "the system's bzip2",
+  deb: "the system's dpkg-deb -x, the named members only",
+  'deb-set': "the system's dpkg-deb -x on each package, merged into one folder",
+};
+
+/** What a tool downloads: its archive's size (a set: all its parts), else the cap, else nothing known. */
+const downloadBytes = (tool) => (tool.kind === 'deb-set' ? tool.parts.reduce((sum, part) => sum + part.size, 0) : (tool.size ?? tool.maxBytes ?? 0));
+
 /** The plan line of `--dry-run` for one tool: what, from where, how large, into what, and whether it is already there. */
 async function planLine(name, tool, platformDir, platform, root) {
   const folder = path.join(platformDir, name);
@@ -596,9 +669,12 @@ async function planLine(name, tool, platformDir, platform, root) {
     const envDir = path.join(platformDir, `${name}-env`);
     return `${name} ${tool.version}: pip (PyPI, ${tool.requirements}, --isolated --no-cache-dir --require-hashes --only-binary=:all:) into ${envDir}, launchers in ${folder}; ${here}`;
   }
+  if (tool.kind === 'deb-set') {
+    const hosts = [...new Set(tool.parts.map((part) => new URL(part.url).hostname))].join(', ');
+    return `${name} ${tool.version}: ${tool.parts.length} Debian packages from ${hosts} (${megabytes(downloadBytes(tool))}, ${HOW['deb-set']}, set identity SHA-256 ${archiveIdentity(tool).slice(0, 12)}...) into ${folder}; ${here}`;
+  }
   const size = tool.size === null ? `up to ${megabytes(tool.maxBytes)}` : megabytes(tool.size);
-  const how = tool.kind === 'msi-admin' ? 'msiexec /a (Windows\' installer in its copy-the-files mode; an installer can run its own steps with your rights)' : 'unzip';
-  return `${name} ${tool.version}: ${tool.url} (${size}, ${how}, SHA-256 ${tool.sha256.slice(0, 12)}...) into ${folder}; ${here}`;
+  return `${name} ${tool.version}: ${tool.url} (${size}, ${HOW[tool.kind]}, SHA-256 ${tool.sha256.slice(0, 12)}...) into ${folder}; ${here}`;
 }
 
 function summaryOf(results) {
@@ -614,14 +690,14 @@ function summaryOf(results) {
 async function dryRun({ names, all, platformDir, platform, root, key }, deps) {
   deps.log(`tools:fetch --dry-run for ${key}: nothing is downloaded or written`);
   for (const name of names) deps.log(await planLine(name, all[name], platformDir, platform, root)); // NOSONAR S9382: in the order they would be fetched
-  const total = names.reduce((sum, n) => sum + (all[n].size ?? all[n].maxBytes ?? 0), 0);
+  const total = names.reduce((sum, n) => sum + downloadBytes(all[n]), 0);
   deps.log(`total download: up to ${megabytes(total)}; the tools folder is ${platformDir}`);
   await lastPass({ platformDir, platform, root, deps, tools: toolsOf(deps.manifest, key), dryRun: true });
   return { exitCode: 0, results: [] };
 }
 
-/** zip tools first, then ascmhl (pip), then the installer tool (Hugin) LAST: the one that is not merely unpacked comes after everything else is in place. */
-const KIND_ORDER = ['zip', 'pip-venv', 'msi-admin'];
+/** The single archives first (zip, tar, bz2, .deb), then ascmhl (pip), then the set of Debian packages (the largest), then the installer tool (Hugin on Windows) LAST: the one that is not merely unpacked comes after everything else is in place. */
+const KIND_ORDER = ['zip', 'tar.gz', 'tar.xz', 'bz2', 'deb', 'pip-venv', 'deb-set', 'msi-admin'];
 
 /** What the command fetches for `key`: its tools, then its Node (which is not a tool: it is the manifest's own `node` entry, offered here as one fetchable thing under the name `node`). */
 function fetchable(manifest, key) {
@@ -762,7 +838,8 @@ async function fetchAll({ names, all, platformDir, platform, root, options }, de
 /**
  * The command. `options`: `{ root, platform, arch, only, skip, from, to, dryRun, python }` (`to`: the platform's folder of fetched tools, in place of `vendor/tools/<platform>-<arch>`). `deps`: `manifest`, `download`, `run(file, args, { timeout })`
  * (async, `{ status, stdout, stderr, error }`: the system Python, whose timeout ends the whole process tree), `runInstaller(file, args, { timeout })` (async: Windows' installer, whose timeout ends its process
- * tree), `systemDirectory()` (where Windows keeps msiexec, from the process loader), `identityOf(pid)` (for the lock), `now()` (ms), `sleep(ms)`,
+ * tree), `systemTools` (`{ tar, gzip, xz, bzip2, 'dpkg-deb' }` to absolute paths, found once on Linux and empty elsewhere: the programs a tar, a bz2 or a .deb is unpacked by, started through `run` with `env`),
+ * `systemDirectory()` (where Windows keeps msiexec, from the process loader), `identityOf(pid)` (for the lock), `now()` (ms), `sleep(ms)`,
  * `env`, `log(line)` (the lines of the result, stdout), `progress(line)` (stderr), and the test seams `request`, `timers`, `hooks`, `findPython`.
  * Resolves with `{ exitCode, results }`.
  */
@@ -887,6 +964,7 @@ export async function main(argv, io = {}) {
     download: downloadFile,
     ...processDeps(process.platform),
     identityOf: processIdentity,
+    systemTools: resolveSystemTools(process.platform),
     now: () => Date.now(),
     sleep: (ms) => sleepMs(ms),
     env: process.env,
