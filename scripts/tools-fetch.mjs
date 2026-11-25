@@ -42,7 +42,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL, URL } from 'node:url';
-import { acceptedLine, programNeeds, programsOf, toolNeeds, toolNeedsMessage } from './pe-needs.mjs';
+import { programNeeds, programsOf, toolNeeds, toolNeedsMessage } from './pe-needs.mjs';
 import { downloadFile, hashFile, loadVerified } from './tools-download.mjs';
 import { loadManifest, manifestProblems, MARKER, NODE_NAME, nodeOf, platformKey, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 import { createdAt, readWindows } from './test-processes.mjs';
@@ -350,13 +350,12 @@ async function unpackInto(ctx, archive, tmp, stage) {
 /**
  * What the unpacked programs need (scripts/pe-needs.mjs): each program of the tool must find every load-time DLL beside itself or among Windows' own, never
  * "wherever this PC happens to have it" (Jenkins build 13: Hugin on a fresh Windows 11). Returns the sentence that says what is missing, or undefined when
- * nothing is. Windows programs only; a gap the manifest accepts (`knownNeeds`) is said on the progress lines and is not a failure.
+ * nothing is. Windows programs only.
  */
 async function programGap(ctx, stage) {
   const { name, tool, deps, platform } = ctx;
   if (platform !== 'win32') return undefined;
-  const { failing, accepted } = await toolNeeds(stage, tool, deps.programNeeds ?? programNeeds);
-  if (accepted.length > 0) deps.progress(acceptedLine(name, accepted, tool));
+  const { failing } = await toolNeeds(stage, tool, deps.programNeeds ?? programNeeds);
   return failing.length === 0 ? undefined : toolNeedsMessage(name, failing);
 }
 

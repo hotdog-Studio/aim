@@ -1029,20 +1029,6 @@ describe('what a program needs: the guard in the fetch (w3vcrt)', () => {
     assert.equal(exitCode, 0, lines.join('\n'));
   });
 
-  it('a tool whose manifest accepts a DLL (knownNeeds) is fetched and SAYS so: the accepted gap is on the progress lines, any other gap still fails', async () => {
-    const alpha = alphaOf(peBytes({ imports: ['kernel32.dll', 'ZZZ.dll'] }));
-    const accepted = manifestWith(alpha, (tools) => { tools.alpha.knownNeeds = { files: ['zzz.dll'], note: 'the owner rules' }; });
-    const first = await runFetch(accepted, { only: ['alpha'] }, { deps: real });
-    assert.equal(first.exitCode, 0, first.lines.join('\n'));
-    assert.ok(first.progress.some((l) => /alpha\/alpha needs ZZZ\.dll, which is not beside it; the manifest accepts that \(knownNeeds\): the owner rules/.test(l)), first.progress.join('\n'));
-    rmSync(platformDir(), { recursive: true });
-    const other = alphaOf(peBytes({ imports: ['ZZZ.dll', 'other.dll'] }));
-    const second = await runFetch(manifestWith(other, (tools) => { tools.alpha.knownNeeds = { files: ['zzz.dll'], note: 'the owner rules' }; }), { only: ['alpha'] }, { deps: real });
-    assert.equal(second.exitCode, 1);
-    assert.match(toolLines(second.lines)[0], /alpha\/alpha needs other\.dll/);
-    assert.doesNotMatch(toolLines(second.lines)[0], /ZZZ/);
-  });
-
   it('is not run off Windows (a PE image is what it reads): a stand-in program of letters is fetched on linux', async () => {
     const alpha = makeZip([{ name: 'alpha-1.0/alpha', data: 'ALPHA' }]);
     const manifest = manifestWith(alpha);

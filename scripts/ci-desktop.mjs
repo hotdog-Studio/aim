@@ -30,6 +30,7 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { stampVersion } from './ci-images.mjs';
+import { plain } from './plain-text.mjs';
 import { hashFile } from './tools-download.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -374,16 +375,6 @@ export function newSystemDialogsOf(windows, recorded) {
 
 /** A system dialog as the baseline file keeps it and the log names it. */
 const dialogRecord = ({ hwnd, pid, name, className, title }) => ({ hwnd, pid, name, className, title });
-/** Text that another program chose (a window's title, class or program name), made safe for one line of the log: control characters and line breaks become spaces, and it is cut at 120 characters. */
-function plain(text) {
-  const cleaned = [...String(text ?? '')].map((char) => (isControlCharacter(char) ? ' ' : char)).join('').replaceAll(/ {2,}/g, ' ').trim();
-  return cleaned.length > 120 ? `${cleaned.slice(0, 120)}...` : cleaned;
-}
-/** A control character: C0, DEL, C1, or the Unicode line and paragraph separators. */
-function isControlCharacter(char) {
-  const code = char.codePointAt(0);
-  return code < 32 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029;
-}
 const dialogName = (d) => `${plain(d.name) || 'a program'} pid ${Number(d.pid)}`;
 /** A system dialog named for a line of the log: its program and process, then its title (after `join`). */
 const describeDialog = (d, join) => `${dialogName(d)}${join}${plain(d.title)}`;

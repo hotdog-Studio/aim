@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
-  acceptedLine, bufferSource, checkToolsFolder, describeNeeds, importsOf, isWindowsOwn, machineOf, main, meets, PeError, programFile, programNeeds, readHeaders, toolNeeds, toolNeedsMessage, WINDOWS_OWN, withFileSource,
+  bufferSource, checkToolsFolder, describeNeeds, importsOf, isWindowsOwn, machineOf, main, meets, PeError, programFile, programNeeds, readHeaders, toolNeeds, toolNeedsMessage, WINDOWS_OWN, withFileSource,
 } from './pe-needs.mjs';
 import { buildPe, peBytes } from './test-pe.mjs';
 import { MARKER } from './tools-manifest.mjs';
@@ -275,40 +275,30 @@ describe('the guard: what a program needs', () => {
     assert.equal(programFile(dir, 'one'), path.join(dir, 'bin', 'one.exe'));
     assert.equal(programFile(dir, 'three'), path.join(dir, 'three.exe'));
     assert.equal(programFile(dir, 'absent'), undefined);
-    const { failing, accepted } = await toolNeeds(dir, tool);
-    assert.deepEqual(accepted, []);
+    const { failing, waived, delayed } = await toolNeeds(dir, tool);
+    assert.deepEqual(waived, []);
+    assert.deepEqual(delayed, []);
     assert.deepEqual(failing.map((f) => f.name), ['two', 'three']);
     assert.match(toolNeedsMessage('gamma', failing), /^gamma\/two needs vcruntime140\.dll, which is neither beside it nor among Windows' own DLLs: it would start only on a PC that happens to have it; gamma\/three needs msvcp140\.dll/);
   });
 });
 
-describe("a gap the manifest accepts (knownNeeds) is said, never silent, and only that DLL is accepted", () => {
+describe('what the caller waives (the fetch\'s own step for a borrowed file) is its choice alone, and nothing else is ever accepted', () => {
   let dir;
   beforeEach(() => {
-    dir = mkdtempSync(path.join(tmpdir(), 'aim-pe-known-'));
+    dir = mkdtempSync(path.join(tmpdir(), 'aim-pe-waive-'));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('moves the accepted DLL (any case) from failing to accepted, keeps any other unmet one failing', async () => {
+  it('moves a waived DLL (any case) from failing to waived, keeps any other unmet one failing, and a manifest field of any name changes nothing', async () => {
     writeFileSync(path.join(dir, 'one.exe'), peBytes({ imports: ['kernel32.dll', 'VCRUNTIME140.dll'] }));
     writeFileSync(path.join(dir, 'two.exe'), peBytes({ imports: ['VCRUNTIME140.dll', 'msvcp140.dll'] }));
-    const tool = { provides: ['one', 'two'], knownNeeds: { files: ['vcruntime140.dll'], note: 'the owner rules' } };
-    const { failing, accepted } = await toolNeeds(dir, tool);
-    assert.deepEqual(accepted, [{ name: 'one', dlls: ['VCRUNTIME140.dll'] }, { name: 'two', dlls: ['VCRUNTIME140.dll'] }]);
+    const tool = { provides: ['one', 'two'], knownNeeds: { files: ['vcruntime140.dll', 'msvcp140.dll'], note: 'ignored: no such field exists' } };
+    const strict = await toolNeeds(dir, tool);
+    assert.deepEqual(strict.failing.map((f) => f.name), ['one', 'two'], 'strict by default, whatever the entry says');
+    const { failing, waived } = await toolNeeds(dir, tool, undefined, { waive: ['vcruntime140.dll'] });
+    assert.deepEqual(waived, [{ name: 'one', dlls: ['VCRUNTIME140.dll'] }, { name: 'two', dlls: ['VCRUNTIME140.dll'] }]);
     assert.deepEqual(failing.map((f) => [f.name, f.result.unmet.map((u) => u.dll)]), [['two', ['msvcp140.dll']]]);
-    assert.match(acceptedLine('t', accepted, tool), /^t: t\/one needs VCRUNTIME140\.dll; t\/two needs VCRUNTIME140\.dll, which is not beside it; the manifest accepts that \(knownNeeds\): the owner rules$/);
-  });
-
-  it('the folder check prints an ACCEPTED line (and no ok line) for a tool whose only gap is accepted, and still exits 0', async () => {
-    mkdirSync(path.join(dir, 'dng'));
-    writeFileSync(path.join(dir, 'dng', 'dng.exe'), peBytes({ imports: ['VCRUNTIME140.dll'] }));
-    writeFileSync(path.join(dir, 'dng', MARKER), '{}');
-    const manifest = { schema: 1, platforms: { 'win32-x64': { tools: { dng: { kind: 'zip', provides: ['dng'], knownNeeds: { files: ['vcruntime140.dll'], note: 'the owner rules' } } } } } };
-    const out = [];
-    const code = await main([`--dir=${dir}`], { log: (l) => out.push(l), err: (l) => out.push(l), platform: 'win32', arch: 'x64', manifest });
-    assert.equal(code, 0, out.join('\n'));
-    assert.match(out[0], /^ACCEPTED +dng: dng\/dng needs VCRUNTIME140\.dll/);
-    assert.ok(!out.some((l) => /^ok /.test(l)), out.join('\n'));
   });
 });
 
@@ -434,6 +424,64 @@ describe('a walk is bounded (review 1, S1): distinct names, files read, and the 
     put('a.exe', { imports: holders });
     const result = await programNeeds(path.join(dir, 'a.exe'));
     assert.match(result.unreadable[0].reason, /more than 4096 distinct DLL names/);
+  });
+});
+
+describe('what a person is shown (review 1: M2, S4, S6, M7)', () => {
+  it('refuses an import name with a C1 control character (0x80 to 0x9f), as it refuses a C0 one', async () => {
+    const built = buildPe({ imports: ['kernel32.dll'] });
+    built.bytes[built.layout.nameAt('kernel32.dll')] = 0x85;
+    await assert.rejects(importsOf(bufferSource(built.bytes)), (e) => e instanceof PeError && /control character/.test(e.message));
+  });
+
+  it('shows a file name from a folder with its control characters made spaces', () => {
+    const result = { program: 'a.exe', unmet: [], delayed: [], read: 1, unreadable: [{ file: 'bad\u0085name\u001b[31m.dll', reason: 'x' }] };
+    const text = describeNeeds(result, 'tool/a');
+    // eslint-disable-next-line no-control-regex -- the test looks for exactly the control characters the sentence must not carry
+    assert.ok(!/[\u0000-\u001f\u007f-\u009f]/.test(text), JSON.stringify(text));
+    assert.match(text, /bad name \[31m\.dll cannot be read/);
+  });
+
+  it('a program that is a link is not a program of the folder (judged with lstat, never followed)', () => {
+    const fake = (kind) => () => ({ isFile: () => kind === 'file', isSymbolicLink: () => kind === 'link' });
+    assert.equal(programFile('C:/t', 'x', fake('file')), path.join('C:/t', 'x.exe'));
+    assert.equal(programFile('C:/t', 'x', fake('link')), undefined);
+    const gone = () => {
+      throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+    };
+    assert.equal(programFile('C:/t', 'x', gone), undefined);
+  });
+
+  it('prints, per program that has any, one line for its delay-loaded DLLs that says it is not a failure, and exits 0 when that is all', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-pe-delay-'));
+    try {
+      mkdirSync(path.join(dir, 'fine'));
+      writeFileSync(path.join(dir, 'fine', 'fine.exe'), peBytes({ imports: ['kernel32.dll'], delayImports: ['vcruntime140_1.dll', 'ole32.dll'] }));
+      writeFileSync(path.join(dir, 'fine', MARKER), '{}');
+      const manifest = { schema: 1, platforms: { 'win32-x64': { tools: { fine: { kind: 'zip', provides: ['fine'] } } } } };
+      const out = [];
+      const code = await main([`--dir=${dir}`], { log: (l) => out.push(l), err: (l) => out.push(l), platform: 'win32', arch: 'x64', manifest });
+      assert.equal(code, 0, out.join('\n'));
+      assert.ok(out.some((l) => /^note +fine\/fine delay-loads vcruntime140_1\.dll, which is neither beside it nor among Windows' own DLLs \(not a failure: it starts without it and fails only when it calls into it\)$/.test(l)), out.join('\n'));
+      assert.ok(out.some((l) => /^ok +fine: /.test(l)));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('checks a tool folder that exists with no marker (it may be the very one that does not start); only a folder that is not there is "not in place"', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-pe-nomarker-'));
+    try {
+      mkdirSync(path.join(dir, 'bare'));
+      writeFileSync(path.join(dir, 'bare', 'bare.exe'), peBytes({ imports: ['vcruntime140.dll'] }));
+      const manifest = { schema: 1, platforms: { 'win32-x64': { tools: { bare: { kind: 'zip', provides: ['bare'] }, gone: { kind: 'zip', provides: ['gone'] } } } } };
+      const { lines, failed } = await checkToolsFolder(dir, manifest, 'win32-x64');
+      assert.equal(failed, 1);
+      assert.ok(lines.some((l) => /^NEEDS +bare\/bare needs vcruntime140\.dll/.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /^not in place +gone: there is no folder /.test(l)), lines.join('\n'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

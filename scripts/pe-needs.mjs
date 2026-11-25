@@ -18,12 +18,13 @@
 //   Exit code 0 when every program found meets its imports, 1 when one does not (or cannot be read), 2 for a bad command line.
 import { Buffer } from 'node:buffer';
 import console from 'node:console';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { open, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { fetchedToolsDir, loadManifest, MARKER, nodeOf, platformKey, toolsOf } from './tools-manifest.mjs';
+import { plain } from './plain-text.mjs';
+import { fetchedToolsDir, loadManifest, nodeOf, platformKey, toolsOf } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 
@@ -196,8 +197,8 @@ async function nameAt(source, headers, rva) {
   if (end === -1) throw new PeError(`a DLL name at 0x${rva.toString(16)} has no terminator within ${MAX_NAME} bytes`);
   if (end === 0) throw new PeError(`a DLL name at 0x${rva.toString(16)} is empty`);
   const name = bytes.toString('latin1', 0, end);
-  // eslint-disable-next-line no-control-regex -- a control character in a DLL name is exactly what is refused
-  if (/[\u0000-\u001f\u007f]/.test(name)) throw new PeError(`a DLL name at 0x${rva.toString(16)} holds a control character`);
+  // eslint-disable-next-line no-control-regex -- a control character (C0, DEL or C1) in a DLL name is exactly what is refused
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) throw new PeError(`a DLL name at 0x${rva.toString(16)} holds a control character`);
   return name;
 }
 
@@ -329,7 +330,7 @@ export function describeNeeds(result, label = path.basename(result.program)) {
     parts.push(`${label} needs ${names}, which ${result.unmet.length === 1 ? 'is' : 'are'} neither beside it nor among Windows' own DLLs: it would start only on a PC that happens to have ${result.unmet.length === 1 ? 'it' : 'them'}`);
   }
   if (result.unreadable.length > 0) {
-    const files = result.unreadable.map((u) => u.file + ' cannot be read as a Windows program (' + u.reason + ')');
+    const files = result.unreadable.map((u) => plain(u.file) + ' cannot be read as a Windows program (' + u.reason + ')');
     parts.push(label + ': ' + files.join('; '));
   }
   return parts.join('; ');
@@ -338,39 +339,54 @@ export function describeNeeds(result, label = path.basename(result.program)) {
 // ── a tool, and a tools folder ───────────────────────────────────────────────────────────────────────────────────────
 
 /** The program file of `name` in a tool's folder: `<folder>/<name>.exe` or `<folder>/bin/<name>.exe`, or undefined. */
-export function programFile(folder, name) {
-  return [folder, path.join(folder, 'bin')].map((place) => path.join(place, `${name}.exe`)).find((file) => existsSync(file));
+export function programFile(folder, name, stat = lstatSync) {
+  return [folder, path.join(folder, 'bin')].map((place) => path.join(place, `${name}.exe`)).find((file) => isPlainFile(file, stat));
+}
+
+/** Whether `file` is a regular file itself: judged with lstat, so a link (which a program of the folder is never) is not one and is never opened. */
+function isPlainFile(file, stat) {
+  try {
+    return stat(file).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /** The programs a manifest entry has the fetch check: what it provides and what it only has to hold. */
 export const programsOf = (tool) => [...tool.provides, ...(tool.alsoChecks ?? [])];
 
 /**
- * `programNeeds` for every program of `tool` found in `folder`: `{ failing, accepted }`. `failing`: the programs that do not meet their imports. `accepted`: the
- * programs whose only unmet DLLs are ones the manifest names in the tool's `knownNeeds` (a gap measured and left to the owner, said on every run and never
- * silent). A program that is not found is not this check's to report.
+ * `programNeeds` for every program of `tool` found in `folder`: `{ failing, waived, delayed }`. `failing`: the programs that do not meet their imports (strictly:
+ * an unmet need is an unmet need). `waived`: what the CALLER chose not to count, `options.waive` (lower-case names): the fetch's own step for a tool that borrows a
+ * runtime file from another tool in its last pass, which has not been placed yet; no manifest field and no other place waives anything. `delayed`: per program, the
+ * delay-loaded DLLs that are nowhere (not a failure). A program that is not found is not this check's to report.
  */
-export async function toolNeeds(folder, tool, check = programNeeds) {
-  const known = new Set((tool.knownNeeds?.files ?? []).map((file) => file.toLowerCase()));
+export async function toolNeeds(folder, tool, check = programNeeds, { waive = [] } = {}) {
+  const waiver = new Set(waive);
   const failing = [];
-  const accepted = [];
+  const waived = [];
+  const delayed = [];
   for (const name of programsOf(tool)) {
     const file = programFile(folder, name);
     if (file === undefined) continue;
     const result = await check(file); // NOSONAR S9382: one program after the other, so the lines come in the manifest's order
-    const waived = result.unmet.filter((u) => known.has(u.dll.toLowerCase()));
-    if (waived.length > 0) accepted.push({ name, dlls: waived.map((u) => u.dll) });
-    const rest = { ...result, unmet: result.unmet.filter((u) => !known.has(u.dll.toLowerCase())) };
+    const skipped = result.unmet.filter((u) => waiver.has(u.dll.toLowerCase()));
+    if (skipped.length > 0) waived.push({ name, dlls: skipped.map((u) => u.dll) });
+    const rest = { ...result, unmet: result.unmet.filter((u) => !waiver.has(u.dll.toLowerCase())) };
     if (!meets(rest)) failing.push({ name, result: rest });
+    if (result.delayed.length > 0) delayed.push({ name, dlls: result.delayed });
   }
-  return { failing, accepted };
+  return { failing, waived, delayed };
 }
 
 /** The sentence for a tool that has programs which do not meet their imports, naming each program. */
 export const toolNeedsMessage = (name, failing) => failing.map(({ name: program, result }) => describeNeeds(result, `${name}/${program}`)).join('; ');
 
-/** The line that says a gap the manifest accepts (`tool.knownNeeds`): never silent, with the manifest's own note. */
-export const acceptedLine = (name, accepted, tool) => name + ': ' + accepted.map((a) => name + '/' + a.name + ' needs ' + a.dlls.join(', ')).join('; ') + ', which is not beside it; the manifest accepts that (knownNeeds): ' + tool.knownNeeds.note;
+/** The line for a program's delay-loaded DLLs that are nowhere: said, because a person may want to know, and plainly not a failure. */
+export function delayedLine(label, dlls) {
+  const pronoun = dlls.length === 1 ? 'it' : 'them';
+  return `${label} delay-loads ${dlls.join(', ')}, which ${dlls.length === 1 ? 'is' : 'are'} neither beside it nor among Windows' own DLLs (not a failure: it starts without ${pronoun} and fails only when it calls into ${pronoun})`;
+}
 
 /** The entries of the manifest the check covers for `key`: its archive and installer tools, and Node (a zip of its own). */
 function coveredEntries(manifest, key) {
@@ -380,8 +396,8 @@ function coveredEntries(manifest, key) {
 }
 
 /**
- * Checks a tools folder already in place: each covered entry whose folder holds the fetch's marker is read. Resolves with `{ lines, failed, checked }`
- * (`lines`: what to print; a tool that is not in place is said and is not a failure here: the tool check that follows asks for it).
+ * Checks a tools folder already in place: each covered entry whose folder exists is read. Resolves with `{ lines, failed, checked }`
+ * (`lines`: what to print; a tool whose folder is not there is said and is not a failure here: the tool check that follows asks for it).
  */
 export async function checkToolsFolder(dir, manifest, key, check = programNeeds) {
   const lines = [];
@@ -389,18 +405,16 @@ export async function checkToolsFolder(dir, manifest, key, check = programNeeds)
   let checked = 0;
   for (const [name, tool] of coveredEntries(manifest, key)) {
     const folder = path.join(dir, name);
-    if (!existsSync(path.join(folder, MARKER))) {
-      lines.push(`not in place  ${name}: no ${MARKER} in ${folder}; nothing to check`);
+    // A folder that is there is checked, marker or not: it may be the very one that does not start. Only a folder that is not there is "not in place".
+    if (!existsSync(folder)) {
+      lines.push(`not in place  ${name}: there is no folder ${folder}; nothing to check`);
       continue;
     }
-    const { failing, accepted } = await toolNeeds(folder, tool, check); // NOSONAR S9382: one tool after the other
+    const { failing, delayed } = await toolNeeds(folder, tool, check); // NOSONAR S9382: one tool after the other
     checked += 1;
-    if (accepted.length > 0) lines.push('ACCEPTED      ' + acceptedLine(name, accepted, tool));
-    if (failing.length === 0) {
-      if (accepted.length === 0) lines.push(`ok            ${name}: ${programsOf(tool).join(', ')} meet their imports`);
-      continue;
-    }
-    failed += 1;
+    for (const { name: program, dlls } of delayed) lines.push('note          ' + delayedLine(name + '/' + program, dlls));
+    if (failing.length === 0) lines.push(`ok            ${name}: ${programsOf(tool).join(', ')} meet their imports`);
+    else failed += 1;
     for (const { name: program, result } of failing) lines.push('NEEDS         ' + describeNeeds(result, name + '/' + program));
   }
   return { lines, failed, checked };
@@ -410,13 +424,21 @@ export async function checkToolsFolder(dir, manifest, key, check = programNeeds)
 
 const USAGE = 'usage: pe-needs.mjs [--dir=<tools folder>]';
 
-/** The command; `io` carries `log`, `err`, `platform`, `arch`, `env` for the tests. Resolves with the exit code. */
+/** The folder the command reads: `--dir=`'s, or where the product finds the fetched tools; undefined when `AIM_BUNDLED_TOOLS_DIR` is set to nothing. */
+function folderOf(argv, io, key) {
+  const named = argv.find((a) => a.startsWith('--dir='));
+  return named === undefined ? fetchedToolsDir(ROOT, key, io.env ?? process.env) : path.resolve(named.slice('--dir='.length));
+}
+
+/** The command's options that are not understood (the only one is `--dir=<folder>`, with a folder). */
+const unknownOptions = (argv) => argv.filter((a) => !a.startsWith('--dir=') || a.length === '--dir='.length);
+
+/** The command; `io` carries `log`, `err`, `platform`, `arch`, `env`, `manifest` for the tests. Resolves with the exit code. */
 export async function main(argv, io = {}) {
   const log = io.log ?? ((line) => console.log(line));
   const err = io.err ?? ((line) => console.error(line));
   const platform = io.platform ?? process.platform;
-  const arch = io.arch ?? process.arch;
-  const unknown = argv.filter((a) => !a.startsWith('--dir=') || a.length === '--dir='.length);
+  const unknown = unknownOptions(argv);
   if (unknown.length > 0) {
     err(`tools:pe-needs: unknown or incomplete option ${unknown[0]}\n${USAGE}`);
     return 2;
@@ -425,9 +447,8 @@ export async function main(argv, io = {}) {
     log('tools:pe-needs: not Windows, nothing to do (it reads Windows programs)');
     return 0;
   }
-  const named = argv.find((a) => a.startsWith('--dir='));
-  const key = platformKey(platform, arch);
-  const dir = named === undefined ? fetchedToolsDir(ROOT, key, io.env ?? process.env) : path.resolve(named.slice('--dir='.length));
+  const key = platformKey(platform, io.arch ?? process.arch);
+  const dir = folderOf(argv, io, key);
   if (dir === undefined || !existsSync(dir)) {
     log(`tools:pe-needs: no tools folder (${dir ?? 'AIM_BUNDLED_TOOLS_DIR is set to nothing'}); nothing to check (corepack pnpm tools:fetch puts the tools there)`);
     return 0;
