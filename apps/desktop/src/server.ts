@@ -210,10 +210,8 @@ export interface ServerHandle {
 }
 
 /**
- * AIM's own Node in the server folder: `<aimDir>
-ode
-ode.exe` on Windows, `<aimDir>/node/bin/node` everywhere else (the fetched Node's archive keeps its program in bin/, and the build folder copies
- * what the manifest keeps at the same place: scripts/tools-manifest.mjs `nodeProgramOf`, design 6.1).
+ * AIM's own Node in the server folder: node.exe in the folder `node` of the server folder on Windows, and `<aimDir>/node/bin/node` everywhere else (the fetched Node's archive keeps its
+ * program in bin/, and the build folder copies what the manifest keeps at the same place: scripts/tools-manifest.mjs `nodeProgramOf`, design 6.1).
  */
 export function serverNodePath(platform: DesktopPlatform, aimDir: string): string {
   const p = pathOf(platform);
