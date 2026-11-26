@@ -179,7 +179,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
         login: { set: (change) => app.setLoginItemSettings(change), get: (options) => app.getLoginItemSettings(options) },
         fs: nodeFs,
         env: process.env,
-        home: app.getPath('home'),
+        home: plan.home,
         program: process.execPath,
       },
       say: (line) => console.info(`aim: ${line}`),

@@ -48,6 +48,8 @@ export type BootPlan =
       packaged: boolean;
       /** The developer tools are allowed only in an unpackaged run. */
       devTools: boolean;
+      /** The user's home folder as the system named it (read once, in `readKnownFolders`, and known to be there): the start-at-sign-in code takes it from here. */
+      home: string;
       /** The server folder: `start.mjs`, `node/` and `tools/` are in it. */
       aimDir: string;
       /** The sentence for Settings when the import folder was kept out of OneDrive, else `null`. */
@@ -99,6 +101,7 @@ export function planBoot(input: BootInput): BootPlan {
     ok: true,
     mode,
     platform,
+    home: input.known.home,
     paths,
     electronPaths: platform === 'win32' ? { userData: p.join(paths.dataDir, WINDOW_STORAGE_FOLDER) } : {},
     preloadFile: p.join(input.moduleDir, 'preload.cjs'),

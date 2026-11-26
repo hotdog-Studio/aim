@@ -191,3 +191,12 @@ describe('readKnownFolders: a Pictures folder the system cannot name is not a re
     expect(() => readKnownFolders(electronPaths({}))).toThrow(!noHome.ok ? noHome.message : 'the plan had a home folder');
   });
 });
+
+describe('planBoot: the home folder is carried in the plan (it is read, and checked, once)', () => {
+  it('names the home folder the system gave, on both systems', () => {
+    const win = planBoot(WIN);
+    const linux = planBoot(LINUX);
+    expect(win.ok && win.home).toBe(String.raw`C:\Users\José Müller`);
+    expect(linux.ok && linux.home).toBe('/home/anna');
+  });
+});
