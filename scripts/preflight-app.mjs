@@ -116,8 +116,11 @@ export const LIMITS = {
   toldMs: 10_000,
   /** One program the script runs and reads (icacls, taskkill, the clip's ffmpeg). */
   execMs: 60_000,
-  /** The folders' removal: tries, and the pause between two (a virus scanner may hold some of the 11,000 files of the app's folder for a while). */
-  rmRetries: 30,
+  /**
+   * The folders' removal: tries, and the pause that grows by this much after each failed one (Node's linear back-off): an entry that stays locked costs 500 x (1 + 2 + ... + 15) ms, 60 s, not 15 x 500 ms
+   * (a virus scanner may hold some of the 11,000 files of the app's folder for a while; the run does this at its start and again at its end).
+   */
+  rmRetries: 15,
   rmRetryMs: 500,
   /** The tree after a quit. */
   goneMs: 20_000,

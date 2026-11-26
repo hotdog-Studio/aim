@@ -498,9 +498,11 @@ describe('runApp', () => {
     assert.equal(LIMITS.encodeMs, ENCODE_LIMIT_MS, 'the same wait as the native smoke has');
   });
 
-  it('retries the removal of the smoke folders for long enough for a virus scanner that holds about 11,000 files (30 tries, half a second apart)', () => {
-    assert.equal(LIMITS.rmRetries, 30);
+  // Node's rmSync waits `retryDelay` MORE after each failed try (linear back-off), so the wait for an entry that stays locked is retryDelay x (1 + 2 + ... + maxRetries), not the product of the two numbers.
+  it('retries the removal of the smoke folders for about a minute for an entry that stays locked (15 tries, half a second more each time: 60 s in all), long enough for a virus scanner reading 11,000 files', () => {
+    assert.equal(LIMITS.rmRetries, 15);
     assert.equal(LIMITS.rmRetryMs, 500);
+    assert.equal((LIMITS.rmRetryMs * LIMITS.rmRetries * (LIMITS.rmRetries + 1)) / 2, 60_000);
   });
 
   it('keeps the two bounds that guard a product limit below what they guard: the early quit below the old 38 s kill delay, the tree after a kill below twice the orderly stop', () => {
