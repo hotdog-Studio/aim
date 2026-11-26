@@ -2,6 +2,8 @@
 // (docs/testing.md, "The app's smoke on Linux"). The Windows runs are in scripts/preflight-app.test.mjs and are unchanged.
 import assert from 'node:assert/strict';
 import console from 'node:console';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
@@ -10,7 +12,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS, SANDBOX_OFF_SWITCHES } from './app-checks.mjs';
 import { SYSTEM_PROGRAMS } from './app-linux.mjs';
 import {
-  APP_FOLDER, APP_REFUSED_LINE, SKIPPED_LINE, USER_FOLDER, appArgument, appEnv, argumentRefusal, main, runApp, runPaths,
+  APP_FOLDER, APP_REFUSED_LINE, SKIPPED_LINE, SMOKE_DIR, USER_FOLDER, appArgument, appEnv, argumentRefusal, layoutProblemsOf, main, runApp, runPaths,
 } from './preflight-app.mjs';
 
 const BASE = '/w/dist/desktop-smoke';
@@ -149,9 +151,51 @@ describe('what main does on each system', () => {
   });
 
   it('on Linux with an app and an unprivileged user goes on, and with a bad --app refuses', () => {
-    assert.equal(argumentRefusal({ platform: 'linux', given: { given: true, folder: '/x' }, uid: 1000 }), undefined);
-    assert.equal(argumentRefusal({ platform: 'linux', given: { given: true, folder: '/x' }, uid: undefined }), undefined);
-    assert.equal(argumentRefusal({ platform: 'linux', given: { given: true, problem: 'x' }, uid: 1000 }).code, 2);
+    const fine = () => undefined;
+    assert.equal(argumentRefusal({ platform: 'linux', given: { given: true, folder: '/x' }, uid: 1000, folderProblem: fine }), undefined);
+    assert.equal(argumentRefusal({ platform: 'linux', given: { given: true, folder: '/x' }, uid: undefined, folderProblem: fine }), undefined);
+    assert.equal(argumentRefusal({ platform: 'linux', given: { given: true, problem: 'x' }, uid: 1000, folderProblem: fine }).code, 2);
+  });
+
+  it('refuses a folder that is not an app with the sentence of the check, exit 2, as the superuser check comes first', () => {
+    const bad = () => 'preflight:app: --app names /x, which does not exist';
+    assert.deepEqual(argumentRefusal({ platform: 'linux', given: { given: true, folder: '/x' }, uid: 1000, folderProblem: bad }), { line: 'preflight:app: --app names /x, which does not exist', code: 2 });
+    assert.match(argumentRefusal({ platform: 'linux', given: { given: true, folder: '/x' }, uid: 0, folderProblem: bad }).line, /superuser/);
+  });
+
+  it('puts a layout rule that throws on a folder that is not an app into one sentence instead of a raw exception', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-layout-'));
+    try {
+      const problems = layoutProblemsOf(dir, '1.19.0');
+      assert.ok(problems.length >= 1);
+      assert.ok(problems.every((p) => typeof p === 'string' && p.length > 0));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('main refuses a missing folder, a file and an empty folder with one sentence each and exit 2, before it makes or deletes anything', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-main-app-'));
+    const smokeBefore = existsSync(SMOKE_DIR);
+    try {
+      writeFileSync(path.join(dir, 'a-file'), 'x');
+      mkdirSync(path.join(dir, 'empty'));
+      for (const [name, expected] of [['nothing', /which does not exist/], ['a-file', /which is a file/], ['empty', /which holds no program aim/]]) {
+        const lines = [];
+        const log = console.log;
+        console.log = (line) => lines.push(line);
+        try {
+          assert.equal(await main([`--app=${path.join(dir, name)}`], 'linux', 1000), 2, name);
+        } finally {
+          console.log = log;
+        }
+        assert.equal(lines.length, 1, name);
+        assert.match(lines[0], expected);
+      }
+      assert.equal(existsSync(SMOKE_DIR), smokeBefore, 'the smoke folder was made or removed');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

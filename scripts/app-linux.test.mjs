@@ -11,7 +11,7 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { allNeeds } from '../apps/worker/src/tool-needs.ts';
 import { standinRequests } from './app-checks.mjs';
 import {
-  STANDIN_SCRIPT_LINUX, SYSTEM_PROGRAMS, SYSTEM_PROGRAM_DIRS, endTreeLinux, helperMode, layoutProblems, linkSystemPrograms, linuxProgramsOf, makeTreeReadOnly, makeTreeWritable, pidAliveLinux, rootRefusal, systemPathLine,
+  STANDIN_SCRIPT_LINUX, SYSTEM_PROGRAMS, SYSTEM_PROGRAM_DIRS, appFolderProblem, endTreeLinux, helperMode, layoutProblems, linkSystemPrograms, linuxProgramsOf, makeTreeReadOnly, makeTreeWritable, pidAliveLinux, rootRefusal, systemPathLine,
 } from './app-linux.mjs';
 import { freePorts } from './preflight-native.mjs';
 import { standinProcess } from './preflight-app.mjs';
@@ -151,6 +151,62 @@ describe('pidAliveLinux', () => {
     assert.equal(pidAliveLinux(7, () => stat('X')), false);
     assert.equal(pidAliveLinux(7, () => { throw Object.assign(new Error('x'), { code: 'ENOENT' }); }), false);
     assert.equal(pidAliveLinux(7, () => 'not a stat'), false);
+  });
+});
+
+describe('the folder --app names, before anything is touched', () => {
+  const made = [];
+  afterEach(() => {
+    for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const temp = () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-app-folder-'));
+    made.push(dir);
+    return dir;
+  };
+  /** A folder that holds what an app folder holds at the top: the program, the sandbox helper and resources/aim. */
+  const appLike = (dir) => {
+    mkdirSync(path.join(dir, 'resources', 'aim'), { recursive: true });
+    writeFileSync(path.join(dir, 'aim'), '');
+    writeFileSync(path.join(dir, 'chrome-sandbox'), '');
+    return dir;
+  };
+  const work = { smokeDir: path.join(path.sep, 'w', 'dist', 'desktop-smoke'), logsDir: path.join(path.sep, 'w', 'dist', 'desktop-smoke-logs') };
+
+  it('has nothing to say of a folder that holds the program aim, chrome-sandbox and resources/aim', () => {
+    assert.equal(appFolderProblem(appLike(temp()), work), undefined);
+  });
+
+  it('says in a sentence of its own that the folder is missing, is a file, is empty, or lacks the program, the sandbox helper or resources/aim', () => {
+    const dir = temp();
+    assert.match(appFolderProblem(path.join(dir, 'nothing'), work), /^preflight:app: --app names .*nothing, which does not exist/);
+    writeFileSync(path.join(dir, 'a-file'), 'x');
+    assert.match(appFolderProblem(path.join(dir, 'a-file'), work), /a-file, which is a file, not the folder that holds the program aim/);
+    const empty = path.join(dir, 'empty');
+    mkdirSync(empty);
+    assert.match(appFolderProblem(empty, work), /which holds no program aim/);
+    const noHelper = appLike(path.join(dir, 'nohelper'));
+    rmSync(path.join(noHelper, 'chrome-sandbox'));
+    assert.match(appFolderProblem(noHelper, work), /which holds no chrome-sandbox/);
+    const noServer = appLike(path.join(dir, 'noserver'));
+    rmSync(path.join(noServer, 'resources'), { recursive: true });
+    assert.match(appFolderProblem(noServer, work), /which holds no resources\/aim folder/);
+    const aimIsAFolder = appLike(path.join(dir, 'aimfolder'));
+    rmSync(path.join(aimIsAFolder, 'aim'));
+    mkdirSync(path.join(aimIsAFolder, 'aim'));
+    assert.match(appFolderProblem(aimIsAFolder, work), /which holds no program aim/);
+  });
+
+  it('refuses a folder inside the smoke\'s own work folder or its logs folder, which the run deletes before it reads anything', () => {
+    const dir = temp();
+    const mine = { smokeDir: path.join(dir, 'dist', 'desktop-smoke'), logsDir: path.join(dir, 'dist', 'desktop-smoke-logs') };
+    const inside = appLike(path.join(mine.smokeDir, 'work', 'app'));
+    assert.match(appFolderProblem(inside, mine), /is inside .*desktop-smoke, which the run deletes/);
+    const inLogs = appLike(path.join(mine.logsDir, 'app'));
+    assert.match(appFolderProblem(inLogs, mine), /is inside .*desktop-smoke-logs, which the run deletes/);
+    assert.match(appFolderProblem(appLike(mine.smokeDir), mine), /is inside .*desktop-smoke, which the run deletes/);
+    const outside = appLike(path.join(dir, 'dist', 'desktop-smoke-other'));
+    assert.equal(appFolderProblem(outside, mine), undefined, 'a folder that only starts with the same letters is not inside');
   });
 });
 

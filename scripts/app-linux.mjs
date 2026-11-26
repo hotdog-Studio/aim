@@ -2,7 +2,7 @@
 // payload, `opt/AIM` as `dpkg-deb -x` extracts it, or an unpacked build) and checks it with the repository's own rule for the Linux app. These are the pieces of its world that have no
 // Windows twin: the PATH it gives the app, the read-only copy made with modes, the end of a tree with no job object, liveness that ignores zombies, the stand-in that proves nothing is
 // ever sent to a program the product cannot name. scripts/preflight-app.mjs wires them in; scripts/app-linux.test.mjs runs them on every platform where it can.
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { checkLayout } from './build-desktop.mjs';
@@ -102,6 +102,44 @@ export function pidAliveLinux(pid, read = (file) => readFileSync(file, 'utf8')) 
   } catch {
     return false;
   }
+}
+
+/**
+ * The sentence that says what is wrong with the folder `--app` names, or undefined: it must exist, be a folder, hold the program `aim`, `chrome-sandbox` and `resources/aim`, and not lie inside
+ * the smoke's own work or logs folder (the run deletes both before it reads the app, so an app inside one would be deleted first). Asked in `main`, before anything is made or touched.
+ */
+export function appFolderProblem(folder, { smokeDir, logsDir, stat = statSync, real = realpathSync }) {
+  const about = `preflight:app: --app names ${folder}, which`;
+  let kind;
+  try {
+    kind = stat(folder).isDirectory() ? 'folder' : 'file';
+  } catch {
+    return `${about} does not exist`;
+  }
+  if (kind === 'file') return `${about} is a file, not the folder that holds the program aim (a package's opt/AIM)`;
+  const holds = (name, wantFolder) => {
+    try {
+      return stat(path.join(folder, ...name.split('/'))).isDirectory() === wantFolder;
+    } catch {
+      return false;
+    }
+  };
+  if (!holds('aim', false)) return `${about} holds no program aim (it is the folder that holds aim, a package's opt/AIM)`;
+  if (!holds('chrome-sandbox', false)) return `${about} holds no chrome-sandbox beside the program aim`;
+  if (!holds('resources/aim', true)) return `${about} holds no resources/aim folder (the app's server)`;
+  const canonical = (dir) => {
+    try {
+      return real(dir);
+    } catch {
+      return path.resolve(dir);
+    }
+  };
+  const mine = canonical(folder);
+  const within = [smokeDir, logsDir].find((dir) => {
+    const relative = path.relative(canonical(dir), mine);
+    return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  });
+  return within === undefined ? undefined : `${about} is inside ${within}, which the run deletes at its start: give a folder outside it`;
 }
 
 /** The problems of the app folder given to the smoke, by the repository's own rule for the Linux app: `checkLayout` of scripts/build-desktop.mjs, target `linux`. */

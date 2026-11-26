@@ -58,7 +58,7 @@ import {
 } from './app-checks.mjs';
 import { inspectLinux, inspectProcesses, linuxProcessesUnder, processesUnder } from './app-inspect.mjs';
 import {
-  STANDIN_SCRIPT_LINUX, SYSTEM_PROGRAMS, endTreeLinux, helperMode, layoutProblems, linkSystemPrograms, linuxProgramsOf, makeTreeReadOnly, makeTreeWritable, pidAliveLinux, rootRefusal, systemPathLine,
+  STANDIN_SCRIPT_LINUX, SYSTEM_PROGRAMS, appFolderProblem, endTreeLinux, helperMode, layoutProblems, linkSystemPrograms, linuxProgramsOf, makeTreeReadOnly, makeTreeWritable, pidAliveLinux, rootRefusal, systemPathLine,
 } from './app-linux.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
 import { ENCODE_LIMIT_MS, appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeLongClip, nodeRunProblems, programOf, RCLONE_CONF, survivors, workerVersionProblems } from './preflight-native.mjs';
@@ -1789,6 +1789,15 @@ export async function createWorld({ argv, env = process.env, appFolder }) {
   return Object.assign(world, linuxWorld({ env, exitCode, version, appDir, appFolder, getStandin: () => standin, setStandin: keepStandin, apps, ports, outFds }));
 }
 
+/** The layout problems of the folder; a rule that throws (a folder that is not an app) is a problem too, in words. */
+export function layoutProblemsOf(folder, version) {
+  try {
+    return layoutProblems(folder, { version });
+  } catch (e) {
+    return [`${folder}: the layout rule could not read it: ${e instanceof Error ? e.message : String(e)}`];
+  }
+}
+
 /**
  * What differs on Linux (the rest of `createWorld`'s world is the same on both): the smoke is given the app and builds nothing; the PATH is a folder the run makes; the copy keeps the tools' links;
  * processes, windows and the programs under the smoke's folder are read from /proc and the X server; the read-only copy is made with modes; the shell is killed with SIGKILL; a stand-in is
@@ -1804,6 +1813,9 @@ function linuxWorld({ env, exitCode, version, appDir, appFolder, getStandin, set
   return {
     pathProblems: () => [...madePaths.values()].flatMap((folder) => pathProblems(folder, bundled, existsSync, undefined, 'linux')),
     async checkApp() {
+      // The layout rule first: a folder that is not the Linux app is refused before anything is built, ended or deleted.
+      const problems = layoutProblemsOf(appFolder, version);
+      if (problems.length > 0) return problems;
       const cards = await exitCode(process.execPath, [path.join(ROOT, 'scripts', 'make-fixture-cards.mjs')]);
       if (cards !== 0) throw new Error(`make-fixture-cards exited ${cards}`);
       // What a crashed earlier run left: a copy made unwritable (rmSync would stop on it) and programs running from under the folder.
@@ -1811,7 +1823,7 @@ function linuxWorld({ env, exitCode, version, appDir, appFolder, getStandin, set
       for (const p of await linuxProcessesUnder({ folder: smokeReal() }).catch(() => [])) await endProgramTree(p.pid, 'linux').catch(() => undefined); // NOSONAR S9382: a few, one after the other
       rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs });
       rmSync(LOGS_DIR, { recursive: true, force: true });
-      return layoutProblems(appFolder, { version });
+      return [];
     },
     prepare() {
       mkdirSync(SMOKE_DIR, { recursive: true });
@@ -1899,12 +1911,15 @@ export async function main(argv = process.argv.slice(2), platform = process.plat
 }
 
 /** What `main` refuses or skips before anything starts: `{ line, code }`, or undefined when the run goes on. */
-export function argumentRefusal({ platform, given, uid }) {
+export function argumentRefusal({ platform, given, uid, folderProblem = (folder) => appFolderProblem(folder, { smokeDir: SMOKE_DIR, logsDir: LOGS_DIR }) }) {
   if (platform === 'win32') return given.given ? { line: APP_REFUSED_LINE, code: 2 } : undefined;
   if (given.problem !== undefined) return { line: given.problem, code: 2 };
   if (!given.given) return { line: SKIPPED_LINE, code: 0 };
   const root = rootRefusal(uid);
-  return root === undefined ? undefined : { line: root, code: 2 };
+  if (root !== undefined) return { line: root, code: 2 };
+  // The folder is looked at before a world is made, so that nothing is built, ended or deleted for a folder that is not an app.
+  const problem = folderProblem(given.folder);
+  return problem === undefined ? undefined : { line: problem, code: 2 };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
