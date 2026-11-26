@@ -513,7 +513,7 @@ describe('the app smoke step, when it does not pass', () => {
     assert.ok(!docker.kinds().includes('install') && !docker.kinds().includes('pull'), 'a package whose app does not start is not installed twice');
     assert.ok(removedSmoke(docker));
     assert.match(result.lines.at(-1), /^preflight:deb FAILED \(1 requirement\(s\) not met: the app smoke \(preflight:app\) on the unpacked package\)$/);
-    assert.ok(result.lines.includes('preflight:deb: the install tests did not run: the packaged app did not start, so the package is not installed twice'));
+    assert.ok(result.lines.includes('preflight:deb: the install tests did not run: the packaged app did not pass the app smoke, so the package is not installed twice'));
   });
 
   it('exit 2 (a refusal) shows the sentence the smoke gave; any other exit is a failure with the smoke\'s FAILED line', async () => {
@@ -550,6 +550,36 @@ describe('the app smoke step, when it does not pass', () => {
     const result = await run(docker);
     assert.match(result.lines.join('\n'), /FAIL {2}the tree went into the app smoke container as a tar stream: docker exec 1, git archive 0: tar: short read/);
     assert.ok(removedSmoke(docker));
+  });
+
+  it('says that the app smoke DID NOT RUN, and why, when its container could not be started or the tree or the package could not be put in: not that the app did not start', async () => {
+    let trees = 0;
+    for (const [overrides, why] of [
+      [{ 'smoke-run': () => ({ code: 125, output: 'docker: Error response from daemon: no such profile', timedOut: false, sourceCode: 0 }) }, /\(the app smoke container could not be started: docker run ended with 125: docker: Error response from daemon: no such profile\)/],
+      [{ tree: () => ((trees += 1) === 2 ? { code: 1, output: 'tar: short read', timedOut: false, sourceCode: 0 } : ok()) }, /\(the tree could not be put into the app smoke container: docker exec 1, git archive 0: tar: short read\)/],
+      [{ 'smoke-package': () => ({ code: 1, output: 'no space left', timedOut: false, sourceCode: 0 }) }, /\(the package could not be put into the app smoke container: docker exec ended with 1: no space left\)/],
+    ]) {
+      trees = 0;
+      const result = await run(fakeDocker(overrides));
+      assert.equal(result.ok, false);
+      const line = result.lines.find((l) => l.startsWith('preflight:deb: the install tests did not run'));
+      assert.match(line, /^preflight:deb: the install tests did not run: the app smoke did not run /);
+      assert.match(line, why);
+      assert.match(line, /, so the package is not installed twice$/);
+      assert.ok(!line.includes('did not start'), line);
+    }
+  });
+
+  it('takes the number of the smoke\'s bound from the limits the stage was given: the in-container timeout, the line and the time-out sentence', async () => {
+    const limits = { ...LIMITS, smoke: 600 };
+    const docker = fakeDocker({ smoke: () => ({ code: 137, output: 'preflight:app: still going\n', timedOut: true, sourceCode: 0 }) });
+    const result = await run(docker, { limits });
+    const smoke = docker.calls.find((call) => call.kind === 'smoke');
+    assert.deepEqual(smoke.args.slice(4, 7), ['timeout', '--kill-after=60', '600']);
+    assert.equal(smoke.options.timeoutMs, (600 + 120) * 1000);
+    assert.ok(result.lines.some((line) => line.includes('(bound 10 minutes; its own lines follow)')));
+    assert.match(smokeLine(result), /ended by its bound of 10 minutes/);
+    assert.equal(smokeVerdict({ code: 137, output: 'x\n', timedOut: true }, { smoke: 300 }).problem, 'it was ended by its bound of 5 minutes: x');
   });
 
   it('a smoke that throws is a failed requirement of the stage, and everything made is still removed', async () => {

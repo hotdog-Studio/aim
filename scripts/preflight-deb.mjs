@@ -143,7 +143,7 @@ export const dockerCommands = {
   putPackage: (name) => ['exec', '-i', name, 'sh', '-c', `mkdir -p ${INSTALL_FOLDER} && cat > ${INSTALL_FOLDER}/aim.deb && chmod 755 ${INSTALL_FOLDER} && chmod 644 ${INSTALL_FOLDER}/aim.deb`],
   startSmoke: ({ name, label, tag, seconds, profile }) => ['run', '-d', '--rm', '--pull', 'never', '--name', name, ...labelArgs(label), ...SMOKE_OPTIONS(profile), tag, 'sleep', String(seconds)],
   putSmokePackage: (name) => ['exec', '-i', name, 'sh', '-c', `mkdir -p ${SMOKE_FOLDER} && cat > ${SMOKE_FOLDER}/aim.deb`],
-  runSmoke: (name) => ['exec', '-w', WORKSPACE, name, 'timeout', '--kill-after=60', String(LIMITS.smoke), 'sh', '-c', SMOKE_SCRIPT],
+  runSmoke: (name, bound = LIMITS.smoke) => ['exec', '-w', WORKSPACE, name, 'timeout', '--kill-after=60', String(bound), 'sh', '-c', SMOKE_SCRIPT],
   smokePeaks: (name) => ['exec', name, 'sh', '-c', 'for f in memory.peak memory.max pids.peak pids.max; do if [ -r "/sys/fs/cgroup/$f" ]; then echo "$f $(cat "/sys/fs/cgroup/$f")"; else echo "$f none"; fi; done'],
   smokeControl: (name) => ['exec', name, 'dpkg-deb', '-f', `${SMOKE_FOLDER}/aim.deb`, 'Package', 'Version', 'Architecture'],
   putScript: (name) => ['exec', '-i', name, 'sh', '-c', `cat > ${INSTALL_FOLDER}/install-test.sh`],
@@ -364,9 +364,11 @@ async function showFindings({ docker, say, name, limits }) {
 async function testPackage({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, files, out, profile, installScript, version, nodeVersion, built }) {
   handOut({ say, out, files, built });
   // The app is started before the package is installed, twice: a package whose app does not start is not installed in two more containers.
-  const started = await smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file: built.file, profile });
-  if (!started) {
-    say('preflight:deb: the install tests did not run: the packaged app did not start, so the package is not installed twice');
+  const smoke = await smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file: built.file, profile });
+  if (!smoke.passed) {
+    // Said as it was: an app that did not pass the smoke, or a smoke that could not run (its container, the tree or the package) and why.
+    const because = smoke.why === undefined ? 'the packaged app did not pass the app smoke' : `the app smoke did not run (${smoke.why})`;
+    say(`preflight:deb: the install tests did not run: ${because}, so the package is not installed twice`);
     return;
   }
   for (const distro of DISTROS) await installIn({ docker, say, requirement, timed, installScript, names, made, distro, label, limits, version, nodeVersion, buildDangling: built.dangling, file: built.file }); // NOSONAR S9382: one container at a time, so the load and the log stay readable
@@ -377,13 +379,13 @@ const SMOKE_REQUIREMENT = 'the app smoke (preflight:app) on the unpacked package
 
 /**
  * The verdict of the smoke's run, from what it ended with: it passed ONLY on exit 0 together with the line `preflight:app PASSED`. Exit 0 with a SKIPPED line is a failure (the stage always passes `--app`: a skip
- * means the stage is wrong), exit 2 is a refusal whose sentence is shown, and any other exit is a failure. Resolves with `{ ok: true, line }` or `{ ok: false, problem }`.
+ * means the stage is wrong), exit 2 is a refusal whose sentence is shown, and any other exit is a failure. Resolves with `{ ok: true, line }` or `{ ok: false, problem }`; the bound it names is the one of `limits`.
  */
-export function smokeVerdict({ code, output, timedOut }) {
+export function smokeVerdict({ code, output, timedOut }, limits = LIMITS) {
   const seen = output.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
   const last = seen.at(-1) ?? 'no output';
   const starts = (prefix) => (line) => line === prefix || line.startsWith(prefix + ' ');
-  if (timedOut) return { ok: false, problem: `it was ended by its bound of ${LIMITS.smoke / 60} minutes: ${last}` };
+  if (timedOut) return { ok: false, problem: `it was ended by its bound of ${limits.smoke / 60} minutes: ${last}` };
   if (code === 2) return { ok: false, problem: `it refused to run (exit 2): ${last}` };
   if (code !== 0) return { ok: false, problem: `it ended with exit ${code}: ${last}` };
   const skipped = seen.find(starts('preflight:app SKIPPED'));
@@ -415,40 +417,42 @@ export function peaksLine(output) {
 /**
  * The app smoke: a fresh container of the lane image with the options of `SMOKE_OPTIONS` and nothing mounted, the tree in as a tar stream (as the build container gets it), the package in from the host's temporary file (as the
  * install containers get it), then `SMOKE_SCRIPT` as the container's unprivileged user. Said as one requirement; its own lines pass through to the output as they come. The container is removed whatever happened (and the
- * stage's `finally` removes it again if this throws). Resolves with whether the app started and passed.
+ * stage's `finally` removes it again if this throws). Resolves with `{ passed }`, and `why` (a sentence) when the smoke could not run at all, so that a red app and a harness that failed are not said alike.
  */
 async function smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file, profile, expect = undefined }) {
   const name = names.smoke;
   const sleep = limits.tree + limits.copy + limits.smoke + 120 + 2 * limits.quick;
   const started = await docker(dockerCommands.startSmoke({ name, label, tag, seconds: sleep, profile }), { timeoutMs: limits.quick * 1000 });
   made.push(name);
-  let passed = false;
+  let smoke;
   if (started.code === 0) {
     say(`preflight:deb: app smoke container ${name} started with ${SMOKE_OPTIONS(profile).join(' ')} (its own end is ${seconds(sleep * 1000)} s away, whatever happens here)`);
-    passed = await smokeSteps({ docker, say, requirement, timed, name, tree, limits, file, expect });
+    smoke = await smokeSteps({ docker, say, requirement, timed, name, tree, limits, file, expect });
     const peaks = await docker(dockerCommands.smokePeaks(name), { timeoutMs: limits.quick * 1000, quiet: true });
     say(peaksLine(peaks.output));
   } else {
-    requirement('the app smoke container started', false, `docker run ended with ${started.code}: ${started.output.trim()}`);
+    const detail = `docker run ended with ${started.code}: ${started.output.trim()}`;
+    requirement('the app smoke container started', false, detail);
+    smoke = { passed: false, why: `the app smoke container could not be started: ${detail}` };
   }
   await removeNow(name);
-  return passed;
+  return smoke;
 }
 
-/** The smoke container's work, in order: the tree in, the package in, the smoke. Resolves with whether the smoke passed; a step that fails is said as a requirement and ends it. */
+/** The smoke container's work, in order: the tree in, the package in, the smoke. Resolves with `{ passed }` (`why` too when the smoke did not run); a step that fails is said as a requirement and ends it. */
 async function smokeSteps({ docker, say, requirement, timed, name, tree, limits, file, expect }) {
   const { value: given, took: treeTook } = await timed(() => docker(dockerCommands.treeIn(name), { stdin: { argv: ['git', 'archive', '--format=tar', tree] }, timeoutMs: limits.tree * 1000 }));
-  if (given.code !== 0 || given.sourceCode !== 0) return stopped(requirement, 'the tree went into the app smoke container as a tar stream', `docker exec ${given.code}, git archive ${given.sourceCode}: ${given.output.trim()}`);
+  if (given.code !== 0 || given.sourceCode !== 0) return stopped(requirement, 'the tree went into the app smoke container as a tar stream', `docker exec ${given.code}, git archive ${given.sourceCode}: ${given.output.trim()}`, 'the tree could not be put into the app smoke container');
   say(`preflight:deb: the tree went into ${name} as a tar stream (took ${treeTook})`);
   const { value: put, took: putTook } = await timed(() => docker(dockerCommands.putSmokePackage(name), { stdin: { file }, timeoutMs: limits.copy * 1000, quiet: true }));
-  if (put.code !== 0) return stopped(requirement, 'the package went into the app smoke container from a file (no mount)', `docker exec ended with ${put.code}: ${put.output.trim()}`);
+  if (put.code !== 0) return stopped(requirement, 'the package went into the app smoke container from a file (no mount)', `docker exec ended with ${put.code}: ${put.output.trim()}`, 'the package could not be put into the app smoke container');
   say(`preflight:deb: the package went into ${name} from ${file} (took ${putTook})`);
-  if (expect !== undefined && !(await controlChecked({ docker, requirement, name, limits, expect }))) return false;
+  if (expect !== undefined && !(await controlChecked({ docker, requirement, name, limits, expect }))) return { passed: false, why: 'the file is not the package this tree and this lane image need' };
   say(`preflight:deb: smoke: dpkg-deb -x the package, Xvfb :99, then node scripts/preflight-app.mjs --app=<unpacked>/opt/AIM, as the user node (bound ${limits.smoke / 60} minutes; its own lines follow)`);
-  const { value: ran, took } = await timed(() => docker(dockerCommands.runSmoke(name), { timeoutMs: (limits.smoke + 120) * 1000 }));
-  const judged = smokeVerdict(ran);
+  const { value: ran, took } = await timed(() => docker(dockerCommands.runSmoke(name, limits.smoke), { timeoutMs: (limits.smoke + 120) * 1000 }));
+  const judged = smokeVerdict(ran, limits);
   requirement(judged.ok ? `${SMOKE_REQUIREMENT}: ${judged.line}` : SMOKE_REQUIREMENT, judged.ok, judged.problem, took);
-  return judged.ok;
+  return { passed: judged.ok };
 }
 
 /** The package's own control fields, read inside the container: is the file the Debian package aim of this tree's version, built for the architecture of the lane image it would run in? Said as a requirement; resolves with whether it is. */
@@ -460,10 +464,10 @@ async function controlChecked({ docker, requirement, name, limits, expect }) {
   return problem === undefined;
 }
 
-/** A requirement of the smoke container that failed: said, and the step is not passed (false). */
-function stopped(requirement, text, detail) {
+/** A requirement of the smoke container that failed before the smoke could run: said, and the step has not passed, with `why` (what could not be done and docker's words). */
+function stopped(requirement, text, detail, why) {
   requirement(text, false, detail);
-  return false;
+  return { passed: false, why: `${why}: ${detail}` };
 }
 
 /** A requirement that failed, and the stage's way of saying that nothing can go on: undefined. */
