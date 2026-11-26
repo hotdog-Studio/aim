@@ -251,28 +251,34 @@ const whyNot = (error) => error?.code ?? (error instanceof Error ? error.message
 export async function inspectLinuxProcess({ pid, secret, io }) {
   const proc = `/proc/${pid}`;
   const [status, cmdline, exe, userNamespace, environ] = await Promise.allSettled([io.readFile(`${proc}/status`), io.readFile(`${proc}/cmdline`), io.readlink(`${proc}/exe`), io.readlink(`${proc}/ns/user`), io.readFile(`${proc}/environ`)]);
-  const parsed = valueOf(status, parseProcStatus);
+  return {
+    pid,
+    path: (valueOf(exe) ?? '').replace(/ \(deleted\)$/, ''),
+    userNamespace: valueOf(userNamespace),
+    ...statusFacts(valueOf(status, parseProcStatus)),
+    ...commandFacts(cmdline, secret),
+    ...environmentFacts(environ, secret),
+    error: unreadableReason(environ, exe),
+  };
+}
+
+/** The fields of a parsed `status` the row keeps, with the empty answers of a process whose status could not be read. */
+function statusFacts(parsed) {
+  return { name: parsed?.name ?? '', ppid: parsed?.ppid, state: parsed?.state ?? '', nspid: parsed?.nspid ?? [], seccomp: parsed?.seccomp, seccompFilters: parsed?.seccompFilters };
+}
+
+/** The command line from the settled read of `cmdline` (its NULs as spaces), with the secret masked, and whether it held the secret. */
+function commandFacts(cmdline, secret) {
   const raw = (valueOf(cmdline, (text) => text.replaceAll('\0', ' ')) ?? '').trim();
   const secretInCommandLine = secret !== '' && raw.includes(secret);
-  const row = {
-    pid,
-    name: parsed?.name ?? '',
-    path: (valueOf(exe) ?? '').replace(/ \(deleted\)$/, ''),
-    commandLine: secretInCommandLine ? raw.replaceAll(secret, SECRET_MASK) : raw,
-    ppid: parsed?.ppid,
-    state: parsed?.state ?? '',
-    userNamespace: valueOf(userNamespace),
-    nspid: parsed?.nspid ?? [],
-    seccomp: parsed?.seccomp,
-    seccompFilters: parsed?.seccompFilters,
-    ...environmentFacts(environ, secret),
-    secretInCommandLine,
-  };
-  if (!row.readable) {
-    const exeSaid = exe.status === 'rejected' ? `, exe: ${whyNot(exe.reason)}` : '';
-    row.error = `environ: ${whyNot(environ.reason)}${exeSaid}`;
-  }
-  return row;
+  return { commandLine: secretInCommandLine ? raw.replaceAll(secret, SECRET_MASK) : raw, secretInCommandLine };
+}
+
+/** Why the environment could not be read, with why the program could not be either when that is also so; undefined when it could be read. */
+function unreadableReason(environ, exe) {
+  if (environ.status === 'fulfilled') return undefined;
+  const exeSaid = exe.status === 'rejected' ? `, exe: ${whyNot(exe.reason)}` : '';
+  return `environ: ${whyNot(environ.reason)}${exeSaid}`;
 }
 
 /** The value of a settled promise, `convert`ed, or undefined when it was rejected. */
@@ -280,7 +286,7 @@ const valueOf = (settled, convert = (value) => value) => (settled.status === 'fu
 
 /** What a process's environment says, from the settled read of its `environ`: whether it could be read, whether it holds the secret variable, the variables whose value holds the secret, and those that name a sandbox. */
 function environmentFacts(environ, secret) {
-  const facts = { readable: environ.status === 'fulfilled', error: undefined, holdsSecretVariable: false, secretInVariables: [], sandboxVariables: [] };
+  const facts = { readable: environ.status === 'fulfilled', holdsSecretVariable: false, secretInVariables: [], sandboxVariables: [] };
   for (const [name, value] of valueOf(environ, parseEnviron) ?? []) {
     if (name === SECRET_VARIABLE) facts.holdsSecretVariable = true;
     if (secret !== '' && value.includes(secret)) facts.secretInVariables.push(name);

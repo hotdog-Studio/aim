@@ -360,6 +360,9 @@ export function stepFailure(step, problems) {
 
 // ── The run ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** How the programs are called in a message: Windows' own, or the Linux app's (its Node is known by its program, never by a name). */
+const wordsOf = (linux) => (linux ? { shell: PROGRAM_NAME.linux, nodeProgram: 'a program of the app\'s own Node', nodes: 'processes of the app\'s own Node' } : { shell: PROGRAM_NAME.win32, nodeProgram: 'a node.exe', nodes: 'node.exe' });
+
 /**
  * The whole run; resolves with the exit code. `deps` (the real ones are in `createWorld`):
  *   platform, log(line), now() ms, sleep(ms), interrupted() -> true once the run was told to stop, ownPid,
@@ -382,7 +385,7 @@ export async function runApp(deps) {
   /** On Linux the smoke is given the app (it builds nothing), the proof of Chromium's sandbox is made from outside, and three runs expect what a product that cannot name a port's holder does. */
   const linux = d.platform === 'linux';
   /** How the programs are called in a message: Windows' own, or the Linux app's (its Node is known by its program, never by a name). */
-  const words = linux ? { shell: PROGRAM_NAME.linux, nodeProgram: 'a program of the app\'s own Node', nodes: 'processes of the app\'s own Node' } : { shell: PROGRAM_NAME.win32, nodeProgram: 'a node.exe', nodes: 'node.exe' };
+  const words = wordsOf(linux);
   const startedAt = d.now();
   /** Every process this run started and has not seen end: the clean-up ends what is left. */
   const open = new Set();

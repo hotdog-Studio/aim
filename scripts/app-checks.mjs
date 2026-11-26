@@ -57,8 +57,11 @@ export function workerLateNote(page) {
   return `; the worker came ${page.stateWaitedMs / 1000} s after the web (the state was asked ${asks} more time${asks === 1 ? '' : 's'})`;
 }
 
+/** The platform a run's expectation is for: Windows unless it says otherwise (the expectation of a Windows run has no platform). */
+const platformOf = (ex) => ex.platform ?? 'win32';
+
 /** The problems of the page's side of the file: the window loaded the app signed in, the bridge, the tools. */
-function pageProblems(page, ex) {
+function pageProblems(page, ex, platform) {
   const problems = [];
   if (page === undefined) return ['the app page was never asked: the file has no `page` (the window did not load the app, or the questions failed)'];
   need(problems, new URL(page.url).origin === ex.origin, 'the window\'s page', `an address on ${ex.origin}`, page.url);
@@ -68,7 +71,6 @@ function pageProblems(page, ex) {
   need(problems, page.serviceOk === true, "the dashboard's status strip", "Service ok (the page's own status strip, its stream once it has connected)", `not ok${waited}`);
   need(problems, page.hasRequire === false && page.hasProcess === false, 'Node in the page', 'no `require` and no `process`', json({ require: page.hasRequire, process: page.hasProcess }));
   need(problems, page.bridge !== null && json(page.bridge.keys) === json(BRIDGE_KEYS), 'the bridge window.aimDesktop', `the keys ${BRIDGE_KEYS.join(', ')}`, page.bridge === null ? 'none' : page.bridge.keys.join(', '));
-  const platform = ex.platform ?? 'win32';
   need(problems, page.bridge?.version === ex.version && page.bridge?.platform === platform, 'the bridge\'s information', `version ${ex.version}, platform ${platform}`, json({ version: page.bridge?.version, platform: page.bridge?.platform }));
   need(problems, page.settings !== undefined && page.settingsError === undefined, 'getSettings() called from the app page', 'the settings', page.settingsError ?? 'nothing');
   need(problems, page.frameBridge === 'undefined', 'window.aimDesktop in a sub-frame', 'undefined', page.frameBridge);
@@ -121,7 +123,7 @@ export function reportProblems(report, ex) {
   const problems = [];
   need(problems, report.errors.length === 0, 'the checks the shell made of itself', 'no error', json(report.errors));
   need(problems, report.stage === 'checked', 'the shell\'s stage', 'checked', report.stage);
-  problems.push(...appProblems(report.app, ex), ...loadProblems(report, ex), ...pageProblems(report.page, ex), ...toolProblems(report.page?.tools, ex), ...windowReadProblems(report));
+  problems.push(...appProblems(report.app, ex), ...loadProblems(report, ex), ...pageProblems(report.page, ex, platformOf(ex)), ...toolProblems(report.page?.tools, ex), ...windowReadProblems(report));
   const tabs = (report.processes ?? []).filter((p) => p.type === 'Tab');
   // Electron's `sandboxed` metric exists on Windows and macOS only: on Linux the renderers' sandbox is proved from outside, by `sandboxProblems`.
   if (ex.platform === 'linux') need(problems, tabs.length > 0, 'the renderer process', 'one listed by the app', 'none');
@@ -340,7 +342,7 @@ export function impostorProblems({ report, requests, port, holder, listening }) 
 export function loadedAppProblems(report, ex) {
   const problems = [];
   need(problems, report.errors.length === 0, 'the checks the shell made of itself', 'no error', json(report.errors));
-  problems.push(...pageProblems(report.page, ex));
+  problems.push(...pageProblems(report.page, ex, platformOf(ex)));
   const appLoads = report.loads.filter((url) => !url.startsWith('file:'));
   need(problems, appLoads.length > 0 && appLoads.every((url) => new URL(url).origin === ex.origin), "every page the window loaded outside the shell's own", `on ${ex.origin} only`, json(appLoads));
   const last = report.loads.at(-1);
