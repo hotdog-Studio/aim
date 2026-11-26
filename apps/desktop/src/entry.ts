@@ -83,11 +83,18 @@ export function enter(deps: EntryDeps): void {
     const ready = plan;
     void Promise.resolve()
       .then(() => deps.waitForQuit(ready))
-      .then(exitWith, (error: unknown) => {
+      .then(
+        (code) => {
+          // An answer other than 0 is the wait running out (or its looks at the lock and the program list failing, which count as "still running"): in smoke mode the launch says so.
+          if (code !== 0) attempt(() => deps.smokeFailed?.(mode, 'a running AIM did not go away within the wait (or its look at the lock or the program list failed)'));
+          exitWith(code);
+        },
+        (error: unknown) => {
         // The wait itself failed (the lock could not be asked): the answer is 1, and in smoke mode the reason comes first.
         attempt(() => deps.smokeFailed?.(mode, `the wait for a running AIM failed: ${messageOf(error)}`));
         exitWith(1);
-      });
+      },
+      );
     return;
   }
   try {

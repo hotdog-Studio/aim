@@ -369,10 +369,25 @@ describe('a --quit launch whose wait itself fails (the last way it answers 1 at 
     expect(t.events.at(-1)).toBe('exit:1');
   });
 
-  it('a wait that answers 1 is the ordinary answer and says nothing', async () => {
+  it('a wait that answers 1 (a running AIM that did not go away, or a look that kept failing) says so in smoke mode, before the exit 1', async () => {
     const t = setup({ input: { ...WIN, argv: QUIT_ARGV }, smoke: true, waitForQuit: async () => 1 });
     enter(t.deps);
     await t.settle();
-    expect(t.deps.smokeFailed).not.toHaveBeenCalled();
+    expect(t.events.slice(-2)).toEqual(['smoke:quit:a running AIM did not go away within the wait (or its look at the lock or the program list failed)', 'exit:1']);
+    expect(t.deps.smokeFailed).toHaveBeenCalledTimes(1);
+    expect(t.deps.showError).not.toHaveBeenCalled();
+  });
+
+  it('a wait that answers 1 says nothing without smoke mode, and one that answers 0 says nothing in smoke mode', async () => {
+    const off = setup({ input: { ...WIN, argv: QUIT_ARGV }, waitForQuit: async () => 1 });
+    enter(off.deps);
+    await off.settle();
+    expect(off.events.filter((event) => event.startsWith('smoke:') || event.startsWith('box:'))).toEqual([]);
+    expect(off.events.at(-1)).toBe('exit:1');
+    const zero = setup({ input: { ...WIN, argv: QUIT_ARGV }, smoke: true, waitForQuit: async () => 0 });
+    enter(zero.deps);
+    await zero.settle();
+    expect(zero.deps.smokeFailed).not.toHaveBeenCalled();
+    expect(zero.events.at(-1)).toBe('exit:0');
   });
 });
