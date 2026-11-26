@@ -31,7 +31,7 @@ import { installRequirementsFor, parseSteps } from './deb-install.mjs';
 import { ensureLaneImage } from './lane-image.mjs';
 import { removeOnSignal } from './lane-run.mjs';
 import { runner } from './run.mjs';
-import { loadManifest, toolsOf } from './tools-manifest.mjs';
+import { loadManifest, nodeOf } from './tools-manifest.mjs';
 import { workingTree } from './working-tree.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -373,24 +373,50 @@ function feed(child, stdin, start) {
   return source;
 }
 
-function main() {
-  const out = process.argv.slice(2).find((arg) => arg.startsWith('--out='))?.slice('--out='.length);
-  const { start, run, runSync } = runner(ROOT, process.env);
-  const id = randomBytes(4).toString('hex');
-  const names = containerNames(id);
-  const removeAllSync = () => {
-    for (const name of [names.build, ...DISTROS.map((distro) => names.install(distro.image))]) runSync('docker', dockerCommands.remove(name), { stdio: 'ignore' });
-  };
-  removeOnSignal({ proc: process, remove: removeAllSync, exit: (code) => process.exit(code) });
-  const tree = workingTree(runSync, ROOT);
+/** What the command line says. */
+const USAGE = 'usage: corepack pnpm preflight:deb [--out=<folder>]';
+
+/**
+ * Everything `main` gathers before its first docker command, apart from the signal handlers: the tree the next commit would hold (`workingTree`), the release's version and the install script as that tree has
+ * them (`git show <tree>:<file>`, so LF line ends whatever this checkout's own conversion is), the version of the Node the desktop app bundles for linux-x64 (the tools manifest's `node` entry: it is not one of
+ * its `tools`), the `--out` folder, a random id, the names of every container the run can make and the gate's label. A function of its own so that a test runs it on the real repository, without docker.
+ * `runSync` is scripts/run.mjs's.
+ */
+export function stageInputs({ root = ROOT, runSync, argv = [], env = {}, manifest = loadManifest(), randomId = () => randomBytes(4).toString('hex') }) {
+  const unknown = argv.find((arg) => !arg.startsWith('--out='));
+  if (unknown !== undefined) throw new Error(`unknown argument '${unknown}'; ${USAGE}`);
+  const out = argv.find((arg) => arg.startsWith('--out='))?.slice('--out='.length);
+  const tree = workingTree(runSync, root);
   const readTreeFile = (at, file) => {
     const shown = runSync('git', ['show', `${at}:${file}`]);
     if (shown.status !== 0) throw new Error(`git show ${at}:${file} failed: ${shown.stderr || shown.error?.message}`);
     return shown.stdout;
   };
-  const version = JSON.parse(runSync('git', ['show', `${tree}:package.json`]).stdout).version;
-  const nodeVersion = toolsOf(loadManifest(), 'linux-x64').node.version;
-  const stage = runDebStage({ exec: realExec({ start }), ensureImage: () => ensureLaneImage({ runner: { run, runSync }, tree }), tree, version, nodeVersion, id, label: process.env.AIM_GATE_LABEL, out, log: (line) => console.log(line), files: realFiles, readTreeFile });
+  const version = JSON.parse(readTreeFile(tree, 'package.json')).version;
+  const node = nodeOf(manifest, 'linux-x64');
+  if (node?.version === undefined) throw new Error('the tools manifest has no Node for linux-x64 (platforms["linux-x64"].node): the install test cannot say what the bundled Node must answer');
+  const nodeVersion = node.version;
+  const id = randomId();
+  const names = containerNames(id);
+  return { tree, version, nodeVersion, installScript: readTreeFile(tree, INSTALL_SCRIPT), readTreeFile, out, id, names, allNames: [names.build, ...DISTROS.map((distro) => names.install(distro.image))], label: env.AIM_GATE_LABEL };
+}
+
+function main() {
+  const { start, run, runSync } = runner(ROOT, process.env);
+  let inputs;
+  try {
+    inputs = stageInputs({ runSync, argv: process.argv.slice(2), env: process.env });
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 2;
+    return;
+  }
+  const { tree, version, nodeVersion, id, out, label, readTreeFile, allNames } = inputs;
+  const removeAllSync = () => {
+    for (const name of allNames) runSync('docker', dockerCommands.remove(name), { stdio: 'ignore' });
+  };
+  removeOnSignal({ proc: process, remove: removeAllSync, exit: (code) => process.exit(code) });
+  const stage = runDebStage({ exec: realExec({ start }), ensureImage: () => ensureLaneImage({ runner: { run, runSync }, tree }), tree, version, nodeVersion, id, label, out, log: (line) => console.log(line), files: realFiles, readTreeFile });
   void stage
     .catch((error) => {
       console.error(error instanceof Error ? error.message : String(error));

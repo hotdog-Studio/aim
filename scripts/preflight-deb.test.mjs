@@ -2,12 +2,13 @@
 // the bounds, what is mounted (nothing), the capability (one), the clean-up on success, failure and a thrown error, `--out`, and what the stage prints. The real thing (the lane image, the packager, debian:12 and ubuntu:24.04)
 // is only ever run by the gate and Jenkins. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { describe, it } from 'node:test';
-import { APT_NOTE, BUILD_NUMBER, CAPABILITY_NOTE, DISTROS, LIMITS, NOT_PROVEN, SKIPPED_EXIT, containerNames, dockerCommands, exitCodeOf, formatElapsed, labelArgs, realExec, runDebStage } from './preflight-deb.mjs';
+import { APT_NOTE, BUILD_NUMBER, CAPABILITY_NOTE, DISTROS, LIMITS, NOT_PROVEN, SKIPPED_EXIT, containerNames, dockerCommands, exitCodeOf, formatElapsed, labelArgs, realExec, realFiles, runDebStage, stageInputs } from './preflight-deb.mjs';
 import { runner } from './run.mjs';
 import { VERSION, goodSteps, stepsText } from './test-deb-install-output.mjs';
 
@@ -420,9 +421,10 @@ describe('names, labels and commands', () => {
   it('wires the clean-up of a signal to every name the stage can make, and nothing else of docker runs outside the stage\'s own table', () => {
     const text = readFileSync(path.join(ROOT, 'scripts', 'preflight-deb.mjs'), 'utf8');
     assert.match(text, /removeOnSignal\(\{ proc: process, remove: removeAllSync, exit: \(code\) => process\.exit\(code\) \}\);/);
-    assert.match(text, /for \(const name of \[names\.build, \.\.\.DISTROS\.map\(\(distro\) => names\.install\(distro\.image\)\)\]\) runSync\('docker', dockerCommands\.remove\(name\), \{ stdio: 'ignore' \}\);/);
+    assert.match(text, /for \(const name of allNames\) runSync\('docker', dockerCommands\.remove\(name\), \{ stdio: 'ignore' \}\);/);
+    assert.match(text, /allNames: \[names\.build, \.\.\.DISTROS\.map\(\(distro\) => names\.install\(distro\.image\)\)\]/);
     assert.match(text, /\.finally\(removeAllSync\)/);
-    assert.ok(text.indexOf('removeOnSignal(') < text.indexOf('workingTree(runSync, ROOT)'), 'the handlers are in place before the first container can exist');
+    assert.ok(text.indexOf('removeOnSignal(') < text.indexOf('const stage = runDebStage('), 'the handlers are in place before the first container can exist');
     assert.match(text, /if \(process\.argv\[1\] && import\.meta\.url === pathToFileURL\(process\.argv\[1\]\)\.href\) main\(\);/);
   });
 
@@ -493,5 +495,73 @@ describe('the real exec', () => {
     const done = await exec({ argv: [path.join(ROOT, 'no-such-program-here')], timeoutMs: 20_000 });
     assert.equal(done.code, 1);
     assert.match(done.output, /could not start/);
+  });
+});
+
+// What `main` gathers before its first docker command, on the REAL repository: a real git, the real tools manifest, the real package.json. (A tree made by `git archive` has no .git: there only Jenkins' checkout runs this.)
+describe('the stage\'s inputs, from the checkout itself', { skip: !existsSync(path.join(ROOT, '.git')) }, () => {
+  const { runSync } = runner(ROOT, process.env);
+  const inputs = () => stageInputs({ root: ROOT, runSync, argv: ['--out=' + path.join(ROOT, 'results', 'deb')], env: { AIM_GATE_LABEL: 'abc-1' } });
+
+  it('are a tree id, the release\'s version, the bundled Node\'s version for linux-x64, the install script of that tree, the --out folder, an id, the names and the gate\'s label', () => {
+    const got = inputs();
+    assert.match(got.tree, /^[0-9a-f]{40,64}$/);
+    assert.match(got.version, /^\d+\.\d+\.\d+$/);
+    assert.equal(got.version, JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version);
+    assert.match(got.nodeVersion, /^\d+\.\d+\.\d+$/);
+    assert.equal(got.nodeVersion, JSON.parse(readFileSync(path.join(ROOT, 'scripts', 'tools-manifest.json'), 'utf8')).platforms['linux-x64'].node.version);
+    assert.ok(got.installScript.startsWith('#!/bin/bash\n'), 'a non-empty script that begins with its shebang');
+    assert.ok(!got.installScript.includes('\r'), 'read from the tree it has the LF line ends bash needs, whatever the checkout\'s own conversion is');
+    assert.equal(got.installScript, readFileSync(path.join(ROOT, 'scripts', 'deb-install-test.sh'), 'utf8').replaceAll('\r\n', '\n'));
+    assert.equal(got.out, path.join(ROOT, 'results', 'deb'));
+    assert.match(got.id, /^[0-9a-f]{8}$/);
+    assert.equal(got.label, 'abc-1');
+    assert.deepEqual(got.allNames, [`aim-deb-build-${got.id}`, `aim-deb-debian-${got.id}`, `aim-deb-ubuntu-${got.id}`]);
+    for (const name of got.allNames) assert.match(name, /^aim-deb-[a-z]+-[0-9a-f]{8}$/);
+    assert.equal(got.readTreeFile(got.tree, 'scripts/deb-install-test.sh'), got.installScript);
+  });
+
+  it('give no --out and no label when none was given, and a new id each time', () => {
+    const plain = stageInputs({ root: ROOT, runSync, argv: [], env: {} });
+    assert.equal(plain.out, undefined);
+    assert.equal(plain.label, undefined);
+    assert.notEqual(plain.id, inputs().id);
+  });
+
+  it('say what is wrong in a sentence: a file the tree lacks, a manifest with no Node for linux-x64, an unknown argument', () => {
+    assert.throws(() => inputs().readTreeFile(inputs().tree, 'scripts/no-such-file.sh'), /git show .*no-such-file\.sh failed/);
+    assert.throws(() => stageInputs({ root: ROOT, runSync, argv: ['--outt=x'], env: {} }), /unknown argument '--outt=x'.*usage: corepack pnpm preflight:deb \[--out=<folder>\]/);
+    assert.throws(() => stageInputs({ root: ROOT, runSync, argv: [], env: {}, manifest: { platforms: { 'linux-x64': { tools: {} } } } }), /has no Node for linux-x64/);
+  });
+});
+
+// The pieces of `main` that start programs, run for real on this machine without a container (a real git, a real temporary folder, node itself as the program).
+describe('the host side of the stage, run for real', () => {
+  it('copies, hashes, sizes and removes a file in a temporary folder of this machine (the folder, the copy and the hash work from a Windows path)', async () => {
+    const folder = realFiles.makeFolder();
+    try {
+      const file = path.join(folder, 'aim_1.0.0_amd64.deb');
+      writeFileSync(file, 'package bytes');
+      assert.equal(realFiles.size(file), 13);
+      assert.equal(realFiles.size(path.join(folder, 'missing')), 0);
+      assert.equal(await realFiles.sha256(file), createHash('sha256').update('package bytes').digest('hex'));
+      const target = realFiles.copyTo(file, path.join(folder, 'out', 'deeper'));
+      assert.equal(readFileSync(target, 'utf8'), 'package bytes');
+      assert.equal(path.basename(target), 'aim_1.0.0_amd64.deb');
+    } finally {
+      realFiles.remove(folder);
+    }
+    assert.equal(existsSync(folder), false);
+  });
+
+  it('pipes git archive of the checkout into a program\'s standard input as the tree goes into a container, and the program reads a tar stream', { skip: !existsSync(path.join(ROOT, '.git')) }, async () => {
+    const { start } = runner(ROOT, process.env);
+    const exec = realExec({ start, write: () => undefined });
+    const count = "let n = 0; let head = Buffer.alloc(0); process.stdin.on('data', (c) => { n += c.length; if (head.length < 600) head = Buffer.concat([head, c]); }); process.stdin.on('end', () => console.log(n + ' ' + head.subarray(257, 262).toString()))";
+    const done = await exec({ argv: [process.execPath, '-e', count], stdin: { argv: ['git', 'archive', '--format=tar', 'HEAD'] }, timeoutMs: 120_000 });
+    assert.deepEqual([done.code, done.sourceCode], [0, 0]);
+    const [bytes, magic] = done.output.trim().split(' ');
+    assert.ok(Number(bytes) > 100_000, done.output);
+    assert.equal(magic, 'ustar');
   });
 });
