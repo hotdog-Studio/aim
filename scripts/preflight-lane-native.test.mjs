@@ -5,7 +5,7 @@
 // Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -443,6 +443,34 @@ describe('the tools check in a bundled folder, with PATH empty for the question 
     const bad = results.filter((r) => !r.ok);
     assert.deepEqual(bad.map((r) => r.name), ['rclone']);
     assert.match(bad[0].problem, /resolved to \/usr\/local\/bin\/rclone, outside /);
+  });
+
+  it('judges where a program REALLY is: a folder inside the bundled one that is a link to another place (so its programs are the machine\'s) is refused, saying where they really are', async () => {
+    const dir = await fetched('linked');
+    const elsewhere = path.join(root, 'linked-elsewhere');
+    await mkdir(elsewhere, { recursive: true });
+    for (const program of ['ffmpeg', 'ffprobe']) {
+      await writeFile(path.join(elsewhere, program), '');
+      await chmod(path.join(elsewhere, program), 0o755);
+    }
+    await rm(path.join(dir, 'ffmpeg', 'bin'), { recursive: true });
+    await symlink(elsewhere, path.join(dir, 'ffmpeg', 'bin'), 'junction'); // a junction on Windows, a folder link on Linux: the resolver's stat follows it
+    const { results } = await checkToolsInBundle(probes, deps(dir, []));
+    const bad = results.filter((r) => !r.ok);
+    assert.deepEqual(bad.map((r) => r.name), ['ffmpeg', 'ffprobe']);
+    for (const r of bad) {
+      assert.match(r.problem, /^resolved to .*, which really is .*, outside /, r.problem);
+      assert.ok(r.problem.includes(path.join(elsewhere, r.name).replaceAll('\\', '/')) || r.problem.includes(path.join(elsewhere, r.name)), `says where it really is: ${r.problem}`);
+    }
+  });
+
+  it('does not refuse a bundled folder that is itself reached through a link: what is really inside its real folder is inside', async () => {
+    const dir = await fetched('real-target');
+    const through = path.join(root, 'through-a-link');
+    await symlink(dir, through, 'junction');
+    const asked = [];
+    const { results } = await checkToolsInBundle(probes, deps(through, asked, { resolveBundled: resolverIn(through).resolve }));
+    assert.deepEqual(results.filter((r) => !r.ok), []);
   });
 
   it('holds a bundled program to its pin: the wrong release is a problem even though it is in the folder', async () => {

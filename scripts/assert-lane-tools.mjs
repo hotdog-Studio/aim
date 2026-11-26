@@ -14,7 +14,7 @@
 // global copy on PATH; it and npm's .cmd shim of one in the tools folder are started the way the exporter starts them (AIM's Node on the
 // package's entry). A line shows where each was found.
 import console from 'node:console';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL, URL } from 'node:url';
@@ -114,19 +114,29 @@ export function bundledProgramNames(manifest, key) {
   return new Set(Object.values(toolsOf(manifest, key)).flatMap((tool) => tool.provides));
 }
 
-/** Whether `file` is a file inside `folder` (lexically: the resolver builds its answers from the folder's own path). */
+/** Whether `file` is a file inside `folder` (both as given: the comparison is of text). */
 function isInside(folder, file) {
   const relative = path.relative(folder, file);
   return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
+/** `file` with every link followed (`realpathSync`); a path that is not there is returned as it is (the resolver only answers with files that are). */
+function realPathOf(file) {
+  try {
+    return realpathSync(file);
+  } catch {
+    return file;
+  }
+}
+
 /**
  * checkTools for the Linux mode of the native gate (Task 230d, design 6.10): every program the manifest carries for this machine (`provided`) is asked of the worker's resolver
- * `resolveBundled` (built with `PATH` empty and `folder` as the bundled folder, so the machine's own copies cannot answer), must be found INSIDE `folder`, and is run by that
- * path (with its own run settings, `envFor`) and held to its pin. The other probes (heif-enc, the ASC MHL tools and the Immich CLI: the lane makes or installs them itself) are
+ * `resolveBundled` (built with `PATH` empty and `folder` as the bundled folder, so the machine's own copies cannot answer), must be found INSIDE `folder` (where the file REALLY is:
+ * a fetched link to `/usr/bin/nona` is the image's own copy and is refused, saying where it really is), and is run by that path (with its own run settings, `envFor`) and held to its pin.
+ * `realPath(file)` is the seam for the real path (default `realpathSync`). The other probes (heif-enc, the ASC MHL tools and the Immich CLI: the lane makes or installs them itself) are
  * asked of `resolveMachine` as on any host. Resolves with `{ results, where }` as `checkToolsOnHost` does, each result also saying its `source`: `bundled` or `machine`.
  */
-export async function checkToolsInBundle(probes, { folder, provided, resolveBundled, resolveMachine, cliCommandFor, runSync, envFor }) {
+export async function checkToolsInBundle(probes, { folder, provided, resolveBundled, resolveMachine, cliCommandFor, runSync, envFor, realPath = realPathOf }) {
   const own = probes.filter(({ cmd }) => provided.has(cmd));
   const bundled = await checkToolsOnHost(own, { resolve: resolveBundled, cliCommandFor, runSync, envFor });
   const machine = await checkToolsOnHost(probes.filter(({ cmd }) => !provided.has(cmd)), { resolve: resolveMachine, cliCommandFor, runSync, envFor });
@@ -134,7 +144,11 @@ export async function checkToolsInBundle(probes, { folder, provided, resolveBund
     const result = bundled.results.find((r) => r.name === probe.name);
     const at = bundled.where.get(probe.cmd);
     if (at === undefined) return { name: probe.name, ok: false, problem: `not found in ${folder} with PATH empty (the manifest carries it for this machine; fetch it there)`, source: 'bundled' };
-    if (!isInside(folder, at)) return { name: probe.name, ok: false, problem: `resolved to ${at}, outside ${folder}`, source: 'bundled' };
+    const really = realPath(at);
+    if (!isInside(realPath(folder), really)) {
+      const where = really === at ? '' : `, which really is ${really}`;
+      return { name: probe.name, ok: false, problem: `resolved to ${at}${where}, outside ${folder}`, source: 'bundled' };
+    }
     return { ...result, source: 'bundled' };
   };
   const results = probes.map((probe) => (provided.has(probe.cmd) ? judged(probe) : { ...machine.results.find((r) => r.name === probe.name), source: 'machine' }));
