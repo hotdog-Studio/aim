@@ -707,6 +707,12 @@
       "title": "hears a signal and does not obey it, so a smoke can tell it was signalled (POSIX only: a Windows process has no catchable signal)",
       "group": "posix-signals",
       "cases": 1
+    },
+    {
+      "file": "scripts/app-linux.test.mjs",
+      "title": "opens a folder that has no read, write or search bit left, so that the tree can be listed and removed (Linux only: real modes of a real folder)",
+      "group": "posix-modes",
+      "cases": 1
     }
   ]
 }

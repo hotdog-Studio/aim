@@ -1217,9 +1217,9 @@ export async function runApp(deps) {
     await quietly('the impostor', () => d.stopImpostor());
     await quietly('the stand-in', () => d.stopStandin());
     const stray = (await quietly(`the list of the programs under ${SMOKE_DIR}`, () => d.leftovers())) ?? [];
-    for (const p of stray) await endQuietly(p.pid); // NOSONAR S9382: each end is a taskkill; the count matters, not the order
+    for (const p of stray) await endQuietly(p.pid, p.started); // NOSONAR S9382: each end is a taskkill; the count matters, not the order
     const alive = survivors([...known.values()], (await quietly('the process listing', listed)) ?? []);
-    for (const p of alive) await endQuietly(p.pid); // NOSONAR S9382: as above
+    for (const p of alive) await endQuietly(p.pid, p.started); // NOSONAR S9382: as above
     const leftovers = new Set([...stray.map((p) => p.pid), ...alive.map((p) => p.pid)]);
     if (leftovers.size > 0) result ??= `${leftovers.size} process(es) of the app were still running at the end of the run and were ended`;
     try {
@@ -1233,8 +1233,8 @@ export async function runApp(deps) {
   }
 
   /** Ends one process; a failure is one log line (the clean-up goes on). */
-  function endQuietly(pid) {
-    return quietly(`could not end pid ${pid}`, () => d.endProcess(pid));
+  function endQuietly(pid, started) {
+    return quietly(`could not end pid ${pid}`, () => d.endProcess(pid, started));
   }
 
   /** Does `action`; a failure is one log line and the clean-up goes on. */
@@ -1485,7 +1485,7 @@ export async function launchApp({ exe, args, cwd, env, limitMs, platform }) {
       resolve({ timedOut: false, code: null, startFailure: startFailureOf(error, Date.now() - started, exe) });
     });
   });
-  if (outcome.timedOut) await endProgramTree(child.pid, platform).catch(() => undefined);
+  if (outcome.timedOut) await endProgramTree(child.pid, platform, { child }).catch(() => undefined);
   return { ...outcome, ms: Date.now() - started, ...splitSmokeOutput(Buffer.concat(chunks).toString('utf8'), platform) };
 }
 
@@ -1493,8 +1493,8 @@ export async function launchApp({ exe, args, cwd, env, limitMs, platform }) {
 const procIo = { readdir: (dir) => readdirAsync(dir), readFile: (file) => readFileAsync(file, 'utf8'), readlink: (file) => readlinkAsync(file) };
 
 /** Ends `pid` and everything below it: on Windows by the supervisor's tree killer, on Linux by walking the tree (there is no job object). No grace: the smoke ends what it ends outright. */
-export function endProgramTree(pid, platform) {
-  if (platform === 'linux') return endTreeLinux(pid, { list: () => listProcesses('linux', process.env, procIo) });
+export function endProgramTree(pid, platform, { started, child } = {}) {
+  if (platform === 'linux') return endTreeLinux(pid, { list: () => listProcesses('linux', process.env, procIo), started, child });
   return endTree(pid, { platform, grace: false });
 }
 
@@ -1503,7 +1503,7 @@ export function endProgramTree(pid, platform) {
  * A program that could not be started never exited: what the system said is kept as `result.startFailure` (`startFailureOf`), whether the start call threw or the child reported it, no check reads it as an
  * exit code, and the descriptor is closed and forgotten (a leaked one keeps the file locked).
  */
-export function startApp({ exe, args = [], cwd, env, outFile, fds }) {
+export function startApp({ exe, args = [], cwd, env, outFile, fds, held }) {
   const out = openSync(outFile, 'a');
   fds.add(out);
   const startedAt = Date.now();
@@ -1518,6 +1518,8 @@ export function startApp({ exe, args = [], cwd, env, outFile, fds }) {
     return { pid: undefined, result: failed(spawnError) };
   }
   const proc = { pid: child.pid, result: undefined };
+  // The handle is kept (by pid) so that the smoke ends this process through it, never by a number the system may have given to another.
+  held?.set(child.pid, child);
   child.on('exit', (code, signal) => {
     proc.result = { code, signal };
   });
@@ -1544,6 +1546,8 @@ export async function createWorld({ argv, env = process.env, appFolder }) {
   const ports = { [MAIN]: [free[0], free[1]], [READ_ONLY]: [free[2], free[3]], [IMPOSTOR]: [free[4], free[5]], [LEFTOVER]: [free[6], free[7]], [LEFTOVER_START]: [free[8], free[9]] };
   const apps = new Map();
   const outFds = new Set();
+  /** The handles of the apps this script started, by pid: it ends them through the handle (Linux), never by a number the system may have reused. */
+  const held = new Map();
   for (const signal of ['SIGINT', 'SIGBREAK', 'SIGTERM']) {
     process.on(signal, () => {
       interrupted = true;
@@ -1612,7 +1616,7 @@ export async function createWorld({ argv, env = process.env, appFolder }) {
       return run;
     },
     start(run) {
-      const proc = startApp({ exe: run.exe, cwd: SMOKE_DIR, env: runEnv(run), outFile: run.outFile, fds: outFds });
+      const proc = startApp({ exe: run.exe, cwd: SMOKE_DIR, env: runEnv(run), outFile: run.outFile, fds: outFds, held });
       run.live = proc.pid;
       return proc;
     },
@@ -1800,7 +1804,7 @@ export async function createWorld({ argv, env = process.env, appFolder }) {
   const keepStandin = (made) => {
     standin = made;
   };
-  return Object.assign(world, linuxWorld({ env, exitCode, version, appDir, appFolder, getStandin: () => standin, setStandin: keepStandin, apps, ports, outFds }));
+  return Object.assign(world, linuxWorld({ env, exitCode, version, appDir, appFolder, getStandin: () => standin, setStandin: keepStandin, apps, ports, outFds, held }));
 }
 
 /** The layout problems of the folder; a rule that throws (a folder that is not an app) is a problem too, in words. */
@@ -1817,7 +1821,7 @@ export function layoutProblemsOf(folder, version) {
  * processes, windows and the programs under the smoke's folder are read from /proc and the X server; the read-only copy is made with modes; the shell is killed with SIGKILL; a stand-in is
  * a program that records whether it was signalled or sent anything.
  */
-function linuxWorld({ env, exitCode, version, appDir, appFolder, getStandin, setStandin, apps, ports, outFds }) {
+function linuxWorld({ env, exitCode, version, appDir, appFolder, getStandin, setStandin, apps, ports, outFds, held }) {
   /** What undoes `makeTreeReadOnly`. */
   let restoreModes;
   /** The real path of the smoke's folder (a program's `exe` link is a real path; the checkout may be reached through a link). */
@@ -1834,7 +1838,7 @@ function linuxWorld({ env, exitCode, version, appDir, appFolder, getStandin, set
       if (cards !== 0) throw new Error(`make-fixture-cards exited ${cards}`);
       // What a crashed earlier run left: a copy made unwritable (rmSync would stop on it) and programs running from under the folder.
       makeTreeWritable(SMOKE_DIR);
-      for (const p of await linuxProcessesUnder({ folder: smokeReal() }).catch(() => [])) await endProgramTree(p.pid, 'linux').catch(() => undefined); // NOSONAR S9382: a few, one after the other
+      for (const p of await linuxProcessesUnder({ folder: smokeReal() }).catch(() => [])) await endProgramTree(p.pid, 'linux', { started: p.started }).catch(() => undefined); // NOSONAR S9382: a few, one after the other
       rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs });
       rmSync(LOGS_DIR, { recursive: true, force: true });
       return [];
@@ -1861,8 +1865,13 @@ function linuxWorld({ env, exitCode, version, appDir, appFolder, getStandin, set
     list: () => listProcesses('linux', env, procIo),
     pidAlive: (pid) => pidAliveLinux(pid),
     inspect: (pids, supervisor) => inspectLinux({ env, pids: [...new Set(pids)], supervisor }),
-    kill: (pid) => Promise.resolve(process.kill(pid, 'SIGKILL')),
-    endProcess: (pid) => endProgramTree(pid, 'linux'),
+    // Through the handle of the app this script started: a pid that is no longer that child's is signalled by nobody.
+    kill: (pid) => {
+      const child = held.get(pid);
+      if (child !== undefined && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      return Promise.resolve();
+    },
+    endProcess: (pid, started) => endProgramTree(pid, 'linux', { started, child: held.get(pid) }),
     async makeLongClip(run) {
       await makeLongClip(path.join(run.toolsDir, 'ffmpeg', 'bin', 'ffmpeg'), path.join(run.workDir, LONG_CLIP_NAME));
     },

@@ -17,8 +17,8 @@ import { nodeProgramOf, platformKey } from './tools-manifest.mjs';
  */
 export const SYSTEM_PROGRAMS = ['lsblk', 'blkid', 'mount', 'umount', 'blockdev', 'gphoto2'];
 
-/** Where the system keeps those programs, in the order a shell would look. */
-export const SYSTEM_PROGRAM_DIRS = ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'];
+/** Where the system keeps those programs, the usual folder first. Never /usr/local: a local user may be able to write there, and what is found first is linked into the app's PATH. */
+export const SYSTEM_PROGRAM_DIRS = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 
 /**
  * Links the system's programs of `names` into `folder`, which becomes the app's whole PATH (the image's own apt tools, ffmpeg and the Hugin tools among them, sit in /usr/bin: a PATH of the
@@ -74,20 +74,40 @@ export function makeTreeReadOnly(root, chmod = chmodSync) {
   };
 }
 
-/** Gives the owner the write bit back under `root`, whatever state a killed run left it in (a removal of a folder with no write bit fails). Does nothing when `root` is not there. */
+/**
+ * Gives the owner back the right to read, write and search every folder under `root` and the write bit of every file (links are left alone), whatever state a killed run left it in: a folder
+ * with no write bit cannot be emptied, and one with no read bit cannot be listed, so each folder is opened up BEFORE it is read. Does nothing when `root` is not there.
+ */
 export function makeTreeWritable(root, chmod = chmodSync) {
   if (!existsSync(root)) return;
-  for (const [file, mode] of entriesUnder(root)) chmod(file, mode | 0o200);
+  const walk = (folder) => {
+    chmod(folder, statSync(folder).mode | 0o700);
+    for (const item of readdirSync(folder, { withFileTypes: true })) {
+      if (item.isSymbolicLink()) continue;
+      const full = path.join(folder, item.name);
+      if (item.isDirectory()) walk(full);
+      else chmod(full, lstatSync(full).mode | 0o200);
+    }
+  };
+  walk(root);
 }
 
 /**
  * Ends the tree of `pid` with SIGKILL, deepest first (there is no job object on Linux: a tree is walked). Only processes PROVEN to be below `pid` are ended (`pidsToEnd`); one that
- * is already gone is not an error. `list()` is the process listing (`listProcesses`).
+ * is already gone is not an error. `list()` is the process listing (`listProcesses`). A pid is reused by the system, so the root is not signalled on its number alone: a process the
+ * smoke HOLDS (`child`, the handle it started) is ended through its handle, and only while the handle says it has not ended; any other must still have the start time the smoke recorded for it
+ * (`started`, from an earlier listing), and a process whose start time is another one is a stranger that took the number: nothing is signalled. A call with neither is refused.
  */
-export async function endTreeLinux(pid, { list, kill = process.kill }) {
-  for (const one of pidsToEnd(await list(), pid)) {
+export async function endTreeLinux(pid, { list, kill = process.kill, started, child }) {
+  const held = child?.pid === pid;
+  if (!held && started === undefined) throw new Error(`endTreeLinux needs the start time of a process it does not hold (pid ${pid})`);
+  if (held && (child.exitCode !== null || child.signalCode !== null)) return;
+  const listed = await list();
+  if (!held && listed.find((p) => p.pid === pid)?.started !== started) return;
+  for (const one of pidsToEnd(listed, pid)) {
     try {
-      kill(one, 'SIGKILL');
+      if (held && one === pid) child.kill('SIGKILL');
+      else kill(one, 'SIGKILL');
     } catch {
       // Already gone.
     }

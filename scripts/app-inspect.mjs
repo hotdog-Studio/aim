@@ -14,6 +14,7 @@ import { readFile, readdir, readlink } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { promisify } from 'node:util';
+import { parseProcStat } from './preflight-native.mjs';
 import { systemTool } from './start.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -376,10 +377,11 @@ export async function linuxProcessesUnder({ folder, io = linuxIo }) {
   const found = await Promise.all(
     names.map(async (name) => {
       try {
-        const [exe, status] = await Promise.all([io.readlink(`/proc/${name}/exe`), io.readFile(`/proc/${name}/status`)]);
+        const [exe, status, stat] = await Promise.all([io.readlink(`/proc/${name}/exe`), io.readFile(`/proc/${name}/status`), io.readFile(`/proc/${name}/stat`)]);
         const parsed = parseProcStatus(status);
         const program = exe.replace(/ \(deleted\)$/, '');
-        return program.startsWith(prefix) && parsed.state !== 'Z' ? [{ pid: Number(name), name: parsed.name, path: program }] : [];
+        // `started` is the creation time (clock ticks since boot): what a later signal compares, so that a pid the system gave to another process is not ended.
+        return program.startsWith(prefix) && parsed.state !== 'Z' ? [{ pid: Number(name), name: parsed.name, path: program, started: parseProcStat(stat)?.started }] : [];
       } catch {
         return [];
       }

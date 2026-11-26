@@ -1,7 +1,7 @@
 // The pieces of the app smoke's Linux world (scripts/app-linux.mjs, Task 232): the PATH it gives the app, the read-only copy, the end of a tree, liveness, the layout rule, the stand-in.
 // Everything that can be run on every machine is run with its seams; the real file modes, the real signals and the real stand-in are Linux-only cases.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
@@ -22,8 +22,8 @@ describe('the programs of the system', () => {
     assert.deepEqual(SYSTEM_PROGRAMS.toSorted(), [...new Set(fromTable)].toSorted());
   });
 
-  it('are looked for in the system\'s own folders, the local ones first', () => {
-    assert.deepEqual(SYSTEM_PROGRAM_DIRS, ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin']);
+  it('are looked for in the system\'s own folders only, the usual one first and never /usr/local (a folder a local user may be able to write)', () => {
+    assert.deepEqual(SYSTEM_PROGRAM_DIRS, ['/usr/bin', '/bin', '/usr/sbin', '/sbin']);
   });
 });
 
@@ -37,6 +37,13 @@ describe('linkSystemPrograms', () => {
     assert.deepEqual(links, [['/usr/bin/lsblk', '/w/path/main/lsblk'], ['/usr/sbin/blkid', '/w/path/main/blkid'], ['/usr/bin/mount', '/w/path/main/mount']]);
     assert.deepEqual(result.missing, ['gphoto2']);
     assert.deepEqual(result.linked.map((p) => p.name), ['lsblk', 'blkid', 'mount']);
+  });
+
+  it('never links a program that is only in /usr/local: that folder may be writable by a local user', () => {
+    const present = new Set(['/usr/local/bin/lsblk', '/usr/local/sbin/mount', '/usr/bin/blkid']);
+    const result = linkSystemPrograms({ folder: '/p', names: ['lsblk', 'mount', 'blkid'], exists: (file) => present.has(file), link: () => undefined, make: () => undefined });
+    assert.deepEqual(result.linked.map((p) => p.target), ['/usr/bin/blkid']);
+    assert.deepEqual(result.missing, ['lsblk', 'mount']);
   });
 
   it('says in one line what the PATH is, what it links, and what the app therefore misses', () => {
@@ -62,6 +69,38 @@ describe('the read-only copy, by modes', () => {
       restore();
       assert.deepEqual(calls.map(([file]) => file).toSorted(), files.toSorted());
       for (const [file, mode] of calls) assert.equal(mode, statSync(file).mode & 0o7777, `the mode of ${file} is not what it was`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('opens up a folder (read, write, search) before it reads it and the write bit of each file, and never touches a link', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'aim-linux-open-'));
+    try {
+      mkdirSync(path.join(root, 'deep'));
+      writeFileSync(path.join(root, 'deep', 'x'), 'x');
+      const calls = [];
+      makeTreeWritable(root, (file, mode) => calls.push([path.relative(root, file), mode]));
+      const folders = calls.filter(([file]) => file === '' || file === 'deep');
+      assert.equal(folders.length, 2);
+      for (const [, mode] of folders) assert.equal(mode & 0o700, 0o700);
+      assert.equal(calls.find(([file]) => file === path.join('deep', 'x'))[1] & 0o200, 0o200);
+      assert.ok(calls.findIndex(([file]) => file === 'deep') < calls.findIndex(([file]) => file === path.join('deep', 'x')), 'a folder is opened before what is in it');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('opens a folder that has no read, write or search bit left, so that the tree can be listed and removed (Linux only: real modes of a real folder)', { skip: process.platform !== 'linux' && 'Linux only: the real mode bits of a real folder' }, () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'aim-linux-closed-'));
+    try {
+      mkdirSync(path.join(root, 'closed', 'inner'), { recursive: true });
+      writeFileSync(path.join(root, 'closed', 'inner', 'x'), 'x');
+      chmodSync(path.join(root, 'closed', 'inner'), 0o000);
+      chmodSync(path.join(root, 'closed'), 0o000);
+      makeTreeWritable(root);
+      assert.equal(statSync(path.join(root, 'closed')).mode & 0o700, 0o700);
+      rmSync(root, { recursive: true });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -124,19 +163,48 @@ describe('endTreeLinux', () => {
     { pid: 13, ppid: 10, started: '90', name: 'stranger', state: 'S' },
     { pid: 20, ppid: 1, started: '200', name: 'other', state: 'S' },
   ];
+  /** A child handle as Node's `ChildProcess` shows it: its pid, whether it ended (`exitCode`, `signalCode`) and `kill`. */
+  const handle = (pid, over = {}) => {
+    const signals = [];
+    return { pid, exitCode: null, signalCode: null, kill: (signal) => signals.push(signal), signals, ...over };
+  };
 
-  it('ends the tree below the pid with SIGKILL, deepest first, and a process that began before its parent is no part of it', async () => {
+  it('ends the tree below the pid with SIGKILL, deepest first, once the process is the one recorded, and a process that began before its parent is no part of it', async () => {
     const kills = [];
-    await endTreeLinux(10, { list: () => Promise.resolve(listing), kill: (pid, signal) => kills.push([pid, signal]) });
+    await endTreeLinux(10, { list: () => Promise.resolve(listing), kill: (pid, signal) => kills.push([pid, signal]), started: '100' });
     assert.deepEqual(kills, [[12, 'SIGKILL'], [11, 'SIGKILL'], [10, 'SIGKILL']]);
   });
 
-  it('ends nothing for a pid that is not listed, and goes on when a process is already gone', async () => {
+  it('signals nothing when the pid now belongs to another process (its start time is not the recorded one: a pid is reused), and nothing for a pid that is not listed', async () => {
     const kills = [];
-    await endTreeLinux(99, { list: () => Promise.resolve(listing), kill: (pid) => kills.push(pid) });
+    await endTreeLinux(10, { list: () => Promise.resolve(listing), kill: (pid) => kills.push(pid), started: '99' });
+    await endTreeLinux(99, { list: () => Promise.resolve(listing), kill: (pid) => kills.push(pid), started: '1' });
     assert.deepEqual(kills, []);
+  });
+
+  it('refuses to signal a process it neither holds nor has a recorded start time of', async () => {
+    await assert.rejects(endTreeLinux(10, { list: () => Promise.resolve(listing), kill: () => assert.fail('signalled') }), /start time of a process it does not hold/);
+  });
+
+  it('ends a process it holds through its handle, and the tree below it by pid; a handle that has ended is not signalled and neither is its pid', async () => {
+    const kills = [];
+    const held = handle(10);
+    await endTreeLinux(10, { list: () => Promise.resolve(listing), kill: (pid) => kills.push(pid), child: held });
+    assert.deepEqual(kills, [12, 11]);
+    assert.deepEqual(held.signals, ['SIGKILL']);
+    const gone = handle(10, { exitCode: 0 });
+    kills.length = 0;
+    await endTreeLinux(10, { list: () => Promise.resolve(listing), kill: (pid) => kills.push(pid), child: gone });
+    assert.deepEqual(kills, []);
+    assert.deepEqual(gone.signals, []);
+    const killed = handle(10, { signalCode: 'SIGKILL' });
+    await endTreeLinux(10, { list: () => Promise.resolve(listing), kill: (pid) => kills.push(pid), child: killed });
+    assert.deepEqual(kills.concat(killed.signals), []);
+  });
+
+  it('goes on when a process is already gone', async () => {
     const seen = [];
-    await endTreeLinux(10, { list: () => Promise.resolve(listing), kill: (pid) => { seen.push(pid); throw Object.assign(new Error('gone'), { code: 'ESRCH' }); } });
+    await endTreeLinux(10, { list: () => Promise.resolve(listing), kill: (pid) => { seen.push(pid); throw Object.assign(new Error('gone'), { code: 'ESRCH' }); }, started: '100' });
     assert.deepEqual(seen, [12, 11, 10]);
   });
 });

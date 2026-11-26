@@ -253,6 +253,8 @@ function shellFile(run, over = {}) {
  */
 function fakeLinuxWorld(fail = {}) {
   const calls = [];
+  /** What `endProcess` was given: the pid and the start time the smoke recorded for it. */
+  const endedWith = [];
   const logLines = [];
   const procs = [{ pid: OWN, ppid: 0, name: 'node', started: '0', state: 'S' }];
   let clock = 0;
@@ -398,8 +400,8 @@ function fakeLinuxWorld(fail = {}) {
     makeReadOnly: () => { calls.push('read-only'); },
     manifest: () => Promise.resolve(new Map([['x', '1:1']])),
     restoreWritable: () => { calls.push('writable'); },
-    leftovers: () => Promise.resolve(procs.filter((p) => p.pid >= 100).map((p) => ({ pid: p.pid, name: p.name, path: p.name }))),
-    endProcess: (pid) => { calls.push(`end ${pid}`); remove([pid]); return Promise.resolve(); },
+    leftovers: () => Promise.resolve([...procs.filter((p) => p.pid >= 100).map((p) => ({ pid: p.pid, name: p.name, path: p.name, started: p.started })), ...(calls.some((c) => c.startsWith('start ')) ? (fail.stray ?? []) : [])]),
+    endProcess: (pid, started) => { calls.push(`end ${pid}`); endedWith.push([pid, started]); remove([pid]); return Promise.resolve(); },
     showLog: (run) => { calls.push(`show ${run.name}`); },
     keepLogs: () => { calls.push('keep'); },
     cleanup: () => { calls.push('cleanup'); },
@@ -411,7 +413,7 @@ function fakeLinuxWorld(fail = {}) {
     if (run.name === 'main' && stopping !== undefined) mainOutput += `${PREVIOUS_RUN_WAITING_LINE}\n${previousRunStoppedLine(6400)}\n`;
     return originalStart(run);
   };
-  return { world, calls, logLines };
+  return { world, calls, logLines, endedWith };
 }
 
 describe('runApp on Linux', () => {
@@ -438,6 +440,12 @@ describe('runApp on Linux', () => {
     assert.match(log, /the app stepped around the stand-in/);
     assert.match(log, /the window shows the failed page that names the port and no program/);
     assert.match(logLines.at(-1), /^preflight:app PASSED in [\d.]+ min$/);
+  });
+
+  it('ends a program left running under the smoke folder with the start time it was listed with, so that a pid the system gave to another process is not signalled', async () => {
+    const { world, endedWith } = fakeLinuxWorld({ stray: [{ pid: 4000, name: 'x', path: '/w/dist/desktop-smoke/x', started: '9' }] });
+    assert.equal(await runApp(world), 1);
+    assert.ok(endedWith.some(([pid, started]) => pid === 4000 && started === '9'), JSON.stringify(endedWith));
   });
 
   it('is red before anything starts when the folder it was given is not the Linux app', async () => {

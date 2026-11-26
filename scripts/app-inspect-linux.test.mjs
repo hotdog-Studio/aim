@@ -244,16 +244,21 @@ describe('inspectLinux', () => {
 });
 
 describe('linuxProcessesUnder', () => {
+  /** The text of /proc/<pid>/stat: the name may hold spaces and parentheses, and the creation time is the 22nd field. */
+  const stat = (pid, state, started) => `${pid} (a b) ${state} 1 ${pid} ${pid} 0 -1 4194560 100 0 0 0 1 1 0 0 20 0 1 0 ${started} 1000 100 18446744073709551615`;
   const io = fakeIo({
     dirs: { '/proc': ['1', '7', '8', '9', 'self', 'cpuinfo'] },
     links: { '/proc/1/exe': '/w/dist/desktop-smoke/app/aim', '/proc/7/exe': '/w/dist/desktop-smoke-other/x', '/proc/8/exe': '/w/dist/desktop-smoke/app/node (deleted)', '/proc/9/exe': '/w/dist/desktop-smoke/app/aim' },
-    files: { '/proc/1/status': 'Name:\taim\nState:\tS (sleeping)\n', '/proc/7/status': 'Name:\tx\nState:\tS (sleeping)\n', '/proc/8/status': 'Name:\tnode\nState:\tR (running)\n', '/proc/9/status': 'Name:\taim\nState:\tZ (zombie)\n' },
+    files: {
+      '/proc/1/status': 'Name:\taim\nState:\tS (sleeping)\n', '/proc/7/status': 'Name:\tx\nState:\tS (sleeping)\n', '/proc/8/status': 'Name:\tnode\nState:\tR (running)\n', '/proc/9/status': 'Name:\taim\nState:\tZ (zombie)\n',
+      '/proc/1/stat': stat(1, 'S', 4242), '/proc/7/stat': stat(7, 'S', 1), '/proc/8/stat': stat(8, 'R', 777), '/proc/9/stat': stat(9, 'Z', 5),
+    },
   });
 
   it('lists the programs whose exe link lies under the folder (a folder with the same start is not under it), a replaced program too, and no zombie', async () => {
     assert.deepEqual(await linuxProcessesUnder({ folder: '/w/dist/desktop-smoke', io }), [
-      { pid: 1, name: 'aim', path: '/w/dist/desktop-smoke/app/aim' },
-      { pid: 8, name: 'node', path: '/w/dist/desktop-smoke/app/node' },
+      { pid: 1, name: 'aim', path: '/w/dist/desktop-smoke/app/aim', started: '4242' },
+      { pid: 8, name: 'node', path: '/w/dist/desktop-smoke/app/node', started: '777' },
     ]);
   });
 
