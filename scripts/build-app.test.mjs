@@ -1547,6 +1547,23 @@ describe('the write bits of the group and of others in a Linux build folder', ()
   });
 });
 
+describe('an entry the build may not change', () => {
+  it('ends the clearing with a sentence that names the entry and its mode, not a bare error number, and keeps the error as its cause', () => {
+    const entries = new Map([['/f', { mode: 0o40755 }], ['/f/shared.bin', { mode: 0o100664 }]]);
+    const at = (file) => entries.get(file.replaceAll('\\', '/'));
+    const lstat = (file) => ({ mode: at(file).mode, isSymbolicLink: () => false, isDirectory: () => file.replaceAll('\\', '/') === '/f' });
+    const refused = Object.assign(new Error("EPERM: operation not permitted, chmod '/f/shared.bin'"), { code: 'EPERM' });
+    const chmod = () => {
+      throw refused;
+    };
+    assert.throws(
+      () => clearGroupOtherWrite('/f', { lstat, readdir: () => ['shared.bin'], chmod }),
+      (error) => error.message.includes('a Linux build folder may not hold an entry its group or others can write, and the build may not change') && error.message.includes('shared.bin (mode 664)')
+        && error.message.includes('EPERM: operation not permitted') && error.cause === refused,
+    );
+  });
+});
+
 describe('the last step of a Linux build', () => {
   const linuxBuild = (extra = {}) => buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, modes: true, ...extra });
 

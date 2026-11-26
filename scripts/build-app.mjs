@@ -98,10 +98,22 @@ export function findGroupOtherWritable(dir, { lstat = lstatSync, readdir = (d) =
 /**
  * Takes the write bits of the group and of others off everything under `dir` (the folder too; every other bit stays, the execute bits included), and answers how many entries it changed. Links are skipped, so nothing
  * outside the folder is ever touched. A Linux build folder holds nothing its group or others may write whatever wrote it: Next's bundler (Turbopack) writes its output with the fixed mode 0664, whatever the umask.
+ *
+ * A tool's file that `copyTools` hard-linked from the fetched folder (where the volume allows) is the same inode as the fetched copy, so clearing its two bits here clears them in the fetched copy too. That is
+ * acceptable, and checked: the fetch's own unpackers give every member 0644 or 0755 (scripts/tools-unpack.mjs `modeOf`, applied with a chmod after the move) and a zip's members 0755 or the process's default mode
+ * (scripts/tools-zip.mjs), so under the usual umask 022 the fetched file has no such bit and the change touches nothing, and under umask 002 it only makes the fetched file what the fetch meant it to be. Only these two
+ * bits ever change, and a file the build may not change (not its own) stops the build with a sentence that names it.
  */
 export function clearGroupOtherWrite(dir, { lstat = lstatSync, readdir = (d) => readdirSync(d), chmod = chmodSync } = {}) {
   const found = findGroupOtherWritable(dir, { lstat, readdir });
-  for (const { path: entry, mode } of found) chmod(entry, mode & ~0o022);
+  for (const { path: entry, mode } of found) {
+    try {
+      chmod(entry, mode & ~0o022);
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      throw new Error(`a Linux build folder may not hold an entry its group or others can write, and the build may not change ${entry} (mode ${mode.toString(8)}): ${why}`, { cause: error });
+    }
+  }
   return found.length;
 }
 
