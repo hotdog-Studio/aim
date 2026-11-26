@@ -74,7 +74,7 @@ function fakeDocker(overrides = {}) {
 }
 
 /** The host's file operations as a recorder. */
-function fakeFiles({ hash = HASH, present = true } = {}) {
+function fakeFiles({ hash = HASH } = {}) {
   const log = [];
   return {
     log,
@@ -84,7 +84,6 @@ function fakeFiles({ hash = HASH, present = true } = {}) {
     },
     remove: (folder) => log.push(`remove ${folder}`),
     size: () => 123_456_789,
-    isFile: () => present,
     sha256: () => Promise.resolve(hash),
     copyTo: (file, folder) => {
       log.push(`copy ${path.basename(file)} to ${folder}`);
@@ -620,20 +619,6 @@ describe('--smoke: the app smoke alone, on a package that exists', () => {
     assert.ok(control.options.timeoutMs > 0);
   });
 
-  it('refuses a file that is missing, and one that is not a .deb, before any docker command', async () => {
-    const missing = fakeDocker();
-    const gone = await runAlone(missing, { files: fakeFiles({ present: false }) });
-    assert.equal(gone.ok, false);
-    assert.deepEqual(missing.kinds(), []);
-    assert.ok(gone.lines.some((line) => line.startsWith('preflight:deb: FAIL  --smoke names a file that exists: ') && line.endsWith(`${DEB} is not a file`)), gone.lines.join('\n'));
-    assert.match(gone.lines.at(-1), /^preflight:deb FAILED \(the app smoke alone, on .*; 1 requirement\(s\) not met: --smoke names a file that exists\)$/);
-    const wrong = fakeDocker();
-    const other = await runAlone(wrong, { smokeFile: path.join(path.sep, 'packages', 'aim.rpm') });
-    assert.equal(other.ok, false);
-    assert.deepEqual(wrong.kinds(), []);
-    assert.match(other.lines.join('\n'), /FAIL {2}--smoke names a Debian package: .*aim\.rpm does not end in \.deb/);
-  });
-
   it('refuses a file that dpkg-deb cannot read, a package that is not aim, and another version of the tree: its container is removed and the smoke does not run', async () => {
     const cases = [
       [() => ({ code: 2, output: 'dpkg-deb: error: aim.deb is not a Debian format archive\n', timedOut: false, sourceCode: 0 }), /FAIL {2}the file is the Debian package aim of this tree's version: it is not a Debian package that dpkg-deb can read \(dpkg-deb -f ended with 2: dpkg-deb: error: aim\.deb is not a Debian format archive\)/],
@@ -657,16 +642,12 @@ describe('--smoke: the app smoke alone, on a package that exists', () => {
     assert.match(result.lines.at(-1), /^preflight:deb FAILED \(the app smoke alone, on .*; 1 requirement\(s\) not met: the app smoke \(preflight:app\) on the unpacked package\)$/);
   });
 
-  it('a lane image that is not here, and a version that is not MAJOR.MINOR.PATCH, start nothing and say why', async () => {
+  it('a lane image that is not here starts nothing and says why', async () => {
     const docker = fakeDocker();
     const noImage = await runAlone(docker, { ensureImage: () => { throw new Error('the lane image aim-lane-test:0123456789ab is not on this machine, and this command builds nothing and pulls nothing: make it with `corepack pnpm preflight:lane`'); } });
     assert.equal(noImage.ok, false);
     assert.deepEqual(docker.kinds(), []);
     assert.match(noImage.lines.join('\n'), /FAIL {2}the stage ran to its end: the lane image aim-lane-test:0123456789ab is not on this machine/);
-    const badVersion = fakeDocker();
-    const refused = await runAlone(badVersion, { version: '1.19' });
-    assert.equal(refused.ok, false);
-    assert.deepEqual(badVersion.kinds(), []);
   });
 
   it('runs on a lane image of any architecture (the arm64 lane calls it) and says which it is', async () => {
@@ -744,7 +725,7 @@ describe('names, labels and commands', () => {
     const text = readFileSync(path.join(ROOT, 'scripts', 'preflight-deb.mjs'), 'utf8');
     assert.match(text, /removeOnSignal\(\{ proc: process, remove: removeAllSync, exit: \(code\) => process\.exit\(code\) \}\);/);
     assert.match(text, /for \(const name of allNames\) runSync\('docker', dockerCommands\.remove\(name\), \{ stdio: 'ignore' \}\);/);
-    assert.match(text, /const allNames = smoke === undefined \? \[names\.build, names\.smoke, \.\.\.DISTROS\.map\(\(distro\) => names\.install\(distro\.image\)\)\] : \[names\.smoke\];/);
+    assert.match(text, /const allNames = \[names\.build, names\.smoke, \.\.\.DISTROS\.map\(\(distro\) => names\.install\(distro\.image\)\)\];/);
     assert.match(text, /\.finally\(removeAllSync\)/);
     assert.ok(text.indexOf('removeOnSignal(') < text.indexOf('const stage = smoke === undefined'), 'the handlers are in place before the first container can exist');
     assert.match(text, /if \(process\.argv\[1\] && import\.meta\.url === pathToFileURL\(process\.argv\[1\]\)\.href\) main\(\);/);
@@ -858,15 +839,36 @@ describe('the stage\'s inputs, from the checkout itself', { skip: !existsSync(pa
   });
 
   it('read --smoke=<file> as an absolute path, name only the smoke container for the clean-up on a signal, and refuse --smoke with --out, an empty --smoke and --smoke given twice', () => {
-    const smoke = stageInputs({ root: ROOT, runSync, argv: ['--smoke=' + path.join('some', 'aim_1.19.0_amd64.deb')], env: {} });
+    const smoke = stageInputs({ root: ROOT, runSync, argv: ['--smoke=' + path.join('some', 'aim_1.19.0_amd64.deb')], env: {}, isFile: () => true });
     assert.equal(smoke.smoke, path.resolve('some', 'aim_1.19.0_amd64.deb'));
     assert.equal(smoke.out, undefined);
     assert.deepEqual(smoke.allNames, [`aim-deb-smoke-${smoke.id}`], 'the one container this mode can make');
     assert.equal(stageInputs({ root: ROOT, runSync, argv: [], env: {} }).smoke, undefined);
-    assert.throws(() => stageInputs({ root: ROOT, runSync, argv: ['--smoke=a.deb', '--out=x'], env: {} }), /--smoke runs only the app smoke on a package that exists and copies nothing out: it cannot be given with --out/);
+    assert.throws(() => stageInputs({ root: ROOT, runSync, argv: ['--smoke=a.deb', '--out=x'], env: {}, isFile: () => true }), /--smoke runs only the app smoke on a package that exists and copies nothing out: it cannot be given with --out/);
     assert.throws(() => stageInputs({ root: ROOT, runSync, argv: ['--out=x', '--smoke=a.deb'], env: {} }), /cannot be given with --out/);
     assert.throws(() => stageInputs({ root: ROOT, runSync, argv: ['--smoke='], env: {} }), /--smoke needs the path of a \.deb file: --smoke=<file>/);
     assert.throws(() => stageInputs({ root: ROOT, runSync, argv: ['--smoke=a.deb', '--smoke=b.deb'], env: {} }), /--smoke is given twice/);
+  });
+
+  it('refuse --smoke for a file that is missing, a name that is no .deb and a tree whose version is no release version, each as a sentence (main ends with exit 2), before any container', () => {
+    const argv = ['--smoke=' + path.join('some', 'aim_1.19.0_amd64.deb')];
+    assert.throws(() => stageInputs({ root: ROOT, runSync, argv, env: {}, isFile: () => false }), /--smoke names a file that exists: .*aim_1\.19\.0_amd64\.deb is not a file; usage: /);
+    assert.throws(() => stageInputs({ root: ROOT, runSync, argv: ['--smoke=' + path.join('some', 'aim.rpm')], env: {}, isFile: () => true }), /--smoke names a Debian package: .*aim\.rpm does not end in \.deb; usage: /);
+    const oddVersion = (command, args, options) => (command === 'git' && args[0] === 'show' && args[1].endsWith(':package.json') ? { status: 0, stdout: '{"version":"1.19"}' } : runSync(command, args, options));
+    assert.throws(() => stageInputs({ root: ROOT, runSync: oddVersion, argv, env: {}, isFile: () => true }), /the release's version is MAJOR\.MINOR\.PATCH: "1\.19" \(from the tested tree's package\.json\) is not; usage: /);
+    assert.equal(stageInputs({ root: ROOT, runSync, argv, env: {}, isFile: () => true }).version, JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version);
+  });
+
+  it('needs, for --smoke, neither the install script nor a Node entry of the tools manifest: a tree without them still runs it (the whole stage still does)', () => {
+    const without = (command, args, options) => (command === 'git' && args[0] === 'show' && args[1].endsWith(':scripts/deb-install-test.sh') ? { status: 128, stdout: '', stderr: 'fatal: path does not exist' } : runSync(command, args, options));
+    const bare = { platforms: { 'linux-x64': { tools: {} } } };
+    const argv = ['--smoke=' + path.join('some', 'aim_1.19.0_amd64.deb')];
+    const got = stageInputs({ root: ROOT, runSync: without, argv, env: {}, manifest: bare, isFile: () => true });
+    assert.equal(got.installScript, undefined);
+    assert.equal(got.nodeVersion, undefined);
+    assert.match(got.smoke, /aim_1\.19\.0_amd64\.deb$/);
+    assert.throws(() => stageInputs({ root: ROOT, runSync: without, argv: [], env: {}, manifest: bare }), /deb-install-test\.sh failed|has no Node for linux-x64/);
+    assert.throws(() => stageInputs({ root: ROOT, runSync, argv: [], env: {}, manifest: bare }), /has no Node for linux-x64/);
   });
 
   it('say what is wrong in a sentence: a file the tree lacks, a manifest with no Node for linux-x64, an unknown argument', () => {
@@ -908,6 +910,23 @@ describe('the host side of the stage, run for real', () => {
     for (const argv of commands) {
       const done = await exec({ argv: [process.execPath, '-e', echo, ...argv], timeoutMs: 30_000 });
       assert.deepEqual(JSON.parse(done.output), argv);
+    }
+  });
+
+  it('ends the command itself with exit 2 and a sentence, starting nothing, for --smoke=<a path that does not exist>, a name that is no .deb and --smoke with --out', async () => {
+    const { start } = runner(ROOT, process.env);
+    const exec = realExec({ start, write: () => undefined });
+    const script = path.join(ROOT, 'scripts', 'preflight-deb.mjs');
+    const missing = path.join(tmpdir(), 'aim-deb-no-such-folder', 'aim_1.19.0_amd64.deb');
+    for (const [argv, sentence] of [
+      [['--smoke=' + missing], /--smoke names a file that exists: .*aim_1\.19\.0_amd64\.deb is not a file/],
+      [[ '--smoke=' + path.join(ROOT, 'LICENSE')], /--smoke names a Debian package: .*LICENSE does not end in \.deb/],
+      [['--smoke=' + missing, '--out=x'], /cannot be given with --out/],
+    ]) {
+      const done = await exec({ argv: [process.execPath, script, ...argv], timeoutMs: 120_000, quiet: true });
+      assert.equal(done.code, 2, done.output);
+      assert.match(done.output, sentence);
+      assert.ok(!done.output.includes('preflight:deb:'), 'no step of the stage was started');
     }
   });
 

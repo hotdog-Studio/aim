@@ -250,37 +250,24 @@ function stageKit({ exec, id, log, files, limits, clock }) {
 
 /**
  * The app smoke alone (`--smoke=<file>`): runs ONLY the smoke step on a package that already exists, with no build, no read-back, no install tests, no pull and no network. The lane image must be on this machine
- * (`ensureImage` throws when it is not) and the file must be a Debian package named aim of the tested tree's version (read with `dpkg-deb -f` inside the container). The file is the caller's: it is read, and never
- * copied, changed or removed. Its verdict line names itself as the smoke alone. It runs on a lane image of any architecture, which it says.
+ * (`ensureImage` throws when it is not) and the file must be a Debian package named aim of the tested tree's version (read with `dpkg-deb -f` inside the container). The arguments (that the file exists and is
+ * named `.deb`, that the version is a release's) were judged before, by `stageInputs`, which ends the command with exit 2. The file is the caller's: it is read, and never copied, changed or removed. Its verdict line names itself as the smoke alone. It runs on a lane image of any architecture, which it says.
  */
 export async function runSmokeAlone({ exec, ensureImage, tree, profile = PROFILE, version, id, label, smokeFile, log, files, limits = LIMITS, clock = () => Date.now() }) {
   const { printed, say, names, made, problems, docker, timed, requirement, removeNow, removeAll } = stageKit({ exec, id, log, files, limits, clock });
-  const refusal = aloneRefusal({ smokeFile, version, files });
-  if (refusal !== undefined) {
-    requirement(refusal.text, false, refusal.detail);
-  } else {
-    try {
-      const tag = await ensureImage();
-      const { value: arch, took: checked } = await timed(() => docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true }));
-      say(`preflight:deb: the lane image ${tag} is for ${arch.output.trim() || 'an unknown architecture'} (took ${checked})`);
-      say(`preflight:deb: the app smoke alone, on ${smokeFile}: no build, no read-back, no install tests, no pull and no network (the lane image ${tag} is on this machine)`);
-      await smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file: smokeFile, profile, expectVersion: version });
-    } catch (error) {
-      requirement('the stage ran to its end', false, error instanceof Error ? error.message : String(error));
-    } finally {
-      await removeAll();
-    }
+  try {
+    const tag = await ensureImage();
+    const { value: arch, took: checked } = await timed(() => docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true }));
+    say(`preflight:deb: the lane image ${tag} is for ${arch.output.trim() || 'an unknown architecture'} (took ${checked})`);
+    say(`preflight:deb: the app smoke alone, on ${smokeFile}: no build, no read-back, no install tests, no pull and no network (the lane image ${tag} is on this machine)`);
+    await smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file: smokeFile, profile, expectVersion: version });
+  } catch (error) {
+    requirement('the stage ran to its end', false, error instanceof Error ? error.message : String(error));
+  } finally {
+    await removeAll();
   }
   for (const line of verdict(problems, smokeFile)) say(line);
   return { ok: problems.length === 0, lines: printed };
-}
-
-/** What stops the smoke alone before any container: a version that is not the release's form, a path that is not a file, a name that does not end in `.deb`. `{ text, detail }` of the requirement, or undefined. */
-function aloneRefusal({ smokeFile, version, files }) {
-  if (!files.isFile(smokeFile)) return { text: '--smoke names a file that exists', detail: `${smokeFile} is not a file` };
-  if (!smokeFile.endsWith('.deb')) return { text: '--smoke names a Debian package', detail: `${smokeFile} does not end in .deb` };
-  if (!isReleaseVersion(version)) return { text: 'the release\'s version is MAJOR.MINOR.PATCH', detail: JSON.stringify(version) + ' (from the tested tree\'s package.json) is not: no container was started' };
-  return undefined;
 }
 
 /**
@@ -614,8 +601,8 @@ function feed(child, stdin, start) {
 /** What the command line says. */
 const USAGE = 'usage: corepack pnpm preflight:deb [--out=<folder>]   or, on a package that exists, only its app smoke: corepack pnpm preflight:deb --smoke=<a .deb file>';
 
-/** The command line: `--out=<folder>` or `--smoke=<file>`, never both and never one twice; `smoke` is made an absolute path (the package is read from where the caller stands). Throws a sentence. */
-export function parseArguments(argv) {
+/** The command line: `--out=<folder>` or `--smoke=<file>`, never both and never one twice; `smoke` is made an absolute path (the package is read from where the caller stands) and must be an existing file named `.deb` (`isFile` says). Throws a sentence: the command ends with exit 2. */
+export function parseArguments(argv, isFile) {
   const unknown = argv.find((arg) => !arg.startsWith('--out=') && !arg.startsWith('--smoke='));
   if (unknown !== undefined) throw new Error(`unknown argument '${unknown}'; ${USAGE}`);
   const out = argv.find((arg) => arg.startsWith('--out='))?.slice('--out='.length);
@@ -625,7 +612,10 @@ export function parseArguments(argv) {
   const given = smokes[0].slice('--smoke='.length);
   if (given === '') throw new Error(`--smoke needs the path of a .deb file: --smoke=<file>; ${USAGE}`);
   if (out !== undefined) throw new Error(`--smoke runs only the app smoke on a package that exists and copies nothing out: it cannot be given with --out; ${USAGE}`);
-  return { out: undefined, smoke: path.resolve(given) };
+  const smoke = path.resolve(given);
+  if (!isFile(smoke)) throw new Error(`--smoke names a file that exists: ${smoke} is not a file; ${USAGE}`);
+  if (!smoke.endsWith('.deb')) throw new Error(`--smoke names a Debian package: ${smoke} does not end in .deb; ${USAGE}`);
+  return { out: undefined, smoke };
 }
 
 /**
@@ -634,8 +624,8 @@ export function parseArguments(argv) {
  * its `tools`), the `--out` folder, a random id, the names of every container the run can make and the gate's label. A function of its own so that a test runs it on the real repository, without docker.
  * `runSync` is scripts/run.mjs's.
  */
-export function stageInputs({ root = ROOT, runSync, argv = [], env = {}, manifest = loadManifest(), randomId = () => randomBytes(4).toString('hex') }) {
-  const { out, smoke } = parseArguments(argv);
+export function stageInputs({ root = ROOT, runSync, argv = [], env = {}, manifest = undefined, randomId = () => randomBytes(4).toString('hex'), isFile = (file) => realFiles.isFile(file) }) {
+  const { out, smoke } = parseArguments(argv, isFile);
   const tree = workingTree(runSync, root);
   const readTreeFile = (at, file) => {
     const shown = runSync('git', ['show', `${at}:${file}`]);
@@ -643,13 +633,18 @@ export function stageInputs({ root = ROOT, runSync, argv = [], env = {}, manifes
     return shown.stdout;
   };
   const version = JSON.parse(readTreeFile(tree, 'package.json')).version;
-  const node = nodeOf(manifest, 'linux-x64');
-  if (node?.version === undefined) throw new Error('the tools manifest has no Node for linux-x64 (platforms["linux-x64"].node): the install test cannot say what the bundled Node must answer');
-  const nodeVersion = node.version;
   const id = randomId();
   const names = containerNames(id);
-  const allNames = smoke === undefined ? [names.build, names.smoke, ...DISTROS.map((distro) => names.install(distro.image))] : [names.smoke];
-  return { tree, version, nodeVersion, installScript: readTreeFile(tree, INSTALL_SCRIPT), readTreeFile, out, smoke, id, names, allNames, label: env.AIM_GATE_LABEL };
+  if (smoke !== undefined) {
+    // The smoke alone needs the package's version to be a release's, and nothing of the install tests: neither their script nor the Node of the tools manifest.
+    if (!isReleaseVersion(version)) throw new Error(`the release's version is MAJOR.MINOR.PATCH: ${JSON.stringify(version)} (from the tested tree's package.json) is not; ${USAGE}`);
+    return { tree, version, readTreeFile, out: undefined, smoke, id, names, allNames: [names.smoke], label: env.AIM_GATE_LABEL };
+  }
+  const node = nodeOf(manifest ?? loadManifest(), 'linux-x64');
+  if (node?.version === undefined) throw new Error('the tools manifest has no Node for linux-x64 (platforms["linux-x64"].node): the install test cannot say what the bundled Node must answer');
+  const nodeVersion = node.version;
+  const allNames = [names.build, names.smoke, ...DISTROS.map((distro) => names.install(distro.image))];
+  return { tree, version, nodeVersion, installScript: readTreeFile(tree, INSTALL_SCRIPT), readTreeFile, out, smoke: undefined, id, names, allNames, label: env.AIM_GATE_LABEL };
 }
 
 function main() {
