@@ -633,9 +633,10 @@ export async function runNative(deps) {
     await d.makeLongClip();
 
     const first = await startAim('the first start');
-    await checkWorkerVersion();
     const smoked = await d.smoke();
     check(smoked === 0, `the smoke test exited ${smoked}`);
+    // Only now: the worker writes its start line later than it takes the lock the start waited for, and a smoke that passed needed its API to answer, so the line is in the log.
+    await checkWorkerVersion();
     first.tree = await snapshot(first.proc);
     await stopAndVerify(first);
 

@@ -659,7 +659,8 @@ function makeWorld(platform, faults = {}) {
     },
     showAimLog: () => world.calls.push('showAimLog'),
     folderVersion: () => Promise.resolve(faults.noVersionFile ? undefined : '1.19.9'),
-    readAimLog: () => Promise.resolve(faults.aimLog ?? 'start: the Windows helper is missing\naim v1.19.9 starting\nlistening\n'),
+    // `lineAfterSmoke`: the worker writes its start line later than it takes the lock; the log holds it from the moment the smoke script has run (its API had answered).
+    readAimLog: () => Promise.resolve(faults.aimLog ?? (faults.lineAfterSmoke && !world.smoked ? HELPER_LINE : `${HELPER_LINE}aim v1.19.9 starting\nlistening\n`)),
     start() {
       world.starts += 1;
       const group = world.starts;
@@ -681,7 +682,10 @@ function makeWorld(platform, faults = {}) {
       return proc;
     },
     healthy: () => Promise.resolve(!faults.neverHealthy),
-    smoke: () => Promise.resolve(faults.smokeCode ?? 0),
+    smoke() {
+      world.smoked = true;
+      return Promise.resolve(faults.smokeCode ?? 0);
+    },
     stop() {
       world.stops += 1;
       if (faults.stopCode) return Promise.resolve({ code: faults.stopCode, output: 'AIM did not stop within 45 s\n' });
@@ -743,6 +747,9 @@ const run = async (platform, faults) => {
   return { world, code, text: world.log.join('\n') };
 };
 
+/** A line the supervisor writes before the worker's own: the log is never only the worker's. */
+const HELPER_LINE = 'start: the Windows helper is missing\n';
+
 describe('runNative', () => {
   it('passes on win32: the smoke, the stop, three hard ends and a recovery, then leaves nothing', async () => {
     const { world, code, text } = await run('win32');
@@ -794,6 +801,20 @@ describe('runNative', () => {
     const { code, text } = await run('linux', { noVersionFile: true });
     assert.equal(code, 1);
     assert.match(text, /the built folder has no VERSION file with a version on its first line/);
+  });
+
+  it('judges the worker\'s start line only after the smoke script has run, because the worker writes it later than it takes the lock', async () => {
+    // The fake log holds the line only from the moment the smoke script returned: judged straight after the start it would be "the log without one", a race that reads as a wrong version.
+    const { code, text } = await run('linux', { lineAfterSmoke: true });
+    assert.equal(code, 0, text);
+    assert.match(text, /preflight:native: the worker says it is version 1\.19\.9/);
+  });
+
+  it('does not judge the start line when the smoke script failed: that is the failure it names', async () => {
+    const { code, text } = await run('linux', { lineAfterSmoke: true, smokeCode: 1 });
+    assert.equal(code, 1);
+    assert.match(text, /the smoke test exited 1/);
+    assert.doesNotMatch(text, /start line/);
   });
 
   it('says in one line that the worker named the version of the built folder', async () => {
