@@ -12,7 +12,11 @@
 // What it deliberately leaves open: the user namespace itself. A process that makes one holds EVERY capability inside it (measured: CapEff 000001ffffffffff), and with them raw packet and netlink
 // sockets in the container's own empty network namespace, and `chroot` (which Chromium's sandbox needs) and `sethostname` in its own namespaces. The mount calls, old and new, are refused here.
 // `no-new-privileges` does not change that: it only stops a gain through a set-uid program or a file capability on `execve`. The file has no `architectures` key, so a call through
-// another architecture's entry is killed (measured on one Docker and runc only).
+// another architecture's entry is killed (measured on one Docker and runc only). The host kernel's patch level, not this file, is what the container's safety rests on once a user namespace exists.
+//
+// Left open on purpose: the `personality` values other than the four refused flags (PER_SVR4, FDPIC_FUNCPTRS, ADDR_LIMIT_32BIT, SHORT_INODE, WHOLE_SECONDS, STICKY_TIMEOUTS, ADDR_LIMIT_3GB and their
+// combinations). They affect only the calling process and its children, and every change of the file costs a measured read. The file is stricter than Docker's default for `process_vm_readv`
+// and `process_vm_writev`, `clock_adjtime` and the `personality` query.
 //
 // Where it may be used: ONE test container at a time, an unprivileged user, no network, `--cap-drop ALL`, `--pids-limit`, `--memory`, `--security-opt no-new-privileges`, nothing mounted from the host:
 // `docker create --pull never --network none --user node --init --shm-size=1g --security-opt no-new-privileges --security-opt seccomp=<this file> --cap-drop ALL --pids-limit 2048 --memory 4g`. What
