@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { describe, it } from 'node:test';
-import { APT_NOTE, BUILD_NUMBER, CAPABILITY_NOTE, DISTROS, LIMITS, NOT_PROVEN, SKIPPED_EXIT, SMOKE_OPTIONS, SMOKE_SCRIPT, containerNames, dockerCommands, exitCodeOf, formatElapsed, labelArgs, peaksLine, realExec, realFiles, runDebStage, smokeVerdict, stageInputs } from './preflight-deb.mjs';
+import { APT_NOTE, BUILD_NUMBER, CAPABILITY_NOTE, DISTROS, LIMITS, NOT_PROVEN, SKIPPED_EXIT, SMOKE_OPTIONS, SMOKE_SCRIPT, containerNames, dockerCommands, exitCodeOf, formatElapsed, labelArgs, peaksLine, realExec, realFiles, runDebStage, runSmokeAlone, smokeVerdict, stageInputs } from './preflight-deb.mjs';
 import { ensureLaneImage } from './lane-image.mjs';
 import { runner } from './run.mjs';
 import { VERSION, goodSteps, stepsText } from './test-deb-install-output.mjs';
@@ -74,7 +74,7 @@ function fakeDocker(overrides = {}) {
 }
 
 /** The host's file operations as a recorder. */
-function fakeFiles({ hash = HASH } = {}) {
+function fakeFiles({ hash = HASH, present = true } = {}) {
   const log = [];
   return {
     log,
@@ -84,6 +84,7 @@ function fakeFiles({ hash = HASH } = {}) {
     },
     remove: (folder) => log.push(`remove ${folder}`),
     size: () => 123_456_789,
+    isFile: () => present,
     sha256: () => Promise.resolve(hash),
     copyTo: (file, folder) => {
       log.push(`copy ${path.basename(file)} to ${folder}`);
@@ -567,6 +568,124 @@ describe('the app smoke step, when it does not pass', () => {
   });
 });
 
+describe('--smoke: the app smoke alone, on a package that exists', () => {
+  const SMOKE_FILE = path.join(path.sep, 'packages', `aim_${VERSION}_amd64.deb`);
+  const runAlone = (docker, extra = {}) => {
+    const files = extra.files ?? fakeFiles();
+    const lines = [];
+    return runSmokeAlone({
+      exec: docker.exec,
+      ensureImage: () => Promise.resolve(TAG),
+      tree: 'TREE',
+      profile: PROFILE,
+      version: VERSION,
+      id: ID,
+      label: 'abc-1',
+      smokeFile: SMOKE_FILE,
+      log: (line) => lines.push(line),
+      files,
+      clock: steadyClock(),
+      ...extra,
+    }).then((result) => ({ ...result, files, logged: lines }));
+  };
+
+  it('runs ONLY the smoke: the image looked at, the container, the tree, the package from the given file, the control fields, the smoke, the peaks and the removal; no build, no read-back, no pull, no install and no temporary folder', async () => {
+    const docker = fakeDocker();
+    const result = await runAlone(docker);
+    assert.equal(result.ok, true, result.lines.join('\n'));
+    assert.deepEqual(docker.kinds(), ['architecture', 'smoke-run', 'tree', 'smoke-package', 'smoke-control', 'smoke', 'peaks', 'remove']);
+    assert.deepEqual(docker.calls.find((call) => call.kind === 'smoke-package').options.stdin, { file: SMOKE_FILE }, 'the file it was given, not a copy');
+    assert.deepEqual(result.files.log, [], 'no temporary folder made, nothing copied, and above all nothing removed: the file is the caller\'s');
+    const text = docker.calls.map((call) => call.args.join(' ')).join('\n');
+    for (const never of ['pull', 'build:desktop', 'deb-check', 'apt-get', 'SYS_PTRACE', 'install-test']) assert.ok(!text.replace('--pull never', '').includes(never), never);
+    assert.ok(docker.calls.find((call) => call.kind === 'smoke-run').args.join(' ').includes('--pull never'), 'the pull rule of the container is `never`');
+  });
+
+  it('says its verdict as the smoke alone, naming the file, so that nobody reads it as the whole stage; the lines before say what it did not do', async () => {
+    const result = await runAlone(fakeDocker());
+    assert.equal(result.lines.at(-1), `preflight:deb PASSED (the app smoke alone, on ${SMOKE_FILE})`);
+    assert.ok(!result.lines.includes('preflight:deb PASSED'));
+    assert.ok(result.lines.includes(`preflight:deb: the app smoke alone, on ${SMOKE_FILE}: no build, no read-back, no install tests, no pull and no network (the lane image ${TAG} is on this machine)`), result.lines.join('\n'));
+    assert.ok(result.lines.includes(`preflight:deb: not proven by this stage: ${NOT_PROVEN.join('; ')}`));
+    assert.ok(result.lines.some((line) => line.startsWith('preflight:deb: ok    the file is the Debian package aim of this tree\'s version') && line.includes(VERSION)), 'the control fields read inside the container, against this tree\'s version');
+    assert.deepEqual(result.logged, result.lines);
+  });
+
+  it('checks the control fields with dpkg-deb -f inside the container, as the unprivileged user, on the file it was put in', async () => {
+    const docker = fakeDocker();
+    await runAlone(docker);
+    const control = docker.calls.find((call) => call.kind === 'smoke-control');
+    assert.deepEqual(control.args, ['exec', `aim-deb-smoke-${ID}`, 'dpkg-deb', '-f', '/home/node/aim-smoke/aim.deb', 'Package', 'Version']);
+    assert.deepEqual(control.args, dockerCommands.smokeControl(`aim-deb-smoke-${ID}`));
+    assert.ok(control.options.timeoutMs > 0);
+  });
+
+  it('refuses a file that is missing, and one that is not a .deb, before any docker command', async () => {
+    const missing = fakeDocker();
+    const gone = await runAlone(missing, { files: fakeFiles({ present: false }) });
+    assert.equal(gone.ok, false);
+    assert.deepEqual(missing.kinds(), []);
+    assert.ok(gone.lines.some((line) => line.startsWith('preflight:deb: FAIL  --smoke names a file that exists: ') && line.endsWith(`${DEB} is not a file`)), gone.lines.join('\n'));
+    assert.match(gone.lines.at(-1), /^preflight:deb FAILED \(the app smoke alone, on .*; 1 requirement\(s\) not met: --smoke names a file that exists\)$/);
+    const wrong = fakeDocker();
+    const other = await runAlone(wrong, { smokeFile: path.join(path.sep, 'packages', 'aim.rpm') });
+    assert.equal(other.ok, false);
+    assert.deepEqual(wrong.kinds(), []);
+    assert.match(other.lines.join('\n'), /FAIL {2}--smoke names a Debian package: .*aim\.rpm does not end in \.deb/);
+  });
+
+  it('refuses a file that dpkg-deb cannot read, a package that is not aim, and another version of the tree: its container is removed and the smoke does not run', async () => {
+    const cases = [
+      [() => ({ code: 2, output: 'dpkg-deb: error: aim.deb is not a Debian format archive\n', timedOut: false, sourceCode: 0 }), /FAIL {2}the file is the Debian package aim of this tree's version: it is not a Debian package that dpkg-deb can read \(dpkg-deb -f ended with 2: dpkg-deb: error: aim\.deb is not a Debian format archive\)/],
+      [() => ok('Package: other\nVersion: 1.19.8\n'), /FAIL {2}the file is the Debian package aim of this tree's version: it is the package other, not aim/],
+      [() => ok('Package: aim\nVersion: 1.18.0\n'), /FAIL {2}the file is the Debian package aim of this tree's version: it is version 1\.18\.0 and this tree's is 1\.19\.8/],
+      [() => ok('Package: aim\n'), /it states no Version/],
+    ];
+    for (const [control, expected] of cases) {
+      const docker = fakeDocker({ 'smoke-control': control });
+      const result = await runAlone(docker);
+      assert.equal(result.ok, false);
+      assert.match(result.lines.join('\n'), expected);
+      assert.ok(!docker.kinds().includes('smoke'));
+      assert.deepEqual(docker.calls.filter((call) => call.kind === 'remove').map((call) => call.args.at(-1)), [`aim-deb-smoke-${ID}`]);
+    }
+  });
+
+  it('a red smoke is a failed verdict that says it is the smoke alone', async () => {
+    const result = await runAlone(fakeDocker({ smoke: () => ({ code: 1, output: 'preflight:app FAILED in 0.4 min\n', timedOut: false, sourceCode: 0 }) }));
+    assert.equal(result.ok, false);
+    assert.match(result.lines.at(-1), /^preflight:deb FAILED \(the app smoke alone, on .*; 1 requirement\(s\) not met: the app smoke \(preflight:app\) on the unpacked package\)$/);
+  });
+
+  it('a lane image that is not here, and a version that is not MAJOR.MINOR.PATCH, start nothing and say why', async () => {
+    const docker = fakeDocker();
+    const noImage = await runAlone(docker, { ensureImage: () => { throw new Error('the lane image aim-lane-test:0123456789ab is not on this machine, and this command builds nothing and pulls nothing: make it with `corepack pnpm preflight:lane`'); } });
+    assert.equal(noImage.ok, false);
+    assert.deepEqual(docker.kinds(), []);
+    assert.match(noImage.lines.join('\n'), /FAIL {2}the stage ran to its end: the lane image aim-lane-test:0123456789ab is not on this machine/);
+    const badVersion = fakeDocker();
+    const refused = await runAlone(badVersion, { version: '1.19' });
+    assert.equal(refused.ok, false);
+    assert.deepEqual(badVersion.kinds(), []);
+  });
+
+  it('runs on a lane image of any architecture (the arm64 lane calls it) and says which it is', async () => {
+    const docker = fakeDocker({ architecture: () => ok('arm64\n') });
+    const result = await runAlone(docker);
+    assert.equal(result.ok, true);
+    assert.ok(docker.kinds().includes('smoke'));
+    assert.ok(result.lines.some((line) => line.startsWith(`preflight:deb: the lane image ${TAG} is for arm64`)));
+  });
+
+  it('removes the smoke container when a command throws', async () => {
+    const docker = fakeDocker({ smoke: () => new Error('spawn docker ENOENT') });
+    const result = await runAlone(docker);
+    assert.equal(result.ok, false);
+    assert.deepEqual(docker.calls.filter((call) => call.kind === 'remove').map((call) => call.args.at(-1)), [`aim-deb-smoke-${ID}`]);
+    assert.deepEqual(result.files.log, []);
+  });
+});
+
 describe('the smoke\'s verdict and peaks, as parsed results', () => {
   const result = (code, output, timedOut = false) => ({ code, output, timedOut, sourceCode: 0 });
 
@@ -625,10 +744,17 @@ describe('names, labels and commands', () => {
     const text = readFileSync(path.join(ROOT, 'scripts', 'preflight-deb.mjs'), 'utf8');
     assert.match(text, /removeOnSignal\(\{ proc: process, remove: removeAllSync, exit: \(code\) => process\.exit\(code\) \}\);/);
     assert.match(text, /for \(const name of allNames\) runSync\('docker', dockerCommands\.remove\(name\), \{ stdio: 'ignore' \}\);/);
-    assert.match(text, /allNames: \[names\.build, names\.smoke, \.\.\.DISTROS\.map\(\(distro\) => names\.install\(distro\.image\)\)\]/);
+    assert.match(text, /const allNames = smoke === undefined \? \[names\.build, names\.smoke, \.\.\.DISTROS\.map\(\(distro\) => names\.install\(distro\.image\)\)\] : \[names\.smoke\];/);
     assert.match(text, /\.finally\(removeAllSync\)/);
-    assert.ok(text.indexOf('removeOnSignal(') < text.indexOf('const stage = runDebStage('), 'the handlers are in place before the first container can exist');
+    assert.ok(text.indexOf('removeOnSignal(') < text.indexOf('const stage = smoke === undefined'), 'the handlers are in place before the first container can exist');
     assert.match(text, /if \(process\.argv\[1\] && import\.meta\.url === pathToFileURL\(process\.argv\[1\]\)\.href\) main\(\);/);
+  });
+
+  it('runs the smoke alone without a build, a pull or a network: main asks docker only whether the lane image is there (laneImageHere), and a signal removes the smoke container', () => {
+    const text = readFileSync(path.join(ROOT, 'scripts', 'preflight-deb.mjs'), 'utf8');
+    assert.match(text, /ensureImage: \(\) => laneImageHere\(\{ runner: \{ runSync \}, tree \}\)/);
+    assert.match(text, /import \{ ensureLaneImage, laneImageHere \} from '\.\/lane-image\.mjs';/);
+    assert.ok(text.indexOf('removeOnSignal(') < text.indexOf(': runSmokeAlone({'), 'the handlers are in place before the first container can exist');
   });
 
   it('is a script of package.json and is not run by anything but preflight:linux and a hand', () => {
@@ -731,6 +857,18 @@ describe('the stage\'s inputs, from the checkout itself', { skip: !existsSync(pa
     assert.notEqual(plain.id, inputs().id);
   });
 
+  it('read --smoke=<file> as an absolute path, name only the smoke container for the clean-up on a signal, and refuse --smoke with --out, an empty --smoke and --smoke given twice', () => {
+    const smoke = stageInputs({ root: ROOT, runSync, argv: ['--smoke=' + path.join('some', 'aim_1.19.0_amd64.deb')], env: {} });
+    assert.equal(smoke.smoke, path.resolve('some', 'aim_1.19.0_amd64.deb'));
+    assert.equal(smoke.out, undefined);
+    assert.deepEqual(smoke.allNames, [`aim-deb-smoke-${smoke.id}`], 'the one container this mode can make');
+    assert.equal(stageInputs({ root: ROOT, runSync, argv: [], env: {} }).smoke, undefined);
+    assert.throws(() => stageInputs({ root: ROOT, runSync, argv: ['--smoke=a.deb', '--out=x'], env: {} }), /--smoke runs only the app smoke on a package that exists and copies nothing out: it cannot be given with --out/);
+    assert.throws(() => stageInputs({ root: ROOT, runSync, argv: ['--out=x', '--smoke=a.deb'], env: {} }), /cannot be given with --out/);
+    assert.throws(() => stageInputs({ root: ROOT, runSync, argv: ['--smoke='], env: {} }), /--smoke needs the path of a \.deb file: --smoke=<file>/);
+    assert.throws(() => stageInputs({ root: ROOT, runSync, argv: ['--smoke=a.deb', '--smoke=b.deb'], env: {} }), /--smoke is given twice/);
+  });
+
   it('say what is wrong in a sentence: a file the tree lacks, a manifest with no Node for linux-x64, an unknown argument', () => {
     assert.throws(() => inputs().readTreeFile(inputs().tree, 'scripts/no-such-file.sh'), /git show .*no-such-file\.sh failed/);
     assert.throws(() => stageInputs({ root: ROOT, runSync, argv: ['--outt=x'], env: {} }), /unknown argument '--outt=x'.*usage: corepack pnpm preflight:deb \[--out=<folder>\]/);
@@ -770,6 +908,17 @@ describe('the host side of the stage, run for real', () => {
     for (const argv of commands) {
       const done = await exec({ argv: [process.execPath, '-e', echo, ...argv], timeoutMs: 30_000 });
       assert.deepEqual(JSON.parse(done.output), argv);
+    }
+  });
+
+  it('says whether a path is a file of this machine: a file is, a folder and a missing path are not', () => {
+    const folder = realFiles.makeFolder();
+    try {
+      const file = path.join(folder, 'aim_1.0.0_amd64.deb');
+      writeFileSync(file, 'x');
+      assert.deepEqual([realFiles.isFile(file), realFiles.isFile(folder), realFiles.isFile(path.join(folder, 'missing'))], [true, false, false]);
+    } finally {
+      realFiles.remove(folder);
     }
   });
 

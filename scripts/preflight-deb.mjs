@@ -28,7 +28,7 @@ import { pathToFileURL } from 'node:url';
 import { isReleaseVersion } from '../apps/desktop/electron-builder.config.mjs';
 import { artifactNames } from './build-desktop.mjs';
 import { installRequirementsFor, parseSteps } from './deb-install.mjs';
-import { ensureLaneImage } from './lane-image.mjs';
+import { ensureLaneImage, laneImageHere } from './lane-image.mjs';
 import { removeOnSignal } from './lane-run.mjs';
 import { runner } from './run.mjs';
 import { loadManifest, nodeOf } from './tools-manifest.mjs';
@@ -142,6 +142,7 @@ export const dockerCommands = {
   putSmokePackage: (name) => ['exec', '-i', name, 'sh', '-c', `mkdir -p ${SMOKE_FOLDER} && cat > ${SMOKE_FOLDER}/aim.deb`],
   runSmoke: (name) => ['exec', '-w', WORKSPACE, name, 'timeout', '--kill-after=60', String(LIMITS.smoke), 'sh', '-c', SMOKE_SCRIPT],
   smokePeaks: (name) => ['exec', name, 'sh', '-c', 'for f in memory.peak memory.max pids.peak pids.max; do if [ -r "/sys/fs/cgroup/$f" ]; then echo "$f $(cat "/sys/fs/cgroup/$f")"; else echo "$f none"; fi; done'],
+  smokeControl: (name) => ['exec', name, 'dpkg-deb', '-f', `${SMOKE_FOLDER}/aim.deb`, 'Package', 'Version'],
   putScript: (name) => ['exec', '-i', name, 'sh', '-c', `cat > ${INSTALL_FOLDER}/install-test.sh`],
   runInstall: (name, { version, dropCapability }) => ['exec', name, 'bash', `${INSTALL_FOLDER}/install-test.sh`, version, dropCapability ? 'yes' : 'no'],
 };
@@ -171,6 +172,43 @@ const lines = (text) => text.split('\n').map((line) => line.trim()).filter((line
  * Resolves with `{ ok, lines }`: every line the stage printed (it also hands each to `log` as it goes). Every container made is removed at the end, whatever happened.
  */
 export async function runDebStage({ exec, ensureImage, tree, profile = PROFILE, version, nodeVersion, id, label, out, log, files, readTreeFile, limits = LIMITS, clock = () => Date.now() }) {
+  const { printed, say, names, made, problems, state, docker, timed, requirement, removeNow, removeAll } = stageKit({ exec, id, log, files, limits, clock });
+  // The version goes into commands (the package's file name, the install test's argument): it is the release's form or nothing starts.
+  if (!isReleaseVersion(version)) {
+    requirement('the release\'s version is MAJOR.MINOR.PATCH', false, JSON.stringify(version) + ' (from the tested tree\'s package.json) is not: no container was started');
+    for (const line of verdict(problems)) say(line);
+    return { ok: false, lines: printed };
+  }
+  try {
+    // The install script is a file of the tree under test, like the rest of what the stage tests (read from the tree by `readTreeFile`, as `git show <tree>:<file>`; nothing is mounted): a stage run from one checkout
+    // on another tree does not install that tree's package with this checkout's script.
+    const installScript = readTreeFile(tree, INSTALL_SCRIPT);
+    const tag = await ensureImage();
+    const { value: arch, took: checked } = await timed(() => docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true }));
+    if (arch.output.trim() !== 'amd64') {
+      skipStage(say, arch.output.trim());
+      return { ok: true, skipped: true, lines: printed };
+    }
+    say(`preflight:deb: the lane image ${tag} is for amd64 (took ${checked})`);
+    const deb = artifactNames(version, 'x64', 'linux').deb;
+    say(`preflight:deb: the package ${deb} of release ${version}, built in ${tag}`);
+    state.temp = files.makeFolder();
+    const built = await buildAndCheck({ docker, say, requirement, timed, removeNow, names, made, tag, tree, deb, label, limits, files, temp: state.temp });
+    if (built !== undefined) await testPackage({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, files, out, profile, installScript, version, nodeVersion, built });
+  } catch (error) {
+    requirement('the stage ran to its end', false, error instanceof Error ? error.message : String(error));
+  } finally {
+    await removeAll();
+  }
+  for (const line of verdict(problems)) say(line);
+  return { ok: problems.length === 0, lines: printed };
+}
+
+/**
+ * What both runs of the stage (the whole one and the smoke alone) are made of: the lines printed (each also handed to `log`), the names of the containers, the ones made, the requirements not met, `docker` (the
+ * injected `exec` with its command's `docker` in front), the timer, the requirement line, and the two ways to remove a container (one at once; all that are left and this machine's temporary folder, `state.temp`).
+ */
+function stageKit({ exec, id, log, files, limits, clock }) {
   const printed = [];
   const say = (line) => {
     printed.push(line);
@@ -179,7 +217,7 @@ export async function runDebStage({ exec, ensureImage, tree, profile = PROFILE, 
   const names = containerNames(id);
   const made = [];
   const problems = [];
-  let temp;
+  const state = { temp: undefined };
   const docker = (args, options = {}) => exec({ argv: ['docker', ...args], ...options });
   // A step and the time it took, for the end of its line (the first real run measures the bounds with these).
   const timed = async (step) => {
@@ -202,37 +240,57 @@ export async function runDebStage({ exec, ensureImage, tree, profile = PROFILE, 
   const removeAll = async () => {
     for (const name of made.toReversed()) await docker(dockerCommands.remove(name), { timeoutMs: limits.quick * 1000, quiet: true }); // NOSONAR S9382: one container after the other, each on its own bound
     if (made.length > 0) say(`preflight:deb: removed ${made.length} container(s): ${made.join(', ')}`);
-    if (temp !== undefined) files.remove(temp);
+    if (state.temp !== undefined) files.remove(state.temp);
   };
-  // The version goes into commands (the package's file name, the install test's argument): it is the release's form or nothing starts.
-  if (!isReleaseVersion(version)) {
-    requirement('the release\'s version is MAJOR.MINOR.PATCH', false, JSON.stringify(version) + ' (from the tested tree\'s package.json) is not: no container was started');
-    for (const line of verdict(problems)) say(line);
-    return { ok: false, lines: printed };
-  }
-  try {
-    // The install script is a file of the tree under test, like the rest of what the stage tests (read from the tree by `readTreeFile`, as `git show <tree>:<file>`; nothing is mounted): a stage run from one checkout
-    // on another tree does not install that tree's package with this checkout's script.
-    const installScript = readTreeFile(tree, INSTALL_SCRIPT);
-    const tag = await ensureImage();
-    const { value: arch, took: checked } = await timed(() => docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true }));
-    if (arch.output.trim() !== 'amd64') {
-      skipStage(say, arch.output.trim());
-      return { ok: true, skipped: true, lines: printed };
+  return { printed, say, names, made, problems, state, docker, timed, requirement, removeNow, removeAll };
+}
+
+/**
+ * The app smoke alone (`--smoke=<file>`): runs ONLY the smoke step on a package that already exists, with no build, no read-back, no install tests, no pull and no network. The lane image must be on this machine
+ * (`ensureImage` throws when it is not) and the file must be a Debian package named aim of the tested tree's version (read with `dpkg-deb -f` inside the container). The file is the caller's: it is read, and never
+ * copied, changed or removed. Its verdict line names itself as the smoke alone. It runs on a lane image of any architecture, which it says.
+ */
+export async function runSmokeAlone({ exec, ensureImage, tree, profile = PROFILE, version, id, label, smokeFile, log, files, limits = LIMITS, clock = () => Date.now() }) {
+  const { printed, say, names, made, problems, docker, timed, requirement, removeNow, removeAll } = stageKit({ exec, id, log, files, limits, clock });
+  const refusal = aloneRefusal({ smokeFile, version, files });
+  if (refusal !== undefined) {
+    requirement(refusal.text, false, refusal.detail);
+  } else {
+    try {
+      const tag = await ensureImage();
+      const { value: arch, took: checked } = await timed(() => docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true }));
+      say(`preflight:deb: the lane image ${tag} is for ${arch.output.trim() || 'an unknown architecture'} (took ${checked})`);
+      say(`preflight:deb: the app smoke alone, on ${smokeFile}: no build, no read-back, no install tests, no pull and no network (the lane image ${tag} is on this machine)`);
+      await smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file: smokeFile, profile, expectVersion: version });
+    } catch (error) {
+      requirement('the stage ran to its end', false, error instanceof Error ? error.message : String(error));
+    } finally {
+      await removeAll();
     }
-    say(`preflight:deb: the lane image ${tag} is for amd64 (took ${checked})`);
-    const deb = artifactNames(version, 'x64', 'linux').deb;
-    say(`preflight:deb: the package ${deb} of release ${version}, built in ${tag}`);
-    temp = files.makeFolder();
-    const built = await buildAndCheck({ docker, say, requirement, timed, removeNow, names, made, tag, tree, deb, label, limits, files, temp });
-    if (built !== undefined) await testPackage({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, files, out, profile, installScript, version, nodeVersion, built });
-  } catch (error) {
-    requirement('the stage ran to its end', false, error instanceof Error ? error.message : String(error));
-  } finally {
-    await removeAll();
   }
-  for (const line of verdict(problems)) say(line);
+  for (const line of verdict(problems, smokeFile)) say(line);
   return { ok: problems.length === 0, lines: printed };
+}
+
+/** What stops the smoke alone before any container: a version that is not the release's form, a path that is not a file, a name that does not end in `.deb`. `{ text, detail }` of the requirement, or undefined. */
+function aloneRefusal({ smokeFile, version, files }) {
+  if (!files.isFile(smokeFile)) return { text: '--smoke names a file that exists', detail: `${smokeFile} is not a file` };
+  if (!smokeFile.endsWith('.deb')) return { text: '--smoke names a Debian package', detail: `${smokeFile} does not end in .deb` };
+  if (!isReleaseVersion(version)) return { text: 'the release\'s version is MAJOR.MINOR.PATCH', detail: JSON.stringify(version) + ' (from the tested tree\'s package.json) is not: no container was started' };
+  return undefined;
+}
+
+/**
+ * What `dpkg-deb -f <file> Package Version` printed against the tested tree's version: undefined when the file is the Debian package aim of that version, else the sentence that says what it is instead.
+ */
+export function controlProblem({ code, output }, version) {
+  const seen = output.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
+  if (code !== 0) return `it is not a Debian package that dpkg-deb can read (dpkg-deb -f ended with ${code}: ${seen.at(-1) ?? 'no output'})`;
+  const fields = new Map(seen.map((line) => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 1).trim()]));
+  if (fields.get('Package') !== 'aim') return `it is the package ${fields.get('Package') ?? '(none named)'}, not aim`;
+  const found = fields.get('Version');
+  if (found === undefined) return 'it states no Version';
+  return found === version ? undefined : `it is version ${found} and this tree's is ${version}`;
 }
 
 /** The two lines of a stage that ran nothing because the lane image is not for x64. */
@@ -243,9 +301,11 @@ function skipStage(say, architecture) {
 }
 
 /** The lines that end the output: what was not proven, and the verdict. */
-function verdict(problems) {
-  const failures = `FAILED (${problems.length} requirement(s) not met: ${problems.join('; ')})`;
-  return [`preflight:deb: not proven by this stage: ${NOT_PROVEN.join('; ')}`, `preflight:deb ${problems.length === 0 ? 'PASSED' : failures}`];
+function verdict(problems, aloneOn = undefined) {
+  const scope = aloneOn === undefined ? '' : `the app smoke alone, on ${aloneOn}`;
+  const failures = `FAILED (${scope === '' ? '' : scope + '; '}${problems.length} requirement(s) not met: ${problems.join('; ')})`;
+  const passed = scope === '' ? 'PASSED' : `PASSED (${scope})`;
+  return [`preflight:deb: not proven by this stage: ${NOT_PROVEN.join('; ')}`, `preflight:deb ${problems.length === 0 ? passed : failures}`];
 }
 
 /**
@@ -363,7 +423,7 @@ export function peaksLine(output) {
  * install containers get it), then `SMOKE_SCRIPT` as the container's unprivileged user. Said as one requirement; its own lines pass through to the output as they come. The container is removed whatever happened (and the
  * stage's `finally` removes it again if this throws). Resolves with whether the app started and passed.
  */
-async function smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file, profile }) {
+async function smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file, profile, expectVersion = undefined }) {
   const name = names.smoke;
   const sleep = limits.tree + limits.copy + limits.smoke + 120 + 2 * limits.quick;
   const started = await docker(dockerCommands.startSmoke({ name, label, tag, seconds: sleep, profile }), { timeoutMs: limits.quick * 1000 });
@@ -371,7 +431,7 @@ async function smokeIn({ docker, say, requirement, timed, removeNow, names, made
   let passed = false;
   if (started.code === 0) {
     say(`preflight:deb: app smoke container ${name} started with ${SMOKE_OPTIONS(profile).join(' ')} (its own end is ${seconds(sleep * 1000)} s away, whatever happens here)`);
-    passed = await smokeSteps({ docker, say, requirement, timed, name, tree, limits, file });
+    passed = await smokeSteps({ docker, say, requirement, timed, name, tree, limits, file, expectVersion });
     const peaks = await docker(dockerCommands.smokePeaks(name), { timeoutMs: limits.quick * 1000, quiet: true });
     say(peaksLine(peaks.output));
   } else {
@@ -382,18 +442,28 @@ async function smokeIn({ docker, say, requirement, timed, removeNow, names, made
 }
 
 /** The smoke container's work, in order: the tree in, the package in, the smoke. Resolves with whether the smoke passed; a step that fails is said as a requirement and ends it. */
-async function smokeSteps({ docker, say, requirement, timed, name, tree, limits, file }) {
+async function smokeSteps({ docker, say, requirement, timed, name, tree, limits, file, expectVersion }) {
   const { value: given, took: treeTook } = await timed(() => docker(dockerCommands.treeIn(name), { stdin: { argv: ['git', 'archive', '--format=tar', tree] }, timeoutMs: limits.tree * 1000 }));
   if (given.code !== 0 || given.sourceCode !== 0) return stopped(requirement, 'the tree went into the app smoke container as a tar stream', `docker exec ${given.code}, git archive ${given.sourceCode}: ${given.output.trim()}`);
   say(`preflight:deb: the tree went into ${name} as a tar stream (took ${treeTook})`);
   const { value: put, took: putTook } = await timed(() => docker(dockerCommands.putSmokePackage(name), { stdin: { file }, timeoutMs: limits.copy * 1000, quiet: true }));
   if (put.code !== 0) return stopped(requirement, 'the package went into the app smoke container from a file (no mount)', `docker exec ended with ${put.code}: ${put.output.trim()}`);
   say(`preflight:deb: the package went into ${name} from ${file} (took ${putTook})`);
+  if (expectVersion !== undefined && !(await controlChecked({ docker, requirement, name, limits, expectVersion }))) return false;
   say(`preflight:deb: smoke: dpkg-deb -x the package, Xvfb :99, then node scripts/preflight-app.mjs --app=<unpacked>/opt/AIM, as the user node (bound ${limits.smoke / 60} minutes; its own lines follow)`);
   const { value: ran, took } = await timed(() => docker(dockerCommands.runSmoke(name), { timeoutMs: (limits.smoke + 120) * 1000 }));
   const judged = smokeVerdict(ran);
   requirement(judged.ok ? `${SMOKE_REQUIREMENT}: ${judged.line}` : SMOKE_REQUIREMENT, judged.ok, judged.problem, took);
   return judged.ok;
+}
+
+/** The package's own control fields, read inside the container: is the file the Debian package aim of this tree's version? Said as a requirement; resolves with whether it is. */
+async function controlChecked({ docker, requirement, name, limits, expectVersion }) {
+  const control = await docker(dockerCommands.smokeControl(name), { timeoutMs: limits.quick * 1000, quiet: true });
+  const problem = controlProblem(control, expectVersion);
+  const text = "the file is the Debian package aim of this tree's version";
+  requirement(problem === undefined ? `${text}: ${expectVersion}` : text, problem === undefined, problem ?? '');
+  return problem === undefined;
 }
 
 /** A requirement of the smoke container that failed: said, and the step is not passed (false). */
@@ -447,6 +517,13 @@ async function installIn({ docker, say, requirement, timed, installScript, names
 export const realFiles = {
   makeFolder: () => mkdtempSync(path.join(tmpdir(), 'aim-deb-')),
   remove: (folder) => rmSync(folder, { recursive: true, force: true }),
+  isFile: (file) => {
+    try {
+      return statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  },
   size: (file) => {
     try {
       return statSync(file).size;
@@ -532,7 +609,21 @@ function feed(child, stdin, start) {
 }
 
 /** What the command line says. */
-const USAGE = 'usage: corepack pnpm preflight:deb [--out=<folder>]';
+const USAGE = 'usage: corepack pnpm preflight:deb [--out=<folder>]   or, on a package that exists, only its app smoke: corepack pnpm preflight:deb --smoke=<a .deb file>';
+
+/** The command line: `--out=<folder>` or `--smoke=<file>`, never both and never one twice; `smoke` is made an absolute path (the package is read from where the caller stands). Throws a sentence. */
+export function parseArguments(argv) {
+  const unknown = argv.find((arg) => !arg.startsWith('--out=') && !arg.startsWith('--smoke='));
+  if (unknown !== undefined) throw new Error(`unknown argument '${unknown}'; ${USAGE}`);
+  const out = argv.find((arg) => arg.startsWith('--out='))?.slice('--out='.length);
+  const smokes = argv.filter((arg) => arg.startsWith('--smoke='));
+  if (smokes.length > 1) throw new Error(`--smoke is given twice; ${USAGE}`);
+  if (smokes.length === 0) return { out, smoke: undefined };
+  const given = smokes[0].slice('--smoke='.length);
+  if (given === '') throw new Error(`--smoke needs the path of a .deb file: --smoke=<file>; ${USAGE}`);
+  if (out !== undefined) throw new Error(`--smoke runs only the app smoke on a package that exists and copies nothing out: it cannot be given with --out; ${USAGE}`);
+  return { out: undefined, smoke: path.resolve(given) };
+}
 
 /**
  * Everything `main` gathers before its first docker command, apart from the signal handlers: the tree the next commit would hold (`workingTree`), the release's version and the install script as that tree has
@@ -541,9 +632,7 @@ const USAGE = 'usage: corepack pnpm preflight:deb [--out=<folder>]';
  * `runSync` is scripts/run.mjs's.
  */
 export function stageInputs({ root = ROOT, runSync, argv = [], env = {}, manifest = loadManifest(), randomId = () => randomBytes(4).toString('hex') }) {
-  const unknown = argv.find((arg) => !arg.startsWith('--out='));
-  if (unknown !== undefined) throw new Error(`unknown argument '${unknown}'; ${USAGE}`);
-  const out = argv.find((arg) => arg.startsWith('--out='))?.slice('--out='.length);
+  const { out, smoke } = parseArguments(argv);
   const tree = workingTree(runSync, root);
   const readTreeFile = (at, file) => {
     const shown = runSync('git', ['show', `${at}:${file}`]);
@@ -556,7 +645,8 @@ export function stageInputs({ root = ROOT, runSync, argv = [], env = {}, manifes
   const nodeVersion = node.version;
   const id = randomId();
   const names = containerNames(id);
-  return { tree, version, nodeVersion, installScript: readTreeFile(tree, INSTALL_SCRIPT), readTreeFile, out, id, names, allNames: [names.build, names.smoke, ...DISTROS.map((distro) => names.install(distro.image))], label: env.AIM_GATE_LABEL };
+  const allNames = smoke === undefined ? [names.build, names.smoke, ...DISTROS.map((distro) => names.install(distro.image))] : [names.smoke];
+  return { tree, version, nodeVersion, installScript: readTreeFile(tree, INSTALL_SCRIPT), readTreeFile, out, smoke, id, names, allNames, label: env.AIM_GATE_LABEL };
 }
 
 function main() {
@@ -569,12 +659,16 @@ function main() {
     process.exitCode = 2;
     return;
   }
-  const { tree, version, nodeVersion, id, out, label, readTreeFile, allNames } = inputs;
+  const { tree, version, nodeVersion, id, out, smoke, label, readTreeFile, allNames } = inputs;
   const removeAllSync = () => {
     for (const name of allNames) runSync('docker', dockerCommands.remove(name), { stdio: 'ignore' });
   };
   removeOnSignal({ proc: process, remove: removeAllSync, exit: (code) => process.exit(code) });
-  const stage = runDebStage({ exec: realExec({ start }), ensureImage: () => ensureLaneImage({ runner: { run, runSync }, tree }), tree, version, nodeVersion, id, label, out, log: (line) => console.log(line), files: realFiles, readTreeFile });
+  const log = (line) => console.log(line);
+  // The smoke alone asks docker only whether the lane image is there: it builds nothing and pulls nothing.
+  const stage = smoke === undefined
+    ? runDebStage({ exec: realExec({ start }), ensureImage: () => ensureLaneImage({ runner: { run, runSync }, tree }), tree, version, nodeVersion, id, label, out, log, files: realFiles, readTreeFile })
+    : runSmokeAlone({ exec: realExec({ start }), ensureImage: () => laneImageHere({ runner: { runSync }, tree }), tree, version, id, label, smokeFile: smoke, log, files: realFiles });
   void stage
     .catch((error) => {
       console.error(error instanceof Error ? error.message : String(error));

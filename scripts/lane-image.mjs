@@ -205,12 +205,8 @@ export function staleTags(listing, keep = KEEP_TAGS, now = Date.now(), minAgeMs 
     .map(([tag]) => tag.trim());
 }
 
-/**
- * Makes sure the lane image for the git tree `tree` (scripts/working-tree.mjs) exists, building it when it does not; resolves with its tag. `runner` is
- * scripts/run.mjs's (`runSync`, `run`). Throws when git, docker or the build fails.
- */
-export async function ensureLaneImage({ runner, tree, log = console.log, now = Date.now() }) {
-  const { runSync, run } = runner;
+/** What the image for the git tree `tree` is made from: every context file as the tree has it, the Dockerfile text and the tag. Throws when git cannot show a file or the ASC MHL pin is missing. */
+function laneInputs({ runSync, tree }) {
   const files = new Map();
   for (const file of CONTEXT_FILES) {
     const shown = runSync('git', ['show', `${tree}:${file}`]);
@@ -221,7 +217,28 @@ export async function ensureLaneImage({ runner, tree, log = console.log, now = D
   const pin = ascmhlVersion(files.get('scripts/ascmhl-requirements.txt'));
   if (pin === undefined) throw new Error('scripts/ascmhl-requirements.txt has no `ascmhl==<version>` pin');
   const dockerfile = laneDockerfile(pin);
-  const tag = laneTag(dockerfile, files);
+  return { files, dockerfile, tag: laneTag(dockerfile, files) };
+}
+
+/**
+ * The tag of the lane image for the git tree `tree`, when that image is already on this machine: asks docker only whether it is there (`docker image inspect`) and never builds, lists, removes or pulls. Throws, with
+ * the way to make it, when it is not. For the commands that must not use a network (`preflight:deb --smoke`).
+ */
+export function laneImageHere({ runner, tree }) {
+  const { tag } = laneInputs({ runSync: runner.runSync, tree });
+  if (runner.runSync('docker', ['image', 'inspect', tag], { stdio: 'ignore' }).status !== 0) {
+    throw new Error(`the lane image ${tag} is not on this machine, and this command builds nothing and pulls nothing: make it with \`corepack pnpm preflight:lane\` or one whole \`corepack pnpm preflight:deb\``);
+  }
+  return tag;
+}
+
+/**
+ * Makes sure the lane image for the git tree `tree` (scripts/working-tree.mjs) exists, building it when it does not; resolves with its tag. `runner` is
+ * scripts/run.mjs's (`runSync`, `run`). Throws when git, docker or the build fails.
+ */
+export async function ensureLaneImage({ runner, tree, log = console.log, now = Date.now() }) {
+  const { runSync, run } = runner;
+  const { files, dockerfile, tag } = laneInputs({ runSync, tree });
   if (runSync('docker', ['image', 'inspect', tag], { stdio: 'ignore' }).status === 0) {
     log(`lane image ${tag} is cached`);
   } else {

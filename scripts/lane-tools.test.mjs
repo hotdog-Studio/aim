@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { checkTools, pinsOf } from './assert-lane-tools.mjs';
 import { DEB_DEPENDS } from '../apps/desktop/electron-builder.config.mjs';
-import { CONTEXT_FILES, createdAtMs, ensureLaneImage, FETCH_FILES, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, PACKAGER_FILES, pinsDockerfile, staleTags, TOOLS_DIR } from './lane-image.mjs';
+import { CONTEXT_FILES, createdAtMs, ensureLaneImage, FETCH_FILES, KEEP_TAGS, laneDockerfile, laneImageHere, laneTag, MIN_AGE_MS, PACKAGER_FILES, pinsDockerfile, staleTags, TOOLS_DIR } from './lane-image.mjs';
 import { parseArgs } from './tools-fetch.mjs';
 import { ascmhlVersion, dockerfilePin, immichClosure, immichPinProblems, LINUX_ONLY_PROBES, probesFor, probesForHost, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
 
@@ -494,6 +494,17 @@ describe('the lane image', () => {
       await assert.rejects(ensureLaneImage({ runner: failing.runner, tree: 'TREE', log: () => undefined }), /docker build of aim-lane-test:[0-9a-f]+ failed with exit 7/);
       const runner = { runSync: () => ({ status: 128, stdout: '', stderr: 'fatal: path not in tree' }), run: () => Promise.resolve({ code: 0 }) };
       await assert.rejects(ensureLaneImage({ runner, tree: 'TREE', log: () => undefined }), /git show TREE:Dockerfile failed: fatal: path not in tree/);
+    });
+
+    it('laneImageHere names the image for the tree and asks docker only whether it is there: it builds nothing, lists nothing, removes nothing and pulls nothing', async () => {
+      const there = fakeRunner(() => undefined);
+      const tag = await laneImageHere({ runner: there.runner, tree: 'TREE' });
+      assert.equal(tag, await ensureLaneImage({ runner: fakeRunner(() => undefined).runner, tree: 'TREE', log: () => undefined, now: NOW }), 'the very tag ensureLaneImage would use');
+      assert.deepEqual(there.calls.filter(([cmd]) => cmd === 'docker'), [['docker', 'image', 'inspect', tag]]);
+      const missing = fakeRunner((args) => (args[0] === 'image' && args[1] === 'inspect' ? { status: 1, stdout: '' } : undefined));
+      assert.throws(() => laneImageHere({ runner: missing.runner, tree: 'TREE' }), /the lane image aim-lane-test:[0-9a-f]{12} is not on this machine, and this command builds nothing and pulls nothing: make it with `corepack pnpm preflight:lane` or one whole `corepack pnpm preflight:deb`/);
+      assert.deepEqual(missing.calls.filter(([cmd]) => cmd === 'docker').map((call) => call.slice(1, 3)), [['image', 'inspect']]);
+      assert.equal(dockerCalls(missing.calls, 'build').length, 0);
     });
   });
 
