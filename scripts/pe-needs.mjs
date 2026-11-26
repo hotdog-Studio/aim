@@ -62,10 +62,12 @@ const MAX_FILES = 1024;
 /**
  * The DLLs of C:\Windows\System32 of a fresh Windows 11 (build 26300, the-windows-agent, no Visual C++ product installed) that the bundled programs import, read on
  * 2026-11-25: the 34 names that were there of the 38 the programs need besides the api-ms-win-* sets (the other four are Microsoft's Visual C++ runtime files).
+ * `dnsapi.dll` joined on 2026-11-26: sharp's libvips needs it, and the same PC has it in System32 ("Windows Operating System"). `DWrite.dll` (which AIM.exe imports) is
+ * Windows' too, on the same PC, and is not listed because nothing here reads AIM.exe.
  * A name is added here only after it was seen in System32 of such a PC; the redistributable families below are refused whatever this holds.
  */
 export const WINDOWS_OWN = new Set([
-  'advapi32.dll', 'avicap32.dll', 'avrt.dll', 'bcrypt.dll', 'bcryptprimitives.dll', 'comctl32.dll', 'comdlg32.dll', 'crypt32.dll', 'dbghelp.dll', 'gdi32.dll',
+  'advapi32.dll', 'avicap32.dll', 'avrt.dll', 'bcrypt.dll', 'bcryptprimitives.dll', 'comctl32.dll', 'comdlg32.dll', 'crypt32.dll', 'dbghelp.dll', 'dnsapi.dll', 'gdi32.dll',
   'gdiplus.dll', 'glu32.dll', 'iphlpapi.dll', 'kernel32.dll', 'msimg32.dll', 'msvcrt.dll', 'ncrypt.dll', 'ntdll.dll', 'ole32.dll', 'oleacc.dll', 'oleaut32.dll',
   'opengl32.dll', 'powrprof.dll', 'psapi.dll', 'rpcrt4.dll', 'shell32.dll', 'shlwapi.dll', 'user32.dll', 'userenv.dll', 'uxtheme.dll', 'version.dll', 'winmm.dll',
   'ws2_32.dll', 'winspool.drv',
@@ -320,6 +322,23 @@ async function readOne(file) {
     if (e?.code === 'ENOENT' || e?.code === 'EISDIR' || e?.code === 'EPERM' || e?.code === 'EACCES') return { reason: `it cannot be read (${e.code})` };
     throw e;
   }
+}
+
+/** The host program a native addon is loaded into: an addon built with node-addon-api imports it `delay`-loaded, to find the functions of the process that loaded it. */
+const ADDON_HOST = 'node.exe';
+
+/**
+ * `programNeeds` for a native addon (a `.node` file, which is a DLL that Node loads). One thing differs from a program: the addon's DELAYED import of `node.exe` is the
+ * host that loads it, not a file it lacks, so it is not said. That holds for a `.node` file only: any other file keeps every delayed name it has, and a load-time
+ * import of `node.exe` stays unmet for every file. What the loader searches is the ADDON's folder: Node opens an addon with libuv's `uv_dlopen`, which asks Windows
+ * for `LoadLibraryExW` with `LOAD_WITH_ALTERED_SEARCH_PATH`, and with an absolute path that flag makes the loader look in the directory of the file it loads, not in the
+ * directory of the program (Microsoft's documentation of `LoadLibraryEx`; libuv's `src/win/dl.c`, not on this PC and not read, so that call is from the documentation of
+ * `uv_dlopen` and of the flag). So an import is met "beside" the `.node` file, never beside `node.exe`, which is what `programNeeds` reads.
+ */
+export async function addonNeeds(file) {
+  const result = await programNeeds(file);
+  if (!file.toLowerCase().endsWith('.node')) return result;
+  return { ...result, delayed: result.delayed.filter((name) => name.toLowerCase() !== ADDON_HOST) };
 }
 
 /** Whether a result of `programNeeds` is clean. */

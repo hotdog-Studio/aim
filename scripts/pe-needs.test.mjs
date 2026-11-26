@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
-  bufferSource, checkToolsFolder, describeNeeds, fixOf, importsOf, isWindowsOwn, machineOf, main, meets, PeError, programFile, programNeeds, readHeaders, toolNeeds, toolNeedsMessage, WINDOWS_OWN, withFileSource,
+  addonNeeds, bufferSource, checkToolsFolder, describeNeeds, fixOf, importsOf, isWindowsOwn, machineOf, main, meets, PeError, programFile, programNeeds, readHeaders, toolNeeds, toolNeedsMessage, WINDOWS_OWN, withFileSource,
 } from './pe-needs.mjs';
 import { buildPe, peBytes } from './test-pe.mjs';
 import { MARKER } from './tools-manifest.mjs';
@@ -173,11 +173,11 @@ describe('the reader of a PE image', () => {
 
 describe("Windows' own DLLs", () => {
   it("accepts the api-ms-win and ext-ms sets and the measured list, in any case, and nothing else", () => {
-    for (const name of ['api-ms-win-crt-runtime-l1-1-0.dll', 'API-MS-WIN-CORE-FILE-L1-1-0.DLL', 'ext-ms-win-ntuser-window-l1-1-0.dll', 'KERNEL32.dll', 'Ws2_32.dll', 'winspool.drv', 'msvcrt.dll', 'bcryptprimitives.dll']) {
+    for (const name of ['api-ms-win-crt-runtime-l1-1-0.dll', 'API-MS-WIN-CORE-FILE-L1-1-0.DLL', 'ext-ms-win-ntuser-window-l1-1-0.dll', 'KERNEL32.dll', 'Ws2_32.dll', 'winspool.drv', 'msvcrt.dll', 'bcryptprimitives.dll', 'DNSAPI.dll']) {
       assert.equal(isWindowsOwn(name), true, name);
     }
     for (const name of ['vcruntime140.dll', 'zlib1.dll', 'libpng16.dll', 'msvcr100.dll', 'ucrtbase.dll', 'kernel32.exe', '']) assert.equal(isWindowsOwn(name), false, name);
-    assert.equal(WINDOWS_OWN.size, 34, 'the 34 names measured on a fresh Windows 11');
+    assert.equal(WINDOWS_OWN.size, 35, 'the 35 names measured on a fresh Windows 11');
   });
 
   it("never takes a name of Microsoft's redistributable families as Windows' own, whatever the list says", () => {
@@ -188,7 +188,7 @@ describe("Windows' own DLLs", () => {
     } finally {
       for (const name of names) WINDOWS_OWN.delete(name.toLowerCase());
     }
-    assert.equal(WINDOWS_OWN.size, 34);
+    assert.equal(WINDOWS_OWN.size, 35);
   });
 });
 
@@ -243,6 +243,22 @@ describe('the guard: what a program needs', () => {
     assert.deepEqual(result.unmet, []);
     assert.deepEqual(result.delayed, ['vcruntime140_1.dll']);
     assert.equal(meets(result), true);
+  });
+
+  describe('a native addon (.node file): the host program it is loaded into is not a DLL it lacks', () => {
+    it("a DELAYED import of node.exe is the host and is no note, for a .node file only; any other missing delayed DLL is still said", async () => {
+      const addon = put('addon.node', { imports: ['kernel32.dll'], delayImports: ['node.exe', 'Node.EXE', 'vcruntime140_1.dll'] });
+      const found = await addonNeeds(addon);
+      assert.deepEqual(found.unmet, []);
+      assert.deepEqual(found.delayed, ['vcruntime140_1.dll']);
+      const asProgram = put('addon.exe', { imports: ['kernel32.dll'], delayImports: ['node.exe'] });
+      assert.deepEqual((await addonNeeds(asProgram)).delayed, ['node.exe'], 'a program that is not a .node file keeps the note');
+    });
+
+    it('a LOAD-time import of node.exe is still unmet: only the delayed one is the host', async () => {
+      const found = await addonNeeds(put('loud.node', { imports: ['kernel32.dll', 'node.exe'] }));
+      assert.deepEqual(found.unmet.map((u) => u.dll), ['node.exe']);
+    });
   });
 
   it('a folder or a file that is no PE is not a DLL that meets the need: the first is unmet, the second unreadable and said', async () => {
