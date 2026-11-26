@@ -16,8 +16,8 @@
 // cached lane image, twice, on the image's own tools and on the tools `tools:fetch` put into the image, so "the real-tool suites pass on the fetched Linux tools" is part of this
 // command. The lane runs on the tree the next commit would hold (`workingTree`), which is HEAD in a gate and in a clean checkout.
 //
-// When the lane has passed, the package stage runs last (`corepack pnpm preflight:deb`, scripts/preflight-deb.mjs; Task 231, design 6.10): the first real Debian package of the desktop app is built in the lane image, read back
-// and installed in a fresh debian:12 and a fresh ubuntu:24.04 container, so the app's package is part of this command too.
+// When the lane has passed, the package stage runs last (`corepack pnpm preflight:deb`, scripts/preflight-deb.mjs; Task 231, design 6.10): the first real Debian package of the desktop app is built in the lane image, read back,
+// its app started (Task 232: the unpacked package, on a virtual display, in a container of its own) and then installed in a fresh debian:12 and a fresh ubuntu:24.04 container, so the app's package is part of this command too.
 import console from 'node:console';
 import path from 'node:path';
 import process from 'node:process';
