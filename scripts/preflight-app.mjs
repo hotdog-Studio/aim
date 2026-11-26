@@ -205,11 +205,16 @@ export const HOSTILE_ENVIRONMENT = { ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '-
  * What the system said when a program could not be started (the child's `error` event): its code, its message, the system call, and how long after the start call it came. It is neither an exit
  * nor a program cut after its bound: nothing of the program's own ran, as far as anyone can tell.
  */
-export function startFailureOf(error, afterMs) {
-  return { code: error.code ?? 'no code', message: error.message, syscall: error.syscall ?? 'no system call', afterMs };
+export function startFailureOf(error, afterMs, program) {
+  const failure = { code: error.code ?? 'no code', message: error.message, syscall: error.syscall ?? 'no system call', afterMs };
+  return program === undefined ? failure : { ...failure, program };
 }
 
-const startFailureText = (failure) => `could not be started (${failure.code}: ${failure.message})`;
+/** The words for a program the system could not start: the code and the message, and the program's path when the message does not hold it (a start call that throws says only `spawn EPERM`; the child's error names the path). */
+const startFailureText = (failure) => {
+  const named = failure.program === undefined || failure.message.includes(failure.program) ? '' : `, program ${failure.program}`;
+  return `could not be started (${failure.code}: ${failure.message}${named})`;
+};
 
 /** How a launch of the app ended, for a message: `exit 0`, `no exit` when it was cut after its bound, or what the system said when it could not be started. */
 export function endOf(launch) {
@@ -565,18 +570,30 @@ export async function runApp(deps) {
   };
 
   /**
+   * The wait of the second ask, said for the message: nothing when the first launch's programs ended, which programs were still running when the wait ran out, or that the wait itself failed (the listing
+   * rejected, the run was interrupted). A failed wait never stops the ask: the launch is made all the same.
+   */
+  async function waitedForFirstLaunch() {
+    try {
+      const quiet = await poll(async () => (await d.leftovers()).length === 0, LIMITS.goneMs);
+      return quiet ? '' : ` (${programLines(await d.leftovers()).join(', ')} was still running ${seconds(LIMITS.goneMs)} after the first launch)`;
+    } catch (e) {
+      return ` (the wait for the first launch's programs to end failed: ${e instanceof Error ? e.message : String(e)})`;
+    }
+  }
+
+  /**
    * The one more identical launch made right after a bare `--quit` that did not end as required, said for the message ("asked once more: ..."); never a reason to stop, whatever it does. Like the launches of a passing
    * run it waits until nothing of the first launch still runs (Chromium's helpers keep the profile open for a moment), so what it reports is about the program; if that wait runs out, the text says what was
    * still running, and the launch is made anyway.
    */
   async function askedOnceMore(run, extraEnv) {
+    const note = await waitedForFirstLaunch();
     try {
-      const quiet = await poll(async () => (await d.leftovers()).length === 0, LIMITS.goneMs);
-      const note = quiet ? '' : ` (${programLines(await d.leftovers()).join(', ')} was still running ${seconds(LIMITS.goneMs)} after the first launch)`;
       const again = await d.launch(run, ['--quit'], LIMITS.quitNothingMs, extraEnv);
       return `asked once more${note}: ${endOf(again)} after ${again.ms} ms${printedOf(again)}, smoke mode's own line from it: ${smokeSaid(again)}`;
     } catch (e) {
-      return `asked once more: could not be made: ${e instanceof Error ? e.message : String(e)}`;
+      return `asked once more${note}: could not be made: ${e instanceof Error ? e.message : String(e)}`;
     }
   }
 
@@ -1001,7 +1018,7 @@ export async function launchApp({ exe, args, cwd, env, limitMs, platform }) {
     child = spawn(exe, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false });
   } catch (spawnError) {
     // Windows refuses some programs by throwing from the start call (EPERM, EFTYPE, UNKNOWN) instead of reporting it as the child's error: the same outcome.
-    return { timedOut: false, code: null, startFailure: startFailureOf(spawnError, Date.now() - started), ms: Date.now() - started, output: '', smokeLines: [], engineLines: [] };
+    return { timedOut: false, code: null, startFailure: startFailureOf(spawnError, Date.now() - started, exe), ms: Date.now() - started, output: '', smokeLines: [], engineLines: [] };
   }
   child.stdout.on('data', (c) => chunks.push(c));
   child.stderr.on('data', (c) => chunks.push(c));
@@ -1013,7 +1030,7 @@ export async function launchApp({ exe, args, cwd, env, limitMs, platform }) {
     });
     child.on('error', (error) => {
       clearTimeout(timer);
-      resolve({ timedOut: false, code: null, startFailure: startFailureOf(error, Date.now() - started) });
+      resolve({ timedOut: false, code: null, startFailure: startFailureOf(error, Date.now() - started, exe) });
     });
   });
   if (outcome.timedOut) await endTree(child.pid, { platform, grace: false }).catch(() => undefined);
@@ -1031,7 +1048,7 @@ export function startApp({ exe, cwd, env, outFile, fds }) {
   const startedAt = Date.now();
   const failed = (error) => {
     if (fds.delete(out)) closeSync(out);
-    return { code: null, signal: null, startFailure: startFailureOf(error, Date.now() - startedAt) };
+    return { code: null, signal: null, startFailure: startFailureOf(error, Date.now() - startedAt, exe) };
   };
   let child;
   try {

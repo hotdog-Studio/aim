@@ -1012,6 +1012,7 @@ describe('a program that could not be started', () => {
       assert.equal(outcome.code, null, 'it never exited');
       assert.equal(outcome.output, '');
       assert.match(endOf(outcome), /^could not be started \(ENOENT: spawn .*AIM\.exe ENOENT\)$/);
+      assert.equal(endOf(outcome).split(path.join(folder, 'AIM.exe')).length - 1, 1, 'the event form already holds the path: it is not added again');
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
@@ -1087,6 +1088,17 @@ describe('a start that the system refuses at once (the start call throws on Wind
     assert.deepEqual([outcome.timedOut, outcome.code, outcome.output, outcome.smokeLines, outcome.engineLines], [false, null, '', [], []]);
     assert.ok(Number.isInteger(outcome.ms));
     assert.match(endOf(outcome), /^could not be started \((EFTYPE|EACCES|EPERM|UNKNOWN): /);
+    // the thrown form's message is only "spawn EFTYPE": the text names the program all the same, and the event form (whose message holds the path) does not get it twice
+    assert.equal(endOf(outcome).split(exe).length - 1, 1, endOf(outcome));
+    assert.equal(outcome.startFailure.program, exe);
+  });
+
+  it('names the program once whatever shape the message of the system has: added when its message lacks the path, left alone when it holds it', () => {
+    const lacking = startFailureOf(Object.assign(new Error('spawn EPERM'), { code: 'EPERM', syscall: 'spawn' }), 3, String.raw`C:\app\AIM.exe`);
+    assert.equal(endOf({ startFailure: lacking }), String.raw`could not be started (EPERM: spawn EPERM, program C:\app\AIM.exe)`);
+    const holding = startFailureOf(Object.assign(new Error(String.raw`spawn C:\app\AIM.exe ENOENT`), { code: 'ENOENT' }), 3, String.raw`C:\app\AIM.exe`);
+    assert.equal(endOf({ startFailure: holding }), String.raw`could not be started (ENOENT: spawn C:\app\AIM.exe ENOENT)`);
+    assert.equal(resultOf({ code: null, signal: null, startFailure: lacking }), String.raw`could not be started (EPERM: spawn EPERM, program C:\app\AIM.exe)`);
   });
 
   it('startApp: the result carries the failure, and the descriptor it opened for the app\'s output is closed and forgotten (a leaked one would keep the file locked)', async () => {
@@ -1152,6 +1164,33 @@ describe('the second ask waits until nothing of the first launch still runs, as 
     const failed = logLines.find((l) => l.includes('FAILED at'));
     assert.match(failed, /; asked once more \(AIM\.exe\(4242\) was still running 20 s after the first launch\): exit 0 after 9 ms/);
     assert.equal(calls.filter((c) => c.startsWith('launch')).length, 2);
+  });
+});
+
+describe('the second ask is made whatever the wait before it does', () => {
+  const unstarted = { code: null, timedOut: false, startFailure: { code: 'EPERM', message: 'spawn EPERM', syscall: 'spawn', afterMs: 5 }, ms: 5, output: '', smokeLines: [] };
+
+  it('a wait that fails (the listing rejects) is said as the wait\'s failure, and the launch IS made and reported', async () => {
+    const { world, calls, logLines } = fakeWorld({ bareResults: [unstarted, { ms: 9 }] });
+    world.leftovers = () => Promise.reject(new Error('PowerShell is not answering'));
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /; asked once more \(the wait for the first launch's programs to end failed: PowerShell is not answering\): exit 0 after 9 ms, smoke mode's own line from it: 1 printed/);
+    assert.ok(!failed.includes('could not be made'), 'the launch was made');
+    assert.equal(calls.filter((c) => c.startsWith('launch')).length, 2);
+  });
+
+  it('says "could not be made" only when the launch itself could not be made, and then still names the wait\'s failure', async () => {
+    const { world, logLines } = fakeWorld({ bareResults: [unstarted] });
+    world.leftovers = () => Promise.reject(new Error('PowerShell is not answering'));
+    const launch = world.launch;
+    let made = 0;
+    world.launch = (run, args, limit, extraEnv) => {
+      made += 1;
+      return made === 2 ? Promise.reject(new Error('the process table is gone')) : launch(run, args, limit, extraEnv);
+    };
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /; asked once more \(the wait for the first launch's programs to end failed: PowerShell is not answering\): could not be made: the process table is gone/);
   });
 });
 
