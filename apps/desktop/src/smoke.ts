@@ -321,6 +321,37 @@ export function pathFacts(names: readonly string[], getPath: (name: string) => s
   );
 }
 
+/** How many writes one line may take: a descriptor that takes it in pieces finishes in a few; one that keeps taking nothing is given up on. */
+const LINE_WRITES = 8;
+
+/** The two ways a smoke-mode line is written: a write to the standard error's descriptor that says how many bytes it took (`fs.writeSync(2, …)`), and `console.error`. */
+export interface LineWriters {
+  write: (bytes: Uint8Array) => number;
+  fallback: (text: string) => void;
+}
+
+/**
+ * Writes one smoke-mode line, with its line feed, and returns when it is written: `write` is a synchronous write to descriptor 2 that reports how many bytes it took, so a short write
+ * is not taken as done (the rest is written with the next call, up to LINE_WRITES calls), and one that throws (EPIPE, EBADF: no descriptor, a closed pipe) or takes nothing hands what was
+ * not written to `fallback`, the text without its line feed. What this adds to `console.error` is that count and that fallback: on Windows `console.error` to a pipe is already a
+ * synchronous write, so the order against `app.exit` (which ends the process at once) was already kept there. No run has yet shown this line arriving from the built program's failure path.
+ */
+export function writeSmokeLine(line: string, io: LineWriters): void {
+  let rest = Buffer.from(`${line}\n`);
+  for (let writes = 0; rest.length > 0 && writes < LINE_WRITES; writes++) {
+    let took: number;
+    try {
+      took = io.write(rest);
+    } catch {
+      break;
+    }
+    if (!Number.isInteger(took) || took < 1) break;
+    rest = rest.subarray(took);
+  }
+  if (rest.length > 0) io.fallback(rest.toString('utf8').replace(/\n$/, ''));
+}
+
+
 /** Whether `url` is a page of the shell itself (`starting.html`, `failed.html`). */
 const isShellPage = (url: string): boolean => url.startsWith('file:');
 

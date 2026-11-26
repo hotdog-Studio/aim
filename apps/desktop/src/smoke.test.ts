@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
-import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, runHeaderProbes, startSmoke } from './smoke.ts';
+import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
 import type { AppFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
 import { renameRetry } from './rename-retry.ts';
 import { SECRET_HEADER } from './window.ts';
@@ -789,5 +789,73 @@ describe('pathFacts: the folders the report names', () => {
       return `/named/${name}`;
     });
     expect(facts).toEqual({ userData: '/named/userData', pictures: "(the system names none: Failed to get 'pictures' path)", home: '/named/home' });
+  });
+});
+
+describe('writeSmokeLine: one line, written whole before it returns', () => {
+  /** A descriptor that takes `take(call, offered)` bytes of what it is given and keeps what it took; an Error is thrown. */
+  const world = (take: (call: number, offered: number) => number | Error = (_call, offered) => offered) => {
+    const written: string[] = [];
+    const fallen: string[] = [];
+    let calls = 0;
+    return {
+      written,
+      fallen,
+      calls: () => calls,
+      io: {
+        write: (bytes: Uint8Array): number => {
+          calls += 1;
+          const answer = take(calls, bytes.length);
+          if (answer instanceof Error) throw answer;
+          written.push(Buffer.from(bytes.subarray(0, answer)).toString('utf8'));
+          return answer;
+        },
+        fallback: (text: string): void => {
+          fallen.push(text);
+        },
+      },
+    };
+  };
+
+  it('writes the line and a line feed with one call, and uses nothing else', () => {
+    const w = world();
+    writeSmokeLine('aim smoke: José', w.io);
+    expect(w.written).toEqual(['aim smoke: José\n']);
+    expect(w.fallen).toEqual([]);
+  });
+
+  it.each(['EPIPE', 'EBADF'])('a write that throws %s hands the line to the fallback, whole', (code) => {
+    const w = world(() => Object.assign(new Error(code), { code }));
+    writeSmokeLine('aim smoke: one', w.io);
+    expect(w.fallen).toEqual(['aim smoke: one']);
+  });
+
+  it('a short write is not taken as done: the rest is written with the next call', () => {
+    const w = world((call, offered) => (call === 1 ? 4 : offered));
+    writeSmokeLine('aim smoke: one', w.io);
+    expect(w.written.join('')).toBe('aim smoke: one\n');
+    expect(w.written).toHaveLength(2);
+    expect(w.fallen).toEqual([]);
+  });
+
+  it('a write that goes on taking nothing ends in the fallback with what was not written, and does not loop for ever', () => {
+    const w = world((call) => (call === 1 ? 4 : 0));
+    writeSmokeLine('aim smoke: one', w.io);
+    expect(w.written[0]).toBe('aim ');
+    expect(w.fallen).toEqual(['smoke: one']);
+    expect(w.calls()).toBeLessThan(20);
+  });
+
+  it('a count that is no whole number is no progress either', () => {
+    const w = world(() => Number.NaN);
+    writeSmokeLine('aim smoke: one', w.io);
+    expect(w.fallen).toEqual(['aim smoke: one']);
+    expect(w.calls()).toBeLessThan(20);
+  });
+
+  it('a throw after a short write hands on only what was not written', () => {
+    const w = world((call) => (call === 1 ? 4 : new Error('EPIPE')));
+    writeSmokeLine('aim smoke: one', w.io);
+    expect(w.fallen).toEqual(['smoke: one']);
   });
 });

@@ -24,24 +24,12 @@ import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
 import { newSecret } from './secret.ts';
 import { startServer } from './server.ts';
-import { atomicWrite, chooseOpener, pathFacts, startSmoke } from './smoke.ts';
+import { atomicWrite, chooseOpener, pathFacts, startSmoke, writeSmokeLine } from './smoke.ts';
 import type { AppFacts } from './smoke.ts';
 import { readSettings, writeSettings } from './settings.ts';
 import { createShell } from './shell.ts';
 import { createTray } from './tray.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
-
-/**
- * One line on the standard error, written whole before this returns (`console.error` may leave a pipe's text queued, and `app.exit` ends the process at once). Smoke mode's lines go
- * through it: the one of a launch that cannot go on is the last thing such a launch says.
- */
-function sayNow(line: string): void {
-  try {
-    writeSync(2, `${line}\n`);
-  } catch {
-    console.error(line);
-  }
-}
 
 // The app smoke's recorder (design 6.13, smoke.ts): `undefined` unless AIM_DESKTOP_SMOKE names a file, and then the shell only observes and writes that file.
 const smoke = startSmoke({
@@ -50,7 +38,7 @@ const smoke = startSmoke({
   now: () => new Date(),
   writeFile: (file, text) => atomicWrite(file, text, { writeFile: writeFileSync, move: renameRetry }),
   applicationMenu: () => Menu.getApplicationMenu(),
-  log: sayNow,
+  log: (line) => writeSmokeLine(line, { write: (bytes) => writeSync(2, bytes), fallback: (text) => console.error(text) }),
   metrics: () => app.getAppMetrics(),
   sleep: (ms) => sleep(ms),
   makeProbeWindow: () => {
