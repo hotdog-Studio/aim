@@ -36,6 +36,9 @@ const refused = (message) => Object.assign(new Error(message), { refused: true }
 const transient = (message) => Object.assign(refused(message), { transient: true });
 
 /** The system error codes of a connection that failed on the way (a plain error from the transport carries one of these). */
+/** The system error codes of the machine's own file system (the destination of a download): a fact about this machine, never the network's. */
+const LOCAL_CODES = new Set(['ENOSPC', 'EDQUOT', 'EACCES', 'EPERM', 'EROFS', 'EMFILE', 'ENFILE', 'ENOENT', 'ENOTDIR', 'EISDIR', 'EEXIST', 'EBUSY', 'EIO']);
+
 const NETWORK_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'ENETDOWN', 'EHOSTUNREACH', 'ERR_STREAM_PREMATURE_CLOSE']);
 
 /**
@@ -44,10 +47,27 @@ const NETWORK_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ET
  */
 export const isTransient = (error) => error?.transient === true || (error?.refused !== true && NETWORK_CODES.has(error?.code));
 
-/** The failure for an HTTP status that is not a 200: one a busy or failing server sends (429, 5xx) may pass on another try, any other is a fact about the file or the host. */
-function statusFailure(statusCode, current) {
+/**
+ * The wait a `Retry-After` header asks for, in milliseconds from `now`: a whole number of seconds, or an HTTP date; undefined for anything else (garbage, zero, a date that has
+ * passed).
+ */
+export function retryAfterMs(value, now = Date.now()) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (text === '') return undefined;
+  if ([...text].every((c) => c >= '0' && c <= '9')) return Number(text) > 0 ? Number(text) * 1000 : undefined;
+  const at = text.endsWith('GMT') ? Date.parse(text) : Number.NaN;
+  return at > now ? at - now : undefined;
+}
+
+/**
+ * The failure for an HTTP status that is not a 200: one a busy or failing server sends (429, 5xx) may pass on another try (and carries the wait its `Retry-After` names, `retryAfterMs`),
+ * any other is a fact about the file or the host.
+ */
+function statusFailure(response, current) {
+  const { statusCode } = response;
   const message = `HTTP ${statusCode} from ${current.host}${current.pathname}`;
-  return statusCode === 429 || (statusCode >= 500 && statusCode <= 599) ? transient(message) : refused(message);
+  if (statusCode !== 429 && !(statusCode >= 500 && statusCode <= 599)) return refused(message);
+  return Object.assign(transient(message), { retryAfterMs: retryAfterMs(response.headers['retry-after']) });
 }
 
 /** Whether `value` is an https URL without credentials on a host of `hosts` (or a subdomain of one); returns the URL, or throws saying why not. */
@@ -114,8 +134,10 @@ async function saveBody(response, { dest, maxBytes, expectedSize, signal, onData
     await pipeline(response.body, stream, createWriteStream(dest, { flags: 'wx' }), { signal });
   } catch (e) {
     if (e?.refused === true || signal.aborted) throw e;
+    if (LOCAL_CODES.has(e?.code)) throw refused(`could not write the download to ${dest} (${e.message}): a fact about this machine, not the network`);
     throw transient(`the download ended early after ${state.bytes} bytes (${e instanceof Error ? e.message : String(e)})`);
   }
+  // A body that closes cleanly but short (it never said how long it was) is a size mismatch, a fact about the file: not tried again.
   if (expectedSize !== undefined && state.bytes !== expectedSize) throw refused(`received ${state.bytes} bytes, expected ${expectedSize}: refused`);
   return state.bytes;
 }
@@ -149,7 +171,7 @@ export async function downloadFile({ url, dest, allowedHosts, redirectHosts, max
       }
       if (response.statusCode !== 200) {
         response.body.resume();
-        throw statusFailure(response.statusCode, current);
+        throw statusFailure(response, current);
       }
       const bytes = await saveBody(response, { dest, maxBytes, expectedSize, signal: controller.signal, onData: rearm }); // NOSONAR S9382: the last hop
       return { bytes, finalUrl: current.href };
@@ -167,6 +189,17 @@ export async function downloadFile({ url, dest, allowedHosts, redirectHosts, max
 /** How long to wait before the second and the third attempt of a download: 5 s, then 20 s (a busy server or a dropped link is given time, and a gate is not held up long). */
 export const RETRY_WAITS_MS = [5000, 20_000];
 
+/** The longest wait a server's `Retry-After` is given. */
+export const MAX_RETRY_WAIT_MS = 120_000;
+
+/** How long to wait before the next attempt: the retry's own wait, or the server's `Retry-After` when that is longer (at most MAX_RETRY_WAIT_MS), and the words that say so. */
+function waitFor(own, asked) {
+  if (asked === undefined || asked <= own) return { wait: own, note: '' };
+  const wait = Math.min(asked, MAX_RETRY_WAIT_MS);
+  const capped = wait < asked ? `; at most ${MAX_RETRY_WAIT_MS / 1000} s is waited` : '';
+  return { wait, note: ` (the server asked for ${asked / 1000} s${capped})` };
+}
+
 /**
  * Runs `download(options)` and, when it fails in a way that may pass (`isTransient`), again: up to `waits.length + 1` attempts in all, the wait before each
  * retry through `sleep(ms)` (the caller's injected clock), one plain line for each retry through `progress(line)` (which file, which attempt, why). A failure that is
@@ -181,8 +214,9 @@ export async function downloadWithRetry({ download, options, label, sleep, progr
       if (!isTransient(e)) throw e;
       const why = e instanceof Error ? e.message : String(e);
       if (attempt >= attempts) throw Object.assign(new Error(`${why} (tried ${attempts} times)`, { cause: e }), { refused: true });
-      progress(`  ${label}: attempt ${attempt} of ${attempts} failed (${why}); trying again in ${waits[attempt - 1] / 1000} s`);
-      await sleep(waits[attempt - 1]); // NOSONAR S9382: the wait between two attempts
+      const { wait, note } = waitFor(waits[attempt - 1], e.retryAfterMs);
+      progress(`  ${label}: attempt ${attempt} of ${attempts} failed (${why}); trying again in ${wait / 1000} s${note}`);
+      await sleep(wait); // NOSONAR S9382: the wait between two attempts
     }
   }
 }

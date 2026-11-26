@@ -12,7 +12,7 @@ import path from 'node:path';
 import { setImmediate } from 'node:timers';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { gzipSync } from 'node:zlib';
-import { checkUrl, downloadFile, downloadWithRetry, hashFile, isTransient, loadVerified, verifyFile } from './tools-download.mjs';
+import { checkUrl, downloadFile, downloadWithRetry, hashFile, isTransient, loadVerified, MAX_RETRY_WAIT_MS, retryAfterMs, verifyFile } from './tools-download.mjs';
 
 let dir;
 let server;
@@ -418,5 +418,78 @@ describe('downloadWithRetry', () => {
     assert.equal(calls.length, 1);
     assert.deepEqual(h.slept, []);
     assert.deepEqual(h.lines, []);
+  });
+});
+
+describe('a failure of the local file is not the network\'s (M1)', () => {
+  it('a destination that cannot be written (a folder that is not there) is refused in its own words, not tried again', async () => {
+    handler = (_req, res) => res.end(BODY);
+    const { error, transient } = await failureOf({ dest: path.join(dir, 'no-such-folder', 'download.bin') });
+    assert.equal(transient, false);
+    assert.match(error.message, /could not write the download to .*download\.bin \(.*ENOENT.*\): a fact about this machine, not the network/);
+  });
+
+  it('a file that is already there (the destination is opened for new files only) is the same', async () => {
+    writeFileSync(dest(), 'x');
+    handler = (_req, res) => res.end(BODY);
+    const { error, transient } = await failureOf();
+    assert.equal(transient, false);
+    assert.match(error.message, /could not write the download to .*EEXIST/);
+    assert.equal(isTransient(Object.assign(new Error('no space'), { code: 'ENOSPC' })), false, 'a full disk is not the network either');
+  });
+});
+
+describe('Retry-After (M2)', () => {
+  const NOW = Date.parse('2026-10-21T07:28:00Z');
+
+  it('reads a number of seconds or an HTTP date as milliseconds from now, and ignores anything else', () => {
+    assert.equal(retryAfterMs('30', NOW), 30_000);
+    assert.equal(retryAfterMs(' 7 ', NOW), 7000);
+    assert.equal(retryAfterMs('Wed, 21 Oct 2026 07:28:45 GMT', NOW), 45_000);
+    for (const bad of [undefined, '', 'soon', '-5', '0', '1e3', '12 seconds', 'Wed, 21 Oct 2026 07:27:00 GMT', 'not a date GMT']) assert.equal(retryAfterMs(bad, NOW), undefined, String(bad));
+  });
+
+  it('is carried by the failure of a busy server (a 429 or 503 that names a wait), and only by those', async () => {
+    handler = (_req, res) => res.writeHead(503, { 'retry-after': '30' }).end('busy');
+    const busy = await failureOf();
+    assert.equal(busy.transient, true);
+    assert.equal(busy.error.retryAfterMs, 30_000);
+    handler = (_req, res) => res.writeHead(404, { 'retry-after': '30' }).end('no');
+    assert.equal((await failureOf()).error.retryAfterMs, undefined);
+    handler = (_req, res) => res.writeHead(503, { 'retry-after': 'garbage' }).end('busy');
+    assert.equal((await failureOf()).error.retryAfterMs, undefined);
+  });
+
+  const asking = (retryAfter, times) => {
+    const calls = [];
+    const download = () => {
+      calls.push(1);
+      return calls.length <= times ? Promise.reject(Object.assign(new Error('HTTP 429 from h/x'), { refused: true, transient: true, retryAfterMs: retryAfter })) : Promise.resolve({ bytes: 1 });
+    };
+    const slept = [];
+    const lines = [];
+    return { download, slept, lines, sleep: (ms) => Promise.resolve(slept.push(ms)), progress: (line) => lines.push(line) };
+  };
+
+  it('waits for the larger of the server\'s wait and its own, and says the server asked', async () => {
+    const h = asking(30_000, 2);
+    await downloadWithRetry({ download: h.download, options: {}, label: 'x.deb', sleep: h.sleep, progress: h.progress });
+    assert.deepEqual(h.slept, [30_000, 30_000], 'the server asked for more than the 5 s and than the 20 s');
+    assert.deepEqual(h.lines, ['  x.deb: attempt 1 of 3 failed (HTTP 429 from h/x); trying again in 30 s (the server asked for 30 s)', '  x.deb: attempt 2 of 3 failed (HTTP 429 from h/x); trying again in 30 s (the server asked for 30 s)']);
+  });
+
+  it('keeps its own wait when the server asks for less, and says nothing of it', async () => {
+    const h = asking(1000, 2);
+    await downloadWithRetry({ download: h.download, options: {}, label: 'x.deb', sleep: h.sleep, progress: h.progress });
+    assert.deepEqual(h.slept, [5000, 20_000]);
+    assert.ok(h.lines.every((line) => !line.includes('asked')));
+  });
+
+  it('waits no more than the cap, and says it was asked for more', async () => {
+    assert.equal(MAX_RETRY_WAIT_MS, 120_000);
+    const h = asking(600_000, 2);
+    await downloadWithRetry({ download: h.download, options: {}, label: 'x.deb', sleep: h.sleep, progress: h.progress });
+    assert.deepEqual(h.slept, [120_000, 120_000]);
+    assert.match(h.lines[0], /trying again in 120 s \(the server asked for 600 s; at most 120 s is waited\)$/);
   });
 });
