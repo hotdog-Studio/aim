@@ -13,7 +13,7 @@
 // `--arch=x64` builds the server folder from this tree, `--arch=arm64` only with `--from=<folder>`, a `build:app --with-node` folder made on an arm64 machine, which is CHECKED before the
 // packager sees it (and nothing in it is ever run); on an arm64 machine only `--dir --arch=arm64` is built (the app smoke's input). There is no Windows on Arm and no `--from` for Windows.
 // The steps, in order: the app's icons (scripts/app-icons.mjs), the shell's two bundles (`@aim/desktop build`), the server folder with AIM's own Node (`build:app --with-node` into
-// dist/desktop-aim: the packager copies it to resources/aim; with `--from` that folder is copied there), then electron-builder with apps/desktop/electron-builder.config.mjs. Then the
+// dist/desktop-aim: the packager copies it to resources/aim; with `--from` that folder is copied there), then electron-builder with the configuration of the target (apps/desktop/electron-builder.config.mjs for Windows, apps/desktop/electron-builder.linux.config.mjs for Linux). Then the
 // unpacked app is checked (`checkLayout`) and the build fails when something is wrong.
 //
 // The packager downloads programs (Electron's own, and for a full build 7-Zip and NSIS, or for a .deb 7-Zip and fpm: Task 221's and Task 231's reports list each, with its hash) into its
@@ -42,7 +42,7 @@ import { findSystemTool, SYSTEM_DIRS } from './tools-unpack.mjs';
 const ROOT = path.join(import.meta.dirname, '..');
 const APP = path.join(ROOT, 'apps', 'desktop');
 
-/** The packager's configuration, the folder it writes to and the server folder it copies in (apps/desktop/electron-builder.config.mjs holds the same paths). */
+/** The packager's configuration, the folder it writes to and the server folder it copies in (apps/desktop/electron-builder.config.mjs and electron-builder.linux.config.mjs, one function, hold the same paths). */
 export const CONFIG_FILE = path.join(APP, 'electron-builder.config.mjs');
 /** The Linux target's own configuration file (the same function, with the two facts of the .deb's metadata the Windows installer must not carry). */
 export const LINUX_CONFIG_FILE = path.join(APP, 'electron-builder.linux.config.mjs');

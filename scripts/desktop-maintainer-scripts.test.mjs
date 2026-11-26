@@ -2,8 +2,8 @@
 // unpacks or removes the package, and each asks every running AIM of the package's own program to stop in order, as the user it runs as and in its own environment: `/opt/AIM/aim
 // --quit`, the same second launch the Windows installer uses. What a user's process hands over (its environment, its command line) is data; root never interprets any of it.
 //
-// The files hold no test switch and read no environment variable. The test makes four lines of a COPY different (the files' own constants: the tools' search path, the process
-// table's folder, the program's path and the guard's bound; it pins that each is one line of the shipped file) and runs the copy against a made process table, with stand-ins for
+// The files hold no test switch and read no environment variable. The test makes six lines of a COPY different (the files' own constants: the tools' search path, the process
+// table's folder, the program's path, the launch's guard and its grace, and the name look-up's bound; it pins that each is one line of the shipped file) and runs the copy against a made process table, with stand-ins for
 // `setpriv` (the tool that changes the user: it records its arguments and runs what follows `--`), `id` and the program. The text rules run on every machine; the runs need a real Linux
 // (bash, /proc, `env`, `timeout`) and are listed in scripts/platform-skips.json. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
@@ -305,7 +305,7 @@ describe('the scripts run against a made process table (Linux only: real bash, /
     }
   });
 
-  it('hand over an environment of more than a megabyte, which no single argument and no argument list of the launch could carry, exactly', () => {
+  it('hand over a large environment (more than a megabyte, in entries of 100 000 bytes) exactly: the pipe carries it whole (a guard of the pipe route, not a case the argument-list route failed)', () => {
     const big = Array.from({ length: 12 }, (_, i) => `BIG${i}=${String.fromCodePoint(97 + i).repeat(100_000)}`);
     world.add({ pid: 920, uid: 1000, gid: 1000, groups: [1000], env: ['HOME=/h', ...big] });
     const result = world.run('preinst', ['upgrade']);
@@ -541,7 +541,7 @@ describe('the scripts run against a made process table (Linux only: real bash, /
 
 /**
  * A made world in a temporary folder: the process table (`proc/<pid>/`), the program's stand-in (`opt/AIM/aim`), the tools' folder (`bin`: the real readlink, stat, env and timeout, and
- * stand-ins for `setpriv` and `id`), and the records the stand-ins write. `run(kind, args, { guard, callerEnv })` runs a COPY of a shipped script with its four constants set to this world.
+ * stand-ins for `setpriv` and `id`), and the records the stand-ins write. `run(kind, args, { guard, callerEnv })` runs a COPY of a shipped script with its six constants (PATH, PROC, PROGRAM, GUARD, GRACE, NAME_GUARD) set to this world.
  */
 function makeWorld() {
   const dir = mkdtempSync(path.join(tmpdir(), 'aim-maintainer-'));
@@ -624,7 +624,7 @@ process.exit(done.status ?? 128);
       rmSync(path.join(out, 'aim.log'), { force: true });
       rmSync(path.join(out, 'setpriv.log'), { force: true });
     },
-    /** Runs the shipped script `kind` (a copy with this world's four constants) with `args`. */
+    /** Runs the shipped script `kind` (a copy with this world's six constants) with `args`. */
     run(kind, args, { guard = 100, grace = 5, nameGuard = 5, callerEnv = {}, fds = [] } = {}) {
       const text = source(kind);
       const swap = (line, replacement) => {

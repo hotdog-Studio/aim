@@ -14,15 +14,17 @@
 #   arguments, and an argument list has a size limit). What reads the pipe is perl, run by its absolute path AS THE USER (after setpriv has changed the user) with an empty environment, and
 #   a fixed program text (LAUNCHER): perl is in perl-base, an essential package on Debian 12 and Ubuntu 24.04, and, unlike a shell, it expands, evaluates and starts nothing of what it
 #   reads: the entries are data to a hash. No eval, no word splitting, no expansion of anything read, no shell started on it.
-# - setpriv (util-linux, an essential package on Debian 12 and Ubuntu 24.04) changes the user: it takes numeric ids and an explicit group list, so it looks no account up, reads no
-#   PAM file and starts no shell. The launch runs in a session of its own with no controlling terminal (setsid), with every descriptor above 2 closed and its standard input, output and
+# - setpriv (util-linux, an essential package on Debian 12 and Ubuntu 24.04) changes the user: it takes numeric ids and an explicit group list, reads no PAM file and starts no
+#   shell, but it DOES look the user up in the system's name service (measured: twice), as bash's own start does (once). With a name service that does not answer, those waits are bounded only by the
+#   guard below for setpriv, and the ask then ends as a refusal (about 165 s in the measurement: bash's start, then the guard, then the name look-up's own bound), never as "AIM has stopped". The
+#   launch runs in a session of its own with no controlling terminal (setsid), with every descriptor above 2 closed and its standard input, output and
 #   error on /dev/null, under the umask of the running process: the user's own code can run in it (her environment may name a library to load), and it must reach nothing of the caller's
 #   (the terminal of the administrator, the files dpkg left open). timeout ends that one launch, and only it, if it has not answered after the guard's seconds (more than --quit's own
 #   90 s wait for the running app, so the app is never what is waited out). No signal is sent to a running AIM, and this script starts nothing.
 # - The script reads no environment variable and no file a user can write to decide what runs: bash -p ignores $BASH_ENV, $ENV, SHELLOPTS and BASHOPTS and imports no function; the
 #   search path, the locale and the guard are set below; the tools are those of essential packages (coreutils: readlink, stat, id, env, timeout; util-linux: setpriv, setsid; perl-base:
-#   perl; bash itself). Every command that can wait on something outside this script runs under timeout: the launch, and the look-up of the user's name (a name service that does not answer gives
-#   "uid N" in the sentence). What /proc holds of a user's process (its link, command line, status, environment) is data.
+#   perl; bash itself). Of the commands that can wait on a name service, the launch (setpriv among them) and the look-up of the user's name (id) run under timeout (a name service that does not
+#   answer gives "uid N" in the sentence); bash's own start is the one wait that no bound of the script covers. What /proc holds of a user's process (its link, command line, status, environment) is data.
 
 # ---- begin: the asking logic, identical in aim-preinst.sh and aim-prerm.sh (a test compares the two copies) ----
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
