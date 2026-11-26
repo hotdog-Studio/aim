@@ -365,7 +365,28 @@ describe("the web's sharp has the module's file alone: it is completed from the 
     workerSharp();
     const noVersion = await run();
     assert.equal(noVersion.problems.length, 1, 'no package.json beside the web module: its version is not known, so nothing is taken');
-    assert.match(noVersion.problems[0], /its version \(0\.35\.5\) is not the web's \(none found\)/);
+    assert.match(noVersion.problems[0], /its version \(0\.35\.5\) is not the web's \(unknown: no package\.json of the module's own package\)/);
+  });
+
+  it("only the module's own package gives its version: a package.json higher up (the web's root) is not asked, and the refusal says there is none", async () => {
+    workerSharp();
+    put(appDir, `web/${SHARP}`, { imports: ['KERNEL32.dll', 'libvips-42.dll'] });
+    put(appDir, 'web/package.json', Buffer.from(JSON.stringify({ name: 'web', version: '0.35.5' })));
+    const done = await run();
+    assert.equal(done.problems.length, 1);
+    assert.ok(done.problems[0].endsWith("is not the web's (unknown: no package.json of the module's own package), so it is not taken."), done.problems[0]);
+    assert.deepEqual(readdirSync(webLib()), [path.basename(SHARP)]);
+  });
+
+  it('a package.json that is not the package\'s own (another name), or that cannot be read, is not climbed past: nothing is taken', async () => {
+    workerSharp();
+    webSharp();
+    put(appDir, 'web/node_modules/@img/sharp-win32-x64/package.json', Buffer.from(JSON.stringify({ name: 'something-else', version: '0.35.5' })));
+    assert.match((await run()).problems[0], /not the web's \(unknown: no package\.json of the module's own package\)/);
+    put(appDir, 'web/node_modules/@img/sharp-win32-x64/package.json', Buffer.from('{ not json'));
+    put(appDir, 'web/node_modules/package.json', Buffer.from(JSON.stringify({ name: '@img/sharp-win32-x64', version: '0.35.5' })));
+    assert.match((await run()).problems[0], /not the web's \(unknown: no package\.json of the module's own package\)/);
+    assert.deepEqual(readdirSync(webLib()), [path.basename(SHARP)]);
   });
 
   it('a copy that fails in a later pass takes back what an earlier pass placed beside the module', async () => {

@@ -23,6 +23,8 @@ import { addonNeeds, fixSentence } from './pe-needs.mjs';
 import { recordedOf, sourceOf } from './tools-borrow.mjs';
 import { fetchedToolsDir, MARKER, toolsOf } from './tools-manifest.mjs';
 
+/** What a refusal says of a version that no package.json of the module's own package gives. */
+const UNKNOWN_VERSION = "unknown: no package.json of the module's own package";
 /** The one folder of the app folder whose `.node` files are not read here: `tools/` (the fetched programs, which `tools:pe-needs` reads). Every other `.node` file of the app folder is read. */
 const TOOLS_FOLDER = 'tools';
 /** How many times a module is read again after files were placed (the DLLs placed may need DLLs of their own beside them). */
@@ -130,20 +132,24 @@ const cannotTail = (runtime, dlls, supply) =>
 
 // ── placing ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The version in the nearest package.json from `file` upwards, not above `stop`; '' when there is none. */
-async function packageVersionNear(file, stop) {
-  let dir = path.dirname(file);
-  while (dir.startsWith(stop)) {
-    try {
-      const { version } = JSON.parse(await readFile(path.join(dir, 'package.json'), 'utf8')); // NOSONAR S9382: a short walk upwards
-      return typeof version === 'string' ? version : '';
-    } catch {
-      const up = path.dirname(dir);
-      if (up === dir || dir === stop) return '';
-      dir = up;
-    }
+/**
+ * The version of the package that owns the module `file`, read from that package's own package.json and from no other: the package is the folder `node_modules/<name>`
+ * (or `node_modules/@scope/<name>`) that the file lies in, the last one on its way down from `stop`, and its package.json must carry that `name`. A file that lies in no
+ * such folder, a package.json that is missing, cannot be read or names another package gives '' (unknown): nothing higher up is asked.
+ */
+async function packageVersionOf(file, stop) {
+  const parts = path.relative(stop, path.dirname(file)).split(path.sep);
+  const at = parts.lastIndexOf('node_modules');
+  if (at < 0 || at + 1 >= parts.length) return '';
+  const scoped = parts[at + 1].startsWith('@');
+  const names = parts.slice(at + 1, at + (scoped ? 3 : 2));
+  if (names.length !== (scoped ? 2 : 1)) return '';
+  try {
+    const info = JSON.parse(await readFile(path.join(stop, ...parts.slice(0, at + 1), ...names, 'package.json'), 'utf8'));
+    return info?.name === names.join('/') && typeof info.version === 'string' ? info.version : '';
+  } catch {
+    return '';
   }
-  return '';
 }
 
 /** The regular file named `name` (any case) in `dir`: its name, or undefined. */
@@ -188,10 +194,10 @@ async function placeTwinFile(ctx, mod, dll) {
   const twin = path.join(ctx.appDir, 'worker', ...mod.rel.slice('web/'.length).split('/'));
   const name = await fileNamed(path.dirname(twin), dll);
   if (name === undefined) return undefined;
-  const mine = await packageVersionNear(mod.file, path.join(ctx.appDir, 'web'));
-  const theirs = await packageVersionNear(twin, path.join(ctx.appDir, 'worker'));
+  const mine = await packageVersionOf(mod.file, path.join(ctx.appDir, 'web'));
+  const theirs = await packageVersionOf(twin, path.join(ctx.appDir, 'worker'));
   if (mine === '' || mine !== theirs) {
-    ctx.refusals.set(`${mod.rel}|${dll.toLowerCase()}`, `The worker has a ${dll} beside its copy of the module, but its version (${theirs === '' ? 'none found' : theirs}) is not the web's (${mine === '' ? 'none found' : mine}), so it is not taken.`);
+    ctx.refusals.set(`${mod.rel}|${dll.toLowerCase()}`, `The worker has a ${dll} beside its copy of the module, but its version (${theirs === '' ? UNKNOWN_VERSION : theirs}) is not the web's (${mine === '' ? UNKNOWN_VERSION : mine}), so it is not taken.`);
     return undefined;
   }
   const from = path.join(path.dirname(twin), name);
