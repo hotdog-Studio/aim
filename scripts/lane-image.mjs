@@ -3,6 +3,10 @@
 // the workspace's dependencies installed for the unprivileged `node` user, so a run only has to extract the tree and start the suites.
 // It also carries the Linux tools of scripts/tools-manifest.json, fetched by `tools:fetch` for the image's own architecture into /opt/aim-tools/linux-<arch> and checked
 // against the glibc floor (`elf-needs`) as one step of the build (design 6.8, 6.10): a fetch that is not whole, or a program over the floor, is a failed image and never a tagged one.
+// For the desktop app (design 6.10, Task 231) it also carries, as layers of their own after the tools: the libraries the .deb's Depends names (the first alternative of each entry of the list in
+// apps/desktop/electron-builder.config.mjs, read from it), binutils (fpm runs the system's `ar`), a virtual display and the small X programs; and, as the node user, the programs the packager
+// downloads for a Linux build (Electron's zips and the packager's 7-Zip and fpm), placed in the packager's caches by scripts/fetch-packager.mjs at the pins of apps/desktop/packager-pins.mjs, so
+// that `preflight:deb` builds a package in a container with no download. Only those two files (the fetcher and the pins) are in the hash with their imports: the build and the configuration are not.
 // The layer is the cache: nothing else persists between runs, and about 300 MB over 110 requests on every run would fit no stage's bound. The image's own tools (apt and the
 // projects' releases, found on PATH) stay as they are: the Docker lane's first pass proves them, its second pass the fetched ones (scripts/lane-run.mjs).
 // Tagged `aim-lane-test:<hash>` where the hash covers the lane's Dockerfile text and every file the image is built from (the repo's
@@ -10,13 +14,14 @@
 // new image, anything else finds the old one, and the three newest tags are kept (older ones go after a week) so the Docker host's disk does not fill. The repo's Dockerfile enters the
 // image only as its version pins (`pinsDockerfile`), so an edit elsewhere in it rebuilds nothing.
 //
-// The pure parts (the Dockerfile, the tag, which tags are stale) are exported for scripts/lane-image.test.mjs; `ensureLaneImage` is the
+// The pure parts (the Dockerfile, the tag, which tags are stale) are exported for scripts/lane-tools.test.mjs; `ensureLaneImage` is the
 // docker side, used by scripts/preflight-lane.mjs (Jenkins' "Run Real-Tool Tests", `corepack pnpm preflight:lane`).
 import { createHash } from 'node:crypto';
 import console from 'node:console';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DEB_DEPENDS } from '../apps/desktop/electron-builder.config.mjs';
 import { ascmhlVersion, toolSteps } from './lane-tools.mjs';
 
 export const LANE_REPO = 'aim-lane-test';
@@ -68,6 +73,22 @@ export const FETCH_FILES = [
   'scripts/tools-zip.mjs',
 ];
 
+/**
+ * What the packager layer runs from: the fetcher, the downloader it uses (and what that imports) and the pins module (the import closure of scripts/fetch-packager.mjs; scripts/lane-tools.test.mjs reads the imports and
+ * pins this list to it). They are copied into the image for that one step, under /tmp/aim-packager, and removed after, and they are in the tag's hash: a pin bumped is a new image and fetches the archives again,
+ * and nothing else that touches the packager (the build, its configuration) is.
+ */
+export const PACKAGER_FILES = ['scripts/fetch-packager.mjs', 'scripts/pin-readers.mjs', 'scripts/tools-download.mjs', 'scripts/tools-manifest.mjs', 'apps/desktop/packager-pins.mjs'];
+
+/** Where the packager layer's files are put while it runs. */
+const PACKAGER_DIR = '/tmp/aim-packager';
+
+/** What the desktop app's tests need in the lane image besides the libraries of the package's Depends: fpm's `ar`, a virtual display and the small X programs. */
+export const DESKTOP_PACKAGES = ['binutils', 'xvfb', 'xauth', 'x11-utils'];
+
+/** The libraries the package depends on, as Debian packages: the FIRST alternative of every entry of the Depends list (the second is Ubuntu 24.04's name for the same library). */
+export const debLibraries = (depends = DEB_DEPENDS) => depends.map((entry) => entry.split('|')[0].trim());
+
 /** The files the image is built from, read from the tree the run tests, relative to the repo root. */
 export const CONTEXT_FILES = [
   'Dockerfile',
@@ -80,6 +101,7 @@ export const CONTEXT_FILES = [
   'apps/web/package.json',
   'apps/desktop/package.json',
   ...FETCH_FILES,
+  ...PACKAGER_FILES.filter((file) => !FETCH_FILES.includes(file)),
 ];
 
 /**
@@ -88,8 +110,9 @@ export const CONTEXT_FILES = [
  * Dockerfile (their pins) and the requirements file, which are removed after, so the run's `tar -xf -` as `node` can fill /w. The fetch is the next step, as root and
  * before `USER node`: its own layer, so a change to the manifest repeats it and not the apt installs.
  */
-export function laneDockerfile(ascmhlPin) {
+export function laneDockerfile(ascmhlPin, depends = DEB_DEPENDS) {
   const tools = ['set -eu', ...toolSteps(ascmhlPin)].join(' && ');
+  const packagerScripts = PACKAGER_FILES.filter((file) => file.startsWith('scripts/'));
   return [
     'FROM node:24-bookworm-slim',
     'WORKDIR /w',
@@ -98,9 +121,14 @@ export function laneDockerfile(ascmhlPin) {
     `RUN ${tools} && rm -rf /w/Dockerfile /w/scripts && corepack enable`,
     `COPY ${FETCH_FILES.join(' ')} /w/scripts/`,
     `RUN ${fetchSteps().join(' && ')}`,
+    `RUN ${desktopAptStep(depends)}`,
     'RUN chown node:node /w',
+    `RUN mkdir -p ${PACKAGER_DIR}/scripts ${PACKAGER_DIR}/apps/desktop && chown -R node:node ${PACKAGER_DIR}`,
     'USER node',
     'ENV CYPRESS_INSTALL_BINARY=0 npm_config_update_notifier=false',
+    `COPY --chown=node:node ${packagerScripts.join(' ')} ${PACKAGER_DIR}/scripts/`,
+    `COPY --chown=node:node apps/desktop/packager-pins.mjs ${PACKAGER_DIR}/apps/desktop/`,
+    `RUN node ${PACKAGER_DIR}/scripts/fetch-packager.mjs && rm -rf ${PACKAGER_DIR}`,
     'COPY --chown=node:node pnpm-lock.yaml pnpm-workspace.yaml package.json /w/',
     'COPY --chown=node:node packages/core/package.json /w/packages/core/',
     'COPY --chown=node:node apps/worker/package.json /w/apps/worker/',
@@ -126,6 +154,16 @@ const fetchSteps = () => [
   `chmod -R a+rX ${TOOLS_DIR}`,
   'rm -rf /w/scripts',
 ];
+
+/**
+ * The apt step for the desktop app: its own layer after the fetch of the tools, so that a change of the Depends list repeats it and nothing before it. `apt-get update` again (the tools layer's lists are
+ * removed here, with this layer's own), the connections bounded the way the install test's are (three retries, a 30 second time-out), the libraries of the package's Depends and the display and X programs.
+ */
+const desktopAptStep = (depends) => [
+  'apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq >/dev/null',
+  `DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y -qq --no-install-recommends ${[...DESKTOP_PACKAGES, ...debLibraries(depends)].join(' ')} >/dev/null`,
+  'rm -rf /var/lib/apt/lists/*',
+].join(' && ');
 
 const PIN_LINES = ['ARG RCLONE_VERSION=', 'ARG DNGLAB_VERSION=', 'ARG DNGLAB_SHA256_', 'ARG RESTIC_VERSION=', 'ARG RESTIC_SHA256_', 'ARG IMMICH_CLI_VERSION='];
 

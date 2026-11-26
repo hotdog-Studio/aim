@@ -11,7 +11,8 @@ import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { checkTools, pinsOf } from './assert-lane-tools.mjs';
-import { CONTEXT_FILES, createdAtMs, ensureLaneImage, FETCH_FILES, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, pinsDockerfile, staleTags, TOOLS_DIR } from './lane-image.mjs';
+import { DEB_DEPENDS } from '../apps/desktop/electron-builder.config.mjs';
+import { CONTEXT_FILES, createdAtMs, ensureLaneImage, FETCH_FILES, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, PACKAGER_FILES, pinsDockerfile, staleTags, TOOLS_DIR } from './lane-image.mjs';
 import { parseArgs } from './tools-fetch.mjs';
 import { ascmhlVersion, dockerfilePin, immichClosure, immichPinProblems, LINUX_ONLY_PROBES, probesFor, probesForHost, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
 
@@ -312,6 +313,85 @@ describe('the lane image', () => {
       const shown = calls.filter((c) => c[0] === 'git').map((c) => c[2]);
       for (const file of FETCH_FILES) assert.ok(shown.includes(`TREE:${file}`), `${file} is not read from the tree`);
     });
+  });
+
+  describe('the packager\'s archives and the desktop app\'s libraries (design 6.10, Task 231)', () => {
+    const text = laneDockerfile('1.2');
+    const lines = text.split('\n');
+    const first = (entry) => entry.split('|')[0].trim();
+    const aptLine = lines.find((l) => l.startsWith('RUN ') && l.includes('xvfb'));
+    const packagesOf = (line) => line.slice(line.indexOf('--no-install-recommends') + '--no-install-recommends'.length).split('>')[0].trim().split(/\s+/);
+
+    it('installs, in one more apt step of its own, binutils (fpm runs the system\'s ar), a virtual display and the small X programs, and the FIRST alternative of every entry of the package\'s Depends, read from that list', () => {
+      assert.ok(aptLine, 'there is an apt step for the desktop app');
+      assert.deepEqual(packagesOf(aptLine), ['binutils', 'xvfb', 'xauth', 'x11-utils', ...DEB_DEPENDS.map((entry) => first(entry))]);
+      for (const alternative of DEB_DEPENDS.filter((entry) => entry.includes('|'))) assert.ok(!aptLine.includes(alternative.split('|')[1].trim()), `${alternative}: only the first alternative`);
+      assert.ok(packagesOf(aptLine).includes('libgtk-3-0') && !packagesOf(aptLine).includes('libgtk-3-0t64'));
+    });
+
+    it('runs that step as root after the fetch of the tools (a change of the list repeats it and nothing before it) and before the node user, with the connections bounded', () => {
+      const fetchAt = lines.findIndex((l) => l.startsWith('RUN ') && l.includes('tools-fetch.mjs'));
+      const aptAt = lines.indexOf(aptLine);
+      assert.ok(fetchAt < aptAt && aptAt < lines.indexOf('USER node'));
+      assert.match(aptLine, /-o Acquire::Retries=3 -o Acquire::http::Timeout=30/);
+      assert.ok(aptLine.endsWith('rm -rf /var/lib/apt/lists/*'), 'the lists do not stay in the layer');
+    });
+
+    it('is only in the lane image: not in the steps preflight:linux\'s first container runs, and not in the release image', () => {
+      const shared = toolSteps('1.2').join('\n');
+      for (const name of ['xvfb', 'xauth', 'x11-utils', 'binutils', 'libgbm1', 'udisks2']) assert.ok(!shared.includes(name), `${name} is in the shared tool steps`);
+      assert.ok(!dockerfile.includes('xvfb') && !dockerfile.includes('x11-utils'), 'the release image installs no display');
+    });
+
+    it('fetches the packager\'s archives as the node user, before the dependencies, from files copied for that one step and removed after it, and fails the build when one is wrong', () => {
+      const copyScripts = lines.find((l) => l.startsWith('COPY --chown=node:node scripts/fetch-packager.mjs '));
+      const copyPins = lines.find((l) => l.startsWith('COPY --chown=node:node apps/desktop/packager-pins.mjs '));
+      const run = lines.find((l) => l.startsWith('RUN ') && l.includes('fetch-packager.mjs'));
+      assert.equal(copyScripts, `COPY --chown=node:node ${PACKAGER_FILES.filter((f) => f.startsWith('scripts/')).join(' ')} /tmp/aim-packager/scripts/`);
+      assert.equal(copyPins, 'COPY --chown=node:node apps/desktop/packager-pins.mjs /tmp/aim-packager/apps/desktop/');
+      assert.equal(run, 'RUN node /tmp/aim-packager/scripts/fetch-packager.mjs && rm -rf /tmp/aim-packager');
+      assert.ok(lines.indexOf('USER node') < lines.indexOf(copyScripts) && lines.indexOf(copyScripts) < lines.indexOf(run));
+      assert.ok(lines.indexOf(run) < lines.findIndex((l) => l.includes('pnpm install --frozen-lockfile')), 'before the dependencies: a lockfile change does not fetch them again');
+      const made = lines.find((l) => l.startsWith('RUN mkdir -p /tmp/aim-packager'));
+      assert.ok(made.includes('chown -R node:node /tmp/aim-packager') && lines.indexOf(made) < lines.indexOf('USER node'), 'the folders are the node user\'s, so that it can remove them');
+    });
+
+    it('copies exactly the fetcher and what it imports (its import closure), and the pins module is in the hash with it', () => {
+      const seen = new Set();
+      const walk = (rel) => {
+        if (seen.has(rel)) return;
+        seen.add(rel);
+        for (const m of readFileSync(join(ROOT, rel), 'utf8').matchAll(/^import\b[^;]*?\bfrom\s+'([^']+)'/gm)) {
+          if (m[1].startsWith('.')) walk(posix.join(posix.dirname(rel), m[1]));
+          else assert.ok(m[1].startsWith('node:'), `${rel} imports the package ${m[1]}, which the image does not have at this step`);
+        }
+      };
+      walk('scripts/fetch-packager.mjs');
+      assert.deepEqual([...PACKAGER_FILES].sort((a, b) => a.localeCompare(b)), [...seen].sort((a, b) => a.localeCompare(b)));
+      for (const file of PACKAGER_FILES) assert.ok(CONTEXT_FILES.includes(file), `${file} is not in the hash`);
+      assert.ok(PACKAGER_FILES.includes('apps/desktop/packager-pins.mjs'));
+    });
+
+    it('makes a new image when a pin or the fetcher changes, and the same image when the build, the packager\'s configuration or the lane\'s own scripts change (each would fetch the archives again for nothing)', () => {
+      const docker = laneDockerfile('1.2');
+      const base = laneTag(docker, files());
+      for (const file of PACKAGER_FILES) assert.notEqual(laneTag(docker, files({ [file]: 'changed' })), base, `${file} is not in the hash`);
+      for (const unrelated of ['scripts/build-desktop.mjs', 'apps/desktop/electron-builder.config.mjs', 'apps/desktop/electron-builder.linux.config.mjs', 'scripts/preflight-deb.mjs', 'scripts/deb-check.mjs', 'scripts/lane-image.mjs']) {
+        assert.ok(!CONTEXT_FILES.includes(unrelated), `${unrelated} is in the hash of the image`);
+        assert.equal(laneTag(docker, files({ [unrelated]: 'changed' })), base, unrelated);
+      }
+    });
+
+    it('is a new image when the package\'s Depends change (the line above is read from the list), and the same image otherwise', () => {
+      assert.notEqual(laneTag(laneDockerfile('1.2', [...DEB_DEPENDS, 'libnew1']), files()), laneTag(laneDockerfile('1.2'), files()));
+      assert.equal(laneTag(laneDockerfile('1.2', DEB_DEPENDS), files()), laneTag(laneDockerfile('1.2'), files()));
+    });
+  });
+
+  it('names no test file that does not exist: the tests of the image\'s text and hash are in scripts/lane-tools.test.mjs', () => {
+    const source = readFileSync(join(ROOT, 'scripts', 'lane-image.mjs'), 'utf8');
+    assert.ok(!source.includes('lane-image.test.mjs'), 'scripts/lane-image.test.mjs does not exist');
+    assert.match(source, /scripts\/lane-tools\.test\.mjs/);
   });
 
   describe('removing old images', () => {
