@@ -381,6 +381,24 @@ export function clearOutput(outDir, root = ROOT) {
 const megabytes = (bytes) => `${(bytes / 1_048_576).toFixed(1)} MB`;
 
 /**
+ * The reader of the native modules of the folder that ships, for the real build: `nativeModuleProblems` over `appDir` (`resources/aim` of the unpacked app) with the
+ * manifest, the key of `arch` and `env` (the process's own unless given), each module named with its `resources/aim/` path. The tests inject their own reader.
+ */
+export const modulesCheck = ({ root, arch, env = process.env }) => (appDir) =>
+  nativeModuleProblems({ appDir, root, manifest: loadManifest(), key: platformKey('win32', arch), env, label: 'resources/aim/' });
+
+/**
+ * The problems of the unpacked app, as sentences, and how many native modules were read: the layout, then the native modules of the folder that ships, read again where the
+ * installer and the zip take them from (a module that does not load on a PC with nothing but Windows is a build that is not made), and, for a full build, the outputs.
+ * `checkModules` is the reader (`modulesCheck` unless given).
+ */
+async function unpackedProblems({ unpacked, version, outDir, options, root, checkModules = modulesCheck({ root, arch: options.arch }) }) {
+  const modules = await checkModules(path.join(unpacked, 'resources', 'aim'));
+  const problems = [...checkLayout(unpacked, { version }), ...modules.problems, ...(options.dirOnly ? [] : checkOutputs(outDir, version))];
+  return { problems, modules: modules.modules };
+}
+
+/**
  * The whole build. `run(argv, { cwd, env })` resolves with an exit code, `makeIcons()` writes the icons, `makeServer({ out })` builds the server folder with Node. The
  * packager is the one command that downloads programs, it runs only here, and without `options.fetch` only when `checkDownloads({ full })` finds nothing missing. Returns `{ version, unpacked, installer, zip }` (the last two undefined with `--dir`).
  */
@@ -396,7 +414,7 @@ export async function buildDesktop({
   serverDir = path.join(root, 'dist', 'desktop-aim'),
   checkDownloads = async ({ full }) => missingDownloads({ ...(await packagerCaches({ app })), full }),
   checkInputs = () => serverInputProblems({ root }),
-  checkModules = (appDir) => nativeModuleProblems({ appDir, root, manifest: loadManifest(), key: platformKey('win32', options.arch), env: process.env, label: 'resources/aim/' }),
+  checkModules,
   log = (line) => process.stdout.write(`${line}\n`),
 } = {}) {
   const version = versionOf(root);
@@ -426,11 +444,9 @@ export async function buildDesktop({
   clearOutput(outDir, root);
   await step(`electron-builder (${options.fetch ? 'may download programs: --fetch' : 'downloads no program unless a cache file is removed before it reads it: its caches were checked'})`, packagerArgs({ cli, dirOnly: options.dirOnly }), app, packagerEnv(options));
   const unpacked = path.join(outDir, names.unpacked);
-  // The layout, then the native modules of the folder that ships, read again where the installer and the zip take them from: a module that does not load on a PC with nothing but Windows is a build that is not made.
-  const modules = await checkModules(path.join(unpacked, 'resources', 'aim'));
-  const problems = [...checkLayout(unpacked, { version }), ...modules.problems, ...(options.dirOnly ? [] : checkOutputs(outDir, version))];
+  const { problems, modules } = await unpackedProblems({ unpacked, version, outDir, options, root, checkModules });
   if (problems.length > 0) throw new Error(`the build is wrong (${problems.length} problem(s)):\n  ${problems.join('\n  ')}`);
-  log(`build-desktop: the native modules of resources/aim meet their imports (${modulesWord(modules.modules)} read)`);
+  log(`build-desktop: the native modules of resources/aim meet their imports (${modulesWord(modules)} read)`);
   log(`build-desktop: the layout is right (${REQUIRED_FILES.length} files, the shell's archive, the tools, no link)`);
   const made = { version, unpacked };
   log(`build-desktop: ${unpacked}`);

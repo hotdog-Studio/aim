@@ -24,6 +24,7 @@ import {
   checkLayout,
   checkOutputs,
   clearOutput,
+  modulesCheck,
   serverInputProblems,
   hostProblem,
   packagerArgs,
@@ -31,7 +32,9 @@ import {
   parseArgs,
   toolsProblems,
 } from './build-desktop.mjs';
+import { nativeModuleProblems } from './native-modules.mjs';
 import { peBytes } from './test-pe.mjs';
+import { loadManifest } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const VERSION = '1.19.3';
@@ -319,6 +322,8 @@ describe('the build', () => {
       makeIcons: async () => steps.push('icons'),
       checkDownloads: async () => [],
       checkInputs: () => [],
+      // The machine's environment is no input of a test: the modules are read with an empty one (a run with AIM_BUNDLED_TOOLS_DIR set must give the same answers).
+      checkModules: (appDir) => nativeModuleProblems({ appDir, root, manifest: loadManifest(), key: 'win32-x64', env: {}, label: 'resources/aim/' }),
       makeServer: async ({ out }) => {
         steps.push(`server:${path.basename(out)}`);
         if (tools) put(path.join(out, 'tools', 'win32-x64', 'ffmpeg', 'bin', 'ffmpeg.exe'));
@@ -397,6 +402,37 @@ describe('the build', () => {
       await buildDesktop({ ...input, options });
       assert.ok(lines.includes('build-desktop: the native modules of resources/aim meet their imports (1 native module read)'), lines.join('\n'));
       assert.deepEqual(buildProblems(lines.join('\n')), [], 'the line of the layout is the one buildProblems asks for');
+    });
+
+    it('gives the same answer whatever the machine\'s environment holds: the test injects its own, and a hostile AIM_BUNDLED_TOOLS_DIR changes nothing', async () => {
+      const before = process.env.AIM_BUNDLED_TOOLS_DIR;
+      process.env.AIM_BUNDLED_TOOLS_DIR = path.join(dir, 'hostile', 'tools');
+      try {
+        const { input } = world({ break: (appDir) => putModule(appDir) });
+        await assert.rejects(buildDesktop({ ...input, options }), /To have them: run corepack pnpm tools:fetch\.$/);
+      } finally {
+        if (before === undefined) delete process.env.AIM_BUNDLED_TOOLS_DIR;
+        else process.env.AIM_BUNDLED_TOOLS_DIR = before;
+      }
+    });
+
+    it('the default reader of the real build takes the environment it is given (the process\'s own when none is), and the key of the build\'s architecture', async () => {
+      const appDir = path.join(dir, 'app');
+      putModule(appDir);
+      const hostile = path.join(dir, 'hostile', 'tools');
+      const given = await modulesCheck({ root: dir, arch: 'x64', env: { AIM_BUNDLED_TOOLS_DIR: hostile } })(path.join(appDir, 'resources', 'aim'));
+      assert.equal(given.modules, 1);
+      assert.match(given.problems[0], /^resources\/aim\/web\/node_modules\/@node-rs\/argon2-win32-x64-msvc\/argon2\.win32-x64-msvc\.node needs /);
+      assert.ok(given.problems[0].endsWith(`run corepack pnpm tools:fetch --to=${hostile.split(path.sep).join('/')}.`), given.problems[0]);
+      const before = process.env.AIM_BUNDLED_TOOLS_DIR;
+      process.env.AIM_BUNDLED_TOOLS_DIR = hostile;
+      try {
+        const own = await modulesCheck({ root: dir, arch: 'x64' })(path.join(appDir, 'resources', 'aim'));
+        assert.ok(own.problems[0].endsWith(`--to=${hostile.split(path.sep).join('/')}.`), own.problems[0]);
+      } finally {
+        if (before === undefined) delete process.env.AIM_BUNDLED_TOOLS_DIR;
+        else process.env.AIM_BUNDLED_TOOLS_DIR = before;
+      }
     });
 
     it('a folder with no native module says so in the same line', async () => {
