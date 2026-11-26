@@ -63,10 +63,10 @@ describe('the two scripts, as text (every machine)', () => {
   it('keep the constants, each on a line of its own that the test replaces in a copy: the search path, the process table, the program (the one the configuration installs) and the guard\'s bound', () => {
     for (const kind of Object.keys(FILES)) {
       const text = source(kind);
-      for (const line of ['PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'PROC=/proc', `PROGRAM=${config.INSTALL_PROGRAM}`, 'GUARD=100']) {
+      for (const line of ['PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'PROC=/proc', `PROGRAM=${config.INSTALL_PROGRAM}`, 'GUARD=100', 'GRACE=5', 'NAME_GUARD=5']) {
         assert.equal(text.split('\n').filter((l) => l === line).length, 1, `${kind}: ${line}`);
       }
-      assert.equal(text.split('\n').filter((l) => /^(PATH|PROC|PROGRAM|GUARD)=/.test(l)).length, 4, `${kind}: no other assignment of the four`);
+      assert.equal(text.split('\n').filter((l) => /^(PATH|PROC|PROGRAM|GUARD|GRACE|NAME_GUARD)=/.test(l)).length, 6, `${kind}: no other assignment of the six`);
     }
     assert.equal(config.INSTALL_PROGRAM, '/opt/AIM/aim');
   });
@@ -83,7 +83,7 @@ describe('the two scripts, as text (every machine)', () => {
     for (const kind of Object.keys(FILES)) {
       const code = codeOf(source(kind));
       const expanded = new Set([...code.matchAll(/\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]));
-      const own = new Set(['PATH', 'PROC', 'PROGRAM', 'GUARD', 'LAUNCHER', 'LC_ALL', 'AIM_WORDS', 'IFS']);
+      const own = new Set(['PATH', 'PROC', 'PROGRAM', 'GUARD', 'GRACE', 'NAME_GUARD', 'LAUNCHER', 'LC_ALL', 'AIM_WORDS', 'IFS']);
       for (const name of expanded) {
         if (name === name.toUpperCase()) {
           assert.ok(own.has(name), `${kind}: $${name} is not one of the script's own`);
@@ -128,7 +128,7 @@ describe('the two scripts, as text (every machine)', () => {
       const code = codeOf(source(kind));
       const lines = code.split('\n').filter((line) => /\bsetpriv\b/.test(line));
       assert.equal(lines.length, 1, kind);
-      assert.match(lines[0], /^\s*setsid --wait timeout --kill-after=5 "\$GUARD" setpriv --reuid="\$euid" --regid="\$egid" "\$\{groupoption\[@\]\}" -- \/usr\/bin\/env -i \/usr\/bin\/perl -e "\$LAUNCHER" "\$PROGRAM" >\/dev\/null 2>&1$/);
+      assert.match(lines[0], /^\s*setsid --wait timeout --kill-after="\$GRACE" "\$GUARD" setpriv --reuid="\$euid" --regid="\$egid" "\$\{groupoption\[@\]\}" -- \/usr\/bin\/env -i \/usr\/bin\/perl -e "\$LAUNCHER" "\$PROGRAM" >\/dev\/null 2>&1$/);
     }
   });
 
@@ -337,6 +337,17 @@ describe('the scripts run against a made process table (Linux only: real bash, /
     assert.equal(world.run('prerm', ['remove']).stderr, 'aim: AIM, running as user uid 4242, did not stop when asked. Close AIM, then run this command again; nothing was changed.\n');
   });
 
+  it('bound the look-up of the user\'s name, the one command that may ask a name service: one that does not answer gives "user uid N" and the sentence still comes', () => {
+    world.add({ pid: 1030, uid: 4343, gid: 4343, groups: [4343], env: ['HOME=/nowhere', 'STANDIN_EXIT=1'] });
+    const result = world.run('prerm', ['remove'], { nameGuard: 1 });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stderr, 'aim: AIM, running as user uid 4343, did not stop when asked. Close AIM, then run this command again; nothing was changed.\n');
+    for (const kind of Object.keys(FILES)) {
+      const lookups = codeOf(source(kind)).split('\n').filter((line) => /\bid -nu\b/.test(line));
+      assert.deepEqual(lookups.map((line) => line.trim()), ['who=$(timeout "$NAME_GUARD" id -nu "$1" 2>/dev/null) || who=\'\''], `${kind}: the look-up runs under timeout`);
+    }
+  });
+
   it('end only the asking launch when it does not answer within the guard\'s bound, and refuse (the running AIM is never signalled)', () => {
     world.add({ pid: 1100, uid: 1000, gid: 1000, groups: [1000], env: ['HOME=/home/alice', 'STANDIN_SLEEP=1'] });
     world.add({ pid: 1101, program: 'other', argv: ['/usr/bin/sleep'], env: [] });
@@ -344,6 +355,15 @@ describe('the scripts run against a made process table (Linux only: real bash, /
     assert.notEqual(result.status, 0);
     assert.equal(result.stderr, 'aim: AIM, running as user alice, did not stop when asked. Close AIM, then run this command again; nothing was changed.\n');
     assert.equal(world.calls().length, 1, 'the one launch was made and ended; none was made again');
+  });
+
+  it('print exactly the one sentence when the launch outlives the guard\'s first signal and has to be killed (no job notice of the shell before it)', () => {
+    world.add({ pid: 1150, uid: 1000, gid: 1000, groups: [1000], env: ['HOME=/home/alice', 'STANDIN_SLEEP=1', 'STANDIN_IGNORE_TERM=1'] });
+    writeFileSync(path.join(world.dir, 'out', 'ignore-term'), '');
+    const result = world.run('prerm', ['remove'], { guard: 1, grace: 1 });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, 'aim: AIM, running as user alice, did not stop when asked. Close AIM, then run this command again; nothing was changed.\n');
   });
 
   it('do nothing on the arguments that do not mean a change: a process is running and is left alone', () => {
@@ -514,6 +534,7 @@ let tty = 'none';
 try { fs.closeSync(fs.openSync('/dev/tty', 'r+')); tty = 'opened'; } catch (error) { tty = error.code; }
 const leaks = fs.readdirSync('/proc').filter((n) => /^[0-9]+$/.test(n)).flatMap((n) => { try { return [fs.readFileSync('/proc/' + n + '/cmdline', 'latin1')]; } catch { return []; } }).filter((line) => line.includes('hunter2'));
 fs.appendFileSync(${JSON.stringify(path.join(out, 'aim.log'))}, JSON.stringify({ args: process.argv.slice(2), env: raw, leaks, fds, session: Number(rest[3]), group: Number(rest[2]), pid: process.pid, tty, umask: process.umask() }) + '\\n');
+if (process.env.STANDIN_IGNORE_TERM) process.on('SIGTERM', () => {});
 if (process.env.STANDIN_NOISE) { process.stdout.write('noise on stdout\\n'); process.stderr.write('noise on stderr\\n'); }
 if (process.env.STANDIN_SLEEP) { setTimeout(() => process.exit(0), 30000); } else { process.exit(Number(process.env.STANDIN_EXIT ?? 0)); }
 `,
@@ -526,6 +547,7 @@ if (process.env.STANDIN_SLEEP) { setTimeout(() => process.exit(0), 30000); } els
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const argv = process.argv.slice(2);
+if (fs.existsSync(${JSON.stringify(path.join(out, 'ignore-term'))})) process.on('SIGTERM', () => {});
 fs.appendFileSync(${JSON.stringify(path.join(out, 'setpriv.log'))}, JSON.stringify(argv) + '\\n');
 const at = argv.indexOf('--');
 if (at < 0) process.exit(97);
@@ -539,7 +561,7 @@ process.exit(done.status ?? 128);
     { mode: 0o755 },
   );
   // `id -nu <uid>`: the names of the made accounts.
-  writeFileSync(path.join(bin, 'id'), `#!${tool('bash')}\ncase "$2" in 1000) echo alice ;; 1001) echo bob ;; *) exit 1 ;; esac\n`, { mode: 0o755 });
+  writeFileSync(path.join(bin, 'id'), `#!${tool('bash')}\ncase "$2" in 1000) echo alice ;; 1001) echo bob ;; 4343) ${tool('sleep')} 20 ;; *) exit 1 ;; esac\n`, { mode: 0o755 });
   for (const name of ['readlink', 'stat', 'env', 'timeout', 'setsid']) symlinkSync(tool(name), path.join(bin, name));
 
   const helpers = {
@@ -571,13 +593,13 @@ process.exit(done.status ?? 128);
       rmSync(path.join(out, 'setpriv.log'), { force: true });
     },
     /** Runs the shipped script `kind` (a copy with this world's four constants) with `args`. */
-    run(kind, args, { guard = 100, callerEnv = {}, fds = [] } = {}) {
+    run(kind, args, { guard = 100, grace = 5, nameGuard = 5, callerEnv = {}, fds = [] } = {}) {
       const text = source(kind);
       const swap = (line, replacement) => {
         assert.equal(text.split('\n').filter((l) => l === line).length, 1, line);
         return (all) => all.split('\n').map((l) => (l === line ? replacement : l)).join('\n');
       };
-      const copy = [swap('PATH=/usr/sbin:/usr/bin:/sbin:/bin', `PATH=${bin}`), swap('PROC=/proc', `PROC=${proc}`), swap(`PROGRAM=${config.INSTALL_PROGRAM}`, `PROGRAM=${program}`), swap('GUARD=100', `GUARD=${guard}`)].reduce((acc, f) => f(acc), text);
+      const copy = [swap('PATH=/usr/sbin:/usr/bin:/sbin:/bin', `PATH=${bin}`), swap('PROC=/proc', `PROC=${proc}`), swap(`PROGRAM=${config.INSTALL_PROGRAM}`, `PROGRAM=${program}`), swap('GUARD=100', `GUARD=${guard}`), swap('GRACE=5', `GRACE=${grace}`), swap('NAME_GUARD=5', `NAME_GUARD=${nameGuard}`)].reduce((acc, f) => f(acc), text);
       const file = path.join(dir, `${kind}-copy.sh`);
       writeFileSync(file, copy);
       chmodSync(file, 0o755);

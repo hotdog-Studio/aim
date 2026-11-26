@@ -22,13 +22,16 @@
 #   90 s wait for the running app, so the app is never what is waited out). No signal is sent to a running AIM, and this script starts nothing.
 # - The script reads no environment variable and no file a user can write to decide what runs: bash -p ignores $BASH_ENV, $ENV, SHELLOPTS and BASHOPTS and imports no function; the
 #   search path, the locale and the guard are set below; the tools are those of essential packages (coreutils: readlink, stat, id, env, timeout; util-linux: setpriv, setsid; perl-base:
-#   perl; bash itself). What /proc holds of a user's process (its link, command line, status, environment) is data.
+#   perl; bash itself). Every command that can wait on something outside this script runs under timeout: the launch, and the look-up of the user's name (a name service that does not answer gives
+#   "uid N" in the sentence). What /proc holds of a user's process (its link, command line, status, environment) is data.
 
 # ---- begin: the asking logic, identical in aim-preinst.sh and aim-prerm.sh (a test compares the two copies) ----
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 PROC=/proc
 PROGRAM=/opt/AIM/aim
 GUARD=100
+GRACE=5
+NAME_GUARD=5
 # What runs as the user, after the id switch, with an empty environment: it reads the NUL-separated entries from its standard input (a pipe), keeps those of the form NAME=value with a name of
 # letters, digits and underscores that does not start with a digit, makes them its environment (a later duplicate replaces an earlier one, in its place), puts its standard input on /dev/null
 # and becomes the program with --quit. perl is /usr/bin/perl of perl-base (an essential package, on Debian 12 and Ubuntu 24.04 alike); it is not a shell: it expands, evaluates and starts
@@ -42,7 +45,7 @@ cd / || exit 1
 aim_who() {
   local who=''
   if [[ $1 =~ ^[0-9]{1,10}$ ]]; then
-    who=$(id -nu "$1" 2>/dev/null) || who=''
+    who=$(timeout "$NAME_GUARD" id -nu "$1" 2>/dev/null) || who=''
     if [[ $who =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
       printf 'user %s' "$who"
     else
@@ -160,14 +163,18 @@ aim_ask_one() {
   # user's environment can load), and in a session of its own with no controlling terminal (`setsid`; `--wait` returns the launch's status). The entries reach it on its standard input, a
   # pipe: no process's argument list ever holds one (`ps` shows every user's arguments), and an environment of any size arrives. What runs as the user is perl with an empty environment
   # (`env -i`) and the fixed text LAUNCHER: it makes the entries its environment, puts its standard input on /dev/null and becomes the program.
-  printf '%s\0' "${entries[@]}" 2>/dev/null | (
-    umask "$mask"
-    for fdpath in /proc/self/fd/*; do
-      fd=${fdpath##*/}
-      if [[ $fd =~ ^[0-9]+$ ]] && ((fd > 2)); then exec {fd}>&-; fi
-    done 2>/dev/null
-    setsid --wait timeout --kill-after=5 "$GUARD" setpriv --reuid="$euid" --regid="$egid" "${groupoption[@]}" -- /usr/bin/env -i /usr/bin/perl -e "$LAUNCHER" "$PROGRAM" >/dev/null 2>&1
-  )
+  # The launch and its pipe are inside a group whose standard error is discarded: when the launch outlives the guard's first signal and is killed, the shell itself would report the dead job
+  # ("... Killed ...") on its standard error, before the one sentence.
+  {
+    printf '%s\0' "${entries[@]}" 2>/dev/null | (
+      umask "$mask"
+      for fdpath in /proc/self/fd/*; do
+        fd=${fdpath##*/}
+        if [[ $fd =~ ^[0-9]+$ ]] && ((fd > 2)); then exec {fd}>&-; fi
+      done 2>/dev/null
+      setsid --wait timeout --kill-after="$GRACE" "$GUARD" setpriv --reuid="$euid" --regid="$egid" "${groupoption[@]}" -- /usr/bin/env -i /usr/bin/perl -e "$LAUNCHER" "$PROGRAM" >/dev/null 2>&1
+    )
+  } 2>/dev/null
   if (($? != 0)); then
     aim_refuse "$euid"
     return
