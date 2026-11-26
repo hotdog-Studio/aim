@@ -8,10 +8,12 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { lockedPackages } from './build-app.mjs';
 import { findNativeModules, modulesWord, nativeModuleProblems, nativeModules, runtimeFilesOf, unmetSentence } from './native-modules.mjs';
 import { peBytes } from './test-pe.mjs';
 import { loadManifest, MARKER } from './tools-manifest.mjs';
 
+const ROOT = path.join(import.meta.dirname, '..');
 const KEY = 'win32-x64';
 const manifest = loadManifest();
 const RUNTIME = ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'vcomp140.dll'];
@@ -283,5 +285,83 @@ describe('small helpers', () => {
   it('the sentence is singular for one DLL and plural for several', () => {
     assert.match(unmetSentence('worker/a.node', ['x.dll'], 'T'), /needs x\.dll, which is neither .* does not have it the module/);
     assert.match(unmetSentence('worker/a.node', ['x.dll', 'y.dll'], 'T'), /needs x\.dll, y\.dll, which are neither .* does not have them the module/);
+  });
+});
+
+describe("the web's sharp has the module's file alone: it is completed from the worker's copy of the same version", () => {
+  const SHARP = 'node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64-0.35.5.node';
+  const LIBVIPS = ['libvips-42.dll', 'libvips-cpp-8.18.7.dll'];
+
+  /** The worker's complete copy: the binding, libvips (which needs the C++ part beside it and DNSAPI of Windows) and the package's own package.json. */
+  function workerSharp(version = '0.35.5') {
+    put(appDir, `worker/${SHARP}`, { imports: ['KERNEL32.dll', 'libvips-42.dll'] });
+    put(appDir, 'worker/node_modules/@img/sharp-win32-x64/lib/libvips-42.dll', { imports: ['KERNEL32.dll', 'DNSAPI.dll', 'libvips-cpp-8.18.7.dll'] });
+    put(appDir, 'worker/node_modules/@img/sharp-win32-x64/lib/libvips-cpp-8.18.7.dll', { imports: ['KERNEL32.dll'], delayImports: ['x.dll'] });
+    put(appDir, 'worker/node_modules/@img/sharp-win32-x64/package.json', Buffer.from(JSON.stringify({ name: '@img/sharp-win32-x64', version })));
+  }
+  /** The web's copy as Next's file tracing leaves it: the .node file and package.json, none of the DLLs. */
+  function webSharp(version = '0.35.5') {
+    put(appDir, `web/${SHARP}`, { imports: ['KERNEL32.dll', 'libvips-42.dll'] });
+    put(appDir, 'web/node_modules/@img/sharp-win32-x64/package.json', Buffer.from(JSON.stringify({ name: '@img/sharp-win32-x64', version })));
+  }
+  const webLib = () => path.join(appDir, 'web', 'node_modules', '@img', 'sharp-win32-x64', 'lib');
+  const workerLib = () => path.join(appDir, 'worker', 'node_modules', '@img', 'sharp-win32-x64', 'lib');
+
+  it('copies libvips and what libvips needs beside it, byte for byte, in one line, and writes nothing else', async () => {
+    workerSharp();
+    webSharp();
+    const before = snapshot(appDir);
+    const done = await run();
+    assert.deepEqual([done.problems, done.cannot], [[], []]);
+    for (const name of LIBVIPS) assert.deepEqual(readFileSync(path.join(webLib(), name)), readFileSync(path.join(workerLib(), name)));
+    assert.deepEqual(Object.keys(snapshot(appDir)).filter((file) => !(file in before)).sort(), LIBVIPS.map((name) => `web/node_modules/@img/sharp-win32-x64/lib/${name}`));
+    assert.equal(done.lines.length, 1);
+    assert.equal(done.lines[0], `web/${SHARP}: placed libvips-42.dll (${statSync(path.join(webLib(), 'libvips-42.dll')).size} bytes), libvips-cpp-8.18.7.dll (${statSync(path.join(webLib(), 'libvips-cpp-8.18.7.dll')).size} bytes) beside it, from the worker's copy of the same module (version 0.35.5); the web's copy had the module's file alone`);
+    assert.deepEqual(done.notes.map((note) => note.split(' delay-loads ')[0]), [`web/${SHARP}`, `worker/${SHARP}`], 'what libvips delay-loads is said for each module that reaches it, and is no failure');
+  });
+
+  it('is idempotent', async () => {
+    workerSharp();
+    webSharp();
+    await run();
+    const first = snapshot(appDir);
+    const again = await run();
+    assert.deepEqual([again.lines, again.cannot, again.problems], [[], [], []]);
+    assert.deepEqual(snapshot(appDir), first);
+  });
+
+  it("refuses a copy of another version, names both, and copies nothing", async () => {
+    workerSharp('0.35.4');
+    webSharp('0.35.5');
+    const done = await run();
+    assert.equal(done.problems.length, 1);
+    assert.ok(done.problems[0].startsWith(`web/${SHARP} needs libvips-42.dll, which is neither beside it nor among Windows' own DLLs: `), done.problems[0]);
+    assert.ok(done.problems[0].endsWith("The worker has a libvips-42.dll beside its copy of the module, but its version (0.35.4) is not the web's (0.35.5), so it is not taken."), done.problems[0]);
+    assert.deepEqual(readdirSync(webLib()), [path.basename(SHARP)]);
+  });
+
+  it('a worker module has no other copy to take from: what it lacks fails the build', async () => {
+    put(appDir, `worker/${SHARP}`, { imports: ['KERNEL32.dll', 'libvips-42.dll'] });
+    const done = await run();
+    assert.equal(done.problems.length, 1);
+    assert.match(done.problems[0], /^worker\/node_modules\/@img\/sharp-win32-x64\/lib\/sharp-win32-x64-0\.35\.5\.node needs libvips-42\.dll, .*AIM's worker would not start\. AIM carries no copy of it/);
+  });
+
+  it('a web module whose worker copy does not have the file either fails, and the web module without any package.json is not completed', async () => {
+    put(appDir, `web/${SHARP}`, { imports: ['KERNEL32.dll', 'libvips-42.dll'] });
+    put(appDir, `worker/${SHARP}`, { imports: ['KERNEL32.dll'] });
+    assert.equal((await run()).problems.length, 1);
+    workerSharp();
+    const noVersion = await run();
+    assert.equal(noVersion.problems.length, 1, 'no package.json beside the web module: its version is not known, so nothing is taken');
+    assert.match(noVersion.problems[0], /its version \(0\.35\.5\) is not the web's \(none found\)/);
+  });
+
+  it("the lockfile holds one version of sharp's Windows binding, so the web's copy and the worker's cannot differ", () => {
+    const lock = lockedPackages(readFileSync(path.join(ROOT, 'pnpm-lock.yaml'), 'utf8'));
+    for (const name of ['@img/sharp-win32-x64', 'sharp']) {
+      const versions = [...lock].filter((key) => key.startsWith(`${name}@`));
+      assert.equal(versions.length, 1, `${name}: ${versions.join(', ')}`);
+    }
   });
 });

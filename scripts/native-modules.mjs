@@ -9,13 +9,15 @@
 //     beside the module, from the fetched tool's folder, found where the build finds the fetched tools (`fetchedToolsDir`). Copied, never linked: the folder is packed
 //     and later steps change its files' modes. The source is checked as the fetch's last pass checks its own (scripts/tools-borrow.mjs `sourceOf`): no link on the way,
 //     a regular x64 PE file, the bytes its marker recorded.
+//   - Next's file tracing copies the one `.node` file of a package and not the DLLs that lie beside it in the package (the web's sharp). An unmet import that the
+//     worker's copy of the SAME module (same path under `worker/`, same package version) has beside it is copied from there.
 //   - Anything else that is unmet is a failure of the build, in a sentence that names the module and the DLL and says what it means for a person.
 //
 // A file is only ever written into the folder of the module that needs it (the exclusive flag: a file that is there is never overwritten). Where the runtime files cannot
 // be had (no fetched tools, or a Hugin folder that keeps none of them: a developer's checkout), the result says so and names the command that fetches them; the caller
 // decides whether that ends the build (the desktop build: yes; a developer's `build:app`: it goes on).
 import { constants } from 'node:fs';
-import { copyFile as realCopyFile, readdir, readFile } from 'node:fs/promises';
+import { copyFile as realCopyFile, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { addonNeeds, fixSentence } from './pe-needs.mjs';
 import { recordedOf, sourceOf } from './tools-borrow.mjs';
@@ -124,6 +126,28 @@ const cannotTail = (runtime, dlls, supply) =>
 
 // ── placing ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** The version in the nearest package.json from `file` upwards, not above `stop`; '' when there is none. */
+async function packageVersionNear(file, stop) {
+  let dir = path.dirname(file);
+  while (dir.startsWith(stop)) {
+    try {
+      const { version } = JSON.parse(await readFile(path.join(dir, 'package.json'), 'utf8')); // NOSONAR S9382: a short walk upwards
+      return typeof version === 'string' ? version : '';
+    } catch {
+      const up = path.dirname(dir);
+      if (up === dir || dir === stop) return '';
+      dir = up;
+    }
+  }
+  return '';
+}
+
+/** The regular file named `name` (any case) in `dir`: its name, or undefined. */
+async function fileNamed(dir, name) {
+  const lower = name.toLowerCase();
+  return (await entriesOf(dir)).find((entry) => entry.isFile() && entry.name.toLowerCase() === lower)?.name;
+}
+
 /** The supplies of the runtime files among `unmet`, in the manifest's order: `[{ entry, supply }]`. */
 function suppliesOf(ctx, unmet) {
   const order = [...ctx.lenders.keys()];
@@ -139,8 +163,29 @@ async function placeRuntimeFile(ctx, mod, { entry, supply }) {
 }
 
 /**
+ * Copies the file `dll` from the worker's copy of the web module `mod` (the same path under `worker/`, the same package version) beside it; the record, or undefined
+ * (a worker's module has no other copy to take from). A copy of another version is refused, with the reason kept for the failure sentence.
+ */
+async function placeTwinFile(ctx, mod, dll) {
+  if (!mod.rel.startsWith('web/')) return undefined;
+  const twin = path.join(ctx.appDir, 'worker', ...mod.rel.slice('web/'.length).split('/'));
+  const name = await fileNamed(path.dirname(twin), dll);
+  if (name === undefined) return undefined;
+  const mine = await packageVersionNear(mod.file, path.join(ctx.appDir, 'web'));
+  const theirs = await packageVersionNear(twin, path.join(ctx.appDir, 'worker'));
+  if (mine === '' || mine !== theirs) {
+    ctx.refusals.set(`${mod.rel}|${dll.toLowerCase()}`, `The worker has a ${dll} beside its copy of the module, but its version (${theirs === '' ? 'none found' : theirs}) is not the web's (${mine === '' ? 'none found' : mine}), so it is not taken.`);
+    return undefined;
+  }
+  const from = path.join(path.dirname(twin), name);
+  const to = path.join(path.dirname(mod.file), name);
+  await ctx.copyFile(from, to, constants.COPYFILE_EXCL);
+  return { kind: 'twin', name, size: (await stat(to)).size, version: mine };
+}
+
+/**
  * Places what can be placed for the unmet imports of `mod`: the records of the files copied. The runtime files go together or not at all (a module is never left with
- * half of what it needs when the other half cannot be had).
+ * half of what it needs when the other half cannot be had); a file that is not one of them is looked for in the worker's copy of the module.
  */
 async function placeUnmet(ctx, mod, unmet) {
   const placed = [];
@@ -148,10 +193,14 @@ async function placeUnmet(ctx, mod, unmet) {
   if (supplies.every((s) => s.supply.source !== undefined)) {
     for (const one of supplies) placed.push(await placeRuntimeFile(ctx, mod, one)); // NOSONAR S9382: a handful of files, one after the other
   }
+  for (const { dll } of unmet.filter((u) => !ctx.lenders.has(u.dll.toLowerCase()))) {
+    const twin = await placeTwinFile(ctx, mod, dll); // NOSONAR S9382: see above
+    if (twin !== undefined) placed.push(twin);
+  }
   return placed;
 }
 
-/** The lines that say what was placed beside `mod`: which files, from where. */
+/** The lines that say what was placed beside `mod`: one for the runtime files (which, from where), one for the files taken from the worker's copy. */
 function placedLines(rel, placed) {
   const lines = [];
   const runtime = placed.filter((p) => p.kind === 'runtime');
@@ -160,6 +209,11 @@ function placedLines(rel, placed) {
     const files = runtime.map((p) => `${p.name} (${p.size} bytes)`).join(', ');
     const from = [...new Set(runtime.map((p) => p.from))].join(', ');
     lines.push(`${rel}: placed ${files} beside it, from the fetched ${entry.lender} (${from}): ${entry.runtime.name}, which is Microsoft's, not the project's (licence ${entry.runtime.licenceUrl})`);
+  }
+  const twin = placed.filter((p) => p.kind === 'twin');
+  if (twin.length > 0) {
+    const files = twin.map((p) => `${p.name} (${p.size} bytes)`).join(', ');
+    lines.push(`${rel}: placed ${files} beside it, from the worker's copy of the same module (version ${twin[0].version}); the web's copy had the module's file alone`);
   }
   return lines;
 }
@@ -174,7 +228,7 @@ async function judge(ctx, mod, result) {
   const order = [...ctx.lenders.keys()];
   const runtime = kept.filter((dll) => ctx.lenders.has(dll.toLowerCase())).toSorted((a, b) => order.indexOf(a.toLowerCase()) - order.indexOf(b.toLowerCase()));
   for (const dll of kept.filter((name) => !ctx.lenders.has(name.toLowerCase()))) {
-    problems.push(unmetSentence(mod.rel, [dll], 'AIM carries no copy of it, and this build has none to place.', ctx.label));
+    problems.push(unmetSentence(mod.rel, [dll], ctx.refusals.get(`${mod.rel}|${dll.toLowerCase()}`) ?? 'AIM carries no copy of it, and this build has none to place.', ctx.label));
   }
   if (runtime.length === 0) return { cannot, problems };
   const supplies = await suppliesOf(ctx, result.unmet.filter((u) => ctx.lenders.has(u.dll.toLowerCase())));
@@ -214,6 +268,7 @@ export async function nativeModules({ appDir, root, manifest, key, env = {}, pla
     base: fetchedToolsDir(root, key, env),
     lenders: runtimeFilesOf(manifest, key),
     supplies: new Map(),
+    refusals: new Map(),
   };
   const modules = await findNativeModules(appDir);
   const done = { modules: modules.length, lines: [], cannot: [], problems: [], notes: [] };
