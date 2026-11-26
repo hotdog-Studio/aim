@@ -24,6 +24,9 @@ export interface KnownFolders {
   home: string;
 }
 
+/** The sentence for a launch that has no home folder to keep the data in (neither the environment nor the system names one). */
+export const NO_HOME_MESSAGE = "AIM cannot find the user's home folder to keep its data in";
+
 /** The log's place inside the data folder: `logs/aim.log`. The supervisor rotates it beside itself as `aim.log.1` to `.3`. */
 const LOG_FOLDER = 'logs';
 const LOG_NAME = 'aim.log';
@@ -49,14 +52,14 @@ function dataDirOf(platform: DesktopPlatform, env: NodeJS.ProcessEnv, home: stri
   if (platform === 'win32') {
     const profile = given(env.USERPROFILE) ?? given(home);
     const local = given(env.LOCALAPPDATA) ?? (profile === undefined ? undefined : p.join(profile, 'AppData', 'Local'));
-    if (local === undefined) throw new Error('AIM cannot find the user\'s home folder to keep its data in');
+    if (local === undefined) throw new Error(NO_HOME_MESSAGE);
     return p.join(local, 'AIM');
   }
   const base = given(env.HOME) ?? given(home);
   const xdg = given(env.XDG_DATA_HOME);
   const fromHome = base === undefined ? undefined : p.join(base, '.local', 'share');
   const data = xdg !== undefined && p.isAbsolute(xdg) ? xdg : fromHome;
-  if (data === undefined) throw new Error('AIM cannot find the user\'s home folder to keep its data in');
+  if (data === undefined) throw new Error(NO_HOME_MESSAGE);
   return p.join(data, 'aim');
 }
 

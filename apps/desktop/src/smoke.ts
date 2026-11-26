@@ -12,6 +12,7 @@
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { LaunchMode } from './boot.ts';
 import { attachSecret, SECRET_HEADER } from './window.ts';
 import type { SessionLike } from './window.ts';
 
@@ -229,6 +230,8 @@ export interface Smoke {
   watch: (contents: SmokeContents, window: SmokeWindow) => void;
   /** Another launch found the lock taken. */
   secondInstance: () => void;
+  /** The launch cannot go on and ends with exit 1 (a plan that cannot be made, a folder that cannot be prepared, a shell that cannot be set up): one line in the log says which launch and why. */
+  launchFailed: (mode: LaunchMode, message: string) => void;
   /** Stands in for the system's browser: records the address. */
   openExternal: (url: string) => void;
   /** The report as it stands now (for a test). */
@@ -295,6 +298,28 @@ const STATE_POLL_MS = 500;
 export const SHELL_PAGE_SCRIPT = "({ bridge: typeof window.aimDesktop, shown: document.body ? document.body.innerText.slice(0, 600) : '' })";
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** What a launch that cannot go on says in smoke mode: which launch, that it ends with exit 1, and the reason, on one line (the reason's own line breaks become spaces). */
+export function launchFailedLine(mode: LaunchMode, message: string): string {
+  const launch = mode === 'quit' ? 'AIM.exe --quit' : 'a normal start, which shows a message box';
+  return `aim smoke: the launch cannot go on (${launch}) and ends with exit 1: ${message.replaceAll(/\s+/g, ' ').trim()}`;
+}
+
+/**
+ * The folders the report names, each as the system names it. A folder the system cannot name (Electron's `app.getPath` throws) is told as such: the report is an observer and
+ * never the reason a launch fails.
+ */
+export function pathFacts(names: readonly string[], getPath: (name: string) => string): Record<string, string> {
+  return Object.fromEntries(
+    names.map((name) => {
+      try {
+        return [name, getPath(name)];
+      } catch (error) {
+        return [name, `(the system names none: ${messageOf(error)})`];
+      }
+    }),
+  );
+}
 
 /** Whether `url` is a page of the shell itself (`starting.html`, `failed.html`). */
 const isShellPage = (url: string): boolean => url.startsWith('file:');
@@ -474,6 +499,7 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
       report.secondInstances += 1;
       flush();
     },
+    launchFailed: (mode, message) => deps.log(launchFailedLine(mode, message)),
     openExternal: (url) => {
       report.openedExternal.push(url);
       flush();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { planBoot } from './boot.ts';
+import { planBoot, readKnownFolders } from './boot.ts';
 import type { BootInput } from './boot.ts';
 import { IMPORT_FOLDER_NOTE } from './texts.ts';
 
@@ -135,5 +135,59 @@ describe('planBoot', () => {
     const plan = planBoot({ ...LINUX, env: {}, known: { pictures: '', home: '' } });
     expect(plan.ok).toBe(false);
     expect(!plan.ok && plan.message).toContain('home folder');
+  });
+});
+
+/** Electron's `app.getPath` on a machine where the system cannot name a folder: it throws (its typings: "On failure, an `Error` is thrown."). */
+const electronPaths =
+  (named: Record<string, string>) =>
+  (name: string): string => {
+    const found = named[name];
+    if (found === undefined) throw new Error(`Failed to get '${name}' path`);
+    return found;
+  };
+
+describe('readKnownFolders: a Pictures folder the system cannot name is not a reason not to start', () => {
+  it('hands on what the system names, asking for exactly the two folders', () => {
+    const asked: string[] = [];
+    const known = readKnownFolders((name) => {
+      asked.push(name);
+      return `/named/${name}`;
+    });
+    expect(known).toEqual({ pictures: '/named/pictures', home: '/named/home' });
+    expect([...asked].sort((a, b) => a.localeCompare(b))).toEqual(['home', 'pictures']);
+  });
+
+  it('Pictures that the system cannot name is an empty answer, which is the rule that already gives <home>/Pictures: Windows shape', () => {
+    const known = readKnownFolders(electronPaths({ home: String.raw`C:\Users\José Müller` }));
+    expect(known).toEqual({ pictures: '', home: String.raw`C:\Users\José Müller` });
+    const plan = planBoot({ ...WIN, known });
+    expect(plan.ok && plan.paths.importRoot).toBe(String.raw`C:\Users\José Müller\Pictures\AIM`);
+    expect(plan.ok && plan.importFolderNote).toBeNull();
+  });
+
+  it('the same on Linux: <home>/Pictures/AIM', () => {
+    const plan = planBoot({ ...LINUX, known: readKnownFolders(electronPaths({ home: '/home/anna' })) });
+    expect(plan.ok && plan.paths.importRoot).toBe('/home/anna/Pictures/AIM');
+  });
+
+  it('a profile inside OneDrive still gets the note about a synced folder when Pictures could not be named (the folder it falls back to is the one that is judged)', () => {
+    const known = readKnownFolders(electronPaths({ home: String.raw`C:\Users\José Müller` }));
+    const plan = planBoot({ ...WIN, env: { ...WIN.env, OneDrive: String.raw`C:\Users\José Müller` }, known });
+    expect(plan.ok && plan.importFolderNote).toBe(IMPORT_FOLDER_NOTE);
+    expect(plan.ok && plan.paths.importRoot).toBe(String.raw`C:\Users\José Müller\AIM`);
+  });
+
+  it('a home folder the system cannot name stops the launch, in AIM\'s own sentence that names the cause', () => {
+    expect(() => readKnownFolders(electronPaths({ pictures: '/home/anna/Pictures' }))).toThrow(
+      "AIM cannot find the user's home folder to keep its data in (the system said: Failed to get 'home' path)",
+    );
+    expect(() => readKnownFolders(electronPaths({}))).toThrow("AIM cannot find the user's home folder to keep its data in");
+  });
+
+  it('the sentence is the one the plan gives when neither the environment nor the system has a home folder', () => {
+    const noHome = planBoot({ ...LINUX, env: {}, known: { pictures: '', home: '' } });
+    expect(noHome.ok).toBe(false);
+    expect(() => readKnownFolders(electronPaths({}))).toThrow(!noHome.ok ? noHome.message : 'the plan had a home folder');
   });
 });

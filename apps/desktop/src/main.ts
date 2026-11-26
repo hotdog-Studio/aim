@@ -4,13 +4,13 @@
 // clock. One of the two files that load Electron (src/imports.test.ts); Sonar does not count its coverage, as no unit test can load it
 // (sonar-project.properties). Task 222's smoke test is what runs it.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, writeSync } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
 import { autostartFor, isHiddenStart, nodeFs } from './autostart.ts';
-import { planBoot } from './boot.ts';
+import { planBoot, readKnownFolders } from './boot.ts';
 import type { BootPlan } from './boot.ts';
 import { enter } from './entry.ts';
 import { isPortFree } from './free-port.ts';
@@ -24,12 +24,24 @@ import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
 import { newSecret } from './secret.ts';
 import { startServer } from './server.ts';
-import { atomicWrite, chooseOpener, startSmoke } from './smoke.ts';
+import { atomicWrite, chooseOpener, pathFacts, startSmoke } from './smoke.ts';
 import type { AppFacts } from './smoke.ts';
 import { readSettings, writeSettings } from './settings.ts';
 import { createShell } from './shell.ts';
 import { createTray } from './tray.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
+
+/**
+ * One line on the standard error, written whole before this returns (`console.error` may leave a pipe's text queued, and `app.exit` ends the process at once). Smoke mode's lines go
+ * through it: the one of a launch that cannot go on is the last thing such a launch says.
+ */
+function sayNow(line: string): void {
+  try {
+    writeSync(2, `${line}\n`);
+  } catch {
+    console.error(line);
+  }
+}
 
 // The app smoke's recorder (design 6.13, smoke.ts): `undefined` unless AIM_DESKTOP_SMOKE names a file, and then the shell only observes and writes that file.
 const smoke = startSmoke({
@@ -38,7 +50,7 @@ const smoke = startSmoke({
   now: () => new Date(),
   writeFile: (file, text) => atomicWrite(file, text, { writeFile: writeFileSync, move: renameRetry }),
   applicationMenu: () => Menu.getApplicationMenu(),
-  log: (line) => console.error(line),
+  log: sayNow,
   metrics: () => app.getAppMetrics(),
   sleep: (ms) => sleep(ms),
   makeProbeWindow: () => {
@@ -60,7 +72,8 @@ function smokeAppFacts(): AppFacts {
     execPath: process.execPath,
     resourcesPath: process.resourcesPath,
     appPath: app.getAppPath(),
-    paths: Object.fromEntries((['userData', 'sessionData', 'logs', 'crashDumps', 'appData', 'temp', 'home', 'pictures'] as const).map((name) => [name, app.getPath(name)])),
+    // A folder the system cannot name is told as such: the report never fails a launch that the plan let go on.
+    paths: pathFacts(['userData', 'sessionData', 'logs', 'crashDumps', 'appData', 'temp', 'home', 'pictures'], (name) => app.getPath(name as Parameters<typeof app.getPath>[0])),
   };
 }
 
@@ -196,7 +209,7 @@ enter({
     planBoot({
       platform: process.platform,
       env: process.env,
-      known: { pictures: app.getPath('pictures'), home: app.getPath('home') },
+      known: readKnownFolders((name) => app.getPath(name)),
       packaged: app.isPackaged,
       resourcesPath: process.resourcesPath,
       appPath: app.getAppPath(),
@@ -209,6 +222,8 @@ enter({
   setPath: (name, folder) => app.setPath(name as 'userData', folder),
   showError: (message) => dialog.showErrorBox('AIM', message),
   exit: (code) => app.exit(code),
+  // Smoke mode only: why a launch that cannot go on ends with 1 (a `--quit` launch shows nothing else, and a normal one a box).
+  ...(smoke === undefined ? {} : { smokeFailed: smoke.launchFailed }),
   // `AIM.exe --quit` (the installer): the running instance, if any, is told by the lock's hand-over to quit; this process waits until the
   // lock is free AND the config folder's lock is free AND nothing runs from the install's server folder (the instance's server has ended and let go of its files) and exits 0 (no AIM is running now) or 1 (one still is after the bound).
   waitForQuit: (plan) =>

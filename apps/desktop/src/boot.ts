@@ -1,7 +1,7 @@
 // What the shell works out before Electron is ready (design 6.3, ruling on where things live): its folders, where the window keeps its own
 // storage, where the server folder is, and the import folder's note. Plain logic: the platform, the environment and what Electron knows come
 // in as parameters, so both systems' answers are tested on one machine, and nothing here loads Electron.
-import { desktopPaths, isUnderOneDrive, pathOf } from './paths.ts';
+import { NO_HOME_MESSAGE, desktopPaths, isUnderOneDrive, pathOf } from './paths.ts';
 import type { DesktopPaths, DesktopPlatform, KnownFolders } from './paths.ts';
 import { isQuitRequest } from './quit-request.ts';
 import { IMPORT_FOLDER_NOTE } from './texts.ts';
@@ -13,7 +13,7 @@ export interface BootInput {
   /** Node's `process.platform`. Only `win32` and `linux` have an app (D101: no Mac). */
   platform: string;
   env: NodeJS.ProcessEnv;
-  /** Electron's `app.getPath('pictures')` and `'home'`. */
+  /** Electron's `app.getPath('pictures')` and `'home'`, read by `readKnownFolders`: a Pictures folder the system cannot name is `''`. */
   known: KnownFolders;
   /** Electron's `app.isPackaged`. */
   packaged: boolean;
@@ -54,6 +54,30 @@ export type BootPlan =
       importFolderNote: string | null;
     }
   | { ok: false; mode: LaunchMode; message: string };
+
+/** Electron's `app.getPath`, as far as the launch asks it: the two folders the plan needs from the system. It throws when the system cannot name the folder. */
+export type FolderGetter = (name: 'pictures' | 'home') => string;
+
+/**
+ * What the system names, as the plan takes it. A Pictures folder the system cannot name (it was deleted, or it is registered on a drive or a profile that is not there, or a
+ * profile that has no `Pictures` in it, which Windows then answers with nothing) is not a reason not to start: it is an empty answer, and the plan's rule for an empty answer
+ * (`<home>/Pictures`, on both systems) applies. A home folder it cannot name is the end of this launch, in AIM's own sentence, with the system's words after it.
+ */
+export function readKnownFolders(getPath: FolderGetter): KnownFolders {
+  let home: string;
+  try {
+    home = getPath('home');
+  } catch (error) {
+    throw new Error(`${NO_HOME_MESSAGE} (the system said: ${error instanceof Error ? error.message : String(error)})`);
+  }
+  let pictures: string;
+  try {
+    pictures = getPath('pictures');
+  } catch {
+    pictures = '';
+  }
+  return { pictures, home };
+}
 
 /**
  * The plan, or the reason there is none (no home folder to keep the data in). A packaged app has the server folder at `resources/aim`;

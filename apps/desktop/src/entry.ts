@@ -6,7 +6,7 @@
 // that fails a message box says why and the app exits with 1. `AIM.exe --quit` (the installer's) shows NOTHING, whatever happens, and always
 // ends with exit code 0 or 1: it makes the same folder (the single-instance lock's name follows it), waits for the running app to be gone,
 // and exits with what the wait says; any failure on the way is exit code 1.
-import type { BootPlan } from './boot.ts';
+import type { BootPlan, LaunchMode } from './boot.ts';
 import { isQuitRequest } from './quit-request.ts';
 
 export interface EntryDeps {
@@ -26,6 +26,11 @@ export interface EntryDeps {
   waitForQuit: (plan: Extract<BootPlan, { ok: true }>) => Promise<number>;
   /** Builds the shell and starts it (registers Electron's events and waits for `ready`). */
   runShell: (plan: Extract<BootPlan, { ok: true }>) => void;
+  /**
+   * Smoke mode only (absent otherwise): says in one line why this launch cannot go on, and which launch it is. Called before the message box, which waits for a click,
+   * and before the exit, so the line is out first; it must be written whole before it returns.
+   */
+  smokeFailed?: (mode: LaunchMode, message: string) => void;
 }
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -48,8 +53,12 @@ export function enter(deps: EntryDeps): void {
     plan = { ok: false, mode: isQuitRequest(deps.argv) ? 'quit' : 'run', message: messageOf(error) };
   }
   const { mode } = plan;
-  /** A launch that cannot go on: a normal one says why in a message box; a `--quit` one shows nothing. Both exit with 1. */
+  /**
+   * A launch that cannot go on: a normal one says why in a message box; a `--quit` one shows nothing. Both exit with 1. In smoke mode (and only then) the reason is also
+   * one line of smoke mode's own, first of all: the box waits for a click, and the exit ends the process.
+   */
   const fail = (message: string): void => {
+    attempt(() => deps.smokeFailed?.(mode, message));
     if (mode === 'run') attempt(() => deps.showError(message));
     attempt(() => deps.exit(1));
   };

@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
-import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, probeProblems, runHeaderProbes, startSmoke } from './smoke.ts';
+import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, runHeaderProbes, startSmoke } from './smoke.ts';
 import type { AppFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
 import { renameRetry } from './rename-retry.ts';
 import { SECRET_HEADER } from './window.ts';
@@ -751,5 +751,43 @@ describe('the reads of the shell\'s own window', () => {
     const inputs = h.last().inputs;
     expect(inputs?.loadStartsBefore).toBeGreaterThan(0);
     expect(inputs?.loadStartsAfter).toBe(inputs?.loadStartsBefore);
+  });
+});
+
+describe("a launch that cannot go on (smoke mode says why, in one line, so the one who reads the output knows the program's own code ran)", () => {
+  it('a --quit launch: one line that names the mode, says the exit code, and gives the reason', () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    h.log.mockClear();
+    smoke?.launchFailed('quit', "AIM cannot find the user's home folder to keep its data in");
+    expect(h.log.mock.calls).toEqual([["aim smoke: the launch cannot go on (AIM.exe --quit) and ends with exit 1: AIM cannot find the user's home folder to keep its data in"]]);
+  });
+
+  it('a normal launch: the line says it is the one that shows the message box', () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    h.log.mockClear();
+    smoke?.launchFailed('run', 'AIM could not start: the window could not be made');
+    expect(h.log.mock.calls).toEqual([['aim smoke: the launch cannot go on (a normal start, which shows a message box) and ends with exit 1: AIM could not start: the window could not be made']]);
+  });
+
+  it('the line is one line whatever the reason holds', () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    h.log.mockClear();
+    smoke?.launchFailed('run', 'first\r\n  second\n\nthird');
+    const line = String(h.log.mock.calls[0]?.[0]);
+    expect(line).toBe('aim smoke: the launch cannot go on (a normal start, which shows a message box) and ends with exit 1: first second third');
+    expect(line).not.toMatch(/[\r\n]/);
+  });
+});
+
+describe('pathFacts: the folders the report names', () => {
+  it('names each folder, and says why when the system cannot name one (the report must not be the thing that fails)', () => {
+    const facts = pathFacts(['userData', 'pictures', 'home'], (name) => {
+      if (name === 'pictures') throw new Error("Failed to get 'pictures' path");
+      return `/named/${name}`;
+    });
+    expect(facts).toEqual({ userData: '/named/userData', pictures: "(the system names none: Failed to get 'pictures' path)", home: '/named/home' });
   });
 });

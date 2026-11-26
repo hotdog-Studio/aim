@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { planBoot } from './boot.ts';
+import { planBoot, readKnownFolders } from './boot.ts';
 import type { BootInput, BootPlan } from './boot.ts';
 import { enter } from './entry.ts';
 import type { EntryDeps } from './entry.ts';
@@ -24,6 +24,9 @@ interface Options {
   setPathThrows?: boolean;
   waitForQuit?: () => Promise<number>;
   runShellThrows?: boolean;
+  /** Smoke mode is on: `smokeFailed` is given, and records what it was told. */
+  smoke?: boolean;
+  smokeThrows?: boolean;
 }
 
 function setup(options: Options = {}) {
@@ -47,6 +50,14 @@ function setup(options: Options = {}) {
       events.push('runShell');
       if (options.runShellThrows === true) throw new Error('the window could not be made');
     }),
+    ...(options.smoke === true
+      ? {
+          smokeFailed: vi.fn((mode: string, message: string) => {
+            events.push(`smoke:${mode}:${message}`);
+            if (options.smokeThrows === true) throw new Error('stderr is closed');
+          }),
+        }
+      : {}),
   };
   const settle = async (): Promise<void> => {
     for (let round = 0; round < 5; round++) await new Promise<void>((resolve) => setImmediate(resolve));
@@ -183,5 +194,140 @@ describe('AIM.exe --quit: nothing is ever shown, and the process always ends wit
       expect(t.events).toEqual(['exit:1']);
       expect(t.deps.showError).not.toHaveBeenCalled();
     }
+  });
+});
+
+/** Electron's `app.getPath` where the system cannot name a folder: it throws. */
+const namesOnly =
+  (named: Record<string, string>) =>
+  (name: string): string => {
+    const found = named[name];
+    if (found === undefined) throw new Error(`Failed to get '${name}' path`);
+    return found;
+  };
+const WIN_HOME = String.raw`C:\Users\José Müller`;
+const noPictures = (input: BootInput): (() => BootPlan) => () => planBoot({ ...input, known: readKnownFolders(namesOnly({ home: input.known.home })) });
+const noHome = (input: BootInput): (() => BootPlan) => () => planBoot({ ...input, known: readKnownFolders(namesOnly({ pictures: input.known.pictures })) });
+const HOME_SENTENCE = "AIM cannot find the user's home folder to keep its data in (the system said: Failed to get 'home' path)";
+
+describe('where the system cannot name the Pictures folder (the launch goes on as if the answer were empty)', () => {
+  it('a normal launch makes its folder and runs the shell, with nothing shown and no exit', () => {
+    const t = setup({ plan: noPictures(WIN) });
+    enter(t.deps);
+    expect(t.events).toEqual([`folder:${WIN_WINDOW_FOLDER}`, 'setPath:userData', 'runShell']);
+    expect(t.deps.showError).not.toHaveBeenCalled();
+    const plan = noPictures(WIN)();
+    expect(plan.ok && plan.paths.importRoot).toBe(String.raw`${WIN_HOME}\Pictures\AIM`);
+  });
+
+  it('the same on Linux: the shell runs', () => {
+    const linux: BootInput = { ...WIN, platform: 'linux', env: { HOME: '/home/anna' }, known: { pictures: '/home/anna/Pictures', home: '/home/anna' }, moduleDir: '/opt/AIM/dist', resourcesPath: '/opt/AIM/resources', appPath: '/opt/AIM/app', argv: ['/opt/AIM/aim'] };
+    const t = setup({ input: linux, plan: noPictures(linux) });
+    enter(t.deps);
+    expect(t.events).toEqual(['runShell']);
+  });
+
+  it('a --quit launch reaches its wait, answers 0 with nothing running, and shows nothing', async () => {
+    const input = { ...WIN, argv: QUIT_ARGV };
+    const t = setup({ input, plan: noPictures(input), smoke: true });
+    enter(t.deps);
+    await t.settle();
+    expect(t.events).toEqual([`folder:${WIN_WINDOW_FOLDER}`, 'setPath:userData', 'exit:0']);
+    expect(t.deps.waitForQuit).toHaveBeenCalledTimes(1);
+    expect(t.deps.showError).not.toHaveBeenCalled();
+    expect(t.deps.smokeFailed).not.toHaveBeenCalled();
+  });
+});
+
+describe("where the system cannot name the home folder (the launch fails in AIM's own sentence)", () => {
+  it('a normal launch shows the sentence in its box and exits 1', () => {
+    const t = setup({ plan: noHome(WIN) });
+    enter(t.deps);
+    expect(t.events).toEqual([`box:${HOME_SENTENCE}`, 'exit:1']);
+  });
+
+  it('a --quit launch exits 1 and shows nothing', () => {
+    const input = { ...WIN, argv: QUIT_ARGV };
+    const t = setup({ input, plan: noHome(input) });
+    enter(t.deps);
+    expect(t.events).toEqual(['exit:1']);
+    expect(t.deps.showError).not.toHaveBeenCalled();
+  });
+});
+
+describe('smoke mode: a launch that cannot go on says why, once, before it ends', () => {
+  it('a normal launch: the smoke line comes first, then the box, then the exit', () => {
+    const t = setup({ plan: noHome(WIN), smoke: true });
+    enter(t.deps);
+    expect(t.events).toEqual([`smoke:run:${HOME_SENTENCE}`, `box:${HOME_SENTENCE}`, 'exit:1']);
+  });
+
+  it('a --quit launch: the smoke line, then the exit; no box', () => {
+    const input = { ...WIN, argv: QUIT_ARGV };
+    const t = setup({ input, plan: noHome(input), smoke: true });
+    enter(t.deps);
+    expect(t.events).toEqual([`smoke:quit:${HOME_SENTENCE}`, 'exit:1']);
+    expect(t.deps.showError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the folder cannot be made', { makeFolderThrows: true }, 'AIM could not prepare the folder for its window: EACCES: permission denied'],
+    ['Electron refuses the path', { setPathThrows: true }, 'AIM could not prepare the folder for its window: the directory does not exist'],
+    ['the shell cannot be set up', { runShellThrows: true }, 'AIM could not start: the window could not be made'],
+  ])('when %s: exactly one smoke line, with the same reason the box has', (_name, options, reason) => {
+    const t = setup({ ...options, smoke: true });
+    enter(t.deps);
+    expect(t.deps.smokeFailed).toHaveBeenCalledTimes(1);
+    expect(t.deps.smokeFailed).toHaveBeenCalledWith('run', reason);
+    expect(t.events.filter((event) => event.startsWith('smoke:'))).toHaveLength(1);
+    expect(t.events.at(-1)).toBe('exit:1');
+  });
+
+  it('a --quit launch whose folder cannot be made says so too, in its own mode', () => {
+    const t = setup({ input: { ...WIN, argv: QUIT_ARGV }, makeFolderThrows: true, smoke: true });
+    enter(t.deps);
+    expect(t.deps.smokeFailed).toHaveBeenCalledWith('quit', 'AIM could not prepare the folder for its window: EACCES: permission denied');
+  });
+
+  it('a plan that throws and a system that is not supported are told too, in the mode of the command line', () => {
+    const throwing = setup({
+      input: { ...WIN, argv: QUIT_ARGV },
+      smoke: true,
+      plan: () => {
+        throw new Error('no folder');
+      },
+    });
+    enter(throwing.deps);
+    expect(throwing.events).toEqual(['smoke:quit:no folder', 'exit:1']);
+    const mac = setup({ input: { ...WIN, platform: 'darwin' }, smoke: true });
+    enter(mac.deps);
+    expect(mac.events[0]).toBe("smoke:run:AIM's desktop app runs on Windows and Linux, not on darwin.");
+  });
+
+  it('a smoke line that cannot be written never stops the box or the exit', () => {
+    const t = setup({ plan: noHome(WIN), smoke: true, smokeThrows: true });
+    enter(t.deps);
+    expect(t.events.at(-2)).toMatch(/^box:/);
+    expect(t.events.at(-1)).toBe('exit:1');
+  });
+
+  it('says nothing when the launch goes on, in either mode', async () => {
+    const run = setup({ smoke: true });
+    enter(run.deps);
+    const quit = setup({ input: { ...WIN, argv: QUIT_ARGV }, smoke: true });
+    enter(quit.deps);
+    await quit.settle();
+    expect(run.deps.smokeFailed).not.toHaveBeenCalled();
+    expect(quit.deps.smokeFailed).not.toHaveBeenCalled();
+  });
+
+  it('with smoke mode off nothing more is done than before: a --quit launch shows nothing and a normal one shows its box', () => {
+    const input = { ...WIN, argv: QUIT_ARGV };
+    const quit = setup({ input, plan: noHome(input) });
+    enter(quit.deps);
+    expect(quit.events).toEqual(['exit:1']);
+    const run = setup({ plan: noHome(WIN) });
+    enter(run.deps);
+    expect(run.events.map((event) => event.split(':')[0])).toEqual(['box', 'exit']);
   });
 });
