@@ -472,18 +472,6 @@ export function budgetProblems(opens, limit) {
 /** The lines the log must hold after the app's own quit (`--quit`): the shell's `stop` line, and the orderly end. */
 export const QUIT_LOG = ['start: stop: the line "stop" on stdin', 'start: stopped, exit 0'];
 
-/**
- * The problems of the worker's start line in a log (`aim v<version> starting`): its FIRST must name `version`, the one `source` says (the shell reported it). A worker that was never told its folder's
- * version says `dev` there (and writes it into every job manifest). Where the shell reported no version there is nothing to compare: `appProblems` says that.
- */
-export function workerVersionProblems(text, version, what, source = 'the shell reported') {
-  if (version === undefined) return [];
-  const said = /aim v(\S+) starting/.exec(text);
-  if (said === null) return [`${what}: expected the worker's start line "aim v${version} starting", observed ${text === '' ? 'no log' : 'the log without one'}`];
-  if (said[1] === version) return [];
-  return [`${what}: expected the worker's start line to name the version ${source}, ${version}, observed "${said[0]}"`];
-}
-
 /** The problems of a log: each of `lines` must be in `text`. */
 export function logProblems(text, lines, what) {
   return lines.filter((line) => !text.includes(line)).map((line) => `${what}: expected the line "${line}" in the log, observed ${text === '' ? 'no log' : 'the log without it'}`);

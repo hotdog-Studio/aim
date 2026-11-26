@@ -51,6 +51,7 @@ import {
   runNative,
   survivors,
   systemTool,
+  workerVersionProblems,
 } from './preflight-native.mjs';
 import { missingToolsMessage } from './smoke-options.mjs';
 
@@ -107,6 +108,26 @@ describe('nativeEnv and the tools', () => {
     assert.equal('AIM_BUNDLED_TOOLS_DIR' in env, false);
     assert.equal('AIM_TOOLS_DIR' in env, false);
   });
+});
+
+describe('workerVersionProblems', () => {
+  it('workerVersionProblems wants the worker\'s start line to name the version the shell reported, and says both values when it does not', () => {
+    const log = (line) => `Created the import folder x\n${line}\nlistening\n`;
+    assert.deepEqual(workerVersionProblems(log('aim v1.19.9 starting'), '1.19.9', 'the log'), []);
+    assert.deepEqual(workerVersionProblems(log('aim vdev starting'), '1.19.9', 'the log of the first start'), [
+      'the log of the first start: expected the worker\'s start line to name the version the shell reported, 1.19.9, observed "aim vdev starting"',
+    ]);
+    assert.deepEqual(workerVersionProblems(log('aim v1.19.90 starting'), '1.19.9', 'the log'), ['the log: expected the worker\'s start line to name the version the shell reported, 1.19.9, observed "aim v1.19.90 starting"']);
+    assert.deepEqual(workerVersionProblems('', '1.19.9', 'the log'), ['the log: expected the worker\'s start line "aim v1.19.9 starting", observed no log']);
+    assert.deepEqual(workerVersionProblems(log('something else'), '1.19.9', 'the log'), ['the log: expected the worker\'s start line "aim v1.19.9 starting", observed the log without one']);
+  });
+
+  it('workerVersionProblems judges the first start line, and says nothing where the shell reported no version (the facts of the app are judged apart)', () => {
+    assert.equal(workerVersionProblems('aim vdev starting\naim v1.19.9 starting\n', '1.19.9', 'x').length, 1);
+    assert.deepEqual(workerVersionProblems('aim vdev starting', undefined, 'x'), []);
+    assert.equal(workerVersionProblems('aim vdev starting', '1.19.9', 'x', 'in the folder\'s file')[0], 'x: expected the worker\'s start line to name the version in the folder\'s file, 1.19.9, observed "aim vdev starting"');
+  });
+
 });
 
 describe('the long clip and the rclone config', () => {
@@ -1262,5 +1283,28 @@ describe('the native smoke reads the build folder\'s native modules before it st
     assert.ok(built > 0, 'the build of the folder is where it was');
     assert.ok(proved > built, 'proveNativeModules is called after the build');
     assert.ok(ownNode > proved, 'and before the folder\'s own Node is run');
+  });
+});
+
+describe('the native smoke runs without the desktop app\'s sources (it is the folder\'s own test)', () => {
+  const SCRIPTS = path.join(import.meta.dirname);
+  /** The files `file` imports by a relative path, with the specifiers as written: `[{ specifier, resolved }]`. */
+  const relativeImports = (file) =>
+    [...readFileSync(file, 'utf8').matchAll(/\bfrom '(\.[^']*)'/g)].map((m) => ({ specifier: m[1], resolved: path.resolve(path.dirname(file), m[1]) }));
+
+  it('imports nothing, directly or through the scripts it imports, from apps/desktop', () => {
+    const seen = new Set();
+    const queue = [path.join(SCRIPTS, 'preflight-native.mjs')];
+    while (queue.length > 0) {
+      const file = queue.pop();
+      if (seen.has(file)) continue;
+      seen.add(file);
+      for (const { specifier, resolved } of relativeImports(file)) {
+        assert.equal(resolved.split(path.sep).join('/').includes('/apps/desktop/'), false, `${path.basename(file)} imports ${specifier}: the desktop app's sources`);
+        if (resolved.endsWith('.mjs')) queue.push(resolved);
+      }
+    }
+    assert.ok(seen.size >= 5, `the walk reached ${seen.size} files of scripts/: it read the import lines`);
+    assert.ok(seen.has(path.join(SCRIPTS, 'start.mjs')), 'the walk saw start.mjs, a file preflight-native.mjs imports');
   });
 });

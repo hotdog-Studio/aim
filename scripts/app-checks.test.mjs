@@ -8,7 +8,7 @@ import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/deskt
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
   BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, startLeftoverProblems,
-  processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, workerVersionProblems, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
+  processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
@@ -657,23 +657,6 @@ describe('manifestProblems, visitProblems, logProblems', () => {
     assert.deepEqual(logProblems(`x\n${QUIT_LOG.join('\n')}\n`, QUIT_LOG, 'the log'), []);
     assert.deepEqual(logProblems('', QUIT_LOG, 'the log after the quit'), QUIT_LOG.map((line) => `the log after the quit: expected the line "${line}" in the log, observed no log`));
     assert.match(logProblems('start: stopped, exit 0', QUIT_LOG, 'x')[0], /observed the log without it/);
-  });
-
-  it('workerVersionProblems wants the worker\'s start line to name the version the shell reported, and says both values when it does not', () => {
-    const log = (line) => `Created the import folder x\n${line}\nlistening\n`;
-    assert.deepEqual(workerVersionProblems(log('aim v1.19.9 starting'), '1.19.9', 'the log'), []);
-    assert.deepEqual(workerVersionProblems(log('aim vdev starting'), '1.19.9', 'the log of the first start'), [
-      'the log of the first start: expected the worker\'s start line to name the version the shell reported, 1.19.9, observed "aim vdev starting"',
-    ]);
-    assert.deepEqual(workerVersionProblems(log('aim v1.19.90 starting'), '1.19.9', 'the log'), ['the log: expected the worker\'s start line to name the version the shell reported, 1.19.9, observed "aim v1.19.90 starting"']);
-    assert.deepEqual(workerVersionProblems('', '1.19.9', 'the log'), ['the log: expected the worker\'s start line "aim v1.19.9 starting", observed no log']);
-    assert.deepEqual(workerVersionProblems(log('something else'), '1.19.9', 'the log'), ['the log: expected the worker\'s start line "aim v1.19.9 starting", observed the log without one']);
-  });
-
-  it('workerVersionProblems judges the first start line, and says nothing where the shell reported no version (the facts of the app are judged apart)', () => {
-    assert.equal(workerVersionProblems('aim vdev starting\naim v1.19.9 starting\n', '1.19.9', 'x').length, 1);
-    assert.deepEqual(workerVersionProblems('aim vdev starting', undefined, 'x'), []);
-    assert.equal(workerVersionProblems('aim vdev starting', '1.19.9', 'x', 'in the folder\'s file')[0], 'x: expected the worker\'s start line to name the version in the folder\'s file, 1.19.9, observed "aim vdev starting"');
   });
 
   it('visitProblems says so when it was given no page, or fewer than were to be visited; manifestProblems says so for an empty manifest', () => {

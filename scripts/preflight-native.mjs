@@ -46,7 +46,6 @@ import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL, URL } from 'node:url';
 import { promisify } from 'node:util';
-import { workerVersionProblems } from './app-checks.mjs';
 import { buildApp, findFetchedNode } from './build-app.mjs';
 import { runner } from './run.mjs';
 import { execBounded } from './bounds.mjs';
@@ -124,6 +123,18 @@ export function nativeEnv({ base, configDir, importDir, fakeDir, cardsDir, port,
     AIM_TEST_HOOKS: '1',
     AIM_WORKER_URL: `http://127.0.0.1:${workerPort}`,
   };
+}
+
+/**
+ * The problems of the worker's start line in a log (`aim v<version> starting`): its FIRST must name `version`, the one `source` says (the shell reported it). A worker that was never told its folder's
+ * version says `dev` there (and writes it into every job manifest). Where the shell reported no version there is nothing to compare: `appProblems` says that.
+ */
+export function workerVersionProblems(text, version, what, source = 'the shell reported') {
+  if (version === undefined) return [];
+  const said = /aim v(\S+) starting/.exec(text);
+  if (said === null) return [`${what}: expected the worker's start line "aim v${version} starting", observed ${text === '' ? 'no log' : 'the log without one'}`];
+  if (said[1] === version) return [];
+  return [`${what}: expected the worker's start line to name the version ${source}, ${version}, observed "${said[0]}"`];
 }
 
 /** One free port on the loopback address, by binding port 0. Two calls in a row may give the same port: use `freePorts`. */
