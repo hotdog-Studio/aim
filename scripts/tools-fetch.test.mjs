@@ -1034,7 +1034,7 @@ describe('what a program needs: the guard in the fetch (w3vcrt)', () => {
   });
 
   it('is not run off Windows (a PE image is what it reads): a stand-in program of letters is fetched on linux', async () => {
-    const alpha = makeZip([{ name: 'alpha-1.0/alpha', data: 'ALPHA' }]);
+    const alpha = makeZip([{ name: 'alpha-1.0/alpha', data: 'ALPHA', unixMode: 0o100755 }]);
     const manifest = manifestWith(alpha);
     const linux = serveGood(manifestFor({ key: 'linux-x64', exe: '', alpha }));
     served.set('/alpha.zip', alpha);
@@ -1491,7 +1491,7 @@ describe('a tool that borrows a runtime file from another: the last pass of tool
 
 describe('the last pass is for Windows (the files it moves are Windows programs\' DLLs)', () => {
   it('does nothing on another platform: a borrower there is not touched and the run does not say it is not ready', async () => {
-    const alpha = makeZip([{ name: 'alpha-1.0/alpha', data: 'ALPHA' }]);
+    const alpha = makeZip([{ name: 'alpha-1.0/alpha', data: 'ALPHA', unixMode: 0o100755 }]);
     const manifest = serveGood(manifestFor({ key: 'linux-x64', exe: '', alpha }));
     served.set('/alpha.zip', alpha);
     const { tools } = manifest.platforms['linux-x64'];
