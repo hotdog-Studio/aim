@@ -131,6 +131,8 @@ const WEB = `
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 const [marker, rewrite = ''] = process.argv.slice(2);
+// Ready for its stop before it tells anyone it has started: the worker stand-in ends the run as soon as the line below is in the log.
+process.on('SIGTERM', () => process.exit(0));
 appendFileSync(marker + '.log', JSON.stringify(process.env.APP_VERSION ?? null) + '\\n');
 const starts = readFileSync(marker + '.log', 'utf8').trim().split('\\n').length;
 // With a rewrite: the first start changes the folder's VERSION file and dies, so that the restart shows whether the file was read again.
@@ -138,7 +140,6 @@ if (rewrite !== '' && starts === 1) {
   writeFileSync(rewrite, '9.9.9\\n');
   process.exit(1);
 }
-process.on('SIGTERM', () => process.exit(0));
 setInterval(() => existsSync(dirname(marker)) || process.exit(0), 50);
 `;
 
