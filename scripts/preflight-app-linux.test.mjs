@@ -346,7 +346,7 @@ function fakeLinuxWorld(fail = {}) {
     },
     holdStandin: () => { calls.push('hold standin'); return Promise.resolve(true); },
     placeStandin: () => { calls.push('place standin'); return Promise.resolve(true); },
-    standinSaid: () => fail.said ?? 'waiting\nlistening\nconnection\n',
+    standinSaid: () => (calls.includes('place standin') && fail.raceSaid !== undefined ? fail.raceSaid : (fail.said ?? 'waiting\nlistening\nconnection\n')),
     readSettings: (run) => Promise.resolve(JSON.stringify({ webPort: run.webPort + 2, workerPort: run.workerPort + 2 })),
     appOutput: () => Promise.resolve(mainOutput),
     stopStandin: () => { calls.push('stop standin'); remove([standin]); },
@@ -429,11 +429,28 @@ describe('runApp on Linux', () => {
   });
 
   it('is red when a stand-in on the saved port was signalled, or sent bytes', async () => {
-    const { world, logLines } = fakeLinuxWorld({ said: 'waiting\nlistening\nsignalled:SIGTERM\ndata\n' });
+    const { world, logLines } = fakeLinuxWorld({ said: 'waiting\nlistening\nsignalled:SIGTERM\nrequest {"line":"GET / HTTP/1.1","header":false}\n' });
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
     assert.match(failed, /what the stand-in \(process 777\) heard: expected no signal/);
     assert.match(failed, /what the stand-in \(process 777\) was sent: expected nothing/);
+  });
+
+  const poll = (over = {}) => `request ${JSON.stringify({ line: 'GET /api/health HTTP/1.1', header: false, ...over })}\n`;
+
+  it('at race time accepts the shell\'s own readiness polls and says how many, and is red for any other request', async () => {
+    const { world, logLines } = fakeLinuxWorld({ raceSaid: `waiting\nlistening\nconnection\n${poll()}connection\n${poll()}` });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.match(logLines.join('\n'), /was sent nothing but the shell's own readiness question \(2 header-less GET \/api\/health polls\)/);
+    const other = fakeLinuxWorld({ raceSaid: `waiting\nlistening\n${poll({ header: true })}` });
+    assert.equal(await runApp(other.world), 1);
+    assert.match(other.logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /was sent: expected nothing but header-less GET \/api\/health polls/);
+  });
+
+  it('at the start of the app even a readiness poll sent to the stand-in is red', async () => {
+    const { world, logLines } = fakeLinuxWorld({ said: `waiting\nlistening\n${poll()}` });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /was sent: expected nothing, observed/);
   });
 
   it('is red when the app does not step around the stand-in at the start (it loads the saved origin, the stand-in\'s)', async () => {

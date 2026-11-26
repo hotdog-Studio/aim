@@ -751,17 +751,35 @@ export function steppedAroundProblems({ report, ex, port, standin, remaining, ou
   return [...problems, ...standinUntouchedProblems({ standin, port, remaining, output, said })];
 }
 
+/** The requests a stand-in said it was sent (`request {line, header}` lines of `STANDIN_SCRIPT_LINUX`), each as `{ line, header }`; a line that is not parsable is one that is not an HTTP request. */
+export function standinRequests(said) {
+  return said.split('\n').filter((line) => line.startsWith('request ')).map((line) => {
+    try {
+      const { line: first, header } = JSON.parse(line.slice('request '.length));
+      return { line: String(first), header: header === true };
+    } catch {
+      return { line, header: false };
+    }
+  });
+}
+
+/** The one question the shell asks a program on the web's port while it starts: `GET /api/health`, with no header (every 500 ms, until the supervisor ends). */
+const HEALTH_POLL = /^GET \/api\/health(?:\?\S*)? HTTP\/1\.[01]$/;
+
 /**
  * The problems of a stand-in the product could not name and so left alone: it still runs (`remaining` is what of it the process listing still holds), the shell's own output says nothing
- * about ending a leftover, and it was never signalled and never sent a byte (`said` is what it wrote: `signalled:<name>` for each signal it heard, `data` for each time it was sent bytes;
- * a connection with no bytes is the shell's own look at whether the port is free, and is no harm).
+ * about ending a leftover, it was never signalled, and it was sent nothing (`said` is what it wrote: `signalled:<name>` for each signal it heard, `request {...}` for each request; a
+ * connection with no bytes is the shell's own look at whether the port is free, and is no harm). With `healthPolls` (the stand-in that takes the port at race time, while the shell polls the port
+ * it chose for the web) a request that is a GET of /api/health with no header is the shell's readiness question and is accepted, as the impostor's judge accepts it; any other request, any request WITH the header and
+ * any bytes that are no HTTP request are not. Where the shell has stepped to another port before it asks anything (the stand-in on the saved port at the start), nothing at all is accepted.
  */
-export function standinUntouchedProblems({ standin, port, remaining, output, said }) {
+export function standinUntouchedProblems({ standin, port, remaining, output, said, healthPolls = false }) {
   const problems = [];
   need(problems, remaining.length === 1, `the stand-in (process ${standin.pid}) that held port ${port}`, 'still running (the shell ends no program it cannot name)', remaining.length === 1 ? 'running' : 'gone');
   need(problems, !output.toLowerCase().includes('ended a leftover'), 'the shell\'s own output', 'no line about ending a leftover', json(output.slice(-400)));
   need(problems, !said.includes('signalled:'), `what the stand-in (process ${standin.pid}) heard`, 'no signal', json(said));
-  need(problems, !said.split('\n').includes('data'), `what the stand-in (process ${standin.pid}) was sent`, 'nothing', json(said));
+  const sent = standinRequests(said).filter((request) => !(healthPolls && !request.header && HEALTH_POLL.test(request.line)));
+  need(problems, sent.length === 0, `what the stand-in (process ${standin.pid}) was sent`, healthPolls ? 'nothing but header-less GET /api/health polls (the shell\'s readiness question)' : 'nothing', json(sent));
   return problems;
 }
 
@@ -778,5 +796,5 @@ export function standinAtRaceProblems({ report, port, standin, remaining, output
   const expected = portTakenText(port, []);
   need(problems, failed !== undefined && new URL(failed).searchParams.get('reason') === expected, 'the failed page\'s reason', json(expected), json(failed === undefined ? 'no failed page' : new URL(failed).searchParams.get('reason')));
   need(problems, report.shellPages.findLast((p) => p.url === failed)?.shown?.includes(expected) === true, 'the text the failed page shows', `its reason, "${expected.slice(0, 40)}…"`, 'not shown');
-  return [...problems, ...standinUntouchedProblems({ standin, port, remaining, output, said })];
+  return [...problems, ...standinUntouchedProblems({ standin, port, remaining, output, said, healthPolls: true })];
 }

@@ -9,6 +9,7 @@ import process from 'node:process';
 import { afterEach, describe, it } from 'node:test';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { allNeeds } from '../apps/worker/src/tool-needs.ts';
+import { standinRequests } from './app-checks.mjs';
 import {
   STANDIN_SCRIPT_LINUX, SYSTEM_PROGRAMS, SYSTEM_PROGRAM_DIRS, endTreeLinux, helperMode, layoutProblems, linkSystemPrograms, linuxProgramsOf, makeTreeReadOnly, makeTreeWritable, pidAliveLinux, rootRefusal, systemPathLine,
 } from './app-linux.mjs';
@@ -195,7 +196,7 @@ describe('the stand-in of the Linux runs', () => {
       socket.on('error', reject);
     });
 
-  it('waits to be told, then holds the port on the loopback address and says so; a connection with no bytes is a connection, bytes are data', async () => {
+  it('waits to be told, then holds the port on the loopback address and says so; a connection with no bytes is a connection, a request is told by its first line and by whether it carried the secret header, bytes that are no request are told too', async () => {
     const [port] = await freePorts(1);
     const made = standinProcess(process.execPath, port, {}, { script: STANDIN_SCRIPT_LINUX, stopSignal: 'SIGKILL' });
     stand.push(made);
@@ -205,10 +206,18 @@ describe('the stand-in of the Linux runs', () => {
     await connect(port, '');
     await sleepMs(100);
     assert.match(made.said(), /connection\n/);
-    assert.ok(!made.said().split('\n').includes('data'), 'it says it was sent data after a connection with none');
-    await connect(port, 'GET / HTTP/1.1\r\n\r\n');
-    await sleepMs(100);
-    assert.ok(made.said().split('\n').includes('data'), made.said());
+    assert.deepEqual(standinRequests(made.said()), [], 'it says it was sent a request after a connection with none');
+    await connect(port, 'GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+    await connect(port, 'GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-AIM-Desktop: a-secret\r\n\r\n');
+    await connect(port, 'POST /api/other HTTP/1.1\r\n\r\n');
+    await connect(port, '\u0016\u0003\u0001 raw bytes, no end of headers');
+    await sleepMs(200);
+    assert.deepEqual(standinRequests(made.said()), [
+      { line: 'GET /api/health HTTP/1.1', header: false },
+      { line: 'GET /api/health HTTP/1.1', header: true },
+      { line: 'POST /api/other HTTP/1.1', header: false },
+      { line: '\u0016\u0003\u0001 raw bytes, no end of headers', header: false },
+    ]);
   });
 
   it('hears a signal and does not obey it, so a smoke can tell it was signalled (POSIX only: a Windows process has no catchable signal)', { skip: process.platform === 'win32' && 'POSIX only: Windows has no catchable signal for a child process' }, async () => {

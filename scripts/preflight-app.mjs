@@ -54,7 +54,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, PROGRAM_NAME, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sandboxHelperProblems, sandboxProblems, sandboxSummary, sessionCookieOf, splitSmokeOutput, standinAtRaceProblems, startLeftoverProblems, steppedAroundProblems, unreadableLines, visitProblems, waitedMsOf, windowProblems, workerLateNote,
+  lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sandboxHelperProblems, sandboxProblems, sandboxSummary, sessionCookieOf, splitSmokeOutput, standinAtRaceProblems, standinRequests, startLeftoverProblems, steppedAroundProblems, unreadableLines, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectLinux, inspectProcesses, linuxProcessesUnder, processesUnder } from './app-inspect.mjs';
 import {
@@ -1106,8 +1106,9 @@ export async function runApp(deps) {
     check(proc.result === undefined, `leftover run: expected the app to keep running with its failed page, observed ${resultOf(proc.result)}`);
     check(reached && seen.report !== undefined, `leftover run: expected the failed page that names the port within ${seconds(LIMITS.failedPageMs)}, observed ${stageOf(seen.report)}`);
     const remaining = survivors([identity], await listed());
-    demand('the stand-in at race time', standinAtRaceProblems({ report: seen.report, port: run.webPort, standin, remaining, output: await d.appOutput(run), said: d.standinSaid() }));
-    d.log(`preflight:app: leftover run: the stand-in (process ${standin.pid}) took port ${run.webPort} at race time; the app ended nothing (it cannot name the holder on Linux), the window shows the failed page that names the port and no program, and the stand-in still runs, heard no signal and was sent nothing`);
+    const said = d.standinSaid();
+    demand('the stand-in at race time', standinAtRaceProblems({ report: seen.report, port: run.webPort, standin, remaining, output: await d.appOutput(run), said }));
+    d.log(`preflight:app: leftover run: the stand-in (process ${standin.pid}) took port ${run.webPort} at race time; the app ended nothing (it cannot name the holder on Linux), the window shows the failed page that names the port and no program, and the stand-in still runs, heard no signal and was sent nothing but the shell's own readiness question (${standinRequests(said).length} header-less GET /api/health polls)`);
     await quitAndVerify(run, proc, 'leftover run: quit', ['start: stopped, exit'], earlyQuitLimitMs(bare.quitMs));
     await endStandin('leftover run');
   }
