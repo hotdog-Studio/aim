@@ -82,15 +82,26 @@ const run = (options = {}) => nativeModules({ appDir, root, manifest, key: KEY, 
 const fetched = (name) => readFileSync(path.join(toolsDir(), 'hugin', 'bin', name));
 
 describe('which files are native modules', () => {
-  it("finds every .node file under the worker's and the web's folders, and nothing under the tools or elsewhere", async () => {
+  it("finds every .node file under the app folder except under tools/ (their own check reads those), whatever the top-level folder", async () => {
     argon2();
     sqlite();
     put(appDir, 'tools/win32-x64/hugin/bin/ignored.node', {});
-    put(appDir, 'node/ignored.node', {});
+    put(appDir, 'node/other.node', {});
+    put(appDir, 'extras/deep/er/x.NODE', {});
     put(appDir, 'web/apps/web/.next/node_modules/better-sqlite3-abc/build/Release/better_sqlite3.node', {});
     put(appDir, 'worker/node_modules/pkg/readme.txt.node.txt', Buffer.from('x'));
+    put(appDir, 'worker/tools/inside-a-package/kept.node', {});
     const found = await findNativeModules(appDir);
-    assert.deepEqual(found.map((m) => m.rel), ['web/apps/web/.next/node_modules/better-sqlite3-abc/build/Release/better_sqlite3.node', ARGON2, SQLITE]);
+    assert.deepEqual(found.map((m) => m.rel), ['extras/deep/er/x.NODE', 'node/other.node', 'web/apps/web/.next/node_modules/better-sqlite3-abc/build/Release/better_sqlite3.node', ARGON2, SQLITE, 'worker/tools/inside-a-package/kept.node'].toSorted((a, b) => a.localeCompare(b)));
+  });
+
+  it('a module outside worker/ and web/ is read and judged like any other, and one under tools/ is not read at all', async () => {
+    put(appDir, 'extras/x.node', { imports: ['KERNEL32.dll', 'libzzz.dll'] });
+    put(appDir, 'tools/win32-x64/hugin/bin/ignored.node', { imports: ['libzzz.dll'] });
+    const done = await run();
+    assert.equal(done.modules, 1);
+    assert.equal(done.problems.length, 1);
+    assert.ok(done.problems[0].startsWith('extras/x.node needs libzzz.dll, which is neither beside it'), done.problems[0]);
   });
 
   it('follows no link, and a build folder with neither part has no module', async () => {

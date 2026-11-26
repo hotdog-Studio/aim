@@ -1,8 +1,8 @@
 // The native modules of AIM's app folder on a PC that has nothing but Windows (Task w3mod, Jenkins build 22). The desktop app starts the web on a fresh Windows 11 and
 // the web answered nothing: its password module, @node-rs/argon2's `.node` file, imports `VCRUNTIME140.dll` and `VCRUNTIME140_1.dll`, which Windows does not carry, and
 // napi-rs hides a binding that is present but cannot load under "Cannot find native binding". Every local run had met them: the development PC has Microsoft's Visual C++
-// runtime in System32. This module reads the load-time imports of EVERY `.node` file the build put into the folder (the worker's and the web's; the fetched tools are
-// read by `tools:pe-needs`) with the guard's own rule (scripts/pe-needs.mjs `addonNeeds`: an import is met by a file in the module's own folder, or is Windows' own) and
+// runtime in System32. This module reads the load-time imports of EVERY `.node` file the build put into the folder (the worker's, the web's and any other; the fetched tools under
+// `tools/` are read by `tools:pe-needs`) with the guard's own rule (scripts/pe-needs.mjs `addonNeeds`: an import is met by a file in the module's own folder, or is Windows' own) and
 // completes what it can, so that the folder that is packed, run by the native smoke and installed is one that loads on that PC:
 //
 //   - Microsoft's Visual C++ runtime: an unmet import named like a file of a tool's `runtime` (the manifest: the files the fetch keeps from Hugin's installer) is COPIED
@@ -23,8 +23,8 @@ import { addonNeeds, fixSentence } from './pe-needs.mjs';
 import { recordedOf, sourceOf } from './tools-borrow.mjs';
 import { fetchedToolsDir, MARKER, toolsOf } from './tools-manifest.mjs';
 
-/** The parts of the app folder whose `.node` files are read: the worker's deploy and the web server. */
-const PARTS = ['worker', 'web'];
+/** The one folder of the app folder whose `.node` files are not read here: `tools/` (the fetched programs, which `tools:pe-needs` reads). Every other `.node` file of the app folder is read. */
+const TOOLS_FOLDER = 'tools';
 /** How many times a module is read again after files were placed (the DLLs placed may need DLLs of their own beside them). */
 const MAX_PASSES = 4;
 
@@ -41,17 +41,18 @@ async function entriesOf(dir) {
   }
 }
 
-/** Every `.node` file under the worker's and the web's folders of `appDir` (no link followed): `[{ file, rel }]`, sorted by `rel` (a path with `/`). */
+/** Every `.node` file under `appDir` but under its `tools/` folder (no link followed): `[{ file, rel }]`, sorted by `rel` (a path with `/`). */
 export async function findNativeModules(appDir) {
   const found = [];
   const walk = async (dir) => {
     for (const entry of await entriesOf(dir)) {
       const file = path.join(dir, entry.name);
-      if (entry.isDirectory()) await walk(file); // NOSONAR S9382: depth first
+      const skipped = dir === appDir && entry.name === TOOLS_FOLDER;
+      if (entry.isDirectory() && !skipped) await walk(file); // NOSONAR S9382: depth first
       else if (entry.isFile() && entry.name.toLowerCase().endsWith('.node')) found.push({ file, rel: slash(path.relative(appDir, file)) });
     }
   };
-  for (const part of PARTS) await walk(path.join(appDir, part)); // NOSONAR S9382: one part after the other
+  await walk(appDir);
   return found.toSorted((a, b) => a.rel.localeCompare(b.rel));
 }
 
@@ -112,7 +113,10 @@ async function supplyUncached(ctx, entry) {
 // ── the sentences ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** What a module that cannot load means for a person, by the part of AIM that loads it. */
-const consequenceOf = (rel) => (rel.startsWith('web/') ? "AIM's web would not answer and the app would show its failure page" : "AIM's worker would not start");
+const consequenceOf = (rel) => {
+  if (rel.startsWith('web/')) return "AIM's web would not answer and the app would show its failure page";
+  return rel.startsWith('worker/') ? "AIM's worker would not start" : 'the part of AIM that loads it would not work';
+};
 
 /** The sentence for the imports of one module that stay unmet; `tail` says what the build could or could not do about them. */
 export function unmetSentence(rel, dlls, tail, label = '') {
