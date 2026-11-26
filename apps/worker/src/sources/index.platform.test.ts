@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Platform } from '@aim/core/platform';
-import type { Source, SourceType } from '@aim/core/plugins';
+import type { Source, SourceRunner, SourceType } from '@aim/core/plugins';
 import { builtinSourceTypes } from './index.ts';
 import type { BuiltinSourceContext } from './index.ts';
 import { volumesTypeFor } from './volumes.ts';
@@ -72,5 +72,41 @@ describe('the volumes type through the real wiring (Task 193)', () => {
   it('is shown as the Card reader, as block is on Linux: one name for the one job', () => {
     const types = builtinSourceTypes({ platform: 'win32', volumes: wired });
     expect(types.find((t) => t.typeId === 'volumes')?.displayName).toBe('Card reader');
+  });
+});
+
+describe('a Linux desktop (AIM_DESKTOP=1): the card source is volumes and block is not registered', () => {
+  const wired = (platform: Platform, desktop: boolean, run: SourceRunner | undefined = RUN): SourceType | undefined =>
+    volumesTypeFor(platform, { helper: () => undefined, log: () => {}, ownRoots: () => [], desktop, run });
+
+  const RUN: SourceRunner = async () => ({ stdout: '', stderr: '', code: 0 });
+
+  it('registers volumes where block would be, then ptp, and no block, with the real wiring', () => {
+    expect(ids({ platform: 'linux', desktop: true, volumes: (p) => wired(p, true) })).toEqual(['volumes', 'ptp', 'ptpip', 'drop', 'rclone']);
+  });
+
+  it('registers ptp and no card source when nothing gives a volumes type (the seam is absent): never block', () => {
+    expect(ids({ platform: 'linux', desktop: true })).toEqual(['ptp', 'ptpip', 'drop', 'rclone']);
+  });
+
+  it('is exactly today\'s answer without desktop mode, whether the flag is false or absent, even with a seam that would give a type', () => {
+    expect(ids({ platform: 'linux', desktop: false, volumes: (p) => wired(p, false) })).toEqual(['block', 'ptp', 'ptpip', 'drop', 'rclone']);
+    expect(ids({ platform: 'linux', volumes: (p) => wired(p, false) })).toEqual(['block', 'ptp', 'ptpip', 'drop', 'rclone']);
+  });
+
+  it('the real wiring gives a lister only to desktop Linux with a runner: not Linux alone, not a runner-less desktop, not macOS', () => {
+    expect(wired('linux', true)?.typeId).toBe('volumes');
+    expect(wired('linux', false)).toBeUndefined();
+    expect(volumesTypeFor('linux', { helper: () => undefined, log: () => {}, ownRoots: () => [], desktop: true })).toBeUndefined();
+    expect(wired('darwin', true)).toBeUndefined();
+  });
+
+  it('is the same Card reader on Windows, whatever desktop says, and nothing on macOS', () => {
+    expect(ids({ platform: 'win32', desktop: true, volumes: (p) => wired(p, true) })).toEqual(['volumes', 'ptpip', 'drop', 'rclone']);
+    expect(ids({ platform: 'darwin', desktop: true, volumes: (p) => wired(p, true) })).toEqual(['ptpip', 'drop', 'rclone']);
+  });
+
+  it('shows as the Card reader, as block does', () => {
+    expect(builtinSourceTypes({ platform: 'linux', desktop: true, volumes: (p) => wired(p, true) }).find((t) => t.typeId === 'volumes')?.displayName).toBe('Card reader');
   });
 });

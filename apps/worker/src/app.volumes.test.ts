@@ -184,3 +184,34 @@ describe('the volumes source type in the worker', { timeout: 20_000 }, () => {
     expect(worker.plugins.get('source', 'volumes')).toBeUndefined();
   });
 });
+
+describe('the volumes source type on a Linux desktop (Task 235)', { timeout: 20_000 }, () => {
+  const desktop = (extra: Partial<WorkerOptions> = {}): WorkerOptions => {
+    const base = options({ platform: 'linux', ...extra });
+    return { ...base, env: { ...base.env, AIM_DESKTOP: '1' } };
+  };
+
+  it('registers volumes and ptp and not block, seeds the Card reader, and builds it: no unknown source type', async () => {
+    worker = await createWorker(desktop());
+    expect(worker.plugins.get('source', 'volumes')).toMatchObject({ typeId: 'volumes', displayName: 'Card reader' });
+    expect(worker.plugins.get('source', 'block')).toBeUndefined();
+    expect(worker.plugins.get('source', 'ptp')).toBeDefined();
+    expect(worker.settings.get().sources.map((s) => s.type)).toEqual(['volumes', 'ptp']);
+    expect(worker.sources.entries().map((e) => e.source.kind)).toContain('volumes');
+    expect(systemErrors(worker).filter((m) => m.includes('unknown source type'))).toEqual([]);
+  });
+
+  it('without AIM_DESKTOP a Linux run registers block and ptp and no volumes, as before', async () => {
+    worker = await createWorker(options({ platform: 'linux' }));
+    expect(worker.plugins.get('source', 'block')).toBeDefined();
+    expect(worker.plugins.get('source', 'volumes')).toBeUndefined();
+  });
+
+  it('an install that stored block before desktop mode shows it as an unknown source type, once, and keeps the row', async () => {
+    worker = await createWorker(options({ platform: 'linux' }));
+    await worker.stop(1000);
+    worker = await createWorker(desktop());
+    expect(worker.settings.get().sources.map((s) => s.type)).toEqual(['block', 'ptp']);
+    expect(systemErrors(worker).filter((m) => m.includes('unknown source type'))).toEqual(['Source "Card reader" (block): unknown source type "block"']);
+  });
+});

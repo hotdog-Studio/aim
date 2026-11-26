@@ -2,6 +2,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { Platform } from '@aim/core/platform';
+import { isDesktop } from '@aim/core/platform';
 import { defaultGeneral, defaultSourceInstances, normaliseSettings, parseSettings, settingsFromEnvReport } from '@aim/core/settings';
 import type { AppSettings, ExporterInstance, InstanceListName, SettingsRepair } from '@aim/core/settings';
 
@@ -154,7 +155,7 @@ export class SettingsStore {
       this.log(`settings: ignoring ${r.env}=${JSON.stringify(r.value)} (${r.message})`);
     }
     for (const a of report.accepted) this.log(`settings: ${a.env}=${JSON.stringify(a.value)} ${a.message}`);
-    const doc = parseSettings({ general: { ...defaultGeneral(this.platform), ...report.values }, sources: defaultSourceInstances(this.platform) });
+    const doc = parseSettings({ general: { ...defaultGeneral(this.platform), ...report.values }, sources: defaultSourceInstances(this.platform, isDesktop(this.env)) });
     this.db
       .insert(settings)
       .values({ key: KEY, value: JSON.stringify(doc) })

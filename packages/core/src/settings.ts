@@ -105,14 +105,15 @@ type SourceInstanceValue = z.infer<typeof SourceInstanceSchema>;
 /**
  * The instances a NEW install starts with, by platform (Task 192, design 6.6). Linux: the card reader and the camera, so an install
  * that predates sources as a plugin kind polls what it always did (the camera is on, but the worker polls it only when gphoto2 is
- * installed, or `AIM_PTP=1`). Windows: the card reader of the `volumes` type and the USB camera of the `wpd` type (Task 205; an install made before it
+ * installed, or `AIM_PTP=1`). Linux in desktop mode (`AIM_DESKTOP=1`, Task 235): the card reader is of the `volumes` type, the volumes the desktop mounted, and not
+ * `block`, which a desktop user cannot run; the camera as above. Windows: the card reader of the `volumes` type and the USB camera of the `wpd` type (Task 205; an install made before it
  * has no camera source until the user adds one in Settings, as this function is read only when a new install is seeded). macOS: none, the owner adds sources.
  *
  * Only the worker's `SettingsStore.seed` calls this with a platform; a parse of a stored document (the worker's, the web server's, the
  * browser's) never does, so a document with no `sources` reads as the Linux pair everywhere and a stored list is never changed by the
  * platform. A function, so no two documents share the array.
  */
-export function defaultSourceInstances(platform: Platform = 'linux'): SourceInstanceValue[] {
+export function defaultSourceInstances(platform: Platform = 'linux', desktop = false): SourceInstanceValue[] {
   if (platform === 'win32') {
     return [
       { id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} },
@@ -121,7 +122,7 @@ export function defaultSourceInstances(platform: Platform = 'linux'): SourceInst
   }
   if (platform === 'darwin') return [];
   return [
-    { id: 'block', type: 'block', name: 'Card reader', enabled: true, config: {} },
+    desktop ? { id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} } : { id: 'block', type: 'block', name: 'Card reader', enabled: true, config: {} },
     { id: 'ptp', type: 'ptp', name: 'Camera', enabled: true, config: {} },
   ];
 }
