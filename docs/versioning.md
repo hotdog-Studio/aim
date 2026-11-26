@@ -58,7 +58,7 @@ runs there).
   `org.opencontainers.image.{revision,version,source}`. `VERSION` from `@aim/core` is the package.json
   value (`1.<sprint>.0`), the sprint baseline; `APP_VERSION` is the exact build.
 - A folder made by `build:app` (the desktop app, a native run of `dist/aim`) has no build argument: it carries its version in the file
-  `VERSION` beside `start.mjs` (the root `package.json`'s version, which on Jenkins is the stamped release), and since `1.19.9`
+  `VERSION` beside `start.mjs` (the root `package.json`'s version, which in the Windows lane is the stamped release), and since `1.19.9`
   the supervisor reads that file once at its start and, where its first line is `MAJOR.MINOR.PATCH`, sets `APP_VERSION` to it for
   the worker and the web, whatever the environment holds; with no `VERSION` file (the image) it changes nothing, and a file that is
   no version, or cannot be read, makes one line in the log and leaves the environment as it is. Before that, such a folder's worker
