@@ -9,6 +9,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { describe, it } from 'node:test';
 import { APT_NOTE, BUILD_NUMBER, CAPABILITY_NOTE, DISTROS, LIMITS, NOT_PROVEN, SKIPPED_EXIT, containerNames, dockerCommands, exitCodeOf, formatElapsed, labelArgs, realExec, realFiles, runDebStage, stageInputs } from './preflight-deb.mjs';
+import { ensureLaneImage } from './lane-image.mjs';
 import { runner } from './run.mjs';
 import { VERSION, goodSteps, stepsText } from './test-deb-install-output.mjs';
 
@@ -552,6 +553,31 @@ describe('the host side of the stage, run for real', () => {
       realFiles.remove(folder);
     }
     assert.equal(existsSync(folder), false);
+  });
+
+  it('hands every docker command to a program unchanged through the command line of this machine: a newline, quotes, braces and blanks in an argument arrive as they were written (a program that prints the arguments it was started with stands in for docker)', async () => {
+    const { start } = runner(ROOT, process.env);
+    const exec = realExec({ start, write: () => undefined });
+    const echo = 'console.log(JSON.stringify(process.argv.slice(1)))';
+    const commands = [
+      dockerCommands.inspectArchitecture('aim-lane-test:x'), dockerCommands.digest('debian:12'), dockerCommands.treeIn('n'), dockerCommands.build('n'), dockerCommands.check('n', 'aim_1.0.0_amd64.deb'),
+      dockerCommands.dangling('n'), dockerCommands.findings('n'), dockerCommands.putPackage('n'), dockerCommands.putScript('n'), dockerCommands.runInstall('n', { version: '1.0.0', dropCapability: true }),
+      dockerCommands.startBuild({ name: 'n', label: 'abc-1', tag: 't', seconds: 5 }), dockerCommands.startInstall({ name: 'n', label: undefined, image: 'debian:12', seconds: 5 }),
+    ];
+    for (const argv of commands) {
+      const done = await exec({ argv: [process.execPath, '-e', echo, ...argv], timeoutMs: 30_000 });
+      assert.deepEqual(JSON.parse(done.output), argv);
+    }
+  });
+
+  it('reads every file the lane image is built from out of the real tree and names its tag, asking docker only whether the image is there (no build is started)', { skip: !existsSync(path.join(ROOT, '.git')) }, async () => {
+    const { runSync } = runner(ROOT, process.env);
+    const { tree } = stageInputs({ root: ROOT, runSync, argv: [], env: {} });
+    const asked = [];
+    const docker = (cmd, args) => (cmd === 'git' ? runSync(cmd, args) : (asked.push([cmd, ...args].join(' ')), { status: 0, stdout: '' }));
+    const tag = await ensureLaneImage({ runner: { run: () => Promise.reject(new Error('a build was started')), runSync: docker }, tree, log: () => undefined });
+    assert.match(tag, /^aim-lane-test:[0-9a-f]{12}$/);
+    assert.match(asked[0], /^docker image inspect aim-lane-test:[0-9a-f]{12}$/);
   });
 
   it('pipes git archive of the checkout into a program\'s standard input as the tree goes into a container, and the program reads a tar stream', { skip: !existsSync(path.join(ROOT, '.git')) }, async () => {
