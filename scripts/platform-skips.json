@@ -683,6 +683,12 @@
       "title": "a set-uid file, a set-gid file and a sticky folder keep those bits: only the two write bits go",
       "group": "posix-fs",
       "cases": 1
+    },
+    {
+      "file": "scripts/app-inspect-linux.test.mjs",
+      "title": "reads the environment, the program and the user namespace of a child of this test, keeps the secret out of the answer, and finds the child under its program's folder (Linux only)",
+      "group": "posix-processes",
+      "cases": 1
     }
   ]
 }

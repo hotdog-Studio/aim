@@ -9,6 +9,9 @@
 // the processes of its own session, sandboxed ones included (the app smoke's own first real run shows it, the report says what each process answered).
 import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { readFile, readdir, readlink } from 'node:fs/promises';
+import path from 'node:path';
 import process from 'node:process';
 import { promisify } from 'node:util';
 import { systemTool } from './start.mjs';
@@ -183,4 +186,198 @@ export async function processesUnder({ env = process.env, folder, run }) {
   const args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded];
   const text = run === undefined ? (await execFileAsync(powershell, args, { encoding: 'utf8', windowsHide: true, timeout: INSPECT_LIMIT_MS, maxBuffer: 16 * 1024 * 1024 })).stdout : await run(powershell, args);
   return parseUnder(text);
+}
+
+// ── Linux ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// The same questions, asked of /proc and of the X server instead of PowerShell (design 6.13, Task 232): what each process runs (the `exe` link), its command line, whether its
+// ENVIRONMENT holds the window's secret and its command line does, and the visible windows of the processes asked about. As on Windows the secret is only ever compared: the
+// answer holds booleans and variable NAMES, and a command line with the secret replaced by `SECRET_MASK`. A process of the same user is readable through /proc (its `environ`,
+// `exe` and `status` too, measured on a packaged app's whole tree, sandboxed processes included); one that is not is named with what the system said.
+//
+// The extra fields (the user namespace, the process ids in each namespace, the seccomp state) are what the sandbox proof reads (`sandboxProblems` in scripts/app-checks.mjs).
+
+/** The programs that ask the X server, and the folders they are looked for in (an absolute path is run, never a bare name). */
+const X_PROGRAM_DIRS = ['/usr/bin', '/usr/local/bin', '/bin'];
+
+/** The real seams of the Linux readers: `readFile(file)` (text), `readlink(file)`, `readdir(dir)` and `run(file, args, env)` (stdout). */
+export const linuxIo = {
+  readFile: (file) => readFile(file, 'utf8'),
+  readlink: (file) => readlink(file),
+  readdir: (dir) => readdir(dir),
+  run: (file, args, env) =>
+    new Promise((resolve, reject) => {
+      execFile(file, args, { encoding: 'utf8', env, timeout: INSPECT_LIMIT_MS, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    }),
+};
+
+/**
+ * The fields of the text of `/proc/<pid>/status` that the smoke reads: `{ name, state, ppid, nspid, noNewPrivs, seccomp, seccompFilters }` (`nspid`: the process id in each
+ * namespace, outermost first; `seccompFilters`, the number of filters the process runs under, is a line only a kernel from 5.9 prints, else undefined).
+ */
+export function parseProcStatus(text) {
+  const fields = new Map();
+  for (const line of text.split('\n')) {
+    const at = line.indexOf(':');
+    if (at > 0) fields.set(line.slice(0, at), line.slice(at + 1).trim());
+  }
+  const number = (name) => (/^\d+$/.test(fields.get(name) ?? '') ? Number(fields.get(name)) : undefined);
+  return {
+    name: fields.get('Name') ?? '',
+    state: (fields.get('State') ?? '').charAt(0),
+    ppid: number('PPid'),
+    nspid: (fields.get('NSpid') ?? '').split(/\s+/).filter((part) => /^\d+$/.test(part)).map(Number),
+    noNewPrivs: number('NoNewPrivs'),
+    seccomp: number('Seccomp'),
+    seccompFilters: number('Seccomp_filters'),
+  };
+}
+
+/** The variables of the text of `/proc/<pid>/environ` (NUL between them), as `[name, value]` pairs; an entry with no `=` after its first character is dropped. */
+export function parseEnviron(text) {
+  return text.split('\0').flatMap((entry) => {
+    const at = entry.indexOf('=', 1);
+    return at < 1 ? [] : [[entry.slice(0, at), entry.slice(at + 1)]];
+  });
+}
+
+/** What the system said (`error.code`, else the message), for a sentence. */
+const whyNot = (error) => error?.code ?? (error instanceof Error ? error.message : String(error));
+
+/**
+ * What /proc says of one process: the row `parseInspection` has (`{ pid, name, path, commandLine, readable, error, holdsSecretVariable, secretInVariables, secretInCommandLine }`) and
+ * the Linux fields `ppid`, `state`, `userNamespace`, `nspid`, `seccomp`, `seccompFilters`. A process that ended (or whose files cannot be read) has an empty program and name, is not
+ * `readable` and says why in `error`.
+ */
+export async function inspectLinuxProcess({ pid, secret, io }) {
+  const proc = `/proc/${pid}`;
+  const [status, cmdline, exe, userNamespace, environ] = await Promise.allSettled([io.readFile(`${proc}/status`), io.readFile(`${proc}/cmdline`), io.readlink(`${proc}/exe`), io.readlink(`${proc}/ns/user`), io.readFile(`${proc}/environ`)]);
+  const parsed = valueOf(status, parseProcStatus);
+  const raw = (valueOf(cmdline, (text) => text.replaceAll('\0', ' ')) ?? '').trim();
+  const secretInCommandLine = secret !== '' && raw.includes(secret);
+  const row = {
+    pid,
+    name: parsed?.name ?? '',
+    path: (valueOf(exe) ?? '').replace(/ \(deleted\)$/, ''),
+    commandLine: secretInCommandLine ? raw.replaceAll(secret, SECRET_MASK) : raw,
+    ppid: parsed?.ppid,
+    state: parsed?.state ?? '',
+    userNamespace: valueOf(userNamespace),
+    nspid: parsed?.nspid ?? [],
+    seccomp: parsed?.seccomp,
+    seccompFilters: parsed?.seccompFilters,
+    ...environmentFacts(environ, secret),
+    secretInCommandLine,
+  };
+  if (!row.readable) {
+    const exeSaid = exe.status === 'rejected' ? `, exe: ${whyNot(exe.reason)}` : '';
+    row.error = `environ: ${whyNot(environ.reason)}${exeSaid}`;
+  }
+  return row;
+}
+
+/** The value of a settled promise, `convert`ed, or undefined when it was rejected. */
+const valueOf = (settled, convert = (value) => value) => (settled.status === 'fulfilled' ? convert(settled.value) : undefined);
+
+/** What a process's environment says, from the settled read of its `environ`: whether it could be read, whether it holds the secret variable, the variables whose value holds the secret, and those that name a sandbox. */
+function environmentFacts(environ, secret) {
+  const facts = { readable: environ.status === 'fulfilled', error: undefined, holdsSecretVariable: false, secretInVariables: [], sandboxVariables: [] };
+  for (const [name, value] of valueOf(environ, parseEnviron) ?? []) {
+    if (name === SECRET_VARIABLE) facts.holdsSecretVariable = true;
+    if (secret !== '' && value.includes(secret)) facts.secretInVariables.push(name);
+    if (/sandbox/i.test(name)) facts.sandboxVariables.push(name);
+  }
+  return facts;
+}
+
+/** Decodes the text xprop prints for a string value: `\ooo` is one byte (octal), `\"` and `\\` themselves, and the bytes are UTF-8 (a title with a non-ASCII letter comes out as it was). */
+export function decodeXString(text) {
+  const bytes = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const octal = text.slice(i + 1, i + 4);
+    if (text[i] === '\\' && /^[0-7]{3}$/.test(octal)) {
+      bytes.push(Number.parseInt(octal, 8));
+      i += 3;
+    } else if (text[i] === '\\' && (text[i + 1] === '"' || text[i + 1] === '\\')) {
+      bytes.push(text.codePointAt(i + 1));
+      i += 1;
+    } else {
+      bytes.push(...Buffer.from(text[i], 'utf8'));
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+/** The ids of the windows `xwininfo -root -tree` lists below the root, at every depth (a line `   0x400002 "aim": ("aim" "Aim")  16x16+0+0  +0+0`; the root's own lines read differently). */
+export function parseWindowIds(text) {
+  return text.split('\n').flatMap((line) => {
+    const found = /^\s+(0x[0-9a-fA-F]+)\s+(?:"|\(has no name\))/.exec(line);
+    return found === null ? [] : [found[1]];
+  });
+}
+
+/** What `xprop -id <id> _NET_WM_PID _NET_WM_NAME WM_NAME WM_CLASS` printed: `{ pid, title, className }`, each undefined when the window has none (the property reads `not found`). */
+export function parseWindowProperties(text) {
+  const lines = text.split('\n');
+  const line = (name) => lines.find((one) => one.startsWith(`${name}(`));
+  const after = (one) => (one === undefined || !one.includes(' = ') ? undefined : one.slice(one.indexOf(' = ') + 3).trim());
+  const quoted = (value) => (value?.startsWith('"') && value.endsWith('"') ? decodeXString(value.slice(1, -1)) : undefined);
+  const pid = after(line('_NET_WM_PID'));
+  const classes = [...(after(line('WM_CLASS')) ?? '').matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => decodeXString(m[1]));
+  return { pid: pid !== undefined && /^\d+$/.test(pid) ? Number(pid) : undefined, title: quoted(after(line('_NET_WM_NAME'))) ?? quoted(after(line('WM_NAME'))), className: classes.at(-1) };
+}
+
+/** Whether `xwininfo -id` says the window is mapped and so are all its parents (`Map State: IsViewable`). */
+export const isViewable = (text) => text.split('\n').some((line) => line.trim() === 'Map State: IsViewable');
+
+/** The absolute path of an X client program: the first of the usual folders that holds it; an error naming the folders when none does. */
+export function xProgram(name, exists = existsSync) {
+  const found = X_PROGRAM_DIRS.map((dir) => path.posix.join(dir, name)).find((file) => exists(file));
+  if (found === undefined) throw new Error(`${name} was not found in ${X_PROGRAM_DIRS.join(', ')}: the visible windows cannot be listed (the package x11-utils has it)`);
+  return found;
+}
+
+/**
+ * The windows of the display `env.DISPLAY` that are mapped and belong (by their `_NET_WM_PID`) to one of `pids`: `[{ pid, className, title }]` as on Windows. The windows of any other
+ * program are never described. The programs are asked in a UTF-8 locale and their text is decoded as UTF-8 whatever the locale. A display that cannot be asked rejects.
+ */
+export async function linuxWindows({ pids, io, env, exists = existsSync }) {
+  if (!env.DISPLAY) throw new Error('DISPLAY is not set: the visible windows cannot be listed');
+  const asking = { ...env, LC_ALL: 'C.UTF-8' };
+  const xwininfo = xProgram('xwininfo', exists);
+  const xprop = xProgram('xprop', exists);
+  const ids = parseWindowIds(await io.run(xwininfo, ['-root', '-tree'], asking));
+  const described = await Promise.all(ids.map(async (id) => ({ id, ...parseWindowProperties(await io.run(xprop, ['-id', id, '_NET_WM_PID', '_NET_WM_NAME', 'WM_NAME', 'WM_CLASS'], asking)) })));
+  const mine = described.filter((w) => w.pid !== undefined && pids.includes(w.pid));
+  const mapped = await Promise.all(mine.map(async (w) => isViewable(await io.run(xwininfo, ['-id', w.id], asking))));
+  return mine.filter((w, i) => mapped[i]).map((w) => ({ pid: w.pid, className: w.className ?? '', title: w.title ?? '' }));
+}
+
+/** Asks /proc and the X server about `pids`; `supervisor` is the process whose environment names the secret. The answer is `inspectProcesses`' (and each process has the Linux fields too). */
+export async function inspectLinux({ env = process.env, pids, supervisor, io = linuxIo, exists }) {
+  for (const pid of [...pids, supervisor]) {
+    if (!Number.isInteger(pid) || pid <= 0) throw new Error(`not a process id: ${pid}`);
+  }
+  const theirs = await io.readFile(`/proc/${supervisor}/environ`).catch(() => '');
+  const secret = parseEnviron(theirs).find(([name]) => name === SECRET_VARIABLE)?.[1] ?? '';
+  const [processes, windows] = await Promise.all([Promise.all(pids.map((pid) => inspectLinuxProcess({ pid, secret, io }))), linuxWindows({ pids, io, env, exists })]);
+  return { secretFound: secret !== '', processes, windows };
+}
+
+/** The programs of the processes that run from under `folder` (their `exe` link starts with it), `[{ pid, name, path }]`; a process that ended (a zombie, state Z) is not one. */
+export async function linuxProcessesUnder({ folder, io = linuxIo }) {
+  const prefix = folder.endsWith('/') ? folder : `${folder}/`;
+  const names = (await io.readdir('/proc')).filter((name) => /^\d+$/.test(name));
+  const found = await Promise.all(
+    names.map(async (name) => {
+      try {
+        const [exe, status] = await Promise.all([io.readlink(`/proc/${name}/exe`), io.readFile(`/proc/${name}/status`)]);
+        const parsed = parseProcStatus(status);
+        const program = exe.replace(/ \(deleted\)$/, '');
+        return program.startsWith(prefix) && parsed.state !== 'Z' ? [{ pid: Number(name), name: parsed.name, path: program }] : [];
+      } catch {
+        return [];
+      }
+    }),
+  );
+  return found.flat();
 }
