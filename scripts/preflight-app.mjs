@@ -391,6 +391,8 @@ export async function runApp(deps) {
     } finally {
       await snapshot(proc).catch(() => undefined);
     }
+    // A start that did not get to its stage says where the app thinks its folders are before it fails: the file may already hold them, and it is the one line a failure like this loses.
+    if ((proc.result !== undefined || !reached) && last?.app !== undefined) d.log(foldersLine(last));
     check(proc.result === undefined, `${step}: the app ended while starting: expected it to run, observed ${resultOf(proc.result)}`);
     check(reached, `${step}: expected the shell's file to reach the stage within ${seconds(limitMs)}, observed ${stageOf(last)}`);
     return { proc, report: last };

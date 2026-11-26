@@ -1379,6 +1379,24 @@ describe('foldersLine: what the app says its home and Pictures folders are (info
     assert.match(logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /the shell's file \(the first start\):\n {2}- the app page was never asked/);
   });
 
+  it('is printed before the failure when the first start never reaches its stage, from the last file read (the file held the app\'s facts)', async () => {
+    const { world, logLines } = fakeWorld({ report: { stage: 'starting', errors: [], page: undefined } });
+    assert.equal(await runApp(world), 1);
+    const lines = logLines.filter((l) => l.startsWith('preflight:app: the app says its home folder is'));
+    assert.deepEqual(lines, ['preflight:app: the app says its home folder is C:\\Users\\real and its Pictures folder is C:\\Users\\real\\Pictures']);
+    const failedAt = logLines.findIndex((l) => l.startsWith('preflight:app: FAILED at'));
+    assert.ok(failedAt > logLines.indexOf(lines[0]), logLines.join('\n'));
+    assert.match(logLines[failedAt], new RegExp(`first start: expected the shell's file to reach the stage within ${LIMITS.startMs / 1000} s, observed stage starting`));
+  });
+
+  it('says the failure alone, and throws nothing of its own, when the file never held the app\'s facts', async () => {
+    const { world, logLines } = fakeWorld({ report: { stage: 'starting', errors: [], page: undefined, app: undefined } });
+    assert.equal(await runApp(world), 1);
+    assert.deepEqual(logLines.filter((l) => l.startsWith('preflight:app: the app says its')), []);
+    const failed = logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
+    assert.match(failed, /first start: expected the shell's file to reach the stage within \d+ s, observed stage starting/);
+  });
+
   it('is printed once, after the first start, and a run that is green still passes', async () => {
     const { world, logLines } = fakeWorld();
     assert.equal(await runApp(world), 0, logLines.join('\n'));
