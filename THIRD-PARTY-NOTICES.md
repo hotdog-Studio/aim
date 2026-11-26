@@ -200,7 +200,7 @@ what the mode writes outside that folder is not known. What releasing a build fo
 is for the packaging release to settle with the licences of each; this file states the facts and nothing about that.
 
 The files vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, vcomp140.dll in Hugin's `bin` folder are Microsoft's, not the Hugin project's: Microsoft Visual C++ Runtime 2015-2022.
-Hugin's own installer very probably carries them (the Hugin project merges Microsoft's merge modules into its MSI; the unpacked installer has not been looked at yet, so where it holds them is not known);
+Hugin's own installer carries them (the Hugin project merges Microsoft's merge modules into its MSI; Jenkins build 16 unpacked it on 2026-11-26, on the Jenkins agent only, and the fetch found all four in a folder System64 of the unpacked image);
 `corepack pnpm tools:fetch` keeps them from that installer and puts them beside Hugin's programs, so that the programs start on a PC that has no Microsoft Visual C++ runtime of its own, and refuses the
 installer when they are not in it.
 One of them, vcruntime140.dll, is also placed beside Dnglab's program (the same file, copied from Hugin's folder at the end of `corepack pnpm tools:fetch`, because dnglab.exe imports it).

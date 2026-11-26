@@ -61,8 +61,8 @@ const MAX_FILES = 1024;
 
 /**
  * The DLLs of C:\Windows\System32 of a fresh Windows 11 (build 26300, the-windows-agent, no Visual C++ product installed) that the bundled programs import, read on
- * 2026-11-25: the 34 names that were there of the 38 the programs need besides the api-ms-win-* sets (the other four are Microsoft's Visual C++ runtime files).
- * `dnsapi.dll` joined on 2026-11-26: sharp's libvips needs it, and the same PC has it in System32 ("Windows Operating System"). `DWrite.dll` (which AIM.exe imports) is
+ * 2026-11-25: 34 names, the ones that were there of the 38 the programs need besides the api-ms-win-* sets (the other four are Microsoft's Visual C++ runtime files).
+ * The list holds 35 names: those 34, and `dnsapi.dll`, which joined on 2026-11-26: sharp's libvips needs it, and the same PC has it in System32 ("Windows Operating System"). `DWrite.dll` (which AIM.exe imports) is
  * Windows' too, on the same PC, and is not listed because nothing here reads AIM.exe.
  * A name is added here only after it was seen in System32 of such a PC; the redistributable families below are refused whatever this holds.
  */

@@ -411,8 +411,8 @@ describe("Microsoft's Visual C++ runtime files that Hugin's installer carries (T
     assert.match(fetched, /Microsoft's, not the Hugin project's/);
     assert.match(fetched, /Hugin's own installer/);
     assert.match(fetched, /beside Hugin's programs/);
-    assert.match(fetched, /very probably carries them/, 'says what is known (the project\'s source merges the modules) and not more');
-    assert.match(fetched, /the unpacked installer has not been looked at yet/, 'and what is not known');
+    assert.match(fetched, /Hugin's own installer carries them \(the Hugin project merges Microsoft's merge modules into its MSI; Jenkins build 16 unpacked it on 2026-11-26, on the Jenkins agent only, and the fetch found all four in a folder System64 of the unpacked image\);/, 'says what was seen, where and when, and not more');
+    assert.doesNotMatch(fetched, /very probably|has not been looked at/, 'no longer says that the installer was not looked at');
     assert.doesNotMatch(fetched, /is built to carry them/);
     assert.equal(runtime.licenceUrl, 'https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/');
   });
