@@ -434,3 +434,99 @@ describe('the type', () => {
     expect(listerFor('win32', { helper: () => undefined, log: () => {} })).toBeDefined();
   });
 });
+
+describe('a Linux volume lister under the same source (the device node is the key)', () => {
+  const linuxVolume = (extra: Partial<VolumeInfo> = {}): VolumeInfo => ({
+    id: '6A4B-1F2E',
+    devPath: '/dev/sdb1',
+    mount: '/media/alice/CARD',
+    label: 'CARD',
+    fstype: 'exfat',
+    size: 31_913_934_848,
+    removable: true,
+    bus: 'usb',
+    hasMedia: true,
+    ...extra,
+  });
+
+  /** A source over a Linux lister's answers: no system drive, roots compared as Linux paths. */
+  function linuxSource(volumes: () => VolumeInfo[], confirm?: VolumeLister['confirm']): VolumesSource {
+    return new VolumesSource({
+      lister: { list: async () => volumes(), ...(confirm === undefined ? {} : { confirm }) },
+      instance: 'volumes',
+      ownRoots: () => roots,
+      log: (line) => log.push(line),
+      platform: 'linux',
+    });
+  }
+
+  it('offers a card keyed by its device node, with the id the lister formed (no serial involved), label, file system, size and model', async () => {
+    expect(await linuxSource(() => [linuxVolume()]).poll()).toEqual([
+      { id: '6A4B-1F2E', sourceKind: 'volumes', sourceInstance: 'volumes', devPath: '/dev/sdb1', label: 'CARD', model: 'USB drive', fstype: 'exfat', size: 31_913_934_848 },
+    ]);
+  });
+
+  it('does not offer a volume that is present and not mounted, and says nothing of it', async () => {
+    expect(await linuxSource(() => [linuxVolume({ mount: '' })]).poll()).toEqual([]);
+    expect(log).toEqual([]);
+  });
+
+  it('adds no Windows system drive as an own root on Linux, whatever the mount point looks like', async () => {
+    expect((await linuxSource(() => [linuxVolume({ mount: 'C:\\' })]).poll()).map((d) => d.devPath)).toEqual(['/dev/sdb1']);
+  });
+
+  it('keeps the drive of a destination out, the folder being below the mount point', async () => {
+    roots = [{ path: '/media/alice/CARD/photos', why: 'the destination of "Archive"' }];
+    expect(await linuxSource(() => [linuxVolume()]).poll()).toEqual([]);
+    expect(log).toEqual(['volumes: /media/alice/CARD is not offered as a card: it holds the destination of "Archive"']);
+  });
+
+  it('does not mistake a folder next to the mount point (/media/alice/CARD2) for one inside it', async () => {
+    roots = [{ path: '/media/alice/CARD2/photos', why: 'a destination' }];
+    expect(await linuxSource(() => [linuxVolume()]).poll()).toHaveLength(1);
+  });
+
+  it('opens on the mount point of the poll that listed it, and the key stays when the card is mounted somewhere else later', async () => {
+    let mount = '/media/alice/CARD';
+    const asked: Array<[string, string | undefined]> = [];
+    const s = linuxSource(
+      () => [linuxVolume({ mount })],
+      async (at, was) => {
+        asked.push([at, was.devPath]);
+        return 'same';
+      },
+    );
+    const [dev] = await s.poll();
+    expect((await s.open(dev!)).root).toBe('/media/alice/CARD');
+    mount = '/run/media/alice/CARD';
+    const [again] = await s.poll();
+    expect(again?.devPath).toBe(dev?.devPath);
+    expect((await s.open(again!)).root).toBe('/run/media/alice/CARD');
+    expect(asked).toEqual([
+      ['/media/alice/CARD', '/dev/sdb1'],
+      ['/run/media/alice/CARD', '/dev/sdb1'],
+    ]);
+  });
+
+  it('refuses a card swapped in the slot, and one no longer listed, as on Windows', async () => {
+    const s = linuxSource(
+      () => [linuxVolume()],
+      async () => 'changed',
+    );
+    const [dev] = await s.poll();
+    await expect(s.open(dev!)).rejects.toThrow('has changed');
+    await expect(s.open({ ...dev!, devPath: '/dev/sdc1' })).rejects.toThrow('no longer listed');
+  });
+
+  it('answers an eject as the source does where its lister cannot eject: refused, in use, never unsupported', async () => {
+    const s = linuxSource(() => [linuxVolume()]);
+    await s.poll();
+    expect(await s.eject('6A4B-1F2E')).toEqual({ ejected: false, reason: 'in_use', message: EJECT_NO_HELPER_MESSAGE });
+  });
+
+  it('refuses to eject one of two volumes with the same id (neither can be told apart)', async () => {
+    const s = linuxSource(() => [linuxVolume(), linuxVolume({ devPath: '/dev/sdc1', mount: '/media/alice/CARD_' })]);
+    await s.poll();
+    expect(await s.eject('6A4B-1F2E')).toEqual({ ejected: false, reason: 'in_use', message: EJECT_UNKNOWN_CARD_MESSAGE });
+  });
+});

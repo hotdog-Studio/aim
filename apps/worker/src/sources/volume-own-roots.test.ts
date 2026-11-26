@@ -161,3 +161,65 @@ describe('ownRootsOf with any folder allowed (D113, review focus 5)', () => {
     expect(own({ SystemDrive: 'C:' }).map((r) => r.path)).toEqual([CONFIG, 'C:\\AIM\\import']);
   });
 });
+
+describe('the folders AIM keeps on Linux (a destination on a removable drive keeps that drive out of the card list)', () => {
+  const HOME = { HOME: '/home/alice', AIM_DESKTOP: '1' };
+  const CONFIG = '/home/alice/.local/share/aim/config';
+
+  const own = (env: NodeJS.ProcessEnv, settings: AppSettings = defaultSettings()) => ownRootsOf({ configDir: CONFIG, env, platform: 'linux', settings: () => settings });
+  const volume = (devPath: string, mount: string): VolumeInfo => ({ id: devPath, devPath, mount, label: 'CARD', fstype: 'exfat', size: 64_000_000_000, removable: true, bus: 'usb', hasMedia: true });
+
+  /** The device nodes the `volumes` source offers for two removable drives, given the settings and the environment. */
+  async function offered(env: NodeJS.ProcessEnv, settings: AppSettings): Promise<string[]> {
+    const source = new VolumesSource({
+      lister: { list: async () => [volume('/dev/sdb1', '/media/alice/CARD'), volume('/dev/sdc1', '/media/alice/BACKUP')] },
+      instance: 'volumes',
+      ownRoots: () => own(env, settings),
+      log: () => undefined,
+      platform: 'linux',
+    });
+    return (await source.poll()).map((d) => d.devPath!);
+  }
+
+  it('finds the absolute POSIX paths of a config on Linux, and no relative path, URL, remote name or drive path', () => {
+    const config = { root: '/media/alice/BACKUP/photos', nested: { list: ['/mnt/nas/x', 'photos/a', 'https://example.org/x', 's3:bucket/key', 'remote:/x', 'E:\\Photos', 5, null] } };
+    expect(drivePathsIn(config, 'linux').toSorted()).toEqual(['/media/alice/BACKUP/photos', '/mnt/nas/x']);
+  });
+
+  it('on Windows (the default) a POSIX path is still left out, and on Linux a drive path is', () => {
+    expect(drivePathsIn('/media/x', 'win32')).toEqual([]);
+    expect(drivePathsIn('/media/x')).toEqual([]);
+    expect(drivePathsIn('E:\\Photos', 'linux')).toEqual([]);
+  });
+
+  it('names the POSIX destination of an enabled exporter and the folder of an enabled source, and no disabled one', () => {
+    const settings = defaultSettings();
+    settings.exporters = [
+      { id: 'a', type: 'folder', name: 'Archive', enabled: true, order: 0, config: { root: '/media/alice/BACKUP/photos' } },
+      { id: 'b', type: 'folder', name: 'Off', enabled: false, order: 1, config: { root: '/mnt/off' } },
+    ];
+    settings.sources = [{ id: 's', type: 'drop', name: 'Inbox', enabled: true, config: { dir: '/media/alice/BACKUP/inbox' } }];
+    const found = own({ ...HOME, AIM_ALLOWED_ROOTS: '/srv/import' }, settings);
+    expect(found.map((r) => [r.path, r.why])).toEqual([
+      [CONFIG, "AIM's config folder"],
+      ['/srv/import', 'an allowed folder'],
+      ['/media/alice/BACKUP/photos', 'the destination of "Archive"'],
+      ['/media/alice/BACKUP/inbox', 'the folder of "Inbox"'],
+    ]);
+  });
+
+  it('with any folder allowed the drive that holds a destination is not a card and the other is', async () => {
+    const settings = defaultSettings();
+    settings.exporters = [{ id: 'a', type: 'folder', name: 'Archive', enabled: true, order: 0, config: { root: '/media/alice/BACKUP/photos' } }];
+    expect(await offered(HOME, settings)).toEqual(['/dev/sdb1']);
+    expect(await offered({ ...HOME, AIM_ALLOWED_ROOTS: '*' }, settings)).toEqual(['/dev/sdb1']);
+    // Nothing configured on either: both are cards, any folder being allowed.
+    expect(await offered(HOME, defaultSettings())).toEqual(['/dev/sdb1', '/dev/sdc1']);
+  });
+
+  it('the drive that holds the config folder, the import folder or the drop folder is not a card', async () => {
+    const settings = defaultSettings();
+    expect(await offered({ ...HOME, AIM_IMPORT_ROOT: '/media/alice/BACKUP/Pics' }, settings)).toEqual(['/dev/sdb1']);
+    expect(await offered({ ...HOME, AIM_DROP_DIR: '/media/alice/CARD/Drop' }, settings)).toEqual(['/dev/sdc1']);
+  });
+});

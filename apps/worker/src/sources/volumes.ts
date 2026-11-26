@@ -38,10 +38,12 @@ export function isCardVolume(volume: VolumeInfo): boolean {
 const linuxUuid = (serial: string | undefined): string | undefined => (serial?.length !== 8 ? serial : `${serial.slice(0, 4)}-${serial.slice(4)}`);
 
 /**
- * The card's id, formed by the same function as the Linux `block` source's, so a card has one id and one history on both systems: its
- * serial in Linux's spelling, else `<label|nolabel>-<size>`. Undefined (not a card) when it has neither a serial nor a size.
+ * The card's id, formed by the same function as the Linux `block` source's, so a card has one id and one history on both systems: the one
+ * the lister formed itself (Linux gives `block`'s own), else its serial in Linux's spelling, else `<label|nolabel>-<size>`. Undefined
+ * (not a card) when it has neither an id, a serial nor a size.
  */
 export function volumeIdOf(volume: VolumeInfo): string | undefined {
+  if (volume.id !== undefined) return volume.id;
   const uuid = linuxUuid(volume.serial);
   if (uuid === undefined && volume.size === undefined) return undefined;
   return volumeIdFor({ uuid, label: volume.label, size: volume.size ?? 0 });
@@ -59,10 +61,10 @@ export interface VolumesSourceDeps {
   instance: string;
   /** The folders AIM uses, asked on every poll (the settings can change). */
   ownRoots: () => readonly OwnRoot[];
-  /** `%SystemDrive%`, such as `C:`: that drive is never a card. */
-  systemDrive: string;
+  /** `%SystemDrive%`, such as `C:`: that drive is never a card. A Windows fact: absent, and ignored, off Windows. */
+  systemDrive?: string;
   log: (line: string) => void;
-  /** How roots are compared (`root-compare.ts`); default `win32`, the only platform with a lister. */
+  /** How roots are compared (`root-compare.ts`); default `win32`. */
   platform?: Platform;
 }
 
@@ -71,6 +73,9 @@ interface Listed {
   id: string;
   volume: VolumeInfo;
 }
+
+/** The key a card keeps while it is there: its device node where the lister has one (Linux), else its mount root (a Windows drive letter). */
+const keyOf = (volume: VolumeInfo): string => volume.devPath ?? volume.mount;
 
 const refused = (message: string): EjectResult => ({ ejected: false, reason: 'in_use', message });
 
@@ -90,27 +95,31 @@ export class VolumesSource implements Source {
   async poll(): Promise<DeviceInfo[]> {
     const volumes = await this.deps.lister.list();
     const platform = this.deps.platform ?? 'win32';
-    const own: OwnRoot[] = [{ path: `${this.deps.systemDrive}${path.win32.sep}`, why: 'the Windows system drive' }, ...this.deps.ownRoots()];
+    const system: OwnRoot[] = platform === 'win32' && this.deps.systemDrive !== undefined ? [{ path: `${this.deps.systemDrive}${path.win32.sep}`, why: 'the Windows system drive' }] : [];
+    const own: OwnRoot[] = [...system, ...this.deps.ownRoots()];
     const listed = new Map<string, Listed>();
     const devices: DeviceInfo[] = [];
     for (const volume of volumes) {
-      if (!isCardVolume(volume)) continue;
+      const { mount } = volume;
+      // Present and not mounted (a Linux node nobody has mounted): not offered, and not said; the card is not there to read yet.
+      if (mount === '' || !isCardVolume(volume)) continue;
       const id = volumeIdOf(volume);
       if (id === undefined) {
-        this.say(`${volume.mount}|noid`, `volumes: ${volume.mount} has neither a serial nor a size; it is not offered as a card`);
+        this.say(`${mount}|noid`, `volumes: ${mount} has neither a serial nor a size; it is not offered as a card`);
         continue;
       }
-      const why = own.find((root) => isWithinRoot(root.path, volume.mount, platform))?.why;
+      const why = own.find((root) => isWithinRoot(root.path, mount, platform))?.why;
       if (why !== undefined) {
-        this.say(`${volume.mount}|${id}`, `volumes: ${volume.mount} is not offered as a card: it holds ${why}`);
+        this.say(`${mount}|${id}`, `volumes: ${mount} is not offered as a card: it holds ${why}`);
         continue;
       }
-      listed.set(volume.mount, { id, volume });
+      const key = keyOf(volume);
+      listed.set(key, { id, volume });
       devices.push({
         id,
         sourceKind: 'volumes',
         sourceInstance: this.instance,
-        devPath: volume.mount,
+        devPath: key,
         label: volume.label,
         model: modelOf(volume),
         fstype: volume.fstype,
@@ -138,7 +147,7 @@ export class VolumesSource implements Source {
     const { volume } = matches[0]!;
     if (this.deps.lister.eject === undefined) return refused(EJECT_NO_HELPER_MESSAGE);
     const result = await this.deps.lister.eject(volume.mount, volume);
-    if (result.ejected) this.listed.delete(volume.mount);
+    if (result.ejected) this.listed.delete(keyOf(volume));
     return result;
   }
 
@@ -153,7 +162,7 @@ export class VolumesSource implements Source {
 export interface VolumesTypeDeps {
   lister: VolumeLister;
   ownRoots: () => readonly OwnRoot[];
-  systemDrive: string;
+  systemDrive?: string;
   platform?: Platform;
 }
 
