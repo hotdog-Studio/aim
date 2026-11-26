@@ -2,14 +2,17 @@
 // preflight:deb — the first real Debian package of the desktop app, built, read back and installed (design 6.10, Task 231):
 //
 //   corepack pnpm preflight:deb [--out=<folder>]
+//   corepack pnpm preflight:deb --smoke=<a .deb file>     (only the app smoke below, on a package that exists: no build, no pull, no network)
 //
-// `preflight:linux` runs it last, after the Docker lane's two passes; it runs alone too. Three steps, every container named `aim-deb-...`, labelled for the gate (`aim-gate=<label>` when AIM_GATE_LABEL is set, so
+// `preflight:linux` runs it last, after the Docker lane's two passes; it runs alone too. Four steps, every container named `aim-deb-...`, labelled for the gate (`aim-gate=<label>` when AIM_GATE_LABEL is set, so
 // that the gate removes it when it stops or times out), bounded, and removed on success, on failure and on a signal. Nothing is mounted from the workspace (on Jenkins the agent is itself a container beside the
 // Docker daemon, so a bind mount of a workspace path does not exist on the daemon's side) and no volume is left (`--rm`, and `docker rm -f -v`). The tree goes in as a tar stream, as the lane's does.
 //
 //   Build    in the lane image (scripts/lane-image.mjs: the packager's archives are a layer of it, so nothing is downloaded), as its unprivileged user: `build:desktop --target=linux --arch=x64` WITHOUT `--fetch`,
 //            with `BUILD_NUMBER` set in the container's environment (the package's version must still carry no suffix).
 //   Read back  in that same container with scripts/deb-check.mjs: the control fields, the control scripts, the entries, the menu entry, the links, the layout (scripts/deb-check.mjs lists them).
+//   App smoke  in a fresh container of the lane image with the options of SMOKE_OPTIONS (no network, the unprivileged user, the repository's seccomp profile, every capability dropped, nothing mounted): the package unpacked with
+//            `dpkg-deb -x`, a virtual display, and `node scripts/preflight-app.mjs --app=<unpacked>/opt/AIM`. It passes only on exit 0 with the line `preflight:app PASSED`; a red smoke ends the stage before the installs.
 //   Install  in a fresh `debian:12` and a fresh `ubuntu:24.04` container (pulled by this stage; the image's digest is printed), root there, with Docker's own init and ONE added capability, CAP_SYS_PTRACE: Docker's default
 //            root cannot read another user's /proc/<pid>/exe and environ as a real machine's root can, and the package's maintainer scripts then REFUSE rather than guess that no AIM runs. The package comes from the build
 //            container through this machine's temporary folder (`docker exec <build> cat <file>` into a file, then `docker exec -i <install> cat > <file>`): a file, not a mount. scripts/deb-install-test.sh runs there and
