@@ -117,9 +117,10 @@ export function releaseVersion(root = ROOT) {
 
 /**
  * The configuration for `version`. `serverDir` is the server folder to copy into `resources/aim/`, `outputDir` where the packager writes. Both default to the
- * build's own folders; a test hands others.
+ * build's own folders; a test hands others. `target` is `win` (the default export of this file: what the Windows packager reads) or `linux` (the default export of
+ * electron-builder.linux.config.mjs): the two differ in the packaged package.json's metadata alone, which the Windows installer would otherwise show (below).
  */
-export function createConfig({ version = releaseVersion(), serverDir = SERVER_BUILD_DIR, outputDir = OUTPUT_DIR } = {}) {
+export function createConfig({ version = releaseVersion(), serverDir = SERVER_BUILD_DIR, outputDir = OUTPUT_DIR, target = 'win' } = {}) {
   return {
     appId: APP_ID,
     productName: PRODUCT_NAME,
@@ -131,9 +132,10 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     // The app's own version is the release's: the file names, `app.getVersion()` and the exe's version info all take it from here (package.json keeps the sprint's 1.N.0).
     // The name is the packaged package.json's only: a one-click per-user installer takes its install folder from the package's NAME, not the product name (`getWindowsInstallationDirName`
     // in the packager's targets/targetUtil.js, used for NSIS's APP_FILENAME), and the workspace's `@aim/desktop` would make `%LOCALAPPDATA%\Programs\@aimdesktop`. The workspace package keeps its name.
-    // The Linux package needs two more facts in the packaged package.json: the packager takes the .deb's Homepage from `homepage` and refuses to build without one, and Electron names the app's windows and
-    // notifications by `desktopName`, which must be the menu entry's file name. Both are inert in the Windows app.
-    extraMetadata: { name: PRODUCT_NAME, version, homepage: PACKAGE_HOMEPAGE, desktopName: DESKTOP_NAME },
+    // The Linux package needs two more facts in the packaged package.json: the packager takes the .deb's Homepage from the metadata's homepage and refuses to build without one, and Electron names the
+    // app's windows and notifications by `desktopName`, which must be the menu entry's file name. Only the Linux configuration has them: the Windows installer writes a homepage into the uninstall
+    // entry as four links (help, about, update and readme), so the Windows metadata stays what it always was.
+    extraMetadata: { name: PRODUCT_NAME, version, ...(target === 'linux' ? { homepage: PACKAGE_HOMEPAGE, desktopName: DESKTOP_NAME } : {}) },
     directories: { output: outputDir, buildResources: 'build' },
     // The shell's two bundles and its two static pages, and package.json (the packager adds it). The shell has no runtime dependency (design 6.1): nothing of node_modules goes in.
     files: ['dist/**/*', 'static/**/*'],
@@ -194,7 +196,7 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       // `warningsAsErrors` is left at the packager's default (true), on purpose: it shows no compiler output unless DEBUG is set, so a warning in a script nobody has compiled would pass unseen
       // if this were off; on, the first build stops with the compiler's own message.
     },
-    // The Linux package: a .deb alone (D118), for the architecture the command line names (`--x64` or `--arm64`). The packager's own post-install and post-removal scripts stay as they are (the
+    // The Linux package: a .deb alone, for the architecture the command line names (`--x64` or `--arm64`). The packager's own post-install and post-removal scripts stay as they are (the
     // /usr/bin link through update-alternatives, Chromium's sandbox, the AppArmor profile); AIM adds a pre-install and a pre-removal script (below), which ask a running AIM to stop.
     linux: {
       target: [{ target: 'deb' }],

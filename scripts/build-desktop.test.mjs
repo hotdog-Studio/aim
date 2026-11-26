@@ -17,6 +17,7 @@ import {
   BUILD_NUMBER_VARIABLES,
   BUILT,
   CONFIG_FILE,
+  LINUX_CONFIG_FILE,
   REQUIRED_FILES,
   REQUIRED_FILES_LINUX,
   REQUIRED_IN_ARCHIVE,
@@ -684,9 +685,17 @@ describe('the outputs of a full Linux build', () => {
 });
 
 describe('the packager\'s command and environment for Linux', () => {
+  it('names the Linux configuration file for the Linux target and the Windows one for Windows (the Windows metadata has no homepage: the installer would write it into its uninstall entry)', () => {
+    assert.equal(path.basename(CONFIG_FILE), 'electron-builder.config.mjs');
+    assert.equal(path.basename(LINUX_CONFIG_FILE), 'electron-builder.linux.config.mjs');
+    assert.equal(path.dirname(LINUX_CONFIG_FILE), path.dirname(CONFIG_FILE));
+    assert.equal(packagerArgs({ cli: '/x/cli.js', target: 'linux' })[3], LINUX_CONFIG_FILE);
+    assert.equal(packagerArgs({ cli: '/x/cli.js', target: 'win' })[3], CONFIG_FILE);
+  });
+
   it('runs the packager with --linux and the architecture, never a Windows flag', () => {
-    assert.deepEqual(packagerArgs({ cli: '/x/cli.js', dirOnly: false, target: 'linux', arch: 'x64' }).slice(1), ['/x/cli.js', '--config', CONFIG_FILE, '--linux', '--x64', '--publish', 'never']);
-    assert.deepEqual(packagerArgs({ cli: '/x/cli.js', dirOnly: true, target: 'linux', arch: 'arm64' }).slice(1), ['/x/cli.js', '--config', CONFIG_FILE, '--linux', '--arm64', '--publish', 'never', '--dir']);
+    assert.deepEqual(packagerArgs({ cli: '/x/cli.js', dirOnly: false, target: 'linux', arch: 'x64' }).slice(1), ['/x/cli.js', '--config', LINUX_CONFIG_FILE, '--linux', '--x64', '--publish', 'never']);
+    assert.deepEqual(packagerArgs({ cli: '/x/cli.js', dirOnly: true, target: 'linux', arch: 'arm64' }).slice(1), ['/x/cli.js', '--config', LINUX_CONFIG_FILE, '--linux', '--arm64', '--publish', 'never', '--dir']);
     assert.deepEqual(packagerArgs({ cli: '/x/cli.js', dirOnly: false }).slice(1), ['/x/cli.js', '--config', CONFIG_FILE, '--win', '--x64', '--publish', 'never'], 'Windows x64 by default');
   });
 
@@ -765,7 +774,7 @@ describe('the Linux build, with fake steps', () => {
     const { input, calls, steps, root, lines } = linuxWorld();
     const made = await buildDesktop({ ...input, options: { dirOnly: false, target: 'linux', arch: 'x64', fetch: false } });
     assert.deepEqual(steps, ['icons', 'server:desktop-aim']);
-    assert.deepEqual(calls.map((c) => c.argv.slice(0, 5)), [['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'], [process.execPath, path.join(root, 'cli.js'), '--config', CONFIG_FILE, '--linux']]);
+    assert.deepEqual(calls.map((c) => c.argv.slice(0, 5)), [['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'], [process.execPath, path.join(root, 'cli.js'), '--config', LINUX_CONFIG_FILE, '--linux']]);
     assert.deepEqual(calls[1].argv.slice(5), ['--x64', '--publish', 'never']);
     assert.equal(calls[1].cwd, path.join(root, 'apps', 'desktop'));
     assert.deepEqual(Object.keys(calls[1].env).toSorted(), ['ELECTRON_DOWNLOAD_CACHE_MODE', 'NO_UPDATE_NOTIFIER', ...BUILD_NUMBER_VARIABLES].toSorted());

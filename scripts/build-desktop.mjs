@@ -44,6 +44,8 @@ const APP = path.join(ROOT, 'apps', 'desktop');
 
 /** The packager's configuration, the folder it writes to and the server folder it copies in (apps/desktop/electron-builder.config.mjs holds the same paths). */
 export const CONFIG_FILE = path.join(APP, 'electron-builder.config.mjs');
+/** The Linux target's own configuration file (the same function, with the two facts of the .deb's metadata the Windows installer must not carry). */
+export const LINUX_CONFIG_FILE = path.join(APP, 'electron-builder.linux.config.mjs');
 export const OUTPUT_DIR = path.join(ROOT, 'dist', 'desktop');
 export const SERVER_BUILD_DIR = path.join(ROOT, 'dist', 'desktop-aim');
 export const ICON_DIR = path.join(APP, 'build', 'icons');
@@ -630,7 +632,7 @@ export function systemToolProblems(exists) {
  * The packager's command line: its program run by Node (no shell, no bare name), the configuration, the target (`--win` or `--linux`) and the architecture (`--x64` or `--arm64`; Windows x64 and
  * the .deb are what the configuration has blocks for), nothing published; `--dir` stops at the unpacked app.
  */
-export function packagerArgs({ cli, configFile = CONFIG_FILE, dirOnly, target = BUILT.target, arch = BUILT.arch }) {
+export function packagerArgs({ cli, dirOnly, target = BUILT.target, arch = BUILT.arch, configFile = target === 'linux' ? LINUX_CONFIG_FILE : CONFIG_FILE }) {
   return [process.execPath, cli, '--config', configFile, target === 'linux' ? '--linux' : '--win', `--${arch}`, '--publish', 'never', ...(dirOnly ? ['--dir'] : [])];
 }
 

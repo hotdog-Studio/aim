@@ -16,6 +16,8 @@ const json = (...parts) => JSON.parse(read(...parts));
 
 const config = await import(pathToFileURL(path.join(APP, 'electron-builder.config.mjs')).href);
 const sample = config.createConfig({ version: '1.19.3', serverDir: path.join(ROOT, 'dist', 'x-aim'), outputDir: path.join(ROOT, 'dist', 'x-out') });
+const linuxSample = config.createConfig({ version: '1.19.3', serverDir: path.join(ROOT, 'dist', 'x-aim'), outputDir: path.join(ROOT, 'dist', 'x-out'), target: 'linux' });
+const linuxFile = await import(pathToFileURL(path.join(APP, 'electron-builder.linux.config.mjs')).href);
 
 /** The packager's own code, loaded from where pnpm installed it (the desktop package depends on it; this file only reads it). */
 const fromDesktop = createRequire(path.join(APP, 'package.json'));
@@ -64,7 +66,7 @@ describe('the identity', () => {
   });
 
   it('names no company anywhere (the organisation is a GitHub name, never a holder)', () => {
-    const texts = [JSON.stringify(sample), read('apps', 'desktop', 'package.json'), read('apps', 'desktop', 'build', 'installer.nsh'), read('apps', 'desktop', 'electron-builder.config.mjs')];
+    const texts = [JSON.stringify(sample), read('apps', 'desktop', 'package.json'), read('apps', 'desktop', 'build', 'installer.nsh'), read('apps', 'desktop', 'electron-builder.config.mjs'), read('apps', 'desktop', 'electron-builder.linux.config.mjs')];
     // The two names that hold the organisation's GitHub name are an application id and the project's address: neither names a holder.
     for (const text of texts) assert.doesNotMatch(text.replaceAll('io.github.hotdog-studio.aim', '').replaceAll(config.PACKAGE_HOMEPAGE, ''), /hotdog[ .-]?studio|\bInc\b|\bLtd\b|\bLLC\b|\bGmbH\b/i);
   });
@@ -232,7 +234,32 @@ describe('a packaged AIM is no general-purpose runtime (the fuses)', () => {
   });
 });
 
-describe('the Debian package (design 6.10, D118)', () => {
+describe('the two configurations: Windows reads one, Linux the other', () => {
+  const withoutMetadata = (value) => ({ ...value, extraMetadata: undefined, beforeBuild: undefined });
+
+  it('hold the Windows packager\'s metadata exactly as it was (name and version, no homepage: the installer writes a homepage into the uninstall entry as four links), and the Linux one adds the two facts the .deb needs', () => {
+    assert.deepEqual(sample.extraMetadata, { name: 'AIM', version: '1.19.3' });
+    assert.deepEqual(config.default.extraMetadata, { name: 'AIM', version: json('package.json').version });
+    assert.deepEqual(linuxSample.extraMetadata, { name: 'AIM', version: '1.19.3', homepage: config.PACKAGE_HOMEPAGE, desktopName: config.DESKTOP_NAME });
+    assert.equal(JSON.stringify(sample).includes('homepage'), false);
+    assert.equal(JSON.stringify(sample).includes('desktopName'), false);
+  });
+
+  it('differ in nothing else', () => {
+    assert.deepEqual(withoutMetadata(linuxSample), withoutMetadata(sample));
+    assert.equal(sample.beforeBuild(), false);
+    assert.equal(linuxSample.beforeBuild(), false);
+  });
+
+  it('are two files: the packager reads electron-builder.config.mjs for Windows and electron-builder.linux.config.mjs for Linux, one function making both', () => {
+    assert.deepEqual(withoutMetadata(linuxFile.default), withoutMetadata(config.createConfig({ target: 'linux' })));
+    assert.deepEqual(linuxFile.default.extraMetadata, { name: 'AIM', version: json('package.json').version, homepage: config.PACKAGE_HOMEPAGE, desktopName: config.DESKTOP_NAME });
+    assert.equal(config.default.extraMetadata.homepage, undefined);
+    assert.match(read('apps', 'desktop', 'electron-builder.linux.config.mjs'), /export default createConfig\(\{ target: 'linux' \}\);/);
+  });
+});
+
+describe('the Debian package (design 6.10)', () => {
   const fromLib = createRequire(path.join(libDir, 'package.json'));
   const { AppInfo: PackagerAppInfo } = fromLib('./out/appInfo');
   const { expandMacro } = fromLib('./out/util/macroExpander');
@@ -241,10 +268,10 @@ describe('the Debian package (design 6.10, D118)', () => {
   const { LinuxTargetHelper } = fromLib('./out/targets/LinuxTargetHelper');
   const { convertIcon } = fromLib('./out/util/iconConverter');
   // What the packaged package.json is: the desktop package's with extraMetadata laid over it.
-  const metadata = { ...json('apps', 'desktop', 'package.json'), ...sample.extraMetadata };
-  const info = { metadata, config: sample, devMetadata: null, repositoryInfo: Promise.resolve(null) };
+  const metadata = { ...json('apps', 'desktop', 'package.json'), ...linuxSample.extraMetadata };
+  const info = { metadata, config: linuxSample, devMetadata: null, repositoryInfo: Promise.resolve(null) };
   const appInfo = new PackagerAppInfo(info, undefined, sample.linux);
-  const merged = { ...sample.linux, ...sample.deb };
+  const merged = { ...linuxSample.linux, ...linuxSample.deb };
 
   it('is the package aim, in the section graphics, by Thomas Southcott with no e-mail address, under the MIT licence, with the project address as its homepage: the facts a built package is read back against', () => {
     assert.equal(config.PACKAGE_NAME, 'aim');
@@ -257,7 +284,7 @@ describe('the Debian package (design 6.10, D118)', () => {
     assert.equal(sample.deb.maintainer, config.PACKAGE_MAINTAINER);
     assert.equal(sample.deb.vendor, config.PACKAGE_MAINTAINER);
     assert.doesNotMatch(config.PACKAGE_MAINTAINER, /[<>@]/, 'no e-mail address: the field is a name');
-    assert.equal(sample.extraMetadata.homepage, config.PACKAGE_HOMEPAGE);
+    assert.equal(linuxSample.extraMetadata.homepage, config.PACKAGE_HOMEPAGE);
     assert.equal(json('apps', 'desktop', 'package.json').license, config.PACKAGE_LICENSE, 'the licence the package says is the one the packaged package.json carries');
     assert.equal(json('package.json').license, config.PACKAGE_LICENSE);
     assert.match(read('CHANGELOG.md'), new RegExp(`^\\[Unreleased\\]: ${config.PACKAGE_HOMEPAGE}/compare/`, 'm'), 'the address the tracked changelog already gives');
@@ -324,7 +351,7 @@ describe('the Debian package (design 6.10, D118)', () => {
     assert.equal(toLinuxArchString(Arch.arm64, 'deb'), 'arm64');
   });
 
-  it('builds the .deb alone, for the architecture the command line names (no AppImage, no snap: D118)', () => {
+  it('builds the .deb alone, for the architecture the command line names (no AppImage, no snap)', () => {
     assert.deepEqual(sample.linux.target, [{ target: 'deb' }]);
     assert.equal(sample.linux.target[0].arch, undefined, 'the packager takes the architecture from --x64 or --arm64');
   });
@@ -346,7 +373,7 @@ describe('the Debian package (design 6.10, D118)', () => {
   it('puts the menu entry under Graphics and Photography, named for the program, and gives Electron the same desktop name so that windows and notifications belong to it', async () => {
     assert.equal(sample.linux.category, 'Graphics;Photography');
     assert.equal(config.DESKTOP_NAME, 'aim.desktop');
-    assert.equal(sample.extraMetadata.desktopName, config.DESKTOP_NAME, 'Electron reads desktopName from the packaged package.json');
+    assert.equal(linuxSample.extraMetadata.desktopName, config.DESKTOP_NAME, 'Electron reads desktopName from the packaged package.json');
     assert.equal(sample.linux.syncDesktopName, true);
     const packager = { appInfo, info, executableName: config.LINUX_EXECUTABLE, platformSpecificBuildOptions: merged, config: sample, fileAssociations: [] };
     const helper = new LinuxTargetHelper(packager);
@@ -429,7 +456,10 @@ describe('the packager\'s own check of the configuration', () => {
 
   it('accepts it (the packager\'s JSON schema, loaded from node_modules: nothing is downloaded or built)', async () => {
     await assert.doesNotReject(validateConfiguration(sample, debugLogger));
+    await assert.doesNotReject(validateConfiguration(linuxSample, debugLogger));
+    await assert.doesNotReject(validateConfiguration(linuxFile.default, debugLogger));
     await assert.doesNotReject(validateConfiguration({ ...sample, beforeBuild: undefined }, debugLogger));
+    await assert.doesNotReject(validateConfiguration({ ...linuxSample, beforeBuild: undefined }, debugLogger));
   });
 
   it('is a check that can fail: a wrong value and an unknown key are refused', async () => {

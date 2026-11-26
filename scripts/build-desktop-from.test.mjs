@@ -11,7 +11,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { makeElf } from './elf-fixture.mjs';
-import { BUILD_NUMBER_VARIABLES, REQUIRED_FILES_LINUX, buildDesktop, copyServerFolder, fromFolderProblems } from './build-desktop.mjs';
+import { BUILD_NUMBER_VARIABLES, LINUX_CONFIG_FILE, REQUIRED_FILES_LINUX, buildDesktop, copyServerFolder, fromFolderProblems } from './build-desktop.mjs';
 import { MARKER } from './tools-manifest.mjs';
 
 const VERSION = '1.19.3';
@@ -295,7 +295,7 @@ describe('a Linux build from --from, with fake steps', () => {
       options: { dirOnly: true, target: 'linux', arch: 'arm64', fetch: true, from },
     });
     assert.deepEqual(steps, ['icons']);
-    assert.deepEqual(calls.map((c) => c.argv.slice(0, 5)), [['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'], [process.execPath, path.join(root, 'cli.js'), '--config', calls[1].argv[3], '--linux']]);
+    assert.deepEqual(calls.map((c) => c.argv.slice(0, 5)), [['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'], [process.execPath, path.join(root, 'cli.js'), '--config', LINUX_CONFIG_FILE, '--linux']]);
     assert.deepEqual(calls[1].argv.slice(5), ['--arm64', '--publish', 'never', '--dir']);
     assert.ok(BUILD_NUMBER_VARIABLES.every((name) => name in calls[1].env && calls[1].env[name] === undefined));
     assert.equal(readFileSync(path.join(root, 'dist', 'desktop-aim', 'VERSION'), 'utf8'), `${VERSION}\n`, 'the folder was copied where the packager reads it');
