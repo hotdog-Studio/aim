@@ -248,6 +248,8 @@ function fakeWorld(fail = {}) {
   /** The pid of the stand-in made last, and how many were made. */
   let standin = 0;
   let standins = 0;
+  /** How many bare `--quit` launches (nothing running) the run has made: the first is the cold start. */
+  let bareQuits = 0;
   const runs = new Map();
   let interrupted = false;
   const OWN = 1;
@@ -356,9 +358,13 @@ ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
       // The wait for the old server happens while the launch runs, not when it is called: a listing taken meanwhile still sees the old tree.
       const waited = what === 'quit' && stopping !== undefined && fail.quitEarly !== true;
       const hadApp = procs.some((p) => p.pid >= 100);
-      // How long the launch takes on this world's machine (`bareMs`: a bare --quit, a cold start; `impostorQuitMs`: the quit of the impostor run's app). A launch that takes longer than its bound is cut: no exit.
+      // How long the launch takes on this world's machine (`coldMs`: the FIRST bare --quit of the run, a cold start; `bareMs`: every later bare --quit, warm, and the cold one's default; `impostorQuitMs`: the quit of the
+      // impostor run's app). A launch that takes longer than its bound is cut: no exit.
       let took = 12;
-      if (what === 'quit' && !hadApp) took = fail.bareMs ?? 12;
+      if (what === 'quit' && !hadApp) {
+        bareQuits += 1;
+        took = bareQuits === 1 ? (fail.coldMs ?? fail.bareMs ?? 12) : (fail.bareMs ?? 12);
+      }
       else if (what === 'quit' && run.name === 'impostor') took = fail.impostorQuitMs ?? 12;
       if (what === 'quit' && live?.proc.result === undefined && procs.some((p) => p.pid >= 100)) {
         remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
@@ -641,6 +647,25 @@ describe('runApp', () => {
       assert.match(logLines.find((l) => l.includes('FAILED at')), new RegExp(`impostor run: quit: AIM.exe --quit: expected exit 0 within ${(bareMs + LIMITS.quitEarlyExtraMs) / 1000} s, observed no exit`));
     });
   }
+
+  // The first bare quit of a run is a COLD start and the slowest; the impostor run's quit is a later, warm one. The limit is built on the warm bare quit (the smaller of the two measured), or a machine whose cold start
+  // is much slower than its warm one would get a limit above the regression.
+  it('builds the limit on the warm bare quit, not the cold one (cold 20 s, warm 8 s: 33 s, not 45 s)', async () => {
+    const { world, limits, logLines } = fakeWorld({ coldMs: 20_000, bareMs: 8000 });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.deepEqual(limits.filter(([run, what]) => run === 'impostor' && what === 'quit').map(([, , limit]) => limit), [8000 + LIMITS.quitEarlyExtraMs]);
+  });
+
+  it('is red when the impostor run\'s quit waits the old kill delay again on a machine whose cold start is much slower than its warm one (cold 20 s, warm 8 s, the quit 8 s + 36 s)', async () => {
+    const { world, logLines } = fakeWorld({ coldMs: 20_000, bareMs: 8000, impostorQuitMs: 8000 + 36_000 });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /impostor run: quit: AIM\.exe --quit: expected exit 0 within 33 s, observed no exit/);
+  });
+
+  it('passes the impostor run\'s quit on that machine when it takes the warm start plus the token wait (cold 20 s, warm 8 s, the quit 8 s + 12 s)', async () => {
+    const { world, logLines } = fakeWorld({ coldMs: 20_000, bareMs: 8000, impostorQuitMs: 8000 + 12_000 });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+  });
 
   it('waits for what a quit that ended at once left running (Chromium\'s helper processes) before the next launch of the profile, and is red if it never ends', async () => {
     const lingering = fakeWorld();

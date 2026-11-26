@@ -94,7 +94,7 @@ export const LIMITS = {
   /** `AIM.exe --quit` against the running app: the orderly stop, an import gets its 30 s. */
   quitMs: 60_000,
   /**
-   * What `AIM.exe --quit` against an app whose start failed (the impostor run) may take BEYOND a bare `AIM.exe --quit` of the same run on the same machine (`earlyQuitLimitMs`): the quit is a cold start
+   * What `AIM.exe --quit` against an app whose start failed (the impostor run) may take BEYOND the warm bare `AIM.exe --quit` of the same run on the same machine (`earlyQuitLimitMs`: the shorter of the first run's two bare quits): the quit is a cold start
    * of the app's own program, which is what the bare one measures, and then the stop, which may reach the supervisor before the worker has written its token and then waits for the token for at most
    * ASK_WAIT_MS (10 s) and ends the worker. Before that it waited the whole kill delay: 38 s in all, 36 s beyond the start. A fixed number would measure the machine (a start of 1.5 to 3 s on the development PC
    * is several times that on a slow one), so the limit is what the run measured plus this: the 10 s wait and 15 s of margin, below the 36 s a regression adds on any machine.
@@ -135,8 +135,9 @@ export const LIMITS = {
 };
 
 /**
- * The limit of the impostor run's quit: `bareQuitMs` (the longer of the two bare `AIM.exe --quit` launches of the first run, which measure a cold start on this machine) plus `LIMITS.quitEarlyExtraMs`.
- * It follows the machine and still catches the regression, whose extra wait is the same on any machine.
+ * The limit of the impostor run's quit: `bareQuitMs` (the WARM bare `AIM.exe --quit` of the first run: the shorter of its two, the first being a cold start) plus `LIMITS.quitEarlyExtraMs`.
+ * It follows the machine and still catches the regression, whose extra wait is the same on any machine. The impostor run's quit is a later, warm start; a base that included the cold start
+ * would put the limit above the regression on a machine whose cold start is much slower than its warm one (cold 20 s, warm 8 s: a limit of 45 s against a regression of 44 s).
  */
 export const earlyQuitLimitMs = (bareQuitMs) => bareQuitMs + LIMITS.quitEarlyExtraMs;
 
@@ -548,7 +549,7 @@ export async function runApp(deps) {
     // The same launch with what an attacker's environment would set: a program with its fuses on ignores both (a Node that took --quit for its own flag, or `--require` of a file that is not there, would fail).
     const hostile = await d.launch(run, ['--quit'], LIMITS.quitNothingMs, HOSTILE_ENVIRONMENT);
     check(!hostile.timedOut && hostile.code === 0 && hostile.output === '', `--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output (both ignored), observed ${endOf(hostile)} after ${hostile.ms} ms${printedOf(hostile)}`);
-    bare.quitMs = Math.max(nothing.ms, hostile.ms);
+    bare.quitMs = Math.min(nothing.ms, hostile.ms); // the warm one: the first launch of a run is a cold start, the impostor run's quit is not
     d.log(`preflight:app: the fuses are as the packager's configuration says, and AIM.exe ignores ELECTRON_RUN_AS_NODE and NODE_OPTIONS (exit 0 after ${hostile.ms} ms)`);
     await nothingRunsAfter('--quit with the hostile environment');
     saysEngine('--quit with the hostile environment', hostile);
