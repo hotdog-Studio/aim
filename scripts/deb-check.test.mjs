@@ -250,6 +250,24 @@ describe('a package with something wrong is refused, and the line says what', ()
     assert.deepEqual(failing(goodRaw()), [], 'the links of the good package are lrwxrwxrwx and are not read as writable by others');
   });
 
+  it('root is root by name or by number (an archive written with numeric ids lists 0/0), the line says which form it saw, and nothing else passes as root', () => {
+    const numbers = goodRaw();
+    numbers.contents = numbers.contents.replaceAll(' root/root ', ' 0/0 ');
+    assert.deepEqual(failing(numbers), []);
+    const line = checkDeb(numbers, expected).find((one) => one.text.includes('owned by root:root'));
+    assert.match(line.text, /^every one of the \d+ entries is owned by root:root \(listed by number: 0\/0\)$/);
+    assert.match(checkDeb(goodRaw(), expected).find((one) => one.text.includes('owned by root:root')).text, /\(listed by name: root\/root\)$/);
+    const mixed = goodRaw();
+    mixed.contents = mixed.contents.replace(' root/root ', ' 0/root ');
+    assert.deepEqual(failing(mixed), []);
+    assert.match(checkDeb(mixed, expected).find((one) => one.text.includes('owned by root:root')).text, /\(listed by name and by number: root\/root and 0\/0\)$/);
+    const other = goodRaw();
+    other.contents = other.contents.replace(' root/root         0 2026-11-26 10:00 ./opt/AIM/LICENSE.electron.txt', ' 1000/1000 0 2026-11-26 10:00 ./opt/AIM/LICENSE.electron.txt').replace(' root/root         0 2026-11-26 10:00 ./opt/AIM/resources/app.asar', ' node/node 0 2026-11-26 10:00 ./opt/AIM/resources/app.asar').replace(' root/root         0 2026-11-26 10:00 ./opt/AIM/aim', ' 0/1000 0 2026-11-26 10:00 ./opt/AIM/aim');
+    const [one] = failing(other);
+    assert.match(one.text, /owned by root:root/);
+    assert.equal(one.detail, './opt/AIM/aim is 0/1000; ./opt/AIM/LICENSE.electron.txt is 1000/1000; ./opt/AIM/resources/app.asar is node/node');
+  });
+
   it('a menu entry with another Exec, a field missing, a field no one asked for; and an entry that is not in the package', () => {
     const raw = goodRaw();
     raw.files.set(MENU_ENTRY_PATH, Buffer.from(GOOD_MENU.replace('Exec=/opt/AIM/aim %U', 'Exec=/opt/AIM/aim').replace('Terminal=false\n', '').replace('Type=Application', 'Type=Application\nMimeType=x/y')));

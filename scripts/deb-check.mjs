@@ -278,13 +278,25 @@ const isPlain = (entry) => entry.type !== 'l';
 /** The mode as `ls` writes it, for a sentence. */
 const modeOf = (entry) => entry.type + entry.perm;
 
+/** Root, by its name or by its number: a data archive written with numeric ids (`--numeric-owner`) lists `0/0`, one written with names `root/root`, and `dpkg-deb -c` prints what the archive holds. Nothing else is root. */
+const isRoot = (who) => who === 'root' || who === '0';
+
+/** The form the owners and groups of `entries` were listed in, for the requirement's line: by name, by number, or both. */
+function listedForm(entries) {
+  const all = entries.flatMap((entry) => [entry.owner, entry.group]);
+  const names = all.some((who) => who === 'root');
+  const numbers = all.some((who) => who === '0');
+  if (names && numbers) return 'listed by name and by number: root/root and 0/0';
+  return numbers ? 'listed by number: 0/0' : 'listed by name: root/root';
+}
+
 /** The ownership and mode requirements over every entry of the package. */
 function entryRequirements(entries) {
-  const notRoot = entries.filter((entry) => entry.owner !== 'root' || entry.group !== 'root').map((entry) => `${entry.name} is ${entry.owner}/${entry.group}`);
+  const notRoot = entries.filter((entry) => !isRoot(entry.owner) || !isRoot(entry.group)).map((entry) => `${entry.name} is ${entry.owner}/${entry.group}`);
   const setid = entries.filter((entry) => isPlain(entry) && (/[sS]/.test(entry.perm[2]) || /[sS]/.test(entry.perm[5]))).map((entry) => `${entry.name} is ${modeOf(entry)}`);
   const writable = entries.filter((entry) => isPlain(entry) && (entry.perm[4] === 'w' || entry.perm[7] === 'w')).map((entry) => `${entry.name} is ${modeOf(entry)}`);
   return [
-    result(`every one of the ${entries.length} entries is owned by root:root`, notRoot),
+    result(`every one of the ${entries.length} entries is owned by root:root (${listedForm(entries)})`, notRoot),
     result('no entry is set-uid or set-gid (the sandbox helper becomes set-uid in the post-install script, where the system needs it)', setid),
     result('no entry is writable by its group or by others', writable),
   ];
