@@ -48,8 +48,8 @@
 //
 // THE WINDOWS APP (design §6.11, D112), a third lane under the same rule as the arm64 image (main, or a branch build that ticked BUILD_PLATFORMS; a build of any other kind has no trace of it): on
 // the agent `windows-desktop` (a real logged-in desktop, one executor), in ONE node block beside the controller's tests, the checkout is installed and its tools fetched, the release's version is stamped, the app's smoke runs on the desktop (preflight:app), the installer and the zip are built
-// (build:desktop) and stashed with a record of what they are (scripts/ci-desktop.mjs), the version is put back (unstamp) and then the Windows tests run (test:scripts,
-// test:ci:lane, preflight:native, preflight:lane:native): the newest stages go first, so a failure in them is known in minutes. Each step is its own stage, with its own bound, inside one bound for the lane (10 minutes to START, D95).
+// (build:desktop) and collected with a record of what they are (scripts/ci-desktop.mjs), the version is put back (unstamp), the Windows tests run (test:scripts,
+// test:ci:lane, preflight:native, preflight:lane:native) and the two files are stashed last: the newest stages go first, so a failure in them is known in minutes. Each step is its own stage, with its own bound, inside one bound for the lane (10 minutes to START, D95).
 // The last thing the lane does, whatever happened, is leave the desktop as the next build expects it (the agent's README, rule 3): a process still running from the workspace is a failure of the
 // smoke, reported by name and pid and ended. Before the tag the controller unstashes the files and checks them against the record; the Release gate refuses a release whose lane did not
 // deliver; after the tag the controller archives the two files with a SHA256SUMS file on the build page, and a release whose archive failed says RELEASE vN IS INCOMPLETE. The job keeps the artifacts
@@ -244,7 +244,7 @@ node {
   def platformImagesDone = []        // the platforms (arm64) whose image was built and passed its start check: the Release stage's gate reads it
   def platformsNow = false           // D100: does this build make the platform image (main, or a branch build that asked)? Decided once, in the Version stage
   def platformFailure = null         // the error that ended the platforms' build, thrown after the join so the controller's tests still finish and report
-  def desktopStashed = false         // the Windows app lane made, collected and stashed the installer and the zip, and left its desktop clean
+  def desktopStashed = false         // the Windows app lane made, collected and stashed the installer and the zip, ran the tests, and left its desktop clean
   def desktopDone = false            // the controller unstashed them and checked them against the lane's record, before the tag: what the Release gate reads
   def desktopFailure = null          // the error that ended the Windows app lane, thrown after the join, like platformFailure
   def archiveFailure = null          // the error of the Windows app's archive after the tag: kept so the arm64 push still runs, thrown by the Release verdict stage
@@ -329,11 +329,11 @@ node {
 
     // The Windows app lane (design §6.11, D112), run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
     // on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
-    // asked for through onAgentSoon, D95's ten minutes to START there, then 350 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 334, and with the ten minutes to wait for the node and five for the gaps, 334 + 10 + 5 = 349, within 350 (an install, the tools' downloads, the Windows tests, the app's
+    // asked for through onAgentSoon, D95's ten minutes to START there, then 354 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 339, and with the ten minutes to wait for the node and five for the gaps, 339 + 10 + 5 = 354, the lane's total (an install, the tools' downloads, the Windows tests, the app's
     // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
-    // stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the hand-over) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
+    // stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the collect of the two files) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
     // what the checkout holds, byte for byte) before the four test stages, because scripts/workspace-packages.test.mjs requires every manifest to carry the root's 1.N.0: no test runs on a stamped
-    // tree. The lane counts as done (desktopStashed) only after its LAST stage and the clean-up, so a failure in a test stage after the hand-over leaves the build exactly as any failed lane does:
+    // tree. The lane counts as done (desktopStashed) only after its LAST stage (the hand-over: the stash, made only when everything before it passed) and the clean-up, so a failure anywhere leaves the build exactly as any failed lane does:
     // the stash is read by one stage only (Windows app ready), which asks for desktopStashed.
     //
     // The lane ends normally with its failure kept in `desktopFailure` (thrown after the join, as the arm64 lane's is: a controller stage that fails stops it through failFast, and its own
@@ -342,7 +342,7 @@ node {
     def desktopStages = {
         try {
             def commit = scmVars.GIT_COMMIT
-            onAgentSoon('windows-desktop', 10, 350) {
+            onAgentSoon('windows-desktop', 10, 354) {
                 def leftover = null
                 // what the agent's pnpm needs to run unattended; VERSION and the rest of imageEnv are given only to the steps that make the artifacts, never to the tests
                 def laneEnv = ['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
@@ -390,11 +390,10 @@ node {
                                     bat 'corepack pnpm build:desktop --fetch'
                                 }
                             }
-                            stage('Windows app: hand over') {
-                                // the installer and the zip, alone, with a record of their size and hash: what the controller unstashes, checks before the tag and archives after it
-                                timeout(time: 15, unit: 'MINUTES') {
+                            stage('Windows app: collect') {
+                                // the installer and the zip, alone, into aim-desktop/ with a record of their size and hash (the release's number is VERSION, set around this step); they are stashed by the last stage of the lane
+                                timeout(time: 5, unit: 'MINUTES') {
                                     bat 'node scripts/ci-desktop.mjs collect'
-                                    stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'
                                 }
                             }
                         }
@@ -424,6 +423,12 @@ node {
                         stage('Windows app: preflight:lane:native') {
                             timeout(time: 30, unit: 'MINUTES') {
                                 bat 'corepack pnpm preflight:lane:native'
+                            }
+                        }
+                        stage('Windows app: hand over') {
+                            // the stash alone, LAST: several hundred megabytes go to the controller only when every stage before it passed, and not while the controller may still be in its SonarQube analysis (its memory is shared with that server). What the controller unstashes, checks before the tag and archives after it
+                            timeout(time: 15, unit: 'MINUTES') {
+                                stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'
                             }
                         }
                     }

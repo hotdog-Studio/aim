@@ -171,7 +171,7 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['windows-desktop', 10, 350], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
+    assert.deepEqual(soon, [['windows-desktop', 10, 354], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -373,31 +373,47 @@ const LANE = [
   ['Windows app: version', "bat 'node scripts/ci-desktop.mjs stamp'", 2],
   ['Windows app: preflight:app', "bat 'corepack pnpm preflight:app --fetch'", 45],
   ['Windows app: build:desktop', "bat 'corepack pnpm build:desktop --fetch'", 60],
-  ['Windows app: hand over', "bat 'node scripts/ci-desktop.mjs collect'", 15],
+  ['Windows app: collect', "bat 'node scripts/ci-desktop.mjs collect'", 5],
   ['Windows app: version back', "bat 'node scripts/ci-desktop.mjs unstamp'", 2],
   ['Windows app: test:scripts', "bat 'corepack pnpm test:scripts'", 30],
   ['Windows app: test:ci:lane', "bat 'corepack pnpm test:ci:lane'", 75],
   ['Windows app: preflight:native', "bat 'corepack pnpm preflight:native'", 20],
   ['Windows app: preflight:lane:native', "bat 'corepack pnpm preflight:lane:native'", 30],
+  ['Windows app: hand over', null, 15],
 ];
-const APP_STAGES = ['version', 'preflight:app', 'build:desktop', 'hand over'];
+const APP_STAGES = ['version', 'preflight:app', 'build:desktop', 'collect'];
 const TEST_STAGES = ['test:scripts', 'test:ci:lane', 'preflight:native', 'preflight:lane:native'];
 const CLEAN_STAGE = 'Windows app: leave the desktop clean';
 const CLEAN_MINUTES = 5;
 const sumOf = (numbers) => numbers.reduce((sum, n) => sum + n, 0);
+/** The text of the block whose `{` is the first one at or after `from`, braces included (Groovy's `${...}` inside it is balanced). */
+function blockFrom(source, from) {
+  const open = source.indexOf('{', from);
+  let depth = 0;
+  for (let i = open; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    if (source[i] === '}') depth -= 1;
+    if (depth === 0) return source.slice(open, i + 1);
+  }
+  throw new Error('the block never closes');
+}
 
 describe('the Windows app lane (design 6.11, D112: on main or on request, beside the tests, in one node block of the windows-desktop agent)', () => {
-  it('runs these stages in this order, each its own stage with its own command: install, tools:fetch, the stamp, the smoke, the build, the hand-over, the stamp undone, then the tests', () => {
+  it('runs these stages in this order, each its own stage with its own command: install, tools:fetch, the stamp, the smoke, the build, the collect, the stamp undone, the tests, then the hand-over', () => {
     inOrder(desktopText, LANE.map(([name]) => `stage('${name}') {`));
     for (const [name, command] of LANE) {
       if (command !== null) assert.ok(stageText(name).includes(command), `${name} runs ${command}`);
     }
-    // the stash is the last step of the hand-over: what the controller unstashes is what the record names
-    assert.match(stageText('Windows app: hand over'), /bat 'node scripts\/ci-desktop\.mjs collect'\s+stash name: 'aim-desktop', includes: '[^']+'/);
+    // the files are collected early (the record names them) and handed over at the END: the hand-over is the stash alone, so the controller is not asked to take several hundred megabytes while it is still in its analysis
+    const handOver = stageText('Windows app: hand over');
+    assert.match(handOver, /timeout\(time: 15, unit: 'MINUTES'\) \{\s+stash name: 'aim-desktop', includes: 'aim-desktop\/\*,aim-desktop-record\.json'\s+\}/);
+    assert.ok(!handOver.includes('bat '), 'the hand-over runs no command');
+    assert.equal(code.split("stash name: 'aim-desktop'").length - 1, 1, 'the one stash of the lane is in the hand-over');
+    assert.ok(!stageText('Windows app: collect').includes('stash'), 'collecting does not stash');
   });
 
-  it('runs the four app stages (the stamp, the smoke, the build, the hand-over) right after tools:fetch and BEFORE the four test stages, so a failure in the newest stages is known in minutes', () => {
-    inOrder(desktopText, ["bat 'corepack pnpm tools:fetch'", ...APP_STAGES.map((name) => `stage('Windows app: ${name}') {`), ...TEST_STAGES.map((name) => `stage('Windows app: ${name}') {`)]);
+  it('runs the four app stages (the stamp, the smoke, the build, the collect) right after tools:fetch and BEFORE the four test stages, and the hand-over after the last of them, so a failure in the newest stages is known in minutes', () => {
+    inOrder(desktopText, ["bat 'corepack pnpm tools:fetch'", ...APP_STAGES.map((name) => `stage('Windows app: ${name}') {`), ...TEST_STAGES.map((name) => `stage('Windows app: ${name}') {`), "stage('Windows app: hand over') {"]);
     assert.match(desktopText, /withEnv\(laneEnv\) \{\s+stage\('Windows app: checkout'\)/);
     assert.match(desktopText, /def laneEnv = \['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0'\]/);
   });
@@ -410,19 +426,19 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
       assert.ok(desktopText.indexOf(`stage('Windows app: ${name}') {`) > undo, `${name} runs after the version is put back`);
       assert.ok(!desktopText.slice(stamp, undo).includes(`stage('Windows app: ${name}')`), `${name} never runs on a stamped tree`);
     }
-    // between the stamp and its undo: the four app stages and nothing else
+    // between the stamp and its undo: the four app stages and nothing else (the collect among them: it runs on the stamped tree, with the release's number)
     const between = [...desktopText.slice(stamp, undo).matchAll(/stage\('([^']+)'\) \{/g)].map((m) => m[1]);
     assert.deepEqual(between, APP_STAGES.map((name) => `Windows app: ${name}`));
     assert.match(stageText('Windows app: version back'), /bat 'node scripts\/ci-desktop\.mjs unstamp'/);
   });
 
-  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 350 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
-    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 350)").length - 1, 1);
+  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 354 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
+    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 354)").length - 1, 1);
     assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
     const bounds = [...desktopText.matchAll(/timeout\(time: (\d+), unit: 'MINUTES'\)/g)].map((m) => Number(m[1]));
     assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES, 'the lane\'s steps and the clean-up');
-    assert.equal(sumOf(bounds), 334, 'the steps\' own bounds and the clean-up: the test step\'s 75 minutes (no coverage, two workers) and the two minutes of the version\'s undo are part of it');
-    assert.ok(sumOf(bounds) + 10 + 5 <= 350, 'the steps (334), the ten minutes the node may take to come and some time between stages (349) fit in the lane\'s 350, so a hung step is reported as that step');
+    assert.equal(sumOf(bounds), 339, 'the steps\' own bounds and the clean-up: the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo and the five of the collect are part of it');
+    assert.ok(sumOf(bounds) + 10 + 5 <= 354, 'the steps (339), the ten minutes the node may take to come and some time between stages (354) fit in the lane\'s 354, so a hung step is reported as that step');
     for (const [name, , minutes] of LANE) assert.match(stageText(name), new RegExp(`timeout\\(time: ${minutes}, unit: 'MINUTES'\\)`), `${name} has its own bound`);
   });
 
@@ -446,12 +462,17 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.ok(!/docker/i.test(desktopText), 'the Windows container image is gone (design 6.11); the lane builds an app, not an image');
   });
 
-  it('gives the tests only what pnpm needs, and VERSION only to the steps that make the artifacts (stamp, smoke, build, hand over): the tests do not see BRANCH_NAME, VERSION, SHA or TARGET', () => {
+  it('gives the tests only what pnpm needs, and VERSION only to the steps that make the artifacts (stamp, smoke, build, collect): the tests, the undo and the hand-over do not see BRANCH_NAME, VERSION, SHA or TARGET', () => {
     assert.ok(!/imageEnv/.test(desktopText), 'the arm64 lane\'s environment is not the Windows lane\'s');
-    const versioned = desktopText.slice(desktopText.indexOf('withEnv(["VERSION=${version}"]) {'), desktopText.indexOf("stage('Windows app: version back') {"));
     assert.match(desktopText, /withEnv\(\["VERSION=\$\{version\}"\]\) \{\s+stage\('Windows app: version'\)/);
-    for (const name of APP_STAGES) assert.ok(versioned.includes(`stage('Windows app: ${name}')`), `${name} runs with VERSION`);
-    for (const name of ['install', 'tools:fetch', 'version back', ...TEST_STAGES]) assert.ok(!versioned.includes(`stage('Windows app: ${name}')`), `${name} runs without it`);
+    // the block of the version's environment, from its own opening brace to the brace that closes it: a stage moved inside it is in this text, a stage outside it is not
+    const versioned = blockFrom(desktopText, desktopText.indexOf('"]) {', desktopText.indexOf('withEnv(["VERSION=')));
+    const staged = [...versioned.matchAll(/stage\('([^']+)'\) \{/g)].map((m) => m[1]);
+    assert.deepEqual(staged, APP_STAGES.map((name) => `Windows app: ${name}`), 'exactly the four app stages run with VERSION');
+    for (const name of ['checkout', 'install', 'tools:fetch', 'version back', ...TEST_STAGES, 'hand over']) {
+      assert.ok(desktopText.includes(`stage('Windows app: ${name}') {`), `${name} is a stage of the lane`);
+      assert.ok(!versioned.includes(`stage('Windows app: ${name}')`), `${name} runs without VERSION`);
+    }
     assert.equal(desktopText.split('VERSION=').length - 1, 1);
   });
 
@@ -476,15 +497,15 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.match(clean, /if \(fileExists\('scripts\/ci-desktop\.mjs'\)\) \{\s+def status = bat\(returnStatus: true, script: 'node scripts\/ci-desktop\.mjs clean'\)/);
     assert.match(clean, /if \(status != 0\) \{\s+leftover = "[^"]*"\s+currentBuild\.description = leftover/);
     assert.match(desktopText, /\} finally \{[\s\S]*\}\s+if \(leftover != null\) \{\s+error leftover\s+\}\s+desktopStashed = true/, 'delivered only when the desktop is clean too');
-    assert.ok(desktopText.indexOf(CLEAN_STAGE) > desktopText.indexOf("stage('Windows app: preflight:lane:native')"), 'the clean-up is the last thing the lane does');
+    assert.ok(desktopText.indexOf(CLEAN_STAGE) > desktopText.indexOf("stage('Windows app: hand over')"), 'the clean-up is the last thing the lane does');
   });
 
   it('counts the lane as done only after its LAST stage and the clean-up, and the stash of the hand-over is read by one stage only, which asks for that', () => {
-    const lastStage = at("stage('Windows app: preflight:lane:native') {");
+    const lastStage = at("stage('Windows app: hand over') {");
     const done = at('desktopStashed = true');
     assert.ok(done > at(`stage('${CLEAN_STAGE}') {`) && done > lastStage, 'set after the last stage and the clean-up');
     assert.equal(code.split('desktopStashed = true').length - 1, 1);
-    // the hand-over comes early, but the stash is unstashed in one place, behind desktopStashed: a lane that failed later never set it
+    // the stash is made by the LAST stage and unstashed in one place, behind desktopStashed: a lane that failed before it made no stash, and one that failed in the clean-up never set the flag
     assert.equal(code.split("unstash 'aim-desktop'").length - 1, 1);
     assert.match(stageText('Windows app ready'), /if \(platformsNow && desktopStashed && [^\n]*\) \{\s+unstash 'aim-desktop'/);
     assert.ok(at('throw desktopFailure') < at("stage('Windows app ready') {"), 'a failed lane ends the build before that stage');
