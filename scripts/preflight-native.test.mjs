@@ -660,7 +660,11 @@ function makeWorld(platform, faults = {}) {
     showAimLog: () => world.calls.push('showAimLog'),
     folderVersion: () => Promise.resolve(faults.noVersionFile ? undefined : '1.19.9'),
     // `lineAfterSmoke`: the worker writes its start line later than it takes the lock; the log holds it from the moment the smoke script has run (its API had answered).
-    readAimLog: () => Promise.resolve(faults.aimLog ?? (faults.lineAfterSmoke && !world.smoked ? HELPER_LINE : `${HELPER_LINE}aim v1.19.9 starting\nlistening\n`)),
+    aimLogFile: 'C:/work/aim.log',
+    readAimLog() {
+      if (faults.logUnreadable) return Promise.reject(Object.assign(new Error('ENOENT: no such file or directory, open C:/work/aim.log'), { code: 'ENOENT' }));
+      return Promise.resolve(faults.aimLog ?? (faults.lineAfterSmoke && !world.smoked ? HELPER_LINE : `${HELPER_LINE}aim v1.19.9 starting\nlistening\n`));
+    },
     start() {
       world.starts += 1;
       const group = world.starts;
@@ -815,6 +819,15 @@ describe('runNative', () => {
     assert.equal(code, 1);
     assert.match(text, /the smoke test exited 1/);
     assert.doesNotMatch(text, /start line/);
+  });
+
+  it('says in a sentence which log could not be read, with the error\'s code, and not the error itself', async () => {
+    const { world, code, text } = await run('linux', { logUnreadable: true });
+    assert.equal(code, 1);
+    assert.match(text, /preflight:native: FAILED: AIM's log C:\/work\/aim\.log could not be read \(ENOENT\), so the worker's start line could not be checked/);
+    assert.doesNotMatch(text, /no such file or directory/);
+    assert.equal(world.stops, 1);
+    assert.deepEqual(world.alive(), []);
   });
 
   it('says in one line that the worker named the version of the built folder', async () => {

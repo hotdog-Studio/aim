@@ -402,7 +402,7 @@ export const describeAll = (list) => list.map((p) => `${p.name}(${p.pid})`).join
  *   start() -> { pid, result }  (result is undefined until the process has ended, then { code, signal }),
  *   healthy() -> boolean (one probe of GET /api/health), smoke() -> exit code, stop() -> { code, output },
  *   list() -> processes, readLockPid() -> pid | undefined, pidAlive(pid), kill(pid) (a hard end of that one process), endTree(pid), showAimLog(),
- *   folderVersion() -> the first line of the built folder's VERSION file, or undefined, and readAimLog() -> AIM's log so far (the first start's worker must name that version),
+ *   folderVersion() -> the first line of the built folder's VERSION file, or undefined, aimLogFile (the path of AIM's log, for the sentence about a log that cannot be read) and readAimLog() -> AIM's log so far (the first start's worker must name that version),
  *   and optionally interrupted() -> true once the run was told to stop (the next wait ends the run, which cleans up).
  */
 export async function runNative(deps) {
@@ -507,9 +507,19 @@ export async function runNative(deps) {
   async function checkWorkerVersion() {
     const wanted = await d.folderVersion();
     check(wanted !== undefined && wanted !== '', 'the built folder has no VERSION file with a version on its first line');
-    const problems = workerVersionProblems(await d.readAimLog(), wanted, "AIM's log of the first start", 'in the VERSION file of the built folder');
+    const log = await readAimLogOnce();
+    const problems = workerVersionProblems(log, wanted, "AIM's log of the first start", 'in the VERSION file of the built folder');
     check(problems.length === 0, problems.join('; '));
     d.log(`preflight:native: the worker says it is version ${wanted}, the version of the built folder`);
+  }
+
+  /** AIM's log as it is now; a log that cannot be read is said as a sentence of this smoke's own, with the system's code. */
+  async function readAimLogOnce() {
+    try {
+      return await d.readAimLog();
+    } catch (error) {
+      throw new Error(`AIM's log ${d.aimLogFile} could not be read (${error?.code ?? 'no code'}), so the worker's start line could not be checked`);
+    }
   }
 
   /** What `pid` runs; an answer that is empty (a PowerShell call that timed out, a busy machine) is asked once more, and one that stays empty is told from a process that ended meanwhile (`null`). */
@@ -886,6 +896,7 @@ export async function main() {
         return undefined;
       }
     },
+    aimLogFile: logFile(),
     readAimLog: () => readFileSync(logFile(), 'utf8'),
     showAimLog() {
       try {
