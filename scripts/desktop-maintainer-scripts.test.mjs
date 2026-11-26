@@ -8,7 +8,7 @@
 // (bash, /proc, `env`, `timeout`) and are listed in scripts/platform-skips.json. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -100,7 +100,7 @@ describe('the two scripts, as text (every machine)', () => {
   it('send no signal, run no code it was handed and start nothing: no kill, pkill, eval, source, backticks, bash -c, sudo, su, service or systemctl; the program is run once, with --quit', () => {
     for (const kind of Object.keys(FILES)) {
       const code = codeOf(source(kind));
-      assert.doesNotMatch(code, /(?:^|[\s;&|(])(?:kill|pkill|killall|eval|source|sudo|su|runuser|service|systemctl|xargs|nohup|setsid|exec)\s/m, kind);
+      assert.doesNotMatch(code, /(?:^|[\s;&|(])(?:kill|pkill|killall|eval|source|sudo|su|runuser|service|systemctl|xargs|nohup|exec(?!\s+\{fd\}>&-))\s/m, kind);
       assert.doesNotMatch(code, /`|\$\(\(|\bbash\s+-c\b|\bsh\s+-c\b|\s\.\s+["$/]/, kind);
       assert.equal(code.match(/"\$PROGRAM"/g)?.length, 2, `${kind}: the program is named for the match of its path and for the one launch`);
       assert.equal(code.match(/"\$PROGRAM" --quit\b/g)?.length, 1, `${kind}: the one launch is --quit`);
@@ -112,7 +112,7 @@ describe('the two scripts, as text (every machine)', () => {
       const code = codeOf(source(kind));
       const lines = code.split('\n').filter((line) => /\bsetpriv\b/.test(line));
       assert.equal(lines.length, 1, kind);
-      assert.match(lines[0], /^\s*timeout --kill-after=5 "\$GUARD" setpriv --reuid="\$euid" --regid="\$egid" "\$\{groupoption\[@\]\}" -- env -i -- "\$\{entries\[@\]\}" "\$PROGRAM" --quit <\/dev\/null >\/dev\/null 2>&1$/);
+      assert.match(lines[0], /^\s*setsid --wait timeout --kill-after=5 "\$GUARD" setpriv --reuid="\$euid" --regid="\$egid" "\$\{groupoption\[@\]\}" -- env -i -- "\$\{entries\[@\]\}" "\$PROGRAM" --quit <\/dev\/null >\/dev\/null 2>&1$/);
       assert.ok(lines[0].indexOf('--reuid') < lines[0].indexOf('" -- env') && lines[0].indexOf('" -- env') < lines[0].indexOf('entries'), 'the entries stand after the first `--`');
     }
   });
@@ -335,6 +335,44 @@ describe('the scripts run against a made process table (Linux only: real bash, /
     assert.deepEqual(world.calls(), []);
   });
 
+  it('cut the launch off from the caller\'s descriptors: every descriptor above 2 that the caller left open is closed before the program starts', () => {
+    world.add({ pid: 1600, uid: 1000, gid: 1000, groups: [1000], env: ['HOME=/home/alice'] });
+    const keptA = path.join(world.dir, 'kept-a.log');
+    const keptB = path.join(world.dir, 'kept-b.log');
+    const [a, b] = [openSync(keptA, 'w'), openSync(keptB, 'w')];
+    try {
+      const result = world.run('prerm', ['remove'], { fds: [a, b] });
+      assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', '']);
+    } finally {
+      closeSync(a);
+      closeSync(b);
+    }
+    const { fds } = world.calls()[0].aim;
+    assert.deepEqual(fds.filter(([, target]) => target === keptA || target === keptB), [], 'neither of the two files the caller held open is open in the launch');
+    assert.deepEqual(fds.filter(([n]) => n <= 2).map(([, target]) => target), ['/dev/null', '/dev/null', '/dev/null'], 'its standard input, output and error are /dev/null');
+  });
+
+  it('start the launch in a session of its own, with no controlling terminal', () => {
+    world.add({ pid: 1610, uid: 1000, gid: 1000, groups: [1000], env: ['HOME=/home/alice'] });
+    const own = readFileSync('/proc/self/stat', 'utf8');
+    const ownSession = Number(own.slice(own.lastIndexOf(')') + 2).split(' ')[3]);
+    assert.equal(world.run('preinst', ['install']).status, 0);
+    const { session, pid, tty } = world.calls()[0].aim;
+    assert.notEqual(session, ownSession, 'not the session the script runs in');
+    assert.notEqual(session, 0);
+    assert.notEqual(session, pid, 'a session of its own, led by a program above the launch (the guard)');
+    assert.notEqual(tty, 'opened', 'no controlling terminal to open');
+  });
+
+  it('give the launch the umask of the running process (its Umask line, octal digits), and 077 when there is none or it is not octal', () => {
+    for (const [umask, expected] of [['0022', 0o22], ['0027', 0o27], ['077', 0o77], ['0002', 0o2], [undefined, 0o77], ['abc', 0o77], ['9999', 0o77], ['', 0o77]]) {
+      world.reset();
+      world.add({ pid: 1620, uid: 1000, gid: 1000, groups: [1000], env: ['HOME=/home/alice'], umask });
+      assert.equal(world.run('prerm', ['remove']).status, 0, String(umask));
+      assert.equal(world.calls()[0].aim.umask, expected, `Umask line ${JSON.stringify(umask)}`);
+    }
+  });
+
   it('are not changed by what the caller\'s environment holds: BASH_ENV, ENV, SHELLOPTS, BASHOPTS, IFS, a PATH with a tool of that name, a LANG', () => {
     world.add({ pid: 1500, uid: 1000, gid: 1000, groups: [1000], env: ['HOME=/home/alice'] });
     const marker = path.join(world.dir, 'HOSTILE');
@@ -371,7 +409,13 @@ function makeWorld() {
 const fs = require('node:fs');
 const raw = fs.readFileSync('/proc/self/environ', 'utf8').split('\\0');
 if (raw.at(-1) === '') raw.pop();
-fs.appendFileSync(${JSON.stringify(path.join(out, 'aim.log'))}, JSON.stringify({ args: process.argv.slice(2), env: raw }) + '\\n');
+const target = (n) => { try { return fs.readlinkSync('/proc/self/fd/' + n); } catch { return null; } };
+const fds = fs.readdirSync('/proc/self/fd').map((n) => [Number(n), target(n)]).filter(([, t]) => t !== null);
+const stat = fs.readFileSync('/proc/self/stat', 'utf8');
+const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+let tty = 'none';
+try { fs.closeSync(fs.openSync('/dev/tty', 'r+')); tty = 'opened'; } catch (error) { tty = error.code; }
+fs.appendFileSync(${JSON.stringify(path.join(out, 'aim.log'))}, JSON.stringify({ args: process.argv.slice(2), env: raw, fds, session: Number(rest[3]), group: Number(rest[2]), pid: process.pid, tty, umask: process.umask() }) + '\\n');
 if (process.env.STANDIN_NOISE) { process.stdout.write('noise on stdout\\n'); process.stderr.write('noise on stderr\\n'); }
 if (process.env.STANDIN_SLEEP) { setTimeout(() => process.exit(0), 30000); } else { process.exit(Number(process.env.STANDIN_EXIT ?? 0)); }
 `,
@@ -387,20 +431,24 @@ const argv = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(path.join(out, 'setpriv.log'))}, JSON.stringify(argv) + '\\n');
 const at = argv.indexOf('--');
 if (at < 0) process.exit(97);
-const done = spawnSync(argv[at + 1], argv.slice(at + 2), { stdio: 'inherit' });
+// A real setpriv leaves every descriptor it was given open: this one passes on the files it was given too (Node's own descriptors are not files).
+const files = fs.readdirSync('/proc/self/fd').map(Number).filter((n) => { try { return n > 2 && fs.readlinkSync('/proc/self/fd/' + n).startsWith('/'); } catch { return false; } });
+const stdio = ['inherit', 'inherit', 'inherit'];
+for (let n = 3; n <= Math.max(2, ...files); n += 1) stdio[n] = files.includes(n) ? n : 'ignore';
+const done = spawnSync(argv[at + 1], argv.slice(at + 2), { stdio });
 process.exit(done.status ?? 128);
 `,
     { mode: 0o755 },
   );
   // `id -nu <uid>`: the names of the made accounts.
   writeFileSync(path.join(bin, 'id'), `#!${tool('bash')}\ncase "$2" in 1000) echo alice ;; 1001) echo bob ;; *) exit 1 ;; esac\n`, { mode: 0o755 });
-  for (const name of ['readlink', 'stat', 'env', 'timeout']) symlinkSync(tool(name), path.join(bin, name));
+  for (const name of ['readlink', 'stat', 'env', 'timeout', 'setsid']) symlinkSync(tool(name), path.join(bin, name));
 
   const helpers = {
     dir,
     program,
     /** One process of the table. `program: 'other'` makes it another program's; `exe: 'deleted'` the replaced form; `uids`/`gids` set real and effective apart. */
-    add({ pid, uid = 1000, gid = 1000, uids = [uid, uid], gids = [gid, gid], groups = [uid], argv = [program], env = [], program: of = 'aim', exe = 'plain', status, noEnviron = false }) {
+    add({ pid, uid = 1000, gid = 1000, uids = [uid, uid], gids = [gid, gid], groups = [uid], argv = [program], env = [], program: of = 'aim', exe = 'plain', status, noEnviron = false, umask }) {
       const folder = path.join(proc, String(pid));
       mkdirSync(folder, { recursive: true });
       const programLink = exe === 'deleted' ? `${program} (deleted)` : program;
@@ -409,7 +457,8 @@ process.exit(done.status ?? 128);
       writeFileSync(path.join(folder, 'cmdline'), argv.length === 0 ? '' : `${argv.join('\0')}\0`);
       if (!noEnviron) writeFileSync(path.join(folder, 'environ'), env.length === 0 ? '' : `${env.join('\0')}\0`);
       const groupList = groups.map((g) => `${g} `).join('');
-      const defaults = `Name:\taim\nUid:\t${uids[0]}\t${uids[1]}\t${uids[1]}\t${uids[1]}\nGid:\t${gids[0]}\t${gids[1]}\t${gids[1]}\t${gids[1]}\nGroups:\t${groupList}\n`;
+      const maskLine = umask === undefined ? '' : `Umask:\t${umask}\n`;
+      const defaults = `Name:\taim\nUid:\t${uids[0]}\t${uids[1]}\t${uids[1]}\t${uids[1]}\nGid:\t${gids[0]}\t${gids[1]}\t${gids[1]}\t${gids[1]}\nGroups:\t${groupList}\n${maskLine}`;
       writeFileSync(path.join(folder, 'status'), status ?? defaults);
     },
     /** Empties the process table and the records. */
@@ -420,7 +469,7 @@ process.exit(done.status ?? 128);
       rmSync(path.join(out, 'setpriv.log'), { force: true });
     },
     /** Runs the shipped script `kind` (a copy with this world's four constants) with `args`. */
-    run(kind, args, { guard = 100, callerEnv = {} } = {}) {
+    run(kind, args, { guard = 100, callerEnv = {}, fds = [] } = {}) {
       const text = source(kind);
       const swap = (line, replacement) => {
         assert.equal(text.split('\n').filter((l) => l === line).length, 1, line);
@@ -430,7 +479,7 @@ process.exit(done.status ?? 128);
       const file = path.join(dir, `${kind}-copy.sh`);
       writeFileSync(file, copy);
       chmodSync(file, 0o755);
-      const done = spawnSync(file, args, { encoding: 'utf8', cwd: dir, env: { PATH: '/usr/bin:/bin', ...callerEnv }, timeout: 120_000 });
+      const done = spawnSync(file, args, { encoding: 'utf8', cwd: dir, env: { PATH: '/usr/bin:/bin', ...callerEnv }, timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe', ...fds] });
       return { status: done.status, stdout: done.stdout, stderr: done.stderr };
     },
     /** What the stand-ins recorded, in order: `[{ setpriv: [arguments], aim: { args, env } }]`. */

@@ -78,7 +78,7 @@ aim_is_main() {
 
 # Asks the AIM of the process directory $1 to stop. Returns 0 when it has stopped (or is gone), 1 after the sentence that says why not.
 aim_ask_one() {
-  local dir=$1 line uids='' gids='' groups='' owner ruid euid rgid egid group entry
+  local dir=$1 line uids='' gids='' groups='' umaskline='' mask=077 owner ruid euid rgid egid group entry fdpath fd
   local -a entries=() ids=() groupoption=()
   owner=$(stat -c %u "$dir" 2>/dev/null) || owner=''
   {
@@ -87,6 +87,7 @@ aim_ask_one() {
         Uid:*) uids=${line#Uid:} ;;
         Gid:*) gids=${line#Gid:} ;;
         Groups:*) groups=${line#Groups:} ;;
+        Umask:*) umaskline=${line#Umask:} ;;
       esac
     done < "$dir/status"
   } 2>/dev/null
@@ -126,7 +127,18 @@ aim_ask_one() {
   else
     groupoption=("--groups=$(aim_join "${ids[@]}")")
   fi
-  timeout --kill-after=5 "$GUARD" setpriv --reuid="$euid" --regid="$egid" "${groupoption[@]}" -- env -i -- "${entries[@]}" "$PROGRAM" --quit </dev/null >/dev/null 2>&1
+  aim_words "$umaskline"
+  [[ ${AIM_WORDS[0]-} =~ ^[0-7]{3,4}$ ]] && mask=${AIM_WORDS[0]}
+  # The launch is made in a subshell: with the running process's own umask, with every descriptor above 2 closed (a caller's terminal, log or lock file would otherwise be open in code the
+  # user's environment can load), and in a session of its own with no controlling terminal (`setsid`; `--wait` returns the launch's status).
+  (
+    umask "$mask"
+    for fdpath in /proc/self/fd/*; do
+      fd=${fdpath##*/}
+      if [[ $fd =~ ^[0-9]+$ ]] && ((fd > 2)); then exec {fd}>&-; fi
+    done 2>/dev/null
+    setsid --wait timeout --kill-after=5 "$GUARD" setpriv --reuid="$euid" --regid="$egid" "${groupoption[@]}" -- env -i -- "${entries[@]}" "$PROGRAM" --quit </dev/null >/dev/null 2>&1
+  )
   if (($? != 0)); then
     aim_refuse "$euid"
     return
