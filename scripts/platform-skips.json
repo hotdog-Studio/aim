@@ -454,7 +454,7 @@
       "file": "scripts/build-desktop.test.mjs",
       "title": "the layout check of an unpacked Linux app: links and execute bits (Task 231)",
       "group": "posix-fs",
-      "cases": 4
+      "cases": 5
     },
     {
       "file": "scripts/build-desktop-from.test.mjs",
