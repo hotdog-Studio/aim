@@ -388,15 +388,17 @@ describe('a walk is bounded (review 1, S1): distinct names, files read, and the 
   const put = (name, options) => writeFileSync(path.join(dir, name), peBytes(options));
   const missing = (prefix, count) => Array.from({ length: count }, (_, j) => `${prefix}${j}.dll`);
 
-  it('20,000 distinct missing names end in a refusal at 4,096, quickly, and say so', async () => {
+  // No assertion on seconds anywhere in this group: what keeps a walk from being quadratic or endless is the cap (4,096 distinct names, 1,024 files), and that is what is
+  // asserted (the refusal, the number of names kept, the number of files read). A machine that is busy or slow (the Windows agent has two cores) takes several times as long
+  // to build the files and read them, and a bound in seconds fails there for nothing; the runner's own generous timeout is the only guard against a walk that never ends.
+  it('20,000 distinct missing names end in a refusal at 4,096 and say so', { timeout: 120_000 }, async () => {
     const holders = Array.from({ length: 20 }, (_, i) => `h${i}.dll`);
     holders.forEach((name, i) => put(name, { imports: missing(`m${i}x`, 1000) }));
     put('a.exe', { imports: holders });
-    const started = Date.now();
     const result = await programNeeds(path.join(dir, 'a.exe'));
-    assert.ok(Date.now() - started < 10_000, 'a wide bound for a loaded machine (it took 8 s before the fix, in a quiet run): the point is that the walk stops at the cap and is not quadratic');
     assert.equal(meets(result), false);
     assert.ok(result.unmet.length <= 4096, `${result.unmet.length} names kept`);
+    assert.equal(result.read, 6, 'the program and five holders: the walk stopped when the fifth took the count past 4,096, it did not read the other fifteen');
     assert.equal(result.unreadable.length, 1);
     assert.match(result.unreadable[0].reason, /needs more than 4096 distinct DLL names that are neither beside it nor Windows' own: refused/);
   });
@@ -409,7 +411,7 @@ describe('a walk is bounded (review 1, S1): distinct names, files read, and the 
     assert.deepEqual(result.unmet, [{ dll: 'Zlib1.dll', neededBy: ['x.dll', 'y.dll'] }]);
   });
 
-  it('a chain of more than 1,024 DLLs is refused after 1,024 files, with the number said', async () => {
+  it('a chain of more than 1,024 DLLs is refused after 1,024 files, with the number said', { timeout: 120_000 }, async () => {
     for (let i = 0; i < 1100; i += 1) put(`c${i}.dll`, { imports: [`c${i + 1}.dll`] });
     put('a.exe', { imports: ['c0.dll'] });
     const result = await programNeeds(path.join(dir, 'a.exe'));
@@ -418,7 +420,7 @@ describe('a walk is bounded (review 1, S1): distinct names, files read, and the 
     assert.match(result.unreadable.at(-1).reason, /would read more than 1024 files: refused/);
   });
 
-  it('delayed names are kept under the same cap', async () => {
+  it('delayed names are kept under the same cap', { timeout: 120_000 }, async () => {
     const holders = Array.from({ length: 6 }, (_, i) => `h${i}.dll`);
     holders.forEach((name, i) => put(name, { delayImports: missing(`d${i}x`, 1000) }));
     put('a.exe', { imports: holders });
