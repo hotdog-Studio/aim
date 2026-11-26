@@ -52,6 +52,7 @@ import { endProcessTree, runInstaller, runProgram, systemDirectory } from './too
 import { borrowedNames, borrowPass, comesLaterLine } from './tools-borrow.mjs';
 import { keepRuntime, runtimeGap } from './tools-runtime.mjs';
 import { printable } from './printable.mjs';
+import { programNamesIn, programNamesLine, setProgramNames, setProgramProblems } from './tools-set-programs.mjs';
 import { createSetUnpacker, resolveSystemTools, systemToolProblem, unpackBz2, unpackMembers } from './tools-unpack.mjs';
 import { unzipFiles } from './tools-zip.mjs';
 
@@ -92,13 +93,13 @@ export function missingPrograms(dir, provides, platform, places = ['.', 'bin']) 
 
 /**
  * The programs of `provides` that are there (see `missingPrograms`) but that the system will not run: off Windows a program with no execute bit (the resolver asks X_OK, so a member
- * packed without the bit must fail the fetch and not the resolver later). On Windows nothing is asked: a file is run by its name.
+ * packed without the bit must fail the fetch and not the resolver later). On Windows nothing is asked: a file is run by its name. `access` is the test seam that answers for the bit.
  */
-export function unrunnablePrograms(dir, provides, platform, places = ['.', 'bin']) {
+export function unrunnablePrograms(dir, provides, platform, places = ['.', 'bin'], access = accessSync) {
   if (platform === 'win32') return [];
   const runs = (file) => {
     try {
-      accessSync(file, constants.X_OK);
+      access(file, constants.X_OK);
       return true;
     } catch {
       return false;
@@ -445,6 +446,18 @@ async function buildFromArchive(ctx, tmp, stage) {
   return { files: unpacked.files, archiveBytes: archive.bytes, source: archive.source, extra: unpacked.runtime === undefined ? {} : { runtime: unpacked.runtime }, amount: `${count} file${count === 1 ? '' : 's'}` };
 }
 
+/**
+ * After a set is unpacked: says in one line the names its program folders (`run.path`) hold, and refuses the set when one of them is the name of a program another tool of the
+ * key provides or of a system program the worker asks for by name (the resolver searches those folders before PATH for any name). Returns the names, for the marker.
+ */
+async function refuseReservedNames({ name, tool, deps, all }, stage) {
+  const byFolder = await setProgramNames(stage, tool.run?.path ?? []);
+  deps.progress(programNamesLine(name, byFolder));
+  const problems = setProgramProblems(name, byFolder, all ?? {});
+  if (problems.length > 0) throw new Error(problems.join('; '));
+  return programNamesIn(byFolder);
+}
+
 /** What a set made: each package is fetched, verified and merged in turn (so only one is in memory), and the marker records the packages and the run settings. */
 async function buildFromParts(ctx, tmp, stage) {
   const { name, tool, deps } = ctx;
@@ -458,9 +471,10 @@ async function buildFromParts(ctx, tmp, stage) {
     if (ctx.from === undefined) await rm(archive.file, { force: true }); // NOSONAR S9382: a downloaded package is not kept once it is merged (a file given with --from is never touched)
   }
   const done = await set.finish();
+  const programNames = await refuseReservedNames(ctx, stage);
   const files = [{ to: '.', size: done.keptBytes, entries: done.kept }];
   if (done.dangling.length > 0) deps.progress(danglingLine(name, done.dangling));
-  return { files, archiveBytes, source: ctx.from === undefined ? new URL(tool.parts[0].url).hostname : 'a folder given with --from', extra: { parts, run: tool.run, danglingLinks: done.dangling.length }, amount: `${parts.length} packages, ${done.kept} files and links` };
+  return { files, archiveBytes, source: ctx.from === undefined ? new URL(tool.parts[0].url).hostname : 'a folder given with --from', extra: { parts, run: tool.run, programNames, danglingLinks: done.dangling.length }, amount: `${parts.length} packages, ${done.kept} files and links` };
 }
 
 /** The line that names the links of a set that lead to nothing (they are left as they are), with the package each came from. */
@@ -482,7 +496,7 @@ async function refuseBadPrograms(ctx, stage) {
     if (tool.kind === 'msi-admin') return await recordNotUnpacked(ctx, name, tool, { reason: `the unpacked installer lacks ${missing.join(', ')}` }, platformDir);
     throw new Error(`the archive was unpacked but ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not among the files; the manifest and the archive disagree`);
   }
-  const unrunnable = unrunnablePrograms(stage, programs, platform, programPlaces(tool));
+  const unrunnable = unrunnablePrograms(stage, programs, platform, programPlaces(tool), ctx.deps.access);
   if (unrunnable.length > 0) throw new Error(`the archive was unpacked but ${unrunnable.join(', ')} ${unrunnable.length === 1 ? 'has' : 'have'} no execute bit: the program was packed so; the manifest and the archive disagree`);
   return undefined;
 }
@@ -876,7 +890,7 @@ const IN_PLACE = new Set(['fetched', 'skipped', 'completed']);
 async function fetchAll({ names, all, platformDir, platform, root, options }, deps) {
   const results = [];
   for (const name of names) {
-    const ctx = { name, tool: all[name], platformDir, platform, root, deps, manifest: deps.manifest, from: options.from, python: options.python };
+    const ctx = { name, tool: all[name], all, platformDir, platform, root, deps, manifest: deps.manifest, from: options.from, python: options.python };
     const done = await fetchOne(ctx); // NOSONAR S9382: one tool after the other, so the output and the disk use stay readable
     results.push(done);
     deps.log(`${done.status.padEnd(12)} ${done.name}: ${done.message}`);

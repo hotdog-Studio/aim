@@ -12,7 +12,7 @@ import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { fakeBz2, fakeDeb, fakeTar, fakeUnpackRun, SYSTEM_TOOLS } from './test-linux-fakes.mjs';
 import { makeZip } from './test-zip.mjs';
-import { fetchTools, TEMP_SENTINEL } from './tools-fetch.mjs';
+import { fetchTools, TEMP_SENTINEL, unrunnablePrograms } from './tools-fetch.mjs';
 import { archiveIdentity, MARKER, manifestProblems, vendorToolsDir } from './tools-manifest.mjs';
 
 const sha = (buffer) => createHash('sha256').update(buffer).digest('hex');
@@ -50,7 +50,7 @@ const RCLONE = makeZip([{ name: 'rclone-1/rclone', data: 'RCLONE', unixMode: 0o1
 const RESTIC = fakeBz2('RESTIC');
 const DNGLAB = fakeDeb({ 'usr/bin/dnglab': { data: 'DNGLAB', mode: 0o755 }, 'usr/share/doc/dnglab/copyright': 'c' });
 const PART_BYTES = {
-  'hugin-tools': fakeDeb({ 'usr/bin/pto_gen': { data: 'PTO', mode: 0o755 }, 'usr/bin/nona': { data: 'NONA', mode: 0o755 }, 'usr/lib/x86_64-linux-gnu/libhugin.so.1': 'LIBHUGIN', 'usr/share/doc/hugin-tools/copyright': 'COPY', 'usr/share/man/man1/pto_gen.1.gz': 'MAN' }),
+  'hugin-tools': fakeDeb({ 'usr/bin/pto_gen': { data: 'PTO', mode: 0o755 }, 'usr/bin/nona': { data: 'NONA', mode: 0o755 }, 'usr/bin/pto_var': { data: 'VAR', mode: 0o755 }, 'usr/lib/x86_64-linux-gnu/libhugin.so.1': 'LIBHUGIN', 'usr/share/doc/hugin-tools/copyright': 'COPY', 'usr/share/man/man1/pto_gen.1.gz': 'MAN' }),
   libaec0: fakeDeb({ 'usr/lib/x86_64-linux-gnu/libaec.so.0': 'LIBAEC', 'usr/share/doc/libaec0/copyright': 'COPY2' }),
   libgomp1: fakeDeb({ 'usr/lib/x86_64-linux-gnu/libgomp.so.1': 'LIBGOMP' }),
 };
@@ -156,7 +156,7 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     assert.equal(ffmpeg.sha256, sha(FFMPEG));
     assert.deepEqual(ffmpeg.files.map((f) => f.to), ['bin/ffmpeg', 'bin/ffprobe']);
     const hugin = marker('hugin');
-    assert.deepEqual(Object.keys(hugin), ['schema', 'tool', 'version', 'kind', 'sha256', 'archiveBytes', 'fetchedAt', 'files', 'parts', 'run', 'danglingLinks']);
+    assert.deepEqual(Object.keys(hugin), ['schema', 'tool', 'version', 'kind', 'sha256', 'archiveBytes', 'fetchedAt', 'files', 'parts', 'run', 'programNames', 'danglingLinks']);
     assert.equal(hugin.kind, 'deb-set');
     assert.equal(hugin.sha256, archiveIdentity(manifest.platforms['linux-x64'].tools.hugin), 'the identity is a hash over the sorted part hashes');
     assert.equal(hugin.sourceUrl, undefined, 'a set has no URL of its own');
@@ -333,6 +333,77 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     assert.equal(seen.length, 3);
     assert.equal(existsSync(path.join(platformDir(), 'hugin')), false);
     assert.equal(readdirSync(platformDir()).filter((n) => n.startsWith('.tmp-')).length, 0);
+  });
+
+  it('says in one line which names the set\'s program folders hold, and records them in the marker (the first real fetch shows what Hugin\'s usr/bin holds)', async () => {
+    writeDownloads();
+    const { deps, progress } = depsFor(manifestFor());
+    const done = await fetchTools(options({ only: ['hugin'] }), deps);
+    assert.equal(done.exitCode, 0, JSON.stringify(done.results));
+    assert.deepEqual(marker('hugin').programNames, ['nona', 'pto_gen', 'pto_var']);
+    const lines = progress.filter((l) => l.includes('program folder'));
+    assert.deepEqual(lines, ['  hugin: the program folder usr/bin holds 3 names: nona, pto_gen, pto_var']);
+  });
+
+  it('refuses a set whose program folder holds the name of a program another tool of the key provides (the resolver searches that folder before PATH for any name), and puts nothing in place', async () => {
+    writeDownloads();
+    const manifest = manifestFor();
+    const extra = fakeDeb({ 'usr/bin/ffmpeg': { data: 'NOT-FFMPEG', mode: 0o755 } });
+    const { parts } = manifest.platforms['linux-x64'].tools.hugin;
+    parts[2] = { ...partOf('libgomp1', extra) };
+    writeFileSync(path.join(from, parts[2].file), extra);
+    const { deps, progress } = depsFor(manifest);
+    const done = await fetchTools(options({ only: ['hugin'] }), deps);
+    assert.equal(done.exitCode, 1);
+    assert.equal(done.results[0].status, 'failed');
+    assert.match(done.results[0].message, /the program folder usr\/bin of hugin holds ffmpeg, the name of a program of the tool ffmpeg: refused/);
+    assert.equal(existsSync(path.join(platformDir(), 'hugin')), false);
+    assert.equal(readdirSync(platformDir()).filter((n) => n.startsWith('.tmp-')).length, 0);
+    assert.ok(progress.some((l) => /the program folder usr\/bin holds 4 names: .*ffmpeg/.test(l)), 'the names are said even when the set is refused');
+  });
+
+  it('refuses a set whose program folder holds the name of a program of Node, or one the worker asks the system for (mount, lsblk, gphoto2 ...)', async () => {
+    for (const [name, pattern] of [['node', /the name of a program of the tool node: refused/], ['mount', /the name of a system program the worker asks for by name: refused/], ['gphoto2', /system program/]]) {
+      const manifest = manifestFor();
+      const extra = fakeDeb({ [`usr/bin/${name}`]: { data: 'X', mode: 0o755 } });
+      manifest.platforms['linux-x64'].tools.hugin.parts[2] = partOf('libgomp1', extra);
+      writeDownloads();
+      writeFileSync(path.join(from, 'libgomp1_1.0-1_amd64.deb'), extra);
+      const done = await fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps); // NOSONAR S9382: one name after the other over the one folder
+      assert.equal(done.results[0].status, 'failed', name);
+      assert.match(done.results[0].message, pattern, name);
+    }
+  });
+
+  it('allows a set the names of its own programs and of what it checks (pto_gen, nona) and any name that is no tool\'s and no system program\'s', async () => {
+    writeDownloads();
+    const done = await fetchTools(options({ only: ['hugin'] }), depsFor(manifestFor()).deps);
+    assert.equal(done.results[0].status, 'fetched');
+  });
+
+  it('refuses a program with no execute bit on every machine: the refusal asks a seam for the bit, and Windows is never asked', async () => {
+    writeDownloads();
+    const asked = [];
+    const { deps } = depsFor(manifestFor());
+    deps.access = (file) => {
+      asked.push(path.basename(file));
+      if (path.basename(file) === 'pto_gen') throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    };
+    const done = await fetchTools(options({ only: ['hugin'] }), deps);
+    assert.equal(done.results[0].status, 'failed');
+    assert.match(done.results[0].message, /pto_gen has no execute bit: the program was packed so; the manifest and the archive disagree/);
+    assert.ok(asked.includes('pto_gen'));
+    assert.equal(existsSync(path.join(platformDir(), 'hugin')), false);
+    const here = path.join(root, 'bits');
+    mkdirSync(here);
+    writeFileSync(path.join(here, 'prog'), 'x');
+    const none = () => {
+      throw new Error('no bit');
+    };
+    assert.deepEqual(unrunnablePrograms(here, ['prog'], 'linux', ['.'], none), ['prog']);
+    assert.deepEqual(unrunnablePrograms(here, ['prog'], 'linux', ['.'], () => undefined), []);
+    assert.deepEqual(unrunnablePrograms(here, ['prog'], 'win32', ['.'], none), [], 'a Windows file is run by its name: nothing is asked');
+    assert.deepEqual(unrunnablePrograms(here, ['absent'], 'linux', ['.'], none), [], 'a program that is not there is another refusal\'s business');
   });
 
   it('says in a dry run what it would fetch, from where and how, for every kind, and touches nothing', async () => {

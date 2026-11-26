@@ -325,6 +325,7 @@ function borrowProblems(label, runtime, tools) {
  */
 function runtimeProblems(label, entry, tools = {}) {
   if (entry.runtime === undefined) return [];
+  if (!label.startsWith('win32-')) return [`${label}.runtime is only for a win32 key (the files it keeps are Windows DLLs)`];
   const { runtime } = entry;
   if (!isObject(runtime)) return [`${label}.runtime is an object (into, files, name, licenceUrl, note), not ${JSON.stringify(runtime)}`];
   if (entry.kind === 'msi-admin') {

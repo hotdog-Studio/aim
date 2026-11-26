@@ -10,6 +10,7 @@ import { URL } from 'node:url';
 import { git } from './git.mjs';
 import { ascmhlVersion, dockerfilePin } from './lane-tools.mjs';
 import { fetchedToolsDir, loadManifest, manifestProblems, MARKER, nodeOf, nodePinProblems, pinProblems, platformKey, runtimeFileName, safeRelative, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
+import { SYSTEM_PROGRAMS } from './tools-set-programs.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const manifest = loadManifest();
@@ -301,6 +302,16 @@ describe('the tools manifest', () => {
     }
   });
 
+  it('keeps the list of system programs a set may not carry (the fetch\'s) in step with the worker\'s table: every program the worker asks for by name that no key fetches', async () => {
+    const needs = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
+    const asked = needs.toolNames().filter((name) => !needs.FETCHED_TOOLS.has(name));
+    assert.deepEqual([...SYSTEM_PROGRAMS].toSorted((a, b) => a.localeCompare(b)), asked.toSorted((a, b) => a.localeCompare(b)));
+    for (const key of Object.keys(manifest.platforms)) {
+      const provided = new Set(Object.values(toolsOf(manifest, key)).flatMap((t) => [...t.provides, ...(t.alsoChecks ?? [])]));
+      for (const name of SYSTEM_PROGRAMS) assert.equal(provided.has(name), false, `${key} provides ${name}, which a set may not carry: it is the system's`);
+    }
+  });
+
   it('is left alone by the linter: eslint ignores vendor, where a fetched install may hold script files', () => {
     assert.match(readFileSync(path.join(ROOT, 'eslint.config.js'), 'utf8'), /'vendor\/\*\*'/);
   });
@@ -366,6 +377,19 @@ describe("the Visual C++ runtime files Hugin's own installer carries (a Windows 
     assert.match(mutate((tools) => { tools.rclone.runtime = entry; }), /rclone\.runtime.*installer form is only for kind msi-admin/);
     assert.match(mutate((tools) => { tools.ascmhl.runtime = entry; }), /ascmhl\.runtime is only for kind msi-admin or a zip that borrows/);
     assert.match(mutate((tools) => { tools.hugin.runtime.fromTool = 'dnglab'; }), /hugin\.runtime: an installer carries its files, it borrows none \(no fromTool\)/);
+  });
+
+  it('refuses a runtime entry on a key that is not win32-* whatever the kind (the files are Windows DLLs)', () => {
+    const entry = { into: '.', files: ['vcruntime140.dll'], name: 'x', licenceUrl: 'https://example.org/licence', note: 'x' };
+    const onLinux = (change) => {
+      const m = JSON.parse(JSON.stringify(loadManifest()));
+      change(toolsOf(m, 'linux-x64'));
+      return manifestProblems(m).join('\n');
+    };
+    assert.match(onLinux((tools) => { tools.dnglab.runtime = { ...entry, fromTool: 'hugin' }; }), /linux-x64\/dnglab\.runtime is only for a win32 key/);
+    assert.match(onLinux((tools) => { tools.hugin.runtime = entry; }), /linux-x64\/hugin\.runtime is only for a win32 key/);
+    assert.match(onLinux((tools) => { tools.rclone.runtime = entry; }), /linux-x64\/rclone\.runtime is only for a win32 key/);
+    assert.deepEqual(manifestProblems(loadManifest()), [], 'the manifest as it is has none');
   });
 
   it('keeps the node entry free of one too (it is not a tool and carries or borrows nothing)', () => {

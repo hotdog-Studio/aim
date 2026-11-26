@@ -1556,8 +1556,8 @@ describe('a tool that borrows a runtime file from another: the last pass of tool
   });
 });
 
-describe('the last pass is for Windows (the files it moves are Windows programs\' DLLs)', () => {
-  it('does nothing on another platform: a borrower there is not touched and the run does not say it is not ready', async () => {
+describe("the last pass is for Windows (the files it moves are Windows programs' DLLs)", () => {
+  it('has nothing to do on another platform: the manifest refuses a runtime entry on a key that is not win32-*, before anything is fetched', async () => {
     const alpha = makeZip([{ name: 'alpha-1.0/alpha', data: 'ALPHA', unixMode: 0o100755 }]);
     const manifest = serveGood(manifestFor({ key: 'linux-x64', exe: '', alpha }));
     served.set('/alpha.zip', alpha);
@@ -1565,10 +1565,11 @@ describe('the last pass is for Windows (the files it moves are Windows programs\
     tools.gamma.runtime = { into: 'bin', files: ['vc1.dll'], name: 'x', licenceUrl: 'https://example.org/l', note: 'x' };
     tools.alpha.runtime = { into: '.', files: ['vc1.dll'], fromTool: 'gamma', name: 'x', licenceUrl: 'https://example.org/l', note: 'x' };
     const { exitCode, lines, results } = await runFetch(manifest, { platform: 'linux', only: ['alpha'] }, { runner: fakeRun({ platform: 'linux' }), deps: { programNeeds: undefined } });
-    assert.equal(exitCode, 0, lines.join('\n'));
-    assert.deepEqual(results.map((r) => [r.name, r.status]), [['alpha', 'fetched']]);
-    assert.ok(!lines.some((l) => /not-ready|last pass/.test(l)), lines.join('\n'));
-    assert.deepEqual(readdirSync(path.join(platformDir('linux-x64'), 'alpha')).filter((n) => /\.dll$/i.test(n)), []);
+    assert.equal(exitCode, 1);
+    assert.deepEqual(results, []);
+    assert.match(lines.join('\n'), /manifest: linux-x64\/alpha\.runtime is only for a win32 key/);
+    assert.deepEqual(server.requests, []);
+    assert.equal(existsSync(platformDir('linux-x64')), false);
   });
 });
 
