@@ -451,6 +451,24 @@
       "cases": 14
     },
     {
+      "file": "scripts/build-desktop.test.mjs",
+      "title": "the layout check of an unpacked Linux app: links and execute bits (Task 231)",
+      "group": "posix-fs",
+      "cases": 4
+    },
+    {
+      "file": "scripts/build-desktop-from.test.mjs",
+      "title": "the check of a server folder made on another machine: links and real execute bits (Linux only)",
+      "group": "posix-fs",
+      "cases": 4
+    },
+    {
+      "file": "scripts/build-desktop-from.test.mjs",
+      "title": "keeps a relative link as the same relative link and a program's mode (Linux only: it needs real links and bits)",
+      "group": "posix-fs",
+      "cases": 1
+    },
+    {
       "file": "scripts/desktop-maintainer-scripts.test.mjs",
       "title": "the scripts run against a made process table (Linux only: real bash, /proc layout, env and timeout)",
       "group": "posix-processes",
