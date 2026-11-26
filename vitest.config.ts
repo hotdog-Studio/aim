@@ -36,9 +36,13 @@ export default defineConfig({
       // Electron's program is fetched the first time anything loads the package: with this set a module that does fails loudly and downloads nothing (imports.test.ts).
       project('desktop', 'apps/desktop', [], TEST_EXCLUDE_NO_CYPRESS, [], { ELECTRON_SKIP_BINARY_DOWNLOAD: '1' }),
     ],
-    reporters: process.env.CI
-      ? ['default', ['junit', { outputFile: 'results/vitest/test-results.xml' }]]
-      : ['default'],
+    // On CI (Jenkins sets CI=true) the junit report is written to results/vitest/test-results.xml, the file the Jenkinsfile publishes. The path is
+    // the top-level `outputFile` option, NOT the reporter's own `{ outputFile }`: the reporter's own option beats the command line's
+    // `--outputFile.junit=<path>` (vitest's JUnitReporter reads `this.options.outputFile ?? config.outputFile.junit`), and the real-tool lanes name their own
+    // report that way (scripts/preflight-lane-native.mjs, scripts/lane-run.mjs, scripts/preflight-loop.mjs): under CI=true theirs went to this path instead,
+    // over the unit stage's report, and the lane found none. scripts/vitest-report.test.mjs starts vitest in each state.
+    reporters: process.env.CI ? ['default', 'junit'] : ['default'],
+    ...(process.env.CI ? { outputFile: { junit: 'results/vitest/test-results.xml' } } : {}),
     coverage: {
       provider: 'v8',
       reporter: ['text', 'lcov'],
