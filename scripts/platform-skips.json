@@ -719,6 +719,12 @@
       "title": "follows a real link: a link to a folder inside the work folder is inside it (POSIX only: a file link needs a privilege on Windows)",
       "group": "posix-fs",
       "cases": 1
+    },
+    {
+      "file": "scripts/app-linux.test.mjs",
+      "title": "refuses a root that is a symbolic link, with a sentence, and leaves the folder it points to as it was (POSIX only: a folder link needs a privilege on Windows)",
+      "group": "posix-fs",
+      "cases": 1
     }
   ]
 }

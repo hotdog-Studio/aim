@@ -106,6 +106,28 @@ describe('the read-only copy, by modes', () => {
     }
   });
 
+  it('refuses a root that is a symbolic link, with a sentence, and leaves the folder it points to as it was (POSIX only: a folder link needs a privilege on Windows)', { skip: process.platform === 'win32' && 'POSIX only: a Windows account needs a privilege to make a folder link' }, () => {
+    const holder = mkdtempSync(path.join(tmpdir(), 'aim-linux-linkroot-'));
+    try {
+      const target = path.join(holder, 'target');
+      mkdirSync(target);
+      writeFileSync(path.join(target, 'x.txt'), 'x');
+      chmodSync(path.join(target, 'x.txt'), 0o444);
+      chmodSync(target, 0o555);
+      const link = path.join(holder, 'link');
+      symlinkSync(target, link);
+      const before = [statSync(target).mode, statSync(path.join(target, 'x.txt')).mode];
+      const touched = [];
+      assert.throws(() => makeTreeWritable(link, (file) => touched.push(file)), /is a symbolic link/);
+      assert.throws(() => makeTreeReadOnly(link, (file) => touched.push(file)), /is a symbolic link/);
+      assert.deepEqual(touched, []);
+      assert.deepEqual([statSync(target).mode, statSync(path.join(target, 'x.txt')).mode], before);
+    } finally {
+      chmodSync(path.join(holder, 'target'), 0o755);
+      rmSync(holder, { recursive: true, force: true });
+    }
+  });
+
   it('gives the owner the write bit back under a folder, and does nothing for one that is not there', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'aim-linux-rw-'));
     try {

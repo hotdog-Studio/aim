@@ -46,8 +46,14 @@ export function systemPathLine({ folder, linked, missing }) {
   return `preflight:app: the app's PATH is ${folder}, which links only these programs of the system: ${has}; ${lacks}`;
 }
 
+/** Refuses a root that is a symbolic link: a walk would follow it and change the modes of a folder that is not the smoke's. */
+function refuseLinkRoot(root) {
+  if (lstatSync(root).isSymbolicLink()) throw new Error(`${root} is a symbolic link: the smoke changes the modes of its own folder only, and will not follow a link to another`);
+}
+
 /** The files and folders under `root` (not the links), root first, with their modes. */
 function entriesUnder(root) {
+  refuseLinkRoot(root);
   const found = [];
   const walk = (folder) => {
     found.push([folder, statSync(folder).mode]);
@@ -80,6 +86,7 @@ export function makeTreeReadOnly(root, chmod = chmodSync) {
  */
 export function makeTreeWritable(root, chmod = chmodSync) {
   if (!existsSync(root)) return;
+  refuseLinkRoot(root);
   const walk = (folder) => {
     chmod(folder, statSync(folder).mode | 0o700);
     for (const item of readdirSync(folder, { withFileTypes: true })) {
