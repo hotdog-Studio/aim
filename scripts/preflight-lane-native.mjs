@@ -106,37 +106,6 @@ export function runNativeLane(deps) {
   return runWindowsLane(deps);
 }
 
-/**
- * The Linux mode (the Docker lane's second pass, design 6.10): the floor, the programs found inside the bundled folder with PATH empty, then the suites on the fetched copies. See the
- * top of this file for the three steps; each one that fails ends the mode with exit 1 and says what is wrong.
- */
-async function runBundledLane(deps) {
-  const { log, err } = deps;
-  const folder = deps.bundledDir;
-  const fail = (message) => {
-    err(message);
-    log('preflight:lane:native FAILED with exit 1');
-    return 1;
-  };
-  if (folder === undefined || folder === '') {
-    return fail('preflight:lane:native on Linux runs against a bundled folder: AIM_BUNDLED_TOOLS_DIR names the folder of fetched tools (the lane image keeps it in /opt/aim-tools/linux-<arch>) and it is not set.');
-  }
-  if ((await deps.checkFloor(folder)) !== 0) {
-    return fail(`preflight:lane:native: a fetched program asks more of the system than the Linux floor (glibc 2.36): corepack pnpm tools:elf-needs ${folder} says which, and what it asks. The suites were not run.`);
-  }
-  const { results, where } = await deps.checkTools();
-  const bad = results.filter((r) => !r.ok);
-  printLines(results.filter((r) => r.ok), where); // what is wrong is in the one message below, not twice
-  if (bad.length > 0) return fail(bundleProblemsMessage(bad, folder, results.length));
-  await deps.removeReport(REPORT_BUNDLED);
-  const vitest = await deps.runVitest(vitestArgs(deps.suites, REPORT_BUNDLED), { ...LANE_RUN_ENV, AIM_BUNDLED_TOOLS_DIR: folder });
-  if (!(await deps.reportExists(REPORT_BUNDLED))) return fail(`preflight:lane:native: vitest ended ${vitest} and wrote no JUnit report (${REPORT_BUNDLED})`);
-  const skips = await deps.checkReport(REPORT_BUNDLED, []);
-  const code = vitest === 0 && skips === 0 ? 0 : 1;
-  log(code === 0 ? 'preflight:lane:native PASSED' : `preflight:lane:native FAILED with exit ${code} (vitest ${vitest}, report check ${skips})`);
-  return code;
-}
-
 /** The Windows mode (Task 197): the program imports, the tools, then the suites and the report. */
 async function runWindowsLane(deps) {
   const { log, err } = deps;
@@ -164,6 +133,37 @@ async function runWindowsLane(deps) {
     return 1;
   }
   const skips = await deps.checkReport(REPORT, noHugin ? [HUGIN_ALLOWANCE] : []);
+  const code = vitest === 0 && skips === 0 ? 0 : 1;
+  log(code === 0 ? 'preflight:lane:native PASSED' : `preflight:lane:native FAILED with exit ${code} (vitest ${vitest}, report check ${skips})`);
+  return code;
+}
+
+/**
+ * The Linux mode (the Docker lane's second pass, design 6.10): the floor, the programs found inside the bundled folder with PATH empty, then the suites on the fetched copies. See the
+ * top of this file for the three steps; each one that fails ends the mode with exit 1 and says what is wrong.
+ */
+async function runBundledLane(deps) {
+  const { log, err } = deps;
+  const folder = deps.bundledDir;
+  const fail = (message) => {
+    err(message);
+    log('preflight:lane:native FAILED with exit 1');
+    return 1;
+  };
+  if (folder === undefined || folder === '') {
+    return fail('preflight:lane:native on Linux runs against a bundled folder: AIM_BUNDLED_TOOLS_DIR names the folder of fetched tools (the lane image keeps it in /opt/aim-tools/linux-<arch>) and it is not set.');
+  }
+  if ((await deps.checkFloor(folder)) !== 0) {
+    return fail(`preflight:lane:native: a fetched program asks more of the system than the Linux floor (glibc 2.36): corepack pnpm tools:elf-needs ${folder} says which, and what it asks. The suites were not run.`);
+  }
+  const { results, where } = await deps.checkTools();
+  const bad = results.filter((r) => !r.ok);
+  printLines(results.filter((r) => r.ok), where); // what is wrong is in the one message below, not twice
+  if (bad.length > 0) return fail(bundleProblemsMessage(bad, folder, results.length));
+  await deps.removeReport(REPORT_BUNDLED);
+  const vitest = await deps.runVitest(vitestArgs(deps.suites, REPORT_BUNDLED), { ...LANE_RUN_ENV, AIM_BUNDLED_TOOLS_DIR: folder });
+  if (!(await deps.reportExists(REPORT_BUNDLED))) return fail(`preflight:lane:native: vitest ended ${vitest} and wrote no JUnit report (${REPORT_BUNDLED})`);
+  const skips = await deps.checkReport(REPORT_BUNDLED, []);
   const code = vitest === 0 && skips === 0 ? 0 : 1;
   log(code === 0 ? 'preflight:lane:native PASSED' : `preflight:lane:native FAILED with exit ${code} (vitest ${vitest}, report check ${skips})`);
   return code;
