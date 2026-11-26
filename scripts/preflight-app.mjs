@@ -104,8 +104,16 @@ export const LIMITS = {
   afterKillStartMs: 210_000 + STATE_WAIT_MS,
   /** `AIM.exe --quit` right after the app was killed: it answers only once the old server is gone (its bound is 90 s). */
   quitAfterKillMs: 100_000,
-  /** `AIM.exe --quit` with no AIM running: a cold Electron start and the install-folder listing (2 to 6.7 s measured; the first of a run is the slowest). */
-  quitNothingMs: 70_000,
+  /**
+   * The FIRST `AIM.exe --quit` of a run, with no AIM running: the first start of a program that was copied a moment before (a cold start; the program is read and scanned for the first time) and the install-folder listing.
+   * It took 43401 ms (build 19) and 43664 ms (build 20) on the Jenkins Windows agent (the-windows-agent, a Windows 11 VM), against 2 to 6.7 s on the development PC; ten times the slowest, 43.7 s, is 437 s, kept at 440 s.
+   */
+  quitNothingMs: 440_000,
+  /**
+   * The launches of `--quit` with nothing running that come after the first (the hostile environment's, and the one asked once more after a red first): the program has been started, so the start is warm: 316 ms on the agent
+   * (build 20), 2 to 6.7 s on the development PC; ten times the slowest of those, 67 s, is kept at 70 s.
+   */
+  quitWarmMs: 70_000,
   /** The quit of an app still up when the run ends on a red step: the orderly quit of `quitMs` (1.3 to 3.3 s measured). */
   tidyQuitMs: 40_000,
   /** A second launch of the app exits at once. */
@@ -563,10 +571,13 @@ export async function runApp(deps) {
     if (lines.length > 0) d.log(`preflight:app: ${step}: Chromium's own log said ${lines.length} line(s), which are not the app's output and are not read as it: ${json(lines)}`);
   }
 
-  /** The smoke-mode lines a launch printed, for a message: they are the only sign that the program's own code ran. */
+  /**
+   * The smoke-mode lines a launch printed, every one in the order it came, for a message: they are the only sign that the program's own code ran. The first says smoke mode is on; a launch that
+   * could not go on says why in the next.
+   */
   const smokeSaid = (launch) => {
     const lines = launch.smokeLines ?? [];
-    return lines.length === 0 ? 'none printed' : `${lines.length} printed, the first ${json(lines[0])}`;
+    return lines.length === 0 ? 'none printed' : `${lines.length} printed: ${lines.map((line) => json(line)).join(', ')}`;
   };
 
   /**
@@ -590,7 +601,7 @@ export async function runApp(deps) {
   async function askedOnceMore(run, extraEnv) {
     const note = await waitedForFirstLaunch();
     try {
-      const again = await d.launch(run, ['--quit'], LIMITS.quitNothingMs, extraEnv);
+      const again = await d.launch(run, ['--quit'], LIMITS.quitWarmMs, extraEnv);
       return `asked once more${note}: ${endOf(again)} after ${again.ms} ms${printedOf(again)}, smoke mode's own line from it: ${smokeSaid(again)}`;
     } catch (e) {
       return `asked once more${note}: could not be made: ${e instanceof Error ? e.message : String(e)}`;
@@ -622,7 +633,7 @@ export async function runApp(deps) {
     saysEngine('--quit with no AIM running', nothing);
     demand('the fuses of the built program', fuseProblems(...(await d.fuses(run))));
     // The same launch with what an attacker's environment would set: a program with its fuses on ignores both (a Node that took --quit for its own flag, or `--require` of a file that is not there, would fail).
-    const hostile = await d.launch(run, ['--quit'], LIMITS.quitNothingMs, HOSTILE_ENVIRONMENT);
+    const hostile = await d.launch(run, ['--quit'], LIMITS.quitWarmMs, HOSTILE_ENVIRONMENT);
     await requireQuitAtOnce(run, hostile, HOSTILE_ENVIRONMENT, '--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output (both ignored)');
     bare.quitMs = Math.min(nothing.ms, hostile.ms); // the warm one: the first launch of a run is a cold start, the impostor run's quit is not
     d.log(`preflight:app: the fuses are as the packager's configuration says, and AIM.exe ignores ELECTRON_RUN_AS_NODE and NODE_OPTIONS (exit 0 after ${hostile.ms} ms)`);

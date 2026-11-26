@@ -485,7 +485,7 @@ describe('runApp', () => {
   it('leaves each wait at least ten times what it took on the PC that timed it (task w3clip)', () => {
     const measured = {
       quitMs: 3345, // --quit of the running app: the orderly stop
-      quitNothingMs: 6672, // --quit with no AIM running (a cold Electron start, the install-folder listing)
+      quitWarmMs: 6672, // --quit with no AIM running, after the first launch (an Electron start, the install-folder listing)
       tidyQuitMs: 3345, // the same orderly quit, on a red step
       secondLaunchMs: 147,
       toldMs: 1,
@@ -500,6 +500,16 @@ describe('runApp', () => {
     };
     for (const [name, ms] of Object.entries(measured)) assert.ok(LIMITS[name] >= 10 * ms, `${name}: ${LIMITS[name]} < 10 x ${ms}`);
     assert.equal(LIMITS.encodeMs, ENCODE_LIMIT_MS, 'the same wait as the native smoke has');
+  });
+
+  // The first launch of a run is a cold start of a program that was just copied: on the Jenkins Windows agent it took 43401 ms (build 19) and 43664 ms (build 20); the launches after it, 316 ms.
+  it('gives the first, cold --quit 440 s: ten times the 43.7 s the Jenkins Windows agent measured for it in builds 19 and 20 (43.4 and 43.7 s); the warm launches that follow keep 70 s', () => {
+    const coldAgentMs = 43_664;
+    assert.equal(LIMITS.quitNothingMs, 440_000);
+    assert.ok(LIMITS.quitNothingMs >= 10 * coldAgentMs, `${LIMITS.quitNothingMs} < 10 x ${coldAgentMs}`);
+    assert.equal(LIMITS.quitWarmMs, 70_000);
+    assert.ok(LIMITS.quitWarmMs >= 10 * 6672, 'ten times the slowest warm quit measured on the development PC');
+    assert.ok(LIMITS.quitNothingMs > LIMITS.quitWarmMs, 'the cold start is the one that gets the room');
   });
 
   // Node's rmSync waits `retryDelay` MORE after each failed try (linear back-off), so the wait for an entry that stays locked is retryDelay x (1 + 2 + ... + maxRetries), not the product of the two numbers.
@@ -636,7 +646,7 @@ describe('runApp', () => {
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     assert.equal(earlyQuitLimitMs(4000), 4000 + LIMITS.quitEarlyExtraMs);
     assert.deepEqual(limits.filter(([run, what]) => run === 'impostor' && what === 'quit').map(([, , limit]) => limit), [earlyQuitLimitMs(4000)]);
-    assert.deepEqual(limits.filter(([run, what]) => run === 'main' && what === 'quit').map(([, , limit]) => limit), [LIMITS.quitNothingMs, LIMITS.quitNothingMs, LIMITS.quitMs, LIMITS.quitAfterKillMs]);
+    assert.deepEqual(limits.filter(([run, what]) => run === 'main' && what === 'quit').map(([, , limit]) => limit), [LIMITS.quitNothingMs, LIMITS.quitWarmMs, LIMITS.quitMs, LIMITS.quitAfterKillMs]);
   });
 
   // The guard is relative to what the same run measured: a slow machine passes, the regression (a stop that waits the old kill delay: 36 s beyond a bare start) fails on a fast one and on a slow one.
@@ -1175,7 +1185,7 @@ describe('the second ask is made whatever the wait before it does', () => {
     world.leftovers = () => Promise.reject(new Error('PowerShell is not answering'));
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.includes('FAILED at'));
-    assert.match(failed, /; asked once more \(the wait for the first launch's programs to end failed: PowerShell is not answering\): exit 0 after 9 ms, smoke mode's own line from it: 1 printed/);
+    assert.match(failed, /; asked once more \(the wait for the first launch's programs to end failed: PowerShell is not answering\): exit 0 after 9 ms, smoke mode's own line from it: 1 printed: /);
     assert.ok(!failed.includes('could not be made'), 'the launch was made');
     assert.equal(calls.filter((c) => c.startsWith('launch')).length, 2);
   });
@@ -1207,10 +1217,10 @@ describe('the bare --quit that does not end as required is asked once more, as i
     const line = `aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${run.shellFile} and opens no link of the page in the system's browser`;
     assert.equal(
       logLines.find((l) => l.startsWith('preflight:app: FAILED at')),
-      `preflight:app: FAILED at --quit with no AIM running: expected exit 0 at once with no output, observed could not be started (EPERM: spawn C:\\app\\AIM.exe EPERM) after 43401 ms; smoke mode's own line from it (the only sign that the program's own code ran): none printed; asked once more: exit 0 after 2301 ms, smoke mode's own line from it: 1 printed, the first ${JSON.stringify(line)}`,
+      `preflight:app: FAILED at --quit with no AIM running: expected exit 0 at once with no output, observed could not be started (EPERM: spawn C:\\app\\AIM.exe EPERM) after 43401 ms; smoke mode's own line from it (the only sign that the program's own code ran): none printed; asked once more: exit 0 after 2301 ms, smoke mode's own line from it: 1 printed: ${JSON.stringify(line)}`,
     );
-    // The one more launch is identical (the same bound) and the only call added: nothing else of the run's order changed.
-    assert.deepEqual(bareLaunches(limits).map(([, , limit]) => limit), [LIMITS.quitNothingMs, LIMITS.quitNothingMs]);
+    // The one more launch is a warm one (the warm bound) and the only call added: nothing else of the run's order changed.
+    assert.deepEqual(bareLaunches(limits).map(([, , limit]) => limit), [LIMITS.quitNothingMs, LIMITS.quitWarmMs]);
     assert.deepEqual(calls, ['build', 'prepare', 'launch quit', 'launch quit', 'show main', 'keep', 'stop impostor', 'stop standin', 'cleanup']);
   });
 
@@ -1227,22 +1237,32 @@ describe('the bare --quit that does not end as required is asked once more, as i
     }
   });
 
-  it('gives how many smoke-mode lines the launch printed and the first one', async () => {
+  it('gives how many smoke-mode lines the launch printed, and every one of them in the order they came (the first says smoke mode is on, the next ones say why the launch ended)', async () => {
     const lines = ['aim smoke: AIM_DESKTOP_SMOKE is set: one', 'aim smoke: AIM_DESKTOP_SMOKE is set: two'];
     const { world, logLines } = fakeWorld({ bareResults: [{ code: 1, ms: 5, smokeLines: lines }, { code: 1, ms: 6, smokeLines: [] }] });
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.includes('FAILED at'));
-    assert.ok(failed.includes('observed exit 1 after 5 ms; smoke mode\'s own line from it (the only sign that the program\'s own code ran): 2 printed, the first "aim smoke: AIM_DESKTOP_SMOKE is set: one"'), failed);
+    assert.ok(failed.includes('observed exit 1 after 5 ms; smoke mode\'s own line from it (the only sign that the program\'s own code ran): 2 printed: "aim smoke: AIM_DESKTOP_SMOKE is set: one", "aim smoke: AIM_DESKTOP_SMOKE is set: two"'), failed);
     assert.ok(failed.includes('asked once more: exit 1 after 6 ms, smoke mode\'s own line from it: none printed'), failed);
+  });
+
+  it('a first --quit that ended because the plan failed shows both of its smoke-mode lines, the reason being the second, and the same for the launch asked once more', async () => {
+    const on = 'aim smoke: AIM_DESKTOP_SMOKE is set: this run writes shell.json';
+    const why = "aim smoke: the launch cannot go on (AIM.exe --quit) and ends with exit 1: AIM cannot find the user's home folder to keep its data in";
+    const { world, logLines } = fakeWorld({ bareResults: [{ code: 1, ms: 43_664, smokeLines: [on, why] }, { code: 1, ms: 316, smokeLines: [on, why] }] });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    const printed = `2 printed: ${JSON.stringify(on)}, ${JSON.stringify(why)}`;
+    assert.ok(failed.includes(`observed exit 1 after 43664 ms; smoke mode's own line from it (the only sign that the program's own code ran): ${printed}; asked once more: exit 1 after 316 ms, smoke mode's own line from it: ${printed}`), failed);
   });
 
   it('does the same for the launch with the hostile environment, once more with the same environment', async () => {
     const { world, calls, limits, logLines } = fakeWorld({ bareResults: [{}, { code: 9, ms: 5, output: 'node: bad option: --quit' }, { ms: 77 }] });
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.includes('FAILED at'));
-    assert.match(failed, /--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output \(both ignored\), observed exit 9 after 5 ms, and printed "node: bad option: --quit"; smoke mode's own line from it .*: 1 printed, .*; asked once more: exit 0 after 77 ms, smoke mode's own line from it: 1 printed/);
+    assert.match(failed, /--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output \(both ignored\), observed exit 9 after 5 ms, and printed "node: bad option: --quit"; smoke mode's own line from it .*: 1 printed: .*; asked once more: exit 0 after 77 ms, smoke mode's own line from it: 1 printed: /);
     assert.deepEqual(calls.filter((c) => c.startsWith('launch')), ['launch quit', 'launch quit hostile', 'launch quit hostile']);
-    assert.deepEqual(bareLaunches(limits).map(([, , limit]) => limit), [LIMITS.quitNothingMs, LIMITS.quitNothingMs, LIMITS.quitNothingMs]);
+    assert.deepEqual(bareLaunches(limits).map(([, , limit]) => limit), [LIMITS.quitNothingMs, LIMITS.quitWarmMs, LIMITS.quitWarmMs]);
   });
 
   it('does not ask again when the launch passes: a whole good run makes exactly the two bare launches before the first start', async () => {
