@@ -451,6 +451,12 @@
       "cases": 14
     },
     {
+      "file": "scripts/desktop-maintainer-scripts.test.mjs",
+      "title": "the scripts run against a made process table (Linux only: real bash, /proc layout, env and timeout)",
+      "group": "posix-processes",
+      "cases": 18
+    },
+    {
       "file": "scripts/build-win-helper.test.mjs",
       "title": "off Windows prints one line and exits 0",
       "group": "posix-no-op",
