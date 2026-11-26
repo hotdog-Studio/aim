@@ -110,8 +110,9 @@ export const LIMITS = {
    */
   quitNothingMs: 440_000,
   /**
-   * The launches of `--quit` with nothing running that come after the first (the hostile environment's, and the one asked once more after a red first): the program has been started, so the start is warm: 316 ms on the agent
-   * (build 20), 2 to 6.7 s on the development PC; ten times the slowest of those, 67 s, is kept at 70 s.
+   * The launches of `--quit` with nothing running that come after the first (the hostile environment's, and the one asked once more after a red first): the program has been started before, so the start is expected to be warm.
+   * Measured: on the development PC a whole bare `--quit` takes 2 to 6.7 s (ten times the slowest, 67 s, is kept at 70 s). On the agent only one later launch has been timed, the one asked once more in build 20: 316 ms, but it
+   * ended on the failing path before its wait, so it shows a warm start of the program up to that point and not a `--quit` through its whole wait, which no run on the agent has timed yet.
    */
   quitWarmMs: 70_000,
   /** The quit of an app still up when the run ends on a red step: the orderly quit of `quitMs` (1.3 to 3.3 s measured). */
