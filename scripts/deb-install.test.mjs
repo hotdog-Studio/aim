@@ -55,7 +55,7 @@ describe('a good run of the install test', () => {
     for (const part of ['a fresh debian:12 container, root, with CAP_SYS_PTRACE', 'the five programs of the maintainer scripts', 'apt-get update ends 0', 'the distribution offers no package of its own named aim (apt-cache policy aim shows: nothing',
       'apt-get install --no-install-recommends', 'the package is installed, at version 1.19.8', '/usr/bin/aim resolves to it', 'ldd of every ELF file at the top of /opt/AIM (3 of them)', "chrome-sandbox is owned by root:root with the mode the packager's rule gives",
       'the bundled Node answers v24.22.3', 'no link in /opt/AIM leads nowhere, but the 1 the build folder already had', 'an install of the same package again, with nothing running', 'the two AIM scripts', 'a zombie named aim', 'the zombie is collected',
-      `the stand-in (a copy of sleep at /opt/AIM/aim, pid ${PID}) runs as`, 'an install over the running stand-in FAILS', 'after the refused install', 'a removal over the running stand-in FAILS', 'after the refused removal', 'without CAP_SYS_PTRACE',
+      `the stand-in (a copy of sleep at /opt/AIM/aim, pid ${PID}) runs as`, 'setpriv, with the options the maintainer scripts use', 'an install over the running stand-in FAILS', 'after the refused install', 'a removal over the running stand-in FAILS', 'after the refused removal', 'without CAP_SYS_PTRACE',
       'the stand-in, ended by the test', 'installing again, cleanly', 'apt-get remove succeeds', 'a data folder made in the test user', 'apt-get purge succeeds', 'the script ran to its end']) {
       assert.ok(texts.some((text) => text.includes(part)), part);
     }
@@ -132,6 +132,13 @@ describe('what a bad run is told', () => {
     assert.match(failing(changed({ standin: ['STANDIN none', 0] }))[0].detail, /did not start as a process of the program/);
     assert.match(failing(changed({ standin: [`STANDIN ${PID}\nUid:\t0\t0\t0\t0\nState:\tS (sleeping)`, 0] }))[0].detail, /Uid line is "0\t0\t0\t0", not 1000/);
     assert.match(failing(changed({ user: ['useradd: cannot lock /etc/passwd', 1] }))[0].detail, /the test user could not be made: useradd: cannot lock/);
+  });
+
+  it('an identity switch that did not happen (still root), one that left more groups, and one that setpriv refused', () => {
+    assert.match(failing(changed({ switch: ['uid=0(root) gid=0(root) groups=0(root)', 0] }))[0].detail, /the uid is 0\(root\), the test user's is 1000\(aimtest\); the gid is 0\(root\), not the test user's group/);
+    assert.match(failing(changed({ switch: ['uid=1000(aimtest) gid=1000(aimtest) groups=1000(aimtest),27(sudo)', 0] }))[0].detail, /setpriv ended with 0 and id printed: uid=1000\(aimtest\) gid=1000\(aimtest\) groups=1000\(aimtest\),27\(sudo\)/);
+    assert.match(failing(changed({ switch: ['setpriv: setresuid failed: Operation not permitted', 1] }))[0].detail, /setpriv ended with 1 and id printed: setpriv: setresuid failed/);
+    assert.match(failing(changed({ switch: ['uid=1000(aimtest) gid=1000(aimtest) groups=1001(other)', 0] }))[0].detail, /the groups are not the one group asked for/);
   });
 
   it('an install over the stand-in that SUCCEEDS, one that fails with another sentence, and one that names another user', () => {

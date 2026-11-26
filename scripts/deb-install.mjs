@@ -8,7 +8,7 @@
 /** The names of the steps, in the order the script runs them (scripts/deb-install-test.sh has a `run <name>` for each; a test compares the two). */
 export const STEP_NAMES = [
   'os', 'tools', 'apt-update', 'policy', 'install', 'state', 'program', 'ldd', 'sandbox', 'node', 'dangling', 'reinstall-idle', 'control-scripts', 'idle-preinst', 'idle-prerm', 'user', 'zombie',
-  'zombie-preinst', 'zombie-prerm', 'zombie-end', 'standin', 'standin-install', 'standin-install-state', 'standin-remove', 'standin-remove-state', 'nocap-caps', 'nocap-preinst', 'nocap-prerm',
+  'zombie-preinst', 'zombie-prerm', 'zombie-end', 'standin', 'switch', 'standin-install', 'standin-install-state', 'standin-remove', 'standin-remove-state', 'nocap-caps', 'nocap-preinst', 'nocap-prerm',
   'standin-end', 'clean-install', 'clean-program', 'remove', 'remove-left', 'purge', 'purge-left',
 ];
 
@@ -253,6 +253,21 @@ function leftAlone(steps, name, { version }) {
   return problems;
 }
 
+/** The problems of the switch of identity: `id` run after `setpriv --reuid --regid --groups` says the test user's uid, a gid that is not root's and no other group. */
+function switchProblems(steps, uid) {
+  const missing = unfinished(steps, 'switch');
+  if (missing !== undefined) return [missing];
+  const step = steps.get('switch');
+  const found = /^uid=(\d+)\(([^\s()]+)\) gid=(\d+)\(([^\s()]+)\) groups=(\d+)\(([^\s()]+)\)$/.exec(step.out);
+  if (step.rc !== 0 || found === null) return [`setpriv ended with ${step.rc} and id printed: ${tail(step)}`];
+  const [, id, name, gid, group, groups] = found;
+  const problems = [];
+  if (id !== uid || name !== TEST_USER) problems.push(`the uid is ${id}(${name}), the test user's is ${uid}(${TEST_USER})`);
+  if (gid === '0' || group !== TEST_USER) problems.push(`the gid is ${gid}(${group}), not the test user's group`);
+  if (groups !== gid) problems.push(`the groups are not the one group asked for: ${step.out}`);
+  return problems;
+}
+
 /** The running stand-in: its user and id, then the refused install and the refused removal, each with what was left. */
 function standinRequirements(steps, { version }) {
   const user = steps.get('user');
@@ -268,6 +283,7 @@ function standinRequirements(steps, { version }) {
   const sentence = refusalSentence(TEST_USER);
   return [
     result(`the stand-in (a copy of sleep at /opt/AIM/aim, pid ${pid ?? 'none'}) runs as the unprivileged user ${TEST_USER}`, startProblems),
+    result(`setpriv, with the options the maintainer scripts use (numeric ids, an explicit group list, an empty environment), really changes root into ${TEST_USER}: id says its uid, gid and only group`, switchProblems(steps, uid)),
     result(`an install over the running stand-in FAILS, and the output holds: ${sentence}`, mustRefuse(steps, 'standin-install', sentence)),
     result('after the refused install the package is still installed at its version, /usr/bin/aim still resolves, the stand-in is alive and no signal is pending for it', leftAlone(steps, 'standin-install-state', { version })),
     result(`a removal over the running stand-in FAILS, and the output holds: ${sentence}`, mustRefuse(steps, 'standin-remove', sentence)),

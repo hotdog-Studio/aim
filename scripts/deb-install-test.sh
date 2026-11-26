@@ -193,6 +193,14 @@ start_standin() {
   grep -E '^(Uid|State):' "/proc/${STANDIN:-0}/status" 2>&1
 }
 
+# What the maintainer scripts do before they run `aim --quit`: root becomes the user, with her numeric ids and an explicit group list, no environment, by the same setpriv options. `id` says who the program would be.
+fact_switch() {
+  local uid gid
+  uid=$(id -u "$TESTUSER")
+  gid=$(id -g "$TESTUSER")
+  setpriv --reuid="$uid" --regid="$gid" --groups="$gid" -- /usr/bin/env -i /usr/bin/id
+}
+
 # After a refused install or removal: the package's state, whether the stand-in lives (and was sent no signal: nothing is pending for it), and where /usr/bin/aim leads.
 check_standin() {
   local pid
@@ -237,6 +245,7 @@ run zombie-preinst "$CTL/preinst" upgrade "$PKG_VERSION"
 run zombie-prerm "$CTL/prerm" remove
 run zombie-end end_zombie
 run standin start_standin
+run switch fact_switch
 run standin-install timeout 1200 apt-get "${APT_OPTIONS[@]}" install --reinstall --no-install-recommends "$DEB"
 run standin-install-state check_standin
 run standin-remove timeout 1200 apt-get "${APT_OPTIONS[@]}" remove aim

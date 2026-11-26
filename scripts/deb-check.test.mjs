@@ -146,6 +146,7 @@ function goodRaw() {
     },
     files: new Map([[MENU_ENTRY_PATH, Buffer.from(GOOD_MENU)], [APPARMOR_PROFILE_PATH, Buffer.from(expected.templates.appArmor.text)]]),
     buildLinks: new Map(LINKS),
+    buildExecutables: new Set(['aim', 'chrome-sandbox', 'resources/aim/node/bin/node']),
     toolNames: ['hugin', 'ffmpeg'],
   };
 }
@@ -171,7 +172,7 @@ describe('a good package', () => {
     for (const part of ['control Package', 'control Version', 'control Architecture', 'control Section', 'control Maintainer', 'control Vendor', 'control Homepage', 'control License', 'control Depends', 'control Recommends',
       'preinst is byte for byte', 'prerm is byte for byte', 'postinst is the packager', 'postrm is the packager', 'postinst holds the /usr/bin link', "postinst holds Chromium's sandbox mode rule", 'postinst holds the AppArmor profile',
       'control scripts are executable', 'owned by root:root', 'set-uid or set-gid', 'writable by its group', 'the menu entry is at', 'the menu entry holds, field by field', 'the icons are at', 'apparmor-profile is the packager',
-      'links is inside a bundled tool', 'files of the Linux app', 'executable by all']) {
+      'links is inside a bundled tool', 'executable files of the build folder are the executable files of the package', 'files of the Linux app', 'executable by all']) {
       assert.ok(texts.some((text) => text.includes(part)), part);
     }
   });
@@ -309,8 +310,17 @@ describe('a package with something wrong is refused, and the line says what', ()
   it('says the first six problems of a line and how many more there are', () => {
     const raw = goodRaw();
     for (const file of expected.required.slice(0, 9)) raw.contents = without(raw.contents, `./opt/AIM/${file}`);
-    const [one] = failing(raw);
+    const one = failing(raw).find((line) => line.text.includes('files of the Linux app'));
     assert.match(one.detail, /^(?:[^;]+; ){5}[^;]+; and 3 more$/);
+  });
+
+  it('an executable file of the build folder that is not executable in the package (a tool\'s program that lost its bit), and one that gained it', () => {
+    const raw = goodRaw();
+    raw.buildExecutables.add('resources/aim/tools/linux-x64/ffmpeg/bin/ffmpeg');
+    raw.contents += `${listLine('-rw-r--r--', './opt/AIM/resources/aim/tools/linux-x64/ffmpeg/bin/ffmpeg')}\n${listLine('-rwxr-xr-x', './opt/AIM/resources/aim/helper.sh')}\n${listLine('-rwxr-xr-x', './usr/share/applications/run-me')}\n`;
+    const [one] = failing(raw);
+    assert.match(one.text, /^the 4 executable files of the build folder are the executable files of the package, and no other$/);
+    assert.equal(one.detail, 'resources/aim/tools/linux-x64/ffmpeg/bin/ffmpeg is executable in the build folder and not in the package; resources/aim/helper.sh is executable in the package and not in the build folder');
   });
 
   it('the report lists each failed line with its detail and counts them in the verdict', () => {

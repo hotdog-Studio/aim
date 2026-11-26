@@ -363,6 +363,19 @@ function linkRequirement(entries, { buildLinks, toolNames, keyOfTools }) {
   return result(`every one of the ${links.length} links is inside a bundled tool's folder with the build folder's text, and no other link is in the package`, problems);
 }
 
+/** The executable regular files of the package below the install folder: their paths below it (a file is executable when its owner may run it; a set-uid file is executable too). */
+const packageExecutables = (entries) => new Set(entries.filter((entry) => entry.type === '-' && 'xs'.includes(entry.perm[2])).flatMap((entry) => insideInstall(entry.name) ?? []));
+
+/** The executable files' requirement: the files the build folder makes executable (the tools' programs among them) are the ones the package makes executable, neither more nor fewer. */
+function executableRequirement(entries, buildExecutables) {
+  const held = packageExecutables(entries);
+  const problems = [
+    ...[...buildExecutables].filter((rel) => !held.has(rel)).map((rel) => rel + ' is executable in the build folder and not in the package'),
+    ...[...held].filter((rel) => !buildExecutables.has(rel)).map((rel) => rel + ' is executable in the package and not in the build folder'),
+  ];
+  return result(`the ${buildExecutables.size} executable files of the build folder are the executable files of the package, and no other`, problems);
+}
+
 /** The layout's requirements: every required file is a plain file below the install folder, and the programs are executable by all. */
 function layoutRequirements(entries, expected) {
   const byName = new Map(entries.map((entry) => [entry.name, entry]));
@@ -389,6 +402,7 @@ export function checkDeb(raw, expected) {
     ...menuRequirements(entries, raw.files),
     appArmorRequirement(raw.files, expected),
     linkRequirement(entries, { buildLinks: raw.buildLinks, toolNames: raw.toolNames, keyOfTools: expected.keyOfTools }),
+    executableRequirement(entries, raw.buildExecutables),
     ...layoutRequirements(entries, expected),
   ];
 }
@@ -415,6 +429,21 @@ function defaultExec(file, args) {
 /** The links of a folder: Map from the path below it (with `/`) to the text each link holds. */
 export function collectLinks(folder, { find = findLinks, readlink = (file) => readlinkSync(file, 'utf8') } = {}) {
   return new Map(find(folder).map((link) => [path.relative(folder, link).split(path.sep).join('/'), readlink(link)]));
+}
+
+/** The executable regular files of a folder: a Set of their paths below it (with `/`); a file is executable when its owner may run it. Links are not followed and not counted. */
+export function collectExecutables(folder, { readdir = (dir) => readdirSync(dir), lstat = (file) => lstatSync(file) } = {}) {
+  const found = new Set();
+  const walk = (dir, prefix) => {
+    for (const name of readdir(dir)) {
+      const file = path.join(dir, name);
+      const stats = lstat(file);
+      if (stats.isDirectory()) walk(file, prefix + name + '/');
+      else if (stats.isFile() && (stats.mode & 0o100) !== 0) found.add(prefix + name);
+    }
+  };
+  walk(folder, '');
+  return found;
 }
 
 /** The names of the folders directly below `<unpacked>/resources/aim/tools/<key>`, none when there is no such folder. */
@@ -464,7 +493,7 @@ export function readDeb({ deb, unpacked, scratch, keyOfTools, exec = defaultExec
   mustRun(exec, DPKG_DEB, ['-e', deb, scratch]);
   const scripts = readScripts(scratch, fsOps);
   const files = new Map([MENU_ENTRY_PATH, APPARMOR_PROFILE_PATH].map((name) => [name, readEntry(exec, deb, name)]).filter(([, bytes]) => bytes !== undefined));
-  return { control, contents, scripts, files, buildLinks: collectLinks(unpacked), toolNames: toolNamesOf(unpacked, keyOfTools) };
+  return { control, contents, scripts, files, buildLinks: collectLinks(unpacked), buildExecutables: collectExecutables(unpacked), toolNames: toolNamesOf(unpacked, keyOfTools) };
 }
 
 // ── The command ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

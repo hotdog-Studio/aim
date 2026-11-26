@@ -31,6 +31,7 @@ export function goodSteps() {
     ['zombie-preinst', ['', 0]],
     ['zombie-prerm', ['', 0]],
     ['zombie-end', ['ZOMBIE-NOW  none', 0]],
+    ['switch', [`uid=1000(${TEST_USER}) gid=1000(${TEST_USER}) groups=1000(${TEST_USER})`, 0]],
     ['standin', [`STANDIN ${PID}\nUid:\t1000\t1000\t1000\t1000\nState:\tS (sleeping)`, 0]],
     ['standin-install', [`dpkg: error processing archive /tmp/aim-deb/aim.deb (--install):\n new aim package pre-installation script subprocess returned error exit status 1\n${refusalSentence(TEST_USER)}\nE: Sub-process /usr/bin/dpkg returned an error code (1)`, 100]],
     ['standin-install-state', [`ALIVE ${PID}\nState:\tS (sleeping)\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSTATE install ok installed|${VERSION}\nLINK /opt/AIM/aim`, 0]],
