@@ -331,3 +331,48 @@ describe('smoke mode: a launch that cannot go on says why, once, before it ends'
     expect(run.events.map((event) => event.split(':')[0])).toEqual(['box', 'exit']);
   });
 });
+
+describe('a --quit launch whose wait itself fails (the last way it answers 1 at once)', () => {
+  const failing = (smoke: boolean, how: 'rejects' | 'throws') =>
+    setup({
+      input: { ...WIN, argv: QUIT_ARGV },
+      smoke,
+      waitForQuit:
+        how === 'rejects'
+          ? () => Promise.reject(new Error('the lock could not be asked'))
+          : () => {
+              throw new Error('the lock could not be asked');
+            },
+    });
+
+  it.each(['rejects', 'throws'] as const)('smoke mode on, the wait %s: the line says why, then the exit 1; nothing is shown', async (how) => {
+    const t = failing(true, how);
+    enter(t.deps);
+    await t.settle();
+    expect(t.events.slice(-2)).toEqual(['smoke:quit:the wait for a running AIM failed: the lock could not be asked', 'exit:1']);
+    expect(t.deps.showError).not.toHaveBeenCalled();
+    expect(t.deps.smokeFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it('smoke mode off: exit 1 and nothing said, as before', async () => {
+    const t = failing(false, 'rejects');
+    enter(t.deps);
+    await t.settle();
+    expect(t.events.at(-1)).toBe('exit:1');
+    expect(t.events.filter((event) => event.startsWith('smoke:') || event.startsWith('box:'))).toEqual([]);
+  });
+
+  it('a line that cannot be written never stops the exit 1', async () => {
+    const t = setup({ input: { ...WIN, argv: QUIT_ARGV }, smoke: true, smokeThrows: true, waitForQuit: () => Promise.reject(new Error('x')) });
+    enter(t.deps);
+    await t.settle();
+    expect(t.events.at(-1)).toBe('exit:1');
+  });
+
+  it('a wait that answers 1 is the ordinary answer and says nothing', async () => {
+    const t = setup({ input: { ...WIN, argv: QUIT_ARGV }, smoke: true, waitForQuit: async () => 1 });
+    enter(t.deps);
+    await t.settle();
+    expect(t.deps.smokeFailed).not.toHaveBeenCalled();
+  });
+});
