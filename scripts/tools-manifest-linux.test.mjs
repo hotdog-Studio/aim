@@ -2,7 +2,7 @@
 // Node as a tar.gz on Linux, snapshot.debian.org as a host, and the pins of the .deb and the .bz2 against the Dockerfile. The rules are tried on a made-up
 // linux-x64 manifest (`sample`), so they hold whatever the real one says; scripts/tools-manifest.test.mjs pins the real entries. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { URL } from 'node:url';
@@ -284,10 +284,13 @@ describe('the Linux entries of the real manifest (every value read from the find
     assert.deepEqual(tools('linux-x64').hugin.provides, loadManifest().platforms['win32-x64'].tools.hugin.provides, 'the programs of the Windows Hugin');
   });
 
-  it('has a script beside tools:fetch that checks a fetched folder against the glibc floor, which no preflight, build or test runs', () => {
+  it('has a script beside tools:fetch that checks a fetched folder against the glibc floor, which the lane image\'s fetch step and the Linux mode of preflight:lane:native run (no package.json script names it but its own)', () => {
     const scripts = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts;
     assert.equal(scripts['tools:elf-needs'], 'node scripts/elf-needs.mjs');
     for (const [name, line] of Object.entries(scripts)) assert.ok(name === 'tools:elf-needs' || !line.includes('elf-needs'), `${name} runs the floor check`);
+    const runners = readdirSync(path.join(ROOT, 'scripts')).filter((file) => file.endsWith('.mjs') && !file.endsWith('.test.mjs') && readFileSync(path.join(ROOT, 'scripts', file), 'utf8').includes("'elf-needs.mjs'") && file !== 'elf-needs.mjs');
+    assert.deepEqual(runners, ['preflight-lane-native.mjs'], 'the Linux mode (step 0) runs it by file name; the image\'s step is a line of the Dockerfile text in lane-image.mjs');
+    assert.match(readFileSync(path.join(ROOT, 'scripts', 'lane-image.mjs'), 'utf8'), /node \/w\/scripts\/elf-needs\.mjs "\$dir"/);
   });
 
   it('lists only the snapshot binfiles page as the source of the Hugin set (the current index is no source for a pin that holds debian-security files), and says which values it derived and that two licence texts are not carried', () => {

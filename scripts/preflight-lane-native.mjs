@@ -1,9 +1,18 @@
 #!/usr/bin/env node
 // The native real-tool gate (Task 197, design 7, D66, D68): the worker's real-tool suites (scripts/lane-suites.mjs, the same list Jenkins'
 // "Run Real-Tool Tests" stage and `preflight:lane` run in the Linux lane image) run on THIS Windows machine, against the tools `corepack pnpm tools:fetch` put in
-// vendor/tools (D75; the table is docs/deploy.md, "Tools on Windows"), or that are already in AIM's tools folder or on PATH. It is part of `preflight` on Windows and does nothing elsewhere:
+// vendor/tools (D75; the table is docs/deploy.md, "Tools on Windows"), or that are already in AIM's tools folder or on PATH. It is part of `preflight` on Windows:
 //
 //   corepack pnpm preflight:lane:native
+//
+// It has a Linux mode too (Task 230d, design 6.10), which is the SECOND pass of the Docker lane (scripts/lane-run.mjs): the same suites on the tools `tools:fetch` put in the lane image
+// (/opt/aim-tools/linux-<arch>), named by AIM_BUNDLED_TOOLS_DIR. Its steps, each failing the mode at once:
+//   0. the floor: scripts/elf-needs.mjs over the folder (no program asks more of the system than glibc 2.36);
+//   1. every program the manifest carries for this machine is found by the worker's resolver INSIDE the folder with PATH empty for the question, and answers its pinned version
+//      (scripts/assert-lane-tools.mjs, `checkToolsInBundle`); heif-enc, the ASC MHL tools and the Immich CLI, which the lane makes or installs itself, are the machine's and said to be;
+//   2. the suites run with AIM_REAL_TOOL_LANE=1 and the folder set, so a lane suite starts the fetched copies, and the report goes to `REPORT_BUNDLED`, apart from the first pass's,
+//      judged by scripts/junit-skips.mjs --lane (no Windows allowance: a suite that skips for a missing program fails the mode).
+// Elsewhere (macOS) it does nothing.
 //
 // What makes it a gate and not a skip, as the Linux lane is (R534):
 //   0. what the bundled programs need is read first (scripts/pe-needs.mjs, `corepack pnpm tools:pe-needs`): a program whose DLLs are neither beside it nor
@@ -26,25 +35,42 @@ import { mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { checkToolsOnHost, hostDeps, pinsOf, printLines } from './assert-lane-tools.mjs';
+import { bundleDeps, checkToolsInBundle, checkToolsOnHost, hostDeps, pinsOf, printLines } from './assert-lane-tools.mjs';
 import { groupOfTool, probesForHost, WINDOWS_TOOLS_HEADING, windowsDocsLine } from './lane-tools.mjs';
 import { LANE_HOOK_TIMEOUT_MS, LANE_RUN_ENV, LANE_SUITES } from './lane-suites.mjs';
 
 // An upper-case drive letter: vitest names its projects' files by the path it was started from, and the repo's own scripts are run from one.
 const ROOT = path.join(import.meta.dirname, '..').replace(/^[a-z]:/, (drive) => drive.toUpperCase());
 
-/** The report, relative to the repo root (the Linux lane's is results/vitest-lane/test-results.xml). */
+/** The report, relative to the repo root (the Linux lane's first pass writes results/vitest-lane/test-results.xml). */
 export const REPORT = 'results/vitest-lane-native/test-results.xml';
+
+/** The report of the Linux mode (the Docker lane's second pass), apart from the first pass's and the Windows one. */
+export const REPORT_BUNDLED = 'results/vitest-lane-bundled/test-results.xml';
 
 /** The junit-skips option that lets the Hugin suites skip (scripts/lane-suites.mjs, HUGIN_SUITES). */
 export const HUGIN_ALLOWANCE = '--allow=windows-no-hugin';
 
 /**
- * The arguments of `vitest` for the lane `suites`: the worker project only, a suite list that matches nothing is an error, a JUnit report at REPORT (the command line's path wins
- * over vitest.config.ts's, with CI set or not) and the lane's hook time-out (LANE_HOOK_TIMEOUT_MS: a hook here builds fixtures with real programs).
+ * The arguments of `vitest` for the lane `suites`: the worker project only, a suite list that matches nothing is an error, a JUnit report at `report` (the command line's path wins
+ * over vitest.config.ts's, with CI set or not; REPORT on Windows, REPORT_BUNDLED in the Linux mode) and the lane's hook time-out (LANE_HOOK_TIMEOUT_MS: a hook here builds fixtures
+ * with real programs), the same for both modes.
  */
-export function vitestArgs(suites) {
-  return ['run', '--project', 'worker', ...suites, '--passWithNoTests=false', '--reporter=default', '--reporter=junit', `--outputFile.junit=${REPORT}`, `--hookTimeout=${LANE_HOOK_TIMEOUT_MS}`];
+export function vitestArgs(suites, report = REPORT) {
+  return ['run', '--project', 'worker', ...suites, '--passWithNoTests=false', '--reporter=default', '--reporter=junit', `--outputFile.junit=${report}`, `--hookTimeout=${LANE_HOOK_TIMEOUT_MS}`];
+}
+
+/**
+ * The one message for the programs that are not ready in the bundled folder of the Linux mode (`bad`: checkToolsInBundle results that are not ok, `total`: how many were asked):
+ * each with what was found.
+ */
+export function bundleProblemsMessage(bad, folder, total) {
+  return [
+    `preflight:lane:native: ${bad.length} of ${total} tools are not ready (${bad.map((r) => r.name).join(', ')}) in the bundled folder ${folder}.`,
+    `Fetch the manifest's tools there with: corepack pnpm tools:fetch --to=${folder}   (the lane image does it when it is built), then run this again:`,
+    ...bad.map(({ name, problem }) => `  ${name}: ${problem}`),
+    'No suite was run: the native gate never skips a missing tool, it fails.',
+  ].join('\n');
 }
 
 /**
@@ -68,15 +94,52 @@ export function missingToolsMessage(bad, deployText, total) {
 
 /**
  * The stage. `deps`: `platform`, `deployText`, `suites`; `checkTools()` resolving with `{ results, where }`; `removeReport(file)`;
- * `checkNeeds()` resolving with the exit code of `tools:pe-needs` (it prints its own lines), `runVitest(args, env)` (`env`: what the run adds to its environment, `LANE_RUN_ENV`) and `checkReport(file, extraArgs)` resolving with exit codes; `reportExists(file)`; `log(line)` and `err(line)`. Resolves with
- * the exit code.
+ * `checkNeeds()` resolving with the exit code of `tools:pe-needs` (it prints its own lines), `runVitest(args, env)` (`env`: what the run adds to its environment, `LANE_RUN_ENV`) and `checkReport(file, extraArgs)` resolving with exit codes; `reportExists(file)`; `log(line)` and `err(line)`.
+ * On Linux also `bundledDir` (AIM_BUNDLED_TOOLS_DIR, or undefined) and `checkFloor(dir)` (the exit code of `elf-needs`); there `checkNeeds` is not asked. Resolves with the exit code.
  */
-export async function runNativeLane(deps) {
-  const { log, err } = deps;
+export function runNativeLane(deps) {
+  if (deps.platform === 'linux') return runBundledLane(deps);
   if (deps.platform !== 'win32') {
-    log('preflight:lane:native: not Windows, nothing to do (the real-tool lane of the Linux image is `corepack pnpm preflight:lane`)');
-    return 0;
+    deps.log('preflight:lane:native: neither Windows nor Linux, nothing to do (the real-tool lane of the Linux image is `corepack pnpm preflight:lane`)');
+    return Promise.resolve(0);
   }
+  return runWindowsLane(deps);
+}
+
+/**
+ * The Linux mode (the Docker lane's second pass, design 6.10): the floor, the programs found inside the bundled folder with PATH empty, then the suites on the fetched copies. See the
+ * top of this file for the three steps; each one that fails ends the mode with exit 1 and says what is wrong.
+ */
+async function runBundledLane(deps) {
+  const { log, err } = deps;
+  const folder = deps.bundledDir;
+  const fail = (message) => {
+    err(message);
+    log('preflight:lane:native FAILED with exit 1');
+    return 1;
+  };
+  if (folder === undefined || folder === '') {
+    return fail('preflight:lane:native on Linux runs against a bundled folder: AIM_BUNDLED_TOOLS_DIR names the folder of fetched tools (the lane image keeps it in /opt/aim-tools/linux-<arch>) and it is not set.');
+  }
+  if ((await deps.checkFloor(folder)) !== 0) {
+    return fail(`preflight:lane:native: a fetched program asks more of the system than the Linux floor (glibc 2.36): corepack pnpm tools:elf-needs ${folder} says which, and what it asks. The suites were not run.`);
+  }
+  const { results, where } = await deps.checkTools();
+  const bad = results.filter((r) => !r.ok);
+  printLines(results.filter((r) => r.ok), where); // what is wrong is in the one message below, not twice
+  if (bad.length > 0) return fail(bundleProblemsMessage(bad, folder, results.length));
+  await deps.removeReport(REPORT_BUNDLED);
+  const vitest = await deps.runVitest(vitestArgs(deps.suites, REPORT_BUNDLED), { ...LANE_RUN_ENV, AIM_BUNDLED_TOOLS_DIR: folder });
+  if (!(await deps.reportExists(REPORT_BUNDLED))) return fail(`preflight:lane:native: vitest ended ${vitest} and wrote no JUnit report (${REPORT_BUNDLED})`);
+  const skips = await deps.checkReport(REPORT_BUNDLED, []);
+  const code = vitest === 0 && skips === 0 ? 0 : 1;
+  log(code === 0 ? 'preflight:lane:native PASSED' : `preflight:lane:native FAILED with exit ${code} (vitest ${vitest}, report check ${skips})`);
+  return code;
+}
+
+/** The Windows mode (Task 197): the program imports, the tools, then the suites and the report. */
+async function runWindowsLane(deps) {
+  const { log, err } = deps;
   if ((await deps.checkNeeds()) !== 0) {
     err('preflight:lane:native: a bundled program would start only on a PC that happens to have the DLLs named above (corepack pnpm tools:pe-needs says which, from the import tables of the fetched programs; the one command for each tool is in the lines above). Run it, then run this again.');
     log('preflight:lane:native FAILED with exit 1');
@@ -122,16 +185,21 @@ async function main() {
   await mkdir(path.join(ROOT, 'results'), { recursive: true });
   const dockerfile = await readFile(path.join(ROOT, 'Dockerfile'), 'utf8');
   const requirements = await readFile(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8');
+  const linux = process.platform === 'linux';
+  const bundledDir = process.env.AIM_BUNDLED_TOOLS_DIR === undefined || process.env.AIM_BUNDLED_TOOLS_DIR === '' ? undefined : path.resolve(process.env.AIM_BUNDLED_TOOLS_DIR);
+  const pins = pinsOf(dockerfile, requirements);
   return runNativeLane({
     platform: process.platform,
+    bundledDir,
     deployText: await readFile(path.join(ROOT, 'docs', 'deploy.md'), 'utf8'),
     suites: LANE_SUITES,
     checkNeeds: () => runHere(process.execPath, [path.join(ROOT, 'scripts', 'pe-needs.mjs')]),
-    checkTools: async () => checkToolsOnHost(probesForHost(pinsOf(dockerfile, requirements), process.platform), await hostDeps()),
+    checkFloor: (folder) => runHere(process.execPath, [path.join(ROOT, 'scripts', 'elf-needs.mjs'), folder]),
+    checkTools: async () => (linux ? checkToolsInBundle(probesForHost(pins, process.platform), await bundleDeps(bundledDir)) : checkToolsOnHost(probesForHost(pins, process.platform), await hostDeps())),
     removeReport: (file) => rm(path.join(ROOT, file), { force: true }),
     runVitest: (args, env) => runHere(process.execPath, [path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs'), ...args], env),
     reportExists: (file) => Promise.resolve(existsSync(path.join(ROOT, file))),
-    checkReport: (file, extra) => runHere(process.execPath, [path.join(ROOT, 'scripts', 'junit-skips.mjs'), '--lane', '--allow=windows', ...extra, path.join(ROOT, file)]),
+    checkReport: (file, extra) => runHere(process.execPath, [path.join(ROOT, 'scripts', 'junit-skips.mjs'), '--lane', ...(linux ? [] : ['--allow=windows']), ...extra, path.join(ROOT, file)]),
     log: (line) => console.log(line),
     err: (line) => console.error(line),
   });

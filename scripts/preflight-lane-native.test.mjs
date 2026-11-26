@@ -12,11 +12,11 @@ import process from 'node:process';
 import console from 'node:console';
 import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { checkTools, checkToolsOnHost, hostDeps, PROBE_TIMEOUT_MS, pinsOf, probeRunner, report } from './assert-lane-tools.mjs';
+import { bundledProgramNames, checkTools, checkToolsInBundle, checkToolsOnHost, hostDeps, PROBE_TIMEOUT_MS, pinsOf, probeRunner, report } from './assert-lane-tools.mjs';
 import { probesFor, probesForHost, WINDOWS_TOOL_GROUPS } from './lane-tools.mjs';
 import { LANE_HOOK_TIMEOUT_MS, LANE_RUN_ENV, LANE_SUITES } from './lane-suites.mjs';
-import { unavailableOnHost } from './tools-manifest.mjs';
-import { missingToolsMessage, REPORT, runNativeLane, vitestArgs } from './preflight-lane-native.mjs';
+import { loadManifest, toolsOf, unavailableOnHost } from './tools-manifest.mjs';
+import { bundleProblemsMessage, missingToolsMessage, REPORT, REPORT_BUNDLED, runNativeLane, vitestArgs } from './preflight-lane-native.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const { createToolResolver } = await import(pathToFileURL(path.join(ROOT, 'apps', 'worker', 'src', 'tools.ts')).href);
@@ -92,13 +92,11 @@ describe('the stage (a fake world)', () => {
     };
   }
 
-  it('is not a stage off Windows: it says so, starts nothing and passes', async () => {
-    for (const platform of ['linux', 'darwin']) {
-      const w = world({ platform });
-      assert.equal(await runNativeLane(w.deps), 0);
-      assert.deepEqual(w.calls, []);
-      assert.match(w.out.join('\n'), /not Windows/);
-    }
+  it('is not a stage on a system that is neither Windows nor Linux: it says so, starts nothing and passes', async () => {
+    const w = world({ platform: 'darwin' });
+    assert.equal(await runNativeLane(w.deps), 0);
+    assert.deepEqual(w.calls, []);
+    assert.match(w.out.join('\n'), /neither Windows nor Linux/);
   });
 
   it('asks what the programs need first (tools:pe-needs), then the tools, then removes the old report, runs every lane suite on the host, then judges the report with the Windows list', async () => {
@@ -198,6 +196,259 @@ describe('the stage (a fake world)', () => {
     assert.ok(w.calls.includes('remove'));
     assert.ok(!w.calls.some((c) => Array.isArray(c) && c[0] === 'check'));
     assert.match(w.errs.join('\n'), /no JUnit report/);
+  });
+});
+
+describe('the Linux mode: the fetched tools in a bundled folder (a fake world; design 6.10)', () => {
+  const DIR = '/opt/aim-tools/linux-x64';
+  const GOOD = probesFor(PINS).map(({ name }) => ({ name, ok: true, problem: undefined, source: bundledProgramNames(loadManifest(), 'linux-x64').has(name) ? 'bundled' : 'machine' }));
+
+  function world({ bundledDir = DIR, results = GOOD, floor = 0, vitest = 0, check = 0, report = true } = {}) {
+    const calls = [];
+    const out = [];
+    const errs = [];
+    return {
+      calls,
+      out,
+      errs,
+      deps: {
+        platform: 'linux',
+        bundledDir,
+        deployText,
+        suites: LANE_SUITES,
+        checkNeeds: async () => {
+          calls.push('pe-needs');
+          return 0;
+        },
+        checkFloor: async (dir) => {
+          calls.push(['floor', dir]);
+          return floor;
+        },
+        checkTools: async () => {
+          calls.push('tools');
+          return { results, where: new Map(results.map((r) => [r.name, `${DIR}/${r.name}`])) };
+        },
+        removeReport: async (file) => void calls.push(['remove', file]),
+        runVitest: async (args, env) => {
+          calls.push(['vitest', args, env]);
+          return vitest;
+        },
+        reportExists: async () => report,
+        checkReport: async (file, extra) => {
+          calls.push(['check', file, extra]);
+          return check;
+        },
+        log: (line) => out.push(line),
+        err: (line) => errs.push(line),
+      },
+    };
+  }
+
+  it('runs the floor check first (step 0), then the tools in the folder (step 1), then the suites with the lane environment and the folder (step 2), then judges the report with the lane\'s own list, and never asks pe-needs', async () => {
+    const w = world();
+    assert.equal(await runNativeLane(w.deps), 0);
+    assert.deepEqual(w.calls[0], ['floor', DIR]);
+    assert.equal(w.calls[1], 'tools');
+    assert.deepEqual(w.calls[2], ['remove', REPORT_BUNDLED]);
+    const [kind, args, env] = w.calls[3];
+    assert.equal(kind, 'vitest');
+    assert.deepEqual(args, vitestArgs(LANE_SUITES, REPORT_BUNDLED));
+    assert.deepEqual(env, { ...LANE_RUN_ENV, AIM_BUNDLED_TOOLS_DIR: DIR }, 'the suites run on the fetched copies: the lane run and the folder');
+    assert.deepEqual(w.calls[4], ['check', REPORT_BUNDLED, []], 'no --allow=windows, no Hugin allowance: nothing may skip on Linux but the lane\'s own list');
+    assert.ok(!w.calls.includes('pe-needs'));
+    assert.equal(w.errs.length, 0);
+    assert.match(w.out.join('\n'), /preflight:lane:native PASSED/);
+  });
+
+  it('keeps its report apart from the Windows one and from the Docker lane\'s own first pass', () => {
+    assert.equal(REPORT_BUNDLED, 'results/vitest-lane-bundled/test-results.xml');
+    assert.notEqual(REPORT_BUNDLED, REPORT);
+    assert.ok(vitestArgs(['a.test.ts'], REPORT_BUNDLED).includes(`--outputFile.junit=${REPORT_BUNDLED}`));
+    assert.ok(vitestArgs(['a.test.ts']).includes(`--outputFile.junit=${REPORT}`), 'the Windows mode\'s report is as it was');
+    for (const report of [REPORT, REPORT_BUNDLED]) {
+      assert.ok(vitestArgs(['a.test.ts'], report).includes(`--hookTimeout=${LANE_HOOK_TIMEOUT_MS}`), `the hook bound is on the run that reports to ${report}`);
+    }
+  });
+
+  it('says what the folder is for when AIM_BUNDLED_TOOLS_DIR is not set (or is empty), and starts nothing', async () => {
+    for (const bundledDir of [undefined, '']) {
+      const w = world();
+      w.deps.bundledDir = bundledDir;
+      assert.equal(await runNativeLane(w.deps), 1);
+      assert.deepEqual(w.calls, []);
+      assert.match(w.errs.join('\n'), /AIM_BUNDLED_TOOLS_DIR names the folder of fetched tools/);
+      assert.match(w.out.join('\n'), /preflight:lane:native FAILED with exit 1/);
+    }
+  });
+
+  it('stops at the floor: a program that asks more of the system than glibc 2.36 fails the mode before any tool is asked', async () => {
+    const w = world({ floor: 1 });
+    assert.equal(await runNativeLane(w.deps), 1);
+    assert.deepEqual(w.calls, [['floor', DIR]]);
+    assert.match(w.errs.join('\n'), /asks more of the system than the Linux floor/);
+    assert.match(w.errs.join('\n'), /corepack pnpm tools:elf-needs/);
+  });
+
+  it('stops at once with ONE message naming every program that is not found in the folder, resolves outside it or answers wrongly, and runs no suite', async () => {
+    const bad = [
+      { name: 'ffmpeg', ok: false, problem: 'not found or cannot start (ENOENT)', source: 'bundled' },
+      { name: 'rclone', ok: false, problem: `resolved to /usr/bin/rclone, outside ${DIR}`, source: 'bundled' },
+      { name: 'heif-enc', ok: false, problem: 'not found in the tools folder, the bundled tools or on PATH (run corepack pnpm tools:fetch)', source: 'machine' },
+    ];
+    const w = world({ results: [...GOOD.filter((r) => !['ffmpeg', 'rclone', 'heif-enc'].includes(r.name)), ...bad] });
+    assert.equal(await runNativeLane(w.deps), 1);
+    assert.deepEqual(w.calls, [['floor', DIR], 'tools']);
+    assert.equal(w.errs.length, 1, 'one message, not one per tool');
+    const message = w.errs[0];
+    for (const one of bad) assert.ok(message.includes(one.name), `${one.name} is not named`);
+    assert.match(message, /3 of 18 tools are not ready/);
+    assert.ok(message.includes(DIR));
+    assert.match(message, /No suite was run/);
+    assert.ok(!message.includes('restic'), 'a tool that answers is not in the message');
+    assert.match(w.out.join('\n'), /preflight:lane:native FAILED with exit 1/);
+  });
+
+  it('says for each tool that answers whether it is the bundled copy or the machine\'s (the programs the manifest does not carry for this key)', async () => {
+    const lines = [];
+    const log = console.log;
+    console.log = (line) => lines.push(line);
+    try {
+      await runNativeLane(world().deps);
+    } finally {
+      console.log = log;
+    }
+    assert.ok(lines.some((l) => /^ok {7}ffmpeg {2}\/opt\/aim-tools\/linux-x64\/ffmpeg$/.test(l)), lines.join('\n'));
+    assert.ok(lines.some((l) => /^ok {7}heif-enc .*the machine's/.test(l)), lines.join('\n'));
+    for (const name of ['immich', 'ascmhl', 'ascmhl-debug']) assert.ok(lines.some((l) => l.startsWith(`ok       ${name} `) && l.includes("the machine's")), name);
+  });
+
+  it('fails when vitest fails (and judges the report all the same), when the report check fails a green vitest, and when no report was written', async () => {
+    const red = world({ vitest: 1 });
+    assert.equal(await runNativeLane(red.deps), 1);
+    assert.deepEqual(red.calls.at(-1), ['check', REPORT_BUNDLED, []]);
+    assert.match(red.out.join('\n'), /preflight:lane:native FAILED with exit 1 \(vitest 1, report check 0\)/);
+    const skips = world({ check: 1 });
+    assert.equal(await runNativeLane(skips.deps), 1);
+    assert.match(skips.out.join('\n'), /\(vitest 0, report check 1\)/);
+    const none = world({ report: false });
+    assert.equal(await runNativeLane(none.deps), 1);
+    assert.ok(!none.calls.some((c) => Array.isArray(c) && c[0] === 'check'));
+    assert.match(none.errs.join('\n'), /no JUnit report/);
+  });
+
+  it('words what is wrong with a program the way a person can act on: the folder, and what to run', () => {
+    const message = bundleProblemsMessage([{ name: 'pto_gen', problem: 'not found' }], DIR, 18);
+    assert.match(message, /1 of 18 tools are not ready \(pto_gen\)/);
+    assert.match(message, /pto_gen: not found/);
+    assert.match(message, /corepack pnpm tools:fetch --to=/);
+    assert.match(message, /\/opt\/aim-tools\/linux-x64/);
+  });
+});
+
+describe('the tools check in a bundled folder, with PATH empty for the question (stand-in programs, the worker\'s own resolver)', () => {
+  let root;
+  before(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'aim-lane-bundle-'));
+  });
+  after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const manifest = loadManifest();
+  const provided = bundledProgramNames(manifest, 'linux-x64');
+  const probes = probesFor(PINS);
+  const resolverIn = (dir) => createToolResolver({ platform: 'linux', env: { PATH: '' }, toolsDir: undefined, bundledDir: () => dir });
+
+  /** A stand-in file for each program the manifest carries, laid out like the fetched tools (a folder per tool, the set's programs in usr/bin), and a marker for the set. */
+  async function fetched(name, leave = []) {
+    const dir = path.join(root, name);
+    for (const [tool, entry] of Object.entries(toolsOf(manifest, 'linux-x64'))) {
+      const where = entry.run === undefined ? path.join(dir, tool, 'bin') : path.join(dir, tool, ...entry.run.path[0].split('/'));
+      await mkdir(where, { recursive: true });
+      for (const program of entry.provides.filter((p) => !leave.includes(p))) {
+        await writeFile(path.join(where, program), '');
+        await chmod(path.join(where, program), 0o755);
+      }
+      if (entry.run !== undefined) await writeFile(path.join(dir, tool, '.aim-tool.json'), JSON.stringify({ schema: 1, tool, kind: 'deb-set', run: entry.run }));
+    }
+    return dir;
+  }
+
+  /** The answers of a healthy machine, by the program's name, and a record of what was asked. */
+  function answering(asked) {
+    return (file, args, env) => {
+      asked.push({ file, args, env });
+      return { status: 0, stdout: HEALTHY[path.basename(file)] ?? '', stderr: '' };
+    };
+  }
+
+  const deps = (dir, asked, over = {}) => ({
+    folder: dir,
+    provided,
+    resolveBundled: resolverIn(dir).resolve,
+    resolveMachine: async (name) => (name === 'heif-enc' || name === 'immich' || name.startsWith('ascmhl') ? { name, path: `/usr/bin/${name}`, via: 'path', runnable: true } : undefined),
+    cliCommandFor,
+    runSync: answering(asked),
+    ...over,
+  });
+
+  it('knows which programs the manifest carries for a Linux key: the 14 of its tools, and not the four the lane makes or installs itself', () => {
+    assert.deepEqual([...provided].toSorted((a, b) => a.localeCompare(b)), ['align_image_stack', 'autooptimiser', 'cpclean', 'cpfind', 'dnglab', 'enblend', 'enfuse', 'ffmpeg', 'ffprobe', 'hugin_executor', 'pano_modify', 'pto_gen', 'rclone', 'restic'].toSorted((a, b) => a.localeCompare(b)));
+    for (const name of ['heif-enc', 'ascmhl', 'ascmhl-debug', 'immich']) assert.equal(provided.has(name), false, name);
+    for (const key of ['linux-x64', 'linux-arm64']) {
+      for (const program of bundledProgramNames(manifest, key)) assert.ok(probes.some((p) => p.cmd === program), `the manifest carries ${program} for ${key} and no probe asks for it`);
+    }
+  });
+
+  it('finds every program the manifest carries inside the folder with PATH empty, answers each one\'s version, and says the others are the machine\'s', async () => {
+    const dir = await fetched('all');
+    const asked = [];
+    const { results, where } = await checkToolsInBundle(probes, deps(dir, asked));
+    assert.deepEqual(results.filter((r) => !r.ok), []);
+    assert.equal(results.length, probes.length);
+    for (const r of results) assert.equal(r.source, provided.has(r.name) ? 'bundled' : 'machine', r.name);
+    for (const name of provided) assert.ok(where.get(name).startsWith(dir), `${name} was found at ${where.get(name)}`);
+    assert.equal(where.get('heif-enc'), '/usr/bin/heif-enc');
+    for (const { file } of asked) assert.ok(path.isAbsolute(file));
+  });
+
+  it('runs a set\'s program with the set\'s own library and program folders (the run settings of its marker), and another tool\'s with none', async () => {
+    const dir = await fetched('run');
+    const asked = [];
+    const seen = [];
+    const envFor = (tool) => {
+      seen.push([tool.name, tool.run]);
+      return tool.run === undefined ? undefined : { LD_LIBRARY_PATH: tool.run.libraryPath.join(':') };
+    };
+    await checkToolsInBundle(probes, deps(dir, asked, { envFor }));
+    const huginRun = seen.find(([name]) => name === 'pto_gen')[1];
+    assert.deepEqual(huginRun.path, [path.join(dir, 'hugin', 'usr', 'bin')]);
+    assert.equal(seen.find(([name]) => name === 'ffmpeg')[1], undefined);
+    assert.equal(asked.find(({ file }) => path.basename(file) === 'pto_gen').env.LD_LIBRARY_PATH.includes(path.join(dir, 'hugin', 'usr', 'lib')), true);
+    assert.equal(asked.find(({ file }) => path.basename(file) === 'ffmpeg').env, undefined);
+  });
+
+  it('fails a program the manifest carries that is not in the folder, though the machine has it on PATH: the question is asked with PATH empty', async () => {
+    const dir = await fetched('lacks', ['ffprobe', 'enblend']);
+    const { results } = await checkToolsInBundle(probes, deps(dir, [], { resolveMachine: async (name) => ({ name, path: `/usr/bin/${name}`, via: 'path', runnable: true }) }));
+    const bad = results.filter((r) => !r.ok);
+    assert.deepEqual(bad.map((r) => r.name), ['ffprobe', 'enblend']);
+    for (const r of bad) assert.match(r.problem, new RegExp(`not found in ${dir.replaceAll('\\', '\\\\')}.*PATH empty`));
+  });
+
+  it('fails a program that resolves outside the folder (a tools folder or a bundled copy of another place won the search)', async () => {
+    const dir = await fetched('outside');
+    const real = resolverIn(dir).resolve;
+    const { results } = await checkToolsInBundle(probes, deps(dir, [], { resolveBundled: async (name) => (name === 'rclone' ? { name, path: '/usr/local/bin/rclone', via: 'path', runnable: true } : real(name)) }));
+    const bad = results.filter((r) => !r.ok);
+    assert.deepEqual(bad.map((r) => r.name), ['rclone']);
+    assert.match(bad[0].problem, /resolved to \/usr\/local\/bin\/rclone, outside /);
+  });
+
+  it('holds a bundled program to its pin: the wrong release is a problem even though it is in the folder', async () => {
+    const dir = await fetched('pin');
+    const { results } = await checkToolsInBundle(probes, deps(dir, [], { runSync: (file, args) => (path.basename(file) === 'restic' ? { status: 0, stdout: 'restic 0.1.0 compiled', stderr: '' } : answering([])(file, args)) }));
+    assert.deepEqual(results.filter((r) => !r.ok).map((r) => r.name), ['restic']);
   });
 });
 
@@ -430,14 +681,15 @@ describe('what the stage does not touch', () => {
     assert.equal(steps[at - 1], 'corepack pnpm preflight:native');
   });
 
-  it('leaves the Linux lane exactly as it was: no host mode in the container script, nothing of the stage in preflight:linux or the lane runner', async () => {
+  it('keeps the Docker lane\'s first pass as it was (the image\'s own tools, found on PATH: no host mode, no Windows allowance) and never names the Windows allowance in the lane scripts', async () => {
     const { inContainer } = await import('./lane-run.mjs');
     const script = inContainer();
-    assert.ok(script.split('\n').includes('node scripts/assert-lane-tools.mjs || exit 1'));
+    const lines = script.split('\n');
+    assert.ok(lines.includes('node scripts/assert-lane-tools.mjs || exit 1'), 'the first pass asks the image\'s own tools on PATH');
     assert.ok(!script.includes('--host') && !script.includes('--allow'));
-    for (const file of ['preflight-linux.mjs', 'preflight-lane.mjs', 'lane-run.mjs', 'lane-image.mjs']) {
+    for (const file of ['preflight-lane.mjs', 'lane-image.mjs']) {
       const text = await readFile(path.join(ROOT, 'scripts', file), 'utf8');
-      assert.ok(!text.includes('lane-native') && !text.includes('--allow=windows'), `${file} mentions the native stage`);
+      assert.ok(!text.includes('--allow=windows'), `${file} names the Windows allowance`);
     }
     const pkg = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'));
     assert.equal(pkg.scripts['preflight:lane'], 'node scripts/preflight-lane.mjs');
