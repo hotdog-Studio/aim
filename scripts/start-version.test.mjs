@@ -115,15 +115,15 @@ describe('childEnv carries the folder version to the worker and the web', () => 
 // Writes what each child was given to `<marker>.env` (JSON of its APP_VERSION, `null` for none) and appends it to `<marker>.log`, one line per start.
 const WORKER = `
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-const [marker, waitFor, starts = '1'] = process.argv.slice(2);
+const [marker, waitFor, starts = '1', code = '0'] = process.argv.slice(2);
 const mine = JSON.stringify(process.env.APP_VERSION ?? null);
 writeFileSync(marker + '.env', mine);
 const lines = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\\n').length : 0);
-// The worker ends the run once the web has been started as often as the test wants: the supervisor then stops the rest.
+// The worker ends the run once the web has been started as often as the test wants, with the code it was given: the supervisor then stops the rest and ends with that code.
 const timer = setInterval(() => {
   if (lines(waitFor + '.log') >= Number(starts)) {
     clearInterval(timer);
-    process.exit(0);
+    process.exit(Number(code));
   }
 }, 20);
 `;
@@ -142,6 +142,9 @@ if (rewrite !== '' && starts === 1) {
 }
 setInterval(() => existsSync(dirname(marker)) || process.exit(0), 50);
 `;
+
+/** The code the worker stand-in ends with: the supervisor ends with the worker's code on both platforms (a worker that ends on its own with 0 is answered differently on each). */
+const WORKER_CODE = 37;
 
 let dir;
 let folder;
@@ -169,7 +172,7 @@ afterEach(async () => {
 
 /** Runs the COPY of start.mjs (so that `import.meta.dirname` is the built folder) with a worker and a web stand-in; resolves with its code, stderr and what the children saw. */
 async function runFolder({ inherited, webRewrites = false, webStarts = 1 } = {}) {
-  const worker = [process.execPath, join(dir, 'worker.mjs'), join(dir, 'w'), join(dir, 'web'), String(webStarts)];
+  const worker = [process.execPath, join(dir, 'worker.mjs'), join(dir, 'w'), join(dir, 'web'), String(webStarts), String(WORKER_CODE)];
   const web = [process.execPath, join(dir, 'web.mjs'), join(dir, 'web'), ...(webRewrites ? [join(folder, 'VERSION')] : [])];
   const env = { ...process.env, AIM_AUTH: '', AIM_START_KILL_AFTER_MS: '', AIM_START_WEB_BACKOFF_MS: '50', AIM_START_WEB_BACKOFF_MAX_MS: '50', AIM_CONFIG_DIR: join(dir, 'cfg'), AIM_START_CMDS: JSON.stringify([worker, web]) };
   delete env.APP_VERSION;
@@ -195,6 +198,7 @@ describe('the real supervisor in a built folder', () => {
   it('gives the worker and the web the folder version, over a different value of its own environment', { timeout: 30_000 }, async () => {
     versionFile('1.19.9\n');
     const ran = await runFolder({ inherited: '0.0.1' });
+    assert.equal(ran.code, WORKER_CODE, ran.stderr);
     assert.equal(ran.worker, '"1.19.9"', ran.stderr);
     assert.deepEqual(ran.webLines, ['"1.19.9"'], ran.stderr);
   });
@@ -202,17 +206,20 @@ describe('the real supervisor in a built folder', () => {
   it('gives it where the environment held none', { timeout: 30_000 }, async () => {
     versionFile('1.19.9\n');
     const ran = await runFolder();
+    assert.equal(ran.code, WORKER_CODE, ran.stderr);
     assert.deepEqual([ran.worker, ran.webLines], ['"1.19.9"', ['"1.19.9"']], ran.stderr);
   });
 
   it('passes the environment on as it is when the folder has no VERSION file, and says nothing about it', { timeout: 30_000 }, async () => {
     const ran = await runFolder({ inherited: '2.0.0' });
+    assert.equal(ran.code, WORKER_CODE, ran.stderr);
     assert.deepEqual([ran.worker, ran.webLines], ['"2.0.0"', ['"2.0.0"']], ran.stderr);
     assert.equal(ran.stderr.includes('VERSION'), false, ran.stderr);
   });
 
   it('leaves none as none when there is no file and no value', { timeout: 30_000 }, async () => {
     const ran = await runFolder();
+    assert.equal(ran.code, WORKER_CODE, ran.stderr);
     assert.deepEqual([ran.worker, ran.webLines], ['null', ['null']], ran.stderr);
   });
 
@@ -220,6 +227,7 @@ describe('the real supervisor in a built folder', () => {
     it(`says one line and leaves the environment alone when the file holds ${JSON.stringify(text)}`, { timeout: 30_000 }, async () => {
       versionFile(text);
       const ran = await runFolder({ inherited: '2.0.0' });
+      assert.equal(ran.code, WORKER_CODE, ran.stderr);
       assert.deepEqual([ran.worker, ran.webLines], ['"2.0.0"', ['"2.0.0"']], ran.stderr);
       const said = ran.stderr.split('\n').filter((line) => line.includes('VERSION file'));
       assert.equal(said.length, 1, ran.stderr);
@@ -230,7 +238,7 @@ describe('the real supervisor in a built folder', () => {
   it('says one line and goes on, the environment untouched, when VERSION is a folder and cannot be read', { timeout: 30_000 }, async () => {
     await mkdir(join(folder, 'VERSION'));
     const ran = await runFolder({ inherited: '2.0.0' });
-    assert.equal(ran.code, 0, ran.stderr);
+    assert.equal(ran.code, WORKER_CODE, ran.stderr);
     assert.deepEqual([ran.worker, ran.webLines], ['"2.0.0"', ['"2.0.0"']], ran.stderr);
     const said = ran.stderr.split('\n').filter((line) => line.includes('VERSION file'));
     assert.equal(said.length, 1, ran.stderr);
@@ -240,12 +248,14 @@ describe('the real supervisor in a built folder', () => {
   it('counts the first line only', { timeout: 30_000 }, async () => {
     versionFile('1.19.9\nsecond line\n');
     const ran = await runFolder({ inherited: '0.0.1' });
+    assert.equal(ran.code, WORKER_CODE, ran.stderr);
     assert.equal(ran.worker, '"1.19.9"', ran.stderr);
   });
 
   it('reads the file once: a web that is restarted after the file changed still gets the version read at the start', { timeout: 30_000 }, async () => {
     versionFile('1.19.9\n');
     const ran = await runFolder({ webRewrites: true, webStarts: 2 });
+    assert.equal(ran.code, WORKER_CODE, ran.stderr);
     assert.deepEqual(ran.webLines, ['"1.19.9"', '"1.19.9"'], ran.stderr);
     assert.equal(readFileSync(join(folder, 'VERSION'), 'utf8'), '9.9.9\n', 'the stand-in did change the file');
   });
