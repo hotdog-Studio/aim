@@ -47,9 +47,9 @@
 // this file's shape).
 //
 // THE WINDOWS APP (design §6.11, D112), a third lane under the same rule as the arm64 image (main, or a branch build that ticked BUILD_PLATFORMS; a build of any other kind has no trace of it): on
-// the agent `windows-desktop` (a real logged-in desktop, one executor), in ONE node block beside the controller's tests, the checkout is installed, the Windows tests run (test:scripts,
-// test:ci:lane, preflight:native, preflight:lane:native), the release's version is stamped, the app's smoke runs on the desktop (preflight:app) and the installer and the zip are built
-// (build:desktop) and stashed with a record of what they are (scripts/ci-desktop.mjs). Each step is its own stage, with its own bound, inside one bound for the lane (10 minutes to START, D95).
+// the agent `windows-desktop` (a real logged-in desktop, one executor), in ONE node block beside the controller's tests, the checkout is installed and its tools fetched, the release's version is stamped, the app's smoke runs on the desktop (preflight:app), the installer and the zip are built
+// (build:desktop) and stashed with a record of what they are (scripts/ci-desktop.mjs), the version is put back (unstamp) and then the Windows tests run (test:scripts,
+// test:ci:lane, preflight:native, preflight:lane:native): the newest stages go first, so a failure in them is known in minutes. Each step is its own stage, with its own bound, inside one bound for the lane (10 minutes to START, D95).
 // The last thing the lane does, whatever happened, is leave the desktop as the next build expects it (the agent's README, rule 3): a process still running from the workspace is a failure of the
 // smoke, reported by name and pid and ended. Before the tag the controller unstashes the files and checks them against the record; the Release gate refuses a release whose lane did not
 // deliver; after the tag the controller archives the two files with a SHA256SUMS file on the build page, and a release whose archive failed says RELEASE vN IS INCOMPLETE. The job keeps the artifacts
@@ -329,10 +329,12 @@ node {
 
     // The Windows app lane (design §6.11, D112), run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
     // on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
-    // asked for through onAgentSoon, D95's ten minutes to START there, then 350 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 332, and with the ten minutes to wait for the node and five for the gaps, 332 + 10 + 5 = 347, within 350 (an install, the tools' downloads, the Windows tests, the app's
+    // asked for through onAgentSoon, D95's ten minutes to START there, then 350 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 334, and with the ten minutes to wait for the node and five for the gaps, 334 + 10 + 5 = 349, within 350 (an install, the tools' downloads, the Windows tests, the app's
     // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
-    // stops the lane: the stages after it never start, so the stage view does not show them at all. The version is stamped AFTER the tests, because scripts/workspace-packages.test.mjs requires every manifest to carry the
-    // root's 1.N.0, and before the smoke and the build, which then make the release's number.
+    // stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the hand-over) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
+    // what the checkout holds, byte for byte) before the four test stages, because scripts/workspace-packages.test.mjs requires every manifest to carry the root's 1.N.0: no test runs on a stamped
+    // tree. The lane counts as done (desktopStashed) only after its LAST stage and the clean-up, so a failure in a test stage after the hand-over leaves the build exactly as any failed lane does:
+    // the stash is read by one stage only (Windows app ready), which asks for desktopStashed.
     //
     // The lane ends normally with its failure kept in `desktopFailure` (thrown after the join, as the arm64 lane's is: a controller stage that fails stops it through failFast, and its own
     // failure does not stop the controller's tests). The LAST thing it does, whatever happened, is the clean-up of the shared desktop (scripts/ci-desktop.mjs clean): what is still running from this
@@ -368,28 +370,6 @@ node {
                                 bat 'corepack pnpm tools:fetch'
                             }
                         }
-                        stage('Windows app: test:scripts') {
-                            // 30: it took about 14.5 minutes in build 16 (a mostly sequential stage runs about 2.5 times slower on this agent than on the development PC), and has more tests since
-                            timeout(time: 30, unit: 'MINUTES') {
-                                bat 'corepack pnpm test:scripts'
-                            }
-                        }
-                        stage('Windows app: test:ci:lane') {
-                            // without coverage (the controller's test:ci feeds SonarQube) and with two workers (the agent has 2 cores): the first full run with coverage and one worker used 40 minutes for 332 of about 388 files
-                            timeout(time: 75, unit: 'MINUTES') {
-                                bat 'corepack pnpm test:ci:lane'
-                            }
-                        }
-                        stage('Windows app: preflight:native') {
-                            timeout(time: 20, unit: 'MINUTES') {
-                                bat 'corepack pnpm preflight:native'
-                            }
-                        }
-                        stage('Windows app: preflight:lane:native') {
-                            timeout(time: 30, unit: 'MINUTES') {
-                                bat 'corepack pnpm preflight:lane:native'
-                            }
-                        }
                         withEnv(["VERSION=${version}"]) {
                             stage('Windows app: version') {
                                 // VERSION is set around this step: the number the Version stage decided, put into every manifest so the web bundle, the app and the artifacts' names carry it
@@ -416,6 +396,34 @@ node {
                                     bat 'node scripts/ci-desktop.mjs collect'
                                     stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'
                                 }
+                            }
+                        }
+                        stage('Windows app: version back') {
+                            // the manifests the stamp wrote go back to what the checkout holds (it fails naming a manifest that still differs): the four test stages below run on the tree's own version, as they always did
+                            timeout(time: 2, unit: 'MINUTES') {
+                                bat 'node scripts/ci-desktop.mjs unstamp'
+                            }
+                        }
+                        stage('Windows app: test:scripts') {
+                            // 30: it took about 14.5 minutes in build 16 (a mostly sequential stage runs about 2.5 times slower on this agent than on the development PC), and has more tests since
+                            timeout(time: 30, unit: 'MINUTES') {
+                                bat 'corepack pnpm test:scripts'
+                            }
+                        }
+                        stage('Windows app: test:ci:lane') {
+                            // without coverage (the controller's test:ci feeds SonarQube) and with two workers (the agent has 2 cores): the first full run with coverage and one worker used 40 minutes for 332 of about 388 files
+                            timeout(time: 75, unit: 'MINUTES') {
+                                bat 'corepack pnpm test:ci:lane'
+                            }
+                        }
+                        stage('Windows app: preflight:native') {
+                            timeout(time: 20, unit: 'MINUTES') {
+                                bat 'corepack pnpm preflight:native'
+                            }
+                        }
+                        stage('Windows app: preflight:lane:native') {
+                            timeout(time: 30, unit: 'MINUTES') {
+                                bat 'corepack pnpm preflight:lane:native'
                             }
                         }
                     }

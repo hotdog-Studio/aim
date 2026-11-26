@@ -2,6 +2,7 @@
 // and the controller archives them on the build page with a SHA256SUMS file. Everything of that which is not Groovy plumbing is here, so the Jenkinsfile only calls it.
 //
 //   node scripts/ci-desktop.mjs stamp     put VERSION into the root package.json and every package.json of packages/* and apps/* (the Version stage's number)
+//   node scripts/ci-desktop.mjs unstamp   (agent, after the app's stages, needs no VERSION) put every manifest the stamp wrote back to what the checkout held, byte for byte, and fail naming a manifest that still differs
 //   node scripts/ci-desktop.mjs collect   (agent, after build:desktop) copy the installer and the zip out of dist/desktop into aim-desktop/ and write the record aim-desktop-record.json
 //   node scripts/ci-desktop.mjs verify    (controller, before the tag) the unstashed aim-desktop/ holds exactly those two files for VERSION, neither empty, and agrees with the record
 //   node scripts/ci-desktop.mjs sums      (controller, after the tag) write aim-desktop/SHA256SUMS: `<sha256>  <name>` for every artifact, sorted, LF
@@ -41,6 +42,8 @@ export const BUILD_FOLDER = path.join('dist', 'desktop');
 export const DESKTOP_FOLDER = 'aim-desktop';
 export const RECORD_FILE = 'aim-desktop-record.json';
 export const SUMS_FILE = 'SHA256SUMS';
+/** What `stamp` records beside the manifests (at the checkout's root) so `unstamp` can put them back exactly: each manifest's relative path and its bytes, in base64. `unstamp` removes it. */
+export const STAMP_RECORD_FILE = 'aim-stamp-record.json';
 
 const VERSION_FORM = /^\d+\.\d+\.\d+$/;
 const SHA256_FORM = /^[0-9a-f]{64}$/;
@@ -276,10 +279,74 @@ async function manifestFiles(root) {
   return candidates.filter((_, index) => exists[index]);
 }
 
+/** Whether a path exists (any kind). */
+const exists = (file) => stat(file).then(() => true, () => false);
+
+/** Records what the manifests hold now, once: a second stamp must not take the stamped text for the checkout's own. */
+async function recordOriginals(root, files) {
+  const recordPath = path.join(root, STAMP_RECORD_FILE);
+  if (await exists(recordPath)) return;
+  const entries = await Promise.all(files.map(async (file) => [path.relative(root, file).replaceAll('\\', '/'), (await readFile(file)).toString('base64')]));
+  await writeFile(recordPath, `${JSON.stringify({ files: Object.fromEntries(entries) }, null, 2)}
+`);
+}
+
+/** The record `stamp` left, as `[relative path, original bytes]` pairs; a thrown message when it cannot be read or names a file outside the checkout. */
+function parseStampRecord(raw, root) {
+  let files;
+  try {
+    files = JSON.parse(raw).files;
+  } catch (error) {
+    throw new Error(`${STAMP_RECORD_FILE} cannot be read (${error.message})`);
+  }
+  if (files === null || typeof files !== 'object' || Object.values(files).some((value) => typeof value !== 'string')) throw new Error(`${STAMP_RECORD_FILE} holds no list of manifests`);
+  return Object.entries(files).map(([relative, base64]) => {
+    const target = path.resolve(root, relative);
+    const inside = path.relative(root, target);
+    if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) throw new Error(`${relative} (named by ${STAMP_RECORD_FILE}) is outside the checkout`);
+    return { relative, target, original: Buffer.from(base64, 'base64') };
+  });
+}
+
+/**
+ * `unstamp`: every manifest `stamp` wrote goes back to the bytes it held before (from the record `stamp` made: nothing else is read or written, and git is not needed), each is read again and
+ * compared, and one that still differs, or cannot be written, fails the command with its name. With no record (the stamp never ran) it passes and changes nothing. The record is removed only
+ * when every manifest is back, so a second try finds it. `deps.afterRestore(file)` is called after each write (a test's way to rewrite a manifest in between).
+ */
+async function unstamp({ root, deps, log }) {
+  const recordPath = path.join(root, STAMP_RECORD_FILE);
+  const raw = await readFile(recordPath, 'utf8').catch((error) => {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  });
+  if (raw === undefined) {
+    log('unstamp: nothing to put back (the stamp did not run in this checkout)');
+    return 0;
+  }
+  const manifests = parseStampRecord(raw, root);
+  const problems = await Promise.all(
+    manifests.map(async ({ relative, target, original }) => {
+      try {
+        await writeFile(target, original);
+        await deps.afterRestore?.(target);
+        return (await readFile(target)).equals(original) ? undefined : `${relative} still differs from the checkout's`;
+      } catch (error) {
+        return `${relative} could not be put back (${error.code ?? error.message})`;
+      }
+    }),
+  );
+  const failed = problems.filter((problem) => problem !== undefined);
+  if (failed.length > 0) throw new Error(failed.join('; '));
+  await rm(recordPath);
+  log(`unstamp: put ${manifests.length} manifest(s) back to what the checkout held`);
+  return 0;
+}
+
 /** `stamp`: every manifest of the checkout carries the release's number, so the artifacts do. */
 async function stamp({ root, version, log }) {
   const files = await manifestFiles(root);
   if (!files.includes(path.join(root, 'package.json'))) throw new Error('the checkout has no root package.json');
+  await recordOriginals(root, files);
   await Promise.all(
     files.map(async (file) => {
       await writeFile(file, stampVersion(await readFile(file, 'utf8'), version));
@@ -513,15 +580,15 @@ async function clean({ root, deps, log }) {
 }
 
 const COMMANDS = { collect, verify, sums, stamp };
-/** The two commands of the agent's hygiene: they need no VERSION and answer with their own exit code. */
-const HYGIENE = { baseline, clean };
+/** The commands of the agent's hygiene (and the undo of the stamp): they need no VERSION and answer with their own exit code. */
+const HYGIENE = { baseline, clean, unstamp };
 
 /** Runs one command with the real environment and returns the exit code. `deps`: `root`, `log` and, for `baseline` and `clean`, `platform`, `workspace`, `ownPid`, `baseline`, `list` and `end`. */
 export async function runCommand(argv, env, deps = {}) {
   const log = deps.log ?? ((line) => console.log(line));
   const [command] = argv;
   if (!Object.hasOwn(COMMANDS, command ?? '') && !Object.hasOwn(HYGIENE, command ?? '')) {
-    log('usage: ci-desktop.mjs collect|verify|sums|stamp|baseline|clean (baseline and clean need no VERSION)');
+    log('usage: ci-desktop.mjs collect|verify|sums|stamp|unstamp|baseline|clean (unstamp, baseline and clean need no VERSION)');
     return 2;
   }
   const root = deps.root ?? ROOT;

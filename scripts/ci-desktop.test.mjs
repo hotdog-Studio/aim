@@ -29,6 +29,7 @@ import {
   RECORD_FILE,
   recordText,
   runCommand,
+  STAMP_RECORD_FILE,
   SUMS_FILE,
   sumsProblems,
   sumsText,
@@ -503,6 +504,105 @@ describe('stamp: the release\'s version goes into every manifest of the checkout
   });
 });
 
+describe('unstamp: the manifests go back to what the checkout held before the stamp (the tests run on the tree\'s own version)', () => {
+  const DIRS = ['.', 'packages/core', 'apps/web', 'apps/worker', 'apps/desktop'];
+  /** Manifests of different shapes: LF, CRLF, a byte order mark, no final newline, tabs. Every one has its own version line. */
+  const shapes = {
+    '.': '{\n  "name": "x",\n  "version": "1.19.0",\n  "private": true\n}\n',
+    'packages/core': '{\r\n  "name": "c",\r\n  "version": "1.19.0"\r\n}\r\n',
+    'apps/web': '﻿{\n  "name": "w",\n  "version": "1.19.0"\n}\n',
+    'apps/worker': '{\n  "name": "k",\n  "version": "1.19.0"\n}',
+    'apps/desktop': '{\n\t"name": "d",\n\t"version": "1.19.0",\n\t"main": "x"\n}\n',
+  };
+  const manifestOf = (dir) => path.join(root, dir, 'package.json');
+  const TOP = ['apps', 'package.json', 'packages', 'pnpm-lock.yaml'];
+
+  async function checkout() {
+    for (const dir of DIRS) {
+      await mkdir(path.join(root, dir), { recursive: true });
+      await writeFile(manifestOf(dir), Buffer.from(shapes[dir], 'utf8'));
+    }
+    await mkdir(path.join(root, 'apps', 'notes'), { recursive: true });
+    await writeFile(path.join(root, 'apps', 'notes', 'readme.txt'), 'not a package, "version": "1.19.0"');
+    await writeFile(path.join(root, 'pnpm-lock.yaml'), 'version: 9\n');
+  }
+  const snapshot = async () => Object.fromEntries(await Promise.all(DIRS.map(async (dir) => [dir, (await readFile(manifestOf(dir))).toString('base64')])));
+
+  it('puts back every manifest byte for byte (LF, CRLF, a byte order mark, no final newline, tabs), and takes its own record away', async () => {
+    await checkout();
+    const before = await snapshot();
+    assert.equal((await run(['stamp'])).code, 0);
+    assert.notDeepEqual(await snapshot(), before, 'the stamp changed them');
+    const undone = await run(['unstamp'], { VERSION: '' });
+    assert.equal(undone.code, 0, undone.text);
+    assert.deepEqual(await snapshot(), before);
+    assert.match(undone.text, /put 5 manifest\(s\) back/);
+    assert.ok(!(await readdir(root)).includes(STAMP_RECORD_FILE), 'the record is gone');
+  });
+
+  it('touches nothing but the manifests the stamp wrote: another file of the checkout, even one with a version line, is the same afterwards', async () => {
+    await checkout();
+    await run(['stamp']);
+    await writeFile(path.join(root, 'apps', 'notes', 'readme.txt'), 'changed since the stamp, "version": "1.19.0"');
+    await run(['unstamp']);
+    assert.equal(await readFile(path.join(root, 'apps', 'notes', 'readme.txt'), 'utf8'), 'changed since the stamp, "version": "1.19.0"');
+    assert.equal(await readFile(path.join(root, 'pnpm-lock.yaml'), 'utf8'), 'version: 9\n');
+    assert.deepEqual((await readdir(root)).toSorted(), TOP);
+  });
+
+  it('passes and changes nothing on a tree the stamp never ran on', async () => {
+    await checkout();
+    const before = await snapshot();
+    const undone = await run(['unstamp'], { VERSION: '' });
+    assert.equal(undone.code, 0, undone.text);
+    assert.match(undone.text, /nothing to put back/);
+    assert.deepEqual(await snapshot(), before);
+    assert.deepEqual((await readdir(root)).toSorted(), TOP);
+  });
+
+  it('puts back the original after two stamps (the second never records the stamped text as the original)', async () => {
+    await checkout();
+    const before = await snapshot();
+    await run(['stamp']);
+    await run(['stamp'], { VERSION: '1.19.9' });
+    assert.equal((await run(['unstamp'])).code, 0);
+    assert.deepEqual(await snapshot(), before);
+  });
+
+  it('fails, naming the manifest, when one cannot be put back, and still puts the others back; the record stays for a second try', async () => {
+    await checkout();
+    await run(['stamp']);
+    await rm(manifestOf('apps/web'));
+    await mkdir(manifestOf('apps/web')); // a folder where the file was: it cannot be written
+    const undone = await run(['unstamp']);
+    assert.equal(undone.code, 1);
+    assert.match(undone.text, /unstamp failed: .*apps[\\/]web[\\/]package\.json/);
+    assert.equal(await readFile(manifestOf('.'), 'utf8'), shapes['.'], 'the others were put back');
+    assert.ok((await readdir(root)).includes(STAMP_RECORD_FILE));
+  });
+
+  it('fails, naming the manifest, when one still differs from the checkout\'s after it was written back (the check reads the file again)', async () => {
+    await checkout();
+    await run(['stamp']);
+    const tamper = async (file) => {
+      if (file.endsWith(path.join('apps', 'worker', 'package.json'))) await writeFile(file, 'rewritten by something else');
+    };
+    const undone = await run(['unstamp'], {}, { afterRestore: tamper });
+    assert.equal(undone.code, 1);
+    assert.match(undone.text, /unstamp failed: .*apps[\\/]worker[\\/]package\.json still differs from the checkout's/);
+  });
+
+  it('fails on a record it cannot read, and on a record that names a file outside the checkout', async () => {
+    await checkout();
+    await writeFile(path.join(root, STAMP_RECORD_FILE), 'not json');
+    assert.equal((await run(['unstamp'])).code, 1);
+    await writeFile(path.join(root, STAMP_RECORD_FILE), JSON.stringify({ files: { '../escape.json': 'eA==' } }));
+    const outside = await run(['unstamp']);
+    assert.equal(outside.code, 1);
+    assert.match(outside.text, /outside the checkout/);
+  });
+});
+
 describe('clean: the lane leaves the desktop as the next build expects it', () => {
   const inside = (name) => ({ pid: 0, ppid: 4, name, path: `C:\\agent\\ws\\${name}` });
 
@@ -850,7 +950,7 @@ describe('the command line', () => {
   it('exits 2 for an unknown command and for a command that needs VERSION without one', async () => {
     const unknown = await run(['frobnicate']);
     assert.equal(unknown.code, 2);
-    assert.match(unknown.text, /usage: ci-desktop\.mjs collect\|verify\|sums\|stamp\|baseline\|clean/);
+    assert.match(unknown.text, /usage: ci-desktop\.mjs collect\|verify\|sums\|stamp\|unstamp\|baseline\|clean/);
     for (const command of ['collect', 'verify', 'sums', 'stamp']) {
       const missing = await run([command], { VERSION: '' });
       assert.equal(missing.code, 2, command);
