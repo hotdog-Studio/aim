@@ -1,0 +1,408 @@
+// Tests for scripts/preflight-deb.mjs (design 6.10, Task 231): the orchestration of the package stage with an injected `exec` that answers each docker command from a table: the order of the commands, the names and labels,
+// the bounds, what is mounted (nothing), the capability (one), the clean-up on success, failure and a thrown error, `--out`, and what the stage prints. The real thing (the lane image, the packager, debian:12 and ubuntu:24.04)
+// is only ever run by the gate and Jenkins. Run with `corepack pnpm test:scripts`.
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import { describe, it } from 'node:test';
+import { APT_NOTE, BUILD_NUMBER, CAPABILITY_NOTE, DISTROS, LIMITS, NOT_PROVEN, containerNames, dockerCommands, labelArgs, realExec, runDebStage } from './preflight-deb.mjs';
+import { runner } from './run.mjs';
+import { VERSION, goodSteps, stepsText } from './test-deb-install-output.mjs';
+
+const ROOT = path.join(import.meta.dirname, '..');
+const TAG = 'aim-lane-test:0123456789ab';
+const HASH = 'c'.repeat(64);
+const DEB = `aim_${VERSION}_amd64.deb`;
+const ID = 'abc12345';
+const DEBIAN_OUTPUT = stepsText(goodSteps());
+const UBUNTU_OUTPUT = (() => {
+  const steps = goodSteps();
+  steps.set('os', ['OS Ubuntu 24.04.1 LTS\nARCH amd64\nUID 0\nCapEff:\t00000000a80c25fb', 0]);
+  for (const name of ['nocap-caps', 'nocap-preinst', 'nocap-prerm']) steps.delete(name);
+  return stepsText(steps);
+})();
+
+const ok = (output = '') => ({ code: 0, output, timedOut: false, sourceCode: 0 });
+
+/** An `exec` that answers each docker command from a table (`overrides` replace a row), and records every call. */
+function fakeDocker(overrides = {}) {
+  const calls = [];
+  const answer = (args, options) => {
+    const joined = args.join(' ');
+    const rules = [
+      [() => args[0] === 'image' && args[3] === '{{.Architecture}}', () => ok('amd64\n'), 'architecture'],
+      [() => args[0] === 'image' && args[3]?.startsWith('{{index'), () => ok(`${args[4].split(':')[0]}@sha256:${'d'.repeat(64)}\n`), 'digest'],
+      [() => args[0] === 'pull', () => ok('Status: Downloaded newer image'), 'pull'],
+      [() => args[0] === 'run', () => ok('0123456789abcdef\n'), 'run'],
+      [() => args[0] === 'rm', () => ok(args[3]), 'remove'],
+      [() => joined.includes('tar -xf -'), () => ok(), 'tree'],
+      [() => joined.includes('build:desktop'), () => ok('build-desktop: done'), 'build'],
+      [() => joined.includes('deb-check.mjs'), () => ok(`deb-check: ${DEB} against linux-unpacked\ndeb-check: ok    control Package is aim\ndeb-check: PASSED (30 requirements)\n`), 'check'],
+      [() => args.includes('find'), () => ok('resources/aim/tools/linux-x64/hugin/lib/gone.so\n'), 'dangling'],
+      [() => args.includes('sha256sum'), () => ok(`${HASH}  ${DEB}\n`), 'checksum'],
+      [() => args.includes('cat') && options.stdoutFile !== undefined, () => ok(), 'copy-out'],
+      [() => joined.includes('cat >') && joined.includes('aim.deb'), () => ok(), 'put-package'],
+      [() => joined.includes('cat >') && joined.includes('install-test.sh'), () => ok(), 'put-script'],
+      [() => args.includes('bash'), () => ok(args[1].includes('ubuntu') ? UBUNTU_OUTPUT : DEBIAN_OUTPUT), 'install'],
+    ];
+    const [, respond, kind] = rules.find(([matches]) => matches()) ?? [undefined, () => ({ code: 99, output: `no answer for ${joined}`, timedOut: false, sourceCode: 0 }), 'unknown'];
+    return { kind, result: overrides[kind] === undefined ? respond() : overrides[kind](args, options) };
+  };
+  const exec = (options) => {
+    const [file, ...args] = options.argv;
+    assert.equal(file, 'docker');
+    const { kind, result } = answer(args, options);
+    calls.push({ kind, args, options });
+    if (result instanceof Error) return Promise.reject(result);
+    return Promise.resolve(result);
+  };
+  return { calls, exec, kinds: () => calls.map((call) => call.kind) };
+}
+
+/** The host's file operations as a recorder. */
+function fakeFiles({ hash = HASH } = {}) {
+  const log = [];
+  return {
+    log,
+    makeFolder: () => {
+      log.push('make');
+      return path.join(path.sep, 'fake', 'temp');
+    },
+    remove: (folder) => log.push(`remove ${folder}`),
+    size: () => 123_456_789,
+    sha256: () => Promise.resolve(hash),
+    copyTo: (file, folder) => {
+      log.push(`copy ${path.basename(file)} to ${folder}`);
+      return path.join(folder, path.basename(file));
+    },
+  };
+}
+
+const run = (docker, extra = {}) => {
+  const files = extra.files ?? fakeFiles();
+  const lines = [];
+  return runDebStage({
+    exec: docker.exec,
+    ensureImage: () => Promise.resolve(TAG),
+    tree: 'TREE',
+    version: VERSION,
+    nodeVersion: '24.22.3',
+    id: ID,
+    label: 'abc-1',
+    log: (line) => lines.push(line),
+    files,
+    ...extra,
+  }).then((result) => ({ ...result, files, logged: lines }));
+};
+
+describe('the stage, when everything holds', () => {
+  it('issues the docker commands in this order: the image\'s architecture, the build container, the tree in, the build, the read-back, the dangling links, the checksum, the copy out, the build container removed, then for each image the pull, its digest, the container, the package, the script, the test, and the removal', async () => {
+    const docker = fakeDocker();
+    const result = await run(docker);
+    assert.equal(result.ok, true, result.lines.join('\n'));
+    assert.deepEqual(docker.kinds(), [
+      'architecture', 'run', 'tree', 'build', 'check', 'dangling', 'checksum', 'copy-out',
+      'pull', 'digest', 'run', 'put-package', 'put-script', 'install',
+      'pull', 'digest', 'run', 'put-package', 'put-script', 'install',
+      'remove', 'remove', 'remove',
+    ]);
+    const removed = docker.calls.filter((call) => call.kind === 'remove').map((call) => call.args.at(-1));
+    assert.deepEqual(removed, [`aim-deb-ubuntu-${ID}`, `aim-deb-debian-${ID}`, `aim-deb-build-${ID}`], 'the last made goes first');
+  });
+
+  it('starts the build container from the lane image as the unprivileged user, named and labelled for the gate, with a life of its own that ends it whatever happens here', async () => {
+    const docker = fakeDocker();
+    await run(docker);
+    const start = docker.calls.find((call) => call.kind === 'run');
+    assert.deepEqual(start.args.slice(0, 9), ['run', '-d', '--rm', '--name', `aim-deb-build-${ID}`, '--label', 'aim-gate=abc-1', '--user', 'node']);
+    assert.equal(start.args[9], TAG);
+    assert.deepEqual(start.args.slice(10, 11), ['sleep']);
+    assert.equal(Number(start.args[11]), LIMITS.tree + LIMITS.build + LIMITS.readBack + LIMITS.copy + LIMITS.quick);
+  });
+
+  it('puts the tree in as a tar stream from git archive, the package out of the build container into a file and into each install container from that file, and the script as text: no mount anywhere', async () => {
+    const docker = fakeDocker();
+    await run(docker);
+    const tree = docker.calls.find((call) => call.kind === 'tree');
+    assert.deepEqual(tree.options.stdin, { argv: ['git', 'archive', '--format=tar', 'TREE'] });
+    assert.deepEqual(tree.args, ['exec', '-i', `aim-deb-build-${ID}`, 'sh', '-c', 'cd /w && tar -xf -']);
+    const out = docker.calls.find((call) => call.kind === 'copy-out');
+    assert.equal(out.options.stdoutFile, path.join(path.sep, 'fake', 'temp', DEB));
+    assert.deepEqual(out.args, ['exec', `aim-deb-build-${ID}`, 'cat', `/w/dist/desktop/${DEB}`]);
+    for (const call of docker.calls.filter((c) => c.kind === 'put-package')) assert.deepEqual(call.options.stdin, { file: path.join(path.sep, 'fake', 'temp', DEB) });
+    for (const call of docker.calls.filter((c) => c.kind === 'put-script')) assert.equal(call.options.stdin.text, readFileSync(path.join(ROOT, 'scripts', 'deb-install-test.sh'), 'utf8'));
+    // (`docker rm -f -v` has a -v of its own: it removes the container's anonymous volumes.)
+    for (const call of docker.calls.filter((c) => c.kind !== 'remove')) for (const flag of ['-v', '--volume', '--mount', '--privileged', '--device', '--pid', '--network', '--net']) assert.ok(!call.args.includes(flag), `${flag} in ${call.args.join(' ')}`);
+    for (const call of docker.calls.filter((c) => c.kind === 'remove')) assert.deepEqual(call.args.slice(0, 3), ['rm', '-f', '-v']);
+  });
+
+  it('builds with `corepack pnpm build:desktop --target=linux --arch=x64`, without --fetch, with BUILD_NUMBER in the container\'s environment and the image\'s fetched tools folder, inside a timeout of its own', async () => {
+    const docker = fakeDocker();
+    await run(docker);
+    const build = docker.calls.find((call) => call.kind === 'build');
+    assert.deepEqual(build.args, [
+      'exec', '-w', '/w', '-e', `BUILD_NUMBER=${BUILD_NUMBER}`, '-e', 'AIM_BUNDLED_TOOLS_DIR=/opt/aim-tools/linux-x64', `aim-deb-build-${ID}`, 'timeout', '--kill-after=60', '1800', 'corepack', 'pnpm', 'build:desktop', '--target=linux', '--arch=x64',
+    ]);
+    assert.ok(!build.args.includes('--fetch'));
+    assert.equal(build.options.timeoutMs, (LIMITS.build + 120) * 1000);
+  });
+
+  it('reads the package back in the same container with deb-check, the build folder\'s dangling links and the checksum, each by the right arguments', async () => {
+    const docker = fakeDocker();
+    await run(docker);
+    const check = docker.calls.find((call) => call.kind === 'check');
+    assert.deepEqual(check.args.slice(0, 5), ['exec', '-w', '/w', `aim-deb-build-${ID}`, 'sh']);
+    assert.ok(check.args.at(-1).endsWith(`node scripts/deb-check.mjs --deb=dist/desktop/${DEB} --unpacked=dist/desktop/linux-unpacked --scratch=/tmp/aim-deb-ctl`));
+    assert.deepEqual(docker.calls.find((c) => c.kind === 'dangling').args, dockerCommands.dangling(`aim-deb-build-${ID}`));
+    assert.deepEqual(docker.calls.find((c) => c.kind === 'checksum').args, ['exec', '-w', '/w/dist/desktop', `aim-deb-build-${ID}`, 'sha256sum', DEB]);
+  });
+
+  it('starts each install container from the pulled image with Docker\'s own init and exactly ONE added capability, SYS_PTRACE, and runs the test as root with the version and whether to drop the capability for one command (debian:12 only)', async () => {
+    const docker = fakeDocker();
+    await run(docker);
+    const starts = docker.calls.filter((call) => call.kind === 'run').slice(1);
+    assert.equal(starts.length, 2);
+    for (const [at, image] of [[0, 'debian:12'], [1, 'ubuntu:24.04']]) {
+      const args = starts[at].args;
+      assert.deepEqual(args.slice(0, 7), ['run', '-d', '--rm', '--init', '--cap-add', 'SYS_PTRACE', '--name']);
+      assert.equal(args.filter((arg) => arg === '--cap-add').length, 1);
+      assert.ok(args.includes(image));
+      assert.ok(!args.includes('--user'), 'root, as a real machine\'s dpkg is');
+      assert.ok(args.includes('--label') && args.includes('aim-gate=abc-1'));
+    }
+    const tests = docker.calls.filter((call) => call.kind === 'install');
+    assert.deepEqual(tests.map((call) => call.args.slice(1)), [[`aim-deb-debian-${ID}`, 'bash', '/tmp/aim-deb/install-test.sh', VERSION, 'yes'], [`aim-deb-ubuntu-${ID}`, 'bash', '/tmp/aim-deb/install-test.sh', VERSION, 'no']]);
+    assert.deepEqual(DISTROS.map((distro) => [distro.image, distro.dropCapability]), [['debian:12', true], ['ubuntu:24.04', false]]);
+  });
+
+  it('bounds every command: the build and the tests by the table, a pull by ten minutes, the quick ones by two', async () => {
+    const docker = fakeDocker();
+    await run(docker);
+    for (const call of docker.calls) assert.ok(Number.isFinite(call.options.timeoutMs) && call.options.timeoutMs > 0, `${call.kind} has no bound`);
+    const bound = (kind) => docker.calls.find((call) => call.kind === kind).options.timeoutMs;
+    assert.equal(bound('pull'), LIMITS.pull * 1000);
+    assert.equal(docker.calls.find((call) => call.kind === 'install').options.timeoutMs, LIMITS.install * 1000);
+    assert.equal(bound('tree'), LIMITS.tree * 1000);
+    assert.equal(bound('check'), LIMITS.readBack * 1000);
+    assert.deepEqual([LIMITS.build, LIMITS.install], [1800, 900], 'the first bounds: 30 minutes for the build, 15 for each install');
+  });
+
+  it('prints one line per requirement, the digest of each image, what it adds and why, how apt-get is bounded, what is not proven, and a verdict', async () => {
+    const docker = fakeDocker();
+    const result = await run(docker);
+    const text = result.lines.join('\n');
+    assert.deepEqual(result.logged, result.lines, 'each line is also logged as it is made');
+    assert.match(text, /preflight:deb: ok {4}build:desktop --target=linux --arch=x64 without --fetch makes aim_1\.19\.8_amd64\.deb \(exit 0\)/);
+    assert.match(text, /preflight:deb: ok {4}the package read back by deb-check: deb-check: PASSED \(30 requirements\)/);
+    assert.match(text, new RegExp(`preflight:deb: ok    the package left the build container intact: ${DEB}, 123456789 bytes, SHA-256 ${HASH}`));
+    for (const image of ['debian:12', 'ubuntu:24.04']) {
+      assert.ok(text.includes(`preflight:deb: ${image}: image digest ${image.split(':')[0]}@sha256:${'d'.repeat(64)}`), image);
+      assert.ok(text.includes(`preflight:deb: ${image}: docker pull`), image);
+      assert.ok(text.includes(`preflight:deb: ${image}: ${APT_NOTE}`));
+    }
+    assert.ok(text.includes(CAPABILITY_NOTE));
+    assert.match(CAPABILITY_NOTE, /adds ONE capability, SYS_PTRACE.*cannot read another user's \/proc\/<pid>\/exe and environ.*refuse rather than guess/);
+    assert.match(text, /preflight:deb: ok {4}\[debian:12\] a fresh debian:12 container, root, with CAP_SYS_PTRACE/);
+    assert.match(text, /preflight:deb: ok {4}\[ubuntu:24\.04\] a fresh ubuntu:24\.04 container/);
+    assert.ok(text.includes(`preflight:deb: not proven by this stage: ${NOT_PROVEN.join('; ')}`));
+    assert.equal(result.lines.at(-1), 'preflight:deb PASSED');
+    assert.ok(!text.includes('preflight:deb: FAIL'));
+  });
+
+  it('copies the package out when --out is given, says where and its SHA-256, and not otherwise', async () => {
+    const without = await run(fakeDocker());
+    assert.deepEqual(without.files.log.filter((entry) => entry.startsWith('copy')), []);
+    const out = path.join(path.sep, 'artefacts');
+    const result = await run(fakeDocker(), { out });
+    assert.deepEqual(result.files.log.filter((entry) => entry.startsWith('copy')), [`copy ${DEB} to ${out}`]);
+    assert.ok(result.lines.includes(`preflight:deb: the package is at ${path.join(out, DEB)} (SHA-256 ${HASH}; Task 233 archives it from there)`));
+  });
+
+  it('removes this machine\'s temporary folder at the end too', async () => {
+    const result = await run(fakeDocker());
+    assert.deepEqual(result.files.log.filter((entry) => entry.startsWith('remove')), [`remove ${path.join(path.sep, 'fake', 'temp')}`]);
+  });
+});
+
+describe('the stage, when something fails, still removes everything it made', () => {
+  const removedAll = (docker, names) => {
+    const removed = docker.calls.filter((call) => call.kind === 'remove').map((call) => call.args.at(-1));
+    assert.deepEqual(removed.toSorted(), names.toSorted());
+  };
+
+  it('a build that fails: no read-back, no install, the build container removed, a verdict that says why', async () => {
+    const docker = fakeDocker({ build: () => ({ code: 2, output: 'a\nb\nbuild-desktop: electron-builder exited with 1', timedOut: false, sourceCode: 0 }) });
+    const result = await run(docker);
+    assert.equal(result.ok, false);
+    assert.deepEqual(docker.kinds(), ['architecture', 'run', 'tree', 'build', 'remove']);
+    removedAll(docker, [`aim-deb-build-${ID}`]);
+    assert.match(result.lines.join('\n'), /preflight:deb: FAIL {2}build:desktop --target=linux --arch=x64 without --fetch makes aim_1\.19\.8_amd64\.deb \(exit 2\): a \| b \| build-desktop: electron-builder exited with 1/);
+    assert.match(result.lines.at(-1), /^preflight:deb FAILED \(1 requirement\(s\) not met: build:desktop/);
+  });
+
+  it('a build that timed out says so', async () => {
+    const docker = fakeDocker({ build: () => ({ code: 1, output: '', timedOut: true, sourceCode: 0 }) });
+    const result = await run(docker);
+    assert.match(result.lines.join('\n'), /\(exit 1, timed out\)/);
+  });
+
+  it('a read-back that fails still goes on to the installs (the package exists), and its failed lines are in the verdict', async () => {
+    const docker = fakeDocker({ check: () => ({ code: 1, output: 'deb-check: FAIL  control Version is exactly the release\'s: Version is "1.19.8-4242"\ndeb-check: FAILED (1 of 30 requirements)\n', timedOut: false, sourceCode: 0 }) });
+    const result = await run(docker);
+    assert.equal(result.ok, false);
+    assert.ok(docker.kinds().includes('install'));
+    assert.match(result.lines.join('\n'), /FAIL {2}the package read back by deb-check: deb-check: FAILED \(1 of 30 requirements\): deb-check: FAIL {2}control Version is exactly the release's/);
+    removedAll(docker, [`aim-deb-build-${ID}`, `aim-deb-debian-${ID}`, `aim-deb-ubuntu-${ID}`]);
+  });
+
+  it('a package that did not arrive intact (another SHA-256) ends the stage before the installs', async () => {
+    const result = await run(fakeDocker(), { files: fakeFiles({ hash: 'e'.repeat(64) }) });
+    assert.equal(result.ok, false);
+    assert.match(result.lines.join('\n'), new RegExp(`FAIL  the package left the build container intact.*the container says ${HASH}, the copy is ${'e'.repeat(64)}`));
+    assert.ok(!result.lines.join('\n').includes('docker pull'));
+  });
+
+  it('a pull that fails fails that image and goes on to the next', async () => {
+    let pulls = 0;
+    const docker = fakeDocker({ pull: () => ((pulls += 1) === 1 ? { code: 1, output: 'Error response from daemon: toomanyrequests: rate limit', timedOut: false, sourceCode: 0 } : ok()) });
+    const result = await run(docker);
+    assert.equal(result.ok, false);
+    assert.match(result.lines.join('\n'), /FAIL {2}debian:12: pulled: docker pull ended with 1: Error response from daemon: toomanyrequests/);
+    assert.equal(docker.kinds().filter((kind) => kind === 'install').length, 1, 'ubuntu:24.04 still ran');
+    removedAll(docker, [`aim-deb-build-${ID}`, `aim-deb-ubuntu-${ID}`]);
+  });
+
+  it('an install test that found a problem fails with the requirement\'s own line and detail, in that image only', async () => {
+    const bad = goodSteps();
+    bad.set('policy', ['aim:\n  Installed: (none)\n  Candidate: 9.9-1', 0]);
+    const docker = fakeDocker({ install: (args) => ok(args[1].includes('ubuntu') ? UBUNTU_OUTPUT : stepsText(bad)) });
+    const result = await run(docker);
+    const failed = result.lines.filter((line) => line.startsWith('preflight:deb: FAIL'));
+    assert.equal(failed.length, 1);
+    assert.match(failed[0], /\[debian:12\] the distribution offers no package of its own named aim.*the distribution offers a package named aim \(Candidate: 9\.9-1\)/);
+  });
+
+  it('an install test that timed out says so, and what it printed before is still judged', async () => {
+    const docker = fakeDocker({ install: () => ({ code: 137, output: DEBIAN_OUTPUT.slice(0, DEBIAN_OUTPUT.indexOf('@@STEP standin-install\n')), timedOut: true, sourceCode: 0 }) });
+    const result = await run(docker);
+    const text = result.lines.join('\n');
+    assert.match(text, /FAIL {2}\[debian:12\] the install test ended inside its 15 minutes: the time-out ended it/);
+    assert.match(text, /FAIL {2}\[debian:12\] an install over the running stand-in FAILS.*the step standin-install did not run/);
+  });
+
+  it('a command that throws (docker is not there) is a failed requirement, and the clean-up still runs', async () => {
+    const docker = fakeDocker({ tree: () => new Error('spawn docker ENOENT') });
+    const result = await run(docker);
+    assert.equal(result.ok, false);
+    assert.match(result.lines.join('\n'), /FAIL {2}the stage ran to its end: spawn docker ENOENT/);
+    removedAll(docker, [`aim-deb-build-${ID}`]);
+  });
+
+  it('a build container that does not start leaves nothing to remove but its name, which is removed anyway', async () => {
+    const docker = fakeDocker({ run: () => ({ code: 125, output: 'docker: Error response from daemon: pull access denied', timedOut: false, sourceCode: 0 }) });
+    const result = await run(docker);
+    assert.equal(result.ok, false);
+    assert.match(result.lines.join('\n'), /FAIL {2}the build container started: docker run ended with 125/);
+    removedAll(docker, [`aim-deb-build-${ID}`]);
+  });
+
+  it('a lane image that is not for x64 is said and passes without building (the arm64 package is made on the x64 machine from the arm64 machine\'s folder: Task 233)', async () => {
+    const docker = fakeDocker({ architecture: () => ok('arm64\n') });
+    const result = await run(docker);
+    assert.equal(result.ok, true);
+    assert.deepEqual(docker.kinds(), ['architecture']);
+    assert.match(result.lines[0], /^preflight:deb: not run: the lane image is arm64, and this stage builds and installs the x64 package/);
+  });
+});
+
+describe('names, labels and commands', () => {
+  it('names every container aim-deb-<what>-<id> and labels it for the gate only when the gate gave a label', () => {
+    const names = containerNames('f00d');
+    assert.deepEqual([names.build, names.install('debian:12'), names.install('ubuntu:24.04')], ['aim-deb-build-f00d', 'aim-deb-debian-f00d', 'aim-deb-ubuntu-f00d']);
+    assert.deepEqual(labelArgs('abc-1'), ['--label', 'aim-gate=abc-1']);
+    assert.deepEqual(labelArgs(undefined), []);
+    assert.deepEqual(labelArgs(''), []);
+    const without = dockerCommands.startBuild({ name: 'x', label: undefined, tag: 'img', seconds: 5 });
+    assert.ok(!without.includes('--label'));
+  });
+
+  it('wires the clean-up of a signal to every name the stage can make, and nothing else of docker runs outside the stage\'s own table', () => {
+    const text = readFileSync(path.join(ROOT, 'scripts', 'preflight-deb.mjs'), 'utf8');
+    assert.match(text, /removeOnSignal\(\{ proc: process, remove: removeAllSync, exit: \(code\) => process\.exit\(code\) \}\);/);
+    assert.match(text, /for \(const name of \[names\.build, \.\.\.DISTROS\.map\(\(distro\) => names\.install\(distro\.image\)\)\]\) runSync\('docker', dockerCommands\.remove\(name\), \{ stdio: 'ignore' \}\);/);
+    assert.match(text, /\.finally\(removeAllSync\)/);
+    assert.ok(text.indexOf('removeOnSignal(') < text.indexOf('workingTree(runSync, ROOT)'), 'the handlers are in place before the first container can exist');
+    assert.match(text, /if \(process\.argv\[1\] && import\.meta\.url === pathToFileURL\(process\.argv\[1\]\)\.href\) main\(\);/);
+  });
+
+  it('is a script of package.json and is not run by anything but preflight:linux and a hand', () => {
+    const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    assert.equal(pkg.scripts['preflight:deb'], 'node scripts/preflight-deb.mjs');
+    assert.ok(!pkg.scripts.preflight.includes('preflight:deb'), 'the Windows gate does not run it: it needs Linux containers and the lane image');
+  });
+});
+
+describe('the real exec', () => {
+  const { start } = runner(ROOT, process.env);
+  const exec = realExec({ start, write: () => undefined });
+  const node = (code) => [process.execPath, '-e', code];
+
+  it('captures what a command printed on both streams and its exit code', async () => {
+    const done = await exec({ argv: node("console.log('out'); console.error('err'); process.exitCode = 3"), timeoutMs: 20_000 });
+    assert.deepEqual([done.code, done.timedOut, done.output.split('\n').toSorted().join('|')], [3, false, '|err|out']);
+  });
+
+  it('feeds a text, a file and the output of another command to the standard input', async () => {
+    const reader = node("let s = ''; process.stdin.on('data', (c) => (s += c)); process.stdin.on('end', () => console.log('got:' + s))");
+    assert.equal((await exec({ argv: reader, stdin: { text: 'hello' }, timeoutMs: 20_000 })).output.trim(), 'got:hello');
+    assert.equal((await exec({ argv: reader, stdin: { file: path.join(ROOT, 'LICENSE') }, timeoutMs: 20_000 })).output.trim().startsWith('got:MIT License'), true);
+    const piped = await exec({ argv: reader, stdin: { argv: node("process.stdout.write('from a producer')") }, timeoutMs: 20_000 });
+    assert.deepEqual([piped.output.trim(), piped.code, piped.sourceCode], ['got:from a producer', 0, 0]);
+  });
+
+  it('writes the standard output of a command to a file that is complete when the result comes (a package of hundreds of megabytes is read from a pipe)', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'aim-deb-exec-'));
+    try {
+      const file = path.join(folder, 'out.bin');
+      const done = await exec({ argv: node("process.stdout.write('x'.repeat(3000000)); console.error('noted')"), stdoutFile: file, timeoutMs: 20_000 });
+      assert.equal(statSync(file).size, 3_000_000);
+      assert.equal(done.output.trim(), 'noted', 'the standard error is still kept as the output');
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('ends the command when the producer of its input fails, and says the producer\'s exit code', async () => {
+    const waits = node('process.stdin.resume(); setTimeout(() => {}, 600000)');
+    const done = await exec({ argv: waits, stdin: { argv: node('process.exit(3)') }, timeoutMs: 60_000 });
+    assert.equal(done.sourceCode, 3);
+    assert.notEqual(done.code, 0);
+    assert.equal(done.timedOut, false);
+  });
+
+  it('ends a command that outlives its bound, and says it timed out', async () => {
+    const done = await exec({ argv: node('setTimeout(() => {}, 600000)'), timeoutMs: 400 });
+    assert.equal(done.timedOut, true);
+    assert.notEqual(done.code, 0);
+  });
+
+  it('keeps only the last lines of a long output when asked for a tail, and echoes everything unless it is quiet', async () => {
+    const echoed = [];
+    const loud = realExec({ start, write: (text) => echoed.push(text) });
+    const done = await loud({ argv: node("for (let i = 1; i <= 50; i++) console.log('line ' + i)"), timeoutMs: 20_000, tail: 3 });
+    assert.equal(done.output, 'line 48\nline 49\nline 50');
+    const shown = echoed.join('').split('\n');
+    assert.ok(shown.includes('line 1') && shown.includes('line 50'), 'everything was echoed');
+    const quiet = await loud({ argv: node("console.log('x')"), timeoutMs: 20_000, quiet: true });
+    assert.equal(quiet.output.trim(), 'x');
+    assert.ok(!echoed.join('').split('\n').includes('x'), 'the quiet command was not echoed');
+  });
+
+  it('says a command that could not start, with code 1', async () => {
+    const done = await exec({ argv: [path.join(ROOT, 'no-such-program-here')], timeoutMs: 20_000 });
+    assert.equal(done.code, 1);
+    assert.match(done.output, /could not start/);
+  });
+});

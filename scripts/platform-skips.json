@@ -589,6 +589,12 @@
       "cases": 3
     },
     {
+      "file": "scripts/deb-install.test.mjs",
+      "title": "the script, run with stand-ins for apt, dpkg and the account tools",
+      "group": "posix-processes",
+      "cases": 3
+    },
+    {
       "file": "scripts/start.test.mjs",
       "title": "forwards SIGTERM to both processes and exits 0 when both stop cleanly",
       "group": "posix-signals",
