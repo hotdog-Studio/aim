@@ -853,6 +853,21 @@ describe('writeSmokeLine: one line, written whole before it returns', () => {
     expect(w.calls()).toBeLessThan(20);
   });
 
+  it('steady progress is capped too: one byte a call, and after the 8th call what is left goes to the fallback', () => {
+    const w = world(() => 1);
+    writeSmokeLine('aim smoke: one', w.io);
+    expect(w.calls()).toBe(8);
+    expect(w.written.join('')).toBe('aim smok');
+    expect(w.fallen).toEqual(['e: one']);
+  });
+
+  it('a fallback that throws does not throw out of the recorder', () => {
+    const w = world(() => new Error('EBADF'));
+    expect(() => writeSmokeLine('aim smoke: one', { ...w.io, fallback: () => {
+      throw new Error('console is closed');
+    } })).not.toThrow();
+  });
+
   it('a throw after a short write hands on only what was not written', () => {
     const w = world((call) => (call === 1 ? 4 : new Error('EPIPE')));
     writeSmokeLine('aim smoke: one', w.io);

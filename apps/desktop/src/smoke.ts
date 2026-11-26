@@ -348,9 +348,13 @@ export function writeSmokeLine(line: string, io: LineWriters): void {
     if (!Number.isInteger(took) || took < 1) break;
     rest = rest.subarray(took);
   }
-  if (rest.length > 0) io.fallback(rest.toString('utf8').replace(/\n$/, ''));
+  if (rest.length === 0) return;
+  try {
+    io.fallback(rest.toString('utf8').replace(/\n$/, ''));
+  } catch {
+    // A line that nothing can carry is lost: it must not stop the launch that is ending.
+  }
 }
-
 
 /** Whether `url` is a page of the shell itself (`starting.html`, `failed.html`). */
 const isShellPage = (url: string): boolean => url.startsWith('file:');
