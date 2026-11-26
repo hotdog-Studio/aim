@@ -95,7 +95,8 @@ describe('what the script wires', () => {
     assert.match(lane, /gateLabel: process\.env\.AIM_GATE_LABEL/);
     assert.match(lane, /resultsBundled: path\.join\(ROOT, 'results', 'vitest-lane-bundled'\)/);
     const deb = readFileSync(path.join(ROOT, 'scripts', 'preflight-deb.mjs'), 'utf8');
-    assert.match(deb, /label: process\.env\.AIM_GATE_LABEL/, 'and to the package stage\'s containers');
+    assert.match(deb, /label: env\.AIM_GATE_LABEL/, 'and to the package stage\'s containers (stageInputs reads it from the environment it is given: the process\'s)');
+    assert.match(deb, /stageInputs\(\{ runSync, argv: process\.argv\.slice\(2\), env: process\.env \}\)/);
     assert.match(deb, /\.\.\.labelArgs\(label\)/);
   });
 
