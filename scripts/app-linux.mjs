@@ -1,0 +1,138 @@
+// What the app smoke does differently on Linux (design 6.13, Task 232): where the Windows smoke builds the unpacked app and copies it, the Linux smoke is GIVEN the app (a package's
+// payload, `opt/AIM` as `dpkg-deb -x` extracts it, or an unpacked build) and checks it with the repository's own rule for the Linux app. These are the pieces of its world that have no
+// Windows twin: the PATH it gives the app, the read-only copy made with modes, the end of a tree with no job object, liveness that ignores zombies, the stand-in that proves nothing is
+// ever sent to a program the product cannot name. scripts/preflight-app.mjs wires them in; scripts/app-linux.test.mjs runs them on every platform where it can.
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync } from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { checkLayout } from './build-desktop.mjs';
+import { parseProcStat } from './preflight-native.mjs';
+import { pidsToEnd } from './start.mjs';
+import { nodeProgramOf, platformKey } from './tools-manifest.mjs';
+
+/**
+ * The programs AIM may rightly start from the SYSTEM on Linux: the card reader's (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`: apps/worker/src/sources/block.ts) and the camera's
+ * (`gphoto2`: sources/ptp.ts). Every other program AIM starts is bundled (apps/worker/src/tool-needs.ts: the fetched tools, the Immich CLI) and must NOT be on the app's PATH.
+ * scripts/app-linux.test.mjs pins this list to that table.
+ */
+export const SYSTEM_PROGRAMS = ['lsblk', 'blkid', 'mount', 'umount', 'blockdev', 'gphoto2'];
+
+/** Where the system keeps those programs, in the order a shell would look. */
+export const SYSTEM_PROGRAM_DIRS = ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'];
+
+/**
+ * Links the system's programs of `names` into `folder`, which becomes the app's whole PATH (the image's own apt tools, ffmpeg and the Hugin tools among them, sit in /usr/bin: a PATH of the
+ * system's folders would let the app find them instead of its own). Returns `{ linked: [{ name, target }], missing: [name] }`: a program the system lacks is named, not an error.
+ */
+export function linkSystemPrograms({ folder, names = SYSTEM_PROGRAMS, dirs = SYSTEM_PROGRAM_DIRS, exists = existsSync, link = symlinkSync, make = (dir) => mkdirSync(dir, { recursive: true }) }) {
+  make(folder);
+  const linked = [];
+  const missing = [];
+  for (const name of names) {
+    const target = dirs.map((dir) => path.posix.join(dir, name)).find((file) => exists(file));
+    if (target === undefined) missing.push(name);
+    else {
+      link(target, path.posix.join(folder, name));
+      linked.push({ name, target });
+    }
+  }
+  return { linked, missing };
+}
+
+/** The line that says what the app's PATH holds and what the app therefore misses. */
+export function systemPathLine({ folder, linked, missing }) {
+  const has = linked.length === 0 ? 'no program' : linked.map((p) => `${p.name} (${p.target})`).join(', ');
+  const lacks = missing.length === 0 ? 'nothing is missing' : `the system has no ${missing.join(', ')}, which the app then misses (the features that need them say so)`;
+  return `preflight:app: the app's PATH is ${folder}, which links only these programs of the system: ${has}; ${lacks}`;
+}
+
+/** The files and folders under `root` (not the links), root first, with their modes. */
+function entriesUnder(root) {
+  const found = [];
+  const walk = (folder) => {
+    found.push([folder, statSync(folder).mode]);
+    for (const item of readdirSync(folder, { withFileTypes: true })) {
+      const full = path.join(folder, item.name);
+      if (item.isSymbolicLink()) continue;
+      if (item.isDirectory()) walk(full);
+      else found.push([full, lstatSync(full).mode]);
+    }
+  };
+  walk(root);
+  return found;
+}
+
+/**
+ * Makes every file and folder under `root` unwritable by anyone (`chmod -R a-w`, links left as they are) and returns what puts the modes back exactly. A process of this user cannot make a
+ * file or remove one in a folder with no write bit; the read-only run proves it.
+ */
+export function makeTreeReadOnly(root, chmod = chmodSync) {
+  const before = entriesUnder(root);
+  for (const [file, mode] of before) chmod(file, mode & ~0o222);
+  return () => {
+    for (const [file, mode] of before.toReversed()) chmod(file, mode & 0o7777);
+  };
+}
+
+/** Gives the owner the write bit back under `root`, whatever state a killed run left it in (a removal of a folder with no write bit fails). Does nothing when `root` is not there. */
+export function makeTreeWritable(root, chmod = chmodSync) {
+  if (!existsSync(root)) return;
+  for (const [file, mode] of entriesUnder(root)) chmod(file, mode | 0o200);
+}
+
+/**
+ * Ends the tree of `pid` with SIGKILL, deepest first (there is no job object on Linux: a tree is walked). Only processes PROVEN to be below `pid` are ended (`pidsToEnd`); one that
+ * is already gone is not an error. `list()` is the process listing (`listProcesses`).
+ */
+export async function endTreeLinux(pid, { list, kill = process.kill }) {
+  for (const one of pidsToEnd(await list(), pid)) {
+    try {
+      kill(one, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+/** Whether `pid` is a live process: it is listed and is not a zombie (state Z) or dead (X); a zombie has ended and only waits to be reaped. `read(file)` is the text of a /proc file. */
+export function pidAliveLinux(pid, read = (file) => readFileSync(file, 'utf8')) {
+  try {
+    const stat = parseProcStat(read(`/proc/${pid}/stat`));
+    return stat !== undefined && stat.state !== 'Z' && stat.state !== 'X';
+  } catch {
+    return false;
+  }
+}
+
+/** The problems of the app folder given to the smoke, by the repository's own rule for the Linux app: `checkLayout` of scripts/build-desktop.mjs, target `linux`. */
+export function layoutProblems(folder, { version, arch = process.arch, check = checkLayout }) {
+  return check(folder, { version, target: 'linux', arch, key: platformKey('linux', arch) });
+}
+
+/** What the app's own Node, the program of the shell and the sandbox helper are called in the app's folder. */
+export const linuxProgramsOf = (appDir, arch = process.arch) => ({
+  exe: path.posix.join(appDir, 'aim'),
+  helper: path.posix.join(appDir, 'chrome-sandbox'),
+  node: path.posix.join(appDir, 'resources', 'aim', 'node', ...nodeProgramOf(platformKey('linux', arch)).split('/')),
+  toolsDir: path.posix.join(appDir, 'resources', 'aim', 'tools', platformKey('linux', arch)),
+});
+
+/** The mode of `chrome-sandbox` in the app's copy (a number), or undefined when it is not there. */
+export function helperMode(file, stat = statSync) {
+  try {
+    return stat(file).mode;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The sentence that refuses a run as the superuser (it has no sandbox route but a switch, which the smoke never passes, and it would make the read-only copy writable), or undefined. */
+export const rootRefusal = (uid) => (uid === 0 ? 'preflight:app: refused: this is the superuser. On Linux the smoke runs the app as an unprivileged user with Chromium\'s sandbox on (a superuser has no route to the sandbox but a switch the smoke never passes, and could write to the read-only copy): run it as another user' : undefined);
+
+/**
+ * The stand-in of the Linux runs: a program of the app's own Node that waits to be told, then holds the web's port on the loopback address and says so. It also says what happens to it: each
+ * connection (`connection`), each byte it is sent (`data`) and each signal it hears (`signalled:<name>`), because the product, which cannot name the holder of a port on Linux, must
+ * send it nothing and end it by no signal. It handles the signals so that a signal is heard, not obeyed: it is ended only by the smoke, with SIGKILL.
+ */
+export const STANDIN_SCRIPT_LINUX =
+  String.raw`const net = require('node:net'); const say = (word) => process.stdout.write(word + '\n'); for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGQUIT', 'SIGUSR2']) process.on(name, () => say('signalled:' + name)); process.stdin.once('data', () => { net.createServer((socket) => { say('connection'); socket.on('data', () => say('data')); socket.on('error', () => {}); }).listen({ port: Number(process.argv[1]), host: '127.0.0.1', exclusive: true }, () => say('listening')); }); setInterval(() => {}, 1000000); say('waiting');`;

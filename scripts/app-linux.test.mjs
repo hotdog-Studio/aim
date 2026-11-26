@@ -1,0 +1,224 @@
+// The pieces of the app smoke's Linux world (scripts/app-linux.mjs, Task 232): the PATH it gives the app, the read-only copy, the end of a tree, liveness, the layout rule, the stand-in.
+// Everything that can be run on every machine is run with its seams; the real file modes, the real signals and the real stand-in are Linux-only cases.
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import process from 'node:process';
+import { afterEach, describe, it } from 'node:test';
+import { setTimeout as sleepMs } from 'node:timers/promises';
+import { allNeeds } from '../apps/worker/src/tool-needs.ts';
+import {
+  STANDIN_SCRIPT_LINUX, SYSTEM_PROGRAMS, SYSTEM_PROGRAM_DIRS, endTreeLinux, helperMode, layoutProblems, linkSystemPrograms, linuxProgramsOf, makeTreeReadOnly, makeTreeWritable, pidAliveLinux, rootRefusal, systemPathLine,
+} from './app-linux.mjs';
+import { freePorts } from './preflight-native.mjs';
+import { standinProcess } from './preflight-app.mjs';
+
+describe('the programs of the system', () => {
+  it('are the programs the worker starts from the system: the ones its table of needs says have no build of their own (the card reader\'s and the camera\'s)', () => {
+    const fromTable = allNeeds().filter((need) => need.windows === false).flatMap((need) => need.tools);
+    assert.deepEqual(SYSTEM_PROGRAMS.toSorted(), [...new Set(fromTable)].toSorted());
+  });
+
+  it('are looked for in the system\'s own folders, the local ones first', () => {
+    assert.deepEqual(SYSTEM_PROGRAM_DIRS, ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin']);
+  });
+});
+
+describe('linkSystemPrograms', () => {
+  it('links each program from the first folder that holds it, names the ones the system lacks, and links nothing else', () => {
+    const present = new Set(['/usr/bin/lsblk', '/usr/sbin/blkid', '/bin/mount', '/usr/bin/mount']);
+    const links = [];
+    const made = [];
+    const result = linkSystemPrograms({ folder: '/w/path/main', names: ['lsblk', 'blkid', 'mount', 'gphoto2'], exists: (file) => present.has(file), link: (target, at) => links.push([target, at]), make: (dir) => made.push(dir) });
+    assert.deepEqual(made, ['/w/path/main']);
+    assert.deepEqual(links, [['/usr/bin/lsblk', '/w/path/main/lsblk'], ['/usr/sbin/blkid', '/w/path/main/blkid'], ['/usr/bin/mount', '/w/path/main/mount']]);
+    assert.deepEqual(result.missing, ['gphoto2']);
+    assert.deepEqual(result.linked.map((p) => p.name), ['lsblk', 'blkid', 'mount']);
+  });
+
+  it('says in one line what the PATH is, what it links, and what the app therefore misses', () => {
+    const line = systemPathLine({ folder: '/w/path/main', linked: [{ name: 'lsblk', target: '/usr/bin/lsblk' }], missing: ['gphoto2'] });
+    assert.equal(line, "preflight:app: the app's PATH is /w/path/main, which links only these programs of the system: lsblk (/usr/bin/lsblk); the system has no gphoto2, which the app then misses (the features that need them say so)");
+    assert.match(systemPathLine({ folder: '/p', linked: [], missing: [] }), /links only these programs of the system: no program; nothing is missing$/);
+  });
+});
+
+describe('the read-only copy, by modes', () => {
+  it('takes the write bits off every file and folder (never a link) and puts each mode back exactly', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'aim-linux-ro-'));
+    try {
+      mkdirSync(path.join(root, 'a'));
+      writeFileSync(path.join(root, 'a', 'x.txt'), 'x');
+      writeFileSync(path.join(root, 'y.sh'), 'y');
+      const files = [root, path.join(root, 'a'), path.join(root, 'a', 'x.txt'), path.join(root, 'y.sh')];
+      const calls = [];
+      const restore = makeTreeReadOnly(root, (file, mode) => calls.push([file, mode]));
+      assert.deepEqual(calls.map(([file]) => file).toSorted(), files.toSorted());
+      for (const [file, mode] of calls) assert.equal(mode & 0o222, 0, `a write bit is left on ${file}`);
+      calls.length = 0;
+      restore();
+      assert.deepEqual(calls.map(([file]) => file).toSorted(), files.toSorted());
+      for (const [file, mode] of calls) assert.equal(mode, statSync(file).mode & 0o7777, `the mode of ${file} is not what it was`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('gives the owner the write bit back under a folder, and does nothing for one that is not there', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'aim-linux-rw-'));
+    try {
+      writeFileSync(path.join(root, 'x'), 'x');
+      const calls = [];
+      makeTreeWritable(root, (file, mode) => calls.push([path.basename(file), mode & 0o200]));
+      assert.ok(calls.length >= 2);
+      assert.ok(calls.every(([, bit]) => bit === 0o200));
+      makeTreeWritable(path.join(root, 'missing'), () => assert.fail('chmod of nothing'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a link alone and follows none (POSIX only: a link to a folder outside the tree is the case)', { skip: process.platform === 'win32' && 'POSIX only: a Windows account needs a privilege to make a file link' }, () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'aim-linux-link-'));
+    const outside = mkdtempSync(path.join(tmpdir(), 'aim-linux-out-'));
+    try {
+      writeFileSync(path.join(outside, 'o.txt'), 'o');
+      symlinkSync(outside, path.join(root, 'to-outside'));
+      const touched = [];
+      makeTreeReadOnly(root, (file) => touched.push(file));
+      assert.deepEqual(touched, [root]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('stops a process of this user from making a file or a folder where the write bits are gone, and from nothing once they are back (Linux only: the real modes, as an unprivileged user)', { skip: process.platform !== 'linux' && 'Linux only: the real write bits of a real folder' }, () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'aim-linux-modes-'));
+    try {
+      mkdirSync(path.join(root, 'deep'));
+      writeFileSync(path.join(root, 'deep', 'x.txt'), 'x');
+      const restore = makeTreeReadOnly(root);
+      assert.throws(() => writeFileSync(path.join(root, 'new.txt'), 'n'), { code: 'EACCES' });
+      assert.throws(() => writeFileSync(path.join(root, 'deep', 'new.txt'), 'n'), { code: 'EACCES' });
+      assert.throws(() => writeFileSync(path.join(root, 'deep', 'x.txt'), 'changed'), { code: 'EACCES' });
+      assert.equal(statSync(path.join(root, 'deep', 'x.txt')).mode & 0o222, 0);
+      restore();
+      writeFileSync(path.join(root, 'deep', 'new.txt'), 'n');
+      assert.equal(readFileSync(path.join(root, 'deep', 'new.txt'), 'utf8'), 'n');
+    } finally {
+      makeTreeWritable(root);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('endTreeLinux', () => {
+  const listing = [
+    { pid: 10, ppid: 1, started: '100', name: 'aim', state: 'S' },
+    { pid: 11, ppid: 10, started: '110', name: 'node', state: 'S' },
+    { pid: 12, ppid: 11, started: '120', name: 'ffmpeg', state: 'S' },
+    { pid: 13, ppid: 10, started: '90', name: 'stranger', state: 'S' },
+    { pid: 20, ppid: 1, started: '200', name: 'other', state: 'S' },
+  ];
+
+  it('ends the tree below the pid with SIGKILL, deepest first, and a process that began before its parent is no part of it', async () => {
+    const kills = [];
+    await endTreeLinux(10, { list: () => Promise.resolve(listing), kill: (pid, signal) => kills.push([pid, signal]) });
+    assert.deepEqual(kills, [[12, 'SIGKILL'], [11, 'SIGKILL'], [10, 'SIGKILL']]);
+  });
+
+  it('ends nothing for a pid that is not listed, and goes on when a process is already gone', async () => {
+    const kills = [];
+    await endTreeLinux(99, { list: () => Promise.resolve(listing), kill: (pid) => kills.push(pid) });
+    assert.deepEqual(kills, []);
+    const seen = [];
+    await endTreeLinux(10, { list: () => Promise.resolve(listing), kill: (pid) => { seen.push(pid); throw Object.assign(new Error('gone'), { code: 'ESRCH' }); } });
+    assert.deepEqual(seen, [12, 11, 10]);
+  });
+});
+
+describe('pidAliveLinux', () => {
+  const stat = (state) => `7 (aim) ${state} 1 7 7 0 -1 4194560 100 0 0 0 1 1 0 0 20 0 1 0 12345 1000 100 18446744073709551615`;
+
+  it('is true for a running or sleeping process, false for a zombie (it has ended and waits to be reaped), a dead one and one that is not there', () => {
+    assert.equal(pidAliveLinux(7, () => stat('S')), true);
+    assert.equal(pidAliveLinux(7, () => stat('R')), true);
+    assert.equal(pidAliveLinux(7, () => stat('Z')), false);
+    assert.equal(pidAliveLinux(7, () => stat('X')), false);
+    assert.equal(pidAliveLinux(7, () => { throw Object.assign(new Error('x'), { code: 'ENOENT' }); }), false);
+    assert.equal(pidAliveLinux(7, () => 'not a stat'), false);
+  });
+});
+
+describe('the layout rule and the places of the app', () => {
+  it('checks the folder with the repository\'s own rule for the Linux app: checkLayout of scripts/build-desktop.mjs, target linux, this machine\'s architecture', () => {
+    const seen = [];
+    const problems = layoutProblems('/app', { version: '1.19.0', arch: 'arm64', check: (...args) => { seen.push(args); return ['x is missing']; } });
+    assert.deepEqual(problems, ['x is missing']);
+    assert.deepEqual(seen, [['/app', { version: '1.19.0', target: 'linux', arch: 'arm64', key: 'linux-arm64' }]]);
+  });
+
+  it('puts the program, the sandbox helper, the app\'s Node and its tools where the package does', () => {
+    assert.deepEqual(linuxProgramsOf('/opt/AIM', 'x64'), { exe: '/opt/AIM/aim', helper: '/opt/AIM/chrome-sandbox', node: '/opt/AIM/resources/aim/node/bin/node', toolsDir: '/opt/AIM/resources/aim/tools/linux-x64' });
+    assert.equal(linuxProgramsOf('/opt/AIM', 'arm64').toolsDir, '/opt/AIM/resources/aim/tools/linux-arm64');
+  });
+
+  it('reads the mode of the sandbox helper, and says nothing when there is none', () => {
+    assert.equal(helperMode('/x', () => ({ mode: 0o100755 })), 0o100755);
+    assert.equal(helperMode('/x', () => { throw new Error('ENOENT'); }), undefined);
+  });
+
+  it('refuses the superuser with a sentence, and nobody else', () => {
+    assert.match(rootRefusal(0), /^preflight:app: refused: this is the superuser\./);
+    assert.equal(rootRefusal(1000), undefined);
+    assert.equal(rootRefusal(undefined), undefined);
+  });
+});
+
+describe('the stand-in of the Linux runs', () => {
+  const stand = [];
+  afterEach(() => {
+    for (const one of stand.splice(0)) one.stop();
+  });
+
+  /** Connects to `port`, sends `bytes` (nothing when empty), and ends the connection. */
+  const connect = (port, bytes) =>
+    new Promise((resolve, reject) => {
+      const socket = net.connect({ port, host: '127.0.0.1' }, () => {
+        if (bytes !== '') socket.write(bytes);
+        socket.end();
+      });
+      socket.on('close', resolve);
+      socket.on('error', reject);
+    });
+
+  it('waits to be told, then holds the port on the loopback address and says so; a connection with no bytes is a connection, bytes are data', async () => {
+    const [port] = await freePorts(1);
+    const made = standinProcess(process.execPath, port, {}, { script: STANDIN_SCRIPT_LINUX, stopSignal: 'SIGKILL' });
+    stand.push(made);
+    await made.ready;
+    assert.equal(made.said().trim(), 'waiting');
+    assert.equal(await made.listen(10_000), true);
+    await connect(port, '');
+    await sleepMs(100);
+    assert.match(made.said(), /connection\n/);
+    assert.ok(!made.said().split('\n').includes('data'), 'it says it was sent data after a connection with none');
+    await connect(port, 'GET / HTTP/1.1\r\n\r\n');
+    await sleepMs(100);
+    assert.ok(made.said().split('\n').includes('data'), made.said());
+  });
+
+  it('hears a signal and does not obey it, so a smoke can tell it was signalled (POSIX only: a Windows process has no catchable signal)', { skip: process.platform === 'win32' && 'POSIX only: Windows has no catchable signal for a child process' }, async () => {
+    const [port] = await freePorts(1);
+    const made = standinProcess(process.execPath, port, {}, { script: STANDIN_SCRIPT_LINUX, stopSignal: 'SIGKILL' });
+    stand.push(made);
+    await made.ready;
+    process.kill(made.pid, 'SIGTERM');
+    for (let tries = 0; tries < 50 && !made.said().includes('signalled:SIGTERM'); tries += 1) await sleepMs(50); // NOSONAR S9382: a poll
+    assert.match(made.said(), /signalled:SIGTERM/);
+    assert.equal(await made.listen(10_000), true, 'it ended on the signal');
+  });
+});

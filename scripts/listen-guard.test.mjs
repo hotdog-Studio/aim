@@ -139,6 +139,7 @@ const EXCEPTIONS = [
   { file: 'scripts/preflight-app.mjs', key: 'LIMITS.standinMs', count: 2, reason: WRAPPER },
   { file: 'scripts/preflight-app.test.mjs', key: 'port', count: 3, reason: WRAPPER },
   { file: 'scripts/preflight-app.test.mjs', key: '20_000', reason: WRAPPER },
+  { file: 'scripts/app-linux.test.mjs', key: '10_000', count: 2, reason: WRAPPER },
 ];
 
 const files = listFiles(ROOT).filter((file) => SOURCE.test(file) && !file.endsWith('.d.ts') && !file.endsWith('.d.mts') && !NOT_READ.has(file) && !isShellSource(file));

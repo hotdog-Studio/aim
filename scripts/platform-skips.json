@@ -689,6 +689,24 @@
       "title": "reads the environment, the program and the user namespace of a child of this test, keeps the secret out of the answer, and finds the child under its program's folder (Linux only)",
       "group": "posix-processes",
       "cases": 1
+    },
+    {
+      "file": "scripts/app-linux.test.mjs",
+      "title": "leaves a link alone and follows none (POSIX only: a link to a folder outside the tree is the case)",
+      "group": "posix-fs",
+      "cases": 1
+    },
+    {
+      "file": "scripts/app-linux.test.mjs",
+      "title": "stops a process of this user from making a file or a folder where the write bits are gone, and from nothing once they are back (Linux only: the real modes, as an unprivileged user)",
+      "group": "posix-modes",
+      "cases": 1
+    },
+    {
+      "file": "scripts/app-linux.test.mjs",
+      "title": "hears a signal and does not obey it, so a smoke can tell it was signalled (POSIX only: a Windows process has no catchable signal)",
+      "group": "posix-signals",
+      "cases": 1
     }
   ]
 }

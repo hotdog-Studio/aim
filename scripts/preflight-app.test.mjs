@@ -92,10 +92,11 @@ describe('the small helpers', () => {
     assert.deepEqual(buildArgs(['--other']), ['--dir']);
   });
 
-  it('is built for Windows only, and says so in one line elsewhere', () => {
+  it('runs on Windows and on Linux, and says in one line that the app is not built on any other system', () => {
     assert.equal(appSupported('win32'), true);
-    assert.equal(appSupported('linux'), false);
-    assert.match(NOT_BUILT_LINE('linux'), /^preflight:app: the desktop app is not built on linux yet .*wave 4.*nothing to do$/);
+    assert.equal(appSupported('linux'), true);
+    assert.equal(appSupported('darwin'), false);
+    assert.match(NOT_BUILT_LINE('darwin'), /^preflight:app: the desktop app is not built on darwin yet .*wave 4.*nothing to do$/);
   });
 
   it('main prints that line and passes where the app is not built, without building anything', async () => {
@@ -103,11 +104,11 @@ describe('the small helpers', () => {
     const log = console.log;
     console.log = (line) => lines.push(line);
     try {
-      assert.equal(await main([], 'linux'), 0);
+      assert.equal(await main([], 'darwin'), 0);
     } finally {
       console.log = log;
     }
-    assert.deepEqual(lines, [NOT_BUILT_LINE('linux')]);
+    assert.deepEqual(lines, [NOT_BUILT_LINE('darwin')]);
   });
 
   it('names how a launch ended, what it printed, and what the shell\'s file said', () => {
