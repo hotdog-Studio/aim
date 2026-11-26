@@ -11,7 +11,7 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { allNeeds } from '../apps/worker/src/tool-needs.ts';
 import { standinRequests } from './app-checks.mjs';
 import {
-  STANDIN_SCRIPT_LINUX, SYSTEM_PROGRAMS, SYSTEM_PROGRAM_DIRS, appFolderProblem, endTreeLinux, helperMode, layoutProblems, linkSystemPrograms, linuxProgramsOf, makeTreeReadOnly, makeTreeWritable, pidAliveLinux, rootRefusal, systemPathLine,
+  STANDIN_SCRIPT_LINUX, SYSTEM_PROGRAMS, SYSTEM_PROGRAM_DIRS, appFolderProblem, checkAppFolder, endTreeLinux, helperMode, layoutProblems, linkSystemPrograms, linuxProgramsOf, makeTreeReadOnly, makeTreeWritable, pidAliveLinux, rootRefusal, systemPathLine,
 } from './app-linux.mjs';
 import { freePorts } from './preflight-native.mjs';
 import { standinProcess } from './preflight-app.mjs';
@@ -275,6 +275,61 @@ describe('the folder --app names, before anything is touched', () => {
     assert.match(appFolderProblem(appLike(mine.smokeDir), mine), /is inside .*desktop-smoke, which the run deletes/);
     const outside = appLike(path.join(dir, 'dist', 'desktop-smoke-other'));
     assert.equal(appFolderProblem(outside, mine), undefined, 'a folder that only starts with the same letters is not inside');
+  });
+  it('compares path segments, not a string prefix: a folder whose name merely begins with two dots, inside the work folder, is inside it', () => {
+    const dir = temp();
+    const mine = { smokeDir: path.join(dir, 'dist', 'desktop-smoke'), logsDir: path.join(dir, 'dist', 'desktop-smoke-logs') };
+    assert.match(appFolderProblem(appLike(path.join(mine.smokeDir, '..x')), mine), /is inside .*desktop-smoke, which the run deletes/);
+  });
+
+  it('follows a real link: a link to a folder inside the work folder is inside it (POSIX only: a file link needs a privilege on Windows)', { skip: process.platform === 'win32' && 'POSIX only: a Windows account needs a privilege to make a folder link' }, () => {
+    const dir = temp();
+    const mine = { smokeDir: path.join(dir, 'dist', 'desktop-smoke'), logsDir: path.join(dir, 'dist', 'desktop-smoke-logs') };
+    const real = appLike(path.join(mine.smokeDir, 'work', 'app'));
+    const link = path.join(dir, 'link-to-app');
+    symlinkSync(real, link);
+    assert.match(appFolderProblem(link, mine), /is inside .*desktop-smoke, which the run deletes/);
+    const elsewhere = appLike(path.join(dir, 'elsewhere'));
+    const other = path.join(dir, 'link-to-elsewhere');
+    symlinkSync(elsewhere, other);
+    assert.equal(appFolderProblem(other, mine), undefined);
+  });
+
+  it('says that a folder cannot be read, with the error\'s code, where it holds no program only when it can be read and has none', () => {
+    const denied = (code) => () => {
+      throw Object.assign(new Error(code), { code });
+    };
+    assert.match(appFolderProblem('/x', { ...work, stat: denied('EACCES') }), /^preflight:app: --app names \/x, which cannot be read \(EACCES\)$/);
+    assert.match(appFolderProblem('/x', { ...work, stat: denied('ENOENT') }), /which does not exist$/);
+    const onlyTheFolder = (file) => {
+      if (file === '/x') return { isDirectory: () => true };
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    };
+    assert.match(appFolderProblem('/x', { ...work, stat: onlyTheFolder }), /which cannot be read \(EACCES\)/);
+    const nothingInside = (file) => {
+      if (file === '/x') return { isDirectory: () => true };
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    };
+    assert.match(appFolderProblem('/x', { ...work, stat: nothingInside }), /which holds no program aim/);
+  });
+});
+
+describe('the order of the checks of the app folder', () => {
+  const spies = (problems) => {
+    const order = [];
+    return {
+      order,
+      steps: { layout: () => { order.push('layout'); return problems; }, cards: () => { order.push('cards'); return Promise.resolve(); }, tidy: () => { order.push('tidy'); return Promise.resolve(); } },
+    };
+  };
+
+  it('runs the layout rule before the fixture cards and before anything is ended or deleted, and goes no further for a folder that is not the app', async () => {
+    const wrong = spies(['resources/aim/start.mjs is missing']);
+    assert.deepEqual(await checkAppFolder(wrong.steps), ['resources/aim/start.mjs is missing']);
+    assert.deepEqual(wrong.order, ['layout']);
+    const right = spies([]);
+    assert.deepEqual(await checkAppFolder(right.steps), []);
+    assert.deepEqual(right.order, ['layout', 'cards', 'tidy']);
   });
 });
 

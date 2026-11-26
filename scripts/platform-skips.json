@@ -713,6 +713,12 @@
       "title": "opens a folder that has no read, write or search bit left, so that the tree can be listed and removed (Linux only: real modes of a real folder)",
       "group": "posix-modes",
       "cases": 1
+    },
+    {
+      "file": "scripts/app-linux.test.mjs",
+      "title": "follows a real link: a link to a folder inside the work folder is inside it (POSIX only: a file link needs a privilege on Windows)",
+      "group": "posix-fs",
+      "cases": 1
     }
   ]
 }

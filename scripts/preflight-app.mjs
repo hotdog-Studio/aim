@@ -58,7 +58,7 @@ import {
 } from './app-checks.mjs';
 import { inspectLinux, inspectProcesses, linuxProcessesUnder, processesUnder } from './app-inspect.mjs';
 import {
-  STANDIN_SCRIPT_LINUX, SYSTEM_PROGRAMS, appFolderProblem, endTreeLinux, helperMode, layoutProblems, linkSystemPrograms, linuxProgramsOf, makeTreeReadOnly, makeTreeWritable, pidAliveLinux, rootRefusal, systemPathLine,
+  STANDIN_SCRIPT_LINUX, SYSTEM_PROGRAMS, appFolderProblem, checkAppFolder, endTreeLinux, helperMode, layoutProblems, linkSystemPrograms, linuxProgramsOf, makeTreeReadOnly, makeTreeWritable, pidAliveLinux, rootRefusal, systemPathLine,
 } from './app-linux.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
 import { ENCODE_LIMIT_MS, appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeLongClip, nodeRunProblems, programOf, RCLONE_CONF, survivors, workerVersionProblems } from './preflight-native.mjs';
@@ -1830,19 +1830,21 @@ function linuxWorld({ env, exitCode, version, appDir, appFolder, getStandin, set
   const madePaths = new Map();
   return {
     pathProblems: () => [...madePaths.values()].flatMap((folder) => pathProblems(folder, bundled, existsSync, undefined, 'linux')),
-    async checkApp() {
-      // The layout rule first: a folder that is not the Linux app is refused before anything is built, ended or deleted.
-      const problems = layoutProblemsOf(appFolder, version);
-      if (problems.length > 0) return problems;
-      const cards = await exitCode(process.execPath, [path.join(ROOT, 'scripts', 'make-fixture-cards.mjs')]);
-      if (cards !== 0) throw new Error(`make-fixture-cards exited ${cards}`);
-      // What a crashed earlier run left: a copy made unwritable (rmSync would stop on it) and programs running from under the folder.
-      makeTreeWritable(SMOKE_DIR);
-      for (const p of await linuxProcessesUnder({ folder: smokeReal() }).catch(() => [])) await endProgramTree(p.pid, 'linux', { started: p.started }).catch(() => undefined); // NOSONAR S9382: a few, one after the other
-      rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs });
-      rmSync(LOGS_DIR, { recursive: true, force: true });
-      return [];
-    },
+    checkApp: () =>
+      checkAppFolder({
+        layout: () => layoutProblemsOf(appFolder, version),
+        async cards() {
+          const code = await exitCode(process.execPath, [path.join(ROOT, 'scripts', 'make-fixture-cards.mjs')]);
+          if (code !== 0) throw new Error(`make-fixture-cards exited ${code}`);
+        },
+        // What a crashed earlier run left: a copy made unwritable (rmSync would stop on it) and programs running from under the folder.
+        async tidy() {
+          makeTreeWritable(SMOKE_DIR);
+          for (const p of await linuxProcessesUnder({ folder: smokeReal() }).catch(() => [])) await endProgramTree(p.pid, 'linux', { started: p.started }).catch(() => undefined); // NOSONAR S9382: a few, one after the other
+          rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs });
+          rmSync(LOGS_DIR, { recursive: true, force: true });
+        },
+      }),
     prepare() {
       mkdirSync(SMOKE_DIR, { recursive: true });
       // The links of the bundled tools (Debian's libraries, the Hugin set's) are kept as links: a copy that followed them would be a different app.

@@ -140,23 +140,8 @@ export function pidAliveLinux(pid, read = (file) => readFileSync(file, 'utf8')) 
  */
 export function appFolderProblem(folder, { smokeDir, logsDir, stat = statSync, real = realpathSync }) {
   const about = `preflight:app: --app names ${folder}, which`;
-  let kind;
-  try {
-    kind = stat(folder).isDirectory() ? 'folder' : 'file';
-  } catch {
-    return `${about} does not exist`;
-  }
-  if (kind === 'file') return `${about} is a file, not the folder that holds the program aim (a package's opt/AIM)`;
-  const holds = (name, wantFolder) => {
-    try {
-      return stat(path.join(folder, ...name.split('/'))).isDirectory() === wantFolder;
-    } catch {
-      return false;
-    }
-  };
-  if (!holds('aim', false)) return `${about} holds no program aim (it is the folder that holds aim, a package's opt/AIM)`;
-  if (!holds('chrome-sandbox', false)) return `${about} holds no chrome-sandbox beside the program aim`;
-  if (!holds('resources/aim', true)) return `${about} holds no resources/aim folder (the app's server)`;
+  const lacking = missingPart(folder, stat);
+  if (lacking !== undefined) return `${about} ${lacking}`;
   const canonical = (dir) => {
     try {
       return real(dir);
@@ -165,11 +150,49 @@ export function appFolderProblem(folder, { smokeDir, logsDir, stat = statSync, r
     }
   };
   const mine = canonical(folder);
-  const within = [smokeDir, logsDir].find((dir) => {
-    const relative = path.relative(canonical(dir), mine);
-    return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
-  });
+  const within = [smokeDir, logsDir].find((dir) => isWithin(mine, canonical(dir)));
   return within === undefined ? undefined : `${about} is inside ${within}, which the run deletes at its start: give a folder outside it`;
+}
+
+/** Whether `child` is `parent` or lies under it, by path segments (a folder named `..x` is under its parent; a path that only starts with the parent's letters is not). */
+function isWithin(child, parent) {
+  const relative = path.relative(parent, child);
+  return relative === '' || (relative.split(path.sep)[0] !== '..' && !path.isAbsolute(relative));
+}
+
+/** What `stat` says of `file` as one of `'folder'`, `'file'` or `'missing'`, or the error's code (`EACCES`, `ENOTDIR` ...) when it cannot be told. */
+function kindOf(file, stat) {
+  try {
+    return stat(file).isDirectory() ? 'folder' : 'file';
+  } catch (e) {
+    return e?.code === 'ENOENT' ? 'missing' : (e?.code ?? 'unreadable');
+  }
+}
+
+/** The sentence's end for what the folder given lacks (a missing folder, a file, a part of the app, or that it cannot be read, with the error's code), or undefined when it has all of it. */
+function missingPart(folder, stat) {
+  const kind = kindOf(folder, stat);
+  if (kind === 'missing') return 'does not exist';
+  if (kind === 'file') return "is a file, not the folder that holds the program aim (a package's opt/AIM)";
+  if (kind !== 'folder') return `cannot be read (${kind})`;
+  for (const [name, wanted, said] of [['aim', 'file', "holds no program aim (it is the folder that holds aim, a package's opt/AIM)"], ['chrome-sandbox', 'file', 'holds no chrome-sandbox beside the program aim'], ['resources/aim', 'folder', "holds no resources/aim folder (the app's server)"]]) {
+    const found = kindOf(path.join(folder, ...name.split('/')), stat);
+    if (found === wanted) continue;
+    return found === 'missing' || found === 'file' || found === 'folder' ? said : `cannot be read (${found})`;
+  }
+  return undefined;
+}
+
+/**
+ * The check of the app folder in the order that matters: the layout rule FIRST (a folder that is not the Linux app is refused, with its problems, before anything is built, ended or deleted),
+ * then the fixture cards, then what a crashed earlier run left (`tidy`). `layout()` gives the problems, `cards()` and `tidy()` are asked in that order. Resolves with the layout's problems.
+ */
+export async function checkAppFolder({ layout, cards, tidy }) {
+  const problems = layout();
+  if (problems.length > 0) return problems;
+  await cards();
+  await tidy();
+  return [];
 }
 
 /** The problems of the app folder given to the smoke, by the repository's own rule for the Linux app: `checkLayout` of scripts/build-desktop.mjs, target `linux`. */
