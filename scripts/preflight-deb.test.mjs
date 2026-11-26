@@ -39,6 +39,7 @@ function fakeDocker(overrides = {}) {
       [() => args[0] === 'rm', () => ok(args[3]), 'remove'],
       [() => joined.includes('tar -xf -'), () => ok(), 'tree'],
       [() => joined.includes('build:desktop'), () => ok('build-desktop: done'), 'build'],
+      [() => joined.includes('findings-'), () => ok('== /tmp/aim-deb-ctl/findings-set-id.txt\n./opt/AIM/chrome-sandbox is -rwsr-xr-x\n'), 'findings'],
       [() => joined.includes('deb-check.mjs'), () => ok(`deb-check: ${DEB} against linux-unpacked\ndeb-check: ok    control Package is aim\ndeb-check: PASSED (30 requirements)\n`), 'check'],
       [() => args.includes('find'), () => ok('resources/aim/tools/linux-x64/hugin/lib/gone.so\n'), 'dangling'],
       [() => args.includes('sha256sum'), () => ok(`${HASH}  ${DEB}\n`), 'checksum'],
@@ -255,6 +256,23 @@ describe('the stage, when something fails, still removes everything it made', ()
     assert.ok(docker.kinds().includes('install'));
     assert.match(result.lines.join('\n'), /FAIL {2}the package read back by deb-check: deb-check: FAILED \(1 of 30 requirements\): deb-check: FAIL {2}control Version is exactly the release's/);
     removedAll(docker, [`aim-deb-build-${ID}`, `aim-deb-debian-${ID}`, `aim-deb-ubuntu-${ID}`]);
+  });
+
+  it('a read-back that fails shows the first 40 lines of every list of findings it wrote, right after its own output, in the build container; one that passes asks for none', async () => {
+    const docker = fakeDocker({ check: () => ({ code: 1, output: 'deb-check: FAILED (1 of 30 requirements)\n', timedOut: false, sourceCode: 0 }) });
+    const result = await run(docker);
+    const kinds = docker.kinds();
+    assert.equal(kinds[kinds.indexOf('check') + 1], 'findings', 'straight after the read-back');
+    const call = docker.calls.find((c) => c.kind === 'findings');
+    assert.deepEqual(call.args.slice(0, 4), ['exec', `aim-deb-build-${ID}`, 'sh', '-c']);
+    assert.match(call.args[4], /for f in \/tmp\/aim-deb-ctl\/findings-\*\.txt; do .*head -n 40 "\$f"/);
+    assert.ok(call.options.timeoutMs > 0);
+    const at = result.lines.findIndex((line) => line === 'preflight:deb: the findings the read-back kept (the first 40 lines of each):');
+    assert.ok(at > 0);
+    assert.deepEqual(result.lines.slice(at + 1, at + 3), ['preflight:deb:   == /tmp/aim-deb-ctl/findings-set-id.txt', 'preflight:deb:   ./opt/AIM/chrome-sandbox is -rwsr-xr-x']);
+    const good = fakeDocker();
+    await run(good);
+    assert.ok(!good.kinds().includes('findings'));
   });
 
   it('a package that did not arrive intact (another SHA-256) ends the stage before the installs', async () => {

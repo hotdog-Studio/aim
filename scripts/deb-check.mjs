@@ -17,7 +17,7 @@
 //   the layout           every file of the Linux app's required list (REQUIRED_FILES_LINUX) under the install folder, and the programs executable
 import { Buffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
@@ -188,10 +188,27 @@ export function expectations({ root = ROOT, app = APP, arch = 'x64', version = r
 
 const MAX_SHOWN = 6;
 
-/** `{ text, ok, detail }`: one requirement and what it found (the first few problems are said). */
-function result(text, problems) {
+/**
+ * `{ text, ok, detail }`: one requirement and what it found (the first few problems are said). A requirement over every entry of the package (`findings`: the name its list is kept under) also carries
+ * all of its problems, which `attachFindings` writes to a file when there are any: a line of six cannot show a hundred files of a tool's tree.
+ */
+function result(text, problems, findings) {
   const more = problems.length > MAX_SHOWN ? `; and ${problems.length - MAX_SHOWN} more` : '';
-  return { text, ok: problems.length === 0, detail: problems.slice(0, MAX_SHOWN).join('; ') + more };
+  const kept = findings !== undefined && problems.length > 0 ? { findings: { name: findings, problems } } : {};
+  return { text, ok: problems.length === 0, detail: problems.slice(0, MAX_SHOWN).join('; ') + more, ...kept };
+}
+
+/**
+ * The results with the whole list of every requirement that kept one written to `<scratch>/findings-<name>.txt` (one problem per line; `write(file, text)` is the seam) and the line's detail ending with how many
+ * there are and where. The stage prints the first lines of those files after the read-back's own output.
+ */
+export function attachFindings(results, { scratch, write = writeFileSync }) {
+  return results.map((one) => {
+    if (one.findings === undefined) return one;
+    const file = path.join(scratch, `findings-${one.findings.name}.txt`);
+    write(file, `${one.findings.problems.join('\n')}\n`);
+    return { ...one, detail: `${one.detail}; all ${one.findings.problems.length} are listed in ${file}` };
+  });
 }
 
 const NAME_HAS_ADDRESS = /[<>@]/;
@@ -296,9 +313,9 @@ function entryRequirements(entries) {
   const setid = entries.filter((entry) => isPlain(entry) && (/[sS]/.test(entry.perm[2]) || /[sS]/.test(entry.perm[5]))).map((entry) => `${entry.name} is ${modeOf(entry)}`);
   const writable = entries.filter((entry) => isPlain(entry) && (entry.perm[4] === 'w' || entry.perm[7] === 'w')).map((entry) => `${entry.name} is ${modeOf(entry)}`);
   return [
-    result(`every one of the ${entries.length} entries is owned by root:root (${listedForm(entries)})`, notRoot),
-    result('no entry is set-uid or set-gid (the sandbox helper becomes set-uid in the post-install script, where the system needs it)', setid),
-    result('no entry is writable by its group or by others', writable),
+    result(`every one of the ${entries.length} entries is owned by root:root (${listedForm(entries)})`, notRoot, 'owners'),
+    result('no entry is set-uid or set-gid (the sandbox helper becomes set-uid in the post-install script, where the system needs it)', setid, 'set-id'),
+    result('no entry is writable by its group or by others', writable, 'writable'),
   ];
 }
 
@@ -517,7 +534,7 @@ const argument = (argv, name) => argv.find((arg) => arg.startsWith(`--${name}=`)
 export function checkFiles({ deb, unpacked, scratch, arch = 'x64', version, root = ROOT, exec }) {
   const expected = expectations({ root, arch, ...(version === undefined ? {} : { version }) });
   const raw = readDeb({ deb, unpacked, scratch, keyOfTools: expected.keyOfTools, ...(exec === undefined ? {} : { exec }) });
-  const made = report(checkDeb(raw, expected));
+  const made = report(attachFindings(checkDeb(raw, expected), { scratch }));
   const named = path.basename(deb) === expected.fileName;
   const nameLine = named ? [] : [`deb-check: FAIL  the file is named ${path.basename(deb)}, not ${expected.fileName}`];
   return { lines: [`deb-check: ${path.basename(deb)} against ${path.basename(unpacked)}`, ...nameLine, ...made.lines], ok: made.ok && named };

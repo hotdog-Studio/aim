@@ -4,13 +4,13 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
-  APPARMOR_PROFILE_PATH, MENU_ENTRY_PATH, bashSingleQuoteEscape, checkDeb, checkFiles, collectLinks, expectations, iconPath, packagerTemplates, parseControl, parseDesktopEntry, parseListing, postinstSteps,
+  APPARMOR_PROFILE_PATH, MENU_ENTRY_PATH, attachFindings, bashSingleQuoteEscape, checkDeb, checkFiles, collectLinks, expectations, iconPath, packagerTemplates, parseControl, parseDesktopEntry, parseListing, postinstSteps,
   readDeb, report, substituteTemplate, templateOptions,
 } from './deb-check.mjs';
 import { LINUX_ICON_SIZES } from './app-icons.mjs';
@@ -268,6 +268,31 @@ describe('a package with something wrong is refused, and the line says what', ()
     assert.equal(one.detail, './opt/AIM/aim is 0/1000; ./opt/AIM/LICENSE.electron.txt is 1000/1000; ./opt/AIM/resources/app.asar is node/node');
   });
 
+  it('a failing ownership or mode requirement keeps EVERY entry it found: the line shows the first six, says how many there are and where the whole list is, and the file holds one entry per line', () => {
+    const raw = goodRaw();
+    for (let n = 1; n <= 9; n += 1) raw.contents += listLine('-rwsr-xr-x', './opt/AIM/resources/aim/tools/linux-x64/hugin/bin/p' + n) + '\n' + listLine('-rw-rw-r--', './opt/AIM/resources/aim/tools/linux-x64/hugin/share/w' + n) + '\n';
+    raw.contents = raw.contents.replace(' root/root         0 2026-11-26 10:00 ./opt/AIM/LICENSE.electron.txt', ' node/node 0 2026-11-26 10:00 ./opt/AIM/LICENSE.electron.txt');
+    const written = new Map();
+    const results = attachFindings(checkDeb(raw, expected), { scratch: '/scratch', write: (file, text) => written.set(file, text) });
+    const by = (part) => results.find((one) => one.text.includes(part));
+    const setid = by('set-uid or set-gid');
+    assert.match(setid.detail, /^(?:[^;]+; ){5}[^;]+; and 3 more; all 9 are listed in [\\/]scratch[\\/]findings-set-id\.txt$/);
+    const file = path.join('/scratch', 'findings-set-id.txt');
+    assert.equal(written.get(file).split('\n').filter((line) => line !== '').length, 9);
+    assert.ok(written.get(file).includes('p9 is -rwsr-xr-x'), 'the ninth is in the file though the line shows six');
+    assert.equal(written.get(path.join('/scratch', 'findings-writable.txt')).split('\n').filter((line) => line !== '').length, 9);
+    assert.match(by('owned by root:root').detail, /LICENSE\.electron\.txt is node\/node; all 1 are listed in /);
+    assert.deepEqual([...written.keys()].toSorted(), ['findings-owners.txt', 'findings-set-id.txt', 'findings-writable.txt'].map((name) => path.join('/scratch', name)));
+  });
+
+  it('writes nothing for a requirement that holds, and leaves the other requirements\' lines as they were', () => {
+    const written = new Map();
+    const before = checkDeb(goodRaw(), expected);
+    const after = attachFindings(before, { scratch: '/scratch', write: (file, text) => written.set(file, text) });
+    assert.equal(written.size, 0);
+    assert.deepEqual(after.map((one) => [one.text, one.ok, one.detail]), before.map((one) => [one.text, one.ok, one.detail]));
+  });
+
   it('a menu entry with another Exec, a field missing, a field no one asked for; and an entry that is not in the package', () => {
     const raw = goodRaw();
     raw.files.set(MENU_ENTRY_PATH, Buffer.from(GOOD_MENU.replace('Exec=/opt/AIM/aim %U', 'Exec=/opt/AIM/aim').replace('Terminal=false\n', '').replace('Type=Application', 'Type=Application\nMimeType=x/y')));
@@ -466,6 +491,8 @@ describe('a real package, read by the real dpkg-deb, tar and bash', { skip: NOT_
     assert.equal(made.ok, false);
     assert.ok(made.lines.some((line) => /FAIL {2}no entry is set-uid or set-gid.*chrome-sandbox is -rwsr-xr-x/.test(line)), made.lines.join('\n'));
     assert.ok(made.lines.some((line) => /FAIL {2}control Version.*Version is "1\.19\.8-4242"/.test(line)));
+    assert.ok(made.lines.some((line) => /FAIL {2}no entry is set-uid.*all 1 are listed in .*findings-set-id\.txt/.test(line)), made.lines.join('\n'));
+    assert.match(readFileSync(path.join(work, 'ctl2', 'findings-set-id.txt'), 'utf8'), /^\.\/opt\/AIM\/chrome-sandbox is -rwsr-xr-x\n$/);
     const good = makePackage({ at: 'two' });
     const renamed = path.join(work, 'other.deb');
     copyFileSync(good.deb, renamed);

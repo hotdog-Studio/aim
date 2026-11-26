@@ -72,6 +72,7 @@ export const dockerCommands = {
   treeIn: (name) => ['exec', '-i', name, 'sh', '-c', `cd ${WORKSPACE} && tar -xf -`],
   build: (name) => ['exec', '-w', WORKSPACE, '-e', `BUILD_NUMBER=${BUILD_NUMBER}`, '-e', `AIM_BUNDLED_TOOLS_DIR=${TOOLS_FOLDER}`, name, 'timeout', '--kill-after=60', String(LIMITS.build), 'corepack', 'pnpm', 'build:desktop', '--target=linux', '--arch=x64'],
   check: (name, deb) => ['exec', '-w', WORKSPACE, name, 'sh', '-c', `rm -rf /tmp/aim-deb-ctl && mkdir /tmp/aim-deb-ctl && node scripts/deb-check.mjs --deb=dist/desktop/${deb} --unpacked=dist/desktop/linux-unpacked --scratch=/tmp/aim-deb-ctl`],
+  findings: (name) => ['exec', name, 'sh', '-c', 'for f in /tmp/aim-deb-ctl/findings-*.txt; do [ -f "$f" ] && echo "== $f" && head -n 40 "$f"; done; true'],
   dangling: (name) => ['exec', '-w', `${WORKSPACE}/dist/desktop/linux-unpacked`, name, 'find', '.', '-xtype', 'l', '-printf', '%P\n'],
   checksum: (name, deb) => ['exec', '-w', `${WORKSPACE}/dist/desktop`, name, 'sha256sum', deb],
   copyOut: (name, deb) => ['exec', name, 'cat', `${WORKSPACE}/dist/desktop/${deb}`],
@@ -172,6 +173,7 @@ async function buildAndCheck({ docker, say, requirement, names, made, tag, tree,
   const checkLines = check.output.split('\n').filter((line) => line.startsWith('deb-check: '));
   const last = checkLines.at(-1) ?? 'no verdict (exit ' + check.code + ')';
   requirement('the package read back by deb-check: ' + last, check.code === 0 && last.startsWith('deb-check: PASSED'), checkLines.filter((line) => line.includes('FAIL')).join(' | '));
+  if (check.code !== 0) await showFindings({ docker, say, name, limits });
   const dangling = await docker(dockerCommands.dangling(name), { timeoutMs: limits.quick * 1000, quiet: true });
   const sums = await docker(dockerCommands.checksum(name, deb), { timeoutMs: limits.quick * 1000, quiet: true });
   const file = path.join(temp, deb);
@@ -180,6 +182,15 @@ async function buildAndCheck({ docker, say, requirement, names, made, tag, tree,
   const here = copied.code === 0 ? await files.sha256(file) : '';
   requirement(`the package left the build container intact: ${deb}, ${files.size(file)} bytes, SHA-256 ${here}`, copied.code === 0 && sums.code === 0 && here === inside, `the container says ${inside}, the copy is ${here} (docker exec cat ended ${copied.code})`);
   return here === inside && copied.code === 0 ? { file, dangling: new Set(lines(dangling.output)), sha256: here } : undefined;
+}
+
+/** The lists of findings a failed read-back wrote in the build container (every entry a requirement over the whole package found, not the six its line shows): their first 40 lines each, after its own output. */
+async function showFindings({ docker, say, name, limits }) {
+  const shown = await docker(dockerCommands.findings(name), { timeoutMs: limits.quick * 1000, quiet: true });
+  const found = shown.output.split('\n').filter((line) => line !== '');
+  if (found.length === 0) return;
+  say('preflight:deb: the findings the read-back kept (the first 40 lines of each):');
+  for (const line of found) say('preflight:deb:   ' + line);
 }
 
 /** A requirement that failed, and the stage's way of saying that nothing can go on: undefined. */
