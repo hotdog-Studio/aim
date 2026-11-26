@@ -17,7 +17,7 @@
 // be had (no fetched tools, or a Hugin folder that keeps none of them: a developer's checkout), the result says so and names the command that fetches them; the caller
 // decides whether that ends the build (the desktop build: yes; a developer's `build:app`: it goes on).
 import { constants } from 'node:fs';
-import { copyFile as realCopyFile, readdir, readFile, stat } from 'node:fs/promises';
+import { copyFile as realCopyFile, readdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { addonNeeds, fixSentence } from './pe-needs.mjs';
 import { recordedOf, sourceOf } from './tools-borrow.mjs';
@@ -155,11 +155,24 @@ function suppliesOf(ctx, unmet) {
   return Promise.all(entries.map(async (entry) => ({ entry, supply: await supplyOf(ctx, entry) })));
 }
 
+/**
+ * Copies `from` to `to` (beside `mod`, with the exclusive flag). A copy that fails is a failure of the build in a sentence that names the module, the file and the
+ * error's code; the caller takes back what it had placed before (`settleModule`), so the module is never left with part of what it needs.
+ */
+async function copyBeside(ctx, mod, from, to) {
+  try {
+    await ctx.copyFile(from, to, constants.COPYFILE_EXCL);
+  } catch (error) {
+    const why = error?.code ?? (error instanceof Error ? error.message : String(error));
+    throw new Error(`${ctx.label}${mod.rel}: could not place ${path.basename(to)} beside it (${why}); what was placed beside it before is removed, so the module is as it was`, { cause: error });
+  }
+}
+
 /** Copies one runtime file beside `mod`; the record of what was placed. */
 async function placeRuntimeFile(ctx, mod, { entry, supply }) {
   const to = path.join(path.dirname(mod.file), path.basename(entry.file));
-  await ctx.copyFile(supply.source.file, to, constants.COPYFILE_EXCL);
-  return { kind: 'runtime', name: entry.file, size: supply.source.size, entry, from: supply.source.rel };
+  await copyBeside(ctx, mod, supply.source.file, to);
+  return { kind: 'runtime', name: entry.file, to, size: supply.source.size, entry, from: supply.source.rel };
 }
 
 /**
@@ -179,16 +192,16 @@ async function placeTwinFile(ctx, mod, dll) {
   }
   const from = path.join(path.dirname(twin), name);
   const to = path.join(path.dirname(mod.file), name);
-  await ctx.copyFile(from, to, constants.COPYFILE_EXCL);
-  return { kind: 'twin', name, size: (await stat(to)).size, version: mine };
+  await copyBeside(ctx, mod, from, to);
+  return { kind: 'twin', name, to, size: (await stat(to)).size, version: mine };
 }
 
 /**
- * Places what can be placed for the unmet imports of `mod`: the records of the files copied. The runtime files go together or not at all (a module is never left with
- * half of what it needs when the other half cannot be had); a file that is not one of them is looked for in the worker's copy of the module.
+ * Places what can be placed for the unmet imports of `mod`, adding the record of each file copied to `placed` as it is copied (so that a failure can take them back).
+ * The runtime files go together or not at all (a module is never left with half of what it needs when the other half cannot be had); a file that is not one of them
+ * is looked for in the worker's copy of the module.
  */
-async function placeUnmet(ctx, mod, unmet) {
-  const placed = [];
+async function placeUnmet(ctx, mod, unmet, placed) {
   const supplies = await suppliesOf(ctx, unmet);
   if (supplies.every((s) => s.supply.source !== undefined)) {
     for (const one of supplies) placed.push(await placeRuntimeFile(ctx, mod, one)); // NOSONAR S9382: a handful of files, one after the other
@@ -197,7 +210,6 @@ async function placeUnmet(ctx, mod, unmet) {
     const twin = await placeTwinFile(ctx, mod, dll); // NOSONAR S9382: see above
     if (twin !== undefined) placed.push(twin);
   }
-  return placed;
 }
 
 /** The lines that say what was placed beside `mod`: one for the runtime files (which, from where), one for the files taken from the worker's copy. */
@@ -242,11 +254,17 @@ async function judge(ctx, mod, result) {
 async function settleModule(ctx, mod) {
   const placed = [];
   let result = await ctx.programNeeds(mod.file);
-  for (let pass = 0; pass < MAX_PASSES && ctx.place && result.unmet.length > 0; pass += 1) {
-    const more = await placeUnmet(ctx, mod, result.unmet); // NOSONAR S9382: a pass reads and places, then reads again
-    if (more.length === 0) break;
-    placed.push(...more);
-    result = await ctx.programNeeds(mod.file); // NOSONAR S9382: see above
+  try {
+    for (let pass = 0; pass < MAX_PASSES && ctx.place && result.unmet.length > 0; pass += 1) {
+      const before = placed.length;
+      await placeUnmet(ctx, mod, result.unmet, placed); // NOSONAR S9382: a pass reads and places, then reads again
+      if (placed.length === before) break;
+      result = await ctx.programNeeds(mod.file); // NOSONAR S9382: see above
+    }
+  } catch (error) {
+    // Only what THIS call placed is taken back (a file that was there before is never touched), so the module is as it was.
+    await Promise.all(placed.map((one) => rm(one.to, { force: true })));
+    throw error;
   }
   return { lines: placedLines(ctx.label + mod.rel, placed), ...(await judge(ctx, mod, result)), delayed: result.delayed };
 }

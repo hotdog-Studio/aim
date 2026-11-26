@@ -357,11 +357,34 @@ describe("the web's sharp has the module's file alone: it is completed from the 
     assert.match(noVersion.problems[0], /its version \(0\.35\.5\) is not the web's \(none found\)/);
   });
 
+  it('a copy that fails in a later pass takes back what an earlier pass placed beside the module', async () => {
+    workerSharp();
+    webSharp();
+    mkdirSync(path.join(webLib(), 'libvips-cpp-8.18.7.dll'));
+    await assert.rejects(run(), /^Error: web\/node_modules\/@img\/sharp-win32-x64\/lib\/sharp-win32-x64-0\.35\.5\.node: could not place libvips-cpp-8\.18\.7\.dll beside it \((EPERM|EEXIST)\)/);
+    assert.deepEqual(readdirSync(webLib()).toSorted(), ['libvips-cpp-8.18.7.dll', path.basename(SHARP)], 'libvips-42.dll, placed in the first pass, is removed again');
+  });
+
   it("the lockfile holds one version of sharp's Windows binding, so the web's copy and the worker's cannot differ", () => {
     const lock = lockedPackages(readFileSync(path.join(ROOT, 'pnpm-lock.yaml'), 'utf8'));
     for (const name of ['@img/sharp-win32-x64', 'sharp']) {
       const versions = [...lock].filter((key) => key.startsWith(`${name}@`));
       assert.equal(versions.length, 1, `${name}: ${versions.join(', ')}`);
     }
+  });
+});
+
+describe('a copy that fails leaves the module as it was, and says which file and why', () => {
+  it('a folder in the way of the second runtime file: the first is not beside the module afterwards, and the sentence names the module, the file and the error\'s code', async () => {
+    argon2();
+    fetchHugin();
+    const beside = path.join(appDir, path.dirname(ARGON2));
+    mkdirSync(path.join(beside, 'vcruntime140_1.dll'));
+    await assert.rejects(run(), (error) => {
+      assert.match(error.message, /^web\/node_modules\/@node-rs\/argon2-win32-x64-msvc\/argon2\.win32-x64-msvc\.node: could not place vcruntime140_1\.dll beside it \((EPERM|EEXIST)\); what was placed beside it before is removed, so the module is as it was$/);
+      return true;
+    });
+    assert.deepEqual(readdirSync(beside).toSorted(), ['argon2.win32-x64-msvc.node', 'vcruntime140_1.dll'], 'vcruntime140.dll is not left beside it; the folder that was in the way is not touched');
+    assert.equal(statSync(path.join(beside, 'vcruntime140_1.dll')).isDirectory(), true);
   });
 });
