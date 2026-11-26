@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -418,5 +418,51 @@ describe('a copy that fails leaves the module as it was, and says which file and
     });
     assert.deepEqual(readdirSync(beside).toSorted(), ['argon2.win32-x64-msvc.node', 'vcruntime140_1.dll'], 'vcruntime140.dll is not left beside it; the folder that was in the way is not touched');
     assert.equal(statSync(path.join(beside, 'vcruntime140_1.dll')).isDirectory(), true);
+  });
+});
+
+describe("the source of a runtime file is checked as the fetch's own last pass checks it (through this seam), and a refused source places nothing", () => {
+  const beside = () => path.join(appDir, path.dirname(ARGON2));
+  const marker = () => JSON.parse(readFileSync(path.join(toolsDir(), 'hugin', MARKER), 'utf8'));
+  const writeMarker = (value) => writeFileSync(path.join(toolsDir(), 'hugin', MARKER), JSON.stringify(value));
+
+  it('a marker whose record has no hash: the file is not taken', async () => {
+    argon2();
+    fetchHugin();
+    const recorded = marker();
+    writeMarker({ ...recorded, runtime: recorded.runtime.map((r) => ({ name: r.name, from: r.from, size: r.size })) });
+    const done = await run();
+    assert.deepEqual(done.problems, []);
+    assert.equal(done.cannot.length, 1);
+    assert.match(done.cannot[0], /the fetched hugin cannot give vcruntime140\.dll: hugin\/vcruntime140\.dll changed since hugin was fetched \(its marker records sha256 none, the file hashes to [0-9a-f]{12}\)/);
+    assert.deepEqual(readdirSync(beside()), ['argon2.win32-x64-msvc.node']);
+  });
+
+  it('a junction on the way to the source (hugin/bin leading elsewhere): refused, and nothing is copied through it', async () => {
+    argon2();
+    fetchHugin();
+    const elsewhere = path.join(dir, 'elsewhere-bin');
+    renameSync(path.join(toolsDir(), 'hugin', 'bin'), elsewhere);
+    symlinkSync(elsewhere, path.join(toolsDir(), 'hugin', 'bin'), 'junction');
+    const done = await run();
+    assert.equal(done.cannot.length, 1);
+    assert.match(done.cannot[0], /the fetched hugin cannot give vcruntime140\.dll: hugin\/bin is a link \(a junction or a symbolic link\): refused, hugin\/vcruntime140\.dll is not taken through it/);
+    assert.deepEqual(readdirSync(beside()), ['argon2.win32-x64-msvc.node']);
+  });
+
+  it('a source that is not an x64 PE image (an x86 one, and a text file): refused with what it is', async () => {
+    argon2();
+    fetchHugin();
+    const x86 = peBytes({ machine: 'x86', imports: ['KERNEL32.dll'] });
+    put(path.join(toolsDir(), 'hugin'), 'bin/vcruntime140.dll', x86);
+    const recorded = marker();
+    writeMarker({ ...recorded, runtime: recorded.runtime.map((r) => (r.name === 'vcruntime140.dll' ? { ...r, size: x86.length, sha256: sha(x86) } : r)) });
+    const first = await run();
+    assert.match(first.cannot[0], /the fetched hugin cannot give vcruntime140\.dll: hugin\/vcruntime140\.dll is x86, not x64: refused/);
+    put(path.join(toolsDir(), 'hugin'), 'bin/vcruntime140.dll', Buffer.from('MZ but text'));
+    writeMarker({ ...recorded, runtime: recorded.runtime.map((r) => (r.name === 'vcruntime140.dll' ? { ...r, sha256: sha(Buffer.from('MZ but text')) } : r)) });
+    const second = await run();
+    assert.match(second.cannot[0], /hugin\/vcruntime140\.dll is not a PE image, not x64: refused/);
+    assert.deepEqual(readdirSync(beside()), ['argon2.win32-x64-msvc.node']);
   });
 });
