@@ -28,6 +28,8 @@ describe('appEnv', () => {
     SystemRoot: SYSTEM_ROOT, Path: String.raw`C:\Program Files\nodejs;C:\tools\ffmpeg`, USERPROFILE: String.raw`C:\Users\real`, LOCALAPPDATA: String.raw`C:\Users\real\AppData\Local`, APPDATA: String.raw`C:\Users\real\AppData\Roaming`,
     TEMP: String.raw`C:\Users\real\Temp`, ELECTRON_RUN_AS_NODE: '1', electron_override_dist_path: 'x', NODE_OPTIONS: '--inspect', AIM_CONFIG_DIR: 'C:\\real\\config', AIM_PASSWORD: 'real', AIM_DESKTOP_SECRET: 'leak',
     HOSTNAME: 'box', PORT: '3000', COMPUTERNAME: 'BOX', http_proxy: 'http://proxy:3128',
+    // Jenkins sets this for every stage (the build's own version): an app that inherited it would say it itself and the run would never find that the app does not know its version.
+    app_version: '1.19.9',
   };
   const env = appEnv({ base, run, systemRoot: SYSTEM_ROOT });
 
@@ -49,6 +51,7 @@ describe('appEnv', () => {
 
   it('drops this checkout\'s AIM_ settings, everything of Electron\'s and Node\'s that changes what a program is, the port and the host name', () => {
     for (const name of ['ELECTRON_RUN_AS_NODE', 'electron_override_dist_path', 'NODE_OPTIONS', 'AIM_CONFIG_DIR', 'AIM_DESKTOP_SECRET', 'HOSTNAME', 'PORT']) assert.equal(env[name], undefined, name);
+    assert.deepEqual(Object.keys(env).filter((name) => name.toUpperCase() === 'APP_VERSION'), [], 'the build\'s own version never reaches the app, whatever the case of the name');
     assert.notEqual(env.AIM_PASSWORD, 'real', 'the password of this environment is not the app one');
   });
 
@@ -396,7 +399,7 @@ ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
     anonymousState: () => Promise.resolve(fail.anonymous ?? 401),
     roamingEntries: () => fail.roaming ?? [],
     fuses: () => Promise.resolve(fail.fuses ?? [{ 0: 48, 5: 49 }, { RunAsNode: 0, OnlyLoadAppFromAsar: 5 }, { runAsNode: false, onlyLoadAppFromAsar: true }]),
-    readLog: () => Promise.resolve((fail.thirdLog !== undefined && calls.filter((c) => c === 'start main').length === 3 ? fail.thirdLog : undefined) ?? (fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? fail.log ?? ['Created the import folder ' + (runs.get('main')?.importDir ?? ''), 'start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', 'start: stop: the worker took the stop request (5 ms)', 'start: stopped, exit 0'].join('\n')),
+    readLog: () => Promise.resolve((fail.thirdLog !== undefined && calls.filter((c) => c === 'start main').length === 3 ? fail.thirdLog : undefined) ?? (fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? fail.log ?? ['Created the import folder ' + (runs.get('main')?.importDir ?? ''), fail.workerLine ?? 'aim v1.19.0 starting', 'start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', 'start: stop: the worker took the stop request (5 ms)', 'start: stopped, exit 0'].join('\n')),
     jobs: () => Promise.resolve(fail.jobs ?? [{ id: 7, volume_id: 'fake-long', status: 'failed', message: fail.jobMessage ?? 'interrupted' }]),
     visit: (run, paths) => Promise.resolve(paths.map((p) => ({ path: p, status: fail.visit ?? 200, html: true }))),
     partFiles: () => Promise.resolve(fail.parts ?? []),
@@ -795,6 +798,18 @@ describe('runApp', () => {
     const { world, logLines } = fakeWorld({ log: 'Created the import folder D:\\Pictures\\AIM\nstart: stop: the line "stop" on stdin\nstart: stopped, exit 0' });
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.includes('FAILED at')), /the import folder:\n {2}- the supervisor's log of the first start: expected the line "Created the import folder .*work.main.import"/);
+  });
+
+  it('is red when the worker of the first start says another version than the one the shell reported, and says both', async () => {
+    const { world, logLines } = fakeWorld({ workerLine: 'aim vdev starting' });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /the worker's version:\n {2}- the supervisor's log of the first start: expected the worker's start line to name the version the shell reported, 1\.19\.0, observed "aim vdev starting"/);
+  });
+
+  it('is red when the first start\'s log holds no start line of the worker at all', async () => {
+    const { world, logLines } = fakeWorld({ workerLine: 'the worker is silent' });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /the worker's version:\n {2}- the supervisor's log of the first start: expected the worker's start line "aim v1\.19\.0 starting", observed the log without one/);
   });
 
   it('is red when a window of a console belongs to a process of the tree that is not AIM.exe\'s own', async () => {

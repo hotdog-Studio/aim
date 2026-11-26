@@ -47,7 +47,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, QUIT_LOG, accountOf, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems, workerLateNote,
+  previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems, workerLateNote, workerVersionProblems,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
 import { ENCODE_LIMIT_MS, appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
@@ -169,8 +169,8 @@ const IMPOSTOR = 'impostor';
 const LEFTOVER = 'leftover';
 const LEFTOVER_START = 'leftover-start';
 
-/** The environment variables the app under test never inherits: this checkout's AIM_ settings, and everything that makes an Electron program behave as something else. */
-const DROPPED = /^(AIM_|ELECTRON_|NODE_OPTIONS$|NODE_ENV$|HOSTNAME$|PORT$)/i;
+/** The environment variables the app under test never inherits: this checkout's AIM_ settings, APP_VERSION (the build's own, which Jenkins sets for every stage), and everything that makes an Electron program behave as something else. */
+const DROPPED = /^(AIM_|ELECTRON_|APP_VERSION$|NODE_OPTIONS$|NODE_ENV$|HOSTNAME$|PORT$)/i;
 /** The variables the run points into its throw-away profile. */
 const PROFILE_VARIABLES = new Set(['USERPROFILE', 'HOME', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'HOMEDRIVE', 'HOMEPATH']);
 
@@ -184,7 +184,7 @@ export const RUN_AS_NODE_LINE = "preflight:app: ELECTRON_RUN_AS_NODE is set in t
 export const appPath = (systemRoot) => `${path.win32.join(systemRoot, 'System32')};${systemRoot}`;
 
 /**
- * The environment of the app under test: `base` without this checkout's AIM_ settings and without ELECTRON_*, NODE_OPTIONS, NODE_ENV, HOSTNAME and PORT, with the
+ * The environment of the app under test: `base` without this checkout's AIM_ settings, APP_VERSION and ELECTRON_*, NODE_OPTIONS, NODE_ENV, HOSTNAME and PORT, with the
  * user's profile folders, TEMP and TMP pointed into the run's throw-away profile (so nothing of the real profile is read or written, and the profile's folder has a
  * space and a non-ASCII letter), a PATH that holds none of the tools, and the app's own settings: the fake devices, the test hooks, the user for the browser path,
  * the import folder and the shell's file. `run` is `{ profile, local, roaming, temp, shellFile, fakeDir, cardsDir, importDir, user, password }`.
@@ -660,7 +660,10 @@ export async function runApp(deps) {
     d.log(`preflight:app: the shell's file: the window loaded ${report.page.url} signed in; the bridge has ${report.page.bridge.keys.length} members; ${report.page.tools.filter((t) => t.found).length} tools found inside the app's tools folder; every folder of Electron's inside the throw-away profile; the header rule holds${workerLateNote(report.page)}`);
     const app = await requireProcesses(run, proc, 'the app\'s processes');
     // AIM_IMPORT_ROOT is the only thing derived from the user's real Pictures folder: it took effect when the server made the import folder IN the throw-away work folder.
-    demand('the import folder', logProblems(await d.readLog(run, run.logFrom), [`Created the import folder ${run.importDir}`], 'the supervisor\'s log of the first start'));
+    const firstLog = await d.readLog(run, run.logFrom);
+    demand('the import folder', logProblems(firstLog, [`Created the import folder ${run.importDir}`], 'the supervisor\'s log of the first start'));
+    // The worker names the version the folder was built as, not one this run's environment carried in: APP_VERSION is never inherited (`DROPPED`), because Jenkins sets it for every stage and the worker of a folder that was never told its version would otherwise say the build's.
+    demand('the worker\'s version', workerVersionProblems(firstLog, report.app?.version, 'the supervisor\'s log of the first start'));
     const smoked = await d.runSmoke(run);
     check(smoked === 0, `scripts/smoke.mjs against the app's server, signed in as a browser: expected exit 0, observed ${smoked}`);
     d.log('preflight:app: scripts/smoke.mjs passed against the app, signing in as a browser with the password');
