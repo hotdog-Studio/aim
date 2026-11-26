@@ -44,6 +44,7 @@ import {
   parseProcStat,
   parseWindowsListing,
   proveHeifChild,
+  proveNativeModules,
   proveOwnNode,
   programOf,
   nodeRunProblems,
@@ -1226,5 +1227,33 @@ describe('what a real process runs, read from a folder with a space and a non-AS
     assert.equal(await programOf('linux', {}, { readlink: () => Promise.resolve('/aim/node/bin/node (deleted)') }, 4321), '/aim/node/bin/node');
     assert.equal(await programOf('linux', {}, { readlink: () => Promise.resolve('/x') }, -1), '');
     assert.equal(await programOf('win32', { SystemRoot: 'C:\\Windows' }, { run: () => Promise.reject(new Error('timed out')) }, 4321), '');
+  });
+});
+
+describe("proveNativeModules: the folder's own Node starts a web that can answer (Jenkins build 22)", () => {
+  const sentence = 'web/node_modules/@node-rs/argon2-win32-x64-msvc/argon2.win32-x64-msvc.node needs VCRUNTIME140.dll, VCRUNTIME140_1.dll, which are neither beside it nor among Windows\' own DLLs: on a PC that does not have them the module cannot be loaded, so AIM\'s web would not answer and the app would show its failure page. To have them: run corepack pnpm tools:fetch.';
+  const input = (over = {}) => ({ platform: 'win32', arch: 'x64', withNode: true, appDir: 'C:\\aim', root: 'C:\\repo', manifest: {}, env: {}, ...over });
+
+  it('on Windows, under the folder\'s own Node, fails with the sentence of the build instead of starting a web that cannot answer', async () => {
+    const seen = [];
+    const check = async (options) => (seen.push(options), { modules: 2, problems: [sentence] });
+    await assert.rejects(proveNativeModules({ ...input(), check }), (error) => {
+      assert.equal(error.message, `the build folder's native modules would not load on a PC that has nothing but Windows, so the web would never answer:\n  - ${sentence}`);
+      return true;
+    });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].appDir, 'C:\\aim');
+    assert.equal(seen[0].key, 'win32-x64');
+  });
+
+  it('says how many modules it read when they all meet their imports', async () => {
+    const check = async () => ({ modules: 6, problems: [] });
+    assert.equal(await proveNativeModules({ ...input(), check }), "the 6 native modules of the build folder meet their imports: a PC with nothing but Windows loads them");
+  });
+
+  it('reads nothing without the folder\'s own Node, or off Windows (the folder is then run by this machine\'s Node, or is no PE)', async () => {
+    const check = async () => { throw new Error('read'); };
+    assert.equal(await proveNativeModules({ ...input({ withNode: false }), check }), undefined);
+    assert.equal(await proveNativeModules({ ...input({ platform: 'linux' }), check }), undefined);
   });
 });

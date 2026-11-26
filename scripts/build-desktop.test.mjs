@@ -10,6 +10,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { buildProblems } from './app-checks.mjs';
 import { stampVersion } from './ci-images.mjs';
 import {
   BUILT,
@@ -30,6 +31,7 @@ import {
   parseArgs,
   toolsProblems,
 } from './build-desktop.mjs';
+import { peBytes } from './test-pe.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const VERSION = '1.19.3';
@@ -368,6 +370,42 @@ describe('the build', () => {
     const { input } = world({ break: (appDir) => rmSync(path.join(appDir, 'resources', 'aim', 'node', 'node.exe')) });
     await assert.rejects(buildDesktop({ ...input, options: { dirOnly: true, target: 'win', arch: 'x64' } }), /the build is wrong \(1 problem\(s\)\):\n {2}resources\/aim\/node\/node\.exe is missing/);
   });
+
+  describe('the native modules of resources/aim are read again in the folder that ships (Jenkins build 22)', () => {
+    const MODULE = ['web', 'node_modules', '@node-rs', 'argon2-win32-x64-msvc', 'argon2.win32-x64-msvc.node'];
+    /** The password module as the real one imports: the two Visual C++ runtime files, which a PC with nothing but Windows lacks. */
+    const putModule = (appDir, { beside = [] } = {}) => {
+      const file = path.join(appDir, 'resources', 'aim', ...MODULE);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, peBytes({ imports: ['KERNEL32.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll'] }));
+      for (const name of beside) writeFileSync(path.join(path.dirname(file), name), peBytes({ imports: ['KERNEL32.dll'] }));
+    };
+    const options = { dirOnly: true, target: 'win', arch: 'x64' };
+
+    it('refuses to finish a build whose module cannot load, with the sentence, and never says the layout is right', async () => {
+      const { input, lines } = world({ break: (appDir) => putModule(appDir) });
+      await assert.rejects(buildDesktop({ ...input, options }), (error) => {
+        assert.match(error.message, /^the build is wrong \(1 problem\(s\)\):\n {2}resources\/aim\/web\/node_modules\/@node-rs\/argon2-win32-x64-msvc\/argon2\.win32-x64-msvc\.node needs VCRUNTIME140\.dll, VCRUNTIME140_1\.dll, which are neither beside it nor among Windows' own DLLs: on a PC that does not have them the module cannot be loaded, so AIM's web would not answer and the app would show its failure page\. /);
+        assert.match(error.message, /To have them: run corepack pnpm tools:fetch\.$/);
+        return true;
+      });
+      assert.equal(lines.some((l) => l.includes('the layout is right')), false);
+    });
+
+    it('says how many modules it read when they all meet their imports, and keeps the layout line that the smoke reads', async () => {
+      const { input, lines } = world({ break: (appDir) => putModule(appDir, { beside: ['vcruntime140.dll', 'VCRUNTIME140_1.DLL'] }) });
+      await buildDesktop({ ...input, options });
+      assert.ok(lines.includes('build-desktop: the native modules of resources/aim meet their imports (1 native module read)'), lines.join('\n'));
+      assert.deepEqual(buildProblems(lines.join('\n')), [], 'the line of the layout is the one buildProblems asks for');
+    });
+
+    it('a folder with no native module says so in the same line', async () => {
+      const { input, lines } = world();
+      await buildDesktop({ ...input, options });
+      assert.ok(lines.includes('build-desktop: the native modules of resources/aim meet their imports (0 native modules read)'), lines.join('\n'));
+    });
+  });
+
 
   it('fails the build when the installer or the zip was not made', async () => {
     const { input } = world({ outputs: false });

@@ -26,6 +26,7 @@ import { pathToFileURL } from 'node:url';
 import { loadSharp, renderIcons } from './app-icons.mjs';
 import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, ELECTRON_ZIP } from '../apps/desktop/electron-builder.config.mjs';
 import { buildApp, findFetchedNode, findFetchedTools, findLinks, realRun, versionOf } from './build-app.mjs';
+import { modulesWord, nativeModuleProblems } from './native-modules.mjs';
 import { loadManifest, platformKey } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -395,6 +396,7 @@ export async function buildDesktop({
   serverDir = path.join(root, 'dist', 'desktop-aim'),
   checkDownloads = async ({ full }) => missingDownloads({ ...(await packagerCaches({ app })), full }),
   checkInputs = () => serverInputProblems({ root }),
+  checkModules = (appDir) => nativeModuleProblems({ appDir, root, manifest: loadManifest(), key: platformKey('win32', options.arch), env: process.env, label: 'resources/aim/' }),
   log = (line) => process.stdout.write(`${line}\n`),
 } = {}) {
   const version = versionOf(root);
@@ -424,8 +426,11 @@ export async function buildDesktop({
   clearOutput(outDir, root);
   await step(`electron-builder (${options.fetch ? 'may download programs: --fetch' : 'downloads no program unless a cache file is removed before it reads it: its caches were checked'})`, packagerArgs({ cli, dirOnly: options.dirOnly }), app, packagerEnv(options));
   const unpacked = path.join(outDir, names.unpacked);
-  const problems = [...checkLayout(unpacked, { version }), ...(options.dirOnly ? [] : checkOutputs(outDir, version))];
+  // The layout, then the native modules of the folder that ships, read again where the installer and the zip take them from: a module that does not load on a PC with nothing but Windows is a build that is not made.
+  const modules = await checkModules(path.join(unpacked, 'resources', 'aim'));
+  const problems = [...checkLayout(unpacked, { version }), ...modules.problems, ...(options.dirOnly ? [] : checkOutputs(outDir, version))];
   if (problems.length > 0) throw new Error(`the build is wrong (${problems.length} problem(s)):\n  ${problems.join('\n  ')}`);
+  log(`build-desktop: the native modules of resources/aim meet their imports (${modulesWord(modules.modules)} read)`);
   log(`build-desktop: the layout is right (${REQUIRED_FILES.length} files, the shell's archive, the tools, no link)`);
   const made = { version, unpacked };
   log(`build-desktop: ${unpacked}`);
