@@ -54,15 +54,19 @@ const panoramaOf = (made: Array<Partial<MediaFile>>): Partial<MediaFile> | undef
 const tagsOf = async (file: string, ...args: string[]): Promise<Record<string, unknown>> =>
   (await getExiftool().read(file, { readArgs: ['-n', ...args] })) as unknown as Record<string, unknown>;
 
+// A hook has its own bound: the describe's `timeout` below bounds only its tests, and vitest's default for a hook is 10 s, which a two-core machine does not keep when a hook
+// makes real files (Jenkins build 16: the focus bracket). The same time as the tests', so a hook never ends a run the tests would have finished.
+const HOOK_MS = 300_000;
+
 describe.skipIf(!HAS_HUGIN)('the panorama against the real Hugin chain', { timeout: 300_000 }, () => {
   beforeAll(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'aim-panorama-lane-'));
-  });
+  }, HOOK_MS);
 
   afterAll(async () => {
     await Promise.all([rm(dir, { recursive: true, force: true }), ...contexts.map((c) => c.cleanup())]);
     await endExiftool();
-  });
+  }, HOOK_MS);
 
   it('stitches overlapping crops of one wide picture, found by the grouping, into one JPEG about as wide as the picture', async () => {
     const { files: paths, scene } = await makePanorama(path.join(dir, 'wide'));

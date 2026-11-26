@@ -143,18 +143,22 @@ const retryLines = (logs: readonly string[]): { before: boolean; worked: boolean
 const tagsOf = async (file: string, ...args: string[]): Promise<Record<string, unknown>> =>
   (await getExiftool().read(file, { readArgs: ['-n', ...args] })) as unknown as Record<string, unknown>;
 
+// A hook has its own bound: the describe's `timeout` below bounds only its tests, and vitest's default for a hook is 10 s, which a two-core machine does not keep when a hook
+// makes real files (Jenkins build 16: the focus bracket). The same time as the tests', so a hook never ends a run the tests would have finished.
+const HOOK_MS = 180_000;
+
 describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack and enfuse', { timeout: 180_000 }, () => {
   let main: MadeFocusBracket;
 
   beforeAll(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'aim-focus-stack-lane-'));
     main = await makeFocusBracket(path.join(dir, 'plain'));
-  });
+  }, HOOK_MS);
 
   afterAll(async () => {
     await Promise.all([rm(dir, { recursive: true, force: true }), ...contexts.map((c) => c.cleanup())]);
     await endExiftool();
-  });
+  }, HOOK_MS);
 
   it('generates a bracket in which no single frame is sharp everywhere: each band is far sharper in its own frame', async () => {
     const measured = await Promise.all(main.centres.map((_, k) => bandSharpness(main, k)));

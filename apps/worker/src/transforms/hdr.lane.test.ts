@@ -57,15 +57,19 @@ async function meanOf(file: string): Promise<number> {
 const tagsOf = async (file: string, ...args: string[]): Promise<Record<string, unknown>> =>
   (await getExiftool().read(file, { readArgs: ['-n', ...args] })) as unknown as Record<string, unknown>;
 
+// A hook has its own bound: the describe's `timeout` below bounds only its tests, and vitest's default for a hook is 10 s, which a two-core machine does not keep when a hook
+// makes real files (Jenkins build 16: the focus bracket). The same time as the tests', so a hook never ends a run the tests would have finished.
+const HOOK_MS = 180_000;
+
 describe.skipIf(!HAS_HUGIN)('the HDR merge against the real align_image_stack and enfuse', { timeout: 180_000 }, () => {
   beforeAll(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'aim-hdr-lane-'));
-  });
+  }, HOOK_MS);
 
   afterAll(async () => {
     await Promise.all([rm(dir, { recursive: true, force: true }), ...contexts.map((c) => c.cleanup())]);
     await endExiftool();
-  });
+  }, HOOK_MS);
 
   it('merges a bracket the grouping finds into one JPEG whose mid-tones sit between the darkest and the brightest frame', async () => {
     const paths = await makeBracket(path.join(dir, 'plain'));

@@ -9,7 +9,7 @@ import console from 'node:console';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { LANE_SUITES } from './lane-suites.mjs';
+import { LANE_HOOK_TIMEOUT_MS, LANE_SUITES } from './lane-suites.mjs';
 
 export const REPORT = 'results/vitest-lane/test-results.xml';
 export const BEGIN = '<<<AIM-LANE-JUNIT-BEGIN>>>';
@@ -27,7 +27,7 @@ export function inContainer(suites = LANE_SUITES) {
     'set -u',
     'cd /w && tar -xf - || exit 1',
     'node scripts/assert-lane-tools.mjs || exit 1',
-    `pnpm exec vitest run --project worker ${suites.join(' ')} --passWithNoTests=false --reporter=default --reporter=junit --outputFile.junit=${REPORT}`,
+    `pnpm exec vitest run --project worker ${suites.join(' ')} --passWithNoTests=false --reporter=default --reporter=junit --outputFile.junit=${REPORT} --hookTimeout=${LANE_HOOK_TIMEOUT_MS}`,
     'code=$?',
     `if [ -f ${REPORT} ]; then echo; echo '${BEGIN}'; base64 -w0 ${REPORT}; echo; echo '${END}'; fi`,
     'exit $code',

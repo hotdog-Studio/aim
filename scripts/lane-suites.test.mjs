@@ -102,3 +102,15 @@ describe("the suites that skip when Hugin's installer did not unpack (W3-fetch, 
     for (const suite of HUGIN_SUITES) assert.ok(LANE_SUITES.includes(suite), suite);
   });
 });
+
+describe('the hooks of the suites that make their fixtures with real programs on a slow agent (Jenkins build 16)', () => {
+  it('carry their own bound in the file: the focus stack, HDR and panorama suites close every beforeAll and afterAll with HOOK_MS', () => {
+    for (const suite of ['focus-stack', 'hdr', 'panorama']) {
+      const text = readFileSync(join(ROOT, `apps/worker/src/transforms/${suite}.lane.test.ts`), 'utf8');
+      const hooks = text.match(/^ {2}(?:beforeAll|afterAll)\(/gm) ?? [];
+      assert.equal(hooks.length, 2, `${suite}: expected a beforeAll and an afterAll`);
+      assert.equal(text.match(/^ {2}\}, HOOK_MS\);$/gm)?.length, 2, `${suite}: each hook ends with HOOK_MS`);
+      assert.match(text, /^const HOOK_MS = \d{3}_000;$/m, `${suite}: HOOK_MS is a number of seconds written out`);
+    }
+  });
+});

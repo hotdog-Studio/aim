@@ -28,6 +28,14 @@ export const LANE_SUITES = [
 ];
 
 /**
+ * The time a `beforeAll`/`beforeEach`/`afterAll`/`afterEach` hook may take in a real-tool lane run, in ms: vitest's `--hookTimeout`. Ten seconds is vitest's default, for hooks that
+ * do nothing; a hook here builds its fixtures with real programs (a focus bracket, a card of files, an rclone daemon) and the Windows agent has two cores and was measured about
+ * eight times slower than the development PC (Jenkins build 16: `makeFocusBracket` in a `beforeAll` timed out at 10 s). 180 s is the suites' own test bound (their `describe` option
+ * `timeout`, which bounds the TESTS and not the hooks). One place decides it for both lanes (scripts/lane-run.mjs, scripts/preflight-lane-native.mjs).
+ */
+export const LANE_HOOK_TIMEOUT_MS = 180_000;
+
+/**
  * What a command sets in the environment of the vitest run that IS the real-tool lane on this PC (`preflight:lane:native`). The worker project's
  * setup file (apps/worker/test/hermetic-tools.ts) drops `AIM_BUNDLED_TOOLS_DIR` from every test file of every other run, a lane suite among them: the
  * unit run (`corepack pnpm test`, the gate's `test:ci`) starts no program from the fetched folder (a program on PATH is still found), and a lane suite's real-tool cases run once, in the

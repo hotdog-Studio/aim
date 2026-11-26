@@ -28,7 +28,7 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { checkToolsOnHost, hostDeps, pinsOf, printLines } from './assert-lane-tools.mjs';
 import { groupOfTool, probesForHost, WINDOWS_TOOLS_HEADING, windowsDocsLine } from './lane-tools.mjs';
-import { LANE_RUN_ENV, LANE_SUITES } from './lane-suites.mjs';
+import { LANE_HOOK_TIMEOUT_MS, LANE_RUN_ENV, LANE_SUITES } from './lane-suites.mjs';
 
 // An upper-case drive letter: vitest names its projects' files by the path it was started from, and the repo's own scripts are run from one.
 const ROOT = path.join(import.meta.dirname, '..').replace(/^[a-z]:/, (drive) => drive.toUpperCase());
@@ -39,9 +39,12 @@ export const REPORT = 'results/vitest-lane-native/test-results.xml';
 /** The junit-skips option that lets the Hugin suites skip (scripts/lane-suites.mjs, HUGIN_SUITES). */
 export const HUGIN_ALLOWANCE = '--allow=windows-no-hugin';
 
-/** The arguments of `vitest` for the lane `suites`: the worker project only, a suite list that matches nothing is an error, a JUnit report. */
+/**
+ * The arguments of `vitest` for the lane `suites`: the worker project only, a suite list that matches nothing is an error, a JUnit report at REPORT (the command line's path wins
+ * over vitest.config.ts's, with CI set or not) and the lane's hook time-out (LANE_HOOK_TIMEOUT_MS: a hook here builds fixtures with real programs).
+ */
 export function vitestArgs(suites) {
-  return ['run', '--project', 'worker', ...suites, '--passWithNoTests=false', '--reporter=default', '--reporter=junit', `--outputFile.junit=${REPORT}`];
+  return ['run', '--project', 'worker', ...suites, '--passWithNoTests=false', '--reporter=default', '--reporter=junit', `--outputFile.junit=${REPORT}`, `--hookTimeout=${LANE_HOOK_TIMEOUT_MS}`];
 }
 
 /**

@@ -14,7 +14,7 @@ import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { checkTools, checkToolsOnHost, hostDeps, PROBE_TIMEOUT_MS, pinsOf, probeRunner, report } from './assert-lane-tools.mjs';
 import { probesFor, probesForHost, WINDOWS_TOOL_GROUPS } from './lane-tools.mjs';
-import { LANE_RUN_ENV, LANE_SUITES } from './lane-suites.mjs';
+import { LANE_HOOK_TIMEOUT_MS, LANE_RUN_ENV, LANE_SUITES } from './lane-suites.mjs';
 import { unavailableOnHost } from './tools-manifest.mjs';
 import { missingToolsMessage, REPORT, runNativeLane, vitestArgs } from './preflight-lane-native.mjs';
 
@@ -135,6 +135,11 @@ describe('the stage (a fake world)', () => {
     assert.ok(args.includes('--reporter=junit'));
     assert.ok(args.includes(`--outputFile.junit=${REPORT}`));
     assert.ok(!args.some((a) => a.includes('bail')));
+  });
+
+  it("gives a hook the time a real program needs: the suites' own 180 s bound, not vitest's 10 s default", () => {
+    assert.equal(LANE_HOOK_TIMEOUT_MS, 180_000);
+    assert.ok(vitestArgs(['a.test.ts']).includes(`--hookTimeout=${LANE_HOOK_TIMEOUT_MS}`));
   });
 
   it('stops at once, with ONE message naming every missing tool and its line of docs/deploy.md, and runs no suite', async () => {

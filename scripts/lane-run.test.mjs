@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { setImmediate } from 'node:timers';
+import { LANE_HOOK_TIMEOUT_MS } from './lane-suites.mjs';
 import { BEGIN, DOCKER_FAILED, END, extractReport, inContainer, removeOnSignal, ReportFilter, REPORT, runContainer, runLane } from './lane-run.mjs';
 
 const XML = '<testsuites><testsuite name="a"><testcase classname="a.ts" name="x &gt; y"></testcase></testsuite></testsuites>\n';
@@ -69,6 +70,8 @@ describe('the container script', () => {
     assert.ok(script.indexOf('assert-lane-tools.mjs') < script.indexOf('vitest run'));
     assert.ok(script.includes('vitest run --project worker a.test.ts b.test.ts --passWithNoTests=false'));
     assert.ok(script.includes(`--outputFile.junit=${REPORT}`));
+    // a hook builds its fixtures with real programs: the suites' own 180 s bound, not vitest's 10 s default
+    assert.ok(script.includes(`--hookTimeout=${LANE_HOOK_TIMEOUT_MS}`));
     // the markers are quoted (an unquoted <<< is a shell redirection) and the exit code is the suites'
     assert.ok(script.includes(`echo '${BEGIN}'`) && script.includes(`echo '${END}'`));
     assert.ok(script.indexOf('code=$?') < script.indexOf('base64'));
