@@ -145,7 +145,7 @@ export const dockerCommands = {
   putSmokePackage: (name) => ['exec', '-i', name, 'sh', '-c', `mkdir -p ${SMOKE_FOLDER} && cat > ${SMOKE_FOLDER}/aim.deb`],
   runSmoke: (name) => ['exec', '-w', WORKSPACE, name, 'timeout', '--kill-after=60', String(LIMITS.smoke), 'sh', '-c', SMOKE_SCRIPT],
   smokePeaks: (name) => ['exec', name, 'sh', '-c', 'for f in memory.peak memory.max pids.peak pids.max; do if [ -r "/sys/fs/cgroup/$f" ]; then echo "$f $(cat "/sys/fs/cgroup/$f")"; else echo "$f none"; fi; done'],
-  smokeControl: (name) => ['exec', name, 'dpkg-deb', '-f', `${SMOKE_FOLDER}/aim.deb`, 'Package', 'Version'],
+  smokeControl: (name) => ['exec', name, 'dpkg-deb', '-f', `${SMOKE_FOLDER}/aim.deb`, 'Package', 'Version', 'Architecture'],
   putScript: (name) => ['exec', '-i', name, 'sh', '-c', `cat > ${INSTALL_FOLDER}/install-test.sh`],
   runInstall: (name, { version, dropCapability }) => ['exec', name, 'bash', `${INSTALL_FOLDER}/install-test.sh`, version, dropCapability ? 'yes' : 'no'],
 };
@@ -260,7 +260,7 @@ export async function runSmokeAlone({ exec, ensureImage, tree, profile = PROFILE
     const { value: arch, took: checked } = await timed(() => docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true }));
     say(`preflight:deb: the lane image ${tag} is for ${arch.output.trim() || 'an unknown architecture'} (took ${checked})`);
     say(`preflight:deb: the app smoke alone, on ${smokeFile}: no build, no read-back, no install tests, no pull and no network (the lane image ${tag} is on this machine)`);
-    await smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file: smokeFile, profile, expectVersion: version });
+    await smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file: smokeFile, profile, expect: { version, architecture: arch.output.trim(), tag } });
   } catch (error) {
     requirement('the stage ran to its end', false, error instanceof Error ? error.message : String(error));
   } finally {
@@ -271,16 +271,20 @@ export async function runSmokeAlone({ exec, ensureImage, tree, profile = PROFILE
 }
 
 /**
- * What `dpkg-deb -f <file> Package Version` printed against the tested tree's version: undefined when the file is the Debian package aim of that version, else the sentence that says what it is instead.
+ * What `dpkg-deb -f <file> Package Version Architecture` printed against the tested tree's version and the architecture of the lane image `tag` (as docker says it: `amd64`, `arm64`, the Debian names): undefined
+ * when the file is the Debian package aim of that version, built for that architecture, else the sentence that says what it is instead.
  */
-export function controlProblem({ code, output }, version) {
+export function controlProblem({ code, output }, { version, architecture, tag }) {
   const seen = output.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
   if (code !== 0) return `it is not a Debian package that dpkg-deb can read (dpkg-deb -f ended with ${code}: ${seen.at(-1) ?? 'no output'})`;
   const fields = new Map(seen.map((line) => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 1).trim()]));
   if (fields.get('Package') !== 'aim') return `it is the package ${fields.get('Package') ?? '(none named)'}, not aim`;
   const found = fields.get('Version');
   if (found === undefined) return 'it states no Version';
-  return found === version ? undefined : `it is version ${found} and this tree's is ${version}`;
+  if (found !== version) return `it is version ${found} and this tree's is ${version}`;
+  const built = fields.get('Architecture');
+  if (built === undefined) return 'it states no Architecture';
+  return built === architecture ? undefined : `it is built for ${built}, and the lane image ${tag} is for ${architecture || 'an unknown architecture'}`;
 }
 
 /** The two lines of a stage that ran nothing because the lane image is not for x64. */
@@ -413,7 +417,7 @@ export function peaksLine(output) {
  * install containers get it), then `SMOKE_SCRIPT` as the container's unprivileged user. Said as one requirement; its own lines pass through to the output as they come. The container is removed whatever happened (and the
  * stage's `finally` removes it again if this throws). Resolves with whether the app started and passed.
  */
-async function smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file, profile, expectVersion = undefined }) {
+async function smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file, profile, expect = undefined }) {
   const name = names.smoke;
   const sleep = limits.tree + limits.copy + limits.smoke + 120 + 2 * limits.quick;
   const started = await docker(dockerCommands.startSmoke({ name, label, tag, seconds: sleep, profile }), { timeoutMs: limits.quick * 1000 });
@@ -421,7 +425,7 @@ async function smokeIn({ docker, say, requirement, timed, removeNow, names, made
   let passed = false;
   if (started.code === 0) {
     say(`preflight:deb: app smoke container ${name} started with ${SMOKE_OPTIONS(profile).join(' ')} (its own end is ${seconds(sleep * 1000)} s away, whatever happens here)`);
-    passed = await smokeSteps({ docker, say, requirement, timed, name, tree, limits, file, expectVersion });
+    passed = await smokeSteps({ docker, say, requirement, timed, name, tree, limits, file, expect });
     const peaks = await docker(dockerCommands.smokePeaks(name), { timeoutMs: limits.quick * 1000, quiet: true });
     say(peaksLine(peaks.output));
   } else {
@@ -432,14 +436,14 @@ async function smokeIn({ docker, say, requirement, timed, removeNow, names, made
 }
 
 /** The smoke container's work, in order: the tree in, the package in, the smoke. Resolves with whether the smoke passed; a step that fails is said as a requirement and ends it. */
-async function smokeSteps({ docker, say, requirement, timed, name, tree, limits, file, expectVersion }) {
+async function smokeSteps({ docker, say, requirement, timed, name, tree, limits, file, expect }) {
   const { value: given, took: treeTook } = await timed(() => docker(dockerCommands.treeIn(name), { stdin: { argv: ['git', 'archive', '--format=tar', tree] }, timeoutMs: limits.tree * 1000 }));
   if (given.code !== 0 || given.sourceCode !== 0) return stopped(requirement, 'the tree went into the app smoke container as a tar stream', `docker exec ${given.code}, git archive ${given.sourceCode}: ${given.output.trim()}`);
   say(`preflight:deb: the tree went into ${name} as a tar stream (took ${treeTook})`);
   const { value: put, took: putTook } = await timed(() => docker(dockerCommands.putSmokePackage(name), { stdin: { file }, timeoutMs: limits.copy * 1000, quiet: true }));
   if (put.code !== 0) return stopped(requirement, 'the package went into the app smoke container from a file (no mount)', `docker exec ended with ${put.code}: ${put.output.trim()}`);
   say(`preflight:deb: the package went into ${name} from ${file} (took ${putTook})`);
-  if (expectVersion !== undefined && !(await controlChecked({ docker, requirement, name, limits, expectVersion }))) return false;
+  if (expect !== undefined && !(await controlChecked({ docker, requirement, name, limits, expect }))) return false;
   say(`preflight:deb: smoke: dpkg-deb -x the package, Xvfb :99, then node scripts/preflight-app.mjs --app=<unpacked>/opt/AIM, as the user node (bound ${limits.smoke / 60} minutes; its own lines follow)`);
   const { value: ran, took } = await timed(() => docker(dockerCommands.runSmoke(name), { timeoutMs: (limits.smoke + 120) * 1000 }));
   const judged = smokeVerdict(ran);
@@ -447,12 +451,12 @@ async function smokeSteps({ docker, say, requirement, timed, name, tree, limits,
   return judged.ok;
 }
 
-/** The package's own control fields, read inside the container: is the file the Debian package aim of this tree's version? Said as a requirement; resolves with whether it is. */
-async function controlChecked({ docker, requirement, name, limits, expectVersion }) {
+/** The package's own control fields, read inside the container: is the file the Debian package aim of this tree's version, built for the architecture of the lane image it would run in? Said as a requirement; resolves with whether it is. */
+async function controlChecked({ docker, requirement, name, limits, expect }) {
   const control = await docker(dockerCommands.smokeControl(name), { timeoutMs: limits.quick * 1000, quiet: true });
-  const problem = controlProblem(control, expectVersion);
+  const problem = controlProblem(control, expect);
   const text = "the file is the Debian package aim of this tree's version";
-  requirement(problem === undefined ? `${text}: ${expectVersion}` : text, problem === undefined, problem ?? '');
+  requirement(problem === undefined ? `${text}: ${expect.version}, ${expect.architecture}` : text, problem === undefined, problem ?? '');
   return problem === undefined;
 }
 

@@ -45,7 +45,7 @@ function fakeDocker(overrides = {}) {
       [() => args[0] === 'run', () => ok('0123456789abcdef\n'), 'run'],
       [() => args[0] === 'rm', () => ok(args[3]), 'remove'],
       [() => joined.includes('/home/node/aim-smoke') && joined.includes('cat >'), () => ok(), 'smoke-package'],
-      [() => args.includes('dpkg-deb'), () => ok(`Package: aim\nVersion: ${VERSION}\n`), 'smoke-control'],
+      [() => args.includes('dpkg-deb'), () => ok(`Package: aim\nVersion: ${VERSION}\nArchitecture: amd64\n`), 'smoke-control'],
       [() => joined.includes('preflight-app.mjs'), () => ok(SMOKE_OUTPUT), 'smoke'],
       [() => joined.includes('memory.peak'), () => ok(PEAKS_OUTPUT), 'peaks'],
       [() => joined.includes('tar -xf -'), () => ok(), 'tree'],
@@ -614,7 +614,7 @@ describe('--smoke: the app smoke alone, on a package that exists', () => {
     const docker = fakeDocker();
     await runAlone(docker);
     const control = docker.calls.find((call) => call.kind === 'smoke-control');
-    assert.deepEqual(control.args, ['exec', `aim-deb-smoke-${ID}`, 'dpkg-deb', '-f', '/home/node/aim-smoke/aim.deb', 'Package', 'Version']);
+    assert.deepEqual(control.args, ['exec', `aim-deb-smoke-${ID}`, 'dpkg-deb', '-f', '/home/node/aim-smoke/aim.deb', 'Package', 'Version', 'Architecture']);
     assert.deepEqual(control.args, dockerCommands.smokeControl(`aim-deb-smoke-${ID}`));
     assert.ok(control.options.timeoutMs > 0);
   });
@@ -622,9 +622,12 @@ describe('--smoke: the app smoke alone, on a package that exists', () => {
   it('refuses a file that dpkg-deb cannot read, a package that is not aim, and another version of the tree: its container is removed and the smoke does not run', async () => {
     const cases = [
       [() => ({ code: 2, output: 'dpkg-deb: error: aim.deb is not a Debian format archive\n', timedOut: false, sourceCode: 0 }), /FAIL {2}the file is the Debian package aim of this tree's version: it is not a Debian package that dpkg-deb can read \(dpkg-deb -f ended with 2: dpkg-deb: error: aim\.deb is not a Debian format archive\)/],
-      [() => ok('Package: other\nVersion: 1.19.8\n'), /FAIL {2}the file is the Debian package aim of this tree's version: it is the package other, not aim/],
-      [() => ok('Package: aim\nVersion: 1.18.0\n'), /FAIL {2}the file is the Debian package aim of this tree's version: it is version 1\.18\.0 and this tree's is 1\.19\.8/],
-      [() => ok('Package: aim\n'), /it states no Version/],
+      [() => ok('Package: other\nVersion: 1.19.8\nArchitecture: amd64\n'), /FAIL {2}the file is the Debian package aim of this tree's version: it is the package other, not aim/],
+      [() => ok('Package: aim\nVersion: 1.18.0\nArchitecture: amd64\n'), /FAIL {2}the file is the Debian package aim of this tree's version: it is version 1\.18\.0 and this tree's is 1\.19\.8/],
+      [() => ok('Package: aim\nArchitecture: amd64\n'), /it states no Version/],
+      [() => ok('Package: aim\nVersion: 1.19.8\n'), /it states no Architecture/],
+      [() => ok('Package: aim\nVersion: 1.19.8\nArchitecture: arm64\n'), new RegExp(`FAIL {2}the file is the Debian package aim of this tree's version: it is built for arm64, and the lane image ${TAG} is for amd64`)],
+      [() => ok('Package: aim\nVersion: 1.19.8\nArchitecture: all\n'), /it is built for all, and the lane image/],
     ];
     for (const [control, expected] of cases) {
       const docker = fakeDocker({ 'smoke-control': control });
@@ -650,12 +653,30 @@ describe('--smoke: the app smoke alone, on a package that exists', () => {
     assert.match(noImage.lines.join('\n'), /FAIL {2}the stage ran to its end: the lane image aim-lane-test:0123456789ab is not on this machine/);
   });
 
-  it('runs on a lane image of any architecture (the arm64 lane calls it) and says which it is', async () => {
-    const docker = fakeDocker({ architecture: () => ok('arm64\n') });
+  it('runs on a lane image of any architecture when the package is built for it (the arm64 lane calls it) and says which it is: arm64 on arm64 and amd64 on amd64 pass', async () => {
+    const docker = fakeDocker({ architecture: () => ok('arm64\n'), 'smoke-control': () => ok('Package: aim\nVersion: 1.19.8\nArchitecture: arm64\n') });
     const result = await runAlone(docker);
-    assert.equal(result.ok, true);
+    assert.equal(result.ok, true, result.lines.join('\n'));
     assert.ok(docker.kinds().includes('smoke'));
     assert.ok(result.lines.some((line) => line.startsWith(`preflight:deb: the lane image ${TAG} is for arm64`)));
+    assert.ok(result.lines.includes("preflight:deb: ok    the file is the Debian package aim of this tree's version: 1.19.8, arm64"), result.lines.join('\n'));
+    const same = await runAlone(fakeDocker());
+    assert.ok(same.lines.includes("preflight:deb: ok    the file is the Debian package aim of this tree's version: 1.19.8, amd64"));
+  });
+
+  it('refuses an arm64 package for an amd64 lane image and an amd64 package for an arm64 one, naming both, before the smoke starts (exit 1: a judged package); the container is removed', async () => {
+    for (const [image, built] of [['amd64', 'arm64'], ['arm64', 'amd64']]) {
+      const docker = fakeDocker({ architecture: () => ok(image + '\n'), 'smoke-control': () => ok(`Package: aim\nVersion: 1.19.8\nArchitecture: ${built}\n`) });
+      const result = await runAlone(docker);
+      assert.equal(result.ok, false);
+      assert.equal(exitCodeOf(result), 1);
+      assert.ok(result.lines.some((line) => line === `preflight:deb: FAIL  the file is the Debian package aim of this tree's version: it is built for ${built}, and the lane image ${TAG} is for ${image}`), result.lines.join('\n'));
+      assert.ok(!docker.kinds().includes('smoke'));
+      assert.deepEqual(docker.calls.filter((call) => call.kind === 'remove').map((call) => call.args.at(-1)), [`aim-deb-smoke-${ID}`]);
+    }
+    const unknown = await runAlone(fakeDocker({ architecture: () => ok('\n') }));
+    assert.equal(unknown.ok, false);
+    assert.match(unknown.lines.join('\n'), /it is built for amd64, and the lane image .* is for an unknown architecture/);
   });
 
   it('removes the smoke container when a command throws', async () => {
