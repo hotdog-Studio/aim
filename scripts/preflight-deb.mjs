@@ -67,7 +67,7 @@ const SMOKE_FOLDER = '/home/node/aim-smoke';
  * The options of the smoke container beyond its name, label and image, and no others: no network; the unprivileged user; Docker's init, which reaps what the app leaves; a shared-memory folder of 1 GiB, which
  * Chromium needs; no gain of privilege through a set-uid program; the profile that lets Chromium make its user namespace and refuses the rest of what a container has no use for (scripts/seccomp-userns-test-container.mjs's
  * test says what it is and what it leaves open); every capability dropped; a ceiling on processes; and a memory ceiling. The ceilings are there to stop a runaway, not to squeeze a healthy run: the development PC's runs
- * peaked at 3.6 to 3.9 GiB under a limit of 4, almost all of it page cache of the two copies of the app, so the limit is 6 GiB, which has room and was not tested to bind.
+ * peaked at 3.6 to 3.9 GiB under a limit of 4, almost all of it page cache of the two copies of the app, so the limit is 6 GiB, which has room and was not tested to bind. `--memory` bounds memory only: no `--memory-swap` is given, so where the host has swap Docker's default lets the container use as much again in swap, and the ceiling is softer than its number.
  */
 export const SMOKE_OPTIONS = (profile) => [
   '--network', 'none', '--user', 'node', '--init', '--shm-size=1g', '--security-opt', 'no-new-privileges', '--security-opt', `seccomp=${profile}`, '--cap-drop', 'ALL', '--pids-limit', '2048', '--memory', '6g',
