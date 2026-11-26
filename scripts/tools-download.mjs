@@ -44,8 +44,11 @@ const NETWORK_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ET
  */
 export const isTransient = (error) => error?.transient === true || (error?.refused !== true && NETWORK_CODES.has(error?.code));
 
-/** Whether an HTTP status is one a server sends when it is busy or failing and the same request may work later. */
-const busyStatus = (status) => status === 429 || (status >= 500 && status <= 599);
+/** The failure for an HTTP status that is not a 200: one a busy or failing server sends (429, 5xx) may pass on another try, any other is a fact about the file or the host. */
+function statusFailure(statusCode, current) {
+  const message = `HTTP ${statusCode} from ${current.host}${current.pathname}`;
+  return statusCode === 429 || (statusCode >= 500 && statusCode <= 599) ? transient(message) : refused(message);
+}
 
 /** Whether `value` is an https URL without credentials on a host of `hosts` (or a subdomain of one); returns the URL, or throws saying why not. */
 export function checkUrl(value, hosts) {
@@ -146,8 +149,7 @@ export async function downloadFile({ url, dest, allowedHosts, redirectHosts, max
       }
       if (response.statusCode !== 200) {
         response.body.resume();
-        const failure = busyStatus(response.statusCode) ? transient : refused;
-        throw failure(`HTTP ${response.statusCode} from ${current.host}${current.pathname}`);
+        throw statusFailure(response.statusCode, current);
       }
       const bytes = await saveBody(response, { dest, maxBytes, expectedSize, signal: controller.signal, onData: rearm }); // NOSONAR S9382: the last hop
       return { bytes, finalUrl: current.href };
