@@ -583,6 +583,12 @@
       "cases": 4
     },
     {
+      "file": "scripts/deb-check.test.mjs",
+      "title": "a real package, read by the real dpkg-deb, tar and bash",
+      "group": "posix-archive-tools",
+      "cases": 3
+    },
+    {
       "file": "scripts/start.test.mjs",
       "title": "forwards SIGTERM to both processes and exits 0 when both stop cleanly",
       "group": "posix-signals",
