@@ -162,7 +162,6 @@ export function foldersLine(report) {
   return `preflight:app: the app says its home folder is ${said('home')} and its Pictures folder is ${said('pictures')}`;
 }
 
-
 /** Names of the five runs. */
 const MAIN = 'main';
 const READ_ONLY = 'read-only';
@@ -651,10 +650,11 @@ export async function runApp(deps) {
     await nothingRunsAfter('--quit with the hostile environment');
     saysEngine('--quit with the hostile environment', hostile);
     const { proc, report } = await startAndWait(run, 'first start', checkedOrFailed, LIMITS.startMs);
+    // Printed before the file is judged: a red file must not hide the one line that says what the app reported for the two folders.
+    d.log(foldersLine(report));
     demand('the shell\'s file (the first start)', reportProblems(report, run.expect));
     // What the page tried to do to leave its origin is judged apart: a red there does not stop the checks that follow.
     later('the page\'s attempts to leave its origin', navigationProblems(report));
-    d.log(foldersLine(report));
     const unsigned = await d.anonymousState(run);
     demand('a request without the header or a cookie', unsigned === 401 ? [] : [`GET /api/state: expected 401 (the web answers "signed in" only to the window's header), observed ${unsigned}`]);
     d.log(`preflight:app: the shell's file: the window loaded ${report.page.url} signed in; the bridge has ${report.page.bridge.keys.length} members; ${report.page.tools.filter((t) => t.found).length} tools found inside the app's tools folder; every folder of Electron's inside the throw-away profile; the header rule holds${workerLateNote(report.page)}`);

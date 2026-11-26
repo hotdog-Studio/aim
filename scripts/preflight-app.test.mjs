@@ -1355,6 +1355,15 @@ describe('foldersLine: what the app says its home and Pictures folders are (info
     assert.equal(foldersLine({}), nothing);
   });
 
+  it('is printed once even when the first start\'s file is red (before it is judged), and the run is red as before', async () => {
+    const { world, logLines } = fakeWorld({ report: { stage: 'checked', errors: [], page: undefined } });
+    assert.equal(await runApp(world), 1);
+    const lines = logLines.filter((l) => l.startsWith('preflight:app: the app says its home folder is'));
+    assert.equal(lines.length, 1, logLines.join('\n'));
+    assert.ok(logLines.indexOf(lines[0]) < logLines.findIndex((l) => l.startsWith('preflight:app: FAILED at')));
+    assert.match(logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /the shell's file \(the first start\):\n {2}- the app page was never asked/);
+  });
+
   it('is printed once, after the first start, and a run that is green still passes', async () => {
     const { world, logLines } = fakeWorld();
     assert.equal(await runApp(world), 0, logLines.join('\n'));
