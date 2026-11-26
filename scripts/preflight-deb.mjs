@@ -37,7 +37,7 @@ import { workingTree } from './working-tree.mjs';
 const ROOT = path.join(import.meta.dirname, '..');
 
 /** The bounds of the stage, in seconds, in one table: each is a ceiling that kills what it bounds, none a measurement (the first real run replaces them). */
-export const LIMITS = { build: 30 * 60, readBack: 10 * 60, tree: 10 * 60, copy: 10 * 60, pull: 10 * 60, install: 15 * 60, quick: 120 };
+export const LIMITS = { build: 30 * 60, readBack: 10 * 60, tree: 10 * 60, copy: 10 * 60, pull: 10 * 60, install: 15 * 60, smoke: 20 * 60, quick: 120 };
 /** The number the build container's BUILD_NUMBER holds: Jenkins sets one, and the package's version must not carry it. */
 export const BUILD_NUMBER = '4242';
 /** Where the build container keeps the fetched tools (the lane image's own architecture), and where the package is built. */
@@ -54,12 +54,56 @@ export const INSTALL_SCRIPT = 'scripts/deb-install-test.sh';
 /** The folder the package and the test script are put in, inside an install container. */
 const INSTALL_FOLDER = '/tmp/aim-deb';
 
+/** The seccomp profile of the smoke container, the repository's own file, as the checkout that runs the stage has it (the docker client reads it, so on Jenkins it is the agent's path). */
+export const PROFILE = path.join(ROOT, 'scripts', 'seccomp-userns-test-container.json');
+
+/** The folder the smoke container holds the package and its unpacked copy in (in the node user's home, the container's own, never a mount). */
+const SMOKE_FOLDER = '/home/node/aim-smoke';
+
+/**
+ * The options of the smoke container beyond its name, label and image, and no others: no network; the unprivileged user; Docker's init, which reaps what the app leaves; a shared-memory folder of 1 GiB, which
+ * Chromium needs; no gain of privilege through a set-uid program; the profile that lets Chromium make its user namespace and refuses the rest of what a container has no use for (scripts/seccomp-userns-test-container.mjs's
+ * test says what it is and what it leaves open); every capability dropped; a ceiling on processes; and a memory ceiling. The ceilings are there to stop a runaway, not to squeeze a healthy run: the development PC's runs
+ * peaked at 3.6 to 3.9 GiB under a limit of 4, almost all of it page cache of the two copies of the app, so the limit is 6 GiB, which has room and was not tested to bind.
+ */
+export const SMOKE_OPTIONS = (profile) => [
+  '--network', 'none', '--user', 'node', '--init', '--shm-size=1g', '--security-opt', 'no-new-privileges', '--security-opt', `seccomp=${profile}`, '--cap-drop', 'ALL', '--pids-limit', '2048', '--memory', '6g',
+];
+
+/**
+ * What runs in the smoke container as its unprivileged user: the package unpacked by `dpkg-deb -x` (not installed: so chrome-sandbox keeps its mode and Chromium takes the user-namespace route), a virtual display waited
+ * for with xdpyinfo for ten seconds at most, and the app smoke on the unpacked app. The script's exit code is the smoke's (the display is ended by the trap).
+ */
+export const SMOKE_SCRIPT = [
+  'set -eu',
+  `unpacked=${SMOKE_FOLDER}/unpacked`,
+  'rm -rf "$unpacked" && mkdir -p "$unpacked"',
+  `dpkg-deb -x ${SMOKE_FOLDER}/aim.deb "$unpacked"`,
+  'export DISPLAY=:99',
+  `Xvfb :99 -screen 0 1280x800x24 -nolisten tcp >${SMOKE_FOLDER}/xvfb.log 2>&1 &`,
+  'display=$!',
+  "trap 'kill \"$display\" 2>/dev/null || true' EXIT",
+  'tries=0',
+  'until xdpyinfo >/dev/null 2>&1; do',
+  '  tries=$((tries + 1))',
+  '  if [ "$tries" -ge 50 ] || ! kill -0 "$display" 2>/dev/null; then',
+  "    echo 'preflight:deb: the virtual display did not come up:'",
+  `    cat ${SMOKE_FOLDER}/xvfb.log`,
+  '    exit 1',
+  '  fi',
+  '  sleep 0.2',
+  'done',
+  "echo 'preflight:deb: the virtual display :99 is up'",
+  'node scripts/preflight-app.mjs --app="$unpacked/opt/AIM"',
+].join('\n');
+
 /** What this stage does not prove, said in its output and in docs/testing.md. */
 export const NOT_PROVEN = [
-  'the app starting (Task 232 runs it from the unpacked Linux app, in this image)',
+  'the INSTALLED app starting (the smoke starts the unpacked package as an unprivileged user in a container: the files are not root-owned, chrome-sandbox is not set-uid, and the AppArmor route Ubuntu 24.04 gives the sandbox is not taken)',
   '`aim --quit` reaching a real running AIM from a maintainer script (the stand-in is a copy of sleep, which fails any --quit)',
   'the AppArmor profile on Ubuntu 24.04 (a container has no AppArmor of its own)',
   'the menu entry and notifications on a real desktop',
+  'a real desktop session and a session bus (the smoke runs on a virtual display with no bus)',
   'anything on arm64 (the desktop agents and Task 233)',
 ];
 
@@ -73,7 +117,7 @@ export const exitCodeOf = (result) => {
 };
 
 /** The names of the containers of a run: `aim-deb-<what>-<id>`. */
-export const containerNames = (id) => ({ build: `aim-deb-build-${id}`, install: (image) => `aim-deb-${image.split(':')[0]}-${id}` });
+export const containerNames = (id) => ({ build: `aim-deb-build-${id}`, smoke: `aim-deb-smoke-${id}`, install: (image) => `aim-deb-${image.split(':')[0]}-${id}` });
 
 /** `--label aim-gate=<label>` when the gate gave one. */
 export const labelArgs = (label) => (label === undefined || label === '' ? [] : ['--label', `aim-gate=${label}`]);
@@ -94,6 +138,10 @@ export const dockerCommands = {
   digest: (image) => ['image', 'inspect', '--format', '{{index .RepoDigests 0}}', image],
   startInstall: ({ name, label, image, seconds }) => ['run', '-d', '--rm', '--init', '--cap-add', 'SYS_PTRACE', '--name', name, ...labelArgs(label), image, 'sleep', String(seconds)],
   putPackage: (name) => ['exec', '-i', name, 'sh', '-c', `mkdir -p ${INSTALL_FOLDER} && cat > ${INSTALL_FOLDER}/aim.deb && chmod 755 ${INSTALL_FOLDER} && chmod 644 ${INSTALL_FOLDER}/aim.deb`],
+  startSmoke: ({ name, label, tag, seconds, profile }) => ['run', '-d', '--rm', '--pull', 'never', '--name', name, ...labelArgs(label), ...SMOKE_OPTIONS(profile), tag, 'sleep', String(seconds)],
+  putSmokePackage: (name) => ['exec', '-i', name, 'sh', '-c', `mkdir -p ${SMOKE_FOLDER} && cat > ${SMOKE_FOLDER}/aim.deb`],
+  runSmoke: (name) => ['exec', '-w', WORKSPACE, name, 'timeout', '--kill-after=60', String(LIMITS.smoke), 'sh', '-c', SMOKE_SCRIPT],
+  smokePeaks: (name) => ['exec', name, 'sh', '-c', 'for f in memory.peak memory.max pids.peak pids.max; do if [ -r "/sys/fs/cgroup/$f" ]; then echo "$f $(cat "/sys/fs/cgroup/$f")"; else echo "$f none"; fi; done'],
   putScript: (name) => ['exec', '-i', name, 'sh', '-c', `cat > ${INSTALL_FOLDER}/install-test.sh`],
   runInstall: (name, { version, dropCapability }) => ['exec', name, 'bash', `${INSTALL_FOLDER}/install-test.sh`, version, dropCapability ? 'yes' : 'no'],
 };
@@ -122,7 +170,7 @@ const lines = (text) => text.split('\n').map((line) => line.trim()).filter((line
  * `{ argv }` (the command whose output is piped in), `{ file }` or `{ text }`. `files` holds the host's file operations (a temporary folder, a copy, a hash, a removal), also a seam.
  * Resolves with `{ ok, lines }`: every line the stage printed (it also hands each to `log` as it goes). Every container made is removed at the end, whatever happened.
  */
-export async function runDebStage({ exec, ensureImage, tree, version, nodeVersion, id, label, out, log, files, readTreeFile, limits = LIMITS, clock = () => Date.now() }) {
+export async function runDebStage({ exec, ensureImage, tree, profile = PROFILE, version, nodeVersion, id, label, out, log, files, readTreeFile, limits = LIMITS, clock = () => Date.now() }) {
   const printed = [];
   const say = (line) => {
     printed.push(line);
@@ -169,8 +217,7 @@ export async function runDebStage({ exec, ensureImage, tree, version, nodeVersio
     const tag = await ensureImage();
     const { value: arch, took: checked } = await timed(() => docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true }));
     if (arch.output.trim() !== 'amd64') {
-      say(`preflight:deb: not run: the lane image is ${arch.output.trim() || 'of an unknown architecture'}, and this stage builds and installs the x64 package (the arm64 package is made on the x64 machine from the arm64 machine's folder, Task 233)`);
-      say('preflight:deb SKIPPED (the lane image is ' + (arch.output.trim() || 'of an unknown architecture') + ', not amd64: nothing was built or installed)');
+      skipStage(say, arch.output.trim());
       return { ok: true, skipped: true, lines: printed };
     }
     say(`preflight:deb: the lane image ${tag} is for amd64 (took ${checked})`);
@@ -178,10 +225,7 @@ export async function runDebStage({ exec, ensureImage, tree, version, nodeVersio
     say(`preflight:deb: the package ${deb} of release ${version}, built in ${tag}`);
     temp = files.makeFolder();
     const built = await buildAndCheck({ docker, say, requirement, timed, removeNow, names, made, tag, tree, deb, label, limits, files, temp });
-    if (built !== undefined) {
-      handOut({ say, out, files, built });
-      for (const distro of DISTROS) await installIn({ docker, say, requirement, timed, installScript, names, made, distro, label, limits, version, nodeVersion, buildDangling: built.dangling, file: built.file }); // NOSONAR S9382: one container at a time, so the load and the log stay readable
-    }
+    if (built !== undefined) await testPackage({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, files, out, profile, installScript, version, nodeVersion, built });
   } catch (error) {
     requirement('the stage ran to its end', false, error instanceof Error ? error.message : String(error));
   } finally {
@@ -189,6 +233,13 @@ export async function runDebStage({ exec, ensureImage, tree, version, nodeVersio
   }
   for (const line of verdict(problems)) say(line);
   return { ok: problems.length === 0, lines: printed };
+}
+
+/** The two lines of a stage that ran nothing because the lane image is not for x64. */
+function skipStage(say, architecture) {
+  const named = architecture || 'of an unknown architecture';
+  say(`preflight:deb: not run: the lane image is ${named}, and this stage builds and installs the x64 package (the arm64 package is made on the x64 machine from the arm64 machine's folder, Task 233)`);
+  say(`preflight:deb SKIPPED (the lane image is ${named}, not amd64: nothing was built or installed)`);
 }
 
 /** The lines that end the output: what was not proven, and the verdict. */
@@ -215,11 +266,24 @@ async function buildAndCheck({ docker, say, requirement, timed, removeNow, names
   const { value: build, took: buildTook } = await timed(() => docker(dockerCommands.build(name), { timeoutMs: (limits.build + 120) * 1000, tail: 40 }));
   requirement(`build:desktop --target=linux --arch=x64 without --fetch makes ${deb} (exit ${build.code}${build.timedOut ? ', timed out' : ''})`, build.code === 0 && !build.timedOut, build.output.trim().split('\n').slice(-12).join(' | '), buildTook);
   if (build.code !== 0) return undefined;
+  await readBack({ docker, say, requirement, timed, name, deb, limits });
+  const out = await copyOut({ docker, requirement, timed, name, deb, limits, files, temp });
+  // The big one (the build's whole tree) goes now that the package is out and its checksum has been compared: the installs need only the file.
+  await removeNow(name);
+  return out;
+}
+
+/** The read-back in the build container: deb-check's verdict as a requirement, and the findings it kept when it failed. */
+async function readBack({ docker, say, requirement, timed, name, deb, limits }) {
   const { value: check, took: checkTook } = await timed(() => docker(dockerCommands.check(name, deb), { timeoutMs: limits.readBack * 1000 }));
   const checkLines = check.output.split('\n').filter((line) => line.startsWith('deb-check: '));
   const last = checkLines.at(-1) ?? 'no verdict (exit ' + check.code + ')';
   requirement('the package read back by deb-check: ' + last, check.code === 0 && last.startsWith('deb-check: PASSED'), checkLines.filter((line) => line.includes('FAIL')).join(' | '), checkTook);
   if (check.code !== 0) await showFindings({ docker, say, name, limits });
+}
+
+/** The build folder's dangling links and the package's SHA-256 in the container, the package copied to this machine's temporary folder and its SHA-256 compared. Resolves with `{ file, dangling, sha256 }`, or undefined when it did not arrive intact. */
+async function copyOut({ docker, requirement, timed, name, deb, limits, files, temp }) {
   const dangling = await docker(dockerCommands.dangling(name), { timeoutMs: limits.quick * 1000, quiet: true });
   const sums = await docker(dockerCommands.checksum(name, deb), { timeoutMs: limits.quick * 1000, quiet: true });
   const file = path.join(temp, deb);
@@ -230,8 +294,6 @@ async function buildAndCheck({ docker, say, requirement, timed, removeNow, names
   });
   const { copied, here } = copy;
   requirement(`the package left the build container intact: ${deb}, ${files.size(file)} bytes, SHA-256 ${here}`, copied.code === 0 && sums.code === 0 && here === inside, `the container says ${inside}, the copy is ${here} (docker exec cat ended ${copied.code})`, copyTook);
-  // The big one (the build's whole tree) goes now that the package is out and its checksum has been compared: the installs need only the file.
-  await removeNow(name);
   return here === inside && copied.code === 0 ? { file, dangling: new Set(lines(dangling.output)), sha256: here } : undefined;
 }
 
@@ -242,6 +304,102 @@ async function showFindings({ docker, say, name, limits }) {
   if (found.length === 0) return;
   say('preflight:deb: the findings the read-back kept (the first 40 lines of each):');
   for (const line of found) say('preflight:deb:   ' + line);
+}
+
+/** What the stage does with the package once it is on this machine: hands it out when `--out` asked, starts its app, and only when that passed installs it in each image. */
+async function testPackage({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, files, out, profile, installScript, version, nodeVersion, built }) {
+  handOut({ say, out, files, built });
+  // The app is started before the package is installed, twice: a package whose app does not start is not installed in two more containers.
+  const started = await smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file: built.file, profile });
+  if (!started) {
+    say('preflight:deb: the install tests did not run: the packaged app did not start, so the package is not installed twice');
+    return;
+  }
+  for (const distro of DISTROS) await installIn({ docker, say, requirement, timed, installScript, names, made, distro, label, limits, version, nodeVersion, buildDangling: built.dangling, file: built.file }); // NOSONAR S9382: one container at a time, so the load and the log stay readable
+}
+
+/** The text of the smoke's requirement: the line of the step, whatever it was told. */
+const SMOKE_REQUIREMENT = 'the app smoke (preflight:app) on the unpacked package';
+
+/**
+ * The verdict of the smoke's run, from what it ended with: it passed ONLY on exit 0 together with the line `preflight:app PASSED`. Exit 0 with a SKIPPED line is a failure (the stage always passes `--app`: a skip
+ * means the stage is wrong), exit 2 is a refusal whose sentence is shown, and any other exit is a failure. Resolves with `{ ok: true, line }` or `{ ok: false, problem }`.
+ */
+export function smokeVerdict({ code, output, timedOut }) {
+  const seen = output.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
+  const last = seen.at(-1) ?? 'no output';
+  const starts = (prefix) => (line) => line === prefix || line.startsWith(prefix + ' ');
+  if (timedOut) return { ok: false, problem: `it was ended by its bound of ${LIMITS.smoke / 60} minutes: ${last}` };
+  if (code === 2) return { ok: false, problem: `it refused to run (exit 2): ${last}` };
+  if (code !== 0) return { ok: false, problem: `it ended with exit ${code}: ${last}` };
+  const skipped = seen.find(starts('preflight:app SKIPPED'));
+  if (skipped !== undefined) return { ok: false, problem: `it ended with exit 0 and a SKIPPED line, and the stage always passes --app, so the stage is wrong: ${skipped}` };
+  if (seen.some(starts('preflight:app FAILED'))) return { ok: false, problem: 'it ended with exit 0 and a preflight:app FAILED line' };
+  const passed = seen.find(starts('preflight:app PASSED'));
+  return passed === undefined ? { ok: false, problem: 'it ended with exit 0 but no `preflight:app PASSED` line' } : { ok: true, line: passed };
+}
+
+/** A size in bytes as GiB with one decimal. */
+const gib = (bytes) => `${(Number(bytes) / 1024 ** 3).toFixed(1)} GiB`;
+
+/** One peak of the container's cgroup against its limit, for the peaks line: `<peak> of <limit> (<file>)`, or why it is not measured. */
+function peakPhrase({ what, file, needs, value, limit, show }) {
+  if (!/^\d+$/.test(value ?? '')) return `${what} not measured here (${file} needs ${needs})`;
+  return `${what} ${show(value)} of ${/^\d+$/.test(limit ?? '') ? show(limit) : 'no limit'} (${file})`;
+}
+
+/** The line about the smoke container's peaks, from the four cgroup files' text (`<file> <value|none>` per line). Information only: nothing asserts it. */
+export function peaksLine(output) {
+  const values = new Map(output.split(/\r?\n/).map((line) => line.trim().split(' ')).filter((parts) => parts.length === 2));
+  const head = "preflight:deb: the smoke container's peaks (information only, nothing asserts them): ";
+  if (!values.has('memory.peak') && !values.has('pids.peak')) return head + 'the cgroup files could not be read';
+  const memory = peakPhrase({ what: 'memory', file: 'memory.peak', needs: 'cgroup v2 and kernel 5.19', value: values.get('memory.peak'), limit: values.get('memory.max'), show: gib });
+  const pids = peakPhrase({ what: 'processes', file: 'pids.peak', needs: 'cgroup v2 and kernel 6.1', value: values.get('pids.peak'), limit: values.get('pids.max'), show: (n) => n });
+  return head + memory + ', ' + pids;
+}
+
+/**
+ * The app smoke: a fresh container of the lane image with the options of `SMOKE_OPTIONS` and nothing mounted, the tree in as a tar stream (as the build container gets it), the package in from the host's temporary file (as the
+ * install containers get it), then `SMOKE_SCRIPT` as the container's unprivileged user. Said as one requirement; its own lines pass through to the output as they come. The container is removed whatever happened (and the
+ * stage's `finally` removes it again if this throws). Resolves with whether the app started and passed.
+ */
+async function smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, file, profile }) {
+  const name = names.smoke;
+  const sleep = limits.tree + limits.copy + limits.smoke + 120 + 2 * limits.quick;
+  const started = await docker(dockerCommands.startSmoke({ name, label, tag, seconds: sleep, profile }), { timeoutMs: limits.quick * 1000 });
+  made.push(name);
+  let passed = false;
+  if (started.code === 0) {
+    say(`preflight:deb: app smoke container ${name} started with ${SMOKE_OPTIONS(profile).join(' ')} (its own end is ${seconds(sleep * 1000)} s away, whatever happens here)`);
+    passed = await smokeSteps({ docker, say, requirement, timed, name, tree, limits, file });
+    const peaks = await docker(dockerCommands.smokePeaks(name), { timeoutMs: limits.quick * 1000, quiet: true });
+    say(peaksLine(peaks.output));
+  } else {
+    requirement('the app smoke container started', false, `docker run ended with ${started.code}: ${started.output.trim()}`);
+  }
+  await removeNow(name);
+  return passed;
+}
+
+/** The smoke container's work, in order: the tree in, the package in, the smoke. Resolves with whether the smoke passed; a step that fails is said as a requirement and ends it. */
+async function smokeSteps({ docker, say, requirement, timed, name, tree, limits, file }) {
+  const { value: given, took: treeTook } = await timed(() => docker(dockerCommands.treeIn(name), { stdin: { argv: ['git', 'archive', '--format=tar', tree] }, timeoutMs: limits.tree * 1000 }));
+  if (given.code !== 0 || given.sourceCode !== 0) return stopped(requirement, 'the tree went into the app smoke container as a tar stream', `docker exec ${given.code}, git archive ${given.sourceCode}: ${given.output.trim()}`);
+  say(`preflight:deb: the tree went into ${name} as a tar stream (took ${treeTook})`);
+  const { value: put, took: putTook } = await timed(() => docker(dockerCommands.putSmokePackage(name), { stdin: { file }, timeoutMs: limits.copy * 1000, quiet: true }));
+  if (put.code !== 0) return stopped(requirement, 'the package went into the app smoke container from a file (no mount)', `docker exec ended with ${put.code}: ${put.output.trim()}`);
+  say(`preflight:deb: the package went into ${name} from ${file} (took ${putTook})`);
+  say(`preflight:deb: smoke: dpkg-deb -x the package, Xvfb :99, then node scripts/preflight-app.mjs --app=<unpacked>/opt/AIM, as the user node (bound ${limits.smoke / 60} minutes; its own lines follow)`);
+  const { value: ran, took } = await timed(() => docker(dockerCommands.runSmoke(name), { timeoutMs: (limits.smoke + 120) * 1000 }));
+  const judged = smokeVerdict(ran);
+  requirement(judged.ok ? `${SMOKE_REQUIREMENT}: ${judged.line}` : SMOKE_REQUIREMENT, judged.ok, judged.problem, took);
+  return judged.ok;
+}
+
+/** A requirement of the smoke container that failed: said, and the step is not passed (false). */
+function stopped(requirement, text, detail) {
+  requirement(text, false, detail);
+  return false;
 }
 
 /** A requirement that failed, and the stage's way of saying that nothing can go on: undefined. */
@@ -398,7 +556,7 @@ export function stageInputs({ root = ROOT, runSync, argv = [], env = {}, manifes
   const nodeVersion = node.version;
   const id = randomId();
   const names = containerNames(id);
-  return { tree, version, nodeVersion, installScript: readTreeFile(tree, INSTALL_SCRIPT), readTreeFile, out, id, names, allNames: [names.build, ...DISTROS.map((distro) => names.install(distro.image))], label: env.AIM_GATE_LABEL };
+  return { tree, version, nodeVersion, installScript: readTreeFile(tree, INSTALL_SCRIPT), readTreeFile, out, id, names, allNames: [names.build, names.smoke, ...DISTROS.map((distro) => names.install(distro.image))], label: env.AIM_GATE_LABEL };
 }
 
 function main() {

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { describe, it } from 'node:test';
-import { APT_NOTE, BUILD_NUMBER, CAPABILITY_NOTE, DISTROS, LIMITS, NOT_PROVEN, SKIPPED_EXIT, containerNames, dockerCommands, exitCodeOf, formatElapsed, labelArgs, realExec, realFiles, runDebStage, stageInputs } from './preflight-deb.mjs';
+import { APT_NOTE, BUILD_NUMBER, CAPABILITY_NOTE, DISTROS, LIMITS, NOT_PROVEN, SKIPPED_EXIT, SMOKE_OPTIONS, SMOKE_SCRIPT, containerNames, dockerCommands, exitCodeOf, formatElapsed, labelArgs, peaksLine, realExec, realFiles, runDebStage, smokeVerdict, stageInputs } from './preflight-deb.mjs';
 import { ensureLaneImage } from './lane-image.mjs';
 import { runner } from './run.mjs';
 import { VERSION, goodSteps, stepsText } from './test-deb-install-output.mjs';
@@ -27,6 +27,10 @@ const UBUNTU_OUTPUT = (() => {
 })();
 
 const ok = (output = '') => ({ code: 0, output, timedOut: false, sourceCode: 0 });
+const PROFILE = path.join(path.sep, 'checkout', 'scripts', 'seccomp-userns-test-container.json');
+/** What the app smoke prints when it passes (its own lines, then the verdict), and what the smoke container's cgroup files say. */
+const SMOKE_OUTPUT = 'preflight:deb: the virtual display :99 is up\npreflight:app: the app\'s processes: Chromium\'s sandbox is on, proved from outside: 1 renderer(s)\npreflight:app PASSED in 2.0 min\n';
+const PEAKS_OUTPUT = 'memory.peak 3901497344\nmemory.max 6442450944\npids.peak 288\npids.max 2048\n';
 
 /** An `exec` that answers each docker command from a table (`overrides` replace a row), and records every call. */
 function fakeDocker(overrides = {}) {
@@ -37,8 +41,13 @@ function fakeDocker(overrides = {}) {
       [() => args[0] === 'image' && args[3] === '{{.Architecture}}', () => ok('amd64\n'), 'architecture'],
       [() => args[0] === 'image' && args[3]?.startsWith('{{index'), () => ok(`${args[4].split(':')[0]}@sha256:${'d'.repeat(64)}\n`), 'digest'],
       [() => args[0] === 'pull', () => ok('Status: Downloaded newer image'), 'pull'],
+      [() => args[0] === 'run' && args.includes('--network'), () => ok('0123456789abcdef\n'), 'smoke-run'],
       [() => args[0] === 'run', () => ok('0123456789abcdef\n'), 'run'],
       [() => args[0] === 'rm', () => ok(args[3]), 'remove'],
+      [() => joined.includes('/home/node/aim-smoke') && joined.includes('cat >'), () => ok(), 'smoke-package'],
+      [() => args.includes('dpkg-deb'), () => ok(`Package: aim\nVersion: ${VERSION}\n`), 'smoke-control'],
+      [() => joined.includes('preflight-app.mjs'), () => ok(SMOKE_OUTPUT), 'smoke'],
+      [() => joined.includes('memory.peak'), () => ok(PEAKS_OUTPUT), 'peaks'],
       [() => joined.includes('tar -xf -'), () => ok(), 'tree'],
       [() => joined.includes('build:desktop'), () => ok('build-desktop: done'), 'build'],
       [() => joined.includes('findings-'), () => ok('== /tmp/aim-deb-ctl/findings-set-id.txt\n./opt/AIM/chrome-sandbox is -rwsr-xr-x\n'), 'findings'],
@@ -96,6 +105,7 @@ const run = (docker, extra = {}) => {
     exec: docker.exec,
     ensureImage: () => Promise.resolve(TAG),
     tree: 'TREE',
+    profile: PROFILE,
     version: VERSION,
     nodeVersion: '24.22.3',
     id: ID,
@@ -109,18 +119,99 @@ const run = (docker, extra = {}) => {
 };
 
 describe('the stage, when everything holds', () => {
-  it('issues the docker commands in this order: the image\'s architecture, the build container, the tree in, the build, the read-back, the dangling links, the checksum, the copy out, the build container removed, then for each image the pull, its digest, the container, the package, the script, the test, and the removal', async () => {
+  it('issues the docker commands in this order: the image\'s architecture, the build container, the tree in, the build, the read-back, the dangling links, the checksum, the copy out, the build container removed, the app smoke (its container, the tree, the package, the smoke, the peaks, the container removed), then for each image the pull, its digest, the container, the package, the script, the test, and the removal', async () => {
     const docker = fakeDocker();
     const result = await run(docker);
     assert.equal(result.ok, true, result.lines.join('\n'));
     assert.deepEqual(docker.kinds(), [
       'architecture', 'run', 'tree', 'build', 'check', 'dangling', 'checksum', 'copy-out', 'remove',
+      'smoke-run', 'tree', 'smoke-package', 'smoke', 'peaks', 'remove',
       'pull', 'digest', 'run', 'put-package', 'put-script', 'install',
       'pull', 'digest', 'run', 'put-package', 'put-script', 'install',
       'remove', 'remove',
     ]);
     const removed = docker.calls.filter((call) => call.kind === 'remove').map((call) => call.args.at(-1));
-    assert.deepEqual(removed, [`aim-deb-build-${ID}`, `aim-deb-ubuntu-${ID}`, `aim-deb-debian-${ID}`], 'the build container as soon as the package is out and compared, the others last made first');
+    assert.deepEqual(removed, [`aim-deb-build-${ID}`, `aim-deb-smoke-${ID}`, `aim-deb-ubuntu-${ID}`, `aim-deb-debian-${ID}`], 'the build container as soon as the package is out and compared, the smoke container as soon as it has been read, the others last made first');
+  });
+
+  it('runs the app smoke after the package is on this machine and before the first install: the package goes in from the same temporary file the install containers get it from', async () => {
+    const docker = fakeDocker();
+    await run(docker);
+    const kinds = docker.kinds();
+    assert.ok(kinds.indexOf('smoke') > kinds.indexOf('copy-out') && kinds.indexOf('smoke') < kinds.indexOf('pull'));
+    const put = docker.calls.find((call) => call.kind === 'smoke-package');
+    assert.deepEqual(put.options.stdin, { file: path.join(path.sep, 'fake', 'temp', DEB) });
+    assert.deepEqual(put.args, dockerCommands.putSmokePackage(`aim-deb-smoke-${ID}`));
+    const trees = docker.calls.filter((call) => call.kind === 'tree');
+    assert.equal(trees.length, 2);
+    assert.deepEqual(trees[1].options.stdin, { argv: ['git', 'archive', '--format=tar', 'TREE'] }, 'the tree the stage tests, as the build container gets it');
+    assert.deepEqual(trees[1].args, ['exec', '-i', `aim-deb-smoke-${ID}`, 'sh', '-c', 'cd /w && tar -xf -']);
+  });
+
+  it('starts the smoke container from the lane image with EXACTLY these options (and the name, the label, the pull rule and a life of its own): no network, the unprivileged user, init, 1 GiB of shared memory, no new privileges, the repository\'s seccomp profile, every capability dropped, 2048 processes, 6 GiB; nothing mounted, no privilege', async () => {
+    const docker = fakeDocker();
+    await run(docker);
+    const start = docker.calls.find((call) => call.kind === 'smoke-run');
+    const life = LIMITS.tree + LIMITS.copy + LIMITS.smoke + 120 + 2 * LIMITS.quick;
+    assert.deepEqual(start.args, [
+      'run', '-d', '--rm', '--pull', 'never', '--name', `aim-deb-smoke-${ID}`, '--label', 'aim-gate=abc-1',
+      '--network', 'none', '--user', 'node', '--init', '--shm-size=1g', '--security-opt', 'no-new-privileges', '--security-opt', `seccomp=${PROFILE}`, '--cap-drop', 'ALL', '--pids-limit', '2048', '--memory', '6g',
+      TAG, 'sleep', String(life),
+    ]);
+    assert.deepEqual(SMOKE_OPTIONS(PROFILE), ['--network', 'none', '--user', 'node', '--init', '--shm-size=1g', '--security-opt', 'no-new-privileges', '--security-opt', `seccomp=${PROFILE}`, '--cap-drop', 'ALL', '--pids-limit', '2048', '--memory', '6g']);
+    const text = ` ${start.args.join(' ')} `;
+    for (const forbidden of ['--privileged', '--cap-add', 'seccomp=unconfined', ' -v ', '--volume', '--mount', '--network host', '--device', ' --pid ', '--pid=', '--ipc', '--uts', '--userns', '--security-opt apparmor']) assert.ok(!text.includes(forbidden), `${forbidden} in ${text}`);
+    assert.equal(start.args.filter((arg) => arg === '--network').length, 1);
+    assert.equal(start.args.filter((arg) => arg === '--security-opt').length, 2);
+    assert.equal(LIMITS.smoke, 1200, 'twenty minutes: ten times the measured 117 to 131 s of a development PC, for an agent ten times slower');
+  });
+
+  it('passes no label to the smoke container when the gate gave none, and its profile is the one the stage was told', async () => {
+    const docker = fakeDocker();
+    await run(docker, { label: undefined, profile: path.join(path.sep, 'other', 'profile.json') });
+    const start = docker.calls.find((call) => call.kind === 'smoke-run');
+    assert.ok(!start.args.includes('--label'));
+    assert.ok(start.args.includes(`seccomp=${path.join(path.sep, 'other', 'profile.json')}`));
+  });
+
+  it('runs the smoke as the unprivileged user in the tree: the package unpacked with dpkg-deb -x (so chrome-sandbox is not set-uid), a virtual display waited for with xdpyinfo, and node scripts/preflight-app.mjs --app=<folder>/opt/AIM, inside a timeout of twenty minutes', async () => {
+    const docker = fakeDocker();
+    await run(docker);
+    const smoke = docker.calls.find((call) => call.kind === 'smoke');
+    assert.deepEqual(smoke.args.slice(0, 9), ['exec', '-w', '/w', `aim-deb-smoke-${ID}`, 'timeout', '--kill-after=60', '1200', 'sh', '-c']);
+    assert.equal(smoke.args[9], SMOKE_SCRIPT);
+    assert.equal(smoke.options.timeoutMs, (LIMITS.smoke + 120) * 1000);
+    assert.ok(!smoke.args.includes('-u') && !smoke.args.includes('--user'), 'as the container\'s own user, node');
+    assert.match(SMOKE_SCRIPT, /dpkg-deb -x \/home\/node\/aim-smoke\/aim\.deb "\$unpacked"/);
+    assert.match(SMOKE_SCRIPT, /Xvfb :99 -screen 0 1280x800x24 -nolisten tcp/);
+    assert.match(SMOKE_SCRIPT, /xdpyinfo/);
+    assert.ok(SMOKE_SCRIPT.includes('tries=$((tries + 1))') && SMOKE_SCRIPT.includes('[ "$tries" -ge 50 ]'), 'the wait for the display is bounded: 50 tries of 0.2 s');
+    assert.match(SMOKE_SCRIPT, /node scripts\/preflight-app\.mjs --app="\$unpacked\/opt\/AIM"\s*$/, 'the last command: its exit code is the script\'s');
+    for (const never of ['--no-sandbox', 'sudo', 'apt-get', 'chmod u+s', 'chmod 4755', 'chown', 'root', 'curl', 'wget', 'pnpm', 'git ']) assert.ok(!SMOKE_SCRIPT.includes(never), never);
+  });
+
+  it('reads the smoke container\'s peaks after the smoke and before it is removed, as information: the memory and process peaks of its cgroup, quiet, and a line that says them', async () => {
+    const docker = fakeDocker();
+    const result = await run(docker);
+    const kinds = docker.kinds();
+    assert.equal(kinds[kinds.indexOf('smoke') + 1], 'peaks');
+    assert.equal(kinds[kinds.indexOf('peaks') + 1], 'remove');
+    const peaks = docker.calls.find((call) => call.kind === 'peaks');
+    assert.equal(peaks.options.quiet, true);
+    assert.deepEqual(peaks.args.slice(0, 4), ['exec', `aim-deb-smoke-${ID}`, 'sh', '-c']);
+    assert.match(peaks.args[4], /memory\.peak/);
+    assert.match(peaks.args[4], /pids\.peak/);
+    assert.ok(result.lines.includes("preflight:deb: the smoke container's peaks (information only, nothing asserts them): memory 3.6 GiB of 6.0 GiB (memory.peak), processes 288 of 2048 (pids.peak)"), result.lines.join('\n'));
+  });
+
+  it('says the smoke\'s requirement with the time it took, and passes the app smoke\'s own lines through to the output (they are echoed by the exec, not quiet)', async () => {
+    const docker = fakeDocker();
+    const result = await run(docker);
+    const line = result.lines.find((l) => l.startsWith('preflight:deb: ok    the app smoke'));
+    assert.equal(line, 'preflight:deb: ok    the app smoke (preflight:app) on the unpacked package: preflight:app PASSED in 2.0 min (took 2.5 s)');
+    const smoke = docker.calls.find((call) => call.kind === 'smoke');
+    assert.notEqual(smoke.options.quiet, true);
+    assert.equal(smoke.options.tail ?? 0, 0, 'all of its output is kept for the verdict, not its tail');
   });
 
   it('starts the build container from the lane image as the unprivileged user, named and labelled for the gate, with a life of its own that ends it whatever happens here', async () => {
@@ -145,7 +236,9 @@ describe('the stage, when everything holds', () => {
     for (const call of docker.calls.filter((c) => c.kind === 'put-package')) assert.deepEqual(call.options.stdin, { file: path.join(path.sep, 'fake', 'temp', DEB) });
     for (const call of docker.calls.filter((c) => c.kind === 'put-script')) assert.equal(call.options.stdin.text, '#!/bin/bash\n# scripts/deb-install-test.sh of the tree TREE\n', 'the script of the tree under test, not of the checkout that runs the stage');
     // (`docker rm -f -v` has a -v of its own: it removes the container's anonymous volumes.)
-    for (const call of docker.calls.filter((c) => c.kind !== 'remove')) for (const flag of ['-v', '--volume', '--mount', '--privileged', '--device', '--pid', '--network', '--net']) assert.ok(!call.args.includes(flag), `${flag} in ${call.args.join(' ')}`);
+    // (the smoke container's own options are pinned exactly in a test of their own: it is the one container with a network option, `none`)
+    for (const call of docker.calls.filter((c) => c.kind !== 'remove' && c.kind !== 'smoke-run')) for (const flag of ['-v', '--volume', '--mount', '--privileged', '--device', '--pid', '--network', '--net']) assert.ok(!call.args.includes(flag), `${flag} in ${call.args.join(' ')}`);
+    for (const flag of ['-v', '--volume', '--mount', '--privileged', '--device', '--pid']) assert.ok(!docker.calls.find((c) => c.kind === 'smoke-run').args.includes(flag), flag);
     for (const call of docker.calls.filter((c) => c.kind === 'remove')) assert.deepEqual(call.args.slice(0, 3), ['rm', '-f', '-v']);
   });
 
@@ -286,7 +379,7 @@ describe('the stage, when something fails, still removes everything it made', ()
     assert.equal(result.ok, false);
     assert.ok(docker.kinds().includes('install'));
     assert.match(result.lines.join('\n'), /FAIL {2}the package read back by deb-check: deb-check: FAILED \(1 of 30 requirements\): deb-check: FAIL {2}control Version is exactly the release's/);
-    removedAll(docker, [`aim-deb-build-${ID}`, `aim-deb-debian-${ID}`, `aim-deb-ubuntu-${ID}`]);
+    removedAll(docker, [`aim-deb-build-${ID}`, `aim-deb-smoke-${ID}`, `aim-deb-debian-${ID}`, `aim-deb-ubuntu-${ID}`]);
   });
 
   it('a read-back that fails shows the first 40 lines of every list of findings it wrote, right after its own output, in the build container; one that passes asks for none', async () => {
@@ -323,7 +416,7 @@ describe('the stage, when something fails, still removes everything it made', ()
     assert.equal(result.ok, false);
     assert.match(result.lines.join('\n'), /FAIL {2}debian:12: pulled: docker pull ended with 1: Error response from daemon: toomanyrequests/);
     assert.equal(docker.kinds().filter((kind) => kind === 'install').length, 1, 'ubuntu:24.04 still ran');
-    removedAll(docker, [`aim-deb-build-${ID}`, `aim-deb-ubuntu-${ID}`]);
+    removedAll(docker, [`aim-deb-build-${ID}`, `aim-deb-smoke-${ID}`, `aim-deb-ubuntu-${ID}`]);
   });
 
   it('an install test that found a problem fails with the requirement\'s own line and detail, in that image only', async () => {
@@ -408,6 +501,115 @@ describe('the stage, when something fails, still removes everything it made', ()
   });
 });
 
+describe('the app smoke step, when it does not pass', () => {
+  const smokeLine = (result) => result.lines.find((line) => line.startsWith('preflight:deb: FAIL  the app smoke'));
+  const removedSmoke = (docker) => docker.calls.filter((call) => call.kind === 'remove').map((call) => call.args.at(-1)).includes(`aim-deb-smoke-${ID}`);
+
+  it('exit 0 with a SKIPPED line is a failure of the step, said as the stage\'s own mistake; the installs do not run and the container is removed', async () => {
+    const docker = fakeDocker({ smoke: () => ok('preflight:app SKIPPED (no app was given: on Linux it runs against a package\'s payload; the package stage gives it one, or pass --app=<folder>)\n') });
+    const result = await run(docker);
+    assert.equal(result.ok, false);
+    assert.match(smokeLine(result), /FAIL {2}the app smoke \(preflight:app\) on the unpacked package: it ended with exit 0 and a SKIPPED line, and the stage always passes --app, so the stage is wrong: preflight:app SKIPPED/);
+    assert.ok(!docker.kinds().includes('install') && !docker.kinds().includes('pull'), 'a package whose app does not start is not installed twice');
+    assert.ok(removedSmoke(docker));
+    assert.match(result.lines.at(-1), /^preflight:deb FAILED \(1 requirement\(s\) not met: the app smoke \(preflight:app\) on the unpacked package\)$/);
+    assert.ok(result.lines.includes('preflight:deb: the install tests did not run: the packaged app did not start, so the package is not installed twice'));
+  });
+
+  it('exit 2 (a refusal) shows the sentence the smoke gave; any other exit is a failure with the smoke\'s FAILED line', async () => {
+    const refused = await run(fakeDocker({ smoke: () => ({ code: 2, output: 'preflight:app: --app folder /tmp/x does not exist\n', timedOut: false, sourceCode: 0 }) }));
+    assert.match(smokeLine(refused), /it refused to run \(exit 2\): preflight:app: --app folder \/tmp\/x does not exist \(took 2\.5 s\)$/);
+    const red = await run(fakeDocker({ smoke: () => ({ code: 1, output: 'preflight:app: checking\npreflight:app: FAILED at the first start: no window\npreflight:app FAILED in 1.2 min\n', timedOut: false, sourceCode: 0 }) }));
+    assert.match(smokeLine(red), /it ended with exit 1: preflight:app FAILED in 1\.2 min \(took 2\.5 s\)$/);
+  });
+
+  it('exit 0 without the PASSED line, a PASSED line with another exit, and a time-out are failures', async () => {
+    const quiet = await run(fakeDocker({ smoke: () => ok('preflight:app: checking\n') }));
+    assert.match(smokeLine(quiet), /exit 0 but no `preflight:app PASSED` line/);
+    const lying = await run(fakeDocker({ smoke: () => ({ code: 1, output: 'preflight:app PASSED in 1.0 min\n', timedOut: false, sourceCode: 0 }) }));
+    assert.equal(lying.ok, false);
+    assert.ok(smokeLine(lying));
+    const late = await run(fakeDocker({ smoke: () => ({ code: 137, output: 'preflight:app: still going\n', timedOut: true, sourceCode: 0 }) }));
+    assert.match(smokeLine(late), /ended by its bound of 20 minutes/);
+  });
+
+  it('a smoke container that does not start, a tree that does not go in and a package that does not go in each fail the step with docker\'s words, and the container is removed', async () => {
+    for (const [kind, override, expected] of [
+      ['smoke-run', () => ({ code: 125, output: 'docker: Error response from daemon: unable to find the seccomp profile', timedOut: false, sourceCode: 0 }), /the app smoke container started: docker run ended with 125: docker: Error response/],
+      ['smoke-package', () => ({ code: 1, output: 'no space left', timedOut: false, sourceCode: 0 }), /the package went into the app smoke container from a file \(no mount\): docker exec ended with 1: no space left/],
+    ]) {
+      const docker = fakeDocker({ [kind]: override });
+      const result = await run(docker);
+      assert.equal(result.ok, false, kind);
+      assert.match(result.lines.join('\n'), expected, kind);
+      assert.ok(!docker.kinds().includes('smoke'), kind);
+      assert.ok(removedSmoke(docker), kind);
+    }
+    let trees = 0;
+    const docker = fakeDocker({ tree: () => ((trees += 1) === 2 ? { code: 1, output: 'tar: short read', timedOut: false, sourceCode: 0 } : ok()) });
+    const result = await run(docker);
+    assert.match(result.lines.join('\n'), /FAIL {2}the tree went into the app smoke container as a tar stream: docker exec 1, git archive 0: tar: short read/);
+    assert.ok(removedSmoke(docker));
+  });
+
+  it('a smoke that throws is a failed requirement of the stage, and everything made is still removed', async () => {
+    const docker = fakeDocker({ smoke: () => new Error('spawn docker ENOENT') });
+    const result = await run(docker);
+    assert.equal(result.ok, false);
+    assert.match(result.lines.join('\n'), /FAIL {2}the stage ran to its end: spawn docker ENOENT/);
+    assert.ok(removedSmoke(docker));
+  });
+
+  it('a peaks read that fails does not fail the step: the line says the files could not be read', async () => {
+    const result = await run(fakeDocker({ peaks: () => ({ code: 1, output: 'OCI runtime exec failed', timedOut: false, sourceCode: 0 }) }));
+    assert.equal(result.ok, true, result.lines.join('\n'));
+    assert.ok(result.lines.includes("preflight:deb: the smoke container's peaks (information only, nothing asserts them): the cgroup files could not be read"));
+  });
+});
+
+describe('the smoke\'s verdict and peaks, as parsed results', () => {
+  const result = (code, output, timedOut = false) => ({ code, output, timedOut, sourceCode: 0 });
+
+  it('passes ONLY on exit 0 together with the line `preflight:app PASSED`', () => {
+    assert.deepEqual(smokeVerdict(result(0, 'a\npreflight:app PASSED in 2.0 min\n')), { ok: true, line: 'preflight:app PASSED in 2.0 min' });
+    assert.deepEqual(smokeVerdict(result(0, 'preflight:app PASSED\r\n')), { ok: true, line: 'preflight:app PASSED' });
+    for (const [done, why] of [
+      [result(0, 'preflight:app SKIPPED (no app was given)\n'), /SKIPPED line/],
+      [result(0, ''), /no `preflight:app PASSED` line/],
+      [result(0, 'preflight:app PASSEDX\n'), /no `preflight:app PASSED` line/],
+      [result(0, 'xpreflight:app PASSED\n'), /no `preflight:app PASSED` line/],
+      [result(0, 'preflight:app PASSED in 1 min\npreflight:app FAILED in 1 min\n'), /FAILED/],
+      [result(1, 'preflight:app PASSED in 1 min\n'), /exit 1/],
+      [result(2, 'sentence one\nthe refusal\n'), /refused to run \(exit 2\): the refusal$/],
+      [result(3, 'x\n'), /exit 3: x$/],
+      [result(137, 'x\n', true), /bound of 20 minutes/],
+    ]) {
+      const verdict = smokeVerdict(done);
+      assert.equal(verdict.ok, false);
+      assert.match(verdict.problem, why);
+    }
+  });
+
+  it('says the peaks as information: memory and processes, each against its limit, and where a file does not exist, which cgroup and kernel it needs', () => {
+    assert.equal(peaksLine(PEAKS_OUTPUT), "preflight:deb: the smoke container's peaks (information only, nothing asserts them): memory 3.6 GiB of 6.0 GiB (memory.peak), processes 288 of 2048 (pids.peak)");
+    assert.equal(peaksLine('memory.peak none\nmemory.max none\npids.peak none\npids.max none\n'), "preflight:deb: the smoke container's peaks (information only, nothing asserts them): memory not measured here (memory.peak needs cgroup v2 and kernel 5.19), processes not measured here (pids.peak needs cgroup v2 and kernel 6.1)");
+    assert.match(peaksLine('memory.peak 1073741824\nmemory.max max\npids.peak 5\npids.max max\n'), /memory 1\.0 GiB of no limit \(memory\.peak\), processes 5 of no limit \(pids\.peak\)/);
+    assert.match(peaksLine('garbage'), /the cgroup files could not be read$/);
+  });
+
+  it('is told what the stage does not prove, without "the app starting", and with the INSTALLED app, a real desktop, a bus and arm64', () => {
+    assert.ok(!NOT_PROVEN.some((entry) => entry.startsWith('the app starting')));
+    const text = NOT_PROVEN.join('; ');
+    assert.match(text, /the INSTALLED app starting/);
+    assert.match(text, /root-owned/);
+    assert.match(text, /AppArmor/);
+    assert.match(text, /menu entry/);
+    assert.match(text, /real desktop/);
+    assert.match(text, /bus/);
+    assert.match(text, /arm64/);
+  });
+});
+
 describe('names, labels and commands', () => {
   it('names every container aim-deb-<what>-<id> and labels it for the gate only when the gate gave a label', () => {
     const names = containerNames('f00d');
@@ -423,7 +625,7 @@ describe('names, labels and commands', () => {
     const text = readFileSync(path.join(ROOT, 'scripts', 'preflight-deb.mjs'), 'utf8');
     assert.match(text, /removeOnSignal\(\{ proc: process, remove: removeAllSync, exit: \(code\) => process\.exit\(code\) \}\);/);
     assert.match(text, /for \(const name of allNames\) runSync\('docker', dockerCommands\.remove\(name\), \{ stdio: 'ignore' \}\);/);
-    assert.match(text, /allNames: \[names\.build, \.\.\.DISTROS\.map\(\(distro\) => names\.install\(distro\.image\)\)\]/);
+    assert.match(text, /allNames: \[names\.build, names\.smoke, \.\.\.DISTROS\.map\(\(distro\) => names\.install\(distro\.image\)\)\]/);
     assert.match(text, /\.finally\(removeAllSync\)/);
     assert.ok(text.indexOf('removeOnSignal(') < text.indexOf('const stage = runDebStage('), 'the handlers are in place before the first container can exist');
     assert.match(text, /if \(process\.argv\[1\] && import\.meta\.url === pathToFileURL\(process\.argv\[1\]\)\.href\) main\(\);/);
@@ -517,7 +719,7 @@ describe('the stage\'s inputs, from the checkout itself', { skip: !existsSync(pa
     assert.equal(got.out, path.join(ROOT, 'results', 'deb'));
     assert.match(got.id, /^[0-9a-f]{8}$/);
     assert.equal(got.label, 'abc-1');
-    assert.deepEqual(got.allNames, [`aim-deb-build-${got.id}`, `aim-deb-debian-${got.id}`, `aim-deb-ubuntu-${got.id}`]);
+    assert.deepEqual(got.allNames, [`aim-deb-build-${got.id}`, `aim-deb-smoke-${got.id}`, `aim-deb-debian-${got.id}`, `aim-deb-ubuntu-${got.id}`]);
     for (const name of got.allNames) assert.match(name, /^aim-deb-[a-z]+-[0-9a-f]{8}$/);
     assert.equal(got.readTreeFile(got.tree, 'scripts/deb-install-test.sh'), got.installScript);
   });
@@ -563,6 +765,7 @@ describe('the host side of the stage, run for real', () => {
       dockerCommands.inspectArchitecture('aim-lane-test:x'), dockerCommands.digest('debian:12'), dockerCommands.treeIn('n'), dockerCommands.build('n'), dockerCommands.check('n', 'aim_1.0.0_amd64.deb'),
       dockerCommands.dangling('n'), dockerCommands.findings('n'), dockerCommands.putPackage('n'), dockerCommands.putScript('n'), dockerCommands.runInstall('n', { version: '1.0.0', dropCapability: true }),
       dockerCommands.startBuild({ name: 'n', label: 'abc-1', tag: 't', seconds: 5 }), dockerCommands.startInstall({ name: 'n', label: undefined, image: 'debian:12', seconds: 5 }),
+      dockerCommands.startSmoke({ name: 'n', label: 'abc-1', tag: 't', seconds: 5, profile: 'C:\\Users\\a b\\scripts\\seccomp.json' }), dockerCommands.putSmokePackage('n'), dockerCommands.runSmoke('n'), dockerCommands.smokePeaks('n'),
     ];
     for (const argv of commands) {
       const done = await exec({ argv: [process.execPath, '-e', echo, ...argv], timeoutMs: 30_000 });
