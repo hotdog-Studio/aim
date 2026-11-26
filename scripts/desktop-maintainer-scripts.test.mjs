@@ -26,6 +26,8 @@ const ASKS = { preinst: ['install', 'upgrade'], prerm: ['remove', 'upgrade', 'fa
 const IDLE = { preinst: ['abort-upgrade'], prerm: ['abort-remove'] };
 
 const source = (kind) => readFileSync(path.join(BUILD, FILES[kind]), 'utf8');
+/** The fixed program text the launch runs as the user (the file's own `LAUNCHER='...'` line). */
+const launcherOf = (kind) => /^LAUNCHER='([^'\n]*)'$/m.exec(source(kind))?.[1];
 /** The text between the two marker lines: the asking logic. */
 const SHARED_BEGIN = /^# ---- begin: the asking logic.*$/m;
 const SHARED_END = /^# ---- end: the asking logic.*$/m;
@@ -35,11 +37,11 @@ function sharedBlock(text) {
   assert.ok(begin !== null && end !== null && begin.index < end.index, 'the two marker lines of the asking logic');
   return text.slice(begin.index, end.index + end[0].length);
 }
-/** The shipped file without its comment lines. */
+/** The shipped file's shell code: without its comment lines and without the perl text of LAUNCHER (the test pins that text whole, and it is not shell). */
 const codeOf = (text) =>
   text
     .split('\n')
-    .filter((line) => !line.trimStart().startsWith('#') || line.startsWith('#!'))
+    .filter((line) => (!line.trimStart().startsWith('#') || line.startsWith('#!')) && !line.startsWith('LAUNCHER='))
     .join('\n');
 
 describe('the two scripts, as text (every machine)', () => {
@@ -81,7 +83,7 @@ describe('the two scripts, as text (every machine)', () => {
     for (const kind of Object.keys(FILES)) {
       const code = codeOf(source(kind));
       const expanded = new Set([...code.matchAll(/\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]));
-      const own = new Set(['PATH', 'PROC', 'PROGRAM', 'GUARD', 'LC_ALL', 'AIM_WORDS', 'IFS']);
+      const own = new Set(['PATH', 'PROC', 'PROGRAM', 'GUARD', 'LAUNCHER', 'LC_ALL', 'AIM_WORDS', 'IFS']);
       for (const name of expanded) {
         if (name === name.toUpperCase()) {
           assert.ok(own.has(name), `${kind}: $${name} is not one of the script's own`);
@@ -95,25 +97,38 @@ describe('the two scripts, as text (every machine)', () => {
     }
   });
 
-
-
   it('send no signal, run no code it was handed and start nothing: no kill, pkill, eval, source, backticks, bash -c, sudo, su, service or systemctl; the program is run once, with --quit', () => {
     for (const kind of Object.keys(FILES)) {
       const code = codeOf(source(kind));
       assert.doesNotMatch(code, /(?:^|[\s;&|(])(?:kill|pkill|killall|eval|source|sudo|su|runuser|service|systemctl|xargs|nohup|exec(?!\s+\{fd\}>&-))\s/m, kind);
       assert.doesNotMatch(code, /`|\$\(\(|\bbash\s+-c\b|\bsh\s+-c\b|\s\.\s+["$/]/, kind);
       assert.equal(code.match(/"\$PROGRAM"/g)?.length, 2, `${kind}: the program is named for the match of its path and for the one launch`);
-      assert.equal(code.match(/"\$PROGRAM" --quit\b/g)?.length, 1, `${kind}: the one launch is --quit`);
+      assert.equal(code.match(/--quit/g)?.length, undefined, `${kind}: no argument of any command is --quit`);
+      assert.equal(launcherOf(kind).match(/--quit/g)?.length, 1, `${kind}: the one launch is --quit, written once, in the fixed program text`);
     }
   });
 
-  it('change the user with setpriv (numeric ids, the process\'s own groups, no shell, no PAM; the account\'s name is looked up only to name it in a sentence), and give the environment to the tool that runs as that user: every entry comes after the `--` of the tool that changes the user', () => {
+  it('keep the user\'s environment out of every argument list: the entries are written to a pipe by a builtin, and the program that runs as the user is a fixed text of perl (an essential package: no shell is started on the entries), read by the test whole', () => {
+    const expected = String.raw`local $/; my $raw = <STDIN>; $raw = "" unless defined $raw; %ENV = (); for my $entry (split /\0/, $raw) { $entry =~ /\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\z/s or next; $ENV{$1} = $2; } open(STDIN, "<", "/dev/null") or exit 126; exec { $ARGV[0] } $ARGV[0], "--quit"; exit 127;`;
+    for (const kind of Object.keys(FILES)) {
+      const code = codeOf(source(kind));
+      assert.equal(launcherOf(kind), expected, kind);
+      const uses = code.split('\n').filter((line) => /entries\[@\]/.test(line));
+      assert.equal(uses.length, 1, `${kind}: the entries are expanded in one place`);
+      assert.match(uses[0], /^\s*printf '%s\\0' "\$\{entries\[@\]\}" 2>\/dev\/null \| \($/, `${kind}: by the builtin printf, into the pipe`);
+      const launch = code.split('\n').filter((line) => /\bsetpriv\b/.test(line));
+      assert.equal(launch.length, 1, kind);
+      assert.doesNotMatch(launch[0], /entries/, `${kind}: no entry in the launch's argument list`);
+      assert.doesNotMatch(code, /\benv -i -- /, `${kind}: no entry after env`);
+    }
+  });
+
+  it('change the user with setpriv (numeric ids, the process\'s own groups, no shell, no PAM; the account\'s name is looked up only to name it in a sentence), then run perl with an empty environment: the program text and the program\'s path are the only arguments after the `--`', () => {
     for (const kind of Object.keys(FILES)) {
       const code = codeOf(source(kind));
       const lines = code.split('\n').filter((line) => /\bsetpriv\b/.test(line));
       assert.equal(lines.length, 1, kind);
-      assert.match(lines[0], /^\s*setsid --wait timeout --kill-after=5 "\$GUARD" setpriv --reuid="\$euid" --regid="\$egid" "\$\{groupoption\[@\]\}" -- env -i -- "\$\{entries\[@\]\}" "\$PROGRAM" --quit <\/dev\/null >\/dev\/null 2>&1$/);
-      assert.ok(lines[0].indexOf('--reuid') < lines[0].indexOf('" -- env') && lines[0].indexOf('" -- env') < lines[0].indexOf('entries'), 'the entries stand after the first `--`');
+      assert.match(lines[0], /^\s*setsid --wait timeout --kill-after=5 "\$GUARD" setpriv --reuid="\$euid" --regid="\$egid" "\$\{groupoption\[@\]\}" -- \/usr\/bin\/env -i \/usr\/bin\/perl -e "\$LAUNCHER" "\$PROGRAM" >\/dev\/null 2>&1$/);
     }
   });
 
@@ -184,7 +199,7 @@ describe('the scripts run against a made process table (Linux only: real bash, /
       assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', ''], 'the launch\'s own output is discarded');
       const calls = world.calls().slice(before);
       assert.equal(calls.length, 1, kind);
-      assert.deepEqual(calls[0].setpriv, ['--reuid=1000', '--regid=1000', '--groups=4,24,1000', '--', 'env', '-i', '--', 'HOME=/home/alice', 'DISPLAY=:0', 'XDG_RUNTIME_DIR=/run/user/1000', 'STANDIN_NOISE=1', world.program, '--quit']);
+      assert.deepEqual(calls[0].setpriv, ['--reuid=1000', '--regid=1000', '--groups=4,24,1000', '--', '/usr/bin/env', '-i', '/usr/bin/perl', '-e', launcherOf(kind), world.program], 'the argument list holds the ids and fixed words only: not one entry of the environment');
       assert.deepEqual(calls[0].aim.args, ['--quit']);
       assert.deepEqual(calls[0].aim.env, ['HOME=/home/alice', 'DISPLAY=:0', 'XDG_RUNTIME_DIR=/run/user/1000', 'STANDIN_NOISE=1'], 'the program sees exactly the environment of the running one: nothing of root\'s, nothing added');
     }
@@ -270,7 +285,40 @@ describe('the scripts run against a made process table (Linux only: real bash, /
     assert.equal(existsSync(marker), false, 'nothing a value held was run');
     const sent = world.calls()[0].setpriv;
     assert.equal(sent.indexOf('--'), 3);
-    assert.ok(sent.slice(0, 3).every((a) => /^--(reuid|regid|groups|clear-groups)/.test(a)), 'nothing of the process\'s environment stands before the `--` of the tool that changes the user');
+    assert.ok(sent.slice(0, 3).every((a) => /^--(reuid|regid|groups|clear-groups)/.test(a)), 'the ids stand before the `--` of the tool that changes the user');
+    assert.ok(!sent.some((argument) => kept.some((entry) => argument.includes(entry))), 'and no entry of the environment is in the argument list at all');
+  });
+
+  it('hand the environment over exactly, whatever it holds: duplicates (the later wins, in the first one\'s place), an empty environment, names that load code in the user\'s own program (handed over: it is her environment), a newline in a value', () => {
+    for (const [env, expected] of [
+      [['A=1', 'B=2', 'A=3'], ['A=3', 'B=2']],
+      [[], []],
+      [['LD_PRELOAD=/nonexistent/x.so', 'LD_LIBRARY_PATH=/nonexistent', 'BASH_ENV=/nonexistent', 'GTK_MODULES=x', 'HOME=/h'], ['LD_PRELOAD=/nonexistent/x.so', 'LD_LIBRARY_PATH=/nonexistent', 'BASH_ENV=/nonexistent', 'GTK_MODULES=x', 'HOME=/h']],
+      [['MULTI=one\ntwo\nTHREE=3', 'LAST='], ['MULTI=one\ntwo\nTHREE=3', 'LAST=']],
+    ]) {
+      world.reset();
+      world.add({ pid: 910, uid: 1000, gid: 1000, groups: [1000], env });
+      const result = world.run('prerm', ['remove']);
+      assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', ''], JSON.stringify(env));
+      assert.deepEqual(world.calls()[0].aim.env, expected, JSON.stringify(env));
+    }
+  });
+
+  it('hand over an environment of more than a megabyte, which no single argument and no argument list of the launch could carry, exactly', () => {
+    const big = Array.from({ length: 12 }, (_, i) => `BIG${i}=${String.fromCodePoint(97 + i).repeat(100_000)}`);
+    world.add({ pid: 920, uid: 1000, gid: 1000, groups: [1000], env: ['HOME=/h', ...big] });
+    const result = world.run('preinst', ['upgrade']);
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', '']);
+    assert.deepEqual(world.calls()[0].aim.env, ['HOME=/h', ...big]);
+  });
+
+  it('show no entry of the environment to any other user for as long as the launch runs: no process\'s argument list holds one (the stand-in program reads every process\'s command line while it is the launch)', () => {
+    world.add({ pid: 930, uid: 1000, gid: 1000, groups: [1000], env: ['HOME=/home/alice', 'SECRET_TOKEN=hunter2-alice-only', 'SSH_AUTH_SOCK=/run/user/1000/hunter2.sock'] });
+    assert.equal(world.run('prerm', ['remove']).status, 0);
+    const { aim, setpriv } = world.calls()[0];
+    assert.deepEqual(aim.leaks, [], 'no command line of any process held the secret while the launch ran');
+    assert.ok(aim.env.includes('SECRET_TOKEN=hunter2-alice-only'), 'and the program has it');
+    assert.equal(JSON.stringify(setpriv).includes('hunter2'), false);
   });
 
   it('refuse, in one sentence that names the user, when the asking launch fails (any non-zero exit), and say that nothing was changed', () => {
@@ -415,7 +463,8 @@ const stat = fs.readFileSync('/proc/self/stat', 'utf8');
 const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
 let tty = 'none';
 try { fs.closeSync(fs.openSync('/dev/tty', 'r+')); tty = 'opened'; } catch (error) { tty = error.code; }
-fs.appendFileSync(${JSON.stringify(path.join(out, 'aim.log'))}, JSON.stringify({ args: process.argv.slice(2), env: raw, fds, session: Number(rest[3]), group: Number(rest[2]), pid: process.pid, tty, umask: process.umask() }) + '\\n');
+const leaks = fs.readdirSync('/proc').filter((n) => /^[0-9]+$/.test(n)).flatMap((n) => { try { return [fs.readFileSync('/proc/' + n + '/cmdline', 'latin1')]; } catch { return []; } }).filter((line) => line.includes('hunter2'));
+fs.appendFileSync(${JSON.stringify(path.join(out, 'aim.log'))}, JSON.stringify({ args: process.argv.slice(2), env: raw, leaks, fds, session: Number(rest[3]), group: Number(rest[2]), pid: process.pid, tty, umask: process.umask() }) + '\\n');
 if (process.env.STANDIN_NOISE) { process.stdout.write('noise on stdout\\n'); process.stderr.write('noise on stderr\\n'); }
 if (process.env.STANDIN_SLEEP) { setTimeout(() => process.exit(0), 30000); } else { process.exit(Number(process.env.STANDIN_EXIT ?? 0)); }
 `,

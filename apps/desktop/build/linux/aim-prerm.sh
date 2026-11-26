@@ -11,20 +11,29 @@
 # - The launch is made as the user (the uid and gid it runs as, and its groups) the running process has, never as root: an AIM owned by root is a refusal of its own. It runs in THAT
 #   process's own environment (its DISPLAY, HOME, XDG_RUNTIME_DIR, ...), read from /proc/<pid>/environ.
 # - Nothing a user's process holds is ever interpreted here. Its environment is read as NUL-separated entries into an array; an entry passes only when it is NAME=value with a name of
-#   letters, digits and underscores that does not start with a digit; the entries are passed as arguments AFTER the `--` of setpriv, to env, which runs as the user. No eval, no word
-#   splitting, no expansion of anything read, no shell started on it.
+#   letters, digits and underscores that does not start with a digit; the entries are written to a PIPE by the shell's own printf, never into any argument list (`ps` shows every user's
+#   arguments, and an argument list has a size limit). What reads the pipe is perl, run by its absolute path AS THE USER (after setpriv has changed the user) with an empty environment, and
+#   a fixed program text (LAUNCHER): perl is in perl-base, an essential package on Debian 12 and Ubuntu 24.04, and, unlike a shell, it expands, evaluates and starts nothing of what it
+#   reads: the entries are data to a hash. No eval, no word splitting, no expansion of anything read, no shell started on it.
 # - setpriv (util-linux, an essential package on Debian 12 and Ubuntu 24.04) changes the user: it takes numeric ids and an explicit group list, so it looks no account up, reads no
-#   PAM file and starts no shell. The launch's output is discarded; timeout ends that one launch, and only it, if it has not answered after the guard's seconds (more than --quit's own
+#   PAM file and starts no shell. The launch runs in a session of its own with no controlling terminal (setsid), with every descriptor above 2 closed and its standard input, output and
+#   error on /dev/null, under the umask of the running process: the user's own code can run in it (her environment may name a library to load), and it must reach nothing of the caller's
+#   (the terminal of the administrator, the files dpkg left open). timeout ends that one launch, and only it, if it has not answered after the guard's seconds (more than --quit's own
 #   90 s wait for the running app, so the app is never what is waited out). No signal is sent to a running AIM, and this script starts nothing.
 # - The script reads no environment variable and no file a user can write to decide what runs: bash -p ignores $BASH_ENV, $ENV, SHELLOPTS and BASHOPTS and imports no function; the
-#   search path, the locale and the guard are set below; the tools are those of essential packages (coreutils: readlink, stat, id, env, timeout; util-linux: setpriv; bash itself).
-#   What /proc holds of a user's process (its link, command line, status, environment) is data.
+#   search path, the locale and the guard are set below; the tools are those of essential packages (coreutils: readlink, stat, id, env, timeout; util-linux: setpriv, setsid; perl-base:
+#   perl; bash itself). What /proc holds of a user's process (its link, command line, status, environment) is data.
 
 # ---- begin: the asking logic, identical in aim-preinst.sh and aim-prerm.sh (a test compares the two copies) ----
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 PROC=/proc
 PROGRAM=/opt/AIM/aim
 GUARD=100
+# What runs as the user, after the id switch, with an empty environment: it reads the NUL-separated entries from its standard input (a pipe), keeps those of the form NAME=value with a name of
+# letters, digits and underscores that does not start with a digit, makes them its environment (a later duplicate replaces an earlier one, in its place), puts its standard input on /dev/null
+# and becomes the program with --quit. perl is /usr/bin/perl of perl-base (an essential package, on Debian 12 and Ubuntu 24.04 alike); it is not a shell: it expands, evaluates and starts
+# nothing of what it reads, and root never runs it (setpriv has changed the user first).
+LAUNCHER='local $/; my $raw = <STDIN>; $raw = "" unless defined $raw; %ENV = (); for my $entry (split /\0/, $raw) { $entry =~ /\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\z/s or next; $ENV{$1} = $2; } open(STDIN, "<", "/dev/null") or exit 126; exec { $ARGV[0] } $ARGV[0], "--quit"; exit 127;'
 LC_ALL=C
 export PATH LC_ALL
 cd / || exit 1
@@ -131,14 +140,16 @@ aim_ask_one() {
   aim_words "$umaskline"
   [[ ${AIM_WORDS[0]-} =~ ^[0-7]{3,4}$ ]] && mask=${AIM_WORDS[0]}
   # The launch is made in a subshell: with the running process's own umask, with every descriptor above 2 closed (a caller's terminal, log or lock file would otherwise be open in code the
-  # user's environment can load), and in a session of its own with no controlling terminal (`setsid`; `--wait` returns the launch's status).
-  (
+  # user's environment can load), and in a session of its own with no controlling terminal (`setsid`; `--wait` returns the launch's status). The entries reach it on its standard input, a
+  # pipe: no process's argument list ever holds one (`ps` shows every user's arguments), and an environment of any size arrives. What runs as the user is perl with an empty environment
+  # (`env -i`) and the fixed text LAUNCHER: it makes the entries its environment, puts its standard input on /dev/null and becomes the program.
+  printf '%s\0' "${entries[@]}" 2>/dev/null | (
     umask "$mask"
     for fdpath in /proc/self/fd/*; do
       fd=${fdpath##*/}
       if [[ $fd =~ ^[0-9]+$ ]] && ((fd > 2)); then exec {fd}>&-; fi
     done 2>/dev/null
-    setsid --wait timeout --kill-after=5 "$GUARD" setpriv --reuid="$euid" --regid="$egid" "${groupoption[@]}" -- env -i -- "${entries[@]}" "$PROGRAM" --quit </dev/null >/dev/null 2>&1
+    setsid --wait timeout --kill-after=5 "$GUARD" setpriv --reuid="$euid" --regid="$egid" "${groupoption[@]}" -- /usr/bin/env -i /usr/bin/perl -e "$LAUNCHER" "$PROGRAM" >/dev/null 2>&1
   )
   if (($? != 0)); then
     aim_refuse "$euid"
