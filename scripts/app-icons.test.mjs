@@ -3,13 +3,15 @@
 // the workspace's own `sharp` (the two real SVGs come out as pictures of every size). Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { ICON_SIZES, ICON_SOURCES, encodeIco, iconFiles, loadSharp, renderIcons, svgSize } from './app-icons.mjs';
+import { pathToFileURL } from 'node:url';
+import { ICON_SIZES, ICON_SOURCES, LINUX_ICON_DIR, LINUX_ICON_SIZES, encodeIco, iconFiles, linuxIconFiles, loadSharp, renderIcons, svgSize } from './app-icons.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
+const config = await import(pathToFileURL(path.join(ROOT, 'apps', 'desktop', 'electron-builder.config.mjs')).href);
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 let dir;
@@ -46,6 +48,14 @@ describe('the sizes and the sources', () => {
 
   it('names the four files a build writes', () => {
     assert.deepEqual(iconFiles(), ['icon.ico', 'icon.png', 'icon-unread.ico', 'icon-unread.png']);
+  });
+
+  it('names the Linux icon set: a PNG for each size from 16 to 512, <size>x<size>.png in the folder the configuration names (the packager takes such a folder as it is, with no icon tool)', () => {
+    assert.deepEqual(LINUX_ICON_SIZES, [16, 24, 32, 48, 64, 128, 256, 512]);
+    assert.deepEqual(linuxIconFiles(), LINUX_ICON_SIZES.map((size) => `linux/${size}x${size}.png`));
+    assert.equal(LINUX_ICON_DIR, 'linux');
+    assert.equal(path.posix.join('icons', LINUX_ICON_DIR), config.LINUX_ICON_FOLDER, 'the configuration and the renderer name one folder');
+    for (const name of linuxIconFiles()) assert.match(path.basename(name), /^\d+x\d+\.png$/);
   });
 });
 
@@ -109,20 +119,32 @@ describe('renderIcons with a fake renderer', () => {
     }),
   });
 
-  it('renders every size of each svg at the size asked (the density follows the svg\'s own size), and writes the four files', async () => {
+  it('renders every size of each svg at the size asked (the density follows the svg\'s own size), and writes the four files and the Linux set', async () => {
     calls.length = 0;
     const read = (file) => `<svg viewBox="0 0 24 24"><!-- ${path.basename(file)} --></svg>`;
     const written = await renderIcons({ root: ROOT, outDir: path.join(dir, 'icons'), sharp: fakeSharp, read });
-    assert.deepEqual(written, ['icon.ico', 'icon.png', 'icon-unread.ico', 'icon-unread.png']);
-    assert.deepEqual(readdirSync(path.join(dir, 'icons')).toSorted(), [...written].toSorted());
+    assert.deepEqual(written, [...iconFiles(), ...linuxIconFiles()]);
+    assert.deepEqual(readdirSync(path.join(dir, 'icons')).toSorted(), [...iconFiles(), 'linux'].toSorted());
+    assert.deepEqual(readdirSync(path.join(dir, 'icons', 'linux')).toSorted(), linuxIconFiles().map((name) => path.basename(name)).toSorted());
     const forIcon = calls.filter((c) => c.svg.includes('icon.svg'));
-    assert.deepEqual(forIcon.map((c) => c.width), ICON_SIZES);
+    assert.deepEqual(forIcon.map((c) => c.width), LINUX_ICON_SIZES, 'the main icon is drawn once at each size of the Linux set (the .ico takes the sizes it holds from the same pictures)');
     assert.ok(forIcon.every((c) => c.width === c.height));
     assert.ok(forIcon.every((c) => c.density === (72 * c.width) / 24), 'rendered at the size, not scaled up from 24');
     assert.ok(calls.some((c) => c.svg.includes('icon-unread.svg')));
+    assert.ok(calls.filter((c) => c.svg.includes('icon-unread.svg')).every((c) => ICON_SIZES.includes(c.width)), 'the unread icon is the tray\'s: no Linux set of its own');
     const ico = readFileSync(path.join(dir, 'icons', 'icon.ico'));
     assert.deepEqual(entriesOf(ico).map((e) => e.width), ICON_SIZES);
     assert.equal(readFileSync(path.join(dir, 'icons', 'icon.png')).subarray(0, 8).toString('hex'), PNG_SIGNATURE.toString('hex'));
+    for (const name of linuxIconFiles()) assert.equal(readFileSync(path.join(dir, 'icons', ...name.split('/'))).subarray(0, 8).toString('hex'), PNG_SIGNATURE.toString('hex'), name);
+  });
+
+  it('empties the Linux folder first: a size an earlier render left is never packaged', async () => {
+    mkdirSync(path.join(dir, 'icons', 'linux'), { recursive: true });
+    writeFileSync(path.join(dir, 'icons', 'linux', '20x20.png'), 'stale');
+    const read = () => '<svg viewBox="0 0 24 24"/>';
+    const picture = () => ({ resize: () => ({ png: () => ({ toBuffer: async () => PNG_SIGNATURE }) }) });
+    await renderIcons({ root: ROOT, outDir: path.join(dir, 'icons'), sharp: picture, read });
+    assert.deepEqual(readdirSync(path.join(dir, 'icons', 'linux')).toSorted(), linuxIconFiles().map((name) => path.basename(name)).toSorted());
   });
 });
 
@@ -130,7 +152,7 @@ describe('the real icons, rendered with the workspace\'s sharp', () => {
   it('come out as .ico files with every size and as 256 pixel PNGs, the unread one different from the plain one', async () => {
     const out = path.join(dir, 'real');
     const written = await renderIcons({ root: ROOT, outDir: out, sharp: loadSharp(ROOT) });
-    assert.deepEqual(written, iconFiles());
+    assert.deepEqual(written, [...iconFiles(), ...linuxIconFiles()]);
     for (const name of ['icon', 'icon-unread']) {
       const ico = readFileSync(path.join(out, `${name}.ico`));
       const entries = entriesOf(ico);
@@ -143,5 +165,18 @@ describe('the real icons, rendered with the workspace\'s sharp', () => {
       assert.equal(png.readUInt32BE(20), 256, `${name}.png is 256 high`);
     }
     assert.notDeepEqual(readFileSync(path.join(out, 'icon.png')), readFileSync(path.join(out, 'icon-unread.png')));
+  });
+
+  it('give the Linux set one picture at each size, each as wide and as high as its name says, the largest 512', async () => {
+    const out = path.join(dir, 'real-linux');
+    await renderIcons({ root: ROOT, outDir: out, sharp: loadSharp(ROOT) });
+    assert.deepEqual(readdirSync(path.join(out, 'linux')).toSorted(), linuxIconFiles().map((name) => path.basename(name)).toSorted());
+    for (const size of LINUX_ICON_SIZES) {
+      const png = readFileSync(path.join(out, 'linux', `${size}x${size}.png`));
+      assert.equal(png.subarray(0, 8).toString('hex'), PNG_SIGNATURE.toString('hex'), String(size));
+      assert.equal(png.readUInt32BE(16), size, `${size} wide`);
+      assert.equal(png.readUInt32BE(20), size, `${size} high`);
+    }
+    assert.deepEqual(readFileSync(path.join(out, 'linux', '256x256.png')), readFileSync(path.join(out, 'icon.png')), 'the 256 picture is the one beside the .ico');
   });
 });

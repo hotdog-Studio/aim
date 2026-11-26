@@ -2,7 +2,8 @@
 // scripts/app-icons.mjs — the desktop app's icon files, rendered from the web's two SVG icons (design 6.10, Task 221):
 //
 //   apps/web/src/app/icon.svg           ->  icon.ico         the installer, the program and its shortcuts (Windows packager: `win.icon`)
-//                                           icon.png         256 pixels, for the window and (wave 4) the Linux package
+//                                           icon.png         256 pixels, for the window
+//                                           linux/<n>x<n>.png  16 to 512 pixels, the Linux package's icon set (the packager's `linux.icon`: a folder of PNG files by size)
 //   apps/web/public/icon-unread.svg     ->  icon-unread.ico  the tray's icon with the unread dot (wave 3)
 //                                           icon-unread.png
 //
@@ -12,14 +13,24 @@
 // insists on: handing it an .ico that has it means the packager runs no conversion of its own, which would download a tool of its (design 6.10). The renderer is
 // the workspace's own `sharp` (a dependency of the worker, which draws SVG with librsvg), so no dependency is added.
 import { Buffer } from 'node:buffer';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
+import { LINUX_ICON_FOLDER } from '../apps/desktop/electron-builder.config.mjs';
 
 /** The pictures of an .ico, smallest first; 256 is the largest an entry can hold and the one the packager wants. */
 export const ICON_SIZES = [16, 24, 32, 48, 64, 128, 256];
+
+/**
+ * The sizes of the Linux icon set, each written as `<size>x<size>.png`: a folder of such files is what the packager installs into the icon theme as it is (it runs its icon tool only for a
+ * single picture, a download). 512 is the largest the theme's directories hold. Only the main icon has the set: the unread one is the tray's, read from the app's resources.
+ */
+export const LINUX_ICON_SIZES = [...ICON_SIZES, 512];
+
+/** The folder of the set below the icons folder: the last step of the packager's `linux.icon` (apps/desktop/electron-builder.config.mjs names it once). */
+export const LINUX_ICON_DIR = path.posix.basename(LINUX_ICON_FOLDER);
 
 /** The two icons: the file name each is written under (`<name>.ico`, `<name>.png`) and the SVG it is drawn from, relative to the repo root. */
 export const ICON_SOURCES = [
@@ -30,11 +41,17 @@ export const ICON_SOURCES = [
 /** The folder the build writes into, relative to the repo root: the packager's build resources folder. */
 export const DEFAULT_ICON_DIR = path.join('apps', 'desktop', 'build', 'icons');
 
+/** The icon that has the Linux set: the first source, the program's own. */
+const MAIN_ICON = ICON_SOURCES[0].name;
+
 /** The side of the PNG written beside each .ico. */
 const PNG_SIZE = 256;
 
-/** The names of the files `renderIcons` writes, in order. */
+/** The names of the .ico and 256 pixel .png files `renderIcons` writes, in order. */
 export const iconFiles = () => ICON_SOURCES.flatMap((s) => [`${s.name}.ico`, `${s.name}.png`]);
+
+/** The names of the Linux set `renderIcons` writes, below the icons folder (`linux/16x16.png` and so on). */
+export const linuxIconFiles = () => LINUX_ICON_SIZES.map((size) => `${LINUX_ICON_DIR}/${size}x${size}.png`);
 
 /** The side, in pixels, an SVG draws at: its viewBox's width, else its `width` attribute. */
 export function svgSize(svg) {
@@ -82,18 +99,28 @@ function pictureOf(sharp, svg, size) {
 }
 
 /**
- * Renders both icons into `outDir`: `<name>.ico` with a picture of every ICON_SIZES size and `<name>.png` at 256 pixels. `sharp` is the renderer (a function
- * from an SVG buffer and `{ density }` to something with `resize(w, h).png().toBuffer()`), `read(file)` returns an SVG file's bytes. Returns the file names written.
+ * Renders both icons into `outDir`: `<name>.ico` with a picture of every ICON_SIZES size and `<name>.png` at 256 pixels, and the main icon's Linux set in `outDir/linux` (emptied first, so that a size an
+ * earlier render left is never packaged). `sharp` is the renderer (a function from an SVG buffer and `{ density }` to something with `resize(w, h).png().toBuffer()`), `read(file)` returns an
+ * SVG file's bytes. Returns the file names written, the Linux set last.
  */
 export async function renderIcons({ root, outDir, sharp, read = (file) => readFileSync(file) }) {
   mkdirSync(outDir, { recursive: true });
+  const linuxDir = path.join(outDir, LINUX_ICON_DIR);
+  rmSync(linuxDir, { recursive: true, force: true });
   for (const { name, svg } of ICON_SOURCES) {
     const source = Buffer.from(read(path.join(root, svg)));
-    const images = await Promise.all(ICON_SIZES.map(async (size) => ({ size, png: await pictureOf(sharp, source, size) }))); // NOSONAR S9382: one icon after the other keeps the files and their order; they are few and small
-    writeFileSync(path.join(outDir, `${name}.ico`), encodeIco(images));
+    // The main icon is drawn at every size of the Linux set too (the .ico takes the sizes it holds from the same pictures); the unread one at the .ico's sizes alone.
+    const sizes = name === MAIN_ICON ? LINUX_ICON_SIZES : ICON_SIZES;
+    const images = await Promise.all(sizes.map(async (size) => ({ size, png: await pictureOf(sharp, source, size) }))); // NOSONAR S9382: one icon after the other keeps the files and their order; they are few and small
+    const forIco = images.filter((image) => ICON_SIZES.includes(image.size));
+    writeFileSync(path.join(outDir, `${name}.ico`), encodeIco(forIco));
     writeFileSync(path.join(outDir, `${name}.png`), images.find((image) => image.size === PNG_SIZE).png);
+    if (name === MAIN_ICON) {
+      mkdirSync(linuxDir, { recursive: true });
+      for (const { size, png } of images) writeFileSync(path.join(linuxDir, `${size}x${size}.png`), png);
+    }
   }
-  return iconFiles();
+  return [...iconFiles(), ...linuxIconFiles()];
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
