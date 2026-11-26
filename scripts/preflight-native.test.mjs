@@ -62,11 +62,11 @@ describe('nativeEnv', () => {
   it('keeps the machine environment, drops every AIM_ variable, HOSTNAME and PORT, and sets the run', () => {
     const env = nativeEnv({
       ...given,
-      base: { PATH: 'p', SystemRoot: 'C:\\Windows', AIM_USERNAME: 'x', aim_password: 'y', AIM_START_CMDS: '[]', AIM_HELPER_PATH: 'h', HOSTNAME: 'box', PORT: '99', TZ: 'Europe/Paris' },
+      base: { PATH: 'p', SystemRoot: 'C:\\Windows', AIM_USERNAME: 'x', aim_password: 'y', AIM_START_CMDS: '[]', AIM_HELPER_PATH: 'h', HOSTNAME: 'box', PORT: '99', TZ: 'Europe/Paris', app_version: '1.19.9' },
     });
     assert.equal(env.PATH, 'p');
     assert.equal(env.SystemRoot, 'C:\\Windows');
-    for (const gone of ['AIM_USERNAME', 'aim_password', 'AIM_START_CMDS', 'AIM_HELPER_PATH', 'HOSTNAME']) assert.equal(gone in env, false, gone);
+    for (const gone of ['AIM_USERNAME', 'aim_password', 'AIM_START_CMDS', 'AIM_HELPER_PATH', 'HOSTNAME', 'app_version']) assert.equal(gone in env, false, gone);
     assert.deepEqual(
       { ...env, PATH: undefined, SystemRoot: undefined },
       {
@@ -637,6 +637,8 @@ function makeWorld(platform, faults = {}) {
       return Promise.resolve(line);
     },
     showAimLog: () => world.calls.push('showAimLog'),
+    folderVersion: () => Promise.resolve(faults.noVersionFile ? undefined : '1.19.9'),
+    readAimLog: () => Promise.resolve(faults.aimLog ?? 'start: the Windows helper is missing\naim v1.19.9 starting\nlistening\n'),
     start() {
       world.starts += 1;
       const group = world.starts;
@@ -756,6 +758,27 @@ describe('runNative', () => {
     assert.equal(world.stops, 1);
     assert.deepEqual(world.alive(), []);
     assert.deepEqual(world.calls, ['requireTools', 'build', 'prepare', 'makeLongClip', 'showAimLog', 'cleanupFolders']);
+  });
+
+  it('fails when the worker of the first start does not name the version of the folder (its VERSION file), saying both, and still cleans up', async () => {
+    const { world, code, text } = await run('win32', { aimLog: 'aim vdev starting\n' });
+    assert.equal(code, 1);
+    assert.match(text, /AIM's log of the first start: expected the worker's start line to name the version in the VERSION file of the built folder, 1\.19\.9, observed "aim vdev starting"/);
+    assert.equal(world.stops, 1);
+    assert.deepEqual(world.alive(), []);
+    assert.equal(world.calls.at(-1), 'cleanupFolders');
+  });
+
+  it('fails, saying so, when the folder has no VERSION file to compare with', async () => {
+    const { code, text } = await run('linux', { noVersionFile: true });
+    assert.equal(code, 1);
+    assert.match(text, /the built folder has no VERSION file with a version on its first line/);
+  });
+
+  it('says in one line that the worker named the version of the built folder', async () => {
+    const { code, text } = await run('linux', {});
+    assert.equal(code, 0, text);
+    assert.match(text, /preflight:native: the worker says it is version 1\.19\.9, the version of the built folder/);
   });
 
   it('fails when the stop command does not exit 0, and ends the tree itself', async () => {

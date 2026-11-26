@@ -46,6 +46,7 @@ import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL, URL } from 'node:url';
 import { promisify } from 'node:util';
+import { workerVersionProblems } from './app-checks.mjs';
 import { buildApp, findFetchedNode } from './build-app.mjs';
 import { runner } from './run.mjs';
 import { execBounded } from './bounds.mjs';
@@ -105,7 +106,9 @@ export function nativeEnv({ base, configDir, importDir, fakeDir, cardsDir, port,
   const out = {};
   for (const [name, value] of Object.entries(base)) {
     const upper = name.toUpperCase();
-    if (TOOL_VARIABLES.has(upper) || (!upper.startsWith('AIM_') && upper !== 'HOSTNAME' && upper !== 'PORT')) out[name] = value;
+    // APP_VERSION is dropped too: Jenkins sets it for every stage (the build's own version), and a folder that inherited it would have its worker say that version from the
+    // build's variable, not from the folder: the run would never find a folder that does not know its own.
+    if (TOOL_VARIABLES.has(upper) || (!upper.startsWith('AIM_') && upper !== 'HOSTNAME' && upper !== 'PORT' && upper !== 'APP_VERSION')) out[name] = value;
   }
   return {
     ...out,
@@ -388,6 +391,7 @@ export const describeAll = (list) => list.map((p) => `${p.name}(${p.pid})`).join
  *   start() -> { pid, result }  (result is undefined until the process has ended, then { code, signal }),
  *   healthy() -> boolean (one probe of GET /api/health), smoke() -> exit code, stop() -> { code, output },
  *   list() -> processes, readLockPid() -> pid | undefined, pidAlive(pid), kill(pid) (a hard end of that one process), endTree(pid), showAimLog(),
+ *   folderVersion() -> the first line of the built folder's VERSION file, or undefined, and readAimLog() -> AIM's log so far (the first start's worker must name that version),
  *   and optionally interrupted() -> true once the run was told to stop (the next wait ends the run, which cleans up).
  */
 export async function runNative(deps) {
@@ -486,6 +490,15 @@ export async function runNative(deps) {
     const problems = nodeRunProblems({ ...given, seen: new Map(read), node: d.ownNode, platform: d.platform });
     check(problems.length === 0, `AIM was started with the build folder's own Node ${d.ownNode} but ${problems.join('; ')}`);
     d.log(`preflight:native: Node: the supervisor, the worker and the web (${roles.map((r) => r.pid).join(', ')}) all run ${d.ownNode}`);
+  }
+
+  /** The worker's start line in AIM's log names the version of the built folder (its VERSION file): the folder knows its own version, whatever the environment held. */
+  async function checkWorkerVersion() {
+    const wanted = await d.folderVersion();
+    check(wanted !== undefined && wanted !== '', 'the built folder has no VERSION file with a version on its first line');
+    const problems = workerVersionProblems(await d.readAimLog(), wanted, "AIM's log of the first start", 'in the VERSION file of the built folder');
+    check(problems.length === 0, problems.join('; '));
+    d.log(`preflight:native: the worker says it is version ${wanted}, the version of the built folder`);
   }
 
   /** What `pid` runs; an answer that is empty (a PowerShell call that timed out, a busy machine) is asked once more, and one that stays empty is told from a process that ended meanwhile (`null`). */
@@ -609,6 +622,7 @@ export async function runNative(deps) {
     await d.makeLongClip();
 
     const first = await startAim('the first start');
+    await checkWorkerVersion();
     const smoked = await d.smoke();
     check(smoked === 0, `the smoke test exited ${smoked}`);
     first.tree = await snapshot(first.proc);
@@ -853,6 +867,14 @@ export async function main() {
       else process.kill(pid, 'SIGKILL');
     },
     endTree: (pid) => endTree(pid, { platform, grace: false }),
+    folderVersion() {
+      try {
+        return readFileSync(path.join(appDir, 'VERSION'), 'utf8').split('\n', 1)[0].trim();
+      } catch {
+        return undefined;
+      }
+    },
+    readAimLog: () => readFileSync(logFile(), 'utf8'),
     showAimLog() {
       try {
         const lines = readFileSync(logFile(), 'utf8').split('\n');

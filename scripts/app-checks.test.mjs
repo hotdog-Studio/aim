@@ -673,6 +673,7 @@ describe('manifestProblems, visitProblems, logProblems', () => {
   it('workerVersionProblems judges the first start line, and says nothing where the shell reported no version (the facts of the app are judged apart)', () => {
     assert.equal(workerVersionProblems('aim vdev starting\naim v1.19.9 starting\n', '1.19.9', 'x').length, 1);
     assert.deepEqual(workerVersionProblems('aim vdev starting', undefined, 'x'), []);
+    assert.equal(workerVersionProblems('aim vdev starting', '1.19.9', 'x', 'in the folder\'s file')[0], 'x: expected the worker\'s start line to name the version in the folder\'s file, 1.19.9, observed "aim vdev starting"');
   });
 
   it('visitProblems says so when it was given no page, or fewer than were to be visited; manifestProblems says so for an empty manifest', () => {
