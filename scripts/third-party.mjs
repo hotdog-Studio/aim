@@ -234,7 +234,11 @@ const alsoOf = (files) => `${files.length === 1 ? 'One' : 'Some'} of them, ${fil
 
 /** Where the runtime files are in the app: the carrying tool's folder, then each borrowing tool's. */
 const placesOf = (name, tool, shipped) =>
-  [tool.runtime.files.join(', ') + ' in ' + labelOf(name) + "'s " + tool.runtime.into, ...borrowing(shipped, name).map(([other, b]) => b.runtime.files.join(', ') + ' in ' + labelOf(other) + "'s folder")].join('; ');
+  [
+    tool.runtime.files.join(', ') + ' in ' + labelOf(name) + "'s " + tool.runtime.into,
+    ...borrowing(shipped, name).map(([other, b]) => b.runtime.files.join(', ') + ' in ' + labelOf(other) + "'s folder"),
+    "any of them beside a native module of the worker or the web that imports it, today the web's password module",
+  ].join('; ');
 
 /**
  * The notices section for the programs `corepack pnpm tools:fetch` downloads for `key`, as lines, from the manifest: name, version, licence, who
@@ -267,6 +271,7 @@ export function fetchedToolsSection(manifest, key = FETCHED_KEY) {
       `\`corepack pnpm tools:fetch\` keeps them from that installer and puts them beside ${labelOf(name)}'s programs, so that the programs start on a PC that has no Microsoft Visual C++ runtime of its own, and refuses the`,
       'installer when they are not in it.',
       ...borrowing(tools, name).map(([other, borrower]) => `${alsoOf(borrower.runtime.files)}, is also placed beside ${labelOf(other)}'s program (the same file, copied from ${labelOf(name)}'s folder at the end of \`corepack pnpm tools:fetch\`, because ${borrower.provides[0]}.exe imports it).`),
+      `\`corepack pnpm build:app\` also copies any of them that a native module (a .node file) of the worker or the web imports beside that module (the same files, copied from ${labelOf(name)}'s folder; read on 2026-11-26, the web's password module, the binding of @node-rs/argon2, imports two of them).`,
       `Nothing else is downloaded for them. Their licence is Microsoft's: ${tool.runtime.licenceUrl}`,
       '',
     ]),

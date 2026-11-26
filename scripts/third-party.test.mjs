@@ -431,7 +431,13 @@ describe("Microsoft's Visual C++ runtime files that Hugin's installer carries (T
     assert.equal(borrowed.fromTool, 'hugin');
     assert.match(fetched, /vcruntime140\.dll, is also placed beside Dnglab's program \(the same file, copied from Hugin's folder at the end of `corepack pnpm tools:fetch`, because dnglab\.exe imports it\)/);
     const row = app.split('\n').find((l) => l.startsWith(`| ${runtime.name} (`));
-    assert.match(row, /\(vcruntime140\.dll, vcruntime140_1\.dll, msvcp140\.dll, vcomp140\.dll in Hugin's bin; vcruntime140\.dll in Dnglab's folder\)/);
+    assert.match(row, /\(vcruntime140\.dll, vcruntime140_1\.dll, msvcp140\.dll, vcomp140\.dll in Hugin's bin; vcruntime140\.dll in Dnglab's folder; /);
+  });
+
+  it('names the third place: beside each native module of the worker or the web that imports them (the web\'s password module), copied by build:app from Hugin\'s folder', () => {
+    assert.match(fetched, /`corepack pnpm build:app` also copies any of them that a native module \(a \.node file\) of the worker or the web imports beside that module \(the same files, copied from Hugin's folder; read on 2026-11-26, the web's password module, the binding of @node-rs\/argon2, imports two of them\)/);
+    const row = app.split('\n').find((l) => l.startsWith(`| ${runtime.name} (`));
+    assert.match(row, /; any of them beside a native module of the worker or the web that imports it, today the web's password module\)/);
   });
 
   it('draws no legal conclusion about them', () => {

@@ -204,6 +204,7 @@ Hugin's own installer very probably carries them (the Hugin project merges Micro
 `corepack pnpm tools:fetch` keeps them from that installer and puts them beside Hugin's programs, so that the programs start on a PC that has no Microsoft Visual C++ runtime of its own, and refuses the
 installer when they are not in it.
 One of them, vcruntime140.dll, is also placed beside Dnglab's program (the same file, copied from Hugin's folder at the end of `corepack pnpm tools:fetch`, because dnglab.exe imports it).
+`corepack pnpm build:app` also copies any of them that a native module (a .node file) of the worker or the web imports beside that module (the same files, copied from Hugin's folder; read on 2026-11-26, the web's password module, the binding of @node-rs/argon2, imports two of them).
 Nothing else is downloaded for them. Their licence is Microsoft's: https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/
 
 ## The desktop app (Windows x64)
@@ -222,7 +223,7 @@ Each program keeps its own licence; the table says where the text of each lies i
 | restic (restic) | 0.19.1 | BSD-2-Clause | not carried in the app (the source has it) | the restic project | https://github.com/restic/restic/tree/v0.19.1 |
 | dnglab (dnglab) | 0.8.0 | LGPL-2.1 | not carried in the app (the source has it) | the dnglab project | https://github.com/dnglab/dnglab/tree/v0.8.0 |
 | hugin (align_image_stack, enfuse, enblend, pto_gen, cpfind, cpclean, autooptimiser, pano_modify, hugin_executor) | 2025.0.1 | GPL-2.0 | not carried in the app (the source has it) | the Hugin project | https://sourceforge.net/projects/hugin/files/hugin/hugin-2025.0/hugin-2025.0.1.tar.bz2/download |
-| Microsoft Visual C++ Runtime 2015-2022 (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, vcomp140.dll in Hugin's bin; vcruntime140.dll in Dnglab's folder) | the ones in Hugin 2025.0.1's installer | Microsoft's, at its licence page | not carried in the app (licence page: https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/) | Microsoft (carried by Hugin's installer) | not published by this project: see the licence page |
+| Microsoft Visual C++ Runtime 2015-2022 (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, vcomp140.dll in Hugin's bin; vcruntime140.dll in Dnglab's folder; any of them beside a native module of the worker or the web that imports it, today the web's password module) | the ones in Hugin 2025.0.1's installer | Microsoft's, at its licence page | not carried in the app (licence page: https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/) | Microsoft (carried by Hugin's installer) | not published by this project: see the licence page |
 
 ## Not in the list
 
