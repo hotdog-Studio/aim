@@ -104,13 +104,13 @@ describe('the stage, when everything holds', () => {
     const result = await run(docker);
     assert.equal(result.ok, true, result.lines.join('\n'));
     assert.deepEqual(docker.kinds(), [
-      'architecture', 'run', 'tree', 'build', 'check', 'dangling', 'checksum', 'copy-out',
+      'architecture', 'run', 'tree', 'build', 'check', 'dangling', 'checksum', 'copy-out', 'remove',
       'pull', 'digest', 'run', 'put-package', 'put-script', 'install',
       'pull', 'digest', 'run', 'put-package', 'put-script', 'install',
-      'remove', 'remove', 'remove',
+      'remove', 'remove',
     ]);
     const removed = docker.calls.filter((call) => call.kind === 'remove').map((call) => call.args.at(-1));
-    assert.deepEqual(removed, [`aim-deb-ubuntu-${ID}`, `aim-deb-debian-${ID}`, `aim-deb-build-${ID}`], 'the last made goes first');
+    assert.deepEqual(removed, [`aim-deb-build-${ID}`, `aim-deb-ubuntu-${ID}`, `aim-deb-debian-${ID}`], 'the build container as soon as the package is out and compared, the others last made first');
   });
 
   it('starts the build container from the lane image as the unprivileged user, named and labelled for the gate, with a life of its own that ends it whatever happens here', async () => {
@@ -275,8 +275,11 @@ describe('the stage, when something fails, still removes everything it made', ()
     assert.ok(!good.kinds().includes('findings'));
   });
 
-  it('a package that did not arrive intact (another SHA-256) ends the stage before the installs', async () => {
-    const result = await run(fakeDocker(), { files: fakeFiles({ hash: 'e'.repeat(64) }) });
+  it('a package that did not arrive intact (another SHA-256) ends the stage before the installs, and the build container goes as soon as the checksums were compared', async () => {
+    const docker = fakeDocker();
+    const result = await run(docker, { files: fakeFiles({ hash: 'e'.repeat(64) }) });
+    assert.deepEqual(docker.kinds().slice(-2), ['copy-out', 'remove']);
+    removedAll(docker, [`aim-deb-build-${ID}`]);
     assert.equal(result.ok, false);
     assert.match(result.lines.join('\n'), new RegExp(`FAIL  the package left the build container intact.*the container says ${HASH}, the copy is ${'e'.repeat(64)}`));
     assert.ok(!result.lines.join('\n').includes('docker pull'));

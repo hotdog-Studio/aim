@@ -117,6 +117,12 @@ export async function runDebStage({ exec, ensureImage, tree, version, nodeVersio
     say(ok ? `preflight:deb: ok    ${text}` : `preflight:deb: FAIL  ${text}${why}`);
     if (!ok) problems.push(text);
   };
+  // One container, as soon as it is no longer needed (the `finally` below still removes whatever is left, on every way out).
+  const removeNow = async (name) => {
+    await docker(dockerCommands.remove(name), { timeoutMs: limits.quick * 1000, quiet: true });
+    made.splice(made.indexOf(name), 1);
+    say(`preflight:deb: removed ${name}`);
+  };
   const removeAll = async () => {
     for (const name of made.toReversed()) await docker(dockerCommands.remove(name), { timeoutMs: limits.quick * 1000, quiet: true }); // NOSONAR S9382: one container after the other, each on its own bound
     if (made.length > 0) say(`preflight:deb: removed ${made.length} container(s): ${made.join(', ')}`);
@@ -132,7 +138,7 @@ export async function runDebStage({ exec, ensureImage, tree, version, nodeVersio
     const deb = artifactNames(version, 'x64', 'linux').deb;
     say(`preflight:deb: the package ${deb} of release ${version}, built in ${tag}`);
     temp = files.makeFolder();
-    const built = await buildAndCheck({ docker, say, requirement, names, made, tag, tree, deb, label, limits, files, temp });
+    const built = await buildAndCheck({ docker, say, requirement, removeNow, names, made, tag, tree, deb, label, limits, files, temp });
     if (built !== undefined) {
       handOut({ say, out, files, built });
       for (const distro of DISTROS) await installIn({ docker, say, requirement, names, made, distro, label, limits, version, nodeVersion, buildDangling: built.dangling, file: built.file }); // NOSONAR S9382: one container at a time, so the load and the log stay readable
@@ -156,7 +162,7 @@ function verdict(problems) {
  * The build container: started, given the tree, builds the package, reads it back with deb-check, takes the build folder's dangling links and the package's SHA-256, and hands the package to this machine's
  * temporary folder. Resolves with `{ file, dangling }`, or undefined when a step failed (said as a requirement).
  */
-async function buildAndCheck({ docker, say, requirement, names, made, tag, tree, deb, label, limits, files, temp }) {
+async function buildAndCheck({ docker, say, requirement, removeNow, names, made, tag, tree, deb, label, limits, files, temp }) {
   const name = names.build;
   const sleep = limits.tree + limits.build + limits.readBack + limits.copy + limits.quick;
   const started = await docker(dockerCommands.startBuild({ name, label, tag, seconds: sleep }), { timeoutMs: limits.quick * 1000 });
@@ -181,6 +187,8 @@ async function buildAndCheck({ docker, say, requirement, names, made, tag, tree,
   const inside = sums.output.split(' ')[0];
   const here = copied.code === 0 ? await files.sha256(file) : '';
   requirement(`the package left the build container intact: ${deb}, ${files.size(file)} bytes, SHA-256 ${here}`, copied.code === 0 && sums.code === 0 && here === inside, `the container says ${inside}, the copy is ${here} (docker exec cat ended ${copied.code})`);
+  // The big one (the build's whole tree) goes now that the package is out and its checksum has been compared: the installs need only the file.
+  await removeNow(name);
   return here === inside && copied.code === 0 ? { file, dangling: new Set(lines(dangling.output)), sha256: here } : undefined;
 }
 
