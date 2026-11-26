@@ -512,14 +512,17 @@ node {
             // unprivileged node user, and FAILS, never skips: scripts/assert-lane-tools.mjs asks every tool for its pinned version before a
             // suite starts, and scripts/junit-skips.mjs --lane fails the run when a suite skipped a case it should have run (R534, D25). The
             // tree goes in over stdin and the report comes back on its stdout (the container runs with --rm), so no bind mount needs a host path on this DooD agent and no stopped container waits for another build's prune.
-            // The stage binds no loop device, so it takes no loop lock.
+            // The stage binds no loop device, so it takes no loop lock. The lane runs TWO passes in the one container (Task 230d, design 6.10): the first on the image's own tools, found on PATH,
+            // the second on the tools tools:fetch put into the image (/opt/aim-tools/linux-<arch>: the floor check, the resolver asked with PATH empty, the same suites on the fetched copies),
+            // each with its own report (published by the next stage). The image is built once per hash and kept: its build fetches the manifest's Linux tools (about 300 MB, 110 requests), so
+            // the first build after a change to the manifest or to a script of the fetch is the long one; the 60 minutes cover it with both passes (an estimate, not a measurement: the first real build says).
             timeout(time: 60, unit: 'MINUTES') {
                 runGated('node scripts/preflight-lane.mjs')
             }
         }
 
         stage('Report Real-Tool Tests') {
-            junit testResults: 'results/vitest-lane/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
+            junit testResults: 'results/vitest-lane/test-results.xml,results/vitest-lane-bundled/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
             stopIfFailed('Real-tool tests')
         }
 

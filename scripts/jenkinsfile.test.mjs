@@ -624,3 +624,13 @@ describe('the Windows app is handed over, checked before the tag, archived after
     assert.match(version, /echo 'AIM_PLATFORM_IMAGES=off: THIS BUILD HAS NO ARM64 IMAGE AND NO WINDOWS APP\./);
   });
 });
+
+describe('the real-tool stage runs the Docker lane\'s two passes (Task 230d, design 6.10)', () => {
+  it('runs preflight:lane inside the 60 minutes that include a first image build, and publishes the report of each pass', () => {
+    const run = stageText('Run Real-Tool Tests');
+    assert.match(run, /timeout\(time: 60, unit: 'MINUTES'\) \{\s+runGated\('node scripts\/preflight-lane\.mjs'\)/);
+    const report = stageText('Report Real-Tool Tests');
+    assert.match(report, /junit testResults: 'results\/vitest-lane\/test-results\.xml,results\/vitest-lane-bundled\/test-results\.xml'/);
+    assert.match(report, /stopIfFailed\('Real-tool tests'\)/);
+  });
+});
