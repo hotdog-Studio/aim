@@ -1,24 +1,19 @@
-import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { resolveGroup } from '@aim/core/plugins';
 import type { MediaFile } from '@aim/core/plugins';
 import { BRACKET_FRAME, makeFocusBracket } from '../../../../test/helpers/transform-media.ts';
 import type { MadeFocusBracket } from '../../../../test/helpers/transform-media.ts';
-import { realToolFile } from '../../../../test/helpers/real-tool.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { endExiftool, getExiftool, readDates } from '../dates.ts';
-import { commandExists } from '../sys.ts';
-import { focusStackTransformer } from './focus-stack.ts';
+import { commandExists, realRun } from '../sys.ts';
+import { createFocusStackTransformer, focusStackTransformer } from './focus-stack.ts';
 import { formGroups } from './groups.ts';
 import { alignArgs } from './merge-common.ts';
-
-const execFileAsync = promisify(execFile);
 
 /**
  * The focus stack against the real `align_image_stack -m` (Hugin 2022) and `enfuse` (4.2), the image's own. It runs where both are
@@ -51,20 +46,28 @@ async function group(paths: string[], patch: Partial<MediaFile> = {}): Promise<M
   );
 }
 
-async function stackOf(files: MediaFile[], config: Record<string, unknown> = {}): Promise<{ stacked: Partial<MediaFile> | undefined; ctx: TestExportContext }> {
+/**
+ * The bound of each alignment run of the breathing tests, handed to the product (the transform's `alignTimeoutMs`) and used for the direct runs of the
+ * comparison: Hugin 2022's `align_image_stack -m` can loop on that bracket (see `retryLines`), and a run that is ended at the bound is what the product's
+ * retry exists for. A bound, not a measurement: no test asserts how long anything took.
+ */
+const ALIGN_BOUND_MS = 60_000;
+
+async function stackOf(files: MediaFile[], config: Record<string, unknown> = {}, alignTimeoutMs?: number): Promise<{ stacked: Partial<MediaFile> | undefined; ctx: TestExportContext }> {
   const ctx = makeTestContext();
   contexts.push(ctx);
-  const transformer = focusStackTransformer.create('lane', focusStackTransformer.config.parse(config));
+  const type = alignTimeoutMs === undefined ? focusStackTransformer : createFocusStackTransformer({ alignTimeoutMs });
+  const transformer = type.create('lane', type.config.parse(config));
   const made: Array<Partial<MediaFile>> = [];
   for await (const out of transformer.transform(files.map((f) => structuredClone(f)), ctx)) made.push(out);
   return { stacked: made.find((m) => m.variant === 'stacked'), ctx };
 }
 
 /** A made bracket's frames as grouped files, stacked. */
-async function stackBracket(made: MadeFocusBracket, config: Record<string, unknown> = {}) {
+async function stackBracket(made: MadeFocusBracket, config: Record<string, unknown> = {}, alignTimeoutMs?: number) {
   const groups = formGroups(await group(made.files), BY_SEQUENCE);
   expect(groups).toHaveLength(1);
-  return stackOf(groups[0]!, config);
+  return stackOf(groups[0]!, config, alignTimeoutMs);
 }
 
 /** The variance of the 3x3 Laplacian over `region` of a picture's grey levels: a picture in focus has edges, so a large one. */
@@ -109,31 +112,38 @@ async function greySamples(file: string): Promise<number[]> {
  * How far the last frame of `made` is from the first once `align_image_stack` has lined them up, with or without `-m`: the mean
  * absolute grey difference of the two aligned pictures. The frames differ in what is in focus, which is the same in both runs; what
  * differs is how well the geometry matches, which is what `-m` is for.
+ *
+ * The tool is run directly on purpose (the comparison needs the same alignment without the transform's `-m`), through the worker's own runner: its run
+ * settings for a fetched Hugin, and the end of the whole process tree at the bound, so a run that does not end leaves nothing behind. As the product does
+ * when a first run did not succeed (it failed, or was ended at the bound), the `-m` run, and only that one, is run once more with `-t 5`; `retried` says
+ * whether that happened.
  */
 async function alignedDifference(made: MadeFocusBracket, magnification: boolean): Promise<{ difference: number; retried: boolean }> {
   const work = path.join(dir, `aligned-${magnification ? 'm' : 'plain'}`);
   await mkdir(work, { recursive: true });
-  // The lane test runs the tool directly on purpose: the comparison needs the same alignment without the transform's `-m`.
-  // Run as the product runs it (D115): the old way first and, when that fails (Hugin 2025 on a bracket whose frames grow), once more with `-t 5`.
-  const tool = await realToolFile('align_image_stack');
   const prefix = path.join(work, 'a-');
+  const align = (tolerance: boolean) => realRun('align_image_stack', alignArgs(prefix, made.files, magnification, tolerance), { timeoutMs: ALIGN_BOUND_MS });
   let retried = false;
-  await execFileAsync(tool, alignArgs(prefix, made.files, magnification)).catch(() => {
+  try {
+    await align(false);
+  } catch (error) {
+    if (!magnification) throw error;
     retried = true;
-    return execFileAsync(tool, alignArgs(prefix, made.files, magnification, true));
-  });
+    await Promise.all((await readdir(work)).map((name) => rm(path.join(work, name), { recursive: true, force: true })));
+    await align(true);
+  }
   const aligned = (await readdir(work)).filter((n) => /^a-\d{4}\.tif$/.test(n)).sort((a, b) => a.localeCompare(b));
   const [first, last] = await Promise.all([greySamples(path.join(work, aligned[0]!)), greySamples(path.join(work, aligned.at(-1)!))]);
   return { difference: first.reduce((sum, v, i) => sum + Math.abs(v - last[i]!), 0) / first.length, retried };
 }
 
-/**
- * Whether the real Hugin of this lane needs the retry on the breathing bracket (1.2 % growth per focus step with `-m`): Windows' Hugin 2025
- * does (its first run, without `-t 5`, says "An error occurred during optimization") and Debian's Hugin 2022 does not. These two facts pin
- * the two lanes' Hugin versions: when a lane's Hugin changes and the answer changes, the case that asserts them fails loudly so that the
- * retry's rule is looked at again (D115, D125), whichever way the answer went.
+/*
+ * What was measured about the breathing bracket (1.2 % growth per focus step) and `align_image_stack -m`, and why no case says which tool set needs the
+ * retry: Hugin 2025.0.1 (Windows) fails fast on it ("An error occurred during optimization") and the retry with `-t 5` works; Hugin 2022 (Debian's, the image's
+ * copy and the fetched copy alike) ends in about a second on the frames Debian's ffmpeg 5.1 makes and does NOT END on the ones the fetched ffmpeg 9.0.2 makes
+ * (the lane image, 2026-11-26; docs/testing.md has the table). Whether the first run succeeds therefore depends on the tool set and on the pixels. What is
+ * true on every tool set is what the job log says: a first run that did not succeed is followed by the retry's two lines, one that did has neither.
  */
-const HUGIN_NEEDS_RETRY = process.platform === 'win32';
 /** The job-log lines of a transform's retry: the one before the second run and the one after a second run that worked. */
 const retryLines = (logs: readonly string[]): { before: boolean; worked: boolean } => ({
   before: logs.some((l) => l.includes('running the alignment once more with -t 5')),
@@ -191,8 +201,12 @@ describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack 
 
   it('stacks a bracket whose frames grow 1.2 % per focus step (focus breathing), -m bringing them to one size', async () => {
     const breathing = await makeFocusBracket(path.join(dir, 'breathing'), { breathing: 0.012 });
-    const { stacked, ctx } = await stackBracket(breathing);
-    expect(retryLines(ctx.logs), JSON.stringify(ctx.logs)).toEqual({ before: HUGIN_NEEDS_RETRY, worked: HUGIN_NEEDS_RETRY });
+    const { stacked, ctx } = await stackBracket(breathing, {}, ALIGN_BOUND_MS);
+    // A first run that did not succeed (it failed, or was ended at the bound) is followed by the retry's two lines and a first run that did has neither;
+    // a retry that failed too leaves no stack, which the next line says.
+    const retry = retryLines(ctx.logs);
+    expect(retry.worked, JSON.stringify(ctx.logs)).toBe(retry.before);
+    expect(stacked, JSON.stringify(ctx.logs)).toBeDefined();
     const meta = await sharp(stacked!.path!).metadata();
     // The magnified frames are larger than the first frame's field of view, so the area every frame covers is smaller than before.
     expect(meta.width!).toBeLessThan(BRACKET_FRAME.width - 5);
@@ -206,9 +220,9 @@ describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack 
     const breathing = await makeFocusBracket(path.join(dir, 'breathing-compared'), { breathing: 0.012 });
     const [m, plain] = [await alignedDifference(breathing, true), await alignedDifference(breathing, false)];
     const [withM, without] = [m.difference, plain.difference];
-    // The tool run directly, as the product runs it: the same retry on the same lane, and none for the plain alignment on either.
-    expect({ withM: m.retried, without: plain.retried }).toEqual({ withM: HUGIN_NEEDS_RETRY, without: false });
-    console.info(`focus-stack lane: mean grey difference of the last aligned frame from the first, with -m ${withM.toFixed(3)}, without ${without.toFixed(3)}`);
+    // The plain alignment is never retried (it ends on every tool set); whether the `-m` one was depends on the tool set and the pixels, and is said.
+    expect(plain.retried).toBe(false);
+    console.info(`focus-stack lane: mean grey difference of the last aligned frame from the first, with -m ${withM.toFixed(3)}${m.retried ? ' (after the retry with -t 5)' : ''}, without ${without.toFixed(3)}`);
     expect(withM, JSON.stringify({ withM, without })).toBeLessThan(0.9 * without);
   });
 
