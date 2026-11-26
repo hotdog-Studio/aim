@@ -2,8 +2,8 @@ import { mkdir, readdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { DeviceInfo, Source, SourceCapabilities } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
-import { LSBLK_ARGS, LSBLK_ARGS_NO_MOUNTS, LSBLK_ARGS_ONE_MOUNT, parseBlkidExport, parseLsblk, volumeIdFor } from '../lsblk.ts';
-import type { BlockCandidate } from '../lsblk.ts';
+import { LSBLK_ARGS_BY_COLUMN, LSBLK_ENV, NEXT_MOUNT_COLUMN, parseBlkidExport, parseLsblk, volumeIdFor } from '../lsblk.ts';
+import type { BlockCandidate, MountColumn } from '../lsblk.ts';
 import { deviceHeld as sysDeviceHeld } from '../sys.ts';
 import type { Runner } from '../sys.ts';
 import { DirSession } from './dir-session.ts';
@@ -18,14 +18,6 @@ const MOUNT_TIMEOUT_MS = 30_000;
 const SETRO_TIMEOUT_MS = 10_000;
 /** `umount -l` detaches at once; a hang here is a wedged kernel or reader, not a busy card. */
 const UMOUNT_TIMEOUT_MS = 30_000;
-
-/** lsblk's mount column, as far as this lsblk knows it: the plural (util-linux 2.37+), the singular, or none. */
-type MountColumn = 'plural' | 'singular' | 'none';
-const LSBLK_ARGS_BY_COLUMN: Record<MountColumn, string[]> = { plural: LSBLK_ARGS, singular: LSBLK_ARGS_ONE_MOUNT, none: LSBLK_ARGS_NO_MOUNTS };
-/** What to try when lsblk says "unknown column" for the current one. */
-const NEXT_MOUNT_COLUMN: Partial<Record<MountColumn, MountColumn>> = { plural: 'singular', singular: 'none' };
-/** lsblk's complaint about a column it lacks is matched in English, so lsblk runs in the C locale. */
-const LSBLK_ENV = { LC_ALL: 'C' };
 
 /** What `lsblk` and `blkid` (util-linux 2.38: `TYPE=apfs`) call an APFS volume. */
 const APFS_FSTYPE = 'apfs';

@@ -16,6 +16,14 @@ export const LSBLK_ARGS = [
 export const LSBLK_ARGS_ONE_MOUNT = LSBLK_ARGS.map((arg) => arg.replace(',MOUNTPOINTS', ',MOUNTPOINT'));
 export const LSBLK_ARGS_NO_MOUNTS = LSBLK_ARGS.map((arg) => arg.replace(',MOUNTPOINTS', ''));
 
+/** lsblk's mount column, as far as this lsblk knows it: the plural (util-linux 2.37+), the singular, or none. */
+export type MountColumn = 'plural' | 'singular' | 'none';
+export const LSBLK_ARGS_BY_COLUMN: Record<MountColumn, string[]> = { plural: LSBLK_ARGS, singular: LSBLK_ARGS_ONE_MOUNT, none: LSBLK_ARGS_NO_MOUNTS };
+/** What to try when lsblk says "unknown column" for the current one. */
+export const NEXT_MOUNT_COLUMN: Partial<Record<MountColumn, MountColumn>> = { plural: 'singular', singular: 'none' };
+/** lsblk's complaint about a column it lacks is matched in English, so lsblk runs in the C locale. */
+export const LSBLK_ENV = { LC_ALL: 'C' };
+
 export interface BlockCandidate {
   devPath: string;
   name: string;
@@ -36,7 +44,13 @@ export function normalizeBool(v: unknown): boolean {
   return v === true || v === 1 || v === '1' || v === 'true';
 }
 
-type Raw = Record<string, unknown>;
+export type Raw = Record<string, unknown>;
+
+/** The device node of an lsblk node: its `path` column, else `/dev/<name>`. */
+export function devPathOf(node: Raw): string {
+  if (typeof node.path === 'string' && node.path !== '') return node.path;
+  return `/dev/${typeof node.name === 'string' ? node.name : ''}`;
+}
 
 interface Inherited {
   tran: unknown;
@@ -94,7 +108,7 @@ function isUnder(mountpoint: string, root: string): boolean {
 }
 
 /** The mount points lsblk lists for one node: `mountpoints` (util-linux 2.37+, null for none) or the older single `mountpoint`. */
-function mountsOf(node: Raw): string[] {
+export function mountsOf(node: Raw): string[] {
   const listed = Array.isArray(node.mountpoints) ? node.mountpoints : [node.mountpoint];
   return listed.filter((m): m is string => typeof m === 'string' && m !== '');
 }
@@ -127,7 +141,7 @@ export interface ParseLsblkOptions {
 }
 
 /** Whether any node of the tree carries a mount point field (`mountpoints`, or the older `mountpoint`), null or not. */
-function hasMountField(nodes: unknown[]): boolean {
+export function hasMountField(nodes: unknown[]): boolean {
   return nodes.some((n) => isRecord(n) && ('mountpoints' in n || 'mountpoint' in n || (Array.isArray(n.children) && hasMountField(n.children))));
 }
 
@@ -164,7 +178,7 @@ export function parseLsblk(json: unknown, opts: ParseLsblkOptions = {}): BlockCa
     const isLoop = inLoop || type === 'loop';
     const partitioned = Array.isArray(node.children) && node.children.length > 0;
     const keep = isCandidate({ isLoop, allowLoop: opts.allowLoop === true, type, fstype, partitioned, removable: tran === 'usb' || hotplug || rm });
-    const devPath = typeof node.path === 'string' && node.path !== '' ? node.path : `/dev/${name}`;
+    const devPath = devPathOf(node);
     if (keep && own !== undefined) {
       opts.onOwn?.(devPath, own);
     } else if (keep) {

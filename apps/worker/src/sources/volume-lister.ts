@@ -7,6 +7,7 @@ import type { Platform } from '@aim/core/platform';
 import type { EjectResult, SourceRunner } from '@aim/core/plugins';
 import type { StatTimer } from '../fsutil.ts';
 import type { RequestOptions } from '../win-helper.ts';
+import { linuxLister } from './volume-lister-linux.ts';
 import { windowsLister } from './volume-lister-win.ts';
 
 /**
@@ -82,5 +83,8 @@ export interface VolumeListerDeps {
  */
 export function listerFor(platform: Platform, deps: VolumeListerDeps): VolumeLister | undefined {
   if (platform === 'win32') return windowsLister(deps);
+  if (platform === 'linux' && deps.desktop === true && deps.run !== undefined) {
+    return linuxLister({ run: deps.run, log: deps.log, readable: deps.readable, timer: deps.timer, timeoutMs: deps.statTimeoutMs });
+  }
   return undefined;
 }

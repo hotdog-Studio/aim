@@ -1,0 +1,125 @@
+{
+  "blockdevices": [
+    {
+      "name": "loop0",
+      "path": "/dev/loop0",
+      "type": "loop",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 832937984,
+      "rm": false,
+      "hotplug": false,
+      "tran": null,
+      "vendor": null,
+      "model": null,
+      "mountpoints": [
+        null
+      ]
+    },
+    {
+      "name": "loop1",
+      "path": "/dev/loop1",
+      "type": "loop",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 645029888,
+      "rm": false,
+      "hotplug": false,
+      "tran": null,
+      "vendor": null,
+      "model": null,
+      "mountpoints": [
+        null
+      ]
+    },
+    {
+      "name": "sda",
+      "path": "/dev/sda",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 407314432,
+      "rm": false,
+      "hotplug": false,
+      "tran": null,
+      "vendor": "Msft    ",
+      "model": "Virtual Disk    ",
+      "mountpoints": [
+        null
+      ]
+    },
+    {
+      "name": "sdb",
+      "path": "/dev/sdb",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 195080192,
+      "rm": false,
+      "hotplug": false,
+      "tran": null,
+      "vendor": "Msft    ",
+      "model": "Virtual Disk    ",
+      "mountpoints": [
+        null
+      ]
+    },
+    {
+      "name": "sdc",
+      "path": "/dev/sdc",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 2147487744,
+      "rm": false,
+      "hotplug": false,
+      "tran": null,
+      "vendor": "Msft    ",
+      "model": "Virtual Disk    ",
+      "mountpoints": [
+        "[SWAP]"
+      ]
+    },
+    {
+      "name": "sde",
+      "path": "/dev/sde",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 146800640,
+      "rm": false,
+      "hotplug": false,
+      "tran": null,
+      "vendor": "Msft    ",
+      "model": "Virtual Disk    ",
+      "mountpoints": [
+        null
+      ]
+    },
+    {
+      "name": "sdf",
+      "path": "/dev/sdf",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 1099511627776,
+      "rm": false,
+      "hotplug": false,
+      "tran": null,
+      "vendor": "Msft    ",
+      "model": "Virtual Disk    ",
+      "mountpoints": [
+        "/etc/resolv.conf",
+        "/etc/hosts",
+        "/etc/hostname"
+      ]
+    }
+  ]
+}
