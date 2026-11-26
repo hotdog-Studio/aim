@@ -902,7 +902,7 @@ export async function runApp(deps) {
   function saysEngine(step, launch) {
     const lines = launch.engineLines ?? [];
     if (lines.length === 0) return;
-    // On Linux they are Chromium's, from its `dbus/` files: a desktop session has a system bus and a session bus, and this run gives the app neither, so it says once for each it looks for in vain.
+    // On Linux they are Chromium's, from its `dbus/` files: a desktop session has a system bus and a session bus, and this run gives the app neither, so Chromium says so on every launch. Said once per launch, counted.
     if (linux) d.log(`preflight:app: ${step}: ${lines.length} lines of Chromium's about the bus it does not find (a desktop session has one; this run gives the app none), which are not the app's output`);
     else d.log(`preflight:app: ${step}: Chromium's own log said ${lines.length} line(s), which are not the app's output and are not read as it: ${json(lines)}`);
   }
