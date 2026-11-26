@@ -21,6 +21,8 @@ e2e/reader/
 e2e/remote/
 test/fixtures/cards/*/
 results/
+# What `ci-desktop.mjs stamp` records so `unstamp` can put the manifests back (the Windows lane; present only between the two)
+aim-stamp-record.json
 # Cypress failure screenshots (Jenkins archives them from here)
 apps/web/cypress/screenshots/
 apps/web/cypress/videos/

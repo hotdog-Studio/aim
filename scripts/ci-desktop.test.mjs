@@ -6,6 +6,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -510,7 +511,7 @@ describe('unstamp: the manifests go back to what the checkout held before the st
   const shapes = {
     '.': '{\n  "name": "x",\n  "version": "1.19.0",\n  "private": true\n}\n',
     'packages/core': '{\r\n  "name": "c",\r\n  "version": "1.19.0"\r\n}\r\n',
-    'apps/web': '﻿{\n  "name": "w",\n  "version": "1.19.0"\n}\n',
+    'apps/web': '\uFEFF{\n  "name": "w",\n  "version": "1.19.0"\n}\n',
     'apps/worker': '{\n  "name": "k",\n  "version": "1.19.0"\n}',
     'apps/desktop': '{\n\t"name": "d",\n\t"version": "1.19.0",\n\t"main": "x"\n}\n',
   };
@@ -596,10 +597,81 @@ describe('unstamp: the manifests go back to what the checkout held before the st
     await checkout();
     await writeFile(path.join(root, STAMP_RECORD_FILE), 'not json');
     assert.equal((await run(['unstamp'])).code, 1);
-    await writeFile(path.join(root, STAMP_RECORD_FILE), JSON.stringify({ files: { '../escape.json': 'eA==' } }));
+    await writeFile(path.join(root, STAMP_RECORD_FILE), JSON.stringify({ files: { '../escape/package.json': 'eA==' } }));
     const outside = await run(['unstamp']);
     assert.equal(outside.code, 1);
     assert.match(outside.text, /outside the checkout/);
+  });
+
+  it('accepts a record entry only for a manifest (package.json by name) inside the checkout, and a record with at least one entry', async () => {
+    await checkout();
+    const cases = [
+      [{ files: {} }, /holds no manifest/],
+      [{}, /holds no list of manifests/],
+      [{ files: { 'apps/notes/readme.txt': 'eA==' } }, /apps\/notes\/readme\.txt .* is not a manifest/],
+      [{ files: { 'package.json.bak': 'eA==' } }, /is not a manifest/],
+      [{ files: { '../escape/package.json': 'eA==' } }, /outside the checkout/],
+      [{ files: { 'apps/../../escape/package.json': 'eA==' } }, /outside the checkout/],
+      [{ files: { [path.resolve(root, '..', 'package.json')]: 'eA==' } }, /outside the checkout/],
+    ];
+    for (const [record, expected] of cases) {
+      await writeFile(path.join(root, STAMP_RECORD_FILE), JSON.stringify(record));
+      const undone = await run(['unstamp']);
+      assert.equal(undone.code, 1, JSON.stringify(record));
+      assert.match(undone.text, expected, JSON.stringify(record));
+    }
+    assert.deepEqual(await snapshot(), Object.fromEntries(DIRS.map((dir) => [dir, Buffer.from(shapes[dir], 'utf8').toString('base64')])), 'nothing was written');
+  });
+
+  it('does not refuse a manifest in a folder whose name merely begins with two dots', async () => {
+    await checkout();
+    await mkdir(path.join(root, '..odd'), { recursive: true });
+    const manifest = (version) => `{\n  "version": "${version}"\n}\n`;
+    await writeFile(path.join(root, '..odd', 'package.json'), manifest('1.19.7'));
+    await writeFile(path.join(root, STAMP_RECORD_FILE), JSON.stringify({ files: { '..odd/package.json': Buffer.from(manifest('1.19.0')).toString('base64') } }));
+    const undone = await run(['unstamp']);
+    assert.equal(undone.code, 0, undone.text);
+    assert.equal(await readFile(path.join(root, '..odd', 'package.json'), 'utf8'), manifest('1.19.0'));
+  });
+
+  it('refuses to put old bytes over a manifest that was edited since the stamp (anything but its version line), names it, writes nothing and keeps the record', async () => {
+    await checkout();
+    await run(['stamp']);
+    const edited = '{\n  "name": "k",\n  "version": "1.19.7",\n  "scripts": { "new": "x" }\n}';
+    await writeFile(manifestOf('apps/worker'), edited);
+    const stamped = await readFile(manifestOf('.'), 'utf8');
+    const undone = await run(['unstamp']);
+    assert.equal(undone.code, 1);
+    assert.match(undone.text, /unstamp failed: apps[\\/]worker[\\/]package\.json was changed after the stamp/);
+    assert.equal(await readFile(manifestOf('apps/worker'), 'utf8'), edited, 'the newer edit is still there');
+    assert.equal(await readFile(manifestOf('.'), 'utf8'), stamped, 'nothing else was written either');
+    assert.ok((await readdir(root)).includes(STAMP_RECORD_FILE));
+  });
+
+  it('a second stamp that finds a record that does not belong to the present manifests (one edited, or one added since) refuses and says so; one that belongs is kept as it is', async () => {
+    await checkout();
+    await run(['stamp']);
+    const kept = await readFile(path.join(root, STAMP_RECORD_FILE), 'utf8');
+    await writeFile(manifestOf('apps/worker'), '{\n  "name": "k",\n  "version": "1.19.7",\n  "extra": true\n}');
+    const edited = await run(['stamp'], { VERSION: '1.19.9' });
+    assert.equal(edited.code, 1);
+    assert.match(edited.text, /stamp failed: aim-stamp-record\.json is left from an earlier stamp and does not belong to these manifests: apps[\\/]worker[\\/]package\.json was changed after it/);
+    assert.equal(await readFile(path.join(root, STAMP_RECORD_FILE), 'utf8'), kept);
+    assert.match(await readFile(manifestOf('apps/worker'), 'utf8'), /1\.19\.7/, 'nothing was stamped over it');
+    await writeFile(manifestOf('apps/worker'), (await readFile(manifestOf('apps/worker'), 'utf8')).replace(',\n  "extra": true', ''));
+    await mkdir(path.join(root, 'packages', 'later'), { recursive: true });
+    await writeFile(path.join(root, 'packages', 'later', 'package.json'), shapes['.']);
+    const added = await run(['stamp'], { VERSION: '1.19.9' });
+    assert.equal(added.code, 1);
+    assert.match(added.text, /packages[\\/]later[\\/]package\.json is not in it/);
+    await rm(path.join(root, 'packages', 'later'), { recursive: true });
+    assert.equal((await run(['stamp'], { VERSION: '1.19.9' })).code, 0, 'a record that belongs is fine');
+    assert.equal(await readFile(path.join(root, STAMP_RECORD_FILE), 'utf8'), kept, 'and is not rewritten');
+  });
+
+  it('keeps the record out of the tree\'s changes: its name is in .gitignore', () => {
+    const ignored = readFileSync(path.join(import.meta.dirname, '..', '.gitignore'), 'utf8').split('\n').map((line) => line.trim());
+    assert.ok(ignored.includes(STAMP_RECORD_FILE));
   });
 });
 

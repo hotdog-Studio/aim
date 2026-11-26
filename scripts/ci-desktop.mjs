@@ -266,6 +266,9 @@ async function sums({ root, version, log }) {
   log(`wrote ${SUMS_FILE}:\n${written.trimEnd()}`);
 }
 
+/** Whether a path exists (any kind). */
+const exists = (file) => stat(file).then(() => true, () => false);
+
 /** The package.json of the root and of each folder of packages/* and apps/* that has one. */
 async function manifestFiles(root) {
   const groups = await Promise.all(
@@ -275,23 +278,56 @@ async function manifestFiles(root) {
     }),
   );
   const candidates = [path.join(root, 'package.json'), ...groups.flat()];
-  const exists = await Promise.all(candidates.map((file) => stat(file).then(() => true, () => false)));
-  return candidates.filter((_, index) => exists[index]);
+  const present = await Promise.all(candidates.map((file) => exists(file)));
+  return candidates.filter((_, index) => present[index]);
 }
 
-/** Whether a path exists (any kind). */
-const exists = (file) => stat(file).then(() => true, () => false);
+const slashed = (root, file) => path.relative(root, file).replaceAll('\\', '/');
 
-/** Records what the manifests hold now, once: a second stamp must not take the stamped text for the checkout's own. */
+/** Whether two manifests differ in nothing but their version line (what `stamp` changes). */
+function sameButVersion(a, b) {
+  try {
+    return stampVersion(a, '0.0.0') === stampVersion(b, '0.0.0');
+  } catch {
+    return a === b; // no version line to set aside: they must be equal
+  }
+}
+
+/** The recorded manifests that can be read now and differ from what the record holds by more than the version line: someone edited them since the stamp. */
+async function changedSince(manifests) {
+  const found = await Promise.all(
+    manifests.map(async ({ relative, target, original }) => {
+      const now = await readFile(target, 'utf8').catch(() => undefined);
+      return now !== undefined && !sameButVersion(now, original.toString('utf8')) ? relative : undefined;
+    }),
+  );
+  return found.filter((relative) => relative !== undefined);
+}
+
+/**
+ * Records what the manifests hold now, once: a second stamp must not take the stamped text for the checkout's own. A record that is already there must belong to the manifests as they are now
+ * (the same set, each differing from its record by the version line at most); one left by an earlier run, with manifests edited or added since, is refused with the files named, so `unstamp` can never put
+ * old bytes over newer ones without a word.
+ */
 async function recordOriginals(root, files) {
   const recordPath = path.join(root, STAMP_RECORD_FILE);
-  if (await exists(recordPath)) return;
-  const entries = await Promise.all(files.map(async (file) => [path.relative(root, file).replaceAll('\\', '/'), (await readFile(file)).toString('base64')]));
-  await writeFile(recordPath, `${JSON.stringify({ files: Object.fromEntries(entries) }, null, 2)}
-`);
+  const raw = await readFile(recordPath, 'utf8').catch(() => undefined);
+  if (raw !== undefined) {
+    const manifests = parseStampRecord(raw, root);
+    const wanted = new Set(files);
+    const problems = [
+      ...(await changedSince(manifests)).map((relative) => `${relative} was changed after it`),
+      ...files.filter((file) => !manifests.some((m) => m.target === file)).map((file) => `${slashed(root, file)} is not in it`),
+      ...manifests.filter((m) => !wanted.has(m.target)).map((m) => `${m.relative} is not there any more`),
+    ];
+    if (problems.length > 0) throw new Error(`${STAMP_RECORD_FILE} is left from an earlier stamp and does not belong to these manifests: ${problems.join('; ')} (run unstamp, or remove the file)`);
+    return;
+  }
+  const entries = await Promise.all(files.map(async (file) => [slashed(root, file), (await readFile(file)).toString('base64')]));
+  await writeFile(recordPath, `${JSON.stringify({ files: Object.fromEntries(entries) }, null, 2)}\n`);
 }
 
-/** The record `stamp` left, as `[relative path, original bytes]` pairs; a thrown message when it cannot be read or names a file outside the checkout. */
+/** The record `stamp` left, as `{ relative, target, original }` entries; a thrown message when it cannot be read, holds no entry, or names a file that is not a manifest (a `package.json`) inside the checkout. */
 function parseStampRecord(raw, root) {
   let files;
   try {
@@ -300,17 +336,21 @@ function parseStampRecord(raw, root) {
     throw new Error(`${STAMP_RECORD_FILE} cannot be read (${error.message})`);
   }
   if (files === null || typeof files !== 'object' || Object.values(files).some((value) => typeof value !== 'string')) throw new Error(`${STAMP_RECORD_FILE} holds no list of manifests`);
-  return Object.entries(files).map(([relative, base64]) => {
+  const entries = Object.entries(files);
+  if (entries.length === 0) throw new Error(`${STAMP_RECORD_FILE} holds no manifest`);
+  return entries.map(([relative, base64]) => {
     const target = path.resolve(root, relative);
     const inside = path.relative(root, target);
-    if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) throw new Error(`${relative} (named by ${STAMP_RECORD_FILE}) is outside the checkout`);
+    // a name that merely begins with two dots (`..odd`) is inside; `..` as a whole folder name is not
+    if (inside === '..' || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) throw new Error(`${relative} (named by ${STAMP_RECORD_FILE}) is outside the checkout`);
+    if (path.basename(target) !== 'package.json') throw new Error(`${relative} (named by ${STAMP_RECORD_FILE}) is not a manifest`);
     return { relative, target, original: Buffer.from(base64, 'base64') };
   });
 }
 
 /**
  * `unstamp`: every manifest `stamp` wrote goes back to the bytes it held before (from the record `stamp` made: nothing else is read or written, and git is not needed), each is read again and
- * compared, and one that still differs, or cannot be written, fails the command with its name. With no record (the stamp never ran) it passes and changes nothing. The record is removed only
+ * compared, and one that still differs, or cannot be written, fails the command with its name; a manifest that was edited since the stamp (by more than its version line) fails it before anything is written. With no record (the stamp never ran) it passes and changes nothing. The record is removed only
  * when every manifest is back, so a second try finds it. `deps.afterRestore(file)` is called after each write (a test's way to rewrite a manifest in between).
  */
 async function unstamp({ root, deps, log }) {
@@ -324,6 +364,10 @@ async function unstamp({ root, deps, log }) {
     return 0;
   }
   const manifests = parseStampRecord(raw, root);
+  // a manifest edited since the stamp is not put back over (the record's bytes are older): nothing is written, and the record stays
+  const changed = await changedSince(manifests);
+  const edited = changed.map((relative) => `${relative} was changed after the stamp`);
+  if (edited.length > 0) throw new Error(`${edited.join('; ')} (nothing was put back; the record is kept)`);
   const problems = await Promise.all(
     manifests.map(async ({ relative, target, original }) => {
       try {
