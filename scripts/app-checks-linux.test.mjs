@@ -375,6 +375,10 @@ describe('the impostor, the stand-in and the program that holds a port on Linux'
   it('at race time accepts the shell\'s own readiness question, GET /api/health with no header, any number of times, and fails on anything else', () => {
     assert.deepEqual(untouched('connection\n' + poll() + 'connection\n' + poll(), { healthPolls: true }), []);
     assert.deepEqual(untouched('connection\n' + poll({ line: 'GET /api/health?x=1 HTTP/1.1' }), { healthPolls: true }), []);
+    assert.deepEqual(untouched('connection\n' + poll({ line: 'GET /api/health HTTP/1.0' }), { healthPolls: true }), [], 'HTTP/1.0');
+    for (const version of ['HTTP/2.0', 'HTTP/1.2', 'HTTP/0.9', 'HTTP/1', 'http/1.1']) {
+      assert.match(untouched('connection\n' + poll({ line: `GET /api/health ${version}` }), { healthPolls: true }).join('\n'), /was sent: expected nothing but header-less/, version);
+    }
     for (const wrong of [poll({ header: true }), poll({ line: 'GET /api/state HTTP/1.1' }), poll({ line: 'POST /api/health HTTP/1.1' }), poll({ line: 'GET /api/desktop/proof?nonce=ab HTTP/1.1' }), poll({ line: '\u0016\u0003\u0001\u0002' })]) {
       assert.match(untouched('connection\n' + wrong, { healthPolls: true }).join('\n'), /was sent: expected nothing but header-less GET \/api\/health polls/, wrong);
     }

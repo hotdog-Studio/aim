@@ -344,6 +344,34 @@ describe('the stand-in of the Linux runs', () => {
     ]);
   });
 
+  it('tells every request it can tell apart on one connection, in order: one after the other, one with a body, and two that arrive in the same chunk', async () => {
+    const [port] = await freePorts(1);
+    const made = standinProcess(process.execPath, port, {}, { script: STANDIN_SCRIPT_LINUX, stopSignal: 'SIGKILL' });
+    stand.push(made);
+    await made.ready;
+    assert.equal(await made.listen(10_000), true);
+    await new Promise((resolve, reject) => {
+      const socket = net.connect({ port, host: '127.0.0.1' }, async () => {
+        socket.write('GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n');
+        await sleepMs(100);
+        socket.write('POST /api/state HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello');
+        await sleepMs(100);
+        socket.write('GET /a HTTP/1.1\r\n\r\nGET /b HTTP/1.1\r\nX-AIM-Desktop: s\r\n\r\n');
+        await sleepMs(100);
+        socket.end();
+      });
+      socket.on('close', resolve);
+      socket.on('error', reject);
+    });
+    await sleepMs(100);
+    assert.deepEqual(standinRequests(made.said()), [
+      { line: 'GET /api/health HTTP/1.1', header: false },
+      { line: 'POST /api/state HTTP/1.1', header: false },
+      { line: 'GET /a HTTP/1.1', header: false },
+      { line: 'GET /b HTTP/1.1', header: true },
+    ]);
+  });
+
   it('hears a signal and does not obey it, so a smoke can tell it was signalled (POSIX only: a Windows process has no catchable signal)', { skip: process.platform === 'win32' && 'POSIX only: Windows has no catchable signal for a child process' }, async () => {
     const [port] = await freePorts(1);
     const made = standinProcess(process.execPath, port, {}, { script: STANDIN_SCRIPT_LINUX, stopSignal: 'SIGKILL' });
