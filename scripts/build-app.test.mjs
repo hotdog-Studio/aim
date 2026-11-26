@@ -3,6 +3,7 @@
 // helper only where the platform has one, and the pruning of better-sqlite3's build leftovers. The commands themselves are a fake runner:
 // the real build runs in scripts/preflight-native.mjs. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -96,7 +97,7 @@ function fakeRun(calls, { afterDeploy, withoutCli, withoutHeif } = {}) {
       put(path.join(target, 'dist', 'main.mjs'), '// worker');
       putPackage(path.join(target, 'node_modules', 'better-sqlite3'), 'better-sqlite3', '12.0.0');
       const build = path.join(target, 'node_modules', 'better-sqlite3', 'build');
-      put(path.join(build, 'Release', 'better_sqlite3.node'), 'binary');
+      put(path.join(build, 'Release', 'better_sqlite3.node'), peBytes({ imports: ['KERNEL32.dll'], delayImports: ['node.exe'] })); // a module that meets its imports, as the real one does
       put(path.join(build, 'Release', 'obj', 'sqlite3.o'), 'object');
       put(path.join(build, 'Makefile'), 'makefile');
       if (!withoutCli) putBundledCli(path.join(target, 'node_modules'));
@@ -1123,5 +1124,85 @@ describe('a build never places a Windows program the guard refuses (build:app ru
     writeFileSync(path.join(elsewhere, 'ffmpeg', '.aim-tool.json'), '{}');
     const only = { platforms: { [KEY]: { tools: { ffmpeg: tool({ provides: ['ffmpeg'] }) } } } };
     await assert.rejects(build({ manifest: only, toolsFromFetchedDir: true, env: { AIM_BUNDLED_TOOLS_DIR: elsewhere } }), /NEEDS +ffmpeg\/ffmpeg needs zzz\.dll/);
+  });
+});
+
+describe("the native modules of the build folder load on a PC with nothing but Windows (Task w3mod, Jenkins build 22)", () => {
+  const KEY = 'win32-x64';
+  const RUNTIME_FILES = ['vcruntime140.dll', 'vcruntime140_1.dll'];
+  const runtime = { into: 'bin', files: RUNTIME_FILES, name: 'Microsoft Visual C++ Runtime 2015-2022', licenceUrl: 'https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/', note: 'Microsoft\'s' };
+  const manifest = { platforms: { [KEY]: { tools: { hugin: { provides: ['enfuse'], version: '1', kind: 'msi-admin', ships: false, runtime } } } } };
+  const ARGON2_REL = path.join('apps', 'web', 'modules', 'argon2.node');
+  const vendor = () => path.join(root, 'vendor', 'tools', KEY);
+  const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+  /** The web's password module in the standalone output, as it imports VCRUNTIME140 and VCRUNTIME140_1 on the real one. */
+  function putArgon2(imports = ['KERNEL32.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll']) {
+    put(path.join(root, 'apps', 'web', '.next', 'standalone', ARGON2_REL), peBytes({ imports }));
+  }
+
+  /** A fetched Hugin with the runtime files its marker records, as `tools:fetch` leaves it. */
+  function fetchHugin() {
+    const records = RUNTIME_FILES.map((name) => {
+      const bytes = peBytes({ imports: ['KERNEL32.dll'], delayImports: [name] });
+      put(path.join(vendor(), 'hugin', 'bin', name), bytes);
+      return { name, from: `System64/${name}`, size: bytes.length, sha256: sha(bytes) };
+    });
+    put(path.join(vendor(), 'hugin', '.aim-tool.json'), JSON.stringify({ tool: 'hugin', runtime: records }));
+  }
+
+  const build = (options = {}) => buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, env: {}, ...options });
+
+  it('places the two runtime files beside the web password module and says so, in the build\'s own output', async () => {
+    putArgon2();
+    fetchHugin();
+    const lines = [];
+    await build({ log: (l) => lines.push(l) });
+    const beside = path.join(out, 'web', ARGON2_REL, '..');
+    assert.deepEqual(readdirSync(beside).toSorted((a, b) => a.localeCompare(b)), ['argon2.node', ...RUNTIME_FILES].toSorted((a, b) => a.localeCompare(b)));
+    assert.ok(lines.some((l) => l.startsWith('build-app: web/apps/web/modules/argon2.node: placed vcruntime140.dll (')), lines.join('\n'));
+    assert.ok(lines.includes('build-app: the 2 native modules of the worker and the web meet their imports'), lines.join('\n'));
+  });
+
+  it('a developer\'s build with no fetched tools says what a PC then needs and the command that fetches, and goes on', async () => {
+    putArgon2();
+    const lines = [];
+    await build({ log: (l) => lines.push(l) });
+    assert.ok(existsSync(path.join(out, 'VERSION')));
+    assert.deepEqual(readdirSync(path.join(out, 'web', ARGON2_REL, '..')), ['argon2.node'], 'nothing was placed');
+    const said = lines.filter((l) => l.includes('argon2.node needs VCRUNTIME140.dll'));
+    assert.equal(said.length, 1, lines.join('\n'));
+    assert.match(said[0], /Microsoft Visual C\+\+ Runtime 2015-2022, which is Microsoft's and is not part of Windows, and this build cannot place them: there are no fetched tools to take them from .* To have them: run corepack pnpm tools:fetch\.$/);
+    assert.ok(lines.some((l) => /build-app: 2 native modules read; 1 cannot meet their imports on a PC that has nothing but Windows \(above\)/.test(l)), lines.join('\n'));
+  });
+
+  it('the desktop build (the tools from the fetched folder) refuses the same folder: no installer is made from modules that do not load', async () => {
+    putArgon2();
+    await assert.rejects(build({ toolsFromFetchedDir: true }), (e) => {
+      assert.match(e.message, /^build-app: the build folder .+ holds native modules that would not load on a PC that has nothing but Windows:\n {2}- web\/apps\/web\/modules\/argon2\.node needs VCRUNTIME140\.dll, VCRUNTIME140_1\.dll, which are neither beside it nor among Windows' own DLLs: /);
+      assert.match(e.message, /To have them: run corepack pnpm tools:fetch\.\nNothing is packaged from this build folder\.$/);
+      return true;
+    });
+  });
+
+  it('and the desktop build with the files to place completes the folder', async () => {
+    putArgon2();
+    fetchHugin();
+    await build({ toolsFromFetchedDir: true, log: () => undefined });
+    assert.ok(existsSync(path.join(out, 'web', ARGON2_REL, '..', 'vcruntime140_1.dll')));
+  });
+
+  it('an import that nothing carries fails the build in either mode, naming the module and the DLL', async () => {
+    putArgon2(['KERNEL32.dll', 'libzzz.dll']);
+    for (const toolsFromFetchedDir of [false, true]) {
+      await assert.rejects(build({ toolsFromFetchedDir }), /web\/apps\/web\/modules\/argon2\.node needs libzzz\.dll, which is neither beside it nor among Windows' own DLLs: on a PC that does not have it the module cannot be loaded/);
+    }
+  });
+
+  it('reads nothing on a platform that is not Windows (a PE image is what it reads)', async () => {
+    put(path.join(root, 'apps', 'web', '.next', 'standalone', ARGON2_REL), 'not a PE image');
+    const lines = [];
+    await build({ platform: 'linux', arch: 'x64', log: (l) => lines.push(l) });
+    assert.equal(lines.some((l) => l.includes('native module')), false);
   });
 });

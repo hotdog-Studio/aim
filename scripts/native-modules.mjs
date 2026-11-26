@@ -1,0 +1,240 @@
+// The native modules of AIM's app folder on a PC that has nothing but Windows (Task w3mod, Jenkins build 22). The desktop app starts the web on a fresh Windows 11 and
+// the web answered nothing: its password module, @node-rs/argon2's `.node` file, imports `VCRUNTIME140.dll` and `VCRUNTIME140_1.dll`, which Windows does not carry, and
+// napi-rs hides a binding that is present but cannot load under "Cannot find native binding". Every local run had met them: the development PC has Microsoft's Visual C++
+// runtime in System32. This module reads the load-time imports of EVERY `.node` file the build put into the folder (the worker's and the web's; the fetched tools are
+// read by `tools:pe-needs`) with the guard's own rule (scripts/pe-needs.mjs `addonNeeds`: an import is met by a file in the module's own folder, or is Windows' own) and
+// completes what it can, so that the folder that is packed, run by the native smoke and installed is one that loads on that PC:
+//
+//   - Microsoft's Visual C++ runtime: an unmet import named like a file of a tool's `runtime` (the manifest: the files the fetch keeps from Hugin's installer) is COPIED
+//     beside the module, from the fetched tool's folder, found where the build finds the fetched tools (`fetchedToolsDir`). Copied, never linked: the folder is packed
+//     and later steps change its files' modes. The source is checked as the fetch's last pass checks its own (scripts/tools-borrow.mjs `sourceOf`): no link on the way,
+//     a regular x64 PE file, the bytes its marker recorded.
+//   - Anything else that is unmet is a failure of the build, in a sentence that names the module and the DLL and says what it means for a person.
+//
+// A file is only ever written into the folder of the module that needs it (the exclusive flag: a file that is there is never overwritten). Where the runtime files cannot
+// be had (no fetched tools, or a Hugin folder that keeps none of them: a developer's checkout), the result says so and names the command that fetches them; the caller
+// decides whether that ends the build (the desktop build: yes; a developer's `build:app`: it goes on).
+import { constants } from 'node:fs';
+import { copyFile as realCopyFile, readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { addonNeeds, fixSentence } from './pe-needs.mjs';
+import { recordedOf, sourceOf } from './tools-borrow.mjs';
+import { fetchedToolsDir, MARKER, toolsOf } from './tools-manifest.mjs';
+
+/** The parts of the app folder whose `.node` files are read: the worker's deploy and the web server. */
+const PARTS = ['worker', 'web'];
+/** How many times a module is read again after files were placed (the DLLs placed may need DLLs of their own beside them). */
+const MAX_PASSES = 4;
+
+const slash = (p) => p.split(path.sep).join('/');
+const plural = (n, one, many) => (n === 1 ? one : many);
+
+/** The entries of `dir`, or none when it is not there. */
+async function entriesOf(dir) {
+  try {
+    return await readdir(dir, { withFileTypes: true });
+  } catch (e) {
+    if (e?.code === 'ENOENT') return [];
+    throw e;
+  }
+}
+
+/** Every `.node` file under the worker's and the web's folders of `appDir` (no link followed): `[{ file, rel }]`, sorted by `rel` (a path with `/`). */
+export async function findNativeModules(appDir) {
+  const found = [];
+  const walk = async (dir) => {
+    for (const entry of await entriesOf(dir)) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) await walk(file); // NOSONAR S9382: depth first
+      else if (entry.isFile() && entry.name.toLowerCase().endsWith('.node')) found.push({ file, rel: slash(path.relative(appDir, file)) });
+    }
+  };
+  for (const part of PARTS) await walk(path.join(appDir, part)); // NOSONAR S9382: one part after the other
+  return found.toSorted((a, b) => a.rel.localeCompare(b.rel));
+}
+
+// ── the files the fetch keeps ────────────────────────────────────────────────────────────────────────────────────────
+
+/** The files of Microsoft's runtime that a tool's installer carries and the fetch keeps (`runtime` without `fromTool`): lower-case name -> `{ lender, tool, runtime, file }`. */
+export function runtimeFilesOf(manifest, key) {
+  const files = new Map();
+  for (const [lender, tool] of Object.entries(toolsOf(manifest, key))) {
+    const runtime = tool.runtime;
+    if (runtime === undefined || runtime.fromTool !== undefined || !Array.isArray(runtime.files)) continue;
+    for (const file of runtime.files) if (!files.has(file.toLowerCase())) files.set(file.toLowerCase(), { lender, tool, runtime, file });
+  }
+  return files;
+}
+
+/** The marker of a fetched tool's folder, or undefined when there is none or it is not JSON. */
+async function markerOf(folder) {
+  try {
+    return JSON.parse(await readFile(path.join(folder, MARKER), 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The command that fetches the tools where this build looks for them (`--to=` when `AIM_BUNDLED_TOOLS_DIR` names the folder). */
+function fetchCommand(ctx) {
+  return ctx.env.AIM_BUNDLED_TOOLS_DIR ? `corepack pnpm tools:fetch --to=${slash(ctx.base)}` : 'corepack pnpm tools:fetch';
+}
+
+/** A fix that runs the fetch, with `--to=` added when `AIM_BUNDLED_TOOLS_DIR` names the folder the tools are looked for in (the fetch then needs to be told it too). */
+const fixWithTo = (ctx, fix) => (ctx.env.AIM_BUNDLED_TOOLS_DIR ? `${fix} --to=${slash(ctx.base)}` : fix);
+
+/** What can be said of one runtime file's source in the fetched tools: `{ source }` (checked), or `{ why, fix }` for a file that cannot be had. */
+async function supplyOf(ctx, entry) {
+  const known = ctx.supplies.get(entry.file.toLowerCase());
+  if (known !== undefined) return known;
+  const made = await supplyUncached(ctx, entry);
+  ctx.supplies.set(entry.file.toLowerCase(), made);
+  return made;
+}
+
+async function supplyUncached(ctx, entry) {
+  const { lender, tool, runtime, file } = entry;
+  if (ctx.base === undefined) return { why: 'AIM_BUNDLED_TOOLS_DIR is set to nothing, so no fetched tools are looked for', fix: 'unset it, or name the folder that holds the fetched tools' };
+  const folder = path.join(ctx.base, lender);
+  const marker = await markerOf(folder);
+  if (marker === undefined) return { why: `there are no fetched tools to take them from (${lender} is not fetched: ${path.join(folder, MARKER)} is not there)`, fix: `run ${fetchCommand(ctx)}` };
+  const record = recordedOf(marker).get(file.toLowerCase());
+  if (record === undefined) {
+    return { why: `the ${lender} folder in ${ctx.base} keeps none of the ${runtime.name} files (it was fetched before AIM kept them)`, fix: fixWithTo(ctx, fixSentence(lender, tool)) };
+  }
+  const source = await sourceOf({ lender, lenderFolder: folder, lenderRuntime: runtime, file, record, platformDir: ctx.base });
+  if (source.refused !== undefined) return { why: `the fetched ${lender} cannot give ${file}: ${source.refused}`, fix: fixWithTo(ctx, fixSentence(lender, tool)) };
+  return { source };
+}
+
+// ── the sentences ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** What a module that cannot load means for a person, by the part of AIM that loads it. */
+const consequenceOf = (rel) => (rel.startsWith('web/') ? "AIM's web would not answer and the app would show its failure page" : "AIM's worker would not start");
+
+/** The sentence for the imports of one module that stay unmet; `tail` says what the build could or could not do about them. */
+export function unmetSentence(rel, dlls, tail, label = '') {
+  const [be, them] = dlls.length === 1 ? ['is', 'it'] : ['are', 'them'];
+  return `${label}${rel} needs ${dlls.join(', ')}, which ${be} neither beside it nor among Windows' own DLLs: on a PC that does not have ${them} the module cannot be loaded, so ${consequenceOf(rel)}. ${tail}`;
+}
+
+/** The tail for runtime files that cannot be had. */
+const cannotTail = (runtime, dlls, supply) =>
+  `${dlls.length === 1 ? 'It is a file' : 'They are files'} of ${runtime.name}, which is Microsoft's and is not part of Windows, and this build cannot place ${dlls.length === 1 ? 'it' : 'them'}: ${supply.why}. To have ${dlls.length === 1 ? 'it' : 'them'}: ${supply.fix}.`;
+
+// ── placing ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The supplies of the runtime files among `unmet`, in the manifest's order: `[{ entry, supply }]`. */
+function suppliesOf(ctx, unmet) {
+  const order = [...ctx.lenders.keys()];
+  const entries = unmet.map((u) => ctx.lenders.get(u.dll.toLowerCase())).filter((entry) => entry !== undefined).toSorted((a, b) => order.indexOf(a.file.toLowerCase()) - order.indexOf(b.file.toLowerCase()));
+  return Promise.all(entries.map(async (entry) => ({ entry, supply: await supplyOf(ctx, entry) })));
+}
+
+/** Copies one runtime file beside `mod`; the record of what was placed. */
+async function placeRuntimeFile(ctx, mod, { entry, supply }) {
+  const to = path.join(path.dirname(mod.file), path.basename(entry.file));
+  await ctx.copyFile(supply.source.file, to, constants.COPYFILE_EXCL);
+  return { kind: 'runtime', name: entry.file, size: supply.source.size, entry, from: supply.source.rel };
+}
+
+/**
+ * Places what can be placed for the unmet imports of `mod`: the records of the files copied. The runtime files go together or not at all (a module is never left with
+ * half of what it needs when the other half cannot be had).
+ */
+async function placeUnmet(ctx, mod, unmet) {
+  const placed = [];
+  const supplies = await suppliesOf(ctx, unmet);
+  if (supplies.every((s) => s.supply.source !== undefined)) {
+    for (const one of supplies) placed.push(await placeRuntimeFile(ctx, mod, one)); // NOSONAR S9382: a handful of files, one after the other
+  }
+  return placed;
+}
+
+/** The lines that say what was placed beside `mod`: which files, from where. */
+function placedLines(rel, placed) {
+  const lines = [];
+  const runtime = placed.filter((p) => p.kind === 'runtime');
+  if (runtime.length > 0) {
+    const { entry } = runtime[0];
+    const files = runtime.map((p) => `${p.name} (${p.size} bytes)`).join(', ');
+    const from = [...new Set(runtime.map((p) => p.from))].join(', ');
+    lines.push(`${rel}: placed ${files} beside it, from the fetched ${entry.lender} (${from}): ${entry.runtime.name}, which is Microsoft's, not the project's (licence ${entry.runtime.licenceUrl})`);
+  }
+  return lines;
+}
+
+// ── one module, and the folder ───────────────────────────────────────────────────────────────────────────────────────
+
+/** The sentences for what is still unmet after the placing of `mod`: `{ cannot, problems }`. */
+async function judge(ctx, mod, result) {
+  const cannot = [];
+  const problems = result.unreadable.map((u) => `${ctx.label}${mod.rel}: ${u.file} cannot be read as a Windows program (${u.reason})`);
+  const kept = result.unmet.map((u) => u.dll);
+  const order = [...ctx.lenders.keys()];
+  const runtime = kept.filter((dll) => ctx.lenders.has(dll.toLowerCase())).toSorted((a, b) => order.indexOf(a.toLowerCase()) - order.indexOf(b.toLowerCase()));
+  for (const dll of kept.filter((name) => !ctx.lenders.has(name.toLowerCase()))) {
+    problems.push(unmetSentence(mod.rel, [dll], 'AIM carries no copy of it, and this build has none to place.', ctx.label));
+  }
+  if (runtime.length === 0) return { cannot, problems };
+  const supplies = await suppliesOf(ctx, result.unmet.filter((u) => ctx.lenders.has(u.dll.toLowerCase())));
+  const lacking = supplies.find((s) => s.supply.source === undefined);
+  if (lacking !== undefined) cannot.push(unmetSentence(mod.rel, runtime, cannotTail(lacking.entry.runtime, runtime, lacking.supply), ctx.label));
+  else problems.push(unmetSentence(mod.rel, runtime, `The fetched ${supplies[0].entry.lender} has ${runtime.length === 1 ? 'it' : 'them'}: build again and the build places ${runtime.length === 1 ? 'it' : 'them'} beside the module.`, ctx.label));
+  return { cannot, problems };
+}
+
+/** Reads `mod`, places what it lacks (when `ctx.place`), and judges what is left: `{ lines, cannot, problems }`. */
+async function settleModule(ctx, mod) {
+  const placed = [];
+  let result = await ctx.programNeeds(mod.file);
+  for (let pass = 0; pass < MAX_PASSES && ctx.place && result.unmet.length > 0; pass += 1) {
+    const more = await placeUnmet(ctx, mod, result.unmet); // NOSONAR S9382: a pass reads and places, then reads again
+    if (more.length === 0) break;
+    placed.push(...more);
+    result = await ctx.programNeeds(mod.file); // NOSONAR S9382: see above
+  }
+  return { lines: placedLines(ctx.label + mod.rel, placed), ...(await judge(ctx, mod, result)), delayed: result.delayed };
+}
+
+/**
+ * Reads the native modules of the app folder `appDir` and, with `place` (the default), completes them. Resolves with `{ modules, lines, cannot, problems, notes }`:
+ * `lines` say what was placed; `cannot` are sentences for modules that need Microsoft's runtime files that this build cannot place (the caller says them, and for the
+ * desktop build they end it); `problems` are what no build step can mend (an import nothing carries, a module that is not a PE image); `notes`: delay-loaded DLLs that
+ * are nowhere (not failures). `label` goes in front of each module's path in what is said (`resources/aim/` for the folder inside the installed app). `programNeeds` is the reader (`addonNeeds`; the tests' seam), `copyFile` the copier (the exclusive flag is always passed).
+ */
+export async function nativeModules({ appDir, root, manifest, key, env = {}, place = true, label = '', programNeeds = addonNeeds, copyFile = realCopyFile }) {
+  const ctx = {
+    appDir,
+    env,
+    place,
+    label,
+    programNeeds,
+    copyFile,
+    base: fetchedToolsDir(root, key, env),
+    lenders: runtimeFilesOf(manifest, key),
+    supplies: new Map(),
+  };
+  const modules = await findNativeModules(appDir);
+  const done = { modules: modules.length, lines: [], cannot: [], problems: [], notes: [] };
+  for (const mod of modules) {
+    const one = await settleModule(ctx, mod); // NOSONAR S9382: one module after the other, so the lines come in order
+    done.lines.push(...one.lines);
+    done.cannot.push(...one.cannot);
+    done.problems.push(...one.problems);
+    for (const dll of one.delayed) done.notes.push(`${ctx.label}${mod.rel} delay-loads ${dll}, which is neither beside it nor among Windows' own DLLs (not a failure: it fails only when it calls into it)`);
+  }
+  return done;
+}
+
+/**
+ * The sentences that say a folder's native modules would not load on a PC that has nothing but Windows (empty when all meet their imports): `nativeModules` without
+ * placing, for a folder that is already made (the layout check of the desktop build, and the native smoke's own folder). `cannot` and `problems` both end a run here.
+ */
+export async function nativeModuleProblems(options) {
+  const done = await nativeModules({ ...options, place: false });
+  return { modules: done.modules, problems: [...done.problems, ...done.cannot] };
+}
+
+/** The word for how many modules were read, for a line. */
+export const modulesWord = (n) => `${n} native ${plural(n, 'module', 'modules')}`;

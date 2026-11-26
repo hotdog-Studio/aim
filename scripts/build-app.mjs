@@ -30,6 +30,7 @@ import process from 'node:process';
 import { pathToFileURL, URL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { build as buildWinHelper } from './build-win-helper.mjs';
+import { modulesWord, nativeModules } from './native-modules.mjs';
 import { checkToolsFolder, describeNeeds, fixOf, programNeeds as realProgramNeeds, toolNeeds } from './pe-needs.mjs';
 import { runner } from './run.mjs';
 import { resolveCommand } from './sdd/lib.mjs';
@@ -598,6 +599,8 @@ function assembleWeb(root, webOut, log) {
  * `env`'s AIM_BUNDLED_TOOLS_DIR as the tools are) and fails BEFORE anything is built when it is not fetched; without it the folder has no `node/`.
  * `toolsFromFetchedDir` (the desktop build) takes the tools from where `fetchedToolsDir` finds what `tools:fetch` fetched, as `withNode` finds Node (`AIM_BUNDLED_TOOLS_DIR`, else the checkout's `vendor/tools`), and checks that every shipped tool is there before it builds anything; without it the tools come from the checkout's own `vendor/tools` only, as before.
  * On win32 the programs of the tools it placed are read in the build folder by the guard of scripts/pe-needs.mjs after the copy, and the build fails when one needs a DLL it does not carry (`programNeeds`: the tests' seam for the guard's reader).
+ * On win32 the native modules (`.node` files) of the worker and the web are read too and completed, so that the folder loads on a PC that has nothing but Windows
+ * (scripts/native-modules.mjs): the desktop build (`toolsFromFetchedDir`) refuses a folder whose modules cannot be completed, a developer's build says so and goes on.
  * Returns `{ out, version }`.
  */
 export async function buildApp({
@@ -655,12 +658,32 @@ export async function buildApp({
   await buildHelper({ platform, out: path.join(out, 'helper', 'aim-helper.exe') });
   const { placed } = copyTools({ root, out, platform, arch, manifest, log, ...(toolsFromFetchedDir ? { env, fromFetched: true } : {}), ...toolsIo });
   if (fetchedNode !== undefined) copyNode({ out, found: fetchedNode, log });
+  await completeNativeModules({ out, root, platform, arch, manifest, env, programNeeds, log, strict: toolsFromFetchedDir });
   await assertPlacedProgramsStart({ out, platform, arch, manifest, placed: placed.map((p) => p.name), withNode: fetchedNode !== undefined, programNeeds, log });
 
   const links = findLinks(out);
   if (links.length > 0) throw new Error(`the build folder holds ${links.length} link(s), for example ${links[0]}: it must hold copies only`);
   log(`build-app: ${out} is ready (version ${version})`);
   return { out, version };
+}
+
+/**
+ * The native modules of the build folder meet their imports on a PC that has nothing but Windows (Jenkins build 22: the web's password module did not load there): the
+ * reading and the placing are scripts/native-modules.mjs's, the lines say what was placed and what could not be. Windows only (a PE image is what it reads). With
+ * `strict` (the desktop build, whose folder is packed and installed) a module that cannot be completed ends the build; without it, a PC that has no runtime files to give
+ * (no fetched tools, or a Hugin folder that keeps none: a developer's checkout) is said in one sentence per module and the build goes on. What nothing carries fails either way.
+ */
+async function completeNativeModules({ out, root, platform, arch, manifest, env, programNeeds, log, strict }) {
+  if (platform !== 'win32') return;
+  const done = await nativeModules({ appDir: out, root, manifest, key: platformKey(platform, arch), env, programNeeds });
+  for (const line of [...done.lines, ...done.notes.map((note) => 'note: ' + note)]) log(`build-app: ${line}`);
+  const refusing = strict ? [...done.problems, ...done.cannot] : done.problems;
+  if (refusing.length > 0) {
+    throw new Error([`build-app: the build folder ${out} holds native modules that would not load on a PC that has nothing but Windows:`, ...refusing.map((s) => '  - ' + s), 'Nothing is packaged from this build folder.'].join('\n'));
+  }
+  for (const sentence of done.cannot) log(`build-app: ${sentence}`);
+  if (done.cannot.length > 0) log(`build-app: ${modulesWord(done.modules)} read; ${done.cannot.length} cannot meet their imports on a PC that has nothing but Windows (above): this folder is for a PC that has Microsoft's Visual C++ runtime`);
+  else log(`build-app: the ${modulesWord(done.modules)} of the worker and the web meet their imports`);
 }
 
 /**

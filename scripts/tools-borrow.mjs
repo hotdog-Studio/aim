@@ -30,7 +30,7 @@ const intoOf = (folder, runtime) => (runtime.into === '.' ? folder : path.join(f
 export const borrowersOf = (tools) => Object.entries(tools).filter(([, tool]) => tool.runtime?.fromTool !== undefined);
 
 /** The marker's `runtime` records by lower-case name. */
-const recordedOf = (marker) => new Map((Array.isArray(marker?.runtime) ? marker.runtime : []).map((r) => [String(r?.name).toLowerCase(), r]));
+export const recordedOf = (marker) => new Map((Array.isArray(marker?.runtime) ? marker.runtime : []).map((r) => [String(r?.name).toLowerCase(), r]));
 
 /** The lstat of `file`, or undefined when it is not there. */
 async function lstatOf(file) {
@@ -62,7 +62,7 @@ const waitSentence = ({ name, files, lender, why, fix }) => {
  * The source of `file` in the lender's folder, checked: `{ file, size, sha256 }` or `{ refused }`. The way down to it holds no link, it is a regular file and an x64 PE
  * image, and its bytes hash to what the lender's marker recorded (`record`).
  */
-async function sourceOf({ lender, lenderFolder, lenderRuntime, file, record, platformDir }) {
+export async function sourceOf({ lender, lenderFolder, lenderRuntime, file, record, platformDir }) {
   const into = intoOf(lenderFolder, lenderRuntime);
   const label = `${lender}/${file}`;
   // From the platform folder down, so the lender's own folder is the first step of the way (a lender that is a link would be read from outside the tools folder).
