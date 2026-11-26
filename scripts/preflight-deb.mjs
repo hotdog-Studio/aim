@@ -103,6 +103,14 @@ export const APT_NOTE = 'apt-get: 3 retries on a connection, 30 s time-outs (htt
 
 const seconds = (ms) => Math.round(ms / 1000);
 
+/** A time taken as a phrase for a line (information only: nothing asserts it): `2.5 s` below a minute, `2 min 5 s` above. */
+export function formatElapsed(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return 'an unknown time';
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)} s`;
+  const total = Math.round(ms / 1000);
+  return `${Math.floor(total / 60)} min ${total % 60} s`;
+}
+
 /** The links of the build folder that lead nowhere, as the paths `find -printf %P` printed (one per line). */
 const lines = (text) => text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
 
@@ -111,7 +119,7 @@ const lines = (text) => text.split('\n').map((line) => line.trim()).filter((line
  * `{ argv }` (the command whose output is piped in), `{ file }` or `{ text }`. `files` holds the host's file operations (a temporary folder, a copy, a hash, a removal), also a seam.
  * Resolves with `{ ok, lines }`: every line the stage printed (it also hands each to `log` as it goes). Every container made is removed at the end, whatever happened.
  */
-export async function runDebStage({ exec, ensureImage, tree, version, nodeVersion, id, label, out, log, files, limits = LIMITS }) {
+export async function runDebStage({ exec, ensureImage, tree, version, nodeVersion, id, label, out, log, files, limits = LIMITS, clock = () => Date.now() }) {
   const printed = [];
   const say = (line) => {
     printed.push(line);
@@ -122,9 +130,16 @@ export async function runDebStage({ exec, ensureImage, tree, version, nodeVersio
   const problems = [];
   let temp;
   const docker = (args, options = {}) => exec({ argv: ['docker', ...args], ...options });
-  const requirement = (text, ok, detail = '') => {
+  // A step and the time it took, for the end of its line (the first real run measures the bounds with these).
+  const timed = async (step) => {
+    const from = clock();
+    const value = await step();
+    return { value, took: formatElapsed(clock() - from) };
+  };
+  const requirement = (text, ok, detail = '', took = undefined) => {
     const why = detail === '' ? '' : ': ' + detail;
-    say(ok ? `preflight:deb: ok    ${text}` : `preflight:deb: FAIL  ${text}${why}`);
+    const after = took === undefined ? '' : ` (took ${took})`;
+    say(ok ? `preflight:deb: ok    ${text}${after}` : `preflight:deb: FAIL  ${text}${why}${after}`);
     if (!ok) problems.push(text);
   };
   // One container, as soon as it is no longer needed (the `finally` below still removes whatever is left, on every way out).
@@ -146,19 +161,20 @@ export async function runDebStage({ exec, ensureImage, tree, version, nodeVersio
   }
   try {
     const tag = await ensureImage();
-    const arch = await docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true });
+    const { value: arch, took: checked } = await timed(() => docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true }));
     if (arch.output.trim() !== 'amd64') {
       say(`preflight:deb: not run: the lane image is ${arch.output.trim() || 'of an unknown architecture'}, and this stage builds and installs the x64 package (the arm64 package is made on the x64 machine from the arm64 machine's folder, Task 233)`);
       say('preflight:deb SKIPPED (the lane image is ' + (arch.output.trim() || 'of an unknown architecture') + ', not amd64: nothing was built or installed)');
       return { ok: true, skipped: true, lines: printed };
     }
+    say(`preflight:deb: the lane image ${tag} is for amd64 (took ${checked})`);
     const deb = artifactNames(version, 'x64', 'linux').deb;
     say(`preflight:deb: the package ${deb} of release ${version}, built in ${tag}`);
     temp = files.makeFolder();
-    const built = await buildAndCheck({ docker, say, requirement, removeNow, names, made, tag, tree, deb, label, limits, files, temp });
+    const built = await buildAndCheck({ docker, say, requirement, timed, removeNow, names, made, tag, tree, deb, label, limits, files, temp });
     if (built !== undefined) {
       handOut({ say, out, files, built });
-      for (const distro of DISTROS) await installIn({ docker, say, requirement, names, made, distro, label, limits, version, nodeVersion, buildDangling: built.dangling, file: built.file }); // NOSONAR S9382: one container at a time, so the load and the log stay readable
+      for (const distro of DISTROS) await installIn({ docker, say, requirement, timed, names, made, distro, label, limits, version, nodeVersion, buildDangling: built.dangling, file: built.file }); // NOSONAR S9382: one container at a time, so the load and the log stay readable
     }
   } catch (error) {
     requirement('the stage ran to its end', false, error instanceof Error ? error.message : String(error));
@@ -179,31 +195,35 @@ function verdict(problems) {
  * The build container: started, given the tree, builds the package, reads it back with deb-check, takes the build folder's dangling links and the package's SHA-256, and hands the package to this machine's
  * temporary folder. Resolves with `{ file, dangling }`, or undefined when a step failed (said as a requirement).
  */
-async function buildAndCheck({ docker, say, requirement, removeNow, names, made, tag, tree, deb, label, limits, files, temp }) {
+async function buildAndCheck({ docker, say, requirement, timed, removeNow, names, made, tag, tree, deb, label, limits, files, temp }) {
   const name = names.build;
   const sleep = limits.tree + limits.build + limits.readBack + limits.copy + limits.quick;
   const started = await docker(dockerCommands.startBuild({ name, label, tag, seconds: sleep }), { timeoutMs: limits.quick * 1000 });
   made.push(name);
   if (started.code !== 0) return failed(requirement, 'the build container started', `docker run ended with ${started.code}: ${started.output.trim()}`);
   say(`preflight:deb: build container ${name} started (its own end is ${seconds(sleep * 1000)} s away, whatever happens here)`);
-  const given = await docker(dockerCommands.treeIn(name), { stdin: { argv: ['git', 'archive', '--format=tar', tree] }, timeoutMs: limits.tree * 1000 });
+  const { value: given, took: treeTook } = await timed(() => docker(dockerCommands.treeIn(name), { stdin: { argv: ['git', 'archive', '--format=tar', tree] }, timeoutMs: limits.tree * 1000 }));
   if (given.code !== 0 || given.sourceCode !== 0) return failed(requirement, 'the tree went into the build container as a tar stream', `docker exec ${given.code}, git archive ${given.sourceCode}: ${given.output.trim()}`);
+  say(`preflight:deb: the tree went into ${name} as a tar stream (took ${treeTook})`);
   say(`preflight:deb: build: corepack pnpm build:desktop --target=linux --arch=x64 (no --fetch; BUILD_NUMBER=${BUILD_NUMBER} in the container; bound ${limits.build / 60} minutes)`);
-  const build = await docker(dockerCommands.build(name), { timeoutMs: (limits.build + 120) * 1000, tail: 40 });
-  requirement(`build:desktop --target=linux --arch=x64 without --fetch makes ${deb} (exit ${build.code}${build.timedOut ? ', timed out' : ''})`, build.code === 0 && !build.timedOut, build.output.trim().split('\n').slice(-12).join(' | '));
+  const { value: build, took: buildTook } = await timed(() => docker(dockerCommands.build(name), { timeoutMs: (limits.build + 120) * 1000, tail: 40 }));
+  requirement(`build:desktop --target=linux --arch=x64 without --fetch makes ${deb} (exit ${build.code}${build.timedOut ? ', timed out' : ''})`, build.code === 0 && !build.timedOut, build.output.trim().split('\n').slice(-12).join(' | '), buildTook);
   if (build.code !== 0) return undefined;
-  const check = await docker(dockerCommands.check(name, deb), { timeoutMs: limits.readBack * 1000 });
+  const { value: check, took: checkTook } = await timed(() => docker(dockerCommands.check(name, deb), { timeoutMs: limits.readBack * 1000 }));
   const checkLines = check.output.split('\n').filter((line) => line.startsWith('deb-check: '));
   const last = checkLines.at(-1) ?? 'no verdict (exit ' + check.code + ')';
-  requirement('the package read back by deb-check: ' + last, check.code === 0 && last.startsWith('deb-check: PASSED'), checkLines.filter((line) => line.includes('FAIL')).join(' | '));
+  requirement('the package read back by deb-check: ' + last, check.code === 0 && last.startsWith('deb-check: PASSED'), checkLines.filter((line) => line.includes('FAIL')).join(' | '), checkTook);
   if (check.code !== 0) await showFindings({ docker, say, name, limits });
   const dangling = await docker(dockerCommands.dangling(name), { timeoutMs: limits.quick * 1000, quiet: true });
   const sums = await docker(dockerCommands.checksum(name, deb), { timeoutMs: limits.quick * 1000, quiet: true });
   const file = path.join(temp, deb);
-  const copied = await docker(dockerCommands.copyOut(name, deb), { stdoutFile: file, timeoutMs: limits.copy * 1000, quiet: true });
   const inside = sums.output.split(' ')[0];
-  const here = copied.code === 0 ? await files.sha256(file) : '';
-  requirement(`the package left the build container intact: ${deb}, ${files.size(file)} bytes, SHA-256 ${here}`, copied.code === 0 && sums.code === 0 && here === inside, `the container says ${inside}, the copy is ${here} (docker exec cat ended ${copied.code})`);
+  const { value: copy, took: copyTook } = await timed(async () => {
+    const copied = await docker(dockerCommands.copyOut(name, deb), { stdoutFile: file, timeoutMs: limits.copy * 1000, quiet: true });
+    return { copied, here: copied.code === 0 ? await files.sha256(file) : '' };
+  });
+  const { copied, here } = copy;
+  requirement(`the package left the build container intact: ${deb}, ${files.size(file)} bytes, SHA-256 ${here}`, copied.code === 0 && sums.code === 0 && here === inside, `the container says ${inside}, the copy is ${here} (docker exec cat ended ${copied.code})`, copyTook);
   // The big one (the build's whole tree) goes now that the package is out and its checksum has been compared: the installs need only the file.
   await removeNow(name);
   return here === inside && copied.code === 0 ? { file, dangling: new Set(lines(dangling.output)), sha256: here } : undefined;
@@ -232,13 +252,14 @@ function handOut({ say, out, files, built }) {
 }
 
 /** One install container: pulled, started with init and the one added capability, given the package and the script, run, judged, and removed. */
-async function installIn({ docker, say, requirement, names, made, distro, label, limits, version, nodeVersion, buildDangling, file }) {
+async function installIn({ docker, say, requirement, timed, names, made, distro, label, limits, version, nodeVersion, buildDangling, file }) {
   const { image } = distro;
   const name = names.install(image);
   say(`preflight:deb: ${image}: docker pull (bound ${limits.pull / 60} minutes), a fresh container with Docker's own init as process 1; it ${CAPABILITY_NOTE}`);
   say(`preflight:deb: ${image}: ${APT_NOTE}`);
-  const pulled = await docker(dockerCommands.pull(image), { timeoutMs: limits.pull * 1000, tail: 6 });
-  if (pulled.code !== 0) return requirement(`${image}: pulled`, false, `docker pull ended with ${pulled.code}${pulled.timedOut ? ' (timed out)' : ''}: ${pulled.output.trim().split('\n').slice(-3).join(' | ')}`);
+  const { value: pulled, took: pullTook } = await timed(() => docker(dockerCommands.pull(image), { timeoutMs: limits.pull * 1000, tail: 6 }));
+  if (pulled.code !== 0) return requirement(`${image}: pulled`, false, `docker pull ended with ${pulled.code}${pulled.timedOut ? ' (timed out)' : ''}: ${pulled.output.trim().split('\n').slice(-3).join(' | ')}`, pullTook);
+  say(`preflight:deb: ${image}: pulled (took ${pullTook})`);
   const digest = await docker(dockerCommands.digest(image), { timeoutMs: limits.quick * 1000, quiet: true });
   say(`preflight:deb: ${image}: image digest ${digest.output.trim() || 'not reported'}`);
   const started = await docker(dockerCommands.startInstall({ name, label, image, seconds: limits.install + limits.copy + limits.quick }), { timeoutMs: limits.quick * 1000 });
@@ -247,7 +268,8 @@ async function installIn({ docker, say, requirement, names, made, distro, label,
   const putPackage = await docker(dockerCommands.putPackage(name), { stdin: { file }, timeoutMs: limits.copy * 1000, quiet: true });
   const putScript = await docker(dockerCommands.putScript(name), { stdin: { text: readFileSync(path.join(import.meta.dirname, 'deb-install-test.sh'), 'utf8') }, timeoutMs: limits.quick * 1000, quiet: true });
   if (putPackage.code !== 0 || putScript.code !== 0) return requirement(`${image}: the package and the test script were handed over (no mount)`, false, `${putPackage.output.trim()} ${putScript.output.trim()}`);
-  const ran = await docker(dockerCommands.runInstall(name, { version, dropCapability: distro.dropCapability }), { timeoutMs: limits.install * 1000, tail: 0 });
+  const { value: ran, took: ranTook } = await timed(() => docker(dockerCommands.runInstall(name, { version, dropCapability: distro.dropCapability }), { timeoutMs: limits.install * 1000, tail: 0 }));
+  say(`preflight:deb: [${image}] the install test ran (took ${ranTook})`);
   const steps = parseSteps(ran.output);
   const results = installRequirementsFor(steps, { distro: image, osPattern: distro.osPattern, version, nodeVersion, buildDangling, dropCapability: distro.dropCapability });
   for (const one of results) requirement(`[${image}] ${one.text}`, one.ok, one.detail);

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { describe, it } from 'node:test';
-import { APT_NOTE, BUILD_NUMBER, CAPABILITY_NOTE, DISTROS, LIMITS, NOT_PROVEN, SKIPPED_EXIT, containerNames, dockerCommands, exitCodeOf, labelArgs, realExec, runDebStage } from './preflight-deb.mjs';
+import { APT_NOTE, BUILD_NUMBER, CAPABILITY_NOTE, DISTROS, LIMITS, NOT_PROVEN, SKIPPED_EXIT, containerNames, dockerCommands, exitCodeOf, formatElapsed, labelArgs, realExec, runDebStage } from './preflight-deb.mjs';
 import { runner } from './run.mjs';
 import { VERSION, goodSteps, stepsText } from './test-deb-install-output.mjs';
 
@@ -81,6 +81,12 @@ function fakeFiles({ hash = HASH } = {}) {
   };
 }
 
+/** A clock that moves 2.5 s at every reading: each timed step reads it twice and so takes exactly 2.5 s, whatever the machine does. */
+const steadyClock = () => {
+  let now = 0;
+  return () => (now += 2500);
+};
+
 const run = (docker, extra = {}) => {
   const files = extra.files ?? fakeFiles();
   const lines = [];
@@ -94,6 +100,7 @@ const run = (docker, extra = {}) => {
     label: 'abc-1',
     log: (line) => lines.push(line),
     files,
+    clock: steadyClock(),
     ...extra,
   }).then((result) => ({ ...result, files, logged: lines }));
 };
@@ -210,6 +217,27 @@ describe('the stage, when everything holds', () => {
     assert.ok(text.includes(`preflight:deb: not proven by this stage: ${NOT_PROVEN.join('; ')}`));
     assert.equal(result.lines.at(-1), 'preflight:deb PASSED');
     assert.ok(!text.includes('preflight:deb: FAIL'));
+  });
+
+  it('says how long each step took, as information at the end of its line: the image check, the tree in, the build, the read-back, the copy-out, each pull and each install', async () => {
+    const result = await run(fakeDocker());
+    const took = (start) => result.lines.filter((line) => line.startsWith(start));
+    for (const start of [
+      'preflight:deb: the lane image aim-lane-test:0123456789ab is for amd64', 'preflight:deb: the tree went into aim-deb-build-abc12345 as a tar stream', 'preflight:deb: ok    build:desktop --target=linux --arch=x64 without --fetch makes',
+      'preflight:deb: ok    the package read back by deb-check', 'preflight:deb: ok    the package left the build container intact', 'preflight:deb: debian:12: pulled', 'preflight:deb: ubuntu:24.04: pulled',
+      'preflight:deb: [debian:12] the install test ran', 'preflight:deb: [ubuntu:24.04] the install test ran',
+    ]) {
+      const lines = took(start);
+      assert.equal(lines.length, 1, start);
+      assert.ok(lines[0].endsWith(' (took 2.5 s)'), lines[0]);
+    }
+    assert.ok(!result.lines.at(-1).includes('took'), 'the verdict is not a step');
+  });
+
+  it('says the elapsed time in seconds below a minute and in minutes and seconds above, and an unreadable clock as nothing', () => {
+    assert.deepEqual([0, 400, 2500, 59_949, 60_000, 125_000, 3_600_000].map((ms) => formatElapsed(ms)), ['0.0 s', '0.4 s', '2.5 s', '59.9 s', '1 min 0 s', '2 min 5 s', '60 min 0 s']);
+    assert.equal(formatElapsed(Number.NaN), 'an unknown time');
+    assert.equal(formatElapsed(-5), 'an unknown time');
   });
 
   it('copies the package out when --out is given, says where and its SHA-256, and not otherwise', async () => {
