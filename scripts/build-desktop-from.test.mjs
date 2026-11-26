@@ -59,7 +59,7 @@ function makeFrom(folder, { version = VERSION, machine = ARM64, key = KEY } = {}
   put(path.join(folder, 'tools', key, 'hugin', 'usr', 'bin', 'enfuse'), 'program');
 }
 
-const check = (folder, extra = {}) => fromFolderProblems({ folder, version: VERSION, arch: 'arm64', manifest, out: path.join(dir, 'repo', 'dist', 'desktop-aim'), access: () => undefined, ...extra });
+const check = (folder, extra = {}) => fromFolderProblems({ folder, version: VERSION, arch: 'arm64', manifest, out: path.join(dir, 'repo', 'dist', 'desktop-aim'), access: () => undefined, writable: () => [], ...extra });
 
 describe('the check of a server folder made on another machine', () => {
   it('finds nothing wrong with an arm64 folder that has everything (the tools\' programs are looked for where the resolver looks: the folder, bin, a set\'s usr/bin)', () => {
@@ -307,7 +307,7 @@ describe('a Linux build from --from, with fake steps', () => {
     const { input, from, steps, calls, root } = world();
     const made = await buildDesktop({
       ...input,
-      checkInputs: ({ version }) => fromFolderProblems({ folder: from, version, arch: 'arm64', manifest, out: input.serverDir, access: () => undefined }),
+      checkInputs: ({ version }) => fromFolderProblems({ folder: from, version, arch: 'arm64', manifest, out: input.serverDir, access: () => undefined, writable: () => [] }),
       options: { dirOnly: true, target: 'linux', arch: 'arm64', fetch: true, from },
     });
     assert.deepEqual(steps, ['icons']);
@@ -329,5 +329,43 @@ describe('a Linux build from --from, with fake steps', () => {
     assert.deepEqual(steps, []);
     assert.deepEqual(calls, []);
     await assert.rejects(buildDesktop({ ...input, options: { dirOnly: true, target: 'linux', arch: 'arm64', fetch: true, from: path.join(dir, 'nowhere') } }), /--from .*nowhere does not exist/);
+  });
+});
+
+describe('the check of a server folder: nothing its group or others may write (Task 231)', () => {
+  it('refuses every entry of the folder that has such a bit, naming it and its mode (the folder is the user\'s: nothing is cleared), at most ten of them and a count of the rest', () => {
+    const folder = path.join(dir, 'from-writable');
+    makeFrom(folder);
+    const found = Array.from({ length: 12 }, (_, n) => ({ path: path.join(folder, 'web', `f${n}.js`), mode: 0o664 }));
+    const problems = check(folder, { writable: () => found });
+    assert.equal(problems.length, 11);
+    assert.equal(problems[0], `--from ${folder}: ${path.join('web', 'f0.js')} is writable by its group or by others (mode 664)`);
+    assert.equal(problems.at(-1), `--from ${folder}: and 2 more entries are writable by their group or by others`);
+    assert.deepEqual(check(folder), []);
+  });
+
+  it('refuses a real 664 file of a real folder, and accepts the same folder cleared (the real walk)', { skip: process.platform !== 'linux' && 'Linux only: it needs real modes' }, () => {
+    const folder = path.join(dir, 'from-real-writable');
+    makeFrom(folder);
+    for (const file of ['node/bin/node', `tools/${KEY}/rclone/rclone`, `tools/${KEY}/hugin/usr/bin/pto_gen`, `tools/${KEY}/hugin/usr/bin/enfuse`]) chmodSync(path.join(folder, ...file.split('/')), 0o755);
+    const real = () => fromFolderProblems({ folder, version: VERSION, arch: 'arm64', manifest, out: path.join(dir, 'repo', 'dist', 'desktop-aim') });
+    chmodSync(path.join(folder, 'web', 'apps', 'web', 'server.js'), 0o664);
+    assert.deepEqual(real(), [`--from ${folder}: ${path.join('web', 'apps', 'web', 'server.js')} is writable by its group or by others (mode 664)`]);
+    chmodSync(path.join(folder, 'web', 'apps', 'web', 'server.js'), 0o644);
+    assert.deepEqual(real(), []);
+  });
+
+  it('copies a server folder with the modes it has (an execute bit stays, a read-only file stays read-only, nothing is widened or cleared)', { skip: process.platform !== 'linux' && 'Linux only: it needs real modes' }, () => {
+    const from = path.join(dir, 'modes-from');
+    put(path.join(from, 'prog'));
+    put(path.join(from, 'readonly.txt'));
+    put(path.join(from, 'plain.txt'));
+    chmodSync(path.join(from, 'prog'), 0o755);
+    chmodSync(path.join(from, 'readonly.txt'), 0o444);
+    chmodSync(path.join(from, 'plain.txt'), 0o640);
+    const root = path.join(dir, 'repo');
+    const out = path.join(root, 'dist', 'desktop-aim');
+    copyServerFolder({ from, out, root });
+    assert.deepEqual(['prog', 'readonly.txt', 'plain.txt'].map((name) => lstatSync(path.join(out, name)).mode & 0o7777), [0o755, 0o444, 0o640]);
   });
 });

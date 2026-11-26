@@ -680,6 +680,56 @@ describe('the layout check of an unpacked Linux app: links and execute bits (Tas
   });
 });
 
+describe('the layout check of an unpacked Linux app: nothing the group or others may write (Task 231)', () => {
+  const entry = (file, mode) => ({ path: file, mode });
+
+  it('refuses every entry of the unpacked app that its group or others may write, naming it and its mode, the packager\'s own files and Electron\'s included (it clears nothing: the first real build says what the packager wrote)', () => {
+    const appDir = path.join(dir, 'writable-app');
+    makeLinuxApp(appDir);
+    const found = [entry(path.join(appDir, 'LICENSE.electron.txt'), 0o664), entry(path.join(appDir, 'resources', 'aim', 'web', 'x.js'), 0o666), entry(appDir, 0o775)];
+    const problems = checkLayout(appDir, { version: VERSION, target: 'linux', writable: () => found });
+    assert.ok(problems.includes('LICENSE.electron.txt is writable by its group or by others (mode 664): the Linux app holds no such entry'), problems.join('\n'));
+    assert.ok(problems.includes(`${path.join('resources', 'aim', 'web', 'x.js')} is writable by its group or by others (mode 666): the Linux app holds no such entry`));
+    assert.ok(problems.includes('the app\'s own folder is writable by its group or by others (mode 775): the Linux app holds no such entry'));
+  });
+
+  it('names the first ten and counts the rest, so that a whole tree of them is one readable sentence', () => {
+    const appDir = path.join(dir, 'many-app');
+    makeLinuxApp(appDir);
+    const found = Array.from({ length: 25 }, (_, n) => entry(path.join(appDir, 'resources', 'aim', 'web', `f${n}.js`), 0o664));
+    const problems = checkLayout(appDir, { version: VERSION, target: 'linux', writable: () => found }).filter((p) => p.includes('writable'));
+    assert.equal(problems.length, 11);
+    assert.equal(problems.at(-1), 'and 15 more entries are writable by their group or by others');
+  });
+
+  it('is not asked on a machine whose file system keeps no modes (modes: false), and not for Windows', () => {
+    const appDir = path.join(dir, 'no-modes-app');
+    makeLinuxApp(appDir);
+    const refuses = () => [entry(path.join(appDir, 'x'), 0o666)];
+    assert.deepEqual(checkLayout(appDir, { version: VERSION, target: 'linux', modes: false, writable: refuses }), []);
+    assert.ok(!checkLayout(appDir, { version: VERSION, target: 'win', writable: refuses }).some((p) => p.includes('writable')));
+  });
+
+  it('finds a real 664 file, a 666 file and a 775 folder in a real Linux tree, and nothing in one that was cleared (the real walk)', { skip: NOT_LINUX }, () => {
+    const appDir = path.join(dir, 'real-writable');
+    makeLinuxApp(appDir);
+    for (const file of ['aim', 'chrome-sandbox', 'resources/aim/node/bin/node']) chmodSync(path.join(appDir, ...file.split('/')), 0o755);
+    chmodSync(path.join(appDir, 'LICENSE.electron.txt'), 0o664);
+    chmodSync(path.join(appDir, 'resources', 'THIRD-PARTY-NOTICES.md'), 0o666);
+    chmodSync(path.join(appDir, 'resources', 'aim'), 0o775);
+    const problems = checkLayout(appDir, { version: VERSION, target: 'linux' });
+    assert.deepEqual(problems, [
+      'LICENSE.electron.txt is writable by its group or by others (mode 664): the Linux app holds no such entry',
+      `${path.join('resources', 'aim')} is writable by its group or by others (mode 775): the Linux app holds no such entry`,
+      `${path.join('resources', 'THIRD-PARTY-NOTICES.md')} is writable by its group or by others (mode 666): the Linux app holds no such entry`,
+    ]);
+    chmodSync(path.join(appDir, 'LICENSE.electron.txt'), 0o644);
+    chmodSync(path.join(appDir, 'resources', 'THIRD-PARTY-NOTICES.md'), 0o644);
+    chmodSync(path.join(appDir, 'resources', 'aim'), 0o755);
+    assert.deepEqual(checkLayout(appDir, { version: VERSION, target: 'linux' }), []);
+  });
+});
+
 describe('the outputs of a full Linux build', () => {
   it('are the .deb, a non-empty file', () => {
     assert.deepEqual(checkOutputs(dir, VERSION, { target: 'linux' }), ['aim_1.19.3_amd64.deb was not made']);

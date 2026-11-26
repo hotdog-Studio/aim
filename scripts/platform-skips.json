@@ -641,6 +641,36 @@
       "title": "really reads the environment and the command line of a process through Windows: the variable is held, the secret is masked in the line that held it, and nothing prints it",
       "group": "windows-real-os",
       "cases": 1
+    },
+    {
+      "file": "scripts/build-app.test.mjs",
+      "title": "are cleared on everything under the folder, the execute bits and the other bits kept, a link left alone and nothing followed out of the folder",
+      "group": "posix-fs",
+      "cases": 1
+    },
+    {
+      "file": "scripts/build-app.test.mjs",
+      "title": "are found by name and mode (a link has none of its own and is never judged), the folder itself included",
+      "group": "posix-fs",
+      "cases": 1
+    },
+    {
+      "file": "scripts/build-desktop.test.mjs",
+      "title": "finds a real 664 file, a 666 file and a 775 folder in a real Linux tree, and nothing in one that was cleared (the real walk)",
+      "group": "posix-fs",
+      "cases": 1
+    },
+    {
+      "file": "scripts/build-desktop-from.test.mjs",
+      "title": "refuses a real 664 file of a real folder, and accepts the same folder cleared (the real walk)",
+      "group": "posix-fs",
+      "cases": 1
+    },
+    {
+      "file": "scripts/build-desktop-from.test.mjs",
+      "title": "copies a server folder with the modes it has (an execute bit stays, a read-only file stays read-only, nothing is widened or cleared)",
+      "group": "posix-fs",
+      "cases": 1
     }
   ]
 }

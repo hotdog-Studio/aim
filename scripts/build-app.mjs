@@ -24,7 +24,7 @@
 // newer versions than the ones tested), where the shared-lockfile deploy (`inject-workspace-packages`) installs the locked set, the same
 // one the Dockerfile's deploy installs. Next's standalone output holds absolute junctions too; they are copied as the folders they point
 // to. Whatever other link is left anywhere under the folder fails the build. The Dockerfile does not use this script.
-import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
@@ -77,6 +77,32 @@ export function findLinks(dir, { lstat = lstatSync, readdir = (d) => readdirSync
   };
   walk(dir);
   return found;
+}
+
+/**
+ * The entries of `dir` (the folder itself too) that the group or others may write, `[{ path, mode }]` in a fixed order (a folder before what is in it, names sorted). A link is never judged and never followed (it has no mode
+ * of its own, and what it points to may be outside the folder). Meaningful where the file system keeps POSIX modes: a Linux build.
+ */
+export function findGroupOtherWritable(dir, { lstat = lstatSync, readdir = (d) => readdirSync(d) } = {}) {
+  const found = [];
+  const walk = (current) => {
+    const stats = lstat(current);
+    if (stats.isSymbolicLink()) return;
+    if ((stats.mode & 0o022) !== 0) found.push({ path: current, mode: stats.mode & 0o7777 });
+    if (stats.isDirectory()) for (const name of readdir(current).toSorted((a, b) => a.localeCompare(b, 'en'))) walk(path.join(current, name));
+  };
+  walk(dir);
+  return found;
+}
+
+/**
+ * Takes the write bits of the group and of others off everything under `dir` (the folder too; every other bit stays, the execute bits included), and answers how many entries it changed. Links are skipped, so nothing
+ * outside the folder is ever touched. A Linux build folder holds nothing its group or others may write whatever wrote it: Next's bundler (Turbopack) writes its output with the fixed mode 0664, whatever the umask.
+ */
+export function clearGroupOtherWrite(dir, { lstat = lstatSync, readdir = (d) => readdirSync(d), chmod = chmodSync } = {}) {
+  const found = findGroupOtherWritable(dir, { lstat, readdir });
+  for (const { path: entry, mode } of found) chmod(entry, mode & ~0o022);
+  return found.length;
 }
 
 /** The version in `<dir>/package.json`, or '' when there is none. */
@@ -692,6 +718,10 @@ export async function buildApp({
   toolsFromFetchedDir = false,
   env = process.env,
   programNeeds,
+  // Whether the file system here keeps POSIX modes (the build of a Linux folder on Windows is a test's): the write bits are cleared and judged only then, and only for a Linux folder.
+  modes = process.platform !== 'win32',
+  clearWritable = clearGroupOtherWrite,
+  findWritable = findGroupOtherWritable,
 } = {}) {
   const version = versionOf(root);
   assertSafeOut(root, out);
@@ -735,9 +765,17 @@ export async function buildApp({
   await completeNativeModules({ out, root, platform, arch, manifest, env, programNeeds, log, strict: toolsFromFetchedDir });
   await assertPlacedProgramsStart({ out, platform, arch, manifest, placed: copied.placed.map((p) => p.name), withNode: fetchedNode !== undefined, programNeeds, log });
 
+  // The last step: nothing in a Linux build folder is writable by its group or by others, whatever wrote it (the final check below refuses what is left).
+  const judgeModes = platform === 'linux' && modes;
+  if (judgeModes) log(`build-app: the group and others may no longer write ${clearWritable(out)} entries of ${out}`);
   const { stray, broken } = findForbiddenLinks(out, { platform, key: copied.key, tools: copied.placed.map((p) => p.name) });
   if (stray.length > 0) throw new Error(`the build folder holds ${stray.length} link(s), for example ${stray[0]}: it must hold copies only`);
   if (broken.length > 0) throw new Error(broken[0]);
+  const writable = judgeModes ? findWritable(out) : [];
+  if (writable.length > 0) {
+    const entries = writable.length === 1 ? '1 entry' : `${writable.length} entries`;
+    throw new Error(`the build folder holds ${entries} that its group or others may write, for example ${path.relative(out, writable[0].path) || '.'} (mode ${writable[0].mode.toString(8)}): a Linux build folder holds none`);
+  }
   log(`build-app: ${out} is ready (version ${version})`);
   return { out, version };
 }

@@ -11,7 +11,7 @@ import process from 'node:process';
 import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, copyWebServer, findFetchedNode, findFetchedTools, findForbiddenLinks, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, copyWebServer, findFetchedNode, findFetchedTools, clearGroupOtherWrite, findForbiddenLinks, findGroupOtherWritable, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
 import { peBytes } from './test-pe.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
@@ -1481,5 +1481,101 @@ describe("AIM's own Node on Linux: node/bin/node (Task 230c, design 6.1)", { ski
     rmSync(path.join(vendor(), 'node', 'bin', 'node'));
     symlinkSync('/usr/bin/node', path.join(vendor(), 'node', 'bin', 'node'));
     await assert.rejects(build({ withNode: true }), /bin[\\/]node is a link: a build folder holds copies only/);
+  });
+});
+
+// ── Linux: nothing in a build folder is writable by its group or by others (Task 231) ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// Next's bundler (Turbopack) writes its output with the fixed mode 0664 whatever the umask (measured in the lane image: with umask 077 the files its JavaScript wrote were 600 and the 23 of 26 files of
+// .next/static and the 810 of 838 of .next/server that its native writer made were 664), and every copy keeps a mode; a package must not hold what its group or others may write. The Linux build clears
+// those two bits as its last step and then refuses any entry that still has one.
+
+describe('the write bits of the group and of others in a Linux build folder', () => {
+  /** A made tree: a 664 file, a 666 file, a 775 folder, a 775 program, and a link to a file OUTSIDE the tree whose mode is 666. */
+  function madeTree() {
+    const tree = path.join(dir, 'tree');
+    put(path.join(tree, 'a', 'chunk.js'));
+    put(path.join(tree, 'a', 'wide.txt'));
+    put(path.join(tree, 'prog'));
+    mkdirSync(path.join(tree, 'open'), { recursive: true });
+    put(path.join(tree, 'open', 'inner.txt'));
+    const outside = path.join(dir, 'outside.txt');
+    put(outside);
+    chmodSync(outside, 0o666);
+    symlinkSync(outside, path.join(tree, 'link-out'));
+    chmodSync(path.join(tree, 'a', 'chunk.js'), 0o664);
+    chmodSync(path.join(tree, 'a', 'wide.txt'), 0o666);
+    chmodSync(path.join(tree, 'prog'), 0o775);
+    chmodSync(path.join(tree, 'open', 'inner.txt'), 0o644);
+    chmodSync(path.join(tree, 'open'), 0o775);
+    return { tree, outside };
+  }
+  const modeOf = (file) => lstatSync(file).mode & 0o7777;
+
+  it('are cleared on everything under the folder, the execute bits and the other bits kept, a link left alone and nothing followed out of the folder', { skip: NOT_LINUX }, () => {
+    const { tree, outside } = madeTree();
+    assert.deepEqual(findGroupOtherWritable(tree).map((e) => path.relative(tree, e.path)).toSorted(), [path.join('a', 'chunk.js'), path.join('a', 'wide.txt'), 'open', 'prog']);
+    assert.equal(clearGroupOtherWrite(tree), 4);
+    assert.deepEqual(findGroupOtherWritable(tree), []);
+    assert.deepEqual([modeOf(path.join(tree, 'a', 'chunk.js')), modeOf(path.join(tree, 'a', 'wide.txt')), modeOf(path.join(tree, 'open')), modeOf(path.join(tree, 'prog')), modeOf(path.join(tree, 'open', 'inner.txt'))], [0o644, 0o644, 0o755, 0o755, 0o644]);
+    assert.equal(modeOf(outside), 0o666, 'the file a link points to, outside the folder, is not touched');
+    assert.equal(readlinkSync(path.join(tree, 'link-out')), outside, 'the link itself is as it was');
+    assert.equal(clearGroupOtherWrite(tree), 0, 'a second pass finds nothing to clear');
+  });
+
+  it('are found by name and mode (a link has none of its own and is never judged), the folder itself included', { skip: NOT_LINUX }, () => {
+    const { tree } = madeTree();
+    chmodSync(tree, 0o775);
+    const found = findGroupOtherWritable(tree);
+    assert.equal(found.length, 5);
+    assert.deepEqual(found.find((e) => e.path === path.join(tree, 'a', 'chunk.js')), { path: path.join(tree, 'a', 'chunk.js'), mode: 0o664 });
+    assert.ok(found.some((e) => e.path === tree && e.mode === 0o775));
+    assert.ok(!found.some((e) => e.path.endsWith('link-out')));
+  });
+
+  it('are asked about by a fake file system on every machine: the walk uses lstat and the clear changes only what the mask says (links skipped)', () => {
+    const entries = new Map([
+      ['/f', { mode: 0o40775, kind: 'dir' }], ['/f/a', { mode: 0o100664, kind: 'file' }], ['/f/b', { mode: 0o100644, kind: 'file' }], ['/f/l', { mode: 0o120777, kind: 'link' }],
+    ]);
+    const at = (file) => entries.get(file.replaceAll('\\', '/'));
+    const lstat = (file) => ({ mode: at(file).mode, isSymbolicLink: () => at(file).kind === 'link', isDirectory: () => at(file).kind === 'dir' });
+    const readdir = (dirName) => (dirName.replaceAll('\\', '/') === '/f' ? ['a', 'b', 'l'] : []);
+    const chmods = [];
+    const joined = { lstat, readdir };
+    assert.deepEqual(findGroupOtherWritable('/f', joined).map((e) => [e.path.replaceAll('\\', '/'), e.mode]), [['/f', 0o775], ['/f/a', 0o664]]);
+    assert.equal(clearGroupOtherWrite('/f', { ...joined, chmod: (file, mode) => chmods.push([file.replaceAll('\\', '/'), mode]) }), 2);
+    assert.deepEqual(chmods, [['/f', 0o755], ['/f/a', 0o644]]);
+  });
+});
+
+describe('the last step of a Linux build', () => {
+  const linuxBuild = (extra = {}) => buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, modes: true, ...extra });
+
+  it('clears the write bits of the group and of others once everything is in the build folder, before the links are judged, and says how many it cleared', async () => {
+    const seen = [];
+    const lines = [];
+    await linuxBuild({
+      log: (line) => lines.push(line),
+      findWritable: () => [],
+      clearWritable: (folder) => {
+        seen.push([folder, existsSync(path.join(folder, 'VERSION')), existsSync(path.join(folder, 'web')), existsSync(path.join(folder, 'worker'))]);
+        return 7;
+      },
+    });
+    assert.deepEqual(seen, [[out, true, true, true]]);
+    assert.ok(lines.includes(`build-app: the group and others may no longer write 7 entries of ${out}`), lines.join('\n'));
+  });
+
+  it('refuses an entry that still has one, naming it, its mode and how many there are, and says what the folder must hold', async () => {
+    const left = [{ path: path.join(out, 'web', 'apps', 'web', '.next', 'static', 'chunk.js'), mode: 0o664 }, { path: path.join(out, 'x'), mode: 0o666 }];
+    await assert.rejects(linuxBuild({ clearWritable: () => 0, findWritable: () => left }), (e) => e.message.includes('the build folder holds 2 entries that its group or others may write, for example')
+      && e.message.includes(path.join('web', 'apps', 'web', '.next', 'static', 'chunk.js')) && e.message.includes('(mode 664)'));
+  });
+
+  it('does nothing for a Windows build, and nothing for a machine whose file system keeps no modes (the same build run elsewhere)', async () => {
+    let asked = 0;
+    const count = { clearWritable: () => (asked += 1), findWritable: () => (asked += 1, [{ path: 'x', mode: 0o666 }]) };
+    await buildApp({ root, out, platform: 'win32', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, modes: true, ...count });
+    await buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, modes: false, ...count });
+    assert.equal(asked, 0);
   });
 });

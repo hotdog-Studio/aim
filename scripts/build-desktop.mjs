@@ -32,7 +32,7 @@ import { pathToFileURL } from 'node:url';
 import { loadSharp, renderIcons } from './app-icons.mjs';
 import { DEB_ARTIFACT_NAME, LINUX_EXECUTABLE } from '../apps/desktop/electron-builder.config.mjs';
 import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, LINUX_ARCHIVES, electronZipName } from '../apps/desktop/packager-pins.mjs';
-import { assertSafeOut, buildApp, findFetchedNode, findFetchedTools, findForbiddenLinks, findLinks, realRun, versionOf } from './build-app.mjs';
+import { assertSafeOut, buildApp, findFetchedNode, findFetchedTools, findForbiddenLinks, findGroupOtherWritable, findLinks, realRun, versionOf } from './build-app.mjs';
 import { fileSource, parseElf } from './elf-needs.mjs';
 import { modulesWord, nativeModuleProblems } from './native-modules.mjs';
 import { missingPrograms, unrunnablePrograms } from './tools-fetch.mjs';
@@ -300,6 +300,15 @@ function programProblems(appDir) {
   }).map((file) => `${file} has no execute bit`);
 }
 
+/** How many writable entries a sentence list names one by one before it counts the rest. */
+const MAX_NAMED_WRITABLE = 10;
+
+/** The sentences for entries that the group or others may write (`found` from `findGroupOtherWritable`): the first ten by name and mode, the rest as a count. `describe(rel, mode)` writes one; `rest(count)` the count. */
+function writableSentences(root, found, describe, rest) {
+  const named = found.slice(0, MAX_NAMED_WRITABLE).map((entry) => describe(path.relative(root, entry.path), entry.mode.toString(8)));
+  return found.length > MAX_NAMED_WRITABLE ? [...named, rest(found.length - MAX_NAMED_WRITABLE)] : named;
+}
+
 /**
  * The problems of an unpacked app, as sentences (an empty list when it is right): every file of the target's required list is a plain file; the shell's archive holds its bundles and
  * pages; the server folder's VERSION is `version`; its tools folder holds a tool; no folder `resources/app` stands beside the archive (the packager's fuse loads only the archive).
@@ -307,7 +316,7 @@ function programProblems(appDir) {
  * under the build folder's rule (a link anywhere else fails with its name), and the program, the sandbox helper and Node have their execute bit (`modes`, on by default for Linux: a tree
  * made on a machine with no execute bits turns it off).
  */
-export function checkLayout(appDir, { version, target = BUILT.target, arch = BUILT.arch, key = platformKey(PLATFORM_OF[target], arch), modes = target === 'linux' } = {}) {
+export function checkLayout(appDir, { version, target = BUILT.target, arch = BUILT.arch, key = platformKey(PLATFORM_OF[target], arch), modes = target === 'linux', writable = findGroupOtherWritable } = {}) {
   if (statOf(appDir) === undefined) return [`${appDir} does not exist: the packager made no unpacked app`];
   const problems = [];
   for (const file of requiredFilesOf(target)) {
@@ -322,6 +331,11 @@ export function checkLayout(appDir, { version, target = BUILT.target, arch = BUI
   if (target === 'linux') problems.push(...linuxLinkProblems(appDir, key));
   else for (const link of findLinks(appDir)) problems.push(`${path.relative(appDir, link)} is a symbolic link or junction: the app holds copies only`);
   if (modes) problems.push(...programProblems(appDir));
+  // Every entry of the unpacked Linux app, the packager's own files and Electron's included, is closed to the group and to others: nothing here clears a bit, so a build that finds one says which.
+  if (modes && target === 'linux') {
+    const describe = (rel, mode) => `${rel === '' ? "the app's own folder" : rel} is writable by its group or by others (mode ${mode}): the Linux app holds no such entry`;
+    problems.push(...writableSentences(appDir, writable(appDir), describe, (count) => `and ${count} more entries are writable by their group or by others`));
+  }
   return problems;
 }
 
@@ -579,7 +593,7 @@ function versionAndKeyProblems({ folder, version, key, where }) {
  * its tools folder is for `linux-<arch>` and no other; its Node is an ELF program of the architecture; every bundled tool has its marker and its programs; the links pass the build folder's rule;
  * the programs kept their execute bits (`access`: the test seam for the bit). Nothing in the folder is run.
  */
-export function fromFolderProblems({ folder, version, arch, manifest = loadManifest(), out = SERVER_BUILD_DIR, access }) {
+export function fromFolderProblems({ folder, version, arch, manifest = loadManifest(), out = SERVER_BUILD_DIR, access, writable = findGroupOtherWritable }) {
   const where = `--from ${folder}`;
   const stats = statOf(folder);
   if (stats === undefined) return [`${where} does not exist`];
@@ -593,6 +607,7 @@ export function fromFolderProblems({ folder, version, arch, manifest = loadManif
     ...nodeProblems(folder, arch, where, access),
     ...shipped.flatMap((entry) => toolProblems(folder, key, entry, where, access)),
     ...linkProblems(folder, key, where),
+    ...writableSentences(folder, writable(folder), (rel, mode) => `${where}: ${rel === '' ? 'the folder itself' : rel} is writable by its group or by others (mode ${mode})`, (count) => `${where}: and ${count} more entries are writable by their group or by others`),
   ];
 }
 
