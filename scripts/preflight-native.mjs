@@ -50,8 +50,8 @@ import { buildApp, findFetchedNode } from './build-app.mjs';
 import { runner } from './run.mjs';
 import { execBounded } from './bounds.mjs';
 import { missingToolsMessage, NATIVE_TOOLS } from './smoke-options.mjs';
-import { modulesWord, nativeModuleProblems } from './native-modules.mjs';
-import { loadManifest, nodeProgramOf, platformKey } from './tools-manifest.mjs';
+import { proveNativeModules } from './native-modules.mjs';
+import { loadManifest, nodeProgramOf } from './tools-manifest.mjs';
 import { descendants, endTree, lockPidOf, parseWindowsListing, systemTool, WINDOWS_LISTING } from './start.mjs';
 
 // The listing, the parent test and the tree are start.mjs's (that file is copied alone and cannot import them); the harness and its tests use them from here.
@@ -370,19 +370,6 @@ export async function proveOwnNode({ run, node, workerMain, version }) {
   if (answer.node !== `v${version}`) throw new Error(`the build folder's own Node ${node} is Node ${answer.node}, not the ${version} the manifest pins`);
   if (answer.one !== 1) throw new Error(`the build folder's own Node ${node} loaded better-sqlite3, which answered ${answer.one} to SELECT 1`);
   return `the build folder's own Node ${answer.node} (ABI ${answer.abi}) opened an in-memory SQLite database through better-sqlite3 from ${workerMain}`;
-}
-
-/**
- * The folder that is about to be run under its own Node (the app's way) must be one whose native modules load on a PC that has nothing but Windows: this PC has
- * Microsoft's Visual C++ runtime, so a web whose password module needs it answers here and nowhere else (Jenkins build 22: the web never answered there). The modules are
- * read with the build's own reader (scripts/native-modules.mjs) and, when one cannot load, the run stops with the build's sentence instead of starting a web that
- * cannot answer. Only on Windows and only with the folder's own Node; `check` is the reader (the tests' seam). Resolves with a line, or undefined when nothing was read.
- */
-export async function proveNativeModules({ platform, arch, withNode, appDir, root, manifest, env, check = nativeModuleProblems }) {
-  if (platform !== 'win32' || !withNode) return undefined;
-  const { modules, problems } = await check({ appDir, root, manifest, key: platformKey(platform, arch), env });
-  if (problems.length > 0) throw new Error(`the build folder's native modules would not load on a PC that has nothing but Windows, so the web would never answer:\n  - ${problems.join('\n  - ')}`);
-  return `the ${modulesWord(modules)} of the build folder meet their imports: a PC with nothing but Windows loads them`;
 }
 
 /** The rclone config of the run: one remote named `local` of the local file system, which needs no network and no profile. */
@@ -786,8 +773,7 @@ export async function main() {
       const cards = await exitCode(process.execPath, [path.join(ROOT, 'scripts', 'make-fixture-cards.mjs')]);
       if (cards !== 0) throw new Error(`make-fixture-cards exited ${cards}`);
       await buildApp({ root: ROOT, out: appDir, platform, withNode: choice.withNode });
-      const modulesLine = await proveNativeModules({ platform, arch: process.arch, withNode: choice.withNode, appDir, root: ROOT, manifest: loadManifest(), env: process.env });
-      if (modulesLine !== undefined) console.log(`preflight:native: ${modulesLine}`);
+      await proveNativeModules({ platform, arch: process.arch, withNode: choice.withNode, appDir, root: ROOT, manifest: loadManifest(), env: process.env, log: (line) => console.log(`preflight:native: ${line}`) });
       if (choice.withNode) console.log(`preflight:native: ${await proveOwnNode({ run: execText, node: choice.node, workerMain: path.join(appDir, 'worker', 'dist', 'main.mjs'), version: choice.version })}`);
       const jpeg = await proveHeifChild({
         run: execText,

@@ -21,7 +21,7 @@ import { copyFile as realCopyFile, readdir, readFile, rm, stat } from 'node:fs/p
 import path from 'node:path';
 import { addonNeeds, fixSentence } from './pe-needs.mjs';
 import { recordedOf, sourceOf } from './tools-borrow.mjs';
-import { fetchedToolsDir, MARKER, toolsOf } from './tools-manifest.mjs';
+import { fetchedToolsDir, MARKER, platformKey, toolsOf } from './tools-manifest.mjs';
 
 /** What a refusal says of a version that no package.json of the module's own package gives. */
 const UNKNOWN_VERSION = "unknown: no package.json of the module's own package";
@@ -321,3 +321,18 @@ export async function nativeModuleProblems(options) {
 
 /** The word for how many modules were read, for a line. */
 export const modulesWord = (n) => `${n} native ${plural(n, 'module', 'modules')}`;
+
+/**
+ * The folder that is about to be run under its own Node (the app's way) must be one whose native modules load on a PC that has nothing but Windows: this PC has
+ * Microsoft's Visual C++ runtime, so a web whose password module needs it answers here and nowhere else (Jenkins build 22: the web never answered there). The modules are
+ * read with the build's own reader and, when one cannot load, the run stops with the build's sentences instead of starting a web that cannot answer. Only on Windows and
+ * only with the folder's own Node. `log` is told the line that says all met their imports (also resolved); `check` is the reader (the tests' seam).
+ */
+export async function proveNativeModules({ platform, arch, withNode, appDir, root, manifest, env, log = () => undefined, check = nativeModuleProblems }) {
+  if (platform !== 'win32' || !withNode) return undefined;
+  const { modules, problems } = await check({ appDir, root, manifest, key: platformKey(platform, arch), env });
+  if (problems.length > 0) throw new Error(`the build folder's native modules would not load on a PC that has nothing but Windows, so the web would never answer:\n  - ${problems.join('\n  - ')}`);
+  const line = `the native modules of the build folder meet their imports (${modulesWord(modules)} read): a PC with nothing but Windows loads them`;
+  log(line);
+  return line;
+}

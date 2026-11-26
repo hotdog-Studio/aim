@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { lockedPackages } from './build-app.mjs';
-import { findNativeModules, modulesWord, nativeModuleProblems, nativeModules, runtimeFilesOf, unmetSentence } from './native-modules.mjs';
+import { findNativeModules, modulesWord, nativeModuleProblems, nativeModules, proveNativeModules, runtimeFilesOf, unmetSentence } from './native-modules.mjs';
 import { peBytes } from './test-pe.mjs';
 import { loadManifest, MARKER } from './tools-manifest.mjs';
 
@@ -464,5 +464,64 @@ describe("the source of a runtime file is checked as the fetch's own last pass c
     const second = await run();
     assert.match(second.cannot[0], /hugin\/vcruntime140\.dll is not a PE image, not x64: refused/);
     assert.deepEqual(readdirSync(beside()), ['argon2.win32-x64-msvc.node']);
+  });
+});
+
+describe("proveNativeModules: the folder's own Node starts a web that can answer (Jenkins build 22)", () => {
+  const sentence = 'web/node_modules/@node-rs/argon2-win32-x64-msvc/argon2.win32-x64-msvc.node needs VCRUNTIME140.dll, VCRUNTIME140_1.dll, which are neither beside it nor among Windows\' own DLLs: on a PC that does not have them the module cannot be loaded, so AIM\'s web would not answer and the app would show its failure page. To have them: run corepack pnpm tools:fetch.';
+  const input = (over = {}) => ({ platform: 'win32', arch: 'x64', withNode: true, appDir: 'C:\\aim', root: 'C:\\repo', manifest: {}, env: {}, ...over });
+
+  it('on Windows, under the folder\'s own Node, fails with the sentence of the build instead of starting a web that cannot answer', async () => {
+    const seen = [];
+    const check = async (options) => (seen.push(options), { modules: 2, problems: [sentence] });
+    await assert.rejects(proveNativeModules({ ...input(), check }), (error) => {
+      assert.equal(error.message, `the build folder's native modules would not load on a PC that has nothing but Windows, so the web would never answer:\n  - ${sentence}`);
+      return true;
+    });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].appDir, 'C:\\aim');
+    assert.equal(seen[0].key, 'win32-x64');
+  });
+
+  it('says how many modules it read when they all meet their imports', async () => {
+    const check = async () => ({ modules: 6, problems: [] });
+    assert.equal(await proveNativeModules({ ...input(), check }), "the native modules of the build folder meet their imports (6 native modules read): a PC with nothing but Windows loads them");
+  });
+
+  it('reads nothing without the folder\'s own Node, or off Windows (the folder is then run by this machine\'s Node, or is no PE)', async () => {
+    const check = async () => { throw new Error('read'); };
+    assert.equal(await proveNativeModules({ ...input({ withNode: false }), check }), undefined);
+    assert.equal(await proveNativeModules({ ...input({ platform: 'linux' }), check }), undefined);
+  });
+});
+
+describe('what native-modules.mjs imports (it is reached from the native smoke, which runs without the desktop app\'s sources)', () => {
+  const SCRIPTS = import.meta.dirname;
+  const relativeImports = (file) => [...readFileSync(file, 'utf8').matchAll(/\bfrom '(\.[^']*)'/g)].map((m) => path.resolve(path.dirname(file), m[1]));
+
+  it('imports nothing, directly or through the scripts it imports, from apps/desktop', () => {
+    const seen = new Set();
+    const queue = [path.join(SCRIPTS, 'native-modules.mjs')];
+    while (queue.length > 0) {
+      const file = queue.pop();
+      if (seen.has(file)) continue;
+      seen.add(file);
+      for (const resolved of relativeImports(file)) {
+        assert.equal(resolved.split(path.sep).join('/').includes('/apps/desktop/'), false, `${path.basename(file)} imports ${path.relative(SCRIPTS, resolved)}: the desktop app's sources`);
+        if (resolved.endsWith('.mjs')) queue.push(resolved);
+      }
+    }
+    assert.ok(seen.has(path.join(SCRIPTS, 'pe-needs.mjs')) && seen.has(path.join(SCRIPTS, 'tools-borrow.mjs')), 'the walk read the import lines');
+  });
+});
+
+describe('proveNativeModules tells the line it resolves with', () => {
+  it('to the log it is given, when every module meets its imports, and to none when it reads nothing', async () => {
+    const told = [];
+    const line = await proveNativeModules({ platform: 'win32', arch: 'x64', withNode: true, appDir: 'a', root: 'r', manifest: {}, env: {}, log: (l) => told.push(l), check: async () => ({ modules: 1, problems: [] }) });
+    assert.deepEqual(told, [line]);
+    assert.equal(line, 'the native modules of the build folder meet their imports (1 native module read): a PC with nothing but Windows loads them');
+    await proveNativeModules({ platform: 'linux', arch: 'x64', withNode: true, appDir: 'a', root: 'r', manifest: {}, env: {}, log: (l) => told.push(l) });
+    assert.equal(told.length, 1);
   });
 });
