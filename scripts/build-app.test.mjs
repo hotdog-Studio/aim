@@ -1532,6 +1532,33 @@ describe('the write bits of the group and of others in a Linux build folder', ()
     assert.ok(!found.some((e) => e.path.endsWith('link-out')));
   });
 
+  it('a link to a FOLDER is neither followed nor changed: the folder it points to (outside the tree) and what is in it keep their modes, and nothing under the link is listed or cleared', { skip: NOT_LINUX }, () => {
+    const { tree } = madeTree();
+    const aside = path.join(dir, 'aside');
+    put(path.join(aside, 'inner.txt'));
+    chmodSync(path.join(aside, 'inner.txt'), 0o666);
+    chmodSync(aside, 0o777);
+    symlinkSync(aside, path.join(tree, 'link-dir'));
+    assert.ok(!findGroupOtherWritable(tree).some((e) => e.path.includes('link-dir') || e.path.includes('aside')));
+    clearGroupOtherWrite(tree);
+    assert.deepEqual([modeOf(aside), modeOf(path.join(aside, 'inner.txt'))], [0o777, 0o666]);
+    assert.equal(readlinkSync(path.join(tree, 'link-dir')), aside);
+  });
+
+  it('a set-uid file, a set-gid file and a sticky folder keep those bits: only the two write bits go', { skip: NOT_LINUX }, () => {
+    const tree = path.join(dir, 'bits');
+    put(path.join(tree, 'suid'));
+    put(path.join(tree, 'sgid'));
+    mkdirSync(path.join(tree, 'sticky'), { recursive: true });
+    chmodSync(path.join(tree, 'suid'), 0o4775);
+    chmodSync(path.join(tree, 'sgid'), 0o2775);
+    chmodSync(path.join(tree, 'sticky'), 0o1777);
+    assert.deepEqual([modeOf(path.join(tree, 'suid')), modeOf(path.join(tree, 'sgid')), modeOf(path.join(tree, 'sticky'))], [0o4775, 0o2775, 0o1777]);
+    assert.equal(clearGroupOtherWrite(tree), 3);
+    assert.deepEqual([modeOf(path.join(tree, 'suid')), modeOf(path.join(tree, 'sgid')), modeOf(path.join(tree, 'sticky'))], [0o4755, 0o2755, 0o1755]);
+    assert.deepEqual(findGroupOtherWritable(tree), []);
+  });
+
   it('are asked about by a fake file system on every machine: the walk uses lstat and the clear changes only what the mask says (links skipped)', () => {
     const entries = new Map([
       ['/f', { mode: 0o40775, kind: 'dir' }], ['/f/a', { mode: 0o100664, kind: 'file' }], ['/f/b', { mode: 0o100644, kind: 'file' }], ['/f/l', { mode: 0o120777, kind: 'link' }],

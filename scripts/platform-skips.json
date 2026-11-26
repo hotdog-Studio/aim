@@ -671,6 +671,18 @@
       "title": "copies a server folder with the modes it has (an execute bit stays, a read-only file stays read-only, nothing is widened or cleared)",
       "group": "posix-fs",
       "cases": 1
+    },
+    {
+      "file": "scripts/build-app.test.mjs",
+      "title": "a link to a FOLDER is neither followed nor changed: the folder it points to (outside the tree) and what is in it keep their modes, and nothing under the link is listed or cleared",
+      "group": "posix-fs",
+      "cases": 1
+    },
+    {
+      "file": "scripts/build-app.test.mjs",
+      "title": "a set-uid file, a set-gid file and a sticky folder keep those bits: only the two write bits go",
+      "group": "posix-fs",
+      "cases": 1
     }
   ]
 }
