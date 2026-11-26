@@ -13,6 +13,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { LINUX_ICON_FOLDER } from './linux-icons.mjs';
+import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName } from './packager-pins.mjs';
 
 const APP = import.meta.dirname;
 const ROOT = path.join(APP, '..', '..');
@@ -23,18 +24,11 @@ export const APP_ID = 'io.github.hotdog-studio.aim';
 export const PRODUCT_NAME = 'AIM';
 /** The publisher: a person (the exe's company name and the uninstall entry's publisher come from the app's package.json `author`), no company. */
 export const PUBLISHER = 'Thomas Southcott';
-/** Electron's version, pinned: the installed package's own (a test compares them). The packager would otherwise read it from node_modules. */
-export const ELECTRON_VERSION = '45.3.4';
-/** Electron's zip for a platform and architecture, as the packager names it (Node's platform name, `win32` or `linux`). */
-export const electronZipName = (platform, arch) => `electron-v${ELECTRON_VERSION}-${platform}-${arch}.zip`;
-/** Electron's zip for Windows x64, and its SHA-256 below. */
+// Electron's version (the installed package's own: a test compares them; the packager would otherwise read it from node_modules), its zips' names and their SHA-256 are pinned in
+// apps/desktop/packager-pins.mjs, which the build and the lane image's fetcher read too; they are exported from here as they always were.
+export { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName };
+/** Electron's zip for Windows x64, and its SHA-256 in ELECTRON_CHECKSUMS. */
 export const ELECTRON_ZIP = electronZipName('win32', 'x64');
-/** The SHA-256 of each zip the packager downloads for a target: Windows x64, Linux x64 and Linux arm64 (the release's own, equal to `checksums.json` of the installed electron package; a test compares them). */
-export const ELECTRON_CHECKSUMS = {
-  [ELECTRON_ZIP]: 'b177908b5c48dad990612d7861fc8f03f8c06be0ca3351383a83cc11dd8e9144',
-  [electronZipName('linux', 'x64')]: '696689916f56fc12dd3085527351751ff0845c37eda45df420fc0d7aecc841f3',
-  [electronZipName('linux', 'arm64')]: '619d0431bc7653acb10af4f803538322b8665926daf0938b87e6139ffb004b9d',
-};
 
 // The Debian package's facts (design 6.10): exported so that what reads a built package back compares with these and not with a second copy.
 /** The package's name: the file is `aim_<version>_<arch>.deb`, the control file's Package is this. */

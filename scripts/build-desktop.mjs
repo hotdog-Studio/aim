@@ -30,7 +30,8 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { loadSharp, renderIcons } from './app-icons.mjs';
-import { DEB_ARTIFACT_NAME, ELECTRON_CHECKSUMS, ELECTRON_VERSION, LINUX_EXECUTABLE, electronZipName } from '../apps/desktop/electron-builder.config.mjs';
+import { DEB_ARTIFACT_NAME, LINUX_EXECUTABLE } from '../apps/desktop/electron-builder.config.mjs';
+import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, LINUX_ARCHIVES, electronZipName } from '../apps/desktop/packager-pins.mjs';
 import { assertSafeOut, buildApp, findFetchedNode, findFetchedTools, findForbiddenLinks, findLinks, realRun, versionOf } from './build-app.mjs';
 import { fileSource, parseElf } from './elf-needs.mjs';
 import { modulesWord, nativeModuleProblems } from './native-modules.mjs';
@@ -348,22 +349,9 @@ export const BUILDER_ARCHIVES = [
   { label: 'NSIS resources', release: 'nsis-resources-3.4.1', file: 'nsis-resources-3.4.1.7z', sha256: '593a9a92ef958321293ac6a2ee61e64bf1bd543142a5bd6b3d310709cc924103', env: 'ELECTRON_BUILDER_NSIS_RESOURCES_DIR', type: 'directory' },
 ];
 
-/**
- * The archives the packager fetches for a .deb, by the architecture of the HOST it runs on (it picks them by `process.arch`, whatever the package's own architecture is): the 7-Zip that
- * unpacks the .7z toolset, and fpm itself (a .7z with its own Ruby) from release `fpm@2.1.4`. Same shape and same place in the cache as BUILDER_ARCHIVES; a test compares each hash with the
- * packager's source. The 7-Zip one has a variable that names a local copy; fpm has none that is judged here: `CUSTOM_FPM_PATH` and `USE_SYSTEM_FPM=true` replace the tool, and a package
- * build refuses them without `--fetch` (see `redirectingVariables`). `--dir` needs none of them.
- */
-export const LINUX_ARCHIVES = {
-  x64: [
-    { label: '7-Zip', release: '7zip@1.0.0', file: '7zip-linux-x64.tar.gz', sha256: 'd151bb44b2a9d9bfc52813ce4cac042916394a0ab8a56bd5d221a5dc9ef8d5d7', env: 'ELECTRON_BUILDER_7ZIP_PATH', type: 'file' },
-    { label: 'fpm', release: 'fpm@2.1.4', file: 'fpm-1.17.0-ruby-3.4.3-linux-amd64.7z', sha256: '44b0ec6025c14ec137f56180e62675c0eae36233cdce53d0953d9c73ced8989f' },
-  ],
-  arm64: [
-    { label: '7-Zip', release: '7zip@1.0.0', file: '7zip-linux-arm64.tar.gz', sha256: '5aff5034206b78f8261249ceb922b5c7e04c9bdb733784d8f5b6df9732cf1f79', env: 'ELECTRON_BUILDER_7ZIP_PATH', type: 'file' },
-    { label: 'fpm', release: 'fpm@2.1.4', file: 'fpm-1.17.0-ruby-3.4.3-linux-arm64v8.7z', sha256: '338b50cfa7f12d745a997d1a3d000bcd0410008050fa7d8c4476a78a61c0564e' },
-  ],
-};
+// The .deb's archives (7-Zip and fpm, by the host's architecture) are pinned in apps/desktop/packager-pins.mjs, with the fetcher of the lane image that reads them too; `--fetch` aside, this script only checks that
+// the packager's cache holds them. Same shape as BUILDER_ARCHIVES; exported from here as they always were.
+export { LINUX_ARCHIVES };
 
 /**
  * The variables that send the packager's builder programs to another release folder or URL, where this check cannot know the cache's place. The four custom-folder names count
