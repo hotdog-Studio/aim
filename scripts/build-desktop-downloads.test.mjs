@@ -501,10 +501,11 @@ describe('the files and hashes it expects are the packager\'s and Electron\'s ow
   const libDir = path.dirname(createRequire(createRequire(path.join(APP, 'package.json')).resolve('electron-builder/package.json')).resolve('app-builder-lib/package.json'));
   const source = (...parts) => readFileSync(path.join(libDir, 'out', ...parts), 'utf8');
 
-  it('pins Electron\'s zip to the hash in the installed Electron package (the finding\'s table), in the configuration the packager reads', () => {
+  it('pins Electron\'s zips (Windows x64, Linux x64, Linux arm64) to the hashes in the installed Electron package (the finding\'s table), in the configuration the packager reads', () => {
     const published = JSON.parse(readFileSync(createRequire(path.join(APP, 'package.json')).resolve('electron/checksums.json'), 'utf8'));
     assert.equal(published['electron-v45.3.4-win32-x64.zip'], 'b177908b5c48dad990612d7861fc8f03f8c06be0ca3351383a83cc11dd8e9144');
-    assert.deepEqual(config.ELECTRON_CHECKSUMS, { 'electron-v45.3.4-win32-x64.zip': published['electron-v45.3.4-win32-x64.zip'] });
+    const names = ['electron-v45.3.4-win32-x64.zip', 'electron-v45.3.4-linux-x64.zip', 'electron-v45.3.4-linux-arm64.zip'];
+    assert.deepEqual(config.ELECTRON_CHECKSUMS, Object.fromEntries(names.map((name) => [name, published[name]])));
     assert.deepEqual(config.createConfig({ version: '1.0.0' }).electronDownload, { checksums: config.ELECTRON_CHECKSUMS });
   });
 
