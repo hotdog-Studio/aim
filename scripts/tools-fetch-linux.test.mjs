@@ -395,13 +395,21 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     assert.deepEqual(marker('hugin').programNames, ['nona', 'pto_gen', 'pto_var']);
   });
 
-  it('counts a link as a name and a folder as none (a junction stands for a link on every machine)', async () => {
+  it('counts a file as a name and a folder as none, and a link as what it points at (a junction stands for a link on every machine)', async () => {
     const stage = path.join(root, 'names');
     mkdirSync(path.join(stage, 'usr', 'bin', 'a-folder'), { recursive: true });
-    mkdirSync(path.join(stage, 'elsewhere'));
+    mkdirSync(path.join(stage, 'usr', 'sbin'));
+    mkdirSync(path.join(root, 'outside'));
     writeFileSync(path.join(stage, 'usr', 'bin', 'a-file'), 'x');
-    symlinkSync(path.join(stage, 'elsewhere'), path.join(stage, 'usr', 'bin', 'a-link'), 'junction');
-    assert.deepEqual(await setProgramNames(stage, ['usr/bin', 'bin', '.']), [['usr/bin', ['a-file', 'a-link']], ['bin', []], ['.', []]]);
+    // links of a merged /usr: a folder inside the tool's folder is not a program, however the link is spelled (one link, a link to a link, a link to the tool's own folder)
+    symlinkSync(path.join(stage, 'usr', 'sbin'), path.join(stage, 'usr', 'bin', 'to-a-folder'), 'junction');
+    symlinkSync(path.join(stage, 'usr', 'bin', 'to-a-folder'), path.join(stage, 'usr', 'bin', 'to-a-link-to-a-folder'), 'junction');
+    symlinkSync(stage, path.join(stage, 'usr', 'bin', 'to-the-tool'), 'junction');
+    // a link that leaves the tool's folder is not followed, and one that cannot be read is not judged a folder: both stay names
+    symlinkSync(path.join(root, 'outside'), path.join(stage, 'usr', 'bin', 'to-outside'), 'junction');
+    symlinkSync(path.join(root, 'nothing-here'), path.join(stage, 'usr', 'bin', 'to-nothing'), 'junction');
+    assert.deepEqual(await setProgramNames(stage, ['usr/bin', 'bin', '.']), [['usr/bin', ['a-file', 'to-nothing', 'to-outside']], ['bin', []], ['.', []]]);
+    assert.deepEqual(await setProgramNames(path.join(root, 'not-there'), ['usr/bin']), [['usr/bin', []]], 'a tool folder that is not there holds no names');
   });
 
   it('refuses the names the lane\'s suites ask for that are not in the worker\'s table (heif-enc, ascmhl, ascmhl-debug) as it refuses the system\'s', async () => {

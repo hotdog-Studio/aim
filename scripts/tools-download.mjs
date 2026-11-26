@@ -35,10 +35,10 @@ const refused = (message) => Object.assign(new Error(message), { refused: true }
 /** A refusal that may pass on another try: the downloader's own time-outs, a connection that ended early, an HTTP 5xx or 429. */
 const transient = (message) => Object.assign(refused(message), { transient: true });
 
-/** The system error codes of a connection that failed on the way (a plain error from the transport carries one of these). */
 /** The system error codes of the machine's own file system (the destination of a download): a fact about this machine, never the network's. */
 const LOCAL_CODES = new Set(['ENOSPC', 'EDQUOT', 'EACCES', 'EPERM', 'EROFS', 'EMFILE', 'ENFILE', 'ENOENT', 'ENOTDIR', 'EISDIR', 'EEXIST', 'EBUSY', 'EIO']);
 
+/** The system error codes of a connection that failed on the way (a plain error from the transport carries one of these). */
 const NETWORK_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'ENETDOWN', 'EHOSTUNREACH', 'ERR_STREAM_PREMATURE_CLOSE']);
 
 /**

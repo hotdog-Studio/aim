@@ -2,7 +2,7 @@
 // hold. The worker's resolver searches a set's program folders (the marker's `run.path`: Debian's `usr/bin`) BEFORE PATH, for any name it is asked: a package that
 // brought a program with the name of another tool's program, or of a system program the worker asks for by name (`mount`, `lsblk`, `gphoto2`), would be run in its place.
 // The fetch refuses such a set after it is unpacked and before anything is put in place.
-import { readdir } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { printable } from './printable.mjs';
 
@@ -15,15 +15,41 @@ export const SYSTEM_PROGRAMS = ['aim-helper', 'blkid', 'blockdev', 'gphoto2', 'i
 const byName = (a, b) => a.localeCompare(b);
 
 /**
+ * Whether the link `at` leads to a folder inside `stageReal` (the real path of the tool's folder): a link of a merged `/usr` (`bin -> usr/bin`) is a folder, not a program. A link that leaves
+ * the tool's folder is not followed (what is outside is not the tool's to say), and one that cannot be read (dangling, a loop, no permission) is not judged a folder either: both stay names,
+ * the safe side.
+ */
+async function linksToFolderInside(at, stageReal) {
+  try {
+    const real = await realpath(at);
+    const from = path.relative(stageReal, real);
+    if (from.startsWith('..') || path.isAbsolute(from)) return false;
+    return (await stat(real)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The names in each of `folders` (relative to `stage`: every folder the worker's resolver searches for the tool, `programPlaces`) as `[[folder, names]]`, each list sorted. Only files and
- * links count as names (a sub-folder named like a program is not a program); a folder that is not there holds none.
+ * links count as names: a sub-folder named like a program is not a program, and neither is a link whose target is a folder inside the tool's folder (judged by what it points at, see
+ * linksToFolderInside); a folder that is not there holds none.
  */
 export async function setProgramNames(stage, folders) {
+  const stageReal = await realpath(stage).catch(() => path.resolve(stage)); // a folder that is not there holds no names, below
   const found = await Promise.all(
     folders.map(async (folder) => {
+      const dir = path.join(stage, ...folder.split('/'));
       try {
-        const entries = await readdir(path.join(stage, ...folder.split('/')), { withFileTypes: true });
-        return [folder, entries.filter((entry) => !entry.isDirectory()).map((entry) => entry.name).toSorted(byName)];
+        const entries = await readdir(dir, { withFileTypes: true });
+        const kept = await Promise.all(
+          entries.map(async (entry) => {
+            if (entry.isDirectory()) return undefined;
+            if (entry.isSymbolicLink() && (await linksToFolderInside(path.join(dir, entry.name), stageReal))) return undefined;
+            return entry.name;
+          }),
+        );
+        return [folder, kept.filter((name) => name !== undefined).toSorted(byName)];
       } catch (e) {
         if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return [folder, []];
         throw e;
