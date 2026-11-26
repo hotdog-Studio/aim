@@ -152,6 +152,16 @@ export const LIMITS = {
  */
 export const earlyQuitLimitMs = (bareQuitMs) => bareQuitMs + LIMITS.quitEarlyExtraMs;
 
+/**
+ * The one line of information that says what the app reported for its home folder and its Pictures folder (the shell's file, `app.paths`; the shell writes its own words, `(the system names none: ...)`,
+ * for a folder the system cannot name). Nothing is judged on it: it is how a console shows whether the system named a Pictures folder for the throw-away profile.
+ */
+export function foldersLine(report) {
+  const said = (name) => report?.app?.paths?.[name] ?? '(not reported)';
+  return `preflight:app: the app says its home folder is ${said('home')} and its Pictures folder is ${said('pictures')}`;
+}
+
+
 /** Names of the five runs. */
 const MAIN = 'main';
 const READ_ONLY = 'read-only';
@@ -643,6 +653,7 @@ export async function runApp(deps) {
     demand('the shell\'s file (the first start)', reportProblems(report, run.expect));
     // What the page tried to do to leave its origin is judged apart: a red there does not stop the checks that follow.
     later('the page\'s attempts to leave its origin', navigationProblems(report));
+    d.log(foldersLine(report));
     const unsigned = await d.anonymousState(run);
     demand('a request without the header or a cookie', unsigned === 401 ? [] : [`GET /api/state: expected 401 (the web answers "signed in" only to the window's header), observed ${unsigned}`]);
     d.log(`preflight:app: the shell's file: the window loaded ${report.page.url} signed in; the bridge has ${report.page.bridge.keys.length} members; ${report.page.tools.filter((t) => t.found).length} tools found inside the app's tools folder; every folder of Electron's inside the throw-away profile; the header rule holds${workerLateNote(report.page)}`);

@@ -15,7 +15,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
 import { ENCODE_LIMIT_MS } from './preflight-native.mjs';
 import {
-  APP_FOLDER, LIMITS, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, launchApp, main, manifestOf, printedOf,
+  APP_FOLDER, LIMITS, foldersLine, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, launchApp, main, manifestOf, printedOf,
   resultOf, runApp, runPaths, stageOf, standinProcess, startApp, startFailureOf, stepFailure,
 } from './preflight-app.mjs';
 
@@ -198,7 +198,7 @@ function shellFile(run, over = {}) {
     format: SMOKE_FORMAT, pid: 100, startedAt: 'x', stage: 'checked',
     app: {
       version: '1.19.0', electron: '45', chrome: '1', node: '24', platform: 'win32', arch: 'x64', packaged: true, execPath: run.exe, resourcesPath: path.join(run.appDir, 'resources'), appPath: 'x',
-      paths: { userData: data, sessionData: data, logs: data, crashDumps: data, temp: run.temp, appData: run.roaming, home: 'C:\\Users\\real' },
+      paths: { userData: data, sessionData: data, logs: data, crashDumps: data, temp: run.temp, appData: run.roaming, home: 'C:\\Users\\real', pictures: 'C:\\Users\\real\\Pictures' },
     },
     loads: ['file:///C:/x/starting.html', `${run.origin}/`],
     shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }],
@@ -1333,5 +1333,32 @@ describe('standinProcess (the leftover run\'s stand-in, run here on this Node)',
     } finally {
       standin.stop();
     }
+  });
+});
+
+describe('foldersLine: what the app says its home and Pictures folders are (information, never judged)', () => {
+  it('names both folders as the app reported them', () => {
+    assert.equal(
+      foldersLine({ app: { paths: { home: String.raw`C:\Users\José Müller`, pictures: String.raw`C:\Users\José Müller\Pictures` } } }),
+      String.raw`preflight:app: the app says its home folder is C:\Users\José Müller and its Pictures folder is C:\Users\José Müller\Pictures`,
+    );
+  });
+
+  it("gives the shell's own words when the system named no Pictures folder, so the console shows whether it did", () => {
+    const none = "(the system names none: Failed to get 'pictures' path)";
+    assert.equal(foldersLine({ app: { paths: { home: String.raw`C:\Users\x`, pictures: none } } }), `preflight:app: the app says its home folder is C:\\Users\\x and its Pictures folder is ${none}`);
+  });
+
+  it('says so when the file has no such fact', () => {
+    const nothing = 'preflight:app: the app says its home folder is (not reported) and its Pictures folder is (not reported)';
+    assert.equal(foldersLine({ app: { paths: {} } }), nothing);
+    assert.equal(foldersLine({}), nothing);
+  });
+
+  it('is printed once, after the first start, and a run that is green still passes', async () => {
+    const { world, logLines } = fakeWorld();
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const lines = logLines.filter((l) => l.startsWith('preflight:app: the app says its home folder is'));
+    assert.deepEqual(lines, ['preflight:app: the app says its home folder is C:\\Users\\real and its Pictures folder is C:\\Users\\real\\Pictures']);
   });
 });
