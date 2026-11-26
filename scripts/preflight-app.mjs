@@ -564,13 +564,19 @@ export async function runApp(deps) {
     return lines.length === 0 ? 'none printed' : `${lines.length} printed, the first ${json(lines[0])}`;
   };
 
-  /** The one more identical launch made right after a bare `--quit` that did not end as required, said for the message; never a reason to stop, whatever it does. */
+  /**
+   * The one more identical launch made right after a bare `--quit` that did not end as required, said for the message ("asked once more: ..."); never a reason to stop, whatever it does. Like the launches of a passing
+   * run it waits until nothing of the first launch still runs (Chromium's helpers keep the profile open for a moment), so what it reports is about the program; if that wait runs out, the text says what was
+   * still running, and the launch is made anyway.
+   */
   async function askedOnceMore(run, extraEnv) {
     try {
+      const quiet = await poll(async () => (await d.leftovers()).length === 0, LIMITS.goneMs);
+      const note = quiet ? '' : ` (${programLines(await d.leftovers()).join(', ')} was still running ${seconds(LIMITS.goneMs)} after the first launch)`;
       const again = await d.launch(run, ['--quit'], LIMITS.quitNothingMs, extraEnv);
-      return `${endOf(again)} after ${again.ms} ms${printedOf(again)}, smoke mode's own line from it: ${smokeSaid(again)}`;
+      return `asked once more${note}: ${endOf(again)} after ${again.ms} ms${printedOf(again)}, smoke mode's own line from it: ${smokeSaid(again)}`;
     } catch (e) {
-      return `could not be made: ${e instanceof Error ? e.message : String(e)}`;
+      return `asked once more: could not be made: ${e instanceof Error ? e.message : String(e)}`;
     }
   }
 
@@ -582,7 +588,7 @@ export async function runApp(deps) {
     if (exitedZero(launch) && launch.output === '') return;
     const said = `${what}, observed ${endOf(launch)} after ${launch.ms} ms${printedOf(launch)}`;
     const lines = `smoke mode's own line from it (the only sign that the program's own code ran): ${smokeSaid(launch)}`;
-    throw new Error(`${said}; ${lines}; asked once more: ${await askedOnceMore(run, extraEnv)}`);
+    throw new Error(`${said}; ${lines}; ${await askedOnceMore(run, extraEnv)}`);
   }
 
   async function requireFirstRun() {
@@ -990,7 +996,13 @@ export function standinProcess(node, port, env) {
 export async function launchApp({ exe, args, cwd, env, limitMs, platform }) {
   const started = Date.now();
   const chunks = [];
-  const child = spawn(exe, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false });
+  let child;
+  try {
+    child = spawn(exe, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false });
+  } catch (spawnError) {
+    // Windows refuses some programs by throwing from the start call (EPERM, EFTYPE, UNKNOWN) instead of reporting it as the child's error: the same outcome.
+    return { timedOut: false, code: null, startFailure: startFailureOf(spawnError, Date.now() - started), ms: Date.now() - started, output: '', smokeLines: [], engineLines: [] };
+  }
   child.stdout.on('data', (c) => chunks.push(c));
   child.stderr.on('data', (c) => chunks.push(c));
   const outcome = await new Promise((resolve) => {
@@ -1006,6 +1018,35 @@ export async function launchApp({ exe, args, cwd, env, limitMs, platform }) {
   });
   if (outcome.timedOut) await endTree(child.pid, { platform, grace: false }).catch(() => undefined);
   return { ...outcome, ms: Date.now() - started, ...splitSmokeOutput(Buffer.concat(chunks).toString('utf8')) };
+}
+
+/**
+ * The start of the app that is not waited for: `{ pid, result }`, `result` undefined until the program ended. Its output goes to `outFile` through a descriptor opened here and kept in `fds` for the clean-up.
+ * A program that could not be started never exited: what the system said is kept as `result.startFailure` (`startFailureOf`), whether the start call threw or the child reported it, no check reads it as an
+ * exit code, and the descriptor is closed and forgotten (a leaked one keeps the file locked).
+ */
+export function startApp({ exe, cwd, env, outFile, fds }) {
+  const out = openSync(outFile, 'a');
+  fds.add(out);
+  const startedAt = Date.now();
+  const failed = (error) => {
+    if (fds.delete(out)) closeSync(out);
+    return { code: null, signal: null, startFailure: startFailureOf(error, Date.now() - startedAt) };
+  };
+  let child;
+  try {
+    child = spawn(exe, [], { cwd, env, stdio: ['ignore', out, out], windowsHide: false });
+  } catch (spawnError) {
+    return { pid: undefined, result: failed(spawnError) };
+  }
+  const proc = { pid: child.pid, result: undefined };
+  child.on('exit', (code, signal) => {
+    proc.result = { code, signal };
+  });
+  child.on('error', (error) => {
+    proc.result = failed(error);
+  });
+  return proc;
 }
 
 /** Wires `runApp` to this machine: the real build, the real app, real processes. */
@@ -1086,19 +1127,8 @@ export async function createWorld({ argv, env = process.env }) {
       return run;
     },
     start(run) {
-      const out = openSync(run.outFile, 'a');
-      outFds.add(out);
-      const startedAt = Date.now();
-      const child = spawn(run.exe, [], { cwd: SMOKE_DIR, env: runEnv(run), stdio: ['ignore', out, out], windowsHide: false });
-      const proc = { pid: child.pid, result: undefined };
-      run.live = child.pid;
-      child.on('exit', (code, signal) => {
-        proc.result = { code, signal };
-      });
-      // A program that could not be started never exited: what the system said is kept, and no check reads it as an exit code.
-      child.on('error', (error) => {
-        proc.result = { code: null, signal: null, startFailure: startFailureOf(error, Date.now() - startedAt) };
-      });
+      const proc = startApp({ exe: run.exe, cwd: SMOKE_DIR, env: runEnv(run), outFile: run.outFile, fds: outFds });
+      run.live = proc.pid;
       return proc;
     },
     report(run) {

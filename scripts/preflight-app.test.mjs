@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
+import { setTimeout as sleepMs } from 'node:timers/promises';
 import { SMOKE_VARIABLE, SMOKE_FORMAT, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
@@ -15,7 +16,7 @@ import { BRIDGE_KEYS } from './app-checks.mjs';
 import { ENCODE_LIMIT_MS } from './preflight-native.mjs';
 import {
   APP_FOLDER, LIMITS, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, launchApp, main, manifestOf, printedOf,
-  resultOf, runApp, runPaths, stageOf, standinProcess, startFailureOf, stepFailure,
+  resultOf, runApp, runPaths, stageOf, standinProcess, startApp, startFailureOf, stepFailure,
 } from './preflight-app.mjs';
 
 const { fetch } = globalThis;
@@ -1054,6 +1055,103 @@ describe('a program that could not be started', () => {
     const failed = logLines.find((l) => l.includes('FAILED at'));
     assert.ok(failed.includes(`first start: the app ended while starting: expected it to run, observed ${SAID}`), failed);
     assert.ok(!failed.includes('"code":null'), 'the raw record is not shown');
+  });
+});
+
+describe('a start that the system refuses at once (the start call throws on Windows: a zero-byte program is EFTYPE) is a start failure too', () => {
+  const folders = [];
+  afterEach(() => {
+    for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
+  });
+  /** A program the system refuses to start: zero bytes (Windows throws EFTYPE from the start call; elsewhere the refusal comes as the child's error, EACCES). */
+  function refused() {
+    const folder = mkdtempSync(path.join(tmpdir(), 'aim-refused-'));
+    folders.push(folder);
+    const exe = path.join(folder, 'AIM.exe');
+    writeFileSync(exe, '');
+    return { folder, exe };
+  }
+  const CODE = /^(EFTYPE|EACCES|EPERM|UNKNOWN)$/;
+  /** Waits for an event (the child's error) to give the process its result: a poll of at most five seconds, not a proof by elapsed time. */
+  async function resultOf5s(proc) {
+    for (let waited = 0; proc.result === undefined && waited < 200; waited += 1) await sleepMs(25); // NOSONAR S9382: a poll for an event
+  }
+  const env = { SystemRoot: SYSTEM_ROOT };
+
+  it('launchApp: the outcome carries what the system said, the same record the error event gives, and is not rejected', async () => {
+    const { folder, exe } = refused();
+    const outcome = await launchApp({ exe, args: ['--quit'], cwd: folder, env, limitMs: 20_000, platform: 'win32' });
+    assert.match(outcome.startFailure?.code, CODE);
+    assert.equal(typeof outcome.startFailure.message, 'string');
+    assert.ok(Number.isInteger(outcome.startFailure.afterMs) && outcome.startFailure.afterMs >= 0);
+    assert.deepEqual([outcome.timedOut, outcome.code, outcome.output, outcome.smokeLines, outcome.engineLines], [false, null, '', [], []]);
+    assert.ok(Number.isInteger(outcome.ms));
+    assert.match(endOf(outcome), /^could not be started \((EFTYPE|EACCES|EPERM|UNKNOWN): /);
+  });
+
+  it('startApp: the result carries the failure, and the descriptor it opened for the app\'s output is closed and forgotten (a leaked one would keep the file locked)', async () => {
+    const { folder, exe } = refused();
+    const fds = new Set();
+    const proc = startApp({ exe, cwd: folder, env, outFile: path.join(folder, 'app.out'), fds });
+    await resultOf5s(proc); // the error event of the platforms that report it so
+    assert.match(proc.result?.startFailure?.code, CODE);
+    assert.deepEqual([proc.result.code, proc.result.signal], [null, null]);
+    assert.equal(fds.size, 0);
+    assert.match(resultOf(proc.result), /^could not be started \(/);
+    rmSync(path.join(folder, 'app.out')); // fails on Windows if the descriptor were still open
+  });
+
+  it('startApp: a program that does not exist is the same record (the error event), and its descriptor is closed too', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'aim-refused-'));
+    folders.push(folder);
+    const fds = new Set();
+    const missing = startApp({ exe: path.join(folder, 'none.exe'), cwd: folder, env, outFile: path.join(folder, 'a.out'), fds });
+    await resultOf5s(missing);
+    assert.equal(missing.result?.startFailure?.code, 'ENOENT');
+    assert.equal(fds.size, 0);
+  });
+
+  it('the whole text of a first --quit whose start call threw: what the system said, no smoke-mode line, and the one more identical launch, which is refused the same way', async () => {
+    const { folder, exe } = refused();
+    const { world, calls, logLines } = fakeWorld();
+    world.launch = (run, args, limit, extraEnv) => {
+      calls.push(extraEnv === undefined ? 'launch quit' : 'launch quit hostile');
+      return launchApp({ exe, args, cwd: folder, env, limitMs: limit, platform: 'win32' });
+    };
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
+    assert.match(failed, /^preflight:app: FAILED at --quit with no AIM running: expected exit 0 at once with no output, observed could not be started \((EFTYPE|EACCES|EPERM|UNKNOWN): [^)]*\) after \d+ ms; smoke mode's own line from it \(the only sign that the program's own code ran\): none printed; asked once more: could not be started \((EFTYPE|EACCES|EPERM|UNKNOWN): [^)]*\) after \d+ ms, smoke mode's own line from it: none printed$/);
+    assert.deepEqual(calls.filter((c) => c.startsWith('launch')), ['launch quit', 'launch quit']);
+  });
+});
+
+describe('the second ask waits until nothing of the first launch still runs, as the launches of a passing run do', () => {
+  const unstarted = { code: null, timedOut: false, startFailure: { code: 'EPERM', message: 'spawn EPERM', syscall: 'spawn', afterMs: 5 }, ms: 5, output: '', smokeLines: [] };
+
+  it('waits (the leftovers are looked at again) and says nothing of it when they clear', async () => {
+    const { world, calls, logLines } = fakeWorld({ bareResults: [unstarted, { ms: 9 }] });
+    const leftovers = world.leftovers;
+    let looks = 0;
+    world.leftovers = () => {
+      looks += 1;
+      calls.push('leftovers');
+      return looks <= 2 ? Promise.resolve([{ pid: 4242, name: 'AIM.exe', path: 'AIM.exe' }]) : leftovers();
+    };
+    assert.equal(await runApp(world), 1);
+    const order = calls.filter((c) => c === 'leftovers' || c.startsWith('launch'));
+    assert.deepEqual(order.slice(0, 5), ['launch quit', 'leftovers', 'leftovers', 'leftovers', 'launch quit']);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /; asked once more: exit 0 after 9 ms/);
+    assert.ok(!failed.includes('still running'));
+  });
+
+  it('says so, and still asks, when the programs of the first launch are still running when the wait runs out', async () => {
+    const { world, calls, logLines } = fakeWorld({ bareResults: [unstarted, { ms: 9 }] });
+    world.leftovers = () => Promise.resolve([{ pid: 4242, name: 'AIM.exe', path: 'AIM.exe' }]);
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /; asked once more \(AIM\.exe\(4242\) was still running 20 s after the first launch\): exit 0 after 9 ms/);
+    assert.equal(calls.filter((c) => c.startsWith('launch')).length, 2);
   });
 });
 
