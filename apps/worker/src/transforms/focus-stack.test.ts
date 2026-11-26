@@ -513,6 +513,33 @@ describe('focus-stack transformer', () => {
       });
     });
 
+    it('hands a given alignment bound to both runs, the first and the retry, and the default stays 20 minutes', async () => {
+      tools = async (call) => {
+        if (call.cmd === 'align_image_stack' && alignCalls().length === 1) throw timesOut(call);
+        return fakeTools(call);
+      };
+      const given = createFocusStackTransformer({ ...deps, alignTimeoutMs: 60_000 }).create('fs-1', config());
+      await run(given, await bracket(3));
+      expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([60_000, 60_000]);
+      calls.length = 0;
+      await run(make(), await bracket(3));
+      expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([ALIGN_TIMEOUT_MS, ALIGN_TIMEOUT_MS]);
+      expect(ALIGN_TIMEOUT_MS).toBe(20 * 60 * 1000);
+    });
+
+    it('cuts the first run, whose size-scaled bound is longer than a given alignment bound, at the given one, and says so', async () => {
+      deps.megapixels = async () => 24;
+      tools = async (call) => {
+        if (call.cmd === 'align_image_stack' && alignCalls().length === 1) throw timesOut(call);
+        return fakeTools(call);
+      };
+      expect(firstAlignBoundMs(24, 5)).toBeGreaterThan(60_000);
+      const given = createFocusStackTransformer({ ...deps, alignTimeoutMs: 60_000 }).create('fs-1', config());
+      await run(given, await bracket(5));
+      expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([60_000, 60_000]);
+      expect(ctx.logs.filter((l) => l.includes('is given'))).toEqual(['info: Focus stack: aligning 5 shots of up to 24 MP; the first run is given 60 s']);
+    });
+
     it('reports the first timeout and says the retry timed out too when both run out of time', async () => {
       tools = async (call) => {
         throw timesOut(call);

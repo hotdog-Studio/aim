@@ -102,13 +102,15 @@ export const copyArgs = (src: string, orientation: 'keep' | 1 = 'keep'): string[
 
 // --- The things tests replace ----------------------------------------------------------------------------
 
-/** The things tests replace: a RAW's embedded preview and the exiftool write. */
+/** The things tests replace: a RAW's embedded preview and the exiftool write, and the bound of one `align_image_stack` run. */
 export interface MergeDeps {
   preview(src: string, dest: string): Promise<ExtractedPreview | undefined>;
   /** The worker's exiftool writing `args` to `file`. */
   exiftoolWrite(file: string, args: string[]): Promise<void>;
   /** The size of the picture at `image` in megapixels, or undefined when it cannot be read. */
   megapixels(image: string): Promise<number | undefined>;
+  /** The bound of the retry `align_image_stack` run and the most the first run is given (it is cut at its size-scaled bound when that is shorter); the lane suite hands a short one to a tool that may not end; `ALIGN_TIMEOUT_MS` when not given. */
+  alignTimeoutMs?: number;
 }
 
 const defaultDeps: MergeDeps = {
@@ -332,22 +334,24 @@ async function firstAlignBound(deps: MergeDeps, shots: readonly Shot[]): Promise
  * Runs `align_image_stack` for every transform that aligns (D115, D125, Task 210): the old way first, under a bound scaled to the
  * pictures (`firstAlignBoundMs`, said once in the job log before the run), and, when that run did not succeed (it failed, ran out of
  * its time, or exited 0 with too few pictures; D125 says every alignment is retried like this), once more with `-t 5` under the long
- * bound `ALIGN_TIMEOUT_MS`, on a scratch folder cleared of what the first run left; a line in the job log says the second run is about
+ * bound (`ALIGN_TIMEOUT_MS`, or the bound the dependencies give, which also caps the first run), on a scratch folder cleared of what the first run left; a line in the job log says the second run is about
  * to start, because it may take far longer than the first. A cancel stops the job as it always did and starts no second run; nor does a
  * missing tool. The aligned TIFFs in order, or what the tool said: with both runs unsuccessful that is the first outcome with the
  * retry's after it.
  */
 async function alignShots(spec: FuseSpec, run: FuseRun): Promise<{ aligned: string[] } | { said: string }> {
+  const limit = spec.deps.alignTimeoutMs ?? ALIGN_TIMEOUT_MS;
   const bound = await firstAlignBound(spec.deps, run.shots);
+  const firstMs = Math.min(bound?.ms ?? limit, limit);
   if (bound !== undefined) {
     const { label, unit } = spec.labels;
-    run.ctx.log('info', `${label}: aligning ${run.shots.length} ${unit} of up to ${Number(bound.megapixels.toFixed(1))} MP; the first run is given ${Math.ceil(bound.ms / 1000)} s`);
+    run.ctx.log('info', `${label}: aligning ${run.shots.length} ${unit} of up to ${Number(bound.megapixels.toFixed(1))} MP; the first run is given ${Math.ceil(firstMs / 1000)} s`);
   }
-  const first = await alignOnce(spec, run, false, bound?.ms ?? ALIGN_TIMEOUT_MS);
+  const first = await alignOnce(spec, run, false, firstMs);
   if ('aligned' in first) return first;
   run.ctx.log('info', `${spec.labels.label}: ${first.said}; running the alignment once more with -t 5`);
   await clearAligned(run.scratch);
-  const second = await alignOnce(spec, run, true, ALIGN_TIMEOUT_MS);
+  const second = await alignOnce(spec, run, true, limit);
   if ('aligned' in second) {
     run.ctx.log('info', `${spec.labels.label}: ${first.said}; the alignment was retried with -t 5, which worked`);
     return second;
