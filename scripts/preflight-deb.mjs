@@ -17,7 +17,7 @@
 //
 // `--out=<folder>` copies the built package there (Task 233 archives it). One line per requirement, then a verdict line. What this does not prove is printed at the end and written in docs/testing.md.
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, createWriteStream, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, copyFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, mkdirSync, mkdtempSync, rmSync, statSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import console from 'node:console';
 import path from 'node:path';
@@ -48,6 +48,9 @@ export const DISTROS = [
   { image: 'debian:12', osPattern: /^Debian GNU\/Linux 12 /, dropCapability: true },
   { image: 'ubuntu:24.04', osPattern: /^Ubuntu 24\.04/, dropCapability: false },
 ];
+/** The install test's script, a file of the tested tree. */
+export const INSTALL_SCRIPT = 'scripts/deb-install-test.sh';
+
 /** The folder the package and the test script are put in, inside an install container. */
 const INSTALL_FOLDER = '/tmp/aim-deb';
 
@@ -119,7 +122,7 @@ const lines = (text) => text.split('\n').map((line) => line.trim()).filter((line
  * `{ argv }` (the command whose output is piped in), `{ file }` or `{ text }`. `files` holds the host's file operations (a temporary folder, a copy, a hash, a removal), also a seam.
  * Resolves with `{ ok, lines }`: every line the stage printed (it also hands each to `log` as it goes). Every container made is removed at the end, whatever happened.
  */
-export async function runDebStage({ exec, ensureImage, tree, version, nodeVersion, id, label, out, log, files, limits = LIMITS, clock = () => Date.now() }) {
+export async function runDebStage({ exec, ensureImage, tree, version, nodeVersion, id, label, out, log, files, readTreeFile, limits = LIMITS, clock = () => Date.now() }) {
   const printed = [];
   const say = (line) => {
     printed.push(line);
@@ -160,6 +163,9 @@ export async function runDebStage({ exec, ensureImage, tree, version, nodeVersio
     return { ok: false, lines: printed };
   }
   try {
+    // The install script is a file of the tree under test, like the rest of what the stage tests (read from the tree by `readTreeFile`, as `git show <tree>:<file>`; nothing is mounted): a stage run from one checkout
+    // on another tree does not install that tree's package with this checkout's script.
+    const installScript = readTreeFile(tree, INSTALL_SCRIPT);
     const tag = await ensureImage();
     const { value: arch, took: checked } = await timed(() => docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true }));
     if (arch.output.trim() !== 'amd64') {
@@ -174,7 +180,7 @@ export async function runDebStage({ exec, ensureImage, tree, version, nodeVersio
     const built = await buildAndCheck({ docker, say, requirement, timed, removeNow, names, made, tag, tree, deb, label, limits, files, temp });
     if (built !== undefined) {
       handOut({ say, out, files, built });
-      for (const distro of DISTROS) await installIn({ docker, say, requirement, timed, names, made, distro, label, limits, version, nodeVersion, buildDangling: built.dangling, file: built.file }); // NOSONAR S9382: one container at a time, so the load and the log stay readable
+      for (const distro of DISTROS) await installIn({ docker, say, requirement, timed, installScript, names, made, distro, label, limits, version, nodeVersion, buildDangling: built.dangling, file: built.file }); // NOSONAR S9382: one container at a time, so the load and the log stay readable
     }
   } catch (error) {
     requirement('the stage ran to its end', false, error instanceof Error ? error.message : String(error));
@@ -252,7 +258,7 @@ function handOut({ say, out, files, built }) {
 }
 
 /** One install container: pulled, started with init and the one added capability, given the package and the script, run, judged, and removed. */
-async function installIn({ docker, say, requirement, timed, names, made, distro, label, limits, version, nodeVersion, buildDangling, file }) {
+async function installIn({ docker, say, requirement, timed, installScript, names, made, distro, label, limits, version, nodeVersion, buildDangling, file }) {
   const { image } = distro;
   const name = names.install(image);
   say(`preflight:deb: ${image}: docker pull (bound ${limits.pull / 60} minutes), a fresh container with Docker's own init as process 1; it ${CAPABILITY_NOTE}`);
@@ -266,7 +272,7 @@ async function installIn({ docker, say, requirement, timed, names, made, distro,
   made.push(name);
   if (started.code !== 0) return requirement(`${image}: a fresh container started`, false, started.output.trim());
   const putPackage = await docker(dockerCommands.putPackage(name), { stdin: { file }, timeoutMs: limits.copy * 1000, quiet: true });
-  const putScript = await docker(dockerCommands.putScript(name), { stdin: { text: readFileSync(path.join(import.meta.dirname, 'deb-install-test.sh'), 'utf8') }, timeoutMs: limits.quick * 1000, quiet: true });
+  const putScript = await docker(dockerCommands.putScript(name), { stdin: { text: installScript }, timeoutMs: limits.quick * 1000, quiet: true });
   if (putPackage.code !== 0 || putScript.code !== 0) return requirement(`${image}: the package and the test script were handed over (no mount)`, false, `${putPackage.output.trim()} ${putScript.output.trim()}`);
   const { value: ran, took: ranTook } = await timed(() => docker(dockerCommands.runInstall(name, { version, dropCapability: distro.dropCapability }), { timeoutMs: limits.install * 1000, tail: 0 }));
   say(`preflight:deb: [${image}] the install test ran (took ${ranTook})`);
@@ -377,9 +383,14 @@ function main() {
   };
   removeOnSignal({ proc: process, remove: removeAllSync, exit: (code) => process.exit(code) });
   const tree = workingTree(runSync, ROOT);
+  const readTreeFile = (at, file) => {
+    const shown = runSync('git', ['show', `${at}:${file}`]);
+    if (shown.status !== 0) throw new Error(`git show ${at}:${file} failed: ${shown.stderr || shown.error?.message}`);
+    return shown.stdout;
+  };
   const version = JSON.parse(runSync('git', ['show', `${tree}:package.json`]).stdout).version;
   const nodeVersion = toolsOf(loadManifest(), 'linux-x64').node.version;
-  const stage = runDebStage({ exec: realExec({ start }), ensureImage: () => ensureLaneImage({ runner: { run, runSync }, tree }), tree, version, nodeVersion, id, label: process.env.AIM_GATE_LABEL, out, log: (line) => console.log(line), files: realFiles });
+  const stage = runDebStage({ exec: realExec({ start }), ensureImage: () => ensureLaneImage({ runner: { run, runSync }, tree }), tree, version, nodeVersion, id, label: process.env.AIM_GATE_LABEL, out, log: (line) => console.log(line), files: realFiles, readTreeFile });
   void stage
     .catch((error) => {
       console.error(error instanceof Error ? error.message : String(error));

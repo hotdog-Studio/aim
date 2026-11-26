@@ -101,6 +101,7 @@ const run = (docker, extra = {}) => {
     log: (line) => lines.push(line),
     files,
     clock: steadyClock(),
+    readTreeFile: (tree, file) => `#!/bin/bash\n# ${file} of the tree ${tree}\n`,
     ...extra,
   }).then((result) => ({ ...result, files, logged: lines }));
 };
@@ -140,7 +141,7 @@ describe('the stage, when everything holds', () => {
     assert.equal(out.options.stdoutFile, path.join(path.sep, 'fake', 'temp', DEB));
     assert.deepEqual(out.args, ['exec', `aim-deb-build-${ID}`, 'cat', `/w/dist/desktop/${DEB}`]);
     for (const call of docker.calls.filter((c) => c.kind === 'put-package')) assert.deepEqual(call.options.stdin, { file: path.join(path.sep, 'fake', 'temp', DEB) });
-    for (const call of docker.calls.filter((c) => c.kind === 'put-script')) assert.equal(call.options.stdin.text, readFileSync(path.join(ROOT, 'scripts', 'deb-install-test.sh'), 'utf8'));
+    for (const call of docker.calls.filter((c) => c.kind === 'put-script')) assert.equal(call.options.stdin.text, '#!/bin/bash\n# scripts/deb-install-test.sh of the tree TREE\n', 'the script of the tree under test, not of the checkout that runs the stage');
     // (`docker rm -f -v` has a -v of its own: it removes the container's anonymous volumes.)
     for (const call of docker.calls.filter((c) => c.kind !== 'remove')) for (const flag of ['-v', '--volume', '--mount', '--privileged', '--device', '--pid', '--network', '--net']) assert.ok(!call.args.includes(flag), `${flag} in ${call.args.join(' ')}`);
     for (const call of docker.calls.filter((c) => c.kind === 'remove')) assert.deepEqual(call.args.slice(0, 3), ['rm', '-f', '-v']);
@@ -370,6 +371,25 @@ describe('the stage, when something fails, still removes everything it made', ()
     }
     const good = fakeDocker();
     assert.equal((await run(good, { version: '1.19.8' })).ok, true);
+  });
+
+  it('reads the install script from the tested tree by git (the same tree the package is built from), and a script the tree lacks stops the stage with a sentence and removes what it made', async () => {
+    const asked = [];
+    const docker = fakeDocker();
+    const result = await run(docker, { readTreeFile: (tree, file) => { asked.push([tree, file]); return 'text'; } });
+    assert.equal(result.ok, true);
+    assert.deepEqual(asked, [['TREE', 'scripts/deb-install-test.sh']]);
+    const lacking = fakeDocker();
+    const failed = await run(lacking, { readTreeFile: () => { throw new Error('git show TREE:scripts/deb-install-test.sh failed: fatal: path does not exist'); } });
+    assert.equal(failed.ok, false);
+    assert.deepEqual(lacking.kinds().filter((kind) => kind !== 'remove'), []);
+    assert.match(failed.lines.join('\n'), /FAIL {2}the stage ran to its end: git show TREE:scripts\/deb-install-test\.sh failed/);
+  });
+
+  it('does not read the install script from the checkout that runs it: the stage\'s source has no read of deb-install-test.sh from its own folder', () => {
+    const text = readFileSync(path.join(ROOT, 'scripts', 'preflight-deb.mjs'), 'utf8');
+    assert.ok(!/readFileSync\([^)]*deb-install-test/.test(text));
+    assert.match(text, /const readTreeFile = \(at, file\) => \{\n {4}const shown = runSync\('git', \['show', `\$\{at\}:\$\{file\}`\]\);/);
   });
 
   it('a lane image that is not for x64 is said and the stage is SKIPPED, not passed: it builds nothing, its verdict line says skipped and why, and its exit code is its own (the arm64 package is made on the x64 machine from the arm64 machine\'s folder: Task 233)', async () => {
