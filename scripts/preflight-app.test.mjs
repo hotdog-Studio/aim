@@ -14,8 +14,8 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
 import { ENCODE_LIMIT_MS } from './preflight-native.mjs';
 import {
-  APP_FOLDER, LIMITS, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, main, manifestOf, printedOf, runApp,
-  runPaths, stageOf, standinProcess, stepFailure,
+  APP_FOLDER, LIMITS, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, launchApp, main, manifestOf, printedOf,
+  resultOf, runApp, runPaths, stageOf, standinProcess, startFailureOf, stepFailure,
 } from './preflight-app.mjs';
 
 const { fetch } = globalThis;
@@ -366,6 +366,7 @@ ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
         took = bareQuits === 1 ? (fail.coldMs ?? fail.bareMs ?? 12) : (fail.bareMs ?? 12);
       }
       else if (what === 'quit' && run.name === 'impostor') took = fail.impostorQuitMs ?? 12;
+      const bareAt = bareQuits;
       if (what === 'quit' && live?.proc.result === undefined && procs.some((p) => p.pid >= 100)) {
         remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
         live.proc.result = { code: fail.exitCode ?? 0, signal: null };
@@ -378,7 +379,9 @@ ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
           settle();
         }
         const timedOut = took > limit;
-        return { code: timedOut ? null : (fail[`launch ${what}`] ?? 0), ms: Math.min(took, limit), output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : says, engineLines: fail.engineLines ?? [], timedOut };
+        const outcome = { code: timedOut ? null : (fail[`launch ${what}`] ?? 0), ms: Math.min(took, limit), output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : says, engineLines: fail.engineLines ?? [], timedOut };
+        // `bareResults[n]`: what the n-th bare `--quit` of the run (nothing running) really came to, over the above (the first is the cold launch, the second the hostile one, a third the one asked once more).
+        return what === 'quit' && !hadApp ? { ...outcome, ...(fail.bareResults ?? [])[bareAt - 1] } : outcome;
       });
     },
     runSmoke: () => { calls.push('smoke'); return Promise.resolve(fail.smoke ?? 0); },
@@ -974,6 +977,176 @@ describe('runApp', () => {
 
   it('keeps every bound of the run in one table, each a positive number of milliseconds', () => {
     for (const [name, value] of Object.entries(LIMITS)) assert.ok(Number.isInteger(value) && value > 0, `${name}: ${value}`);
+  });
+});
+
+// ── A program that could not be started, and the bare --quit that does not end as required ──────────────────────────────────────
+
+describe('a program that could not be started', () => {
+  const failure = { code: 'EPERM', message: String.raw`spawn C:\app\AIM.exe EPERM`, syscall: String.raw`spawn C:\app\AIM.exe`, afterMs: 43_401 };
+  const unstarted = { code: null, timedOut: false, startFailure: failure, ms: 43_401, output: '', smokeLines: [], engineLines: [] };
+  const SAID = String.raw`could not be started (EPERM: spawn C:\app\AIM.exe EPERM)`;
+
+  it('keeps the code, the message, the system call and how long after the start call it came, and says it is neither an exit nor no exit', () => {
+    const error = Object.assign(new Error(String.raw`spawn C:\app\AIM.exe EACCES`), { code: 'EACCES', errno: -4092, syscall: String.raw`spawn C:\app\AIM.exe` });
+    assert.deepEqual(startFailureOf(error, 31), { code: 'EACCES', message: String.raw`spawn C:\app\AIM.exe EACCES`, syscall: String.raw`spawn C:\app\AIM.exe`, afterMs: 31 });
+    assert.deepEqual(startFailureOf(new Error('boom'), 5), { code: 'no code', message: 'boom', syscall: 'no system call', afterMs: 5 });
+    assert.equal(endOf(unstarted), SAID);
+    assert.equal(endOf({ ...unstarted, code: 0 }), SAID, 'whatever code it carries');
+    assert.equal(resultOf({ code: null, signal: null, startFailure: failure }), SAID);
+    assert.equal(resultOf({ code: 1, signal: null }), '{"code":1,"signal":null}');
+    assert.equal(endOf({ timedOut: true, code: null }), 'no exit');
+    assert.equal(endOf({ timedOut: false, code: 3 }), 'exit 3');
+  });
+
+  it('is what a real start of a program that does not exist comes to: the system\'s own code, not exit 1 and not no exit', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'aim-nostart-'));
+    try {
+      const outcome = await launchApp({ exe: path.join(folder, 'AIM.exe'), args: ['--quit'], cwd: folder, env: { SystemRoot: SYSTEM_ROOT }, limitMs: 20_000, platform: 'win32' });
+      assert.equal(outcome.startFailure?.code, 'ENOENT');
+      assert.match(outcome.startFailure.message, /^spawn .*AIM\.exe ENOENT$/);
+      assert.match(outcome.startFailure.syscall, /^spawn /);
+      assert.ok(Number.isInteger(outcome.startFailure.afterMs) && outcome.startFailure.afterMs >= 0);
+      assert.equal(outcome.timedOut, false);
+      assert.equal(outcome.code, null, 'it never exited');
+      assert.equal(outcome.output, '');
+      assert.match(endOf(outcome), /^could not be started \(ENOENT: spawn .*AIM\.exe ENOENT\)$/);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('a program that starts and exits is still its exit code, with no start failure', async () => {
+    const exits = await launchApp({ exe: process.execPath, args: ['-e', 'process.exit(3)'], cwd: tmpdir(), env: { SystemRoot: SYSTEM_ROOT }, limitMs: 60_000, platform: 'win32' });
+    assert.deepEqual([exits.code, exits.timedOut, exits.startFailure], [3, false, undefined]);
+    assert.equal(endOf(exits), 'exit 3');
+  });
+
+  it('is red on the first --quit, says what the system said, and fails the check that wants an exit 0 even if the launch carries one', async () => {
+    const { world, logLines } = fakeWorld({ bareResults: [{ ...unstarted, code: 0 }] });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), new RegExp(String.raw`--quit with no AIM running: expected exit 0 at once with no output, observed could not be started \(EPERM: spawn C:\\app\\AIM\.exe EPERM\) after 43401 ms`));
+  });
+
+  it('is red for the second launch of the running app and for the quit of the running app, whatever exit code the launch carries', async () => {
+    for (const [what, step] of [['second', 'second launch: expected the second AIM.exe to exit 0'], ['quit', 'quit: AIM.exe --quit: expected exit 0']]) {
+      const { world, logLines } = fakeWorld();
+      const launch = world.launch;
+      let quits = 0;
+      world.launch = async (run, args, limit, extraEnv) => {
+        const made = await launch(run, args, limit, extraEnv);
+        if (args.length > 0) quits += 1;
+        const hit = what === 'second' ? args.length === 0 : quits === 3; // the third `--quit` of the run is the one against the running app
+        return hit ? { ...made, ...unstarted, code: 0, ms: 9 } : made;
+      };
+      assert.equal(await runApp(world), 1, what);
+      assert.match(logLines.find((l) => l.includes('FAILED at')), new RegExp(`${step}.*observed could not be started \\(EPERM`), what);
+    }
+  });
+
+  it('is red when a long-running start could not be started, says what the system said, and does not call it an exit', async () => {
+    const { world, calls, logLines } = fakeWorld();
+    world.start = (run) => {
+      calls.push(`start ${run.name}`);
+      return { pid: undefined, result: { code: null, signal: null, startFailure: failure } };
+    };
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.ok(failed.includes(`first start: the app ended while starting: expected it to run, observed ${SAID}`), failed);
+    assert.ok(!failed.includes('"code":null'), 'the raw record is not shown');
+  });
+});
+
+describe('the bare --quit that does not end as required is asked once more, as information', () => {
+  const failure = { code: 'EPERM', message: String.raw`spawn C:\app\AIM.exe EPERM`, syscall: String.raw`spawn C:\app\AIM.exe`, afterMs: 43_401 };
+  const unstarted = { code: null, timedOut: false, startFailure: failure, ms: 43_401, output: '', smokeLines: [] };
+  /** The run's first four launches, as the fake world sees them: the first bare quit, then what follows it. */
+  const bareLaunches = (limits) => limits.filter(([run, what]) => run === 'main' && what === 'quit');
+
+  it('gives the lines the launch printed and the result of ONE more identical launch, and stays red whatever that does (the exact text)', async () => {
+    const { world, calls, limits, logLines } = fakeWorld({ bareResults: [unstarted, { ms: 2301 }] });
+    assert.equal(await runApp(world), 1);
+    const run = runPaths({ name: 'main', appDir: APP, webPort: 8123, workerPort: 8124, version: '1.19.0' });
+    const line = `aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${run.shellFile} and opens no link of the page in the system's browser`;
+    assert.equal(
+      logLines.find((l) => l.startsWith('preflight:app: FAILED at')),
+      `preflight:app: FAILED at --quit with no AIM running: expected exit 0 at once with no output, observed could not be started (EPERM: spawn C:\\app\\AIM.exe EPERM) after 43401 ms; smoke mode's own line from it (the only sign that the program's own code ran): none printed; asked once more: exit 0 after 2301 ms, smoke mode's own line from it: 1 printed, the first ${JSON.stringify(line)}`,
+    );
+    // The one more launch is identical (the same bound) and the only call added: nothing else of the run's order changed.
+    assert.deepEqual(bareLaunches(limits).map(([, , limit]) => limit), [LIMITS.quitNothingMs, LIMITS.quitNothingMs]);
+    assert.deepEqual(calls, ['build', 'prepare', 'launch quit', 'launch quit', 'show main', 'keep', 'stop impostor', 'stop standin', 'cleanup']);
+  });
+
+  it('stays red when the second launch fails too, and says how: could not be started, a timeout, or a printed line', async () => {
+    const again = [
+      [{ ...unstarted, ms: 1200 }, /asked once more: could not be started \(EPERM: spawn C:\\app\\AIM\.exe EPERM\) after 1200 ms/],
+      [{ timedOut: true, code: null, ms: 70_000 }, /asked once more: no exit after 70000 ms/],
+      [{ code: 1, output: 'bad option', ms: 40 }, /asked once more: exit 1 after 40 ms, and printed "bad option"/],
+    ];
+    for (const [second, expected] of again) {
+      const { world, logLines } = fakeWorld({ bareResults: [unstarted, second] });
+      assert.equal(await runApp(world), 1);
+      assert.match(logLines.find((l) => l.includes('FAILED at')), expected);
+    }
+  });
+
+  it('gives how many smoke-mode lines the launch printed and the first one', async () => {
+    const lines = ['aim smoke: AIM_DESKTOP_SMOKE is set: one', 'aim smoke: AIM_DESKTOP_SMOKE is set: two'];
+    const { world, logLines } = fakeWorld({ bareResults: [{ code: 1, ms: 5, smokeLines: lines }, { code: 1, ms: 6, smokeLines: [] }] });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.ok(failed.includes('observed exit 1 after 5 ms; smoke mode\'s own line from it (the only sign that the program\'s own code ran): 2 printed, the first "aim smoke: AIM_DESKTOP_SMOKE is set: one"'), failed);
+    assert.ok(failed.includes('asked once more: exit 1 after 6 ms, smoke mode\'s own line from it: none printed'), failed);
+  });
+
+  it('does the same for the launch with the hostile environment, once more with the same environment', async () => {
+    const { world, calls, limits, logLines } = fakeWorld({ bareResults: [{}, { code: 9, ms: 5, output: 'node: bad option: --quit' }, { ms: 77 }] });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output \(both ignored\), observed exit 9 after 5 ms, and printed "node: bad option: --quit"; smoke mode's own line from it .*: 1 printed, .*; asked once more: exit 0 after 77 ms, smoke mode's own line from it: 1 printed/);
+    assert.deepEqual(calls.filter((c) => c.startsWith('launch')), ['launch quit', 'launch quit hostile', 'launch quit hostile']);
+    assert.deepEqual(bareLaunches(limits).map(([, , limit]) => limit), [LIMITS.quitNothingMs, LIMITS.quitNothingMs, LIMITS.quitNothingMs]);
+  });
+
+  it('does not ask again when the launch passes: a whole good run makes exactly the two bare launches before the first start', async () => {
+    const { world, calls, logLines } = fakeWorld();
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.deepEqual(calls.slice(0, calls.indexOf('start main')).filter((c) => c.startsWith('launch')), ['launch quit', 'launch quit hostile']);
+  });
+
+  it('does not ask again for the other failure of the same launch (the smoke-mode line), which is not an end that was not as required', async () => {
+    const { world, calls } = fakeWorld({ noSmokeLine: true });
+    assert.equal(await runApp(world), 1);
+    assert.deepEqual(calls.filter((c) => c.startsWith('launch')), ['launch quit']);
+  });
+
+  it('says so, and stays red, when the launch asked once more cannot even be made', async () => {
+    const { world, logLines } = fakeWorld({ bareResults: [unstarted] });
+    const launch = world.launch;
+    let made = 0;
+    world.launch = (run, args, limit, extraEnv) => {
+      made += 1;
+      return made === 2 ? Promise.reject(new Error('the process table is gone')) : launch(run, args, limit, extraEnv);
+    };
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /asked once more: could not be made: the process table is gone/);
+  });
+
+  it('prints how long the copy of the app took and how long after its end the first launch began, as information only', async () => {
+    const { world, logLines } = fakeWorld();
+    world.prepare = async () => {
+      await world.sleep(4200);
+    };
+    world.pathProblems = () => {
+      world.sleep(900); // the clock of the fake world moves at once
+      return [];
+    };
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(logLines.includes('preflight:app: the copy of the unpacked app took 4200 ms'), logLines.join('\n'));
+    assert.ok(logLines.includes('preflight:app: the first launch began 900 ms after the copy ended'), logLines.join('\n'));
+    const copy = logLines.indexOf('preflight:app: the copy of the unpacked app took 4200 ms');
+    assert.ok(copy < logLines.indexOf('preflight:app: the first launch began 900 ms after the copy ended'));
+    assert.ok(logLines.indexOf('preflight:app: the first launch began 900 ms after the copy ended') < logLines.findIndex((l) => l.startsWith('preflight:app: --quit with no AIM running: exit 0 after')));
   });
 });
 

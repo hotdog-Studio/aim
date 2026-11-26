@@ -201,8 +201,27 @@ const json = (value) => JSON.stringify(value);
 /** What a program that is told to run as Node and to load a file of its caller's choosing would obey (the fuses of apps/desktop/electron-builder.config.mjs are what make AIM.exe ignore it). */
 export const HOSTILE_ENVIRONMENT = { ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--require=aim-smoke-this-file-does-not-exist.js --inspect=0' };
 
-/** How a launch of the app ended, for a message: `exit 0`, or `no exit` when it was cut after its bound. */
-export const endOf = (launch) => (launch.timedOut ? 'no exit' : `exit ${launch.code}`);
+/**
+ * What the system said when a program could not be started (the child's `error` event): its code, its message, the system call, and how long after the start call it came. It is neither an exit
+ * nor a program cut after its bound: nothing of the program's own ran, as far as anyone can tell.
+ */
+export function startFailureOf(error, afterMs) {
+  return { code: error.code ?? 'no code', message: error.message, syscall: error.syscall ?? 'no system call', afterMs };
+}
+
+const startFailureText = (failure) => `could not be started (${failure.code}: ${failure.message})`;
+
+/** How a launch of the app ended, for a message: `exit 0`, `no exit` when it was cut after its bound, or what the system said when it could not be started. */
+export function endOf(launch) {
+  if (launch.startFailure !== undefined) return startFailureText(launch.startFailure);
+  return launch.timedOut ? 'no exit' : `exit ${launch.code}`;
+}
+
+/** Whether a launch ended with exit 0 within its bound: a program that could not be started is never that, whatever code the record carries. */
+export const exitedZero = (launch) => launch.startFailure === undefined && !launch.timedOut && launch.code === 0;
+
+/** How a long-running start's `result` is said in a message: the raw record, or what the system said when the program could not be started. */
+export const resultOf = (result) => (result?.startFailure === undefined ? json(result) : startFailureText(result.startFailure));
 
 /** What a launch printed, for a message (the quit of an app prints nothing). */
 export const printedOf = (launch) => (launch.output ? `, and printed ${json(launch.output)}` : '');
@@ -234,9 +253,9 @@ export function stepFailure(step, problems) {
  * The whole run; resolves with the exit code. `deps` (the real ones are in `createWorld`):
  *   platform, log(line), now() ms, sleep(ms), interrupted() -> true once the run was told to stop, ownPid,
  *   build() -> the build's output text, prepare() (the copy of the app and the folders), setup(name) -> run (the paths, ports and expectations of one run),
- *   start(run) -> { pid, result } (result is undefined until the process ended), report(run) -> the shell's file or undefined, removeReport(run),
+ *   start(run) -> { pid, result } (result is undefined until the process ended; { code, signal } or { startFailure } when it could not be started), report(run) -> the shell's file or undefined, removeReport(run),
  *   list() -> processes, lockPid(run), pidAlive(pid), inspect(pids, supervisor), commandLine(pid), kill(pid),
- *   launch(run, args, limitMs, extraEnv) -> { code, ms, output, timedOut }, runSmoke(run) -> exit code,
+ *   launch(run, args, limitMs, extraEnv) -> { code, ms, output, smokeLines, timedOut, startFailure } (startFailure, when the program could not be started: { code, message, syscall, afterMs }), runSmoke(run) -> exit code,
  *   makeLongClip(run), plugLongCard(run), removeLongCard(run), logSize(run), readLog(run, from), anonymousState(run), roamingEntries(run), fuses(run) -> [wire, options, expected], jobs(run), visit(run, paths), partFiles(run),
  *   placeImpostor(run) -> boolean, impostorRequests(), impostorListening(), ownName (the impostor's program: this script's Node), stopImpostor(),
  *   startStandin(run) -> { pid, path } (a stand-in made from the app's own server Node, waiting), holdStandin(run) -> boolean (it takes the web's port now), placeStandin(run) -> boolean
@@ -257,6 +276,8 @@ export async function runApp(deps) {
   const findings = [];
   /** What a bare `AIM.exe --quit` took in this run (requireFirstRun measures it; the impostor run's quit limit is built on it). */
   const bare = { quitMs: undefined };
+  /** When the copy of the unpacked app ended (information only: the first launch says how long after it began). */
+  const copiedAt = { at: undefined };
 
   const check = (condition, message) => {
     if (!condition) throw new Error(message);
@@ -347,7 +368,7 @@ export async function runApp(deps) {
     } finally {
       await snapshot(proc).catch(() => undefined);
     }
-    check(proc.result === undefined, `${step}: the app ended while starting: expected it to run, observed ${json(proc.result)}`);
+    check(proc.result === undefined, `${step}: the app ended while starting: expected it to run, observed ${resultOf(proc.result)}`);
     check(reached, `${step}: expected the shell's file to reach the stage within ${seconds(limitMs)}, observed ${stageOf(last)}`);
     return { proc, report: last };
   }
@@ -398,12 +419,12 @@ export async function runApp(deps) {
   async function quitAndVerify(run, proc, step, expectedLog = QUIT_LOG, limitMs = LIMITS.quitMs) {
     const tree = await snapshot(proc);
     const quit = await d.launch(run, ['--quit'], limitMs);
-    check(!quit.timedOut && quit.code === 0, `${step}: AIM.exe --quit: expected exit 0 within ${seconds(limitMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
+    check(exitedZero(quit), `${step}: AIM.exe --quit: expected exit 0 within ${seconds(limitMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
     const left = await goneWithin(tree, LIMITS.goneMs);
     check(left.length === 0, `${step}: expected nothing of the app's ${tree.length} processes to run ${seconds(LIMITS.goneMs)} after the quit, observed ${describeAll(left)}`);
     const result = await endedWithin(proc, LIMITS.goneMs);
     open.delete(proc);
-    check(result?.code === 0, `${step}: expected the app to exit 0, observed ${json(result)}`);
+    check(result?.code === 0, `${step}: expected the app to exit 0, observed ${resultOf(result)}`);
     demand(step, logProblems(await d.readLog(run, run.logFrom), expectedLog, 'the supervisor\'s log of this start'));
     d.log(`preflight:app: ${step}: --quit exited 0 after ${quit.ms} ms; the app and its ${tree.length - 1} other processes are gone; the log shows the orderly stop`);
   }
@@ -411,7 +432,7 @@ export async function runApp(deps) {
   /** A second launch of the running app: it exits at once, the shell was told, and no second server started. */
   async function secondLaunch(run, proc, before) {
     const second = await d.launch(run, [], LIMITS.secondLaunchMs);
-    check(!second.timedOut && second.code === 0, `second launch: expected the second AIM.exe to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}`);
+    check(exitedZero(second), `second launch: expected the second AIM.exe to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}`);
     const told = await pollValue(async () => (await d.report(run))?.secondInstances, (count) => count === 1, LIMITS.toldMs);
     check(told === 1, `second launch: expected the first instance to be told once within ${seconds(LIMITS.toldMs)}, observed ${told}`);
     const after = await inspectApp(run, proc);
@@ -516,7 +537,7 @@ export async function runApp(deps) {
     const aliveWhileQuitting = survivors(tree, await listed());
     const quit = await quitting;
     check(aliveWhileQuitting.length > 0, `quit right after a kill: expected part of the killed app's ${tree.length} processes to be still running when --quit had begun (the check proves a wait only then), observed none: the old run ended before the quit could meet it`);
-    check(!quit.timedOut && quit.code === 0, `quit right after a kill: AIM.exe --quit: expected exit 0 within ${seconds(LIMITS.quitAfterKillMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
+    check(exitedZero(quit), `quit right after a kill: AIM.exe --quit: expected exit 0 within ${seconds(LIMITS.quitAfterKillMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
     const left = survivors(tree, await listed());
     check(left.length === 0, `quit right after a kill: expected nothing of the killed app's ${tree.length} processes to run when --quit answered 0 (its server still held the config folder), observed ${describeAll(left)}`);
     d.log(`preflight:app: quit right after a kill: the app was killed, AIM.exe --quit answered 0 ${d.now() - killedAt} ms later (it ran for ${quit.ms} ms), ${aliveWhileQuitting.length} of the killed app's ${tree.length} processes were still running while it waited, and none was left when it answered`);
@@ -537,11 +558,39 @@ export async function runApp(deps) {
     if (lines.length > 0) d.log(`preflight:app: ${step}: Chromium's own log said ${lines.length} line(s), which are not the app's output and are not read as it: ${json(lines)}`);
   }
 
+  /** The smoke-mode lines a launch printed, for a message: they are the only sign that the program's own code ran. */
+  const smokeSaid = (launch) => {
+    const lines = launch.smokeLines ?? [];
+    return lines.length === 0 ? 'none printed' : `${lines.length} printed, the first ${json(lines[0])}`;
+  };
+
+  /** The one more identical launch made right after a bare `--quit` that did not end as required, said for the message; never a reason to stop, whatever it does. */
+  async function askedOnceMore(run, extraEnv) {
+    try {
+      const again = await d.launch(run, ['--quit'], LIMITS.quitNothingMs, extraEnv);
+      return `${endOf(again)} after ${again.ms} ms${printedOf(again)}, smoke mode's own line from it: ${smokeSaid(again)}`;
+    } catch (e) {
+      return `could not be made: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  /**
+   * A bare `--quit` (nothing running) that must exit 0 at once with no output. When it does not, the run is red with what it said, the smoke-mode lines it printed and the result of ONE more identical
+   * launch made right after (information: the run stays red whatever that one does; a launch that passes is not asked again).
+   */
+  async function requireQuitAtOnce(run, launch, extraEnv, what) {
+    if (exitedZero(launch) && launch.output === '') return;
+    const said = `${what}, observed ${endOf(launch)} after ${launch.ms} ms${printedOf(launch)}`;
+    const lines = `smoke mode's own line from it (the only sign that the program's own code ran): ${smokeSaid(launch)}`;
+    throw new Error(`${said}; ${lines}; asked once more: ${await askedOnceMore(run, extraEnv)}`);
+  }
+
   async function requireFirstRun() {
     const run = runOf(MAIN);
     demand('the PATH given to the app', d.pathProblems());
+    d.log(`preflight:app: the first launch began ${d.now() - copiedAt.at} ms after the copy ended`);
     const nothing = await d.launch(run, ['--quit'], LIMITS.quitNothingMs);
-    check(!nothing.timedOut && nothing.code === 0 && nothing.output === '', `--quit with no AIM running: expected exit 0 at once with no output, observed ${endOf(nothing)} after ${nothing.ms} ms${printedOf(nothing)}`);
+    await requireQuitAtOnce(run, nothing, undefined, '--quit with no AIM running: expected exit 0 at once with no output');
     // Smoke mode says it is on, once, naming the file (the one file it writes is how a left-over variable shows).
     const named = nothing.smokeLines.length === 1 && nothing.smokeLines[0].includes(run.shellFile);
     check(named, `smoke mode's line from --quit with no AIM running: expected exactly one, naming ${run.shellFile}, observed ${json(nothing.smokeLines)}`);
@@ -551,7 +600,7 @@ export async function runApp(deps) {
     demand('the fuses of the built program', fuseProblems(...(await d.fuses(run))));
     // The same launch with what an attacker's environment would set: a program with its fuses on ignores both (a Node that took --quit for its own flag, or `--require` of a file that is not there, would fail).
     const hostile = await d.launch(run, ['--quit'], LIMITS.quitNothingMs, HOSTILE_ENVIRONMENT);
-    check(!hostile.timedOut && hostile.code === 0 && hostile.output === '', `--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output (both ignored), observed ${endOf(hostile)} after ${hostile.ms} ms${printedOf(hostile)}`);
+    await requireQuitAtOnce(run, hostile, HOSTILE_ENVIRONMENT, '--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output (both ignored)');
     bare.quitMs = Math.min(nothing.ms, hostile.ms); // the warm one: the first launch of a run is a cold start, the impostor run's quit is not
     d.log(`preflight:app: the fuses are as the packager's configuration says, and AIM.exe ignores ELECTRON_RUN_AS_NODE and NODE_OPTIONS (exit 0 after ${hostile.ms} ms)`);
     await nothingRunsAfter('--quit with the hostile environment');
@@ -616,7 +665,7 @@ export async function runApp(deps) {
       }
       return proc.result !== undefined || showsReason(seen.report, expected);
     }, LIMITS.failedPageMs);
-    check(proc.result === undefined, `impostor run: expected the app to keep running with its failed page, observed ${json(proc.result)}`);
+    check(proc.result === undefined, `impostor run: expected the app to keep running with its failed page, observed ${resultOf(proc.result)}`);
     check(reached && seen.report !== undefined, `impostor run: expected the failed page that names the port and the program within ${seconds(LIMITS.failedPageMs)}, observed ${stageOf(seen.report)}`);
     demand('the impostor', impostorProblems({ report: seen.report, requests: d.impostorRequests(), port: run.webPort, holder, listening: d.impostorListening() }));
     const asked = d.impostorRequests();
@@ -643,7 +692,7 @@ export async function runApp(deps) {
       last = (await d.report(run)) ?? last;
       return proc.result !== undefined || (last !== undefined && checkedOrFailed(last));
     }, LIMITS.startMs);
-    check(proc.result === undefined, `leftover run at the start: the app ended: expected it to run, observed ${json(proc.result)}`);
+    check(proc.result === undefined, `leftover run at the start: the app ended: expected it to run, observed ${resultOf(proc.result)}`);
     check(reached && last !== undefined, `leftover run at the start: expected the app loaded signed in within ${seconds(LIMITS.startMs)}, observed ${stageOf(last)}`);
     demand('leftover run at the start: the shell\'s file', last.errors);
     const remaining = survivors([identity], await listed());
@@ -671,7 +720,7 @@ export async function runApp(deps) {
       last = (await d.report(run)) ?? last;
       return proc.result !== undefined || (last !== undefined && checkedOrFailed(last));
     }, LIMITS.leftoverMs);
-    check(proc.result === undefined, `leftover run: the app ended: expected it to run, observed ${json(proc.result)}`);
+    check(proc.result === undefined, `leftover run: the app ended: expected it to run, observed ${resultOf(proc.result)}`);
     check(reached && last !== undefined, `leftover run: expected the app loaded signed in within ${seconds(LIMITS.leftoverMs)}, observed ${stageOf(last)}`);
     demand('leftover run: the shell\'s file', last.errors);
     const remaining = survivors([identity], await listed());
@@ -686,7 +735,10 @@ export async function runApp(deps) {
     demand('the attempts of the page to leave its origin', budgetProblems(NAV_ACTIONS.filter((action) => action.opens).length, EXTERNAL_OPEN_LIMIT));
     d.log(`preflight:app: building the unpacked app (and nothing the packager would download)`);
     demand('the build', buildProblems(String((await d.build()) ?? '')));
+    const copyFrom = d.now();
     await d.prepare();
+    copiedAt.at = d.now();
+    d.log(`preflight:app: the copy of the unpacked app took ${copiedAt.at - copyFrom} ms`);
     await requireFirstRun();
     await d.makeLongClip(runOf(MAIN));
     const afterKill = await killedDuringEncode(runOf(MAIN));
@@ -931,6 +983,31 @@ export function standinProcess(node, port, env) {
   };
 }
 
+/**
+ * One launch of the app that is waited for: `{ code, timedOut, ms, output, smokeLines, engineLines }`. A program that is cut after `limitMs` is `timedOut` (no code), one that exits has its `code`, and one that could
+ * NOT BE STARTED has `startFailure` (`startFailureOf`: what the system said and how long after the start call it came) and no code: it is none of the other two.
+ */
+export async function launchApp({ exe, args, cwd, env, limitMs, platform }) {
+  const started = Date.now();
+  const chunks = [];
+  const child = spawn(exe, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false });
+  child.stdout.on('data', (c) => chunks.push(c));
+  child.stderr.on('data', (c) => chunks.push(c));
+  const outcome = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({ timedOut: true, code: null }), limitMs);
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      resolve({ timedOut: false, code });
+    });
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ timedOut: false, code: null, startFailure: startFailureOf(error, Date.now() - started) });
+    });
+  });
+  if (outcome.timedOut) await endTree(child.pid, { platform, grace: false }).catch(() => undefined);
+  return { ...outcome, ms: Date.now() - started, ...splitSmokeOutput(Buffer.concat(chunks).toString('utf8')) };
+}
+
 /** Wires `runApp` to this machine: the real build, the real app, real processes. */
 export async function createWorld({ argv, env = process.env }) {
   const platform = process.platform;
@@ -1011,14 +1088,16 @@ export async function createWorld({ argv, env = process.env }) {
     start(run) {
       const out = openSync(run.outFile, 'a');
       outFds.add(out);
+      const startedAt = Date.now();
       const child = spawn(run.exe, [], { cwd: SMOKE_DIR, env: runEnv(run), stdio: ['ignore', out, out], windowsHide: false });
       const proc = { pid: child.pid, result: undefined };
       run.live = child.pid;
       child.on('exit', (code, signal) => {
         proc.result = { code, signal };
       });
-      child.on('error', (err) => {
-        proc.result = { code: null, signal: null, error: err.message };
+      // A program that could not be started never exited: what the system said is kept, and no check reads it as an exit code.
+      child.on('error', (error) => {
+        proc.result = { code: null, signal: null, startFailure: startFailureOf(error, Date.now() - startedAt) };
       });
       return proc;
     },
@@ -1043,26 +1122,7 @@ export async function createWorld({ argv, env = process.env }) {
     commandLine: (pid) => commandLineOf(platform, env, ioOf, pid),
     kill: (pid) => execText(systemTool(env, 'taskkill.exe'), ['/PID', String(pid), '/F']),
     endProcess: (pid) => endTree(pid, { platform, grace: false }),
-    async launch(run, args, limitMs, extraEnv = {}) {
-      const started = Date.now();
-      const chunks = [];
-      const child = spawn(run.exe, args, { cwd: SMOKE_DIR, env: { ...runEnv(run), ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false });
-      child.stdout.on('data', (c) => chunks.push(c));
-      child.stderr.on('data', (c) => chunks.push(c));
-      const outcome = await new Promise((resolve) => {
-        const timer = setTimeout(() => resolve({ timedOut: true, code: null }), limitMs);
-        child.on('exit', (code) => {
-          clearTimeout(timer);
-          resolve({ timedOut: false, code });
-        });
-        child.on('error', () => {
-          clearTimeout(timer);
-          resolve({ timedOut: false, code: 1 });
-        });
-      });
-      if (outcome.timedOut) await endTree(child.pid, { platform, grace: false }).catch(() => undefined);
-      return { ...outcome, ms: Date.now() - started, ...splitSmokeOutput(Buffer.concat(chunks).toString('utf8')) };
-    },
+    launch: (run, args, limitMs, extraEnv = {}) => launchApp({ exe: run.exe, args, cwd: SMOKE_DIR, env: { ...runEnv(run), ...extraEnv }, limitMs, platform }),
     runSmoke: (run) =>
       exitCode(process.execPath, [path.join(ROOT, 'scripts', 'smoke.mjs')], {
         env: {
