@@ -492,6 +492,11 @@ describe('runApp', () => {
     assert.equal(LIMITS.encodeMs, ENCODE_LIMIT_MS, 'the same wait as the native smoke has');
   });
 
+  it('retries the removal of the smoke folders for long enough for a virus scanner that holds about 11,000 files (30 tries, half a second apart)', () => {
+    assert.equal(LIMITS.rmRetries, 30);
+    assert.equal(LIMITS.rmRetryMs, 500);
+  });
+
   it('keeps the two bounds that guard a product limit below what they guard: the early quit below the old 38 s kill delay, the tree after a kill below twice the orderly stop', () => {
     assert.ok(LIMITS.quitEarlyExtraMs > 10_000, "above the worker's token wait (ASK_WAIT_MS)");
     assert.ok(LIMITS.quitEarlyExtraMs < 36_000, 'below what the old kill delay added to a bare start (38 s in all)');

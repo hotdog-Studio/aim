@@ -116,9 +116,9 @@ export const LIMITS = {
   toldMs: 10_000,
   /** One program the script runs and reads (icacls, taskkill, the clip's ffmpeg). */
   execMs: 60_000,
-  /** The folders' removal: tries, and the pause between two. */
-  rmRetries: 10,
-  rmRetryMs: 300,
+  /** The folders' removal: tries, and the pause between two (a virus scanner may hold some of the 11,000 files of the app's folder for a while). */
+  rmRetries: 30,
+  rmRetryMs: 500,
   /** The tree after a quit. */
   goneMs: 20_000,
   /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import gets 30 s) and the shell's children end with it. */

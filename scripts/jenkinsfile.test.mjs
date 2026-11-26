@@ -171,7 +171,7 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['windows-desktop', 10, 290], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
+    assert.deepEqual(soon, [['windows-desktop', 10, 350], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -370,13 +370,13 @@ const LANE = [
   ['Windows app: checkout', null, 10],
   ['Windows app: install', "bat 'corepack pnpm install --frozen-lockfile'", 20],
   ['Windows app: tools:fetch', "bat 'corepack pnpm tools:fetch'", 20],
-  ['Windows app: test:scripts', "bat 'corepack pnpm test:scripts'", 20],
+  ['Windows app: test:scripts', "bat 'corepack pnpm test:scripts'", 30],
   ['Windows app: test:ci:lane', "bat 'corepack pnpm test:ci:lane'", 75],
   ['Windows app: preflight:native', "bat 'corepack pnpm preflight:native'", 20],
   ['Windows app: preflight:lane:native', "bat 'corepack pnpm preflight:lane:native'", 30],
   ['Windows app: version', "bat 'node scripts/ci-desktop.mjs stamp'", 2],
-  ['Windows app: preflight:app', "bat 'corepack pnpm preflight:app --fetch'", 25],
-  ['Windows app: build:desktop', "bat 'corepack pnpm build:desktop --fetch'", 30],
+  ['Windows app: preflight:app', "bat 'corepack pnpm preflight:app --fetch'", 45],
+  ['Windows app: build:desktop', "bat 'corepack pnpm build:desktop --fetch'", 60],
   ['Windows app: hand over', "bat 'node scripts/ci-desktop.mjs collect'", 15],
 ];
 const CLEAN_STAGE = 'Windows app: leave the desktop clean';
@@ -399,13 +399,13 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.match(desktopText, /def laneEnv = \['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0'\]/);
   });
 
-  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 290 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
-    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 290)").length - 1, 1);
+  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 350 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
+    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 350)").length - 1, 1);
     assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
     const bounds = [...desktopText.matchAll(/timeout\(time: (\d+), unit: 'MINUTES'\)/g)].map((m) => Number(m[1]));
     assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES, 'the lane\'s steps and the clean-up');
-    assert.equal(sumOf(bounds), 272, 'the steps\' own bounds and the clean-up: the test step\'s 75 minutes (no coverage, two workers) are part of it');
-    assert.ok(sumOf(bounds) + 10 + 5 <= 290, 'the steps (272), the ten minutes the node may take to come and some time between stages (287) fit in the lane\'s 290, so a hung step is reported as that step');
+    assert.equal(sumOf(bounds), 332, 'the steps\' own bounds and the clean-up: the test step\'s 75 minutes (no coverage, two workers) are part of it');
+    assert.ok(sumOf(bounds) + 10 + 5 <= 350, 'the steps (332), the ten minutes the node may take to come and some time between stages (347) fit in the lane\'s 350, so a hung step is reported as that step');
     for (const [name, , minutes] of LANE) assert.match(stageText(name), new RegExp(`timeout\\(time: ${minutes}, unit: 'MINUTES'\\)`), `${name} has its own bound`);
   });
 
