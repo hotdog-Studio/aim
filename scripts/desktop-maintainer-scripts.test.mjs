@@ -102,7 +102,7 @@ describe('the two scripts, as text (every machine)', () => {
       const code = codeOf(source(kind));
       assert.doesNotMatch(code, /(?:^|[\s;&|(])(?:kill|pkill|killall|eval|source|sudo|su|runuser|service|systemctl|xargs|nohup|exec(?!\s+\{fd\}>&-))\s/m, kind);
       assert.doesNotMatch(code, /`|\$\(\(|\bbash\s+-c\b|\bsh\s+-c\b|\s\.\s+["$/]/, kind);
-      assert.equal(code.match(/"\$PROGRAM"/g)?.length, 2, `${kind}: the program is named for the match of its path and for the one launch`);
+      assert.equal(code.match(/"\$PROGRAM"/g)?.length, 3, `${kind}: the program is named for the two matches of its path and for the one launch`);
       assert.equal(code.match(/--quit/g)?.length, undefined, `${kind}: no argument of any command is --quit`);
       assert.equal(launcherOf(kind).match(/--quit/g)?.length, 1, `${kind}: the one launch is --quit, written once, in the fixed program text`);
     }
@@ -144,6 +144,7 @@ describe('the two scripts, as text (every machine)', () => {
       assert.equal(shared.match(/Close AIM, then run this command again; nothing was changed\./g)?.length, 2, `${kind}: the two refusals end alike`);
       assert.match(shared, /AIM is running as root, and this package does not ask an AIM owned by root to stop\./);
       assert.match(shared, /AIM, running as %s, did not stop when asked\./);
+      assert.match(shared, /aim: cannot tell whether AIM is running \(process %s cannot be inspected from here\): run this command again as the system's administrator; nothing was changed\./);
     }
   });
 });
@@ -421,6 +422,54 @@ describe('the scripts run against a made process table (Linux only: real bash, /
     }
   });
 
+  describe('a process whose program link cannot be read (a root without the right to look into other users\' processes sees no link at all)', () => {
+    const SENTENCE = (pid) => `aim: cannot tell whether AIM is running (process ${pid} cannot be inspected from here): run this command again as the system's administrator; nothing was changed.\n`;
+
+    it('refuses, with its own sentence, when what can be read says it may be the program: its name (comm) is the program\'s, or the first word of its command line is the program\'s path', () => {
+      for (const kind of Object.keys(FILES)) {
+        for (const [pid, comm, argv] of [[2100, 'aim', ['/proc/other']], [2101, 'renamed', [world.program, '--flag']], [2102, 'aim', [world.program]]]) {
+          world.reset();
+          world.add({ pid, exe: 'unreadable', comm, argv });
+          const result = world.run(kind, [ASKS[kind][0]]);
+          assert.notEqual(result.status, 0, `${kind} ${comm} ${argv[0]}`);
+          assert.equal(result.stdout, '');
+          assert.equal(result.stderr, SENTENCE(pid), `${kind} ${comm} ${argv[0]}`);
+          assert.deepEqual(world.calls(), [], 'nothing was launched');
+        }
+      }
+    });
+
+    it('does not refuse for a kernel thread, a process that is plainly something else, or a helper process of the program (a main process of it would be refused itself)', () => {
+      world.add({ pid: 2110, exe: 'unreadable', comm: 'kworker/0:1', argv: [] });
+      world.add({ pid: 2111, exe: 'unreadable', comm: 'bash', argv: ['/bin/bash', '-l'] });
+      world.add({ pid: 2112, exe: 'unreadable', comm: 'aim', argv: [world.program, '--type=gpu-process'] });
+      world.add({ pid: 2113, program: 'other', argv: ['/usr/bin/node', world.program] });
+      for (const kind of Object.keys(FILES)) {
+        const result = world.run(kind, [ASKS[kind][0]]);
+        assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', ''], kind);
+      }
+      assert.deepEqual(world.calls(), []);
+    });
+
+    it('does not refuse for a process that has gone by the time it is looked at (its link and its folder are both gone)', () => {
+      world.add({ pid: 2120, exe: 'unreadable', comm: 'aim', argv: [world.program] });
+      const gone = path.join(world.bin, 'readlink');
+      rmSync(gone);
+      writeFileSync(gone, `#!${tool('bash')}\n${tool('rm')} -rf "\${1%/*}"\nexit 1\n`, { mode: 0o755 });
+      const result = world.run('prerm', ['remove']);
+      assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', '']);
+    });
+
+    it('still asks a readable AIM before it refuses an unreadable one (the order of the table), and refuses once: one sentence', () => {
+      world.add({ pid: 2130, uid: 1000, gid: 1000, groups: [1000], env: ['HOME=/home/alice'] });
+      world.add({ pid: 2131, exe: 'unreadable', comm: 'aim', argv: [world.program] });
+      const result = world.run('preinst', ['upgrade']);
+      assert.notEqual(result.status, 0);
+      assert.equal(result.stderr, SENTENCE(2131));
+      assert.equal(world.calls().length, 1);
+    });
+  });
+
   it('are not changed by what the caller\'s environment holds: BASH_ENV, ENV, SHELLOPTS, BASHOPTS, IFS, a PATH with a tool of that name, a LANG', () => {
     world.add({ pid: 1500, uid: 1000, gid: 1000, groups: [1000], env: ['HOME=/home/alice'] });
     const marker = path.join(world.dir, 'HOSTILE');
@@ -495,14 +544,18 @@ process.exit(done.status ?? 128);
 
   const helpers = {
     dir,
+    bin,
     program,
     /** One process of the table. `program: 'other'` makes it another program's; `exe: 'deleted'` the replaced form; `uids`/`gids` set real and effective apart. */
-    add({ pid, uid = 1000, gid = 1000, uids = [uid, uid], gids = [gid, gid], groups = [uid], argv = [program], env = [], program: of = 'aim', exe = 'plain', status, noEnviron = false, umask }) {
+    add({ pid, uid = 1000, gid = 1000, uids = [uid, uid], gids = [gid, gid], groups = [uid], argv = [program], env = [], program: of = 'aim', exe = 'plain', status, noEnviron = false, umask, comm }) {
       const folder = path.join(proc, String(pid));
       mkdirSync(folder, { recursive: true });
       const programLink = exe === 'deleted' ? `${program} (deleted)` : program;
       const target = of === 'other' ? '/usr/bin/node' : programLink;
-      symlinkSync(target, path.join(folder, 'exe'));
+      if (exe === 'unreadable') writeFileSync(path.join(folder, 'exe'), '');
+      else symlinkSync(target, path.join(folder, 'exe'));
+      const commName = comm ?? (of === 'other' ? 'node' : 'aim');
+      writeFileSync(path.join(folder, 'comm'), `${commName}\n`);
       writeFileSync(path.join(folder, 'cmdline'), argv.length === 0 ? '' : `${argv.join('\0')}\0`);
       if (!noEnviron) writeFileSync(path.join(folder, 'environ'), env.length === 0 ? '' : `${env.join('\0')}\0`);
       const groupList = groups.map((g) => `${g} `).join('');

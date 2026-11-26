@@ -73,17 +73,34 @@ aim_words() {
   set +f
 }
 
-# Whether the process directory $1 is a MAIN process of the program: its exe link is the program (or the program as it reads once replaced), and no argument of its command line is --type=...
+# Whether the process directory $1 is a MAIN process of the program: returns 0 when its exe link is the program (or the program as it reads once replaced) and no argument of its command line is
+# --type=...; 1 when it is not (or has gone, or is a helper); 2 when it cannot be told: the link cannot be read (a root without the right to look into other users' processes, a hardened
+# service, a container) and what can be read says it may be the program, its name (comm) or the first word of its command line.
 aim_is_main() {
-  local dir=$1 exe arg
-  exe=$(readlink "$dir/exe" 2>/dev/null) || return 1
-  [[ $exe == "$PROGRAM" || $exe == "$PROGRAM (deleted)" ]] || return 1
+  local dir=$1 exe comm='' first='' arg count=0 helper=0 readable=0
+  if exe=$(readlink "$dir/exe" 2>/dev/null); then
+    readable=1
+    [[ $exe == "$PROGRAM" || $exe == "$PROGRAM (deleted)" ]] || return 1
+  elif [[ ! -d $dir ]]; then
+    return 1
+  fi
   {
     while IFS= read -r -d '' arg || [[ -n $arg ]]; do
-      [[ $arg == --type=* ]] && return 1
+      ((count++ == 0)) && first=$arg
+      [[ $arg == --type=* ]] && helper=1
     done < "$dir/cmdline"
+    IFS= read -r comm < "$dir/comm"
   } 2>/dev/null
-  return 0
+  ((helper)) && return 1
+  ((readable)) && return 0
+  [[ $comm == "${PROGRAM##*/}" || $first == "$PROGRAM" ]] && return 2
+  return 1
+}
+
+# Says in one sentence that the process with the id $1 cannot be inspected, so that it cannot be told whether AIM is running, and fails.
+aim_cannot_tell() {
+  printf "aim: cannot tell whether AIM is running (process %s cannot be inspected from here): run this command again as the system's administrator; nothing was changed.\n" "$1" >&2
+  return 1
 }
 
 # Asks the AIM of the process directory $1 to stop. Returns 0 when it has stopped (or is gone), 1 after the sentence that says why not.
@@ -163,8 +180,11 @@ aim_ask_running() {
   local dir
   for dir in "$PROC"/[0-9]*; do
     [[ $dir =~ /[0-9]+$ && -d $dir ]] || continue
-    aim_is_main "$dir" || continue
-    aim_ask_one "$dir" || return 1
+    aim_is_main "$dir"
+    case $? in
+      0) aim_ask_one "$dir" || return 1 ;;
+      2) aim_cannot_tell "${dir##*/}" || return 1 ;;
+    esac
   done
   return 0
 }
