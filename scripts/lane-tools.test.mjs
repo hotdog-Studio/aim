@@ -5,13 +5,14 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { checkTools, pinsOf } from './assert-lane-tools.mjs';
-import { CONTEXT_FILES, createdAtMs, ensureLaneImage, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, pinsDockerfile, staleTags } from './lane-image.mjs';
+import { CONTEXT_FILES, createdAtMs, ensureLaneImage, FETCH_FILES, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, pinsDockerfile, staleTags, TOOLS_DIR } from './lane-image.mjs';
+import { parseArgs } from './tools-fetch.mjs';
 import { ascmhlVersion, dockerfilePin, immichClosure, immichPinProblems, LINUX_ONLY_PROBES, probesFor, probesForHost, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -220,6 +221,81 @@ describe('the lane image', () => {
     }
     assert.notEqual(laneTag(laneDockerfile('1.3'), files()), base);
     assert.equal(laneTag(docker, files({ 'README.md': 'unrelated' })), base);
+  });
+
+  describe('the tools tools:fetch puts in the image (design 6.8, 6.10)', () => {
+    const text = laneDockerfile('1.2');
+    const lines = text.split('\n');
+    const fetchLine = lines.find((l) => l.startsWith('RUN ') && l.includes('tools-fetch.mjs'));
+
+    it('are fetched for the image\'s own architecture into /opt/aim-tools/linux-<arch> as root, after the tool steps and before the node user, then checked against the glibc floor, and either failing fails the build', () => {
+      assert.equal(TOOLS_DIR, '/opt/aim-tools');
+      assert.ok(fetchLine.startsWith('RUN set -eu && '), 'a failing step ends the build');
+      assert.ok(!fetchLine.includes('||') && !fetchLine.includes(';'), 'nothing swallows a failure');
+      const steps = fetchLine.slice('RUN '.length).split(' && ');
+      assert.deepEqual(steps, [
+        'set -eu',
+        'dir=/opt/aim-tools/linux-$(node -p process.arch)',
+        'mkdir -p /opt/aim-tools',
+        'node /w/scripts/tools-fetch.mjs --to="$dir"',
+        'node /w/scripts/elf-needs.mjs "$dir"',
+        'chmod -R a+rX /opt/aim-tools',
+        'rm -rf /w/scripts',
+      ]);
+      const argument = steps[3].split(' ').at(-1).replace('"$dir"', '/opt/aim-tools/linux-x64');
+      assert.deepEqual(parseArgs([argument]), { options: { to: resolve('/opt/aim-tools/linux-x64') } }, 'the command line the step writes is one tools:fetch takes (--to=<folder>, with the equals sign)');
+      assert.ok(text.indexOf('apt-get install') < text.indexOf(fetchLine), 'after the tool steps (xz and bzip2 are installed by then)');
+      assert.ok(fetchLine.indexOf('tools-fetch.mjs') < fetchLine.indexOf('elf-needs.mjs'), 'the floor check runs on what was fetched');
+      assert.ok(text.indexOf(fetchLine) < text.indexOf('USER node'), 'root writes /opt/aim-tools');
+      assert.ok(!text.includes('ENV AIM_BUNDLED_TOOLS_DIR'), 'the image\'s own tools stay what the first pass finds on PATH: the second pass sets the folder');
+    });
+
+    it('copies, for the fetch and the floor check, exactly the files the tag hash covers: the manifest and every script they load', () => {
+      const copy = lines.find((l) => l.startsWith('COPY scripts/tools-manifest.json '));
+      assert.ok(copy.endsWith(' /w/scripts/'), copy);
+      assert.deepEqual(copy.slice('COPY '.length, -' /w/scripts/'.length).split(' '), FETCH_FILES);
+      assert.ok(lines.indexOf(copy) < lines.indexOf(fetchLine));
+      for (const file of FETCH_FILES) assert.ok(CONTEXT_FILES.includes(file), `${file} is not in the hash`);
+    });
+
+    it('are the manifest and the whole import closure of tools-fetch.mjs and elf-needs.mjs (a script they gain is found here, and enters the hash)', () => {
+      const seen = new Set();
+      const walk = (rel) => {
+        if (seen.has(rel)) return;
+        seen.add(rel);
+        const source = readFileSync(join(ROOT, rel), 'utf8');
+        for (const m of source.matchAll(/^(?:import|export)\b[^;]*?\bfrom\s+'([^']+)'/gm)) {
+          if (m[1].startsWith('.')) walk(posix.join(posix.dirname(rel), m[1]));
+          else assert.ok(m[1].startsWith('node:'), `${rel} imports the package ${m[1]}, which the image does not have at this step`);
+        }
+      };
+      walk('scripts/tools-fetch.mjs');
+      walk('scripts/elf-needs.mjs');
+      assert.deepEqual([...FETCH_FILES].sort((a, b) => a.localeCompare(b)), [...seen, 'scripts/tools-manifest.json'].sort((a, b) => a.localeCompare(b)));
+    });
+
+    it('make a new image when the manifest or any script of the fetch changes, and the same image when none does (the hash is stable)', () => {
+      const docker = laneDockerfile('1.2');
+      const base = laneTag(docker, files());
+      assert.equal(laneTag(laneDockerfile('1.2'), files()), base);
+      for (const file of FETCH_FILES) assert.notEqual(laneTag(docker, files({ [file]: 'changed' })), base, `${file} is not in the hash`);
+      assert.notEqual(laneTag(docker, files({ 'scripts/tools-manifest.json': 'content of scripts/tools-manifest.json, one pin bumped' })), base);
+      assert.equal(laneTag(docker, files({ 'scripts/lane-run.mjs': 'a script the fetch does not load' })), base);
+    });
+
+    it('are read from the tree the run tests, file by file, when the image is built', async () => {
+      const calls = [];
+      const runner = {
+        runSync: (cmd, args) => {
+          calls.push([cmd, ...args]);
+          return { status: 0, stdout: args[1]?.endsWith('ascmhl-requirements.txt') ? 'ascmhl==1.2 --hash=sha256:00\n' : `text of ${args[1]}\nARG RCLONE_VERSION=1\n` };
+        },
+        run: () => Promise.resolve({ code: 0, output: '' }),
+      };
+      await ensureLaneImage({ runner, tree: 'TREE', log: () => undefined, now: 0 });
+      const shown = calls.filter((c) => c[0] === 'git').map((c) => c[2]);
+      for (const file of FETCH_FILES) assert.ok(shown.includes(`TREE:${file}`), `${file} is not read from the tree`);
+    });
   });
 
   describe('removing old images', () => {

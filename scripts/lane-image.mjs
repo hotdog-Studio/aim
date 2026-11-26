@@ -1,8 +1,12 @@
 // The cached image of the real-tool lane (Task 171, D25): node:24-bookworm-slim with every tool of scripts/lane-tools.mjs installed
 // (rclone, restic, dnglab, the Immich CLI, ffmpeg, heif-enc (libheif-examples, which makes the lane's HEICs), Hugin, enfuse, enblend, the ASC MHL reference tool, Perl for exiftool) and
 // the workspace's dependencies installed for the unprivileged `node` user, so a run only has to extract the tree and start the suites.
+// It also carries the Linux tools of scripts/tools-manifest.json, fetched by `tools:fetch` for the image's own architecture into /opt/aim-tools/linux-<arch> and checked
+// against the glibc floor (`elf-needs`) as one step of the build (design 6.8, 6.10): a fetch that is not whole, or a program over the floor, is a failed image and never a tagged one.
+// The layer is the cache: nothing else persists between runs, and about 300 MB over 110 requests on every run would fit no stage's bound. The image's own tools (apt and the
+// projects' releases, found on PATH) stay as they are: the Docker lane's first pass proves them, its second pass the fetched ones (scripts/lane-run.mjs).
 // Tagged `aim-lane-test:<hash>` where the hash covers the lane's Dockerfile text and every file the image is built from (the repo's
-// Dockerfile for the version pins, the ASC MHL requirements, the lockfile and the manifests): a bump of any pin or dependency builds a
+// Dockerfile for the version pins, the ASC MHL requirements, the lockfile and the manifests, the tools manifest and every script the fetch and the floor check load): a bump of any pin or dependency builds a
 // new image, anything else finds the old one, and the three newest tags are kept (older ones go after a week) so the Docker host's disk does not fill. The repo's Dockerfile enters the
 // image only as its version pins (`pinsDockerfile`), so an edit elsewhere in it rebuilds nothing.
 //
@@ -21,6 +25,35 @@ export const KEEP_TAGS = 3;
 /** An image outside the newest three is removed only when it is older than this: a build that just found it cached is still starting. */
 export const MIN_AGE_MS = 7 * 24 * 3600 * 1000;
 
+/** Where the image keeps the tools it fetched: `<this>/linux-<arch>`, the image's own architecture (what AIM_BUNDLED_TOOLS_DIR names for the second pass). */
+export const TOOLS_DIR = '/opt/aim-tools';
+
+/**
+ * What the fetch step runs from: the tools manifest and every script `tools-fetch.mjs` and `elf-needs.mjs` load (their import closure; scripts/lane-tools.test.mjs reads the
+ * imports and pins this list to it). They are copied into the image for that one step and removed after, and they are in the tag's hash, so a change to the manifest or to
+ * any of them is a new image.
+ */
+export const FETCH_FILES = [
+  'scripts/tools-manifest.json',
+  'scripts/elf-needs.mjs',
+  'scripts/lane-tools.mjs',
+  'scripts/pe-needs.mjs',
+  'scripts/plain-text.mjs',
+  'scripts/printable.mjs',
+  'scripts/start.mjs',
+  'scripts/test-processes.mjs',
+  'scripts/third-party.mjs',
+  'scripts/tools-borrow.mjs',
+  'scripts/tools-download.mjs',
+  'scripts/tools-fetch.mjs',
+  'scripts/tools-manifest.mjs',
+  'scripts/tools-run.mjs',
+  'scripts/tools-runtime.mjs',
+  'scripts/tools-set-programs.mjs',
+  'scripts/tools-unpack.mjs',
+  'scripts/tools-zip.mjs',
+];
+
 /** The files the image is built from, read from the tree the run tests, relative to the repo root. */
 export const CONTEXT_FILES = [
   'Dockerfile',
@@ -32,12 +65,14 @@ export const CONTEXT_FILES = [
   'apps/worker/package.json',
   'apps/web/package.json',
   'apps/desktop/package.json',
+  ...FETCH_FILES,
 ];
 
 /**
  * The lane image's Dockerfile for the ASC MHL pin `ascmhlPin`. Two layers do the work and are cached apart: the tools (changes with the
  * repo Dockerfile's pins) and the dependencies (changes with the lockfile). The tool steps run in /w beside a copy of the repo's
- * Dockerfile (their pins) and the requirements file, which are removed after, so the run's `tar -xf -` as `node` can fill /w.
+ * Dockerfile (their pins) and the requirements file, which are removed after, so the run's `tar -xf -` as `node` can fill /w. The fetch is the next step, as root and
+ * before `USER node`: its own layer, so a change to the manifest repeats it and not the apt installs.
  */
 export function laneDockerfile(ascmhlPin) {
   const tools = ['set -eu', ...toolSteps(ascmhlPin)].join(' && ');
@@ -47,6 +82,8 @@ export function laneDockerfile(ascmhlPin) {
     'COPY Dockerfile /w/Dockerfile',
     'COPY scripts/ascmhl-requirements.txt /w/scripts/ascmhl-requirements.txt',
     `RUN ${tools} && rm -rf /w/Dockerfile /w/scripts && corepack enable`,
+    `COPY ${FETCH_FILES.join(' ')} /w/scripts/`,
+    `RUN ${fetchSteps().join(' && ')}`,
     'RUN chown node:node /w',
     'USER node',
     'ENV CYPRESS_INSTALL_BINARY=0 npm_config_update_notifier=false',
@@ -60,6 +97,21 @@ export function laneDockerfile(ascmhlPin) {
     '',
   ].join('\n');
 }
+
+/**
+ * The steps of the fetch layer, joined by `&&` so that a failing one ends the build: the folder for the image's own architecture, `tools:fetch --to` it (exit 0 only when
+ * every tool of the manifest for that key is in place), the glibc floor over everything it holds (`elf-needs`: exit 1 for a program over the floor, one it cannot read or a
+ * folder with no ELF file), readable by the `node` user, and the scripts gone.
+ */
+const fetchSteps = () => [
+  'set -eu',
+  `dir=${TOOLS_DIR}/linux-$(node -p process.arch)`,
+  `mkdir -p ${TOOLS_DIR}`,
+  'node /w/scripts/tools-fetch.mjs --to="$dir"',
+  'node /w/scripts/elf-needs.mjs "$dir"',
+  `chmod -R a+rX ${TOOLS_DIR}`,
+  'rm -rf /w/scripts',
+];
 
 const PIN_LINES = ['ARG RCLONE_VERSION=', 'ARG DNGLAB_VERSION=', 'ARG DNGLAB_SHA256_', 'ARG RESTIC_VERSION=', 'ARG RESTIC_SHA256_', 'ARG IMMICH_CLI_VERSION='];
 
