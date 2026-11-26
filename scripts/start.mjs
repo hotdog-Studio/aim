@@ -444,6 +444,21 @@ export function folderVersionOf({ dir, read = (file) => readFileSync(file, 'utf8
   return { problem: 'start: the VERSION file beside start.mjs does not hold a version (MAJOR.MINOR.PATCH on its first line); APP_VERSION stays as the environment has it' };
 }
 
+/** `APP_VERSION` of a child's environment `out` (changed in place) becomes the folder's `version`, over every spelling the inherited one had; with no version `out` is left as it is. */
+function setFolderVersion(out, version) {
+  if (version === undefined) return;
+  // Windows reads variable names without regard to case: an inherited `app_version` must not stand beside the folder's.
+  for (const name of Object.keys(out)) if (name.toUpperCase() === 'APP_VERSION') delete out[name];
+  out.APP_VERSION = version;
+}
+
+/** The version of the folder this supervisor runs from (`folderVersionOf`), or undefined; the one line it has to say about the file goes to `log`. */
+function readFolderVersion(dir, log) {
+  const folder = folderVersionOf({ dir });
+  if (folder.problem !== undefined) log(folder.problem);
+  return folder.version;
+}
+
 /**
  * The environment of a child. The web server listens on `HOSTNAME` and `PORT`: when none is set (an empty one is left as it is) it gets
  * 127.0.0.1 and 8000, so a native run is reachable from this machine only (D73) and at the image's own address (Next's default would be
@@ -457,11 +472,7 @@ export function folderVersionOf({ dir, read = (file) => readFileSync(file, 'utf8
 export function childEnv({ role, env, helperPath, watch = false, doorPort, appVersion }) {
   if (role === 'door') return doorEnv(env, doorPort);
   const out = { ...env };
-  if (appVersion !== undefined) {
-    // Windows reads variable names without regard to case: an inherited `app_version` must not stand beside the folder's.
-    for (const name of Object.keys(out)) if (name.toUpperCase() === 'APP_VERSION') delete out[name];
-    out.APP_VERSION = appVersion;
-  }
+  setFolderVersion(out, appVersion);
   if (role === 'web' && out.HOSTNAME === undefined) out.HOSTNAME = '127.0.0.1';
   if (role === 'web' && out.PORT === undefined) out.PORT = '8000';
   if (helperPath !== undefined) out.AIM_HELPER_PATH = helperPath;
@@ -1549,8 +1560,7 @@ async function supervise() {
   const { output, logFd } = openOutput(process.env);
   const log = output.line;
   // The version this folder was built as, read once: both children are given it at every start, so a restart never reads a file that has changed since.
-  const folder = folderVersionOf({ dir: import.meta.dirname });
-  if (folder.problem !== undefined) log(folder.problem);
+  const folderVersion = readFolderVersion(import.meta.dirname, log);
   // Relative to this file's directory: /app in the image.
   const cmds = process.env.AIM_START_CMDS ? JSON.parse(process.env.AIM_START_CMDS) : defaultCommands(import.meta.dirname);
   const [workerCmd, ...webCmds] = cmds;
@@ -1614,7 +1624,7 @@ async function supervise() {
   };
   const supervisor = createSupervisor({
     spawnChild: ([command, ...args], role) => {
-      const env = childEnv({ role, env: process.env, helperPath: helperEnvPath, watch, doorPort: webPortOf(process.env), appVersion: folder.version });
+      const env = childEnv({ role, env: process.env, helperPath: helperEnvPath, watch, doorPort: webPortOf(process.env), appVersion: folderVersion });
       const child = spawn(command, args, childSpawnOptions({ cwd: import.meta.dirname, link, watch, logFd, role, env }));
       // The pipe the supervisor holds as the child's standard input is never written to: it only ends when the supervisor does.
       child.stdin?.on('error', () => undefined);
