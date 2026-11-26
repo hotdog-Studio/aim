@@ -451,7 +451,7 @@ async function buildFromArchive(ctx, tmp, stage) {
  * key provides or of a system program the worker asks for by name (the resolver searches those folders before PATH for any name). Returns the names, for the marker.
  */
 async function refuseReservedNames({ name, tool, deps, all }, stage) {
-  const byFolder = await setProgramNames(stage, tool.run?.path ?? []);
+  const byFolder = await setProgramNames(stage, programPlaces(tool)); // every folder the resolver searches for this tool, from the one function both sides use
   deps.progress(programNamesLine(name, byFolder));
   const problems = setProgramProblems(name, byFolder, all ?? {});
   if (problems.length > 0) throw new Error(problems.join('; '));

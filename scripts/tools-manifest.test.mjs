@@ -10,7 +10,8 @@ import { URL } from 'node:url';
 import { git } from './git.mjs';
 import { ascmhlVersion, dockerfilePin } from './lane-tools.mjs';
 import { fetchedToolsDir, loadManifest, manifestProblems, MARKER, nodeOf, nodePinProblems, pinProblems, platformKey, runtimeFileName, safeRelative, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
-import { SYSTEM_PROGRAMS } from './tools-set-programs.mjs';
+import { probesFor } from './lane-tools.mjs';
+import { LANE_PROGRAMS, SYSTEM_PROGRAMS } from './tools-set-programs.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const manifest = loadManifest();
@@ -310,6 +311,14 @@ describe('the tools manifest', () => {
       const provided = new Set(Object.values(toolsOf(manifest, key)).flatMap((t) => [...t.provides, ...(t.alsoChecks ?? [])]));
       for (const name of SYSTEM_PROGRAMS) assert.equal(provided.has(name), false, `${key} provides ${name}, which a set may not carry: it is the system's`);
     }
+  });
+
+  it('keeps the list of programs the lane\'s suites ask for that no key fetches in step with the lane\'s probes (scripts/lane-tools.mjs): every probe that is neither fetched nor in the worker\'s table', () => {
+    // (the refusal is for the sets of Debian packages, which only the Linux keys have: what the Windows key fetches, ascmhl, is no program of a Linux set)
+    const fetched = new Set(Object.keys(manifest.platforms).filter((key) => key.startsWith('linux-')).flatMap((key) => Object.values(toolsOf(manifest, key)).flatMap((t) => t.provides)));
+    const probed = probesFor({}).map((p) => p.cmd).filter((cmd) => !fetched.has(cmd) && !SYSTEM_PROGRAMS.includes(cmd));
+    assert.deepEqual([...LANE_PROGRAMS].toSorted((a, b) => a.localeCompare(b)), probed.toSorted((a, b) => a.localeCompare(b)));
+    assert.deepEqual([...LANE_PROGRAMS].filter((name) => SYSTEM_PROGRAMS.includes(name)), [], 'no name is on both lists');
   });
 
   it('is left alone by the linter: eslint ignores vendor, where a fetched install may hold script files', () => {

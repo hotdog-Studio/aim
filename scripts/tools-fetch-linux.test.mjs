@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { fakeBz2, fakeDeb, fakeTar, fakeUnpackRun, SYSTEM_TOOLS } from './test-linux-fakes.mjs';
 import { makeZip } from './test-zip.mjs';
 import { fetchTools, TEMP_SENTINEL, unrunnablePrograms } from './tools-fetch.mjs';
+import { setProgramNames } from './tools-set-programs.mjs';
 import { archiveIdentity, MARKER, manifestProblems, vendorToolsDir } from './tools-manifest.mjs';
 
 const sha = (buffer) => createHash('sha256').update(buffer).digest('hex');
@@ -372,6 +373,47 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
       const done = await fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps); // NOSONAR S9382: one name after the other over the one folder
       assert.equal(done.results[0].status, 'failed', name);
       assert.match(done.results[0].message, pattern, name);
+    }
+  });
+
+  it('reads every folder the resolver searches for the tool (its own folder and its bin as well as run.path), and counts only files and links as names', async () => {
+    const trial = async (files, links = {}) => {
+      const manifest = manifestFor();
+      const extra = fakeDeb(files, links);
+      manifest.platforms['linux-x64'].tools.hugin.parts[2] = partOf('libgomp1', extra);
+      writeDownloads();
+      writeFileSync(path.join(from, 'libgomp1_1.0-1_amd64.deb'), extra);
+      return fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps);
+    };
+    const inBin = await trial({ 'bin/ffmpeg': { data: 'X', mode: 0o755 } });
+    assert.equal(inBin.results[0].status, 'failed');
+    assert.match(inBin.results[0].message, /the program folder bin of hugin holds ffmpeg, the name of a program of the tool ffmpeg: refused/);
+    const atTop = await trial({ restic: { data: 'X', mode: 0o755 } });
+    assert.match(atTop.results[0].message, /the program folder \. of hugin holds restic/);
+    const aFolder = await trial({ 'usr/bin/mount/inner': { data: 'X', mode: 0o755 }, 'usr/bin/ffmpeg/inner': { data: 'X', mode: 0o755 } });
+    assert.equal(aFolder.results[0].status, 'fetched', 'a sub-folder named like a program is not a program');
+    assert.deepEqual(marker('hugin').programNames, ['nona', 'pto_gen', 'pto_var']);
+  });
+
+  it('counts a link as a name and a folder as none (a junction stands for a link on every machine)', async () => {
+    const stage = path.join(root, 'names');
+    mkdirSync(path.join(stage, 'usr', 'bin', 'a-folder'), { recursive: true });
+    mkdirSync(path.join(stage, 'elsewhere'));
+    writeFileSync(path.join(stage, 'usr', 'bin', 'a-file'), 'x');
+    symlinkSync(path.join(stage, 'elsewhere'), path.join(stage, 'usr', 'bin', 'a-link'), 'junction');
+    assert.deepEqual(await setProgramNames(stage, ['usr/bin', 'bin', '.']), [['usr/bin', ['a-file', 'a-link']], ['bin', []], ['.', []]]);
+  });
+
+  it('refuses the names the lane\'s suites ask for that are not in the worker\'s table (heif-enc, ascmhl, ascmhl-debug) as it refuses the system\'s', async () => {
+    for (const name of ['heif-enc', 'ascmhl', 'ascmhl-debug']) {
+      const manifest = manifestFor();
+      const extra = fakeDeb({ [`usr/bin/${name}`]: { data: 'X', mode: 0o755 } });
+      manifest.platforms['linux-x64'].tools.hugin.parts[2] = partOf('libgomp1', extra);
+      writeDownloads();
+      writeFileSync(path.join(from, 'libgomp1_1.0-1_amd64.deb'), extra);
+      const done = await fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps); // NOSONAR S9382: one name after the other over the one folder
+      assert.equal(done.results[0].status, 'failed', name);
+      assert.match(done.results[0].message, /the name of a program the lane's suites ask for by name: refused/, name);
     }
   });
 

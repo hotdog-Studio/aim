@@ -14,12 +14,16 @@ export const SYSTEM_PROGRAMS = ['aim-helper', 'blkid', 'blockdev', 'gphoto2', 'i
 
 const byName = (a, b) => a.localeCompare(b);
 
-/** The names in each of `folders` (relative to `stage`) as `[[folder, names]]`, each list sorted; a folder that is not there holds none. */
+/**
+ * The names in each of `folders` (relative to `stage`: every folder the worker's resolver searches for the tool, `programPlaces`) as `[[folder, names]]`, each list sorted. Only files and
+ * links count as names (a sub-folder named like a program is not a program); a folder that is not there holds none.
+ */
 export async function setProgramNames(stage, folders) {
   const found = await Promise.all(
     folders.map(async (folder) => {
       try {
-        return [folder, (await readdir(path.join(stage, ...folder.split('/')))).toSorted(byName)];
+        const entries = await readdir(path.join(stage, ...folder.split('/')), { withFileTypes: true });
+        return [folder, entries.filter((entry) => !entry.isDirectory()).map((entry) => entry.name).toSorted(byName)];
       } catch (e) {
         if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return [folder, []];
         throw e;
@@ -39,7 +43,13 @@ function folderSentence(folder, names) {
 }
 
 /** The one line that says what the program folders hold. */
-export const programNamesLine = (toolName, byFolder) => `  ${toolName}: ${byFolder.map(([folder, names]) => folderSentence(folder, names)).join('; ')}`;
+export const programNamesLine = (toolName, byFolder) => `  ${toolName}: ${byFolder.filter(([, names]) => names.length > 0).map(([folder, names]) => folderSentence(folder, names)).join('; ')}`;
+
+/**
+ * The programs the lane's suites ask for by name that neither a key fetches nor the worker's table lists (the lane makes or installs them itself: heif-enc, the ASC MHL tools).
+ * `scripts/tools-manifest.test.mjs` pins the list to the lane's probes (scripts/lane-tools.mjs).
+ */
+export const LANE_PROGRAMS = ['ascmhl', 'ascmhl-debug', 'heif-enc'];
 
 /** Which tool of the key provides (or checks) each program name, other than the set itself: `Map(name -> tool)`. `all` is the key's fetchable things, Node included. */
 function ownersOther(all, setName) {
@@ -55,7 +65,8 @@ function ownersOther(all, setName) {
 function reservedAs(name, owners) {
   const owner = owners.get(name);
   if (owner !== undefined) return `a program of the tool ${owner}`;
-  return SYSTEM_PROGRAMS.includes(name) ? 'a system program the worker asks for by name' : undefined;
+  if (SYSTEM_PROGRAMS.includes(name)) return 'a system program the worker asks for by name';
+  return LANE_PROGRAMS.includes(name) ? "a program the lane's suites ask for by name" : undefined;
 }
 
 /**

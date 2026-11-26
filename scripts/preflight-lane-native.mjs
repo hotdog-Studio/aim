@@ -118,7 +118,10 @@ export function runNativeLane(deps) {
   return runWindowsLane(deps);
 }
 
-/** The Windows mode (Task 197): the program imports, the tools, then the suites and the report. */
+/**
+ * The Windows mode (Task 197): the program imports, the tools, then the suites and the report. (It stays above the Linux mode in this file: the pin of scripts/pe-needs.test.mjs
+ * compares where `await deps.checkNeeds()` and `await deps.checkTools()` first appear.)
+ */
 async function runWindowsLane(deps) {
   const { log, err } = deps;
   if ((await deps.checkNeeds()) !== 0) {
