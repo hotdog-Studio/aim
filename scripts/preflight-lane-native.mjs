@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 // The native real-tool gate (Task 197, design 7, D66, D68): the worker's real-tool suites (scripts/lane-suites.mjs, the same list Jenkins'
 // "Run Real-Tool Tests" stage and `preflight:lane` run in the Linux lane image) run on THIS Windows machine, against the tools `corepack pnpm tools:fetch` put in
-// vendor/tools (D75; the table is docs/deploy.md, "Tools on Windows"), or that are already in AIM's tools folder or on PATH. It is part of `preflight` on Windows:
+// vendor/tools (D75; the table is docs/deploy.md, "Tools on Windows"), or that are already in AIM's tools folder or on PATH. It is part of `preflight` on Windows and on Linux:
 //
 //   corepack pnpm preflight:lane:native
 //
-// It has a Linux mode too (Task 230d, design 6.10), which is the SECOND pass of the Docker lane (scripts/lane-run.mjs): the same suites on the tools `tools:fetch` put in the lane image
-// (/opt/aim-tools/linux-<arch>), named by AIM_BUNDLED_TOOLS_DIR. Its steps, each failing the mode at once:
+// On Linux (Task 230d, design 6.10) it is the SECOND pass of the Docker lane (scripts/lane-run.mjs): the same suites on the tools `tools:fetch` put in the lane image
+// (/opt/aim-tools/linux-<arch>, which the lane names with AIM_BUNDLED_TOOLS_DIR). Without the variable it reads the checkout's own `vendor/tools/linux-<arch>`, as `tools:elf-needs` does, and
+// a folder that is not there fails it (the native gate never skips): run `corepack pnpm tools:fetch` first. On macOS it does nothing.
+//
+// ON LINUX, its steps, each failing the mode at once:
 //   0. the floor: scripts/elf-needs.mjs over the folder (no program asks more of the system than glibc 2.36);
 //   1. every program the manifest carries for this machine is found by the worker's resolver INSIDE the folder with PATH empty for the question, and answers its pinned version
 //      (scripts/assert-lane-tools.mjs, `checkToolsInBundle`); heif-enc, the ASC MHL tools and the Immich CLI, which the lane makes or installs itself, are the machine's and said to be;
 //   2. the suites run with AIM_REAL_TOOL_LANE=1 and the folder set, so a lane suite starts the fetched copies, and the report goes to `REPORT_BUNDLED`, apart from the first pass's,
 //      judged by scripts/junit-skips.mjs --lane (no Windows allowance: a suite that skips for a missing program fails the mode).
-// Elsewhere (macOS) it does nothing.
 //
-// What makes it a gate and not a skip, as the Linux lane is (R534):
+// ON WINDOWS, what makes it a gate and not a skip, as the Linux lane is (R534):
 //   0. what the bundled programs need is read first (scripts/pe-needs.mjs, `corepack pnpm tools:pe-needs`): a program whose DLLs are neither beside it nor
 //      Windows' own would start only on a PC that happens to have them (Jenkins build 13: Hugin on a fresh Windows 11, 0xC0000135), and a PC that has them
 //      (this one) cannot tell. It fails the stage at once, naming the program and the DLLs;
@@ -30,7 +32,7 @@
 // drives it with a fake world); `main` wires the real ones and runs only when this file is the entry point.
 import { spawn } from 'node:child_process';
 import console from 'node:console';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -38,12 +40,22 @@ import { pathToFileURL } from 'node:url';
 import { bundleDeps, checkToolsInBundle, checkToolsOnHost, hostDeps, pinsOf, printLines } from './assert-lane-tools.mjs';
 import { groupOfTool, probesForHost, WINDOWS_TOOLS_HEADING, windowsDocsLine } from './lane-tools.mjs';
 import { LANE_HOOK_TIMEOUT_MS, LANE_RUN_ENV, LANE_SUITES } from './lane-suites.mjs';
+import { fetchedToolsDir, platformKey } from './tools-manifest.mjs';
 
 // An upper-case drive letter: vitest names its projects' files by the path it was started from, and the repo's own scripts are run from one.
 const ROOT = path.join(import.meta.dirname, '..').replace(/^[a-z]:/, (drive) => drive.toUpperCase());
 
 /** The report, relative to the repo root (the Linux lane's first pass writes results/vitest-lane/test-results.xml). */
 export const REPORT = 'results/vitest-lane-native/test-results.xml';
+
+/**
+ * The folder the Linux mode runs against, as `tools:elf-needs` and the worker's resolver choose it: `AIM_BUNDLED_TOOLS_DIR` when `env` sets it, else the checkout's own
+ * `vendor/tools/linux-<arch>`; undefined when the variable is set to nothing (it names no folder).
+ */
+export function bundledFolder({ env, root, arch }) {
+  const folder = fetchedToolsDir(root, platformKey('linux', arch), env);
+  return folder === undefined ? undefined : path.resolve(folder);
+}
 
 /** The report of the Linux mode (the Docker lane's second pass), apart from the first pass's and the Windows one. */
 export const REPORT_BUNDLED = 'results/vitest-lane-bundled/test-results.xml';
@@ -95,7 +107,7 @@ export function missingToolsMessage(bad, deployText, total) {
 /**
  * The stage. `deps`: `platform`, `deployText`, `suites`; `checkTools()` resolving with `{ results, where }`; `removeReport(file)`;
  * `checkNeeds()` resolving with the exit code of `tools:pe-needs` (it prints its own lines), `runVitest(args, env)` (`env`: what the run adds to its environment, `LANE_RUN_ENV`) and `checkReport(file, extraArgs)` resolving with exit codes; `reportExists(file)`; `log(line)` and `err(line)`.
- * On Linux also `bundledDir` (AIM_BUNDLED_TOOLS_DIR, or undefined) and `checkFloor(dir)` (the exit code of `elf-needs`); there `checkNeeds` is not asked. Resolves with the exit code.
+ * On Linux also `bundledDir` (`bundledFolder`, or undefined), `folderExists(dir)` and `checkFloor(dir)` (the exit code of `elf-needs`); there `checkNeeds` is not asked. Resolves with the exit code.
  */
 export function runNativeLane(deps) {
   if (deps.platform === 'linux') return runBundledLane(deps);
@@ -151,7 +163,10 @@ async function runBundledLane(deps) {
     return 1;
   };
   if (folder === undefined || folder === '') {
-    return fail('preflight:lane:native on Linux runs against a bundled folder: AIM_BUNDLED_TOOLS_DIR names the folder of fetched tools (the lane image keeps it in /opt/aim-tools/linux-<arch>) and it is not set.');
+    return fail('preflight:lane:native on Linux runs against a bundled folder, and AIM_BUNDLED_TOOLS_DIR is set to nothing, which names no folder of fetched tools: unset it to use vendor/tools/linux-<arch> of the checkout, or name the folder (the lane image keeps its own in /opt/aim-tools/linux-<arch>).');
+  }
+  if (!(await deps.folderExists(folder))) {
+    return fail(`preflight:lane:native: the bundled folder ${folder} is not there: fetch the Linux tools first with corepack pnpm tools:fetch (it puts them in vendor/tools/linux-<arch> of the checkout, where this looks when AIM_BUNDLED_TOOLS_DIR is not set). The native gate never skips a tool, it fails.`);
   }
   if ((await deps.checkFloor(folder)) !== 0) {
     return fail(`preflight:lane:native: a fetched program asks more of the system than the Linux floor (glibc 2.36): corepack pnpm tools:elf-needs ${folder} says which, and what it asks. The suites were not run.`);
@@ -186,11 +201,12 @@ async function main() {
   const dockerfile = await readFile(path.join(ROOT, 'Dockerfile'), 'utf8');
   const requirements = await readFile(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8');
   const linux = process.platform === 'linux';
-  const bundledDir = process.env.AIM_BUNDLED_TOOLS_DIR === undefined || process.env.AIM_BUNDLED_TOOLS_DIR === '' ? undefined : path.resolve(process.env.AIM_BUNDLED_TOOLS_DIR);
+  const bundledDir = bundledFolder({ env: process.env, root: ROOT, arch: process.arch });
   const pins = pinsOf(dockerfile, requirements);
   return runNativeLane({
     platform: process.platform,
     bundledDir,
+    folderExists: (folder) => Promise.resolve(existsSync(folder) && statSync(folder).isDirectory()),
     deployText: await readFile(path.join(ROOT, 'docs', 'deploy.md'), 'utf8'),
     suites: LANE_SUITES,
     checkNeeds: () => runHere(process.execPath, [path.join(ROOT, 'scripts', 'pe-needs.mjs')]),

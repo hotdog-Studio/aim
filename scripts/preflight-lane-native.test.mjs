@@ -15,8 +15,8 @@ import { pathToFileURL } from 'node:url';
 import { bundledProgramNames, checkTools, checkToolsInBundle, checkToolsOnHost, hostDeps, PROBE_TIMEOUT_MS, pinsOf, probeRunner, report } from './assert-lane-tools.mjs';
 import { probesFor, probesForHost, WINDOWS_TOOL_GROUPS } from './lane-tools.mjs';
 import { LANE_HOOK_TIMEOUT_MS, LANE_RUN_ENV, LANE_SUITES } from './lane-suites.mjs';
-import { loadManifest, toolsOf, unavailableOnHost } from './tools-manifest.mjs';
-import { bundleProblemsMessage, missingToolsMessage, REPORT, REPORT_BUNDLED, runNativeLane, vitestArgs } from './preflight-lane-native.mjs';
+import { loadManifest, toolsOf, unavailableOnHost, vendorToolsDir } from './tools-manifest.mjs';
+import { bundledFolder, bundleProblemsMessage, missingToolsMessage, REPORT, REPORT_BUNDLED, runNativeLane, vitestArgs } from './preflight-lane-native.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const { createToolResolver } = await import(pathToFileURL(path.join(ROOT, 'apps', 'worker', 'src', 'tools.ts')).href);
@@ -203,7 +203,7 @@ describe('the Linux mode: the fetched tools in a bundled folder (a fake world; d
   const DIR = '/opt/aim-tools/linux-x64';
   const GOOD = probesFor(PINS).map(({ name }) => ({ name, ok: true, problem: undefined, source: bundledProgramNames(loadManifest(), 'linux-x64').has(name) ? 'bundled' : 'machine' }));
 
-  function world({ bundledDir = DIR, results = GOOD, floor = 0, vitest = 0, check = 0, report = true } = {}) {
+  function world({ bundledDir = DIR, folderThere = true, results = GOOD, floor = 0, vitest = 0, check = 0, report = true } = {}) {
     const calls = [];
     const out = [];
     const errs = [];
@@ -214,6 +214,7 @@ describe('the Linux mode: the fetched tools in a bundled folder (a fake world; d
       deps: {
         platform: 'linux',
         bundledDir,
+        folderExists: async () => folderThere,
         deployText,
         suites: LANE_SUITES,
         checkNeeds: async () => {
@@ -270,13 +271,33 @@ describe('the Linux mode: the fetched tools in a bundled folder (a fake world; d
     }
   });
 
-  it('says what the folder is for when AIM_BUNDLED_TOOLS_DIR is not set (or is empty), and starts nothing', async () => {
+  it('defaults the folder as tools:elf-needs does: AIM_BUNDLED_TOOLS_DIR, else vendor/tools/linux-<arch> of the checkout; set to nothing it names none', () => {
+    const root = path.join(tmpdir(), 'a-checkout');
+    assert.equal(bundledFolder({ env: {}, root, arch: 'x64' }), vendorToolsDir(root, 'linux-x64'));
+    assert.equal(bundledFolder({ env: {}, root, arch: 'arm64' }), vendorToolsDir(root, 'linux-arm64'));
+    assert.equal(bundledFolder({ env: { AIM_BUNDLED_TOOLS_DIR: '/opt/aim-tools/linux-x64' }, root, arch: 'x64' }), path.resolve('/opt/aim-tools/linux-x64'));
+    assert.equal(bundledFolder({ env: { AIM_BUNDLED_TOOLS_DIR: '' }, root, arch: 'x64' }), undefined);
+  });
+
+  it('fails with the sentence that says what to run when the folder is not there (the native gate never skips), before the floor or any tool is asked', async () => {
+    const w = world({ folderThere: false });
+    assert.equal(await runNativeLane(w.deps), 1);
+    assert.deepEqual(w.calls, []);
+    const message = w.errs.join('\n');
+    assert.ok(message.includes(`the bundled folder ${DIR} is not there`), message);
+    assert.match(message, /corepack pnpm tools:fetch/);
+    assert.match(message, /vendor\/tools\/linux-<arch>/);
+    assert.match(message, /never skips/);
+    assert.match(w.out.join('\n'), /preflight:lane:native FAILED with exit 1/);
+  });
+
+  it('says what the folder is for when AIM_BUNDLED_TOOLS_DIR is set to nothing, and starts nothing', async () => {
     for (const bundledDir of [undefined, '']) {
       const w = world();
       w.deps.bundledDir = bundledDir;
       assert.equal(await runNativeLane(w.deps), 1);
       assert.deepEqual(w.calls, []);
-      assert.match(w.errs.join('\n'), /AIM_BUNDLED_TOOLS_DIR names the folder of fetched tools/);
+      assert.match(w.errs.join('\n'), /AIM_BUNDLED_TOOLS_DIR is set to nothing, which names no folder of fetched tools/);
       assert.match(w.out.join('\n'), /preflight:lane:native FAILED with exit 1/);
     }
   });
