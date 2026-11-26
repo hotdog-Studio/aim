@@ -495,14 +495,15 @@ describe('the scripts run against a made process table (Linux only: real bash, /
     const marker = path.join(world.dir, 'HOSTILE');
     const hostileBin = path.join(world.dir, 'hostile-bin');
     mkdirSync(hostileBin);
-    for (const name of ['setpriv', 'id', 'env', 'timeout', 'readlink', 'stat']) writeFileSync(path.join(hostileBin, name), `#!/bin/sh\ntouch '${marker}'\nexit 0\n`, { mode: 0o755 });
+    for (const name of ['setpriv', 'id', 'env', 'timeout', 'readlink', 'stat']) writeFileSync(path.join(hostileBin, name), `#!/bin/sh\n: > '${marker}'\nexit 0\n`, { mode: 0o755 });
     const hook = path.join(world.dir, 'hook.sh');
-    writeFileSync(hook, `touch '${marker}'\n`);
+    // A builtin and a file name: this hook runs wherever bash does not ignore BASH_ENV, whatever the PATH holds (the fake tools above need their own `touch`, which the hostile PATH lacks).
+    writeFileSync(hook, `: > '${marker}'\n`);
     const result = world.run('preinst', ['install'], {
       callerEnv: { BASH_ENV: hook, ENV: hook, SHELLOPTS: 'xtrace', BASHOPTS: 'extdebug', IFS: '/', PATH: hostileBin, LANG: 'tr_TR.UTF-8', CDPATH: '/', GLOBIGNORE: '*' },
     });
+    assert.equal(existsSync(marker), false, 'nothing the caller\'s environment pointed at ran: neither the BASH_ENV file nor a tool of the hostile PATH');
     assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', '']);
-    assert.equal(existsSync(marker), false, 'nothing the caller\'s environment pointed at ran');
     assert.equal(world.calls().length, 1, 'and the launch was made as it always is');
   });
 });

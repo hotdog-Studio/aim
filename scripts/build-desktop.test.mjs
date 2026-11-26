@@ -3,7 +3,7 @@
 // the order of the build with fake steps. The packager itself never runs here: it downloads programs, and no test does.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -661,6 +661,14 @@ describe('the layout check of an unpacked Linux app: links and execute bits (Tas
       assert.equal(problems.length, 1, `${where.join('/')}: ${problems.join(' | ')}`);
       assert.ok(problems[0].includes(where.join('/')), problems[0]);
     }
+  });
+
+  it('refuses a link AT resources/aim itself (the server folder as a link), naming it', () => {
+    const appDir = appWithTool(path.join(dir, 'aim-itself'));
+    renameSync(path.join(appDir, 'resources', 'aim'), path.join(appDir, 'resources', 'aim-real'));
+    symlinkSync('aim-real', path.join(appDir, 'resources', 'aim'));
+    const problems = checkLayout(appDir, { version: VERSION, target: 'linux' });
+    assert.ok(problems.some((p) => p.startsWith('resources/aim is a symbolic link outside a bundled tool\'s folder')), problems.join('\n'));
   });
 
   it('needs an execute bit on the program, the sandbox helper and Node, saying which has none', () => {

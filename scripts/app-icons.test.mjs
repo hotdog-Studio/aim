@@ -57,6 +57,16 @@ describe('the sizes and the sources', () => {
     assert.equal(path.posix.join('icons', LINUX_ICON_DIR), config.LINUX_ICON_FOLDER, 'the configuration and the renderer name one folder');
     for (const name of linuxIconFiles()) assert.match(path.basename(name), /^\d+x\d+\.png$/);
   });
+
+  it('does not load the packager\'s configuration, which reads the release\'s version when it is loaded: the folder\'s name comes from a module that holds constants and nothing else', () => {
+    const source = readFileSync(path.join(ROOT, 'scripts', 'app-icons.mjs'), 'utf8');
+    assert.doesNotMatch(source, /electron-builder(?:\.linux)?\.config\.mjs/);
+    assert.match(source, /from '\.\.\/apps\/desktop\/linux-icons\.mjs'/);
+    const constants = readFileSync(path.join(ROOT, 'apps', 'desktop', 'linux-icons.mjs'), 'utf8');
+    assert.doesNotMatch(constants.split('\n').filter((line) => !line.startsWith('//')).join('\n'), /\bimport\b|readFileSync|process\.|createConfig/);
+    assert.equal(constants.match(/^export const LINUX_ICON_FOLDER = 'icons\/linux';$/m)?.length, 1);
+    assert.match(readFileSync(path.join(ROOT, 'apps', 'desktop', 'electron-builder.config.mjs'), 'utf8'), /import \{ LINUX_ICON_FOLDER \} from '\.\/linux-icons\.mjs';/);
+  });
 });
 
 describe('svgSize', () => {

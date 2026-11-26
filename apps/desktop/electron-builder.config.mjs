@@ -12,6 +12,7 @@
 // Windows, a folder of PNG files by size for Linux, so that the packager runs no icon tool) and the unsigned Windows build below.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { LINUX_ICON_FOLDER } from './linux-icons.mjs';
 
 const APP = import.meta.dirname;
 const ROOT = path.join(APP, '..', '..');
@@ -79,7 +80,7 @@ export const DESKTOP_NAME = `${LINUX_EXECUTABLE}.desktop`;
 /** The menu entry's categories: Graphics, and Photography within it (the packager adds the last semicolon). */
 export const DESKTOP_CATEGORIES = 'Graphics;Photography';
 /** The folder of PNG files by size the packager takes as the package's icons (`<size>x<size>.png`, scripts/app-icons.mjs renders it), below the build resources folder. */
-export const LINUX_ICON_FOLDER = 'icons/linux';
+export { LINUX_ICON_FOLDER };
 /** The maintainer scripts AIM adds: dpkg runs the pre-install one before it unpacks and the pre-removal one before it removes, each asking a running AIM to stop (apps/desktop/build/linux/). */
 export const BEFORE_INSTALL_SCRIPT = path.join(APP, 'build', 'linux', 'aim-preinst.sh');
 export const BEFORE_REMOVE_SCRIPT = path.join(APP, 'build', 'linux', 'aim-prerm.sh');

@@ -11,7 +11,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { makeElf } from './elf-fixture.mjs';
-import { BUILD_NUMBER_VARIABLES, LINUX_CONFIG_FILE, REQUIRED_FILES_LINUX, buildDesktop, copyServerFolder, fromFolderProblems } from './build-desktop.mjs';
+import { BUILD_NUMBER_VARIABLES, LINUX_CONFIG_FILE, REQUIRED_FILES_LINUX, SERVER_PARTS, buildDesktop, copyServerFolder, fromFolderProblems } from './build-desktop.mjs';
 import { MARKER } from './tools-manifest.mjs';
 
 const VERSION = '1.19.3';
@@ -49,7 +49,7 @@ function put(file, bytes = 'x') {
 /** A server folder made on an arm64 machine that is right: VERSION, Node as an arm64 ELF file, both shipped tools with their markers and programs. */
 function makeFrom(folder, { version = VERSION, machine = ARM64, key = KEY } = {}) {
   put(path.join(folder, 'VERSION'), `${version}\n`);
-  put(path.join(folder, 'start.mjs'), '// supervisor');
+  for (const part of ['start.mjs', 'web-entry.mjs', 'lan-door.mjs', 'worker/dist/main.mjs', 'web/apps/web/server.js']) put(path.join(folder, ...part.split('/')), '// part');
   put(path.join(folder, 'node', 'bin', 'node'), makeElf({ machine }));
   put(path.join(folder, 'node', 'LICENSE'), 'MIT');
   put(path.join(folder, 'tools', key, 'rclone', MARKER), '{}');
@@ -90,6 +90,22 @@ describe('the check of a server folder made on another machine', () => {
     assert.deepEqual(check(old), [`--from ${old}: it has no VERSION (the release being built is 1.19.3)`]);
   });
 
+  it('needs the server folder\'s own parts, the start script, the worker and the web, as the layout check does after the packager\'s slow step: each missing one is named at once', () => {
+    assert.deepEqual(SERVER_PARTS, ['start.mjs', 'web-entry.mjs', 'lan-door.mjs', 'worker/dist/main.mjs', 'web/apps/web/server.js']);
+    for (const part of SERVER_PARTS) assert.ok(REQUIRED_FILES_LINUX.includes(`resources/aim/${part}`), `${part} is one of the files the layout check asks of the app`);
+    for (const part of SERVER_PARTS) {
+      const folder = path.join(dir, part.replaceAll('/', '_'));
+      makeFrom(folder);
+      rmSync(path.join(folder, ...part.split('/')));
+      assert.deepEqual(check(folder), [`--from ${folder}: ${part} is missing: it is not a build:app --with-node folder`], part);
+    }
+    const folder = path.join(dir, 'a-folder-for-a-part');
+    makeFrom(folder);
+    rmSync(path.join(folder, 'worker'), { recursive: true });
+    mkdirSync(path.join(folder, 'worker', 'dist', 'main.mjs'), { recursive: true });
+    assert.match(check(folder)[0], /worker\/dist\/main\.mjs is missing/, 'a folder where the file belongs is no file');
+  });
+
   it('needs the tools folder to be for linux-arm64 and no other: a folder made on an x64 machine is refused, and so is one that holds both', () => {
     const x64 = path.join(dir, 'x64-folder');
     makeFrom(x64, { key: 'linux-x64' });
@@ -104,7 +120,7 @@ describe('the check of a server folder made on another machine', () => {
   it('needs Node at node/bin/node to be an ELF program of the architecture: its header is read (a program for x86-64 is refused, and so is a file that is no program)', () => {
     const wrong = path.join(dir, 'wrong-machine');
     makeFrom(wrong, { machine: X86_64 });
-    assert.deepEqual(check(wrong), [`--from ${wrong}: node/bin/node is a x86-64 program, not a AArch64 one: the folder was made for another architecture`]);
+    assert.deepEqual(check(wrong), [`--from ${wrong}: node/bin/node is an x86-64 program, not an AArch64 one: the folder was made for another architecture`]);
     const text = path.join(dir, 'a-script');
     makeFrom(text);
     writeFileSync(path.join(text, 'node', 'bin', 'node'), '#!/bin/sh\necho not a program of the architecture\n');
@@ -308,7 +324,7 @@ describe('a Linux build from --from, with fake steps', () => {
     makeFrom(wrong, { machine: X86_64, version: '1.18.6' });
     await assert.rejects(
       buildDesktop({ ...input, options: { dirOnly: true, target: 'linux', arch: 'arm64', fetch: true, from: wrong } }),
-      (error) => error.message.startsWith('the server folder cannot be made, so nothing is built:\n  --from ') && error.message.includes('its VERSION says 1.18.6, not 1.19.3') && error.message.includes('node/bin/node is a x86-64 program, not a AArch64 one'),
+      (error) => error.message.startsWith('the server folder cannot be made, so nothing is built:\n  --from ') && error.message.includes('its VERSION says 1.18.6, not 1.19.3') && error.message.includes('node/bin/node is an x86-64 program, not an AArch64 one'),
     );
     assert.deepEqual(steps, []);
     assert.deepEqual(calls, []);

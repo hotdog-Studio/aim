@@ -284,7 +284,8 @@ function placedTools(server, key) {
  */
 function linuxLinkProblems(appDir, key) {
   const server = path.join(appDir, 'resources', 'aim');
-  const outside = findLinks(appDir).filter((link) => path.relative(server, link).startsWith('..'));
+  // A link AT resources/aim (relative path '') is outside too: the server folder must be a folder.
+  const outside = findLinks(appDir).filter((link) => ['', '..'].includes(path.relative(server, link).split(path.sep)[0]));
   const { stray, broken } = findForbiddenLinks(server, { platform: 'linux', key, tools: placedTools(server, key) });
   const name = (link) => `${path.relative(appDir, link)} is a symbolic link outside a bundled tool's folder: the Linux app holds links only inside a tool's own folder`;
   return [...outside.map((link) => name(link)), ...stray.map((link) => name(link)), ...broken];
@@ -529,6 +530,9 @@ function within(parent, child) {
 /** The machine an ELF file of each architecture names (`parseElf`'s own words). */
 const ELF_MACHINE = { x64: 'x86-64', arm64: 'AArch64' };
 
+/** The server folder's own parts besides Node and the tools (a `build:app --with-node` folder has them all; each is also one of REQUIRED_FILES_LINUX under `resources/aim/`): the start script and its two helpers, the worker and the web. */
+export const SERVER_PARTS = ['start.mjs', 'web-entry.mjs', 'lan-door.mjs', 'worker/dist/main.mjs', 'web/apps/web/server.js'];
+
 /** The problems of AIM's own Node in a server folder made elsewhere: a file at `node/bin/node` that is an ELF program of the architecture, with its execute bit. Nothing is run: the header is read. */
 function nodeProblems(folder, arch, where, access) {
   const file = path.join(folder, 'node', ...nodeProgramOf(platformKey('linux', arch)).split('/'));
@@ -541,7 +545,7 @@ function nodeProblems(folder, arch, where, access) {
     source.close();
   }
   if (!elf.ok) return [`${where}: node/bin/node is not a program the check can read (${elf.reason})`];
-  if (elf.machine !== ELF_MACHINE[arch]) return [`${where}: node/bin/node is a ${elf.machine} program, not a ${ELF_MACHINE[arch]} one: the folder was made for another architecture`];
+  if (elf.machine !== ELF_MACHINE[arch]) return [`${where}: node/bin/node is an ${elf.machine} program, not an ${ELF_MACHINE[arch]} one: the folder was made for another architecture`];
   return runnableProblems(file, access) === undefined ? [] : [`${where}: node/bin/node has no execute bit`];
 }
 
@@ -597,6 +601,7 @@ export function fromFolderProblems({ folder, version, arch, manifest = loadManif
   const shipped = Object.entries(toolsOf(manifest, key)).filter(([, tool]) => tool.ships === true);
   return [
     ...versionAndKeyProblems({ folder, version, key, where }),
+    ...SERVER_PARTS.filter((part) => !statOf(path.join(folder, ...part.split('/')))?.isFile()).map((part) => `${where}: ${part} is missing: it is not a build:app --with-node folder`),
     ...nodeProblems(folder, arch, where, access),
     ...shipped.flatMap((entry) => toolProblems(folder, key, entry, where, access)),
     ...linkProblems(folder, key, where),

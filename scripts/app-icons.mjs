@@ -18,7 +18,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { LINUX_ICON_FOLDER } from '../apps/desktop/electron-builder.config.mjs';
+import { LINUX_ICON_FOLDER } from '../apps/desktop/linux-icons.mjs';
 
 /** The pictures of an .ico, smallest first; 256 is the largest an entry can hold and the one the packager wants. */
 export const ICON_SIZES = [16, 24, 32, 48, 64, 128, 256];
@@ -29,7 +29,7 @@ export const ICON_SIZES = [16, 24, 32, 48, 64, 128, 256];
  */
 export const LINUX_ICON_SIZES = [...ICON_SIZES, 512];
 
-/** The folder of the set below the icons folder: the last step of the packager's `linux.icon` (apps/desktop/electron-builder.config.mjs names it once). */
+/** The folder of the set below the icons folder: the last step of the packager's `linux.icon` (apps/desktop/linux-icons.mjs names it once, for this script and the packager's configuration). */
 export const LINUX_ICON_DIR = path.posix.basename(LINUX_ICON_FOLDER);
 
 /** The two icons: the file name each is written under (`<name>.ico`, `<name>.png`) and the SVG it is drawn from, relative to the repo root. */
