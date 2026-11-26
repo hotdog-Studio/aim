@@ -40,6 +40,11 @@
       "titleNote": true,
       "reason": "The case reads the machine's own Node program, which is an ELF file only on Linux, with scripts/elf-needs.mjs and compares what it finds with `readelf -V` where the machine has readelf. Every rule of the reader runs on both machines against the ELF files scripts/elf-fixture.mjs writes byte by byte."
     },
+    "linux-real-lsblk": {
+      "skippedOn": "windows",
+      "titleNote": true,
+      "reason": "The case runs the machine's own lsblk and lists its real folders through the Linux card lister (Task 235); lsblk is a Linux program. Every rule of the lister runs on both machines over the recorded and written lsblk answers in test/fixtures/lsblk."
+    },
     "windows-real-os": {
       "skippedOn": "linux",
       "titleNote": true,
@@ -508,6 +513,12 @@
       "file": "scripts/elf-needs.test.mjs",
       "title": "the machine's own Node program, a real ELF file",
       "group": "linux-real-elf",
+      "cases": 1
+    },
+    {
+      "file": "apps/worker/src/sources/volume-lister-linux.real.test.ts",
+      "title": "the Linux lister against the real lsblk (Linux only: lsblk is a Linux program)",
+      "group": "linux-real-lsblk",
       "cases": 1
     },
     {
