@@ -14,7 +14,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
 import { ENCODE_LIMIT_MS } from './preflight-native.mjs';
 import {
-  APP_FOLDER, LIMITS, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, endOf, hasRunAsNode, impostorServer, main, manifestOf, printedOf, runApp,
+  APP_FOLDER, LIMITS, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, main, manifestOf, printedOf, runApp,
   runPaths, stageOf, standinProcess, stepFailure,
 } from './preflight-app.mjs';
 
@@ -355,6 +355,11 @@ ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
       // `--quit` waits for the old server of a killed app (the config folder's lock) unless the world says it answers at once.
       // The wait for the old server happens while the launch runs, not when it is called: a listing taken meanwhile still sees the old tree.
       const waited = what === 'quit' && stopping !== undefined && fail.quitEarly !== true;
+      const hadApp = procs.some((p) => p.pid >= 100);
+      // How long the launch takes on this world's machine (`bareMs`: a bare --quit, a cold start; `impostorQuitMs`: the quit of the impostor run's app). A launch that takes longer than its bound is cut: no exit.
+      let took = 12;
+      if (what === 'quit' && !hadApp) took = fail.bareMs ?? 12;
+      else if (what === 'quit' && run.name === 'impostor') took = fail.impostorQuitMs ?? 12;
       if (what === 'quit' && live?.proc.result === undefined && procs.some((p) => p.pid >= 100)) {
         remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
         live.proc.result = { code: fail.exitCode ?? 0, signal: null };
@@ -366,7 +371,8 @@ ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
           clock = Math.max(clock, stopping.at);
           settle();
         }
-        return { code: fail[`launch ${what}`] ?? 0, ms: 12, output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : says, engineLines: fail.engineLines ?? [], timedOut: false };
+        const timedOut = took > limit;
+        return { code: timedOut ? null : (fail[`launch ${what}`] ?? 0), ms: Math.min(took, limit), output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : says, engineLines: fail.engineLines ?? [], timedOut };
       });
     },
     runSmoke: () => { calls.push('smoke'); return Promise.resolve(fail.smoke ?? 0); },
@@ -487,8 +493,8 @@ describe('runApp', () => {
   });
 
   it('keeps the two bounds that guard a product limit below what they guard: the early quit below the old 38 s kill delay, the tree after a kill below twice the orderly stop', () => {
-    assert.ok(LIMITS.quitEarlyMs >= 10 * 1857, 'the early quit still has ten times its measured time');
-    assert.ok(LIMITS.quitEarlyMs < 37_000);
+    assert.ok(LIMITS.quitEarlyExtraMs > 10_000, "above the worker's token wait (ASK_WAIT_MS)");
+    assert.ok(LIMITS.quitEarlyExtraMs < 36_000, 'below what the old kill delay added to a bare start (38 s in all)');
     assert.ok(LIMITS.killGoneMs >= 6 * 8100, 'the tree after a kill takes 8 s at most here');
     assert.ok(LIMITS.killGoneMs <= 60_000, "the shell's own absolute stop bound is 43 s: a tree that is still there after 60 s is a defect, not a slow machine");
   });
@@ -608,14 +614,28 @@ describe('runApp', () => {
     assert.match(logLines.find((l) => l.includes('FAILED at')), /quit right after a kill: expected nothing of the killed app's \d+ processes to run when --quit answered 0 \(its server still held the config folder\), observed node\.exe\(\d+\)/);
   });
 
-  it('gives the quit of the impostor run the early bound, a red if it takes the old kill delay again, and the other quits their own', async () => {
-    const { world, limits, logLines } = fakeWorld();
+  it('gives the quit of the impostor run the early bound, the bare quit time of the same run plus an allowance, and the other quits their own', async () => {
+    const { world, limits, logLines } = fakeWorld({ bareMs: 4000 });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
-    assert.ok(LIMITS.quitEarlyMs < 37_000, 'below the kill delay a stop used to wait out');
-    assert.ok(LIMITS.quitEarlyMs > 10_000, "above the worker's token wait (ASK_WAIT_MS)");
-    assert.deepEqual(limits.filter(([run, what]) => run === 'impostor' && what === 'quit').map(([, , limit]) => limit), [LIMITS.quitEarlyMs]);
+    assert.equal(earlyQuitLimitMs(4000), 4000 + LIMITS.quitEarlyExtraMs);
+    assert.deepEqual(limits.filter(([run, what]) => run === 'impostor' && what === 'quit').map(([, , limit]) => limit), [earlyQuitLimitMs(4000)]);
     assert.deepEqual(limits.filter(([run, what]) => run === 'main' && what === 'quit').map(([, , limit]) => limit), [LIMITS.quitNothingMs, LIMITS.quitNothingMs, LIMITS.quitMs, LIMITS.quitAfterKillMs]);
   });
+
+  // The guard is relative to what the same run measured: a slow machine passes, the regression (a stop that waits the old kill delay: 36 s beyond a bare start) fails on a fast one and on a slow one.
+  // The fake clock is the world's own `ms`: nothing here waits or reads a real time.
+  for (const [machine, bareMs] of [['fast', 3000], ['slow', 20_000]]) {
+    it(`passes the impostor run's quit on a ${machine} machine when it takes the bare start plus the token wait`, async () => {
+      const { world, logLines } = fakeWorld({ bareMs, impostorQuitMs: bareMs + 10_000 + 2000 });
+      assert.equal(await runApp(world), 0, logLines.join('\n'));
+    });
+
+    it(`is red on a ${machine} machine when the impostor run's quit waits the old kill delay again (36 s beyond a bare start)`, async () => {
+      const { world, logLines } = fakeWorld({ bareMs, impostorQuitMs: bareMs + 36_000 });
+      assert.equal(await runApp(world), 1);
+      assert.match(logLines.find((l) => l.includes('FAILED at')), new RegExp(`impostor run: quit: AIM.exe --quit: expected exit 0 within ${(bareMs + LIMITS.quitEarlyExtraMs) / 1000} s, observed no exit`));
+    });
+  }
 
   it('waits for what a quit that ended at once left running (Chromium\'s helper processes) before the next launch of the profile, and is red if it never ends', async () => {
     const lingering = fakeWorld();

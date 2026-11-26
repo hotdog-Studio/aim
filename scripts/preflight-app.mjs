@@ -70,7 +70,7 @@ export const USER_FOLDER = 'Jos\u00e9 M\u00fcller';
 
 /**
  * Every bound of the run, in one place: a wait is a bound with its number, and no bare sleep proves anything. A bound is a limit, not an expectation: each one that waits for work that scales
- * with the machine leaves at least ten times the slowest time it took on the PC that timed it (task w3clip, two stamped runs); the two that guard a product limit (`quitEarlyMs`, `killGoneMs`)
+ * with the machine leaves at least ten times the slowest time it took on the PC that timed it (task w3clip, two stamped runs); the two that guard a product limit (`quitEarlyExtraMs`, which is added to what the same run measured, and `killGoneMs`)
  * stay below what they guard.
  */
 export const LIMITS = {
@@ -94,10 +94,12 @@ export const LIMITS = {
   /** `AIM.exe --quit` against the running app: the orderly stop, an import gets its 30 s. */
   quitMs: 60_000,
   /**
-   * `AIM.exe --quit` against an app whose start failed (the impostor run): the stop may reach the supervisor before the worker has written its token, and then it waits for the token
-   * for at most ASK_WAIT_MS (10 s) and ends the worker. Before that it waited the whole kill delay, 38 s, and the quit took 37 s; a red if it takes that again.
+   * What `AIM.exe --quit` against an app whose start failed (the impostor run) may take BEYOND a bare `AIM.exe --quit` of the same run on the same machine (`earlyQuitLimitMs`): the quit is a cold start
+   * of the app's own program, which is what the bare one measures, and then the stop, which may reach the supervisor before the worker has written its token and then waits for the token for at most
+   * ASK_WAIT_MS (10 s) and ends the worker. Before that it waited the whole kill delay: 38 s in all, 36 s beyond the start. A fixed number would measure the machine (a start of 1.5 to 3 s on the development PC
+   * is several times that on a slow one), so the limit is what the run measured plus this: the 10 s wait and 15 s of margin, below the 36 s a regression adds on any machine.
    */
-  quitEarlyMs: 25_000,
+  quitEarlyExtraMs: 25_000,
   /** The start made right after the shell was killed: the old run's stop (an import gets 30 s; 45 s at worst) and then a whole start. */
   afterKillStartMs: 210_000 + STATE_WAIT_MS,
   /** `AIM.exe --quit` right after the app was killed: it answers only once the old server is gone (its bound is 90 s). */
@@ -131,6 +133,12 @@ export const LIMITS = {
   /** The pause between two looks for the supervisor's log file when the impostor is waiting: short, so the impostor is in place before the web binds. */
   impostorPollMs: 15,
 };
+
+/**
+ * The limit of the impostor run's quit: `bareQuitMs` (the longer of the two bare `AIM.exe --quit` launches of the first run, which measure a cold start on this machine) plus `LIMITS.quitEarlyExtraMs`.
+ * It follows the machine and still catches the regression, whose extra wait is the same on any machine.
+ */
+export const earlyQuitLimitMs = (bareQuitMs) => bareQuitMs + LIMITS.quitEarlyExtraMs;
 
 /** Names of the five runs. */
 const MAIN = 'main';
@@ -243,6 +251,8 @@ export async function runApp(deps) {
   const runs = new Map();
   /** Problems of a step that the rest of the run does not depend on: the run goes on, and ends red with all of them. */
   const findings = [];
+  /** What a bare `AIM.exe --quit` took in this run (requireFirstRun measures it; the impostor run's quit limit is built on it). */
+  const bare = { quitMs: undefined };
 
   const check = (condition, message) => {
     if (!condition) throw new Error(message);
@@ -538,6 +548,7 @@ export async function runApp(deps) {
     // The same launch with what an attacker's environment would set: a program with its fuses on ignores both (a Node that took --quit for its own flag, or `--require` of a file that is not there, would fail).
     const hostile = await d.launch(run, ['--quit'], LIMITS.quitNothingMs, HOSTILE_ENVIRONMENT);
     check(!hostile.timedOut && hostile.code === 0 && hostile.output === '', `--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output (both ignored), observed ${endOf(hostile)} after ${hostile.ms} ms${printedOf(hostile)}`);
+    bare.quitMs = Math.max(nothing.ms, hostile.ms);
     d.log(`preflight:app: the fuses are as the packager's configuration says, and AIM.exe ignores ELECTRON_RUN_AS_NODE and NODE_OPTIONS (exit 0 after ${hostile.ms} ms)`);
     await nothingRunsAfter('--quit with the hostile environment');
     saysEngine('--quit with the hostile environment', hostile);
@@ -581,6 +592,7 @@ export async function runApp(deps) {
 
   async function requireImpostor() {
     const run = runOf(IMPOSTOR);
+    if (bare.quitMs === undefined) throw new Error('the impostor run needs the bare --quit time of the first run, which was not measured: the runs are out of order');
     d.removeReport(run);
     d.log('preflight:app: impostor run: start');
     run.logFrom = await d.logSize(run);
@@ -607,7 +619,7 @@ export async function runApp(deps) {
     const kinds = `${asked.filter((r) => r.url.startsWith('/api/health')).length} health, ${asked.filter((r) => r.url.startsWith('/api/desktop/proof')).length} proof`;
     d.log(`preflight:app: impostor run: the impostor on port ${run.webPort} got ${d.impostorRequests().length} requests, none with the header and no page (${kinds}), and was not ended; the window shows the failed page that names the port and ${holder.name} (process ${holder.pid})`);
     // The stop of an app whose start failed reaches a supervisor whose worker may not have written its token: it waits for the token a few seconds and ends the worker, not after the kill delay.
-    await quitAndVerify(run, proc, 'impostor run: quit', ['start: stopped, exit'], LIMITS.quitEarlyMs);
+    await quitAndVerify(run, proc, 'impostor run: quit', ['start: stopped, exit'], earlyQuitLimitMs(bare.quitMs));
   }
 
   /** A leftover AIM of the user's own that holds the saved web port BEFORE the start: ended before the port is stepped around, the saved port kept, desktop.json not rewritten. */
