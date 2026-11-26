@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { HealthView } from '@aim/core/events';
-import { currentPlatform } from '@aim/core/platform';
+import { currentPlatform, isDesktop } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { formatBytes } from '@aim/core/notifications';
 import type { ExporterType, TestResult } from '@aim/core/plugins';
@@ -281,7 +281,7 @@ export class HealthMonitor {
   /** The tools report for the stored settings (the lookups are file-system reads); the last one stands when it cannot be made. */
   private async checkTools(): Promise<HealthView['tools']> {
     try {
-      return await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(this.deps.env ?? process.env, this.platform)))(), this.deps.toolFetch);
+      return await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(this.deps.env ?? process.env, this.platform)))(), this.deps.toolFetch, isDesktop(this.deps.env ?? process.env));
     } catch {
       return this.last.tools;
     }

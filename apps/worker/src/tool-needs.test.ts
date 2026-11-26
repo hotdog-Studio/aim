@@ -303,10 +303,10 @@ describe('tools with no Windows build (windows: false)', () => {
   /** What the strip counts: not usable, not unavailable, and needed by something that is on. */
   const counted = (tools: ToolView[]): string[] => tools.filter((t) => !t.found && t.unavailable !== true && t.neededBy.some((n) => n.enabled)).map((t) => t.name);
 
-  it('marks the Linux device sources and nothing else', () => {
+  it('marks the Linux device sources and nothing else (the desktop card reader needs lsblk, which block needs already)', () => {
     const flagged = allNeeds().filter((need) => need.windows === false);
-    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['source:block', 'source:ptp']);
-    expect(flagged.flatMap((need) => need.tools).toSorted()).toEqual(DEVICE_TOOLS.toSorted());
+    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['source:block', 'source:ptp', 'source:volumes']);
+    expect([...new Set(flagged.flatMap((need) => need.tools))].toSorted()).toEqual(DEVICE_TOOLS.toSorted());
   });
 
   it('on win32 with the default settings and nothing installed: the six device tools are unavailable, only ffmpeg is counted', async () => {
@@ -396,7 +396,7 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
     const conditional = allNeeds().filter((need) => need.windows === 'when-found');
     expect(conditional.map((need) => need.typeId)).toEqual(['hdr', 'focus-stack', 'panorama']);
     expect(conditional.every((need) => need.fetchedBy === 'hugin')).toBe(true);
-    expect(allNeeds().filter((need) => need.windows === false).map((need) => need.typeId)).toEqual(['block', 'ptp']);
+    expect(allNeeds().filter((need) => need.windows === false).map((need) => need.typeId)).toEqual(['block', 'ptp', 'volumes']);
   });
 
   it('NEVER fetched (no record that the installer failed): the eight tools are missing, counted, warned about and say they can be fetched: nothing reads "Not available"', async () => {
@@ -597,6 +597,7 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
     'exporters/rclone.ts': ['rclone'],
     'rclone/rcd.ts': ['rclone'],
     'sources/block.ts': ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'],
+    'sources/volume-lister-linux.ts': ['lsblk'],
     'sources/camera/gphoto2-transport.ts': ['gphoto2'],
     'sources/index.ts': ['gphoto2'],
   };
@@ -744,5 +745,55 @@ describe('the Windows helper as a need of the Windows sources (Task 205)', () =>
       return undefined;
     }, 'linux');
     expect(asked).not.toContain(HELPER_TOOL);
+  });
+});
+
+describe('the card reader of a Linux desktop needs lsblk (Task 235)', () => {
+  const sources = (...types: string[]): AppSettings => doc({ sources: types.map((type) => instance(type, type)) });
+  const lsblk = (report: ToolView[]): ToolView | undefined => report.find((t) => t.name === 'lsblk');
+  const none = lookupOf({});
+
+  it('is one more need of the volumes source, with no Windows build and for desktop mode only; the helper need is as it was', () => {
+    const needs = TOOL_NEEDS.source!.filter((need) => need.typeId === 'volumes');
+    expect(needs).toEqual([
+      { kind: 'source', typeId: 'volumes', tools: [HELPER_TOOL], windowsOnly: true },
+      { kind: 'source', typeId: 'volumes', tools: ['lsblk'], windows: false, desktopOnly: true },
+    ]);
+  });
+
+  it('on a Linux desktop an enabled Card reader of the volumes type is why lsblk is needed, and a missing lsblk is warned about', async () => {
+    const report = await toolsReport(sources('volumes'), none, 'linux', new Set(), undefined, true);
+    expect(lsblk(report)?.neededBy).toEqual(expect.arrayContaining([{ kind: 'source', typeId: 'volumes', enabled: true }]));
+    expect(lsblk(report)).toMatchObject({ found: false, install: 'sudo apt install util-linux' });
+    expect(await missingToolWarnings(sources('volumes'), none, 'linux', new Set(), true)).toEqual(['volumes name is on but needs lsblk, which is not installed.']);
+  });
+
+  it('a disabled one is listed and not counted, and warns of nothing', async () => {
+    const off = doc({ sources: [instance('volumes', 'volumes', { enabled: false })] });
+    const report = await toolsReport(off, none, 'linux', new Set(), undefined, true);
+    expect(lsblk(report)?.neededBy).toEqual(expect.arrayContaining([{ kind: 'source', typeId: 'volumes', enabled: false }]));
+    expect(await missingToolWarnings(off, none, 'linux', new Set(), true)).toEqual([]);
+  });
+
+  it('is nothing at all without desktop mode: a Linux report and its warnings are what they were', async () => {
+    const withVolumes = sources('volumes');
+    const plain = await toolsReport(withVolumes, none, 'linux');
+    expect(lsblk(plain)?.neededBy).toEqual([{ kind: 'source', typeId: 'block', enabled: false }]);
+    expect(plain).toEqual(await toolsReport(withVolumes, none, 'linux', new Set(), undefined, false));
+    expect(await missingToolWarnings(withVolumes, none, 'linux')).toEqual([]);
+  });
+
+  it('is nothing on Windows or macOS, whatever desktop says: the Windows report is the one it was', async () => {
+    for (const platform of ['win32', 'darwin'] as const) {
+      const was = await toolsReport(sources('volumes'), none, platform);
+      expect(await toolsReport(sources('volumes'), none, platform, new Set(), undefined, true), platform).toEqual(was);
+      expect(lsblk(was)?.neededBy.map((n) => n.typeId), platform).toEqual(['block']);
+    }
+    expect(await missingToolWarnings(sources('volumes'), none, 'win32', new Set(), true)).toEqual(['volumes name is on but needs aim-helper, which is missing from this AIM build.']);
+  });
+
+  it('a found lsblk is a found tool, as before', async () => {
+    const report = await toolsReport(sources('volumes'), lookupOf({ lsblk: '/usr/bin/lsblk' }), 'linux', new Set(), undefined, true);
+    expect(lsblk(report)).toMatchObject({ found: true, path: '/usr/bin/lsblk' });
   });
 });
