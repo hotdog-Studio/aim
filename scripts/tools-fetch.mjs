@@ -30,6 +30,8 @@
 // folder it is given (registry, installer logs) is not known. So it comes last, the command says what it is about to run just before it does, `--skip`
 // leaves it out, the timeout ends the whole process tree it started (not the Windows Installer service, a system service), and the size caps
 // are checked after msiexec has finished (they do not bound the disk during the run).
+// A download (a single archive, or one package of a set) is tried again, up to three times in all (5 s, then 20 s before the next), when it failed by a network error, the
+// downloader's own time-outs or an HTTP 5xx or 429; never for another 4xx, a refusal, a cap, or a size or hash that does not match. The packages of a set already merged stay.
 // Exit code 0 only when every requested tool is in place; 1 when one is not (or a second run holds the lock); 2 for a bad command line.
 //
 // Everything that touches the system is injected (`deps`: the download, the process runners, the clock, the sleeper), so scripts/tools-fetch.test.mjs
@@ -43,7 +45,7 @@ import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL, URL } from 'node:url';
 import { programNeeds, programsOf, toolNeeds, toolNeedsMessage } from './pe-needs.mjs';
-import { downloadFile, hashFile, loadVerified } from './tools-download.mjs';
+import { downloadFile, downloadWithRetry, hashFile, loadVerified } from './tools-download.mjs';
 import { archiveIdentity, loadManifest, manifestProblems, MARKER, NODE_NAME, nodeOf, platformKey, programPlaces, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 import { createdAt, readWindows } from './test-processes.mjs';
 import { endProcessTree, runInstaller, runProgram, systemDirectory } from './tools-run.mjs';
@@ -381,7 +383,8 @@ async function obtainArchive({ name, tool, tmp, from, deps, manifest }) {
   const host = new URL(tool.url).hostname;
   const sizeNote = tool.size === null ? '' : ` (${megabytes(tool.size)})`;
   deps.progress(`  downloading ${tool.file}${sizeNote} from ${host} ...`);
-  await deps.download({ url: tool.url, dest: file, allowedHosts: manifest.allowedHosts, redirectHosts: manifest.redirectHosts, maxBytes: tool.maxBytes, expectedSize: tool.size ?? undefined, request: deps.request, timers: deps.timers });
+  const options = { url: tool.url, dest: file, allowedHosts: manifest.allowedHosts, redirectHosts: manifest.redirectHosts, maxBytes: tool.maxBytes, expectedSize: tool.size ?? undefined, request: deps.request, timers: deps.timers };
+  await downloadWithRetry({ download: deps.download, options, label: tool.file, sleep: deps.sleep, progress: deps.progress }); // each download, a set's part too, is tried up to three times (design 6.8)
   await at(deps, name, 'downloaded', { file });
   const loaded = await loadVerified(file, tool, { maxBytes: tool.maxBytes });
   await at(deps, name, 'verified', { file });

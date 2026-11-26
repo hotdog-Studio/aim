@@ -301,6 +301,73 @@ describe('what a bad download does', () => {
     }
   });
 
+  it('tries a download again when the server is busy (a 503, then a 429), waiting 5 s and then 20 s on the injected sleep, and says each retry in one line', async () => {
+    const manifest = serveGood();
+    const statusOf = [503, 429];
+    served.set('/alpha.zip', (_req, res) => {
+      const status = statusOf.shift();
+      return status === undefined ? res.end(ALPHA) : res.writeHead(status).end('busy');
+    });
+    const slept = [];
+    const { exitCode, results, progress } = await runFetch(manifest, { only: ['alpha'] }, { deps: { sleep: (ms) => Promise.resolve(slept.push(ms)) } });
+    assert.equal(exitCode, 0);
+    assert.equal(statuses(results).alpha, 'fetched');
+    assert.equal(server.requests.filter((r) => r === '/alpha.zip').length, 3);
+    assert.deepEqual(slept, [5000, 20_000]);
+    const retries = progress.filter((l) => /attempt \d of 3/.test(l));
+    assert.equal(retries.length, 2, progress.join('\n'));
+    assert.match(retries[0], /alpha-1\.0\.zip: attempt 1 of 3 failed \(HTTP 503 from .*\/alpha\.zip\); trying again in 5 s/);
+    assert.match(retries[1], /attempt 2 of 3 failed \(HTTP 429 .*trying again in 20 s/);
+    noTemp();
+  });
+
+  it('tries again after a connection that drops mid-body, and after three failures the tool fails as before with the attempts said', async () => {
+    const manifest = serveGood();
+    let cuts = 1;
+    served.set('/alpha.zip', (req, res) => {
+      if (cuts <= 0) return res.end(ALPHA);
+      cuts -= 1;
+      res.writeHead(200, { 'content-length': String(ALPHA.length) });
+      res.write(ALPHA.subarray(0, 40));
+      return setImmediate(() => req.socket.destroy());
+    });
+    const slept = [];
+    const sleep = (ms) => Promise.resolve(slept.push(ms));
+    const first = await runFetch(manifest, { only: ['alpha'] }, { deps: { sleep } });
+    assert.equal(statuses(first.results).alpha, 'fetched');
+    assert.deepEqual(slept, [5000]);
+    rmSync(path.join(platformDir(), 'alpha'), { recursive: true });
+    served.set('/alpha.zip', (_req, res) => res.writeHead(503).end('busy'));
+    const before = server.requests.length;
+    const failed = await runFetch(manifest, { only: ['alpha'] }, { deps: { sleep } });
+    assert.equal(failed.exitCode, 1);
+    assert.equal(statuses(failed.results).alpha, 'failed');
+    assert.match(failed.lines[0], /HTTP 503 .*\(tried 3 times\)/);
+    assert.equal(server.requests.length - before, 3);
+    assert.deepEqual(slept, [5000, 5000, 20_000]);
+    noTemp();
+  });
+
+  it('never tries again for a 404, a hash that does not match, a cap or a refused redirect: one request, no wait', async () => {
+    const manifest = serveGood();
+    const slept = [];
+    const deps = { sleep: (ms) => Promise.resolve(slept.push(ms)) };
+    const cases = [
+      ['a 404', (_req, res) => res.writeHead(404).end('no')],
+      ['a wrong hash', (_req, res) => res.end(Buffer.concat([ALPHA.subarray(0, ALPHA.length - 1), Buffer.from('X')]))],
+      ['a body over the cap', (_req, res) => res.end(Buffer.alloc(60_000_000, 1))],
+      ['a refused redirect', (_req, res) => res.writeHead(302, { location: 'https://downloads.example.net/alpha.zip' }).end()],
+    ];
+    for (const [what, handler] of cases) {
+      served.set('/alpha.zip', handler);
+      const before = server.requests.length;
+      const { results } = await runFetch(manifest, { only: ['alpha'] }, { deps }); // NOSONAR S9382: one case after the other on the one listener
+      assert.equal(statuses(results).alpha, 'failed', what);
+      assert.equal(server.requests.length - before, 1, what);
+    }
+    assert.deepEqual(slept, []);
+  });
+
   it('a manifest that breaks a rule (an http URL) is refused before the network is touched', async () => {
     const manifest = serveGood();
     manifest.platforms['win32-x64'].tools.alpha.url = manifest.platforms['win32-x64'].tools.alpha.url.replace('https:', 'http:');

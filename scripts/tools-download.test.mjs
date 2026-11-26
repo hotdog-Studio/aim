@@ -12,7 +12,7 @@ import path from 'node:path';
 import { setImmediate } from 'node:timers';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { gzipSync } from 'node:zlib';
-import { checkUrl, downloadFile, hashFile, loadVerified, verifyFile } from './tools-download.mjs';
+import { checkUrl, downloadFile, downloadWithRetry, hashFile, isTransient, loadVerified, verifyFile } from './tools-download.mjs';
 
 let dir;
 let server;
@@ -284,5 +284,139 @@ describe('later hops, compressed transfers and the buffer a verified file become
     assert.equal(existsSync(dest()), true);
     await assert.rejects(loadVerified(dest(), { sha256: 'f'.repeat(64), size: BODY.length }, { maxBytes: 100_000 }), /deleted/);
     assert.equal(existsSync(dest()), false);
+  });
+});
+
+/** What `downloadFile` throws for the request the handler answers, and whether the retry rule counts it as a failure that may pass. */
+async function failureOf(options = {}) {
+  const error = await downloadFile({ ...OPTIONS(), url: url('/f'), dest: dest(), ...options }).then(
+    () => assert.fail('the download was expected to fail'),
+    (e) => e,
+  );
+  return { error, transient: isTransient(error) };
+}
+
+describe('which failures a download is tried again for (the rule of downloadWithRetry)', () => {
+  it('a connection reset before the response, a 503, a 429 and a 500 may pass: they are tried again', async () => {
+    handler = (req) => req.socket.destroy();
+    assert.equal((await failureOf()).transient, true, 'a reset');
+    for (const status of [500, 503, 429]) {
+      handler = (_req, res) => res.writeHead(status).end('busy');
+      const { error, transient } = await failureOf(); // NOSONAR S9382: one status after the other on the one listener
+      assert.equal(transient, true, String(status));
+      assert.match(error.message, new RegExp(`HTTP ${status}`));
+    }
+    assert.equal(existsSync(dest()), false);
+  });
+
+  it('a body cut short by a dropped connection may pass', async () => {
+    handler = (req, res) => {
+      res.writeHead(200, { 'content-length': String(BODY.length) });
+      res.write(BODY.subarray(0, 400));
+      setImmediate(() => req.socket.destroy());
+    };
+    const { error, transient } = await failureOf({ expectedSize: BODY.length });
+    assert.equal(transient, true);
+    assert.match(error.message, /ended early/);
+  });
+
+  it('a stall and a download that takes too long (the downloader’s own time-outs) may pass', async () => {
+    handler = (_req, res) => {
+      res.writeHead(200);
+      res.write(Buffer.alloc(100));
+    };
+    for (const ms of [30_000, 600_000]) {
+      const timers = fakeTimers();
+      const pending = failureOf({ timers, idleMs: 30_000, totalMs: 600_000 });
+      await bytesArrived(dest(), 100); // NOSONAR S9382: the stall is driven step by step
+      timers.fire(ms);
+      assert.equal((await pending).transient, true, String(ms)); // NOSONAR S9382: see above
+      for (const socket of sockets) socket.destroy();
+    }
+  });
+
+  it('a 404 or 403, a refused redirect, a cap, a size that does not match and a host off the list are facts about the file: not tried again', async () => {
+    for (const status of [404, 403, 410, 400]) {
+      handler = (_req, res) => res.writeHead(status).end('no');
+      assert.equal((await failureOf()).transient, false, String(status)); // NOSONAR S9382: one status after the other on the one listener
+    }
+    handler = (_req, res) => res.writeHead(302, { location: 'https://mirror.example.net/x' }).end();
+    assert.equal((await failureOf()).transient, false, 'a redirect off the list');
+    handler = (_req, res) => res.writeHead(302, { location: 'http://127.0.0.1:1/x' }).end();
+    assert.equal((await failureOf()).transient, false, 'a redirect to http');
+    handler = (_req, res) => res.writeHead(302, { location: '/again' }).end();
+    assert.equal((await failureOf()).transient, false, 'a redirect loop');
+    handler = (_req, res) => res.end(Buffer.alloc(5000));
+    assert.equal((await failureOf({ maxBytes: 1000 })).transient, false, 'a declared length over the cap');
+    handler = (_req, res) => {
+      res.write(Buffer.alloc(900));
+      res.end(Buffer.alloc(900));
+    };
+    assert.equal((await failureOf({ maxBytes: 1000 })).transient, false, 'a body over the cap that never said so');
+    handler = (_req, res) => res.end(BODY.subarray(0, 400));
+    assert.equal((await failureOf({ expectedSize: BODY.length })).transient, false, 'a complete body of the wrong size');
+    assert.equal((await failureOf({ url: 'https://example.org/a' })).transient, false, 'a host off the list');
+  });
+
+  it('a hash that does not match (loadVerified) is not tried again, and neither is an error nobody classified', async () => {
+    writeFileSync(dest(), BODY);
+    const bad = await loadVerified(dest(), { sha256: 'f'.repeat(64), size: BODY.length }, { maxBytes: 100_000, keep: true }).catch((e) => e);
+    assert.equal(isTransient(bad), false);
+    assert.equal(isTransient(new Error('something else')), false);
+    assert.equal(isTransient(undefined), false);
+    assert.equal(isTransient(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })), true);
+    assert.equal(isTransient(Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' })), false);
+  });
+});
+
+describe('downloadWithRetry', () => {
+  const failing = (times, fail = () => Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })) => {
+    const calls = [];
+    const download = (options) => {
+      calls.push(options.url);
+      return calls.length <= times ? Promise.reject(fail()) : Promise.resolve({ bytes: 3, finalUrl: options.url });
+    };
+    return { download, calls };
+  };
+  const harness = () => {
+    const slept = [];
+    const lines = [];
+    return { slept, lines, sleep: (ms) => Promise.resolve(slept.push(ms)), progress: (line) => lines.push(line) };
+  };
+
+  it('tries a download up to three times with a short wait before the second and a longer one before the third, and says each retry in one line', async () => {
+    const { download, calls } = failing(2);
+    const h = harness();
+    const done = await downloadWithRetry({ download, options: { url: 'https://a.example/x' }, label: 'x.deb', ...h });
+    assert.equal(done.bytes, 3);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(h.slept, [5000, 20_000]);
+    assert.deepEqual(h.lines, ['  x.deb: attempt 1 of 3 failed (socket hang up); trying again in 5 s', '  x.deb: attempt 2 of 3 failed (socket hang up); trying again in 20 s']);
+  });
+
+  it('makes one attempt and no wait when the first one works', async () => {
+    const { download, calls } = failing(0);
+    const h = harness();
+    await downloadWithRetry({ download, options: { url: 'u' }, label: 'x', ...h });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(h.slept, []);
+    assert.deepEqual(h.lines, []);
+  });
+
+  it('after three failures the error is the last one, with the number of attempts said', async () => {
+    const { download, calls } = failing(5);
+    const h = harness();
+    await assert.rejects(downloadWithRetry({ download, options: { url: 'u' }, label: 'x', ...h }), /socket hang up \(tried 3 times\)/);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(h.slept, [5000, 20_000]);
+  });
+
+  it('does not try again, wait or say anything for a failure that is a fact about the file', async () => {
+    const { download, calls } = failing(5, () => Object.assign(new Error('HTTP 404 from h/x'), { refused: true }));
+    const h = harness();
+    await assert.rejects(downloadWithRetry({ download, options: { url: 'u' }, label: 'x', ...h }), (e) => e.message === 'HTTP 404 from h/x');
+    assert.equal(calls.length, 1);
+    assert.deepEqual(h.slept, []);
+    assert.deepEqual(h.lines, []);
   });
 });

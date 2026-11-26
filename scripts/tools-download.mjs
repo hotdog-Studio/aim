@@ -7,7 +7,9 @@
 //     the command with --from=<folder>. Either way the hash check below decides, not the route;
 //   - a size cap (the declared length is checked before the body is read, the running count while it is) and a manifest size that must match;
 //   - a stall limit (no data for `idleMs`) and a total limit (`totalMs`), both on an injectable clock;
-//   - the file is created exclusively and removed again on any failure, so a broken download is never left to be mistaken for a good one.
+//   - the file is created exclusively and removed again on any failure, so a broken download is never left to be mistaken for a good one;
+//   - a failure that may pass (a network error, the downloader's own time-outs, an HTTP 5xx or 429) is marked, and `downloadWithRetry` tries such a
+//     download up to three times (design 6.8); a failure that is a fact about the file or the host (another 4xx, a refusal, a cap, a size) is not.
 // `verifyFile` is the SHA-256 check that runs BEFORE anything is unpacked: a mismatch deletes the file and says both hashes.
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -29,6 +31,21 @@ const HEADERS = { 'user-agent': 'Node.js', accept: '*/*' };
 
 /** An error that is already the message to show (not to be wrapped again). */
 const refused = (message) => Object.assign(new Error(message), { refused: true });
+
+/** A refusal that may pass on another try: the downloader's own time-outs, a connection that ended early, an HTTP 5xx or 429. */
+const transient = (message) => Object.assign(refused(message), { transient: true });
+
+/** The system error codes of a connection that failed on the way (a plain error from the transport carries one of these). */
+const NETWORK_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'ENETDOWN', 'EHOSTUNREACH', 'ERR_STREAM_PREMATURE_CLOSE']);
+
+/**
+ * Whether a failed download may pass on another try: the downloader marked it (`transient`), or it is a plain error of the transport whose code
+ * says the connection failed. A refusal that is not marked (another 4xx, a redirect, a cap, a size) and a certificate error are facts, not weather.
+ */
+export const isTransient = (error) => error?.transient === true || (error?.refused !== true && NETWORK_CODES.has(error?.code));
+
+/** Whether an HTTP status is one a server sends when it is busy or failing and the same request may work later. */
+const busyStatus = (status) => status === 429 || (status >= 500 && status <= 599);
 
 /** Whether `value` is an https URL without credentials on a host of `hosts` (or a subdomain of one); returns the URL, or throws saying why not. */
 export function checkUrl(value, hosts) {
@@ -94,7 +111,7 @@ async function saveBody(response, { dest, maxBytes, expectedSize, signal, onData
     await pipeline(response.body, stream, createWriteStream(dest, { flags: 'wx' }), { signal });
   } catch (e) {
     if (e?.refused === true || signal.aborted) throw e;
-    throw refused(`the download ended early after ${state.bytes} bytes (${e instanceof Error ? e.message : String(e)})`);
+    throw transient(`the download ended early after ${state.bytes} bytes (${e instanceof Error ? e.message : String(e)})`);
   }
   if (expectedSize !== undefined && state.bytes !== expectedSize) throw refused(`received ${state.bytes} bytes, expected ${expectedSize}: refused`);
   return state.bytes;
@@ -110,9 +127,9 @@ export async function downloadFile({ url, dest, allowedHosts, redirectHosts, max
   let idle;
   const rearm = () => {
     timers.clear(idle);
-    idle = timers.set(() => controller.abort(refused(`no data for ${idleMs / 1000} s: the download was ended (on a network that blocks this, download the file by hand and give its folder with --from=<folder>; this command reads no proxy variable)`)), idleMs);
+    idle = timers.set(() => controller.abort(transient(`no data for ${idleMs / 1000} s: the download was ended (on a network that blocks this, download the file by hand and give its folder with --from=<folder>; this command reads no proxy variable)`)), idleMs);
   };
-  const total = timers.set(() => controller.abort(refused(`the download took longer than ${totalMs / 1000} s and was ended`)), totalMs);
+  const total = timers.set(() => controller.abort(transient(`the download took longer than ${totalMs / 1000} s and was ended`)), totalMs);
   try {
     rearm();
     let current = checkUrl(url, allowedHosts);
@@ -129,7 +146,8 @@ export async function downloadFile({ url, dest, allowedHosts, redirectHosts, max
       }
       if (response.statusCode !== 200) {
         response.body.resume();
-        throw refused(`HTTP ${response.statusCode} from ${current.host}${current.pathname}`);
+        const failure = busyStatus(response.statusCode) ? transient : refused;
+        throw failure(`HTTP ${response.statusCode} from ${current.host}${current.pathname}`);
       }
       const bytes = await saveBody(response, { dest, maxBytes, expectedSize, signal: controller.signal, onData: rearm }); // NOSONAR S9382: the last hop
       return { bytes, finalUrl: current.href };
@@ -141,6 +159,29 @@ export async function downloadFile({ url, dest, allowedHosts, redirectHosts, max
   } finally {
     timers.clear(idle);
     timers.clear(total);
+  }
+}
+
+/** How long to wait before the second and the third attempt of a download: 5 s, then 20 s (a busy server or a dropped link is given time, and a gate is not held up long). */
+export const RETRY_WAITS_MS = [5000, 20_000];
+
+/**
+ * Runs `download(options)` and, when it fails in a way that may pass (`isTransient`), again: up to `waits.length + 1` attempts in all, the wait before each
+ * retry through `sleep(ms)` (the caller's injected clock), one plain line for each retry through `progress(line)` (which file, which attempt, why). A failure that is
+ * not transient is thrown as it is, at once; after the last attempt the last error is thrown with the number of attempts said.
+ */
+export async function downloadWithRetry({ download, options, label, sleep, progress, waits = RETRY_WAITS_MS }) {
+  const attempts = waits.length + 1;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await download(options); // NOSONAR S9382: the attempts are one after the other
+    } catch (e) {
+      if (!isTransient(e)) throw e;
+      const why = e instanceof Error ? e.message : String(e);
+      if (attempt >= attempts) throw Object.assign(new Error(`${why} (tried ${attempts} times)`, { cause: e }), { refused: true });
+      progress(`  ${label}: attempt ${attempt} of ${attempts} failed (${why}); trying again in ${waits[attempt - 1] / 1000} s`);
+      await sleep(waits[attempt - 1]); // NOSONAR S9382: the wait between two attempts
+    }
   }
 }
 

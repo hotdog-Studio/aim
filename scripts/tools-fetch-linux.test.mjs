@@ -289,6 +289,52 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     assert.equal(readdirSync(platformDir()).filter((n) => n.startsWith('.tmp-')).length, 0);
   });
 
+  it('a set whose third package fails twice on the network and passes the third time keeps the packages already merged: each package is tried again, the earlier ones are not fetched again', async () => {
+    const manifest = manifestFor();
+    const { parts } = manifest.platforms['linux-x64'].tools.hugin;
+    const seen = [];
+    let failures = 2;
+    const download = ({ url, dest }) => {
+      seen.push(url);
+      if (url === parts[2].url && failures > 0) {
+        failures -= 1;
+        return Promise.reject(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+      }
+      const name = decodeURIComponent(url.split('/').at(-1));
+      writeFileSync(dest, readFileSync(path.join(root, 'served', name)), { flag: 'wx' });
+      return Promise.resolve({ bytes: 0, finalUrl: url });
+    };
+    mkdirSync(path.join(root, 'served'));
+    for (const [name, bytes] of Object.entries(PART_BYTES)) writeFileSync(path.join(root, 'served', `${name}_1.0-1_amd64.deb`), bytes);
+    const { deps, progress, unpack } = depsFor(manifest, { download });
+    const slept = [];
+    deps.sleep = (ms) => Promise.resolve(slept.push(ms));
+    const done = await fetchTools({ ...options({ only: ['hugin'] }), from: undefined }, deps);
+    assert.equal(done.exitCode, 0, JSON.stringify(done.results));
+    assert.deepEqual(seen, [parts[0].url, parts[1].url, parts[2].url, parts[2].url, parts[2].url], 'parts 1 and 2 once each, part 3 three times');
+    assert.deepEqual(slept, [5000, 20_000]);
+    assert.equal(progress.filter((l) => /libgomp1_1\.0-1_amd64\.deb: attempt \d of 3 failed \(read ECONNRESET\)/.test(l)).length, 2);
+    assert.equal(unpack.calls.length, 3, 'each package was unpacked once');
+    assert.equal(marker('hugin').parts.length, 3);
+    assert.equal(existsSync(path.join(platformDir(), 'hugin', 'usr', 'lib', 'x86_64-linux-gnu', 'libaec.so.0')), true, 'a package merged before the failures is in the folder');
+  });
+
+  it('a set whose package keeps failing on the network fails after three tries with the attempts said, and leaves nothing in place', async () => {
+    const manifest = manifestFor();
+    const seen = [];
+    const download = ({ url }) => {
+      seen.push(url);
+      return Promise.reject(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+    };
+    const { deps } = depsFor(manifest, { download });
+    const done = await fetchTools({ ...options({ only: ['hugin'] }), from: undefined }, deps);
+    assert.equal(done.exitCode, 1);
+    assert.match(done.results[0].message, /read ECONNRESET \(tried 3 times\)/);
+    assert.equal(seen.length, 3);
+    assert.equal(existsSync(path.join(platformDir(), 'hugin')), false);
+    assert.equal(readdirSync(platformDir()).filter((n) => n.startsWith('.tmp-')).length, 0);
+  });
+
   it('says in a dry run what it would fetch, from where and how, for every kind, and touches nothing', async () => {
     const { deps, lines } = depsFor(manifestFor());
     const done = await fetchTools({ ...options({ dryRun: true }), from: undefined }, deps);
