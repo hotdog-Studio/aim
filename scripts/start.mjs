@@ -45,7 +45,7 @@
 import { Buffer } from 'node:buffer';
 import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
-import { existsSync, mkdirSync, openSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { dirname, join, posix, resolve as resolvePath, win32 } from 'node:path';
@@ -423,6 +423,27 @@ function doorEnv(env, doorPort) {
   return out;
 }
 
+/** The form of a release's version (MAJOR.MINOR.PATCH), as scripts/ci-desktop.mjs requires it; written out here because this file is copied alone into a built folder and imports nothing of the repository. */
+const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
+
+/**
+ * What the `VERSION` file beside this supervisor says (`build:app` writes it: the version the folder was built as): `{ version }` when its first line is a release version,
+ * `{}` when there is no such file (the container image, a checkout in development), and `{ problem }`, one line for the log, when the file is there and cannot be read or does
+ * not hold a version. `read` is the test seam.
+ */
+export function folderVersionOf({ dir, read = (file) => readFileSync(file, 'utf8') }) {
+  let text;
+  try {
+    text = read(join(dir, 'VERSION'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    return { problem: `start: the VERSION file beside start.mjs could not be read (${error.code ?? 'no code'}); APP_VERSION stays as the environment has it` };
+  }
+  const first = text.split('\n', 1)[0].trim();
+  if (RELEASE_VERSION.test(first)) return { version: first };
+  return { problem: 'start: the VERSION file beside start.mjs does not hold a version (MAJOR.MINOR.PATCH on its first line); APP_VERSION stays as the environment has it' };
+}
+
 /**
  * The environment of a child. The web server listens on `HOSTNAME` and `PORT`: when none is set (an empty one is left as it is) it gets
  * 127.0.0.1 and 8000, so a native run is reachable from this machine only (D73) and at the image's own address (Next's default would be
@@ -430,11 +451,17 @@ function doorEnv(env, doorPort) {
  * beside itself, goes to both children as `AIM_HELPER_PATH`, so the worker does not guess it from its own folder. `AIM_DESKTOP_SECRET` (the desktop window's sign-in, design 6.4) stays in the web's
  * environment only: the worker starts user scripts, plugins and every tool with its environment, and any of them could otherwise act as the signed-in window. `watch` sets
  * `AIM_PARENT_WATCH=1` (the child ends when its standard input does); without it the variable is removed, so a child whose stdin is not the
- * supervisor's pipe (Windows: the console or nothing) never takes its end as a stop.
+ * supervisor's pipe (Windows: the console or nothing) never takes its end as a stop. `appVersion`, the version of the folder this supervisor runs from (`folderVersionOf`), is
+ * set as `APP_VERSION` for the worker and the web whatever the supervisor's own environment holds; without it the environment's value, if any, passes.
  */
-export function childEnv({ role, env, helperPath, watch = false, doorPort }) {
+export function childEnv({ role, env, helperPath, watch = false, doorPort, appVersion }) {
   if (role === 'door') return doorEnv(env, doorPort);
   const out = { ...env };
+  if (appVersion !== undefined) {
+    // Windows reads variable names without regard to case: an inherited `app_version` must not stand beside the folder's.
+    for (const name of Object.keys(out)) if (name.toUpperCase() === 'APP_VERSION') delete out[name];
+    out.APP_VERSION = appVersion;
+  }
   if (role === 'web' && out.HOSTNAME === undefined) out.HOSTNAME = '127.0.0.1';
   if (role === 'web' && out.PORT === undefined) out.PORT = '8000';
   if (helperPath !== undefined) out.AIM_HELPER_PATH = helperPath;
@@ -1521,6 +1548,9 @@ async function supervise() {
   const platform = process.platform;
   const { output, logFd } = openOutput(process.env);
   const log = output.line;
+  // The version this folder was built as, read once: both children are given it at every start, so a restart never reads a file that has changed since.
+  const folder = folderVersionOf({ dir: import.meta.dirname });
+  if (folder.problem !== undefined) log(folder.problem);
   // Relative to this file's directory: /app in the image.
   const cmds = process.env.AIM_START_CMDS ? JSON.parse(process.env.AIM_START_CMDS) : defaultCommands(import.meta.dirname);
   const [workerCmd, ...webCmds] = cmds;
@@ -1584,7 +1614,7 @@ async function supervise() {
   };
   const supervisor = createSupervisor({
     spawnChild: ([command, ...args], role) => {
-      const env = childEnv({ role, env: process.env, helperPath: helperEnvPath, watch, doorPort: webPortOf(process.env) });
+      const env = childEnv({ role, env: process.env, helperPath: helperEnvPath, watch, doorPort: webPortOf(process.env), appVersion: folder.version });
       const child = spawn(command, args, childSpawnOptions({ cwd: import.meta.dirname, link, watch, logFd, role, env }));
       // The pipe the supervisor holds as the child's standard input is never written to: it only ends when the supervisor does.
       child.stdin?.on('error', () => undefined);
