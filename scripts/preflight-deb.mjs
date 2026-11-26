@@ -25,6 +25,7 @@ import process from 'node:process';
 import { pipeline } from 'node:stream/promises';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { pathToFileURL } from 'node:url';
+import { isReleaseVersion } from '../apps/desktop/electron-builder.config.mjs';
 import { artifactNames } from './build-desktop.mjs';
 import { installRequirementsFor, parseSteps } from './deb-install.mjs';
 import { ensureLaneImage } from './lane-image.mjs';
@@ -137,6 +138,12 @@ export async function runDebStage({ exec, ensureImage, tree, version, nodeVersio
     if (made.length > 0) say(`preflight:deb: removed ${made.length} container(s): ${made.join(', ')}`);
     if (temp !== undefined) files.remove(temp);
   };
+  // The version goes into commands (the package's file name, the install test's argument): it is the release's form or nothing starts.
+  if (!isReleaseVersion(version)) {
+    requirement('the release\'s version is MAJOR.MINOR.PATCH', false, JSON.stringify(version) + ' (from the tested tree\'s package.json) is not: no container was started');
+    for (const line of verdict(problems)) say(line);
+    return { ok: false, lines: printed };
+  }
   try {
     const tag = await ensureImage();
     const arch = await docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true });

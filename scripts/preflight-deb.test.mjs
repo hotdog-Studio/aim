@@ -329,6 +329,21 @@ describe('the stage, when something fails, still removes everything it made', ()
     removedAll(docker, [`aim-deb-build-${ID}`]);
   });
 
+  it('a version that is not MAJOR.MINOR.PATCH (a blank, a `;`, a quote, a newline, a suffix) stops the stage with a sentence before anything is started: no image, no container, no command', async () => {
+    for (const version of ['1.19.8; rm -rf /', '1.19 8', '1.19.8\n', "1.19.8'", '1.19.8-4242', '1.19', '', undefined, 1.19]) {
+      const docker = fakeDocker();
+      let asked = 0;
+      const result = await run(docker, { version, ensureImage: () => { asked += 1; return Promise.resolve(TAG); } });
+      assert.equal(result.ok, false, String(version));
+      assert.deepEqual(docker.kinds(), [], String(version));
+      assert.equal(asked, 0, 'the image is not even looked for');
+      assert.match(result.lines[0], /^preflight:deb: FAIL {2}the release's version is MAJOR\.MINOR\.PATCH: .* is not: no container was started$/);
+      assert.match(result.lines.at(-1), /^preflight:deb FAILED \(1 requirement\(s\) not met: the release's version is MAJOR\.MINOR\.PATCH\)$/);
+    }
+    const good = fakeDocker();
+    assert.equal((await run(good, { version: '1.19.8' })).ok, true);
+  });
+
   it('a lane image that is not for x64 is said and the stage is SKIPPED, not passed: it builds nothing, its verdict line says skipped and why, and its exit code is its own (the arm64 package is made on the x64 machine from the arm64 machine\'s folder: Task 233)', async () => {
     const docker = fakeDocker({ architecture: () => ok('arm64\n') });
     const result = await run(docker);

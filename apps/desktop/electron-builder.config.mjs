@@ -103,10 +103,13 @@ export const FUSES = {
   enableEmbeddedAsarIntegrityValidation: true,
 };
 
+/** Whether `version` has the release's form, MAJOR.MINOR.PATCH, the one form every packaging step accepts (a value that goes into a command is checked with this first). */
+export const isReleaseVersion = (version) => typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version);
+
 /** The version in the root package.json: the release's, which the stamp (`stampVersion` in scripts/ci-images.mjs) writes there before a Jenkins build. */
 export function releaseVersion(root = ROOT) {
   const { version } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
-  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`${path.join(root, 'package.json')} has no MAJOR.MINOR.PATCH version`);
+  if (!isReleaseVersion(version)) throw new Error(`${path.join(root, 'package.json')} has no MAJOR.MINOR.PATCH version`);
   return version;
 }
 
