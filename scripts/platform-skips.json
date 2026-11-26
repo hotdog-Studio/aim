@@ -472,7 +472,7 @@
       "file": "scripts/desktop-maintainer-scripts.test.mjs",
       "title": "the scripts run against a made process table (Linux only: real bash, /proc layout, env and timeout)",
       "group": "posix-processes",
-      "cases": 30
+      "cases": 33
     },
     {
       "file": "scripts/build-win-helper.test.mjs",

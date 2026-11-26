@@ -76,10 +76,11 @@ aim_words() {
 }
 
 # Whether the process directory $1 is a MAIN process of the program: returns 0 when its exe link is the program (or the program as it reads once replaced) and no argument of its command line is
-# --type=...; 1 when it is not (or has gone, or is a helper); 2 when it cannot be told: the link cannot be read (a root without the right to look into other users' processes, a hardened
-# service, a container) and what can be read says it may be the program, its name (comm) or the first word of its command line.
+# --type=...; 1 when it is not (or has gone, or is a helper, or has ended); 2 when it cannot be told: the link cannot be read (a root without the right to look into other users' processes, a hardened
+# service, a container) and what can be read says it may be the program, its name (comm) or the first word of its command line. A process that has ended and has not been collected yet (a zombie, or a
+# dead one: the State line of its status) has no link and no command line for anyone, still carries its name, and is gone: it is not asked and not a refusal.
 aim_is_main() {
-  local dir=$1 exe comm='' first='' arg count=0 helper=0 readable=0
+  local dir=$1 exe comm='' first='' line state='' arg count=0 helper=0 readable=0
   if exe=$(readlink "$dir/exe" 2>/dev/null); then
     readable=1
     [[ $exe == "$PROGRAM" || $exe == "$PROGRAM (deleted)" ]] || return 1
@@ -92,9 +93,14 @@ aim_is_main() {
       [[ $arg == --type=* ]] && helper=1
     done < "$dir/cmdline"
     IFS= read -r comm < "$dir/comm"
+    while IFS= read -r line; do
+      [[ $line == State:* ]] && state=${line#State:}
+    done < "$dir/status"
   } 2>/dev/null
   ((helper)) && return 1
   ((readable)) && return 0
+  aim_words "$state"
+  [[ ${AIM_WORDS[0]-} == [ZXx] ]] && return 1
   [[ $comm == "${PROGRAM##*/}" || $first == "$PROGRAM" ]] && return 2
   return 1
 }

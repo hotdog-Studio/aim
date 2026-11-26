@@ -471,6 +471,37 @@ describe('the scripts run against a made process table (Linux only: real bash, /
       assert.deepEqual(world.calls(), []);
     });
 
+    it('does not refuse for a process that has ended: a zombie or a dead one that still carries the name aim (its program link is unreadable for everyone and its command line is empty), however it came to be', () => {
+      for (const state of ['Z (zombie)', 'X (dead)', 'x (dead)']) {
+        world.reset();
+        world.add({ pid: 2140, exe: 'unreadable', comm: 'aim', argv: [], state, uid: 1000, gid: 1000, groups: [1000] });
+        for (const kind of Object.keys(FILES)) {
+          const result = world.run(kind, [ASKS[kind][0]]);
+          assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', ''], `${kind} ${state}`);
+        }
+        assert.deepEqual(world.calls(), [], `${state}: nothing was asked`);
+      }
+    });
+
+    it('still refuses a LIVING process that cannot be read and is named aim, whatever its state line says besides ended (running, sleeping, waiting, stopped)', () => {
+      for (const state of ['R (running)', 'S (sleeping)', 'D (disk sleep)', 'T (stopped)', 't (tracing stop)']) {
+        world.reset();
+        world.add({ pid: 2141, exe: 'unreadable', comm: 'aim', argv: [world.program], state });
+        const result = world.run('prerm', ['remove']);
+        assert.notEqual(result.status, 0, state);
+        assert.match(result.stderr, /^aim: cannot tell whether AIM is running \(process 2141 cannot be inspected from here\)/, state);
+      }
+    });
+
+    it('asks a living AIM that can be read as usual when a zombie named aim stands beside it, and says nothing of the zombie', () => {
+      world.add({ pid: 2150, exe: 'unreadable', comm: 'aim', argv: [], state: 'Z (zombie)' });
+      world.add({ pid: 2151, uid: 1000, gid: 1000, groups: [1000], env: ['HOME=/home/alice'] });
+      const result = world.run('preinst', ['upgrade']);
+      assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', '']);
+      assert.equal(world.calls().length, 1);
+      assert.deepEqual(world.calls()[0].aim.env, ['HOME=/home/alice']);
+    });
+
     it('does not refuse for a process that has gone by the time it is looked at (its link and its folder are both gone)', () => {
       world.add({ pid: 2120, exe: 'unreadable', comm: 'aim', argv: [world.program] });
       const gone = path.join(world.bin, 'readlink');
@@ -570,7 +601,7 @@ process.exit(done.status ?? 128);
     bin,
     program,
     /** One process of the table. `program: 'other'` makes it another program's; `exe: 'deleted'` the replaced form; `uids`/`gids` set real and effective apart. */
-    add({ pid, uid = 1000, gid = 1000, uids = [uid, uid], gids = [gid, gid], groups = [uid], argv = [program], env = [], program: of = 'aim', exe = 'plain', status, noEnviron = false, umask, comm }) {
+    add({ pid, uid = 1000, gid = 1000, uids = [uid, uid], gids = [gid, gid], groups = [uid], argv = [program], env = [], program: of = 'aim', exe = 'plain', status, noEnviron = false, umask, comm, state = 'S (sleeping)' }) {
       const folder = path.join(proc, String(pid));
       mkdirSync(folder, { recursive: true });
       const programLink = exe === 'deleted' ? `${program} (deleted)` : program;
@@ -583,7 +614,7 @@ process.exit(done.status ?? 128);
       if (!noEnviron) writeFileSync(path.join(folder, 'environ'), env.length === 0 ? '' : `${env.join('\0')}\0`);
       const groupList = groups.map((g) => `${g} `).join('');
       const maskLine = umask === undefined ? '' : `Umask:\t${umask}\n`;
-      const defaults = `Name:\taim\nUid:\t${uids[0]}\t${uids[1]}\t${uids[1]}\t${uids[1]}\nGid:\t${gids[0]}\t${gids[1]}\t${gids[1]}\t${gids[1]}\nGroups:\t${groupList}\n${maskLine}`;
+      const defaults = `Name:\taim\nState:\t${state}\nUid:\t${uids[0]}\t${uids[1]}\t${uids[1]}\t${uids[1]}\nGid:\t${gids[0]}\t${gids[1]}\t${gids[1]}\t${gids[1]}\nGroups:\t${groupList}\n${maskLine}`;
       writeFileSync(path.join(folder, 'status'), status ?? defaults);
     },
     /** Empties the process table and the records. */
