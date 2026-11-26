@@ -274,6 +274,22 @@ describe('the lane image', () => {
       assert.deepEqual([...FETCH_FILES].sort((a, b) => a.localeCompare(b)), [...seen, 'scripts/tools-manifest.json'].sort((a, b) => a.localeCompare(b)));
     });
 
+    it('loads no file that changes for reasons that are not the fetch\'s: not the supervisor, the lane\'s tool list or the licence scan (each change of those would download all 110 files again)', () => {
+      for (const volatile of ['scripts/start.mjs', 'scripts/lane-tools.mjs', 'scripts/third-party.mjs', 'scripts/lane-image.mjs', 'scripts/lane-run.mjs']) assert.ok(!FETCH_FILES.includes(volatile), `${volatile} is in the hash of the image`);
+    });
+
+    it('takes the creation-time conversion and the two pin readers from small modules of their own, which the files they came from still export', async () => {
+      const ticks = await import('./cim-ticks.mjs');
+      const start = await import('./start.mjs');
+      assert.equal(start.CIM_UTC_TICKS, ticks.CIM_UTC_TICKS);
+      assert.match(ticks.CIM_UTC_TICKS, /^\$t=''; if \(\$s\)/);
+      const pins = await import('./pin-readers.mjs');
+      assert.equal(ascmhlVersion, pins.ascmhlVersion);
+      assert.equal(dockerfilePin, pins.dockerfilePin);
+      assert.equal(pins.dockerfilePin('ARG A=1\nARG B=2\n', 'B'), '2');
+      assert.equal(pins.ascmhlVersion('ascmhl==1.2 --hash=sha256:00\n'), '1.2');
+    });
+
     it('make a new image when the manifest or any script of the fetch changes, and the same image when none does (the hash is stable)', () => {
       const docker = laneDockerfile('1.2');
       const base = laneTag(docker, files());

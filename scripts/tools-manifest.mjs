@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { URL } from 'node:url';
-import { ascmhlVersion, dockerfilePin } from './lane-tools.mjs';
+import { ascmhlVersion, dockerfilePin } from './pin-readers.mjs';
 
 export const MANIFEST_FILE = path.join(import.meta.dirname, 'tools-manifest.json');
 /** The folder under the repo root (git ignores it) that holds the fetched tools. */

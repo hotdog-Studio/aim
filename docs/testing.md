@@ -1089,7 +1089,7 @@ CI, where a skip is a green build that proved nothing. Jenkins' "Run Real-Tool T
 Immich CLI at the releases the `Dockerfile` pins, the ASC MHL reference tool from `scripts/ascmhl-requirements.txt`, ffmpeg, libheif,
 Hugin, enfuse and enblend), and the workspace's dependencies installed for the `node` user. The image is tagged
 `aim-lane-test:<hash>`, the hash covering the lane Dockerfile, the `Dockerfile`'s version `ARG` lines (only those: an edit
-elsewhere in it rebuilds nothing), the ASC MHL requirements, the lockfile, the workspace file, the four manifests, `scripts/tools-manifest.json` and the 17 scripts that `tools:fetch` and `tools:elf-needs` load (`FETCH_FILES` in `scripts/lane-image.mjs`, pinned by `scripts/lane-tools.test.mjs` to their import closure). A bump of a pin or a dependency
+elsewhere in it rebuilds nothing), the ASC MHL requirements, the lockfile, the workspace file, the four manifests, `scripts/tools-manifest.json` and the 16 scripts that `tools:fetch` and `tools:elf-needs` load (`FETCH_FILES` in `scripts/lane-image.mjs`, pinned by `scripts/lane-tools.test.mjs` to their import closure; none of them is the supervisor, the lane's tool list or the licence scan, whose changes would otherwise download all 110 files again). A bump of a pin or a dependency
 builds a new image of about 0.75 GB (the first build downloads the tools and takes several minutes); anything else finds the
 cached one. The newest three tags are kept, and an older one is removed only when it is also over a week old. To refresh the
 Debian packages under a tag that has not changed, remove the image.

@@ -13,22 +13,11 @@
 //
 // The steps run in /w, whose Dockerfile (the repo's) holds the pins they read with sed: RCLONE_VERSION, DNGLAB_VERSION and its
 // SHA-256s, RESTIC_VERSION and its SHA-256s, IMMICH_CLI_VERSION. scripts/ascmhl-requirements.txt holds the ASC MHL pin.
-import { readFileSync } from 'node:fs';
-import { URL } from 'node:url';
+import { ascmhlVersion, dockerfilePin } from './pin-readers.mjs';
 import { baseId, parseLockfile } from './third-party.mjs';
 
-/** The `ascmhl==<version>` pin of scripts/ascmhl-requirements.txt (R506), or undefined when the file has none. */
-export function ascmhlVersion(text = readFileSync(new URL('ascmhl-requirements.txt', import.meta.url), 'utf8')) {
-  return /^ascmhl==(\d[\w.]{0,15}) /m.exec(text)?.[1];
-}
-
-/** The value of the Dockerfile's `ARG <name>=<value>` line, or undefined when there is none. */
-export function dockerfilePin(dockerfile, name) {
-  const prefix = `ARG ${name}=`;
-  const line = dockerfile.split('\n').find((l) => l.startsWith(prefix));
-  const value = line?.slice(prefix.length).trim();
-  return value === '' ? undefined : value;
-}
+// The two readers of the pins (`ascmhlVersion`, `dockerfilePin`) live in scripts/pin-readers.mjs and are exported from here as they always were.
+export { ascmhlVersion, dockerfilePin };
 
 /**
  * The shell steps that install every tool, in order, to be joined with ` && ` (the caller starts with `set -eu` and a cwd holding

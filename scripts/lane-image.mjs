@@ -31,18 +31,32 @@ export const TOOLS_DIR = '/opt/aim-tools';
 /**
  * What the fetch step runs from: the tools manifest and every script `tools-fetch.mjs` and `elf-needs.mjs` load (their import closure; scripts/lane-tools.test.mjs reads the
  * imports and pins this list to it). They are copied into the image for that one step and removed after, and they are in the tag's hash, so a change to the manifest or to
- * any of them is a new image.
+ * any of them is a new image and downloads everything again: which is why none of them may be a file that changes for reasons that are not the fetch's (the supervisor, the
+ * lane's tool list, the licence scan: the conversion and the pin readers they were loaded for have small modules of their own). Why each is there:
+ *   tools-manifest.json   what is fetched, from where, with which hash
+ *   tools-fetch.mjs       the command
+ *   tools-download.mjs    the https downloader, the retry and the SHA-256 checks
+ *   tools-unpack.mjs      the system tar, gzip, xz, bzip2 and dpkg-deb runs, and the merge of a set
+ *   tools-zip.mjs         rclone's zip, unpacked in JavaScript
+ *   tools-manifest.mjs    the manifest's reader and rules, the marker and the paths
+ *   tools-set-programs.mjs  the names a set's program folders hold, and the refusal
+ *   tools-run.mjs         starts the system programs with a time-out
+ *   tools-borrow.mjs, tools-runtime.mjs  the Windows runtime files (loaded by the fetch on every platform)
+ *   pe-needs.mjs          the Windows import guard of the fetch, and plain-text.mjs its text helper
+ *   printable.mjs         names out of an archive, made safe to print
+ *   test-processes.mjs    the fetch lock's process identity, and cim-ticks.mjs the creation-time conversion it asks Windows with
+ *   pin-readers.mjs       the Dockerfile and ASC MHL pins the manifest's checks read
+ *   elf-needs.mjs         the floor check
  */
 export const FETCH_FILES = [
   'scripts/tools-manifest.json',
+  'scripts/cim-ticks.mjs',
   'scripts/elf-needs.mjs',
-  'scripts/lane-tools.mjs',
   'scripts/pe-needs.mjs',
+  'scripts/pin-readers.mjs',
   'scripts/plain-text.mjs',
   'scripts/printable.mjs',
-  'scripts/start.mjs',
   'scripts/test-processes.mjs',
-  'scripts/third-party.mjs',
   'scripts/tools-borrow.mjs',
   'scripts/tools-download.mjs',
   'scripts/tools-fetch.mjs',
