@@ -94,17 +94,13 @@ export function makeTreeWritable(root, chmod = chmodSync) {
 
 /**
  * Ends the tree of `pid` with SIGKILL, deepest first (there is no job object on Linux: a tree is walked). Only processes PROVEN to be below `pid` are ended (`pidsToEnd`); one that
- * is already gone is not an error. `list()` is the process listing (`listProcesses`). A pid is reused by the system, so the root is not signalled on its number alone: a process the
- * smoke HOLDS (`child`, the handle it started) is ended through its handle, and only while the handle says it has not ended; any other must still have the start time the smoke recorded for it
- * (`started`, from an earlier listing), and a process whose start time is another one is a stranger that took the number: nothing is signalled. A call with neither is refused.
+ * is already gone is not an error. `list()` is the process listing (`listProcesses`). A pid is reused by the system, so the root is not signalled on its number alone: see `pidsToSignal`.
+ * The descendants are signalled by their numbers after the proof of the listing that named them: the window between that listing and the signal is milliseconds, as on Windows (a
+ * wrap-around of the pid space inside it is not a case worth another listing per signal), and a held handle that has ended means "nothing to end" even if its number is in use again.
  */
 export async function endTreeLinux(pid, { list, kill = process.kill, started, child }) {
-  const held = child?.pid === pid;
-  if (!held && started === undefined) throw new Error(`endTreeLinux needs the start time of a process it does not hold (pid ${pid})`);
-  if (held && (child.exitCode !== null || child.signalCode !== null)) return;
-  const listed = await list();
-  if (!held && listed.find((p) => p.pid === pid)?.started !== started) return;
-  for (const one of pidsToEnd(listed, pid)) {
+  const { held, pids } = await pidsToSignal(pid, { list, started, child });
+  for (const one of pids) {
     try {
       if (held && one === pid) child.kill('SIGKILL');
       else kill(one, 'SIGKILL');
@@ -112,6 +108,20 @@ export async function endTreeLinux(pid, { list, kill = process.kill, started, ch
       // Already gone.
     }
   }
+}
+
+/**
+ * The decision "may this pid be signalled", and which pids. A process the smoke HOLDS (`child`, the handle it started) is ended through its handle, and only while the handle says it has not
+ * ended; any other must still have the start time the smoke recorded for it (`started`, from an earlier listing), and a process whose start time is another one is a stranger that took the
+ * number: nothing is signalled. A call with neither is refused. Resolves with `{ held, pids }`, the pids to end deepest first (none when nothing may be signalled).
+ */
+async function pidsToSignal(pid, { list, started, child }) {
+  const held = child?.pid === pid;
+  if (!held && started === undefined) throw new Error(`endTreeLinux needs the start time of a process it does not hold (pid ${pid})`);
+  if (held && (child.exitCode !== null || child.signalCode !== null)) return { held, pids: [] };
+  const listed = await list();
+  if (!held && listed.find((p) => p.pid === pid)?.started !== started) return { held, pids: [] };
+  return { held, pids: pidsToEnd(listed, pid) };
 }
 
 /** Whether `pid` is a live process: it is listed and is not a zombie (state Z) or dead (X); a zombie has ended and only waits to be reaped. `read(file)` is the text of a /proc file. */
