@@ -589,6 +589,15 @@ export async function runApp(deps) {
     return app;
   }
 
+  /** Linux: Chromium's sandbox proved from outside on a start whose file is judged as a whole (the first start makes it with the checks of its processes in `requireProcesses`). */
+  async function proveSandbox(run, proc, step) {
+    if (!linux) return;
+    const app = await inspectApp(run, proc);
+    const inspection = await d.inspect(app.tree.map((p) => p.pid), app.supervisorPid);
+    demand(`${step}: Chromium's sandbox`, sandboxProblems({ inspection, mainPid: proc.pid }));
+    d.log(`preflight:app: ${step}: Chromium's sandbox is on, proved from outside: ${sandboxSummary({ inspection, mainPid: proc.pid })}`);
+  }
+
   /** `AIM.exe --quit` against the running app, then the tree gone, the app's exit 0 and the orderly stop in the log. */
   async function quitAndVerify(run, proc, step, expectedLog = QUIT_LOG, limitMs = LIMITS.quitMs) {
     const tree = await snapshot(proc);
@@ -702,6 +711,7 @@ export async function runApp(deps) {
     demand('start right after the kill: the wait for the previous run', previousRunProblems(output, { killToStartMs: startedAfter, killToGoneMs: gone.at - killedAt, oldTreeAliveAtStart: aliveWhenLooked === true }));
     demand('start right after the kill: the shell\'s file', loadedAppProblems(next.report, run.expect));
     const lockSaid = waitedForLock ? `its launch was refused the single-instance lock, said it waited, and took the lock ${lockTakenMsOf(splitSmokeOutput(output).smokeLines)} ms later` : 'its launch found the single-instance lock free at once';
+    await proveSandbox(restart, next.proc, 'start right after the kill');
     d.log(`preflight:app: kill run: the shell was killed with an encode running: all ${tree.length} processes gone after ${took} s${said.length === 0 ? ', and the log says the parent was gone and the stop was orderly' : '; the log does NOT show the orderly stop (see the failures below)'}; the app started ${startedAfter} ms after the kill, ${lockSaid}, ${waitedSaid(output)}, and loaded ${next.report.page.url} signed in`);
     await d.removeLongCard(run);
     return { ...next, run: restart };
@@ -1014,6 +1024,7 @@ export async function runApp(deps) {
     await d.makeReadOnly();
     const { proc, report } = await startAndWait(run, 'read-only run', checkedOrFailed, LIMITS.startMs);
     demand('the shell\'s file (the read-only run)', reportProblems(report, run.expect));
+    await proveSandbox(run, proc, 'read-only run');
     demand('the pages visited as a browser from the read-only copy', visitProblems(await d.visit(run, BROWSER_PAGES)));
     await quitAndVerify(run, proc, 'read-only run: quit');
     await d.restoreWritable();

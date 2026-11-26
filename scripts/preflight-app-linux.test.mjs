@@ -292,7 +292,7 @@ function fakeLinuxWorld(fail = {}) {
     processes: procs.filter((p) => p.pid >= 100).map((p) => {
       const holds = p.pid === live.base + 2 || p.pid === live.base + 4;
       const renderer = p.pid === live.base + 5;
-      const sandboxed = renderer ? { userNamespace: USERNS.renderer, nspid: [p.pid, 17, 1], seccompFilters: fail.noExtraFilter === true ? 2 : 3 } : { userNamespace: USERNS.main, nspid: [p.pid], seccompFilters: 2 };
+      const sandboxed = renderer ? { userNamespace: USERNS.renderer, nspid: [p.pid, 17, 1], seccompFilters: fail.noExtraFilter === true || fail.weakStart === calls.filter((c) => c.startsWith('start ')).length ? 2 : 3 } : { userNamespace: USERNS.main, nspid: [p.pid], seccompFilters: 2 };
       return {
         pid: p.pid, name: p.name, path: programOf(p, live.run), commandLine: renderer ? `${live.run.exe} --type=renderer` : programOf(p, live.run), readable: true, error: undefined, holdsSecretVariable: holds, secretInVariables: holds ? ['AIM_DESKTOP_SECRET'] : [],
         secretInCommandLine: false, sandboxVariables: [], ppid: p.ppid, state: 'S', seccomp: 2, ...sandboxed,
@@ -458,6 +458,18 @@ describe('runApp on Linux', () => {
     const { world, logLines } = fakeLinuxWorld({ noExtraFilter: true });
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /Seccomp_filters of the renderer \(pid 105\): expected more than the main program's 2, observed 2/);
+  });
+
+  it('proves the sandbox on every start whose file is judged as a whole: the first, the one right after the kill, and the read-only one', async () => {
+    const ok = fakeLinuxWorld();
+    assert.equal(await runApp(ok.world), 0, ok.logLines.join('\n'));
+    assert.equal(ok.logLines.filter((l) => l.includes("Chromium's sandbox is on, proved from outside")).length, 3, ok.logLines.join('\n'));
+    // starts, in order: 1 the first start, 2 the kill run, 3 the start right after the kill, 4 the read-only run
+    for (const [weak, step] of [[3, 'start right after the kill'], [4, 'read-only run']]) {
+      const { world, logLines } = fakeLinuxWorld({ weakStart: weak });
+      assert.equal(await runApp(world), 1, step);
+      assert.match(logLines.find((l) => l.startsWith('preflight:app: FAILED at')), new RegExp(`${step}: Chromium's sandbox:\n {2}- Seccomp_filters of the renderer`), step);
+    }
   });
 
   it('is red when a command line switches the sandbox off', async () => {

@@ -276,6 +276,31 @@ describe('the sandbox proof', () => {
     assert.match(sandboxProblems({ inspection: blind, mainPid: 20 }).join('\n'), /the user namespace of the renderer \(pid 169\): expected one other than .*, observed unreadable/);
   });
 
+  it('has exactly these switches that turn a sandbox off (a literal list: deleting one is a failing test)', () => {
+    assert.deepEqual(SANDBOX_OFF_SWITCHES, ['--no-sandbox', '--disable-setuid-sandbox', '--disable-seccomp-filter-sandbox', '--disable-namespace-sandbox', '--disable-gpu-sandbox', '--disable-sandbox']);
+  });
+
+  it('names a switch in its --name=value form too, and not a word that only starts with one', () => {
+    for (const word of ['--no-sandbox=1', '--disable-gpu-sandbox=true', '--disable-setuid-sandbox=']) {
+      const wrong = rightTree();
+      wrong.processes[1] = row(27, `/app/aim --type=zygote ${word}`);
+      assert.match(sandboxProblems({ inspection: wrong, mainPid: 20 }).join('\n'), /expected no switch that turns the sandbox off, observed --(no|disable-gpu|disable-setuid)-sandbox/, word);
+    }
+    const fine = rightTree();
+    fine.processes[1] = row(27, '/app/aim --type=zygote --no-sandboxed-thing --disable-sandbox-tests');
+    assert.deepEqual(sandboxProblems({ inspection: fine, mainPid: 20 }), []);
+  });
+
+  it('is red when the main program own status or user namespace cannot be read: that is no kernel without Seccomp_filters', () => {
+    const blind = rightTree();
+    blind.processes[0] = row(20, '/app/aim', { nspid: [], seccompFilters: undefined, userNamespace: 'user:[1]' });
+    const problems = sandboxProblems({ inspection: blind, mainPid: 20 }).join('\n');
+    assert.match(problems, /the status of the main program \(pid 20\): expected it to be readable, observed none/);
+    const noNamespace = rightTree();
+    noNamespace.processes[0] = row(20, '/app/aim', { userNamespace: undefined });
+    assert.match(sandboxProblems({ inspection: noNamespace, mainPid: 20 }).join('\n'), /the user namespace of the main program: expected readable, observed unreadable/);
+  });
+
   it('names every switch that turns a sandbox off in any command line, and any variable that names a sandbox, and lets Chromium\'s own --no-zygote-sandbox be', () => {
     for (const word of SANDBOX_OFF_SWITCHES) {
       const wrong = rightTree();

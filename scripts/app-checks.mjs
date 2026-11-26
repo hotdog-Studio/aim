@@ -695,8 +695,9 @@ const renderersOf = (rows) => rows.filter((p) => p.commandLine.split(' ').includ
 function sandboxOffProblems(rows) {
   const problems = [];
   for (const p of rows) {
-    const words = new Set(p.commandLine.split(' '));
-    for (const word of SANDBOX_OFF_SWITCHES.filter((one) => words.has(one))) problems.push(`the command line of ${p.name} (pid ${p.pid}): expected no switch that turns the sandbox off, observed ${word}`);
+    const words = p.commandLine.split(' ');
+    const named = (one) => words.some((word) => word === one || word.startsWith(`${one}=`));
+    for (const word of SANDBOX_OFF_SWITCHES.filter((one) => named(one))) problems.push(`the command line of ${p.name} (pid ${p.pid}): expected no switch that turns the sandbox off, observed ${word}`);
     if ((p.sandboxVariables ?? []).length > 0) problems.push(`the environment of ${p.name} (pid ${p.pid}): expected no variable that names the sandbox, observed ${json(p.sandboxVariables)}`);
   }
   return problems;
@@ -719,6 +720,8 @@ export function sandboxProblems({ inspection, mainPid }) {
   if (main === undefined) return [`the main program (pid ${mainPid}): expected it among the inspected processes, observed none`];
   const renderers = renderersOf(rows);
   const problems = sandboxOffProblems(rows);
+  // A main program whose status cannot be read has no NSpid: that is a failure, not a kernel that prints no `Seccomp_filters`.
+  need(problems, main.nspid.length > 0, `the status of the main program (pid ${mainPid})`, 'it to be readable', 'none');
   need(problems, main.userNamespace !== undefined, 'the user namespace of the main program', 'readable', 'unreadable');
   need(problems, renderers.length > 0, 'the renderers of the app (--type=renderer)', 'at least one', 'none');
   for (const p of renderers) problems.push(...rendererProblems(p, main));
