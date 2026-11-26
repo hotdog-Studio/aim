@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
-import { BRIDGE_KEYS, SANDBOX_OFF_SWITCHES } from './app-checks.mjs';
+import { BRIDGE_KEYS, SANDBOX_OFF_SWITCHES, splitSmokeOutput } from './app-checks.mjs';
 import { SYSTEM_PROGRAMS } from './app-linux.mjs';
 import {
   APP_FOLDER, APP_REFUSED_LINE, SKIPPED_LINE, SMOKE_DIR, USER_FOLDER, appArgument, appEnv, argumentRefusal, layoutProblemsOf, main, runApp, runPaths,
@@ -363,6 +363,8 @@ function fakeLinuxWorld(fail = {}) {
           settle();
         }
         const says = [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${run.shellFile} and opens no link of the page in the system's browser`];
+        // `printed`: the text a launch wrote, classified as the real launch does it (on Linux only Chromium's dbus/ lines are the engine's).
+        if (fail.printed !== undefined) return { code: 0, ms: 12, ...splitSmokeOutput(`${says[0]}\n${fail.printed}`, 'linux'), timedOut: false };
         return { code: 0, ms: 12, output: fail.output ?? '', smokeLines: says, engineLines: fail.engineLines ?? ['[1:1/1:ERROR:dbus/bus.cc:406] Failed to connect to the bus'], timedOut: false };
       });
     },
@@ -446,6 +448,18 @@ describe('runApp on Linux', () => {
     const { world, endedWith } = fakeLinuxWorld({ stray: [{ pid: 4000, name: 'x', path: '/w/dist/desktop-smoke/x', started: '9' }] });
     assert.equal(await runApp(world), 1);
     assert.ok(endedWith.some(([pid, started]) => pid === 4000 && started === '9'), JSON.stringify(endedWith));
+  });
+
+  it('is red when a --quit launch prints a Chromium line that is not from a dbus/ file: only the bus lines are the engine\'s on Linux', async () => {
+    const bus = '[33:1126/130445.586651:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory';
+    const gpu = '[33:1126/130445.600000:ERROR:gpu/command_buffer/service/gles2_cmd_decoder.cc:1] something broke';
+    const fine = fakeLinuxWorld({ printed: `${bus}\n${bus}` });
+    assert.equal(await runApp(fine.world), 0, fine.logLines.join('\n'));
+    assert.match(fine.logLines.join('\n'), /--quit with no AIM running: 2 lines of Chromium's about the bus it does not find/);
+    const { world, logLines } = fakeLinuxWorld({ printed: `${bus}\n${gpu}` });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
+    assert.match(failed, /--quit with no AIM running: expected exit 0 at once with no output, observed exit 0 after 12 ms, and printed ".*gpu\/command_buffer/);
   });
 
   it('is red before anything starts when the folder it was given is not the Linux app', async () => {
