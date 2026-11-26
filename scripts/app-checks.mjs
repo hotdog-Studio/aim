@@ -12,9 +12,26 @@ import { NATIVE_TOOLS } from './smoke-options.mjs';
 const win = path.win32;
 const json = (value) => JSON.stringify(value);
 
-/** Whether `child` is `parent` or lies under it, as Windows reads paths: either slash, any case. */
-export function isUnder(child, parent) {
+/** The platforms the smoke runs on: `win32` (the default of every judge here, as it was before the Linux app) and `linux`. */
+export const PLATFORMS = ['win32', 'linux'];
+
+/** The name of the program the app starts from its folder, per platform (the packager's: `AIM.exe`, and `aim` for the Linux app). */
+export const PROGRAM_NAME = { win32: 'AIM.exe', linux: 'aim' };
+
+/** The pattern that names a process of the app's own program (the shell and Chromium's helpers, all the same program), per platform. */
+const PROGRAM_PROCESS = { win32: /^AIM\.exe$/i, linux: /^aim$/ };
+
+/**
+ * Whether `child` is `parent` or lies under it: on Windows as Windows reads paths (either slash, any case), on Linux as POSIX does (absolute paths, case matters). A path that
+ * is not absolute is under nothing on Linux.
+ */
+export function isUnder(child, parent, platform = 'win32') {
   if (typeof child !== 'string' || child === '') return false;
+  if (platform === 'linux') {
+    if (!child.startsWith('/')) return false;
+    const relative = path.posix.relative(path.posix.resolve(parent), path.posix.resolve(child));
+    return relative === '' || (!relative.startsWith('..') && !path.posix.isAbsolute(relative));
+  }
   const relative = win.relative(win.resolve(parent), win.resolve(child));
   return relative === '' || (!relative.startsWith('..') && !win.isAbsolute(relative));
 }
@@ -51,7 +68,8 @@ function pageProblems(page, ex) {
   need(problems, page.serviceOk === true, "the dashboard's status strip", "Service ok (the page's own status strip, its stream once it has connected)", `not ok${waited}`);
   need(problems, page.hasRequire === false && page.hasProcess === false, 'Node in the page', 'no `require` and no `process`', json({ require: page.hasRequire, process: page.hasProcess }));
   need(problems, page.bridge !== null && json(page.bridge.keys) === json(BRIDGE_KEYS), 'the bridge window.aimDesktop', `the keys ${BRIDGE_KEYS.join(', ')}`, page.bridge === null ? 'none' : page.bridge.keys.join(', '));
-  need(problems, page.bridge?.version === ex.version && page.bridge?.platform === 'win32', 'the bridge\'s information', `version ${ex.version}, platform win32`, json({ version: page.bridge?.version, platform: page.bridge?.platform }));
+  const platform = ex.platform ?? 'win32';
+  need(problems, page.bridge?.version === ex.version && page.bridge?.platform === platform, 'the bridge\'s information', `version ${ex.version}, platform ${platform}`, json({ version: page.bridge?.version, platform: page.bridge?.platform }));
   need(problems, page.settings !== undefined && page.settingsError === undefined, 'getSettings() called from the app page', 'the settings', page.settingsError ?? 'nothing');
   need(problems, page.frameBridge === 'undefined', 'window.aimDesktop in a sub-frame', 'undefined', page.frameBridge);
   need(problems, page.settingsRefused?.includes(REFUSED) === true, 'setSettings with a key the page may not change (the web\'s own port)', `a refusal that says "${REFUSED}"`, page.settingsRefused);
@@ -64,22 +82,31 @@ function pageProblems(page, ex) {
  * The problems of the tools list: the three the smoke needs are found in the app's tools folder, every other found one is bundled and inside the app's own folder (the Immich
  * CLI is a package of the worker's, not a program in the tools folder), none comes from PATH, and every missing one is marked unavailable on this system.
  */
-export function toolProblems(tools, { appDir, toolsDir }, required = NATIVE_TOOLS) {
+export function toolProblems(tools, places, required = NATIVE_TOOLS) {
   if (!Array.isArray(tools)) return ['the tools list: expected the worker\'s `health.tools`, observed none'];
   const problems = [];
   for (const name of required) {
     const tool = tools.find((t) => t.name === name);
     need(problems, tool?.found === true, `the tool ${name}`, 'found by the worker', tool === undefined ? 'not listed' : 'not found');
   }
-  for (const tool of tools) {
-    if (tool.found) {
-      // `aim-helper` is the Windows helper, which the worker finds by the supervisor's own path; the Immich CLI ships as a package of the worker.
-      const where = required.includes(tool.name) ? toolsDir : appDir;
-      need(problems, isUnder(tool.path, where), `where the worker found ${tool.name}`, `inside ${where} (never PATH)`, tool.path);
-      need(problems, tool.bundled === true || tool.name === 'aim-helper', `${tool.name} as the worker reports it`, 'bundled (shipped with the app)', 'not bundled');
-    } else {
-      need(problems, tool.unavailable === true, `the tool ${tool.name} that was not found`, 'marked unavailable on this system', 'missing and not marked unavailable');
-    }
+  for (const tool of tools) problems.push(...oneToolProblems(tool, places, required));
+  return problems;
+}
+
+/** The problems of one tool of the list: where it was found, and how the worker reports it (or that it is missing and says it is unavailable). `places` is `toolProblems`'s. */
+function oneToolProblems(tool, { appDir, toolsDir, platform = 'win32', systemPrograms = [] }, required) {
+  const problems = [];
+  if (systemPrograms.includes(tool.name)) {
+    // A program the system provides (the card readers' lsblk, mount ...): found on the PATH the run gave the app, never inside the app's folder; one the system lacks is missing, and the
+    // stage says which in its own output (where the PATH is made), since it is the system's to have and not the app's to ship.
+    if (tool.found) need(problems, typeof tool.path === 'string' && tool.path !== '' && !isUnder(tool.path, appDir, platform), `where the worker found ${tool.name} (a program of the system)`, `outside ${appDir}`, tool.path);
+  } else if (tool.found) {
+    // `aim-helper` is the Windows helper, which the worker finds by the supervisor's own path; the Immich CLI ships as a package of the worker.
+    const where = required.includes(tool.name) ? toolsDir : appDir;
+    need(problems, isUnder(tool.path, where, platform), `where the worker found ${tool.name}`, `inside ${where} (never PATH)`, tool.path);
+    need(problems, tool.bundled === true || tool.name === 'aim-helper', `${tool.name} as the worker reports it`, 'bundled (shipped with the app)', 'not bundled');
+  } else {
+    need(problems, tool.unavailable === true, `the tool ${tool.name} that was not found`, 'marked unavailable on this system', 'missing and not marked unavailable');
   }
   return problems;
 }
@@ -96,7 +123,9 @@ export function reportProblems(report, ex) {
   need(problems, report.stage === 'checked', 'the shell\'s stage', 'checked', report.stage);
   problems.push(...appProblems(report.app, ex), ...loadProblems(report, ex), ...pageProblems(report.page, ex), ...toolProblems(report.page?.tools, ex), ...windowReadProblems(report));
   const tabs = (report.processes ?? []).filter((p) => p.type === 'Tab');
-  need(problems, tabs.length > 0 && tabs.every((p) => p.sandboxed === true), 'the renderer process', 'sandboxed', json(tabs.map((p) => p.sandboxed)));
+  // Electron's `sandboxed` metric exists on Windows and macOS only: on Linux the renderers' sandbox is proved from outside, by `sandboxProblems`.
+  if (ex.platform === 'linux') need(problems, tabs.length > 0, 'the renderer process', 'one listed by the app', 'none');
+  else need(problems, tabs.length > 0 && tabs.every((p) => p.sandboxed === true), 'the renderer process', 'sandboxed', json(tabs.map((p) => p.sandboxed)));
   if (report.probes === undefined) problems.push('the header probes: expected a result, observed none');
   else problems.push(...probeProblems(report.probes).map((sentence) => `the header rule: ${sentence}`));
   return problems;
@@ -163,9 +192,12 @@ export function appProblems(app, ex) {
   if (app === undefined) return ['the shell\'s file: expected the facts of the app, observed none'];
   const problems = [];
   need(problems, app.version === ex.version && app.packaged === true, 'the app', `version ${ex.version}, packaged`, json({ version: app.version, packaged: app.packaged }));
-  need(problems, win.resolve(app.execPath).toLowerCase() === win.join(ex.appDir, 'AIM.exe').toLowerCase(), 'the program that runs', win.join(ex.appDir, 'AIM.exe'), app.execPath);
-  need(problems, isUnder(app.resourcesPath, ex.appDir), 'the resources folder', `inside ${ex.appDir}`, app.resourcesPath);
-  for (const name of REDIRECTED) need(problems, isUnder(app.paths?.[name], ex.root), `Electron's ${name} folder`, `inside the throw-away profile ${ex.root}`, app.paths?.[name]);
+  const platform = ex.platform ?? 'win32';
+  const program = platform === 'linux' ? path.posix.join(ex.appDir, PROGRAM_NAME.linux) : win.join(ex.appDir, PROGRAM_NAME.win32);
+  const runs = platform === 'linux' ? app.execPath === program : win.resolve(app.execPath).toLowerCase() === program.toLowerCase();
+  need(problems, runs, 'the program that runs', program, app.execPath);
+  need(problems, isUnder(app.resourcesPath, ex.appDir, platform), 'the resources folder', `inside ${ex.appDir}`, app.resourcesPath);
+  for (const name of REDIRECTED) need(problems, isUnder(app.paths?.[name], ex.root, platform), `Electron's ${name} folder`, `inside the throw-away profile ${ex.root}`, app.paths?.[name]);
   return problems;
 }
 
@@ -182,16 +214,12 @@ function loadProblems(report, ex) {
 }
 
 /** The environment the app under test gets must hold no program the smoke looks for: `exists(file)` says whether a file exists; `PATH` is the value, `names` the tools. */
-export function pathProblems(pathValue, names, exists, extensions = ['.exe', '.cmd', '.bat', '.com']) {
-  const problems = [];
-  for (const dir of pathValue.split(';').filter((d) => d !== '')) {
-    for (const name of names) {
-      for (const ext of extensions) {
-        if (exists(win.join(dir, `${name}${ext}`))) problems.push(`the PATH given to the app holds ${name}${ext} in ${dir}`);
-      }
-    }
-  }
-  return problems;
+export function pathProblems(pathValue, names, exists, extensions, platform = 'win32') {
+  const linux = platform === 'linux';
+  const endings = extensions ?? (linux ? [''] : ['.exe', '.cmd', '.bat', '.com']);
+  const join = (linux ? path.posix : win).join;
+  const files = pathValue.split(linux ? ':' : ';').filter((d) => d !== '').flatMap((dir) => names.flatMap((name) => endings.map((ext) => ({ dir, label: `${name}${ext}`, file: join(dir, `${name}${ext}`) }))));
+  return files.filter(({ file }) => exists(file)).map(({ dir, label }) => `the PATH given to the app holds ${label} in ${dir}`);
 }
 
 /** The program names of the processes the app under test may run that are the system's own: the console host of a hidden console. */
@@ -202,19 +230,27 @@ const isConsoleHost = (p) => /^conhost(\.exe)?$/i.test(p.name);
  * where design 6.4 puts it: the environment of the supervisor and of the web, and nowhere else, and in no command line. `inspection` is `parseInspection`'s answer,
  * `roles` is `{ supervisorPid, webPid }`. A console host that holds the variable is allowed only when its parent does (it is a copy of its parent's environment).
  */
-export function processProblems({ tree, inspection, appDir, roles }) {
+export function processProblems({ tree, inspection, appDir, roles, platform = 'win32' }) {
   const problems = [];
   if (!inspection.secretFound) problems.push('the secret: expected AIM_DESKTOP_SECRET in the supervisor\'s environment, observed none (the secret cannot be traced)');
   const byPid = new Map(inspection.processes.map((p) => [p.pid, p]));
   const holders = new Set([roles.supervisorPid, roles.webPid]);
-  for (const entry of tree) {
-    const seen = byPid.get(entry.pid);
-    if (seen === undefined) problems.push(`${entry.name} (pid ${entry.pid}): expected it to be inspected, observed no answer (it ended before it could be asked?)`);
-    else if (isConsoleHost(seen)) problems.push(...consoleHostProblems(entry, seen, tree, holders));
-    else problems.push(...oneProcessProblems(entry, seen, appDir, holders, roles));
-  }
+  for (const entry of tree) problems.push(...entryProblems({ entry, seen: byPid.get(entry.pid), tree, appDir, holders, roles, platform }));
   return problems;
 }
+
+/** The problems of one process of the tree: not inspected, a console host (Windows), or a program of the app. */
+function entryProblems({ entry, seen, tree, appDir, holders, roles, platform }) {
+  if (seen === undefined) return [`${entry.name} (pid ${entry.pid}): expected it to be inspected, observed no answer (it ended before it could be asked?)`];
+  if (platform === 'win32' && isConsoleHost(seen)) return consoleHostProblems(entry, seen, tree, holders);
+  return oneProcessProblems(entry, seen, appDir, holders, roles, platform);
+}
+
+/** Whether a command line is one of Chromium's own child processes of the shell (`--type=renderer`, `--type=zygote`, ...). */
+export const isChromiumChild = (commandLine) => commandLine.split(' ').some((word) => word.startsWith('--type='));
+
+/** The processes whose environment or program could not be read, as `name(pid): what the system said`, for the stage to name in its output (Linux: acceptable only for a `--type=` child of the shell). */
+export const unreadableLines = (inspection) => inspection.processes.filter((p) => !p.readable).map((p) => `${p.name || 'process'}(${p.pid}): ${p.error ?? 'unreadable'}`);
 
 /** The problems of a console host: it is the system's (its program is in System32), and may hold the variable only as the copy of a parent that does. */
 function consoleHostProblems(entry, seen, tree, holders) {
@@ -231,16 +267,18 @@ function consoleHostProblems(entry, seen, tree, holders) {
  * tool or of the supervisor itself is a defect (a child started with no `windowsHide`, or a console a detached supervisor does not have): the sentence names the window's
  * class, title and pid and the program that owns it. `windows` is the inspection's, `tree` the app's processes with their names.
  */
-export function windowProblems({ windows, tree }) {
+export function windowProblems({ windows, tree, platform = 'win32' }) {
   const problems = [];
+  const program = PROGRAM_NAME[platform];
+  const isOwn = PROGRAM_PROCESS[platform];
   // The canary: the app's own window is certain to be visible when the listing is made (the shell makes it with `show: true` and the shell's file says the page loaded in it), so a
   // listing that holds none saw nothing (another desktop, a service session, a PowerShell that failed and still printed JSON) and cannot say that no console window is open.
-  const own = windows.filter((window) => tree.some((p) => p.pid === window.pid && /^AIM\.exe$/i.test(p.name)));
-  if (own.length === 0) problems.push(`no visible window of AIM.exe is in the listing: expected the app's own window, observed none (${windows.length} windows of the app's processes): the listing cannot be trusted`);
+  const own = windows.filter((window) => tree.some((p) => p.pid === window.pid && isOwn.test(p.name)));
+  if (own.length === 0) problems.push(`no visible window of ${program} is in the listing: expected the app's own window, observed none (${windows.length} windows of the app's processes): the listing cannot be trusted`);
   for (const window of windows) {
     const owner = tree.find((p) => p.pid === window.pid);
-    if (owner === undefined || /^AIM\.exe$/i.test(owner.name)) continue;
-    problems.push(`a visible window of class ${window.className} titled ${json(window.title)} belongs to ${owner.name} (pid ${window.pid}): expected a window of AIM.exe's own processes only`);
+    if (owner === undefined || isOwn.test(owner.name)) continue;
+    problems.push(`a visible window of class ${window.className} titled ${json(window.title)} belongs to ${owner.name} (pid ${window.pid}): expected a window of ${program}'s own processes only`);
   }
   return problems;
 }
@@ -249,12 +287,14 @@ export function windowProblems({ windows, tree }) {
 const holderPhrase = (entry, roles) => (entry.pid === roles.supervisorPid ? ', which is the supervisor' : ', which is the web');
 
 /** The problems of one program of the app: where it runs from, and where the secret is in its command line and its environment. */
-function oneProcessProblems(entry, seen, appDir, holders, roles) {
+function oneProcessProblems(entry, seen, appDir, holders, roles, platform) {
   const problems = [];
   const label = `${entry.name} (pid ${entry.pid})`;
-  need(problems, isUnder(seen.path, appDir), `the program of ${label}`, `inside ${appDir}`, seen.path || '(unreadable)');
+  need(problems, isUnder(seen.path, appDir, platform), `the program of ${label}`, `inside ${appDir}`, seen.path || '(unreadable)');
   need(problems, seen.commandLine !== '', `the command line of ${label}`, 'one that could be read (a line that was not read cannot be said to hold no secret)', 'none');
   need(problems, seen.secretInCommandLine === false, `the command line of ${label}`, 'no secret in it', 'it holds the secret');
+  // Linux: a Chromium child of the shell (`--type=`) that the system will not let the script read is named in the stage's output and goes unjudged; no other process may be one.
+  if (!seen.readable && platform === 'linux' && isChromiumChild(seen.commandLine)) return problems;
   if (!seen.readable) return [...problems, `the environment of ${label}: expected to be readable, observed ${seen.error ?? 'unreadable'}`];
   const mayHold = holders.has(entry.pid);
   const role = mayHold ? holderPhrase(entry, roles) : '';
@@ -271,6 +311,8 @@ function oneProcessProblems(entry, seen, appDir, holders, roles) {
  * `{ pid, name }` of the program the impostor runs in; `listening` is whether it still listens; `report` is the shell's file.
  */
 export function impostorProblems({ report, requests, port, holder, listening }) {
+  // `holder` is undefined where the product cannot name the program that holds a port (Linux: it is a Windows-only reading): the page then names the port and no program.
+  const holders = holder === undefined ? [] : [holder];
   const problems = [];
   const seenHeader = requests.filter((r) => r.header);
   need(problems, seenHeader.length === 0, 'requests the impostor received that carry the header', 'none', json(seenHeader.map((r) => `${r.method} ${r.url}`)));
@@ -282,7 +324,7 @@ export function impostorProblems({ report, requests, port, holder, listening }) 
   // The window may show several failed pages in quick succession (the web's end, then who holds the port): the one it ends on is judged, and it must have been read.
   const failed = report.loads.findLast((url) => url.includes('failed.html'));
   const reason = failed === undefined ? undefined : new URL(failed).searchParams.get('reason');
-  const expected = portTakenText(port, [holder]);
+  const expected = portTakenText(port, holders);
   need(problems, reason === expected, 'the failed page\'s reason', json(expected), json(reason ?? 'no failed page'));
   need(problems, report.shellPages.every((p) => p.bridge === 'undefined'), 'window.aimDesktop on the shell\'s own pages, the failed page included', 'undefined on each', json(report.shellPages.map((p) => p.bridge)));
   const shown = report.shellPages.findLast((p) => p.url === failed)?.shown;
@@ -360,13 +402,13 @@ const fuseName = (key) => key.charAt(0).toUpperCase() + key.slice(1);
  * The problems of the fuses burnt into the built program: `wire` is `getCurrentFuseWire`'s answer (the character code of each fuse: 49 is on, 48 is off, `r` removed), `options`
  * Electron's `FuseV1Options` (name to index), `expected` the configuration's `FUSES` (key to true or false). Each of the configuration's fuses must be what it says.
  */
-export function fuseProblems(wire, options, expected) {
+export function fuseProblems(wire, options, expected, program = PROGRAM_NAME.win32) {
   const problems = [];
   for (const [key, on] of Object.entries(expected)) {
     const index = options[fuseName(key)];
     const code = index === undefined ? undefined : wire[index];
     const observed = FUSE_STATES.get(code) ?? `code ${code}`;
-    need(problems, observed === (on ? 'on' : 'off'), `the fuse ${fuseName(key)} of AIM.exe`, on ? 'on' : 'off', observed);
+    need(problems, observed === (on ? 'on' : 'off'), `the fuse ${fuseName(key)} of ${program}`, on ? 'on' : 'off', observed);
   }
   return problems;
 }
@@ -381,11 +423,19 @@ const SMOKE_SAYS = 'aim smoke: ';
  */
 const CHROMIUM_LOG = /^\[\d+:\d{4}\/\d{6}(?:\.\d+)?:(?:INFO|WARNING|ERROR|FATAL):[^\]]*\]/;
 
-/** What a launch printed, apart from smoke mode's own line and Chromium's own log lines: `{ output, smokeLines, engineLines }`, trimmed text and lines. */
-export function splitSmokeOutput(text) {
+/**
+ * On Linux only the lines of Chromium's own `dbus/` sources are the engine's: Chromium looks for the system bus and the session bus on every launch, even one that ends at once, and
+ * prints `Failed to connect to the bus` (and `Failed to call method: org.freedesktop.DBus.NameHasOwner`) for each it does not find. A desktop session has both buses; the smoke gives
+ * the app none and starts none (design 6.13: it proves no tray and no notification on Linux). Any other Chromium line is the app's output there, as every line is on Windows.
+ */
+const CHROMIUM_BUS_LOG = /^\[\d+:\d{4}\/\d{6}(?:\.\d+)?:(?:INFO|WARNING|ERROR|FATAL):dbus\/[^\]]*\]/;
+
+/** What a launch printed, apart from smoke mode's own line and Chromium's own log lines (on Linux: those about the bus): `{ output, smokeLines, engineLines }`, trimmed text and lines. */
+export function splitSmokeOutput(text, platform = 'win32') {
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
   const smokeLines = lines.filter((line) => line.startsWith(SMOKE_SAYS));
-  const engineLines = lines.filter((line) => CHROMIUM_LOG.test(line));
+  const engineLog = platform === 'linux' ? CHROMIUM_BUS_LOG : CHROMIUM_LOG;
+  const engineLines = lines.filter((line) => engineLog.test(line));
   return { output: lines.filter((line) => !smokeLines.includes(line) && !engineLines.includes(line)).join('\n'), smokeLines, engineLines };
 }
 
@@ -517,13 +567,15 @@ export const ORDERLY_STOP_EXIT = 0;
  * input ended or failed), the stop ran in order (the worker took the request and ended), the kill delay never had to end anything by force, its own bound never ran out, and it
  * stopped with the code of an orderly stop. `text` is that part of the log.
  */
-export function killedShellProblems(text) {
+export function killedShellProblems(text, platform = 'win32') {
   const problems = [];
   const lacking = (what, found) => {
     if (!found) problems.push(`the supervisor's log of this start, after the shell was killed: expected ${what}, observed ${text === '' ? 'no log' : 'the log without it'}`);
   };
   lacking('a line that says the parent is gone ("stdin closed" or "stdin failed")', /start: stop: stdin (?:closed|failed[^\n]*): the parent is gone/.test(text));
-  lacking('the worker taking the stop request', /start: stop: the worker took the stop request/.test(text));
+  // Windows asks the worker to stop through its route and logs that it took the request; elsewhere the supervisor sends SIGTERM to its children (scripts/start.mjs `stopAll`) and logs the worker's exit.
+  if (platform === 'linux') lacking('the worker ending with 0 under the stop', /start: stop: the worker exited with 0 \(\d+ ms\)/.test(text));
+  else lacking('the worker taking the stop request', /start: stop: the worker took the stop request/.test(text));
   lacking(`the line "start: stopped, exit ${ORDERLY_STOP_EXIT}"`, new RegExp(String.raw`start: stopped, exit ${ORDERLY_STOP_EXIT}(?!\d)`).test(text));
   const forced = /start: stop: the kill delay \(\d+ ms\) ran out[^\n]*/.exec(text)?.[0];
   if (forced !== undefined) problems.push(`the supervisor's log of this start: expected no forced end, observed "${forced}"`);
@@ -623,4 +675,108 @@ export const QUIT_LOG = ['start: stop: the line "stop" on stdin', 'start: stoppe
 /** The problems of a log: each of `lines` must be in `text`. */
 export function logProblems(text, lines, what) {
   return lines.filter((line) => !text.includes(line)).map((line) => `${what}: expected the line "${line}" in the log, observed ${text === '' ? 'no log' : 'the log without it'}`);
+}
+
+// ── Chromium's sandbox on Linux (design 6.13, Task 232) ───────────────────────────────────────────────────────────────────────────
+// Electron's `sandboxed` metric exists on Windows and macOS only, and `Seccomp: 2` is on every process of a container that runs under a seccomp filter of its own: neither proves
+// anything here. What does, read from outside: every renderer of the app (`--type=renderer`) lives in a user namespace of its own (not the main program's: the user-namespace route
+// of the sandbox), in a pid namespace of its own (its `NSpid` has more than one number), and, where the kernel prints `Seccomp_filters` (5.9 and later), under more filters than the
+// main program. And nothing in any command line or environment says to switch a sandbox off.
+
+/** The switches that turn one of Chromium's sandboxes off (Chromium's own `--no-zygote-sandbox` for its first, unsandboxed zygote is not one of them). */
+export const SANDBOX_OFF_SWITCHES = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-seccomp-filter-sandbox', '--disable-namespace-sandbox', '--disable-gpu-sandbox', '--disable-sandbox'];
+
+/** The renderers (`--type=renderer`) of the processes the inspection answered. */
+const renderersOf = (rows) => rows.filter((p) => p.commandLine.split(' ').includes('--type=renderer'));
+
+/** The sentences for a switch or a variable that would turn the sandbox off, in any process of the app. */
+function sandboxOffProblems(rows) {
+  const problems = [];
+  for (const p of rows) {
+    const words = new Set(p.commandLine.split(' '));
+    for (const word of SANDBOX_OFF_SWITCHES.filter((one) => words.has(one))) problems.push(`the command line of ${p.name} (pid ${p.pid}): expected no switch that turns the sandbox off, observed ${word}`);
+    if ((p.sandboxVariables ?? []).length > 0) problems.push(`the environment of ${p.name} (pid ${p.pid}): expected no variable that names the sandbox, observed ${json(p.sandboxVariables)}`);
+  }
+  return problems;
+}
+
+/** The sentences for one renderer: its user namespace is not the main program's, its pid has more than one number, and (when the kernel counts them) it has more seccomp filters. */
+function rendererProblems(p, main) {
+  const problems = [];
+  const label = `the renderer (pid ${p.pid})`;
+  need(problems, p.userNamespace !== undefined && p.userNamespace !== main.userNamespace, `the user namespace of ${label}`, `one other than the main program's (${main.userNamespace})`, p.userNamespace ?? 'unreadable');
+  need(problems, p.nspid.length > 1, `NSpid of ${label}`, 'more than one number (its own pid namespace)', json(p.nspid));
+  if (main.seccompFilters !== undefined) need(problems, p.seccompFilters > main.seccompFilters, `Seccomp_filters of ${label}`, `more than the main program's ${main.seccompFilters}`, p.seccompFilters);
+  return problems;
+}
+
+/** The problems of the proof that Chromium's sandbox is on: `inspection` is `inspectLinux`'s answer for the app's tree, `mainPid` the shell's own process. */
+export function sandboxProblems({ inspection, mainPid }) {
+  const rows = inspection.processes;
+  const main = rows.find((p) => p.pid === mainPid);
+  if (main === undefined) return [`the main program (pid ${mainPid}): expected it among the inspected processes, observed none`];
+  const renderers = renderersOf(rows);
+  const problems = sandboxOffProblems(rows);
+  need(problems, main.userNamespace !== undefined, 'the user namespace of the main program', 'readable', 'unreadable');
+  need(problems, renderers.length > 0, 'the renderers of the app (--type=renderer)', 'at least one', 'none');
+  for (const p of renderers) problems.push(...rendererProblems(p, main));
+  return problems;
+}
+
+/** One line that says what the sandbox proof saw, and which of its three signs the kernel could give. */
+export function sandboxSummary({ inspection, mainPid }) {
+  const main = inspection.processes.find((p) => p.pid === mainPid);
+  const renderers = renderersOf(inspection.processes);
+  const filters = main?.seccompFilters === undefined ? 'Seccomp_filters: not printed by this kernel (not used)' : `Seccomp_filters: ${renderers.map((p) => p.seccompFilters).join(', ')} against the main program's ${main.seccompFilters}`;
+  const spaces = renderers.map((p) => p.userNamespace).join(', ');
+  return `${renderers.length} renderer(s) (pid ${renderers.map((p) => p.pid).join(', ')}): user namespace ${spaces} against the main program's ${main?.userNamespace}; NSpid ${renderers.map((p) => p.nspid.join('/')).join(', ')}; ${filters}`;
+}
+
+/** The problems of `chrome-sandbox` in the app's copy: it must be there and must NOT be set-uid (the route proved is the user namespace's, not a set-uid helper's); `mode` is `stat().mode`. */
+export function sandboxHelperProblems(mode) {
+  if (mode === undefined) return ['chrome-sandbox: expected it beside the program, observed none'];
+  return (mode & 0o4000) === 0 ? [] : [`chrome-sandbox: expected no set-uid bit (the user-namespace route is the one proved), observed mode ${(mode & 0o7777).toString(8)}`];
+}
+
+/**
+ * The problems of a start made with a stand-in already on the saved web port, on a platform where the product cannot name the program that holds a port (Linux): nothing is changed, the
+ * ports step around. The window loaded the app signed in on ANOTHER loopback origin than the stand-in's, the stand-in still runs (it is not ended), the shell's own output says nothing of
+ * ending a leftover, and the stand-in was never signalled and never sent anything (`said`: what it wrote, `signalled:<name>` for a signal it received and `data` for bytes it was sent).
+ * `ex` is the run's expectation (its `origin` is the stand-in's), `standin` is `{ pid, path }`.
+ */
+export function steppedAroundProblems({ report, ex, port, standin, remaining, output, said }) {
+  const origin = typeof report.page?.url === 'string' ? new URL(report.page.url).origin : undefined;
+  const problems = loadedAppProblems(report, { ...ex, origin: origin ?? ex.origin });
+  need(problems, origin !== undefined && origin !== ex.origin && /^http:\/\/127\.0\.0\.1:\d+$/.test(origin), 'the origin the window loaded', `a loopback address on a port other than ${port}`, json(origin));
+  return [...problems, ...standinUntouchedProblems({ standin, port, remaining, output, said })];
+}
+
+/**
+ * The problems of a stand-in the product could not name and so left alone: it still runs (`remaining` is what of it the process listing still holds), the shell's own output says nothing
+ * about ending a leftover, and it was never signalled and never sent a byte (`said` is what it wrote: `signalled:<name>` for each signal it heard, `data` for each time it was sent bytes;
+ * a connection with no bytes is the shell's own look at whether the port is free, and is no harm).
+ */
+export function standinUntouchedProblems({ standin, port, remaining, output, said }) {
+  const problems = [];
+  need(problems, remaining.length === 1, `the stand-in (process ${standin.pid}) that held port ${port}`, 'still running (the shell ends no program it cannot name)', remaining.length === 1 ? 'running' : 'gone');
+  need(problems, !output.toLowerCase().includes('ended a leftover'), 'the shell\'s own output', 'no line about ending a leftover', json(output.slice(-400)));
+  need(problems, !said.includes('signalled:'), `what the stand-in (process ${standin.pid}) heard`, 'no signal', json(said));
+  need(problems, !said.split('\n').includes('data'), `what the stand-in (process ${standin.pid}) was sent`, 'nothing', json(said));
+  return problems;
+}
+
+/**
+ * The problems of the stand-in that takes the web's port at RACE time (after the shell's free check, before the web binds), on a platform where the product cannot name the holder: the web
+ * cannot bind and the shell ends nothing, so the window ends on the failed page that names the port and no program (and never the app), and the stand-in is left as it was
+ * (`standinUntouchedProblems`). `report` is the shell's file.
+ */
+export function standinAtRaceProblems({ report, port, standin, remaining, output, said }) {
+  const problems = [];
+  const appLoads = report.loads.filter((url) => !url.startsWith('file:'));
+  need(problems, appLoads.length === 0, `pages of 127.0.0.1:${port} the window loaded`, 'none', json(appLoads));
+  const failed = report.loads.findLast((url) => url.includes('failed.html'));
+  const expected = portTakenText(port, []);
+  need(problems, failed !== undefined && new URL(failed).searchParams.get('reason') === expected, 'the failed page\'s reason', json(expected), json(failed === undefined ? 'no failed page' : new URL(failed).searchParams.get('reason')));
+  need(problems, report.shellPages.findLast((p) => p.url === failed)?.shown?.includes(expected) === true, 'the text the failed page shows', `its reason, "${expected.slice(0, 40)}…"`, 'not shown');
+  return [...problems, ...standinUntouchedProblems({ standin, port, remaining, output, said })];
 }
