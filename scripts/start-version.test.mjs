@@ -31,6 +31,12 @@ describe('folderVersionOf: what the VERSION file beside the supervisor says', ()
     }
   });
 
+  it('takes a byte-order mark in front of the version on the first line as part of the line\'s white space (an editor on Windows may write one), and not one on a line of its own', () => {
+    assert.deepEqual(folderVersionOf({ dir: DIR, read: serving('﻿1.19.9\n') }), { version: '1.19.9' });
+    assert.deepEqual(folderVersionOf({ dir: DIR, read: serving('﻿1.19.9\r\n') }), { version: '1.19.9' });
+    assert.equal(folderVersionOf({ dir: DIR, read: serving('﻿\n1.19.9\n') }).version, undefined, 'the first line is the mark alone: not a version');
+  });
+
   it('counts the first line only: later lines may say anything', () => {
     assert.deepEqual(folderVersionOf({ dir: DIR, read: serving('1.19.9\nbuilt on a Tuesday\nnot a version\n') }), { version: '1.19.9' });
   });
@@ -219,6 +225,16 @@ describe('the real supervisor in a built folder', () => {
       assert.ok(said[0].startsWith('start: the VERSION file beside start.mjs does not hold a version'), said[0]);
     });
   }
+
+  it('says one line and goes on, the environment untouched, when VERSION is a folder and cannot be read', { timeout: 30_000 }, async () => {
+    await mkdir(join(folder, 'VERSION'));
+    const ran = await runFolder({ inherited: '2.0.0' });
+    assert.equal(ran.code, 0, ran.stderr);
+    assert.deepEqual([ran.worker, ran.webLines], ['"2.0.0"', ['"2.0.0"']], ran.stderr);
+    const said = ran.stderr.split('\n').filter((line) => line.includes('VERSION file'));
+    assert.equal(said.length, 1, ran.stderr);
+    assert.match(said[0], /^start: the VERSION file beside start\.mjs could not be read \([A-Z]+\); APP_VERSION stays as the environment has it$/);
+  });
 
   it('counts the first line only', { timeout: 30_000 }, async () => {
     versionFile('1.19.9\nsecond line\n');
