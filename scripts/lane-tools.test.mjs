@@ -278,10 +278,10 @@ describe('the lane image', () => {
       for (const volatile of ['scripts/start.mjs', 'scripts/lane-tools.mjs', 'scripts/third-party.mjs', 'scripts/lane-image.mjs', 'scripts/lane-run.mjs']) assert.ok(!FETCH_FILES.includes(volatile), `${volatile} is in the hash of the image`);
     });
 
-    it('takes the creation-time conversion and the two pin readers from small modules of their own, which the files they came from still export', async () => {
+    it('takes the creation-time conversion and the two pin readers from small modules of their own; the supervisor keeps its own copy of the text (it ships as one file) and the lane\'s tool list exports the readers as before', async () => {
       const ticks = await import('./cim-ticks.mjs');
       const start = await import('./start.mjs');
-      assert.equal(start.CIM_UTC_TICKS, ticks.CIM_UTC_TICKS);
+      assert.equal(start.CIM_UTC_TICKS, ticks.CIM_UTC_TICKS, 'the two copies of the conversion are one text');
       assert.match(ticks.CIM_UTC_TICKS, /^\$t=''; if \(\$s\)/);
       const pins = await import('./pin-readers.mjs');
       assert.equal(ascmhlVersion, pins.ascmhlVersion);

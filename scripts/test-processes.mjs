@@ -5,7 +5,7 @@
 // its ready file, or when the test read the pid from something running): a process that took the pid afterwards was created after the
 // first one ended, so after that moment. Off Windows the pid alone is kept (a pid is not reused within milliseconds there).
 // The Windows reader is injectable, so the logic runs on every platform; `readWindows` answers "<pid> <creation time, epoch ms>" lines
-// for the pids that exist. It reads the creation time the way scripts/start.mjs does (`CIM_UTC_TICKS`, scripts/cim-ticks.mjs: the raw CIM date and its own offset, to UTC),
+// for the pids that exist. It reads the creation time the way scripts/start.mjs does (`CIM_UTC_TICKS`, the same text in scripts/cim-ticks.mjs: the raw CIM date and its own offset, to UTC),
 // not as a local `DateTime`, which in the hour the clocks repeat in autumn is one of two instants.
 import { execFile } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';

@@ -904,9 +904,9 @@ describe('endTree (Task 187)', () => {
 
     /** The `CIM_UTC_TICKS` text of the native supervisor's reader, read from its source (the script is untyped JavaScript). */
     const supervisorsConversion = (): string => {
-      const source = readFileSync(path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'cim-ticks.mjs'), 'utf8');
+      const source = readFileSync(path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'start.mjs'), 'utf8');
       const found = /export const CIM_UTC_TICKS = "([^"]+)";/.exec(source);
-      if (found === null) throw new Error('scripts/cim-ticks.mjs no longer exports CIM_UTC_TICKS as one string');
+      if (found === null) throw new Error('scripts/start.mjs no longer exports CIM_UTC_TICKS as one string');
       return found[1]!;
     };
 

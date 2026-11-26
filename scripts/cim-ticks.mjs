@@ -1,6 +1,8 @@
-// The one conversion of a Windows process's creation date to UTC ticks (moved out of scripts/start.mjs, which the fetch and the lane image's tag no longer have to load: the
-// supervisor changes for reasons that are not the fetch's). scripts/start.mjs, scripts/test-processes.mjs and the worker's listing (apps/worker/src/sys.ts, pinned to this text by
-// apps/worker/src/sys.test.ts) all use this text, so they cannot disagree.
+// The conversion of a Windows process's creation date to UTC ticks, for the files the fetch loads (scripts/test-processes.mjs, which the fetch lock uses): a small module of its
+// own, so that the lane image's tag does not depend on scripts/start.mjs, the supervisor, which changes for reasons that are not the fetch's. The supervisor ships as ONE file
+// (the build copies start.mjs alone into the build folder and the app, and many tests copy it into folders of their own), so it cannot import a sibling: scripts/start.mjs keeps
+// its own copy of this text (the worker's listing, apps/worker/src/sys.ts, is pinned to that one by apps/worker/src/sys.test.ts), and scripts/lane-tools.test.mjs fails when the
+// two texts differ.
 
 /**
  * PowerShell that turns `$s`, the raw CIM creation date of a process (`yyyyMMddHHmmss.ffffff` + a signed offset in minutes, as WMI states it: `20261101015000.000000-240`), into

@@ -52,7 +52,6 @@ import { dirname, join, posix, resolve as resolvePath, win32 } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as sleepMs } from 'node:timers/promises';
-import { CIM_UTC_TICKS } from './cim-ticks.mjs';
 
 // Node's own fetch and abort signal, named once as the other scripts do (eslint's no-undef knows no Node 24 globals here).
 // `process` too, and NOT `import process from 'node:process'`: that import reads every property of `process`, `stdin` among them, which creates the stream, and nothing may touch
@@ -124,8 +123,13 @@ export function systemTool(env, ...tail) {
   return win32.join(env.SystemRoot ? env.SystemRoot : String.raw`C:\Windows`, 'System32', ...tail);
 }
 
-// CIM_UTC_TICKS (the conversion of a CIM creation date to UTC ticks) lives in scripts/cim-ticks.mjs and is exported from here as it always was.
-export { CIM_UTC_TICKS };
+/**
+ * PowerShell that turns `$s`, the raw CIM creation date of a process (`yyyyMMddHHmmss.ffffff` + a signed offset in minutes, as WMI states it: `20261101015000.000000-240`), into
+ * `$t`, its UTC ticks. The CIM cmdlets hand over a LOCAL `DateTime` with the offset dropped, so in the hour the clocks repeat in autumn a child started after the step back reads as
+ * OLDER than its parent, and the creation-time rule (`olderThan`) would drop it from its own tree. The offset in the raw string tells the two apart. An empty date gives an empty `$t`
+ * (a time that cannot be read decides nothing). Needs Windows PowerShell's `Get-WmiObject` (the 5.1 the listing runs under), the one cmdlet that returns the raw string.
+ */
+export const CIM_UTC_TICKS = "$t=''; if ($s) { $d=[DateTime]::ParseExact($s.Substring(0,21),'yyyyMMddHHmmss.ffffff',[Globalization.CultureInfo]::InvariantCulture); $t=$d.AddMinutes(-[int]$s.Substring(21)).Ticks }";
 
 /** The PowerShell command that prints the Windows process listing: `pid,parent pid,creation time in UTC ticks,name` per line. */
 export const WINDOWS_LISTING = `Get-WmiObject Win32_Process | ForEach-Object { $s=$_.CreationDate; ${CIM_UTC_TICKS}; '{0},{1},{2},{3}' -f $_.ProcessId, $_.ParentProcessId, $t, $_.Name }`;
