@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { describe, it } from 'node:test';
-import { APT_NOTE, BUILD_NUMBER, CAPABILITY_NOTE, DISTROS, LIMITS, NOT_PROVEN, containerNames, dockerCommands, labelArgs, realExec, runDebStage } from './preflight-deb.mjs';
+import { APT_NOTE, BUILD_NUMBER, CAPABILITY_NOTE, DISTROS, LIMITS, NOT_PROVEN, SKIPPED_EXIT, containerNames, dockerCommands, exitCodeOf, labelArgs, realExec, runDebStage } from './preflight-deb.mjs';
 import { runner } from './run.mjs';
 import { VERSION, goodSteps, stepsText } from './test-deb-install-output.mjs';
 
@@ -329,12 +329,17 @@ describe('the stage, when something fails, still removes everything it made', ()
     removedAll(docker, [`aim-deb-build-${ID}`]);
   });
 
-  it('a lane image that is not for x64 is said and passes without building (the arm64 package is made on the x64 machine from the arm64 machine\'s folder: Task 233)', async () => {
+  it('a lane image that is not for x64 is said and the stage is SKIPPED, not passed: it builds nothing, its verdict line says skipped and why, and its exit code is its own (the arm64 package is made on the x64 machine from the arm64 machine\'s folder: Task 233)', async () => {
     const docker = fakeDocker({ architecture: () => ok('arm64\n') });
     const result = await run(docker);
-    assert.equal(result.ok, true);
+    assert.equal(result.ok, true, 'a skip is not a failure');
+    assert.equal(result.skipped, true);
     assert.deepEqual(docker.kinds(), ['architecture']);
     assert.match(result.lines[0], /^preflight:deb: not run: the lane image is arm64, and this stage builds and installs the x64 package/);
+    assert.equal(result.lines.at(-1), 'preflight:deb SKIPPED (the lane image is arm64, not amd64: nothing was built or installed)');
+    assert.ok(!result.lines.some((line) => line.includes('PASSED')));
+    assert.deepEqual([exitCodeOf({ ok: true }), exitCodeOf({ ok: false }), exitCodeOf(result)], [0, 1, SKIPPED_EXIT]);
+    assert.equal(SKIPPED_EXIT, 77);
   });
 });
 

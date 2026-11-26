@@ -59,6 +59,15 @@ export const NOT_PROVEN = [
   'anything on arm64 (the desktop agents and Task 233)',
 ];
 
+/** The exit code of a stage that ran nothing (a lane image that is not for x64): not 0, which says the package was built and installed, and not 1, which says it was not and should have been (the convention of automake's tests). */
+export const SKIPPED_EXIT = 77;
+
+/** The exit code of a stage's result: 0 passed, 1 failed, SKIPPED_EXIT skipped. */
+export const exitCodeOf = (result) => {
+  if (result.skipped === true) return SKIPPED_EXIT;
+  return result.ok ? 0 : 1;
+};
+
 /** The names of the containers of a run: `aim-deb-<what>-<id>`. */
 export const containerNames = (id) => ({ build: `aim-deb-build-${id}`, install: (image) => `aim-deb-${image.split(':')[0]}-${id}` });
 
@@ -133,7 +142,8 @@ export async function runDebStage({ exec, ensureImage, tree, version, nodeVersio
     const arch = await docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true });
     if (arch.output.trim() !== 'amd64') {
       say(`preflight:deb: not run: the lane image is ${arch.output.trim() || 'of an unknown architecture'}, and this stage builds and installs the x64 package (the arm64 package is made on the x64 machine from the arm64 machine's folder, Task 233)`);
-      return { ok: true, lines: printed };
+      say('preflight:deb SKIPPED (the lane image is ' + (arch.output.trim() || 'of an unknown architecture') + ', not amd64: nothing was built or installed)');
+      return { ok: true, skipped: true, lines: printed };
     }
     const deb = artifactNames(version, 'x64', 'linux').deb;
     say(`preflight:deb: the package ${deb} of release ${version}, built in ${tag}`);
@@ -348,7 +358,7 @@ function main() {
     })
     .finally(removeAllSync)
     .then((result) => {
-      process.exitCode = result.ok ? 0 : 1;
+      process.exitCode = exitCodeOf(result);
     });
 }
 

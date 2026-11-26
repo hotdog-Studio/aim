@@ -47,6 +47,16 @@ describe('the Docker lane and the package stage after the Linux half\'s own step
     assert.match(noPackage.lines.at(-1), /^preflight:linux FAILED: the package stage \(corepack pnpm preflight:deb\) ended with exit 1$/);
   });
 
+  it('says a package stage that was SKIPPED (exit 77: it ran nothing) was skipped, and never that the package stage passed: the verdict is not PASSED, and the exit code is the lane\'s (0)', async () => {
+    const skipped = await finish(0, 0, 77);
+    assert.equal(skipped.exit, 0, 'a skip is not a failure of the gate');
+    assert.deepEqual(skipped.ran, { lane: 1, deb: 1 });
+    const last = skipped.lines.at(-1);
+    assert.match(last, /^preflight:linux ended WITHOUT the package stage: preflight:deb was SKIPPED \(exit 77: this lane image is not for x64, so nothing was built or installed\)/);
+    assert.ok(!/PASSED|passed/.test(last), last);
+    assert.ok(!skipped.lines.some((line) => /^preflight:linux PASSED/.test(line)));
+  });
+
   it('does not run the package stage when the lane failed, and neither when the container\'s own steps failed, and says what it always said', async () => {
     const laneRed = await finish(0, 3, 0);
     assert.deepEqual(laneRed.ran, { lane: 1, deb: 0 });

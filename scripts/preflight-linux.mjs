@@ -27,6 +27,9 @@ import { runner } from './run.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 
+/** The exit code scripts/preflight-deb.mjs ends with when it ran nothing (`SKIPPED_EXIT` there: this file does not load that script). */
+const SKIPPED_PACKAGE_STAGE = 77;
+
 /**
  * What follows the container's own steps: when they failed (`code`), the verdict is theirs; when they passed, the Docker lane runs (`runLane()` resolves with its exit code); when the lane passed, the package stage
  * runs last (`runDeb()` resolves with its exit code) and the verdict is the one of whichever failed first. Logs the lines of the verdict (`log`) and resolves with the exit code of the whole command.
@@ -44,6 +47,10 @@ export async function finishLinux({ code, image, runLane, runDeb, log }) {
   }
   log("preflight:linux: the Docker lane's two passes passed; the package stage (corepack pnpm preflight:deb) runs last");
   const deb = await runDeb();
+  if (deb === SKIPPED_PACKAGE_STAGE) {
+    log(`preflight:linux ended WITHOUT the package stage: preflight:deb was SKIPPED (exit ${deb}: this lane image is not for x64, so nothing was built or installed); the container's own steps and the Docker lane's two passes did pass (${image})`);
+    return 0;
+  }
   log(deb === 0 ? `preflight:linux PASSED (${image}, the Docker lane's two passes, and the package stage)` : `preflight:linux FAILED: the package stage (corepack pnpm preflight:deb) ended with exit ${deb}`);
   return deb;
 }
