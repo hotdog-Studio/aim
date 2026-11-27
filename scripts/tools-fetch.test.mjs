@@ -371,13 +371,17 @@ describe('a killed run, a second run, and a tool that is already there', () => {
     const { createToolResolver } = await import(pathToFileURL(path.join(HERE, '..', 'apps', 'worker', 'src', 'tools.ts')).href);
     const resolver = createToolResolver({ platform: 'win32', env: { PATH: '' }, toolsDir: undefined, bundledDir: () => dir, now: () => 0 });
     assert.equal(await resolver.resolve('alpha'), undefined, 'a half tool is never found');
+    // The command judges a leftover by the injected clock against the folder's REAL modification time, so both clocks below are stated from that
+    // time (the child's speed decides when the folder was made), never from the clock this test started with.
+    const madeAt = statSync(path.join(dir, left[0])).mtimeMs;
     // The next run: the leftover is younger than an hour, so it stays (and is reported); the tool is fetched whole.
+    clock = madeAt + 5000;
     const second = await runFetch(manifest, { only: ['alpha'] });
     assert.equal(second.exitCode, 0);
     assert.ok(second.progress.some((l) => l.includes(left[0]) && /less than an hour old/.test(l)));
     assert.ok(existsSync(path.join(dir, left[0])));
     // An hour on, the leftover (which carries the sentinel and is a real folder) is removed.
-    clock += STALE_MS + 1000;
+    clock = madeAt + STALE_MS + 1000;
     const third = await runFetch(manifest, { only: ['alpha'] });
     assert.ok(third.progress.some((l) => l.startsWith('removed ') && l.includes(left[0])), third.progress.join('\n'));
     assert.equal(existsSync(path.join(dir, left[0])), false);
