@@ -782,6 +782,23 @@ describe("a launch that cannot go on (smoke mode says why, in one line, so the o
   });
 });
 
+describe('a launch that finds the single-instance lock refused (smoke mode says which, so the one who reads the output knows it was not a start that failed)', () => {
+  it('says one line: another AIM runs, or one that is ending still holds the profile, and this launch ends with exit 0', () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    h.log.mockClear();
+    smoke?.lockRefused();
+    expect(h.log.mock.calls).toEqual([['aim smoke: the single-instance lock was refused (another AIM runs, or one that is ending still holds the profile); this launch ends with exit 0']]);
+  });
+
+  it('is not counted as a second launch that reached this instance (that is the other instance\'s count)', () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    smoke?.lockRefused();
+    expect(smoke?.report().secondInstances).toBe(0);
+  });
+});
+
 describe('pathFacts: the folders the report names', () => {
   it('names each folder, and says why when the system cannot name one (the report must not be the thing that fails)', () => {
     const facts = pathFacts(['userData', 'pictures', 'home'], (name) => {

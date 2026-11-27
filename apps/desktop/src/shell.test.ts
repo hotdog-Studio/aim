@@ -22,6 +22,31 @@ describe('a second launch (review focus 3)', () => {
     expect(h.shell.mayQuit()).toBe(true);
   });
 
+  it('says in smoke mode that the lock was refused, before it quits (the shell is given smoke mode\'s way of saying it)', async () => {
+    const h = harness({ lock: false, lockRefused: true });
+    await h.shell.start();
+    expect(h.deps.lockRefused).toHaveBeenCalledTimes(1);
+    expect(h.events).toEqual(['lock refused', 'quit']);
+    expect(h.shell.state()).toBe('ended');
+  });
+
+  it('ends all the same when saying so fails', async () => {
+    const h = harness({ lock: false, lockRefused: 'throws' });
+    await h.shell.start();
+    expect(h.deps.lockRefused).toHaveBeenCalledTimes(1);
+    expect(h.quits()).toBe(1);
+    expect(h.shell.state()).toBe('ended');
+  });
+
+  it('says nothing of the lock when it was taken, and nothing without smoke mode (no way of saying it is given)', async () => {
+    const taken = await running({ lockRefused: true });
+    expect(taken.deps.lockRefused).not.toHaveBeenCalled();
+    const quiet = harness({ lock: false });
+    await quiet.shell.start();
+    expect(quiet.deps.lockRefused).toBeUndefined();
+    expect(quiet.events).toEqual(['quit']);
+  });
+
   it('shows the first one\'s window when it is told of the second', async () => {
     const h = await running();
     h.shell.secondInstance();

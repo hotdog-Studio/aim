@@ -16,7 +16,7 @@ import { BRIDGE_KEYS } from './app-checks.mjs';
 import { ENCODE_LIMIT_MS } from './preflight-native.mjs';
 import {
   APP_FOLDER, LIMITS, foldersLine, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, launchApp, main, manifestOf, printedOf,
-  resultOf, runApp, runPaths, stageOf, standinProcess, startApp, startFailureOf, stepFailure,
+  resultOf, runApp, runPaths, singletonWordsOf, stageOf, standinProcess, startApp, startFailureOf, stepFailure,
 } from './preflight-app.mjs';
 
 const { fetch } = globalThis;
@@ -1140,6 +1140,48 @@ describe('a program that could not be started', () => {
     const failed = logLines.find((l) => l.includes('FAILED at'));
     assert.ok(failed.includes(`first start: the app ended while starting: expected it to run, observed ${SAID}`), failed);
     assert.ok(!failed.includes('"code":null'), 'the raw record is not shown');
+  });
+
+  /** A world whose first start of the main run ends at once with exit 0 (a second launch's end) and leaves `said` in the app's output after what was there before it. */
+  const endsAtOnce = (said) => {
+    const made = fakeWorld();
+    const { world } = made;
+    let output = 'a line of an earlier launch: process_singleton_win.cc:316 is not this one\n';
+    let started = false;
+    world.start = () => {
+      if (started) throw new Error('only the first start is the point');
+      started = true;
+      output += said;
+      return { pid: 4000, result: { code: 0, signal: null } };
+    };
+    world.appOutput = () => Promise.resolve(output);
+    return made;
+  };
+
+  it('says, when a start ends while starting, the lines of THAT launch that come from Chromium\'s single-instance code, and no earlier one', async () => {
+    const { world, logLines } = endsAtOnce(`${REFUSED_LOCK_LINE}\n[3184:1127/144041.459:ERROR:net\\disk_cache\\cache_util_win.cc:25] Unable to move the cache: Access is denied. (0x5)\n`);
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.ok(failed.includes(`first start: the app ended while starting: expected it to run, observed {"code":0,"signal":null}; the app's output of this launch holds 1 line from Chromium's single-instance code (process_singleton): ${JSON.stringify(REFUSED_LOCK_LINE)}`), failed);
+    assert.ok(!failed.includes('an earlier launch'), 'a line of an earlier launch is not this one');
+    assert.ok(!failed.includes('cache_util_win'), 'only the single-instance code\'s lines');
+  });
+
+  it('says that there were none when the launch that ended while starting printed no line from Chromium\'s single-instance code', async () => {
+    const { world, logLines } = endsAtOnce('aim: something else\n');
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.ok(failed.includes('observed {"code":0,"signal":null}; the app\'s output of this launch holds no line from Chromium\'s single-instance code (process_singleton)'), failed);
+  });
+});
+
+describe('singletonWordsOf: what a start that ended says of Chromium\'s single-instance code', () => {
+  it('lists every such line of the output, one after the other, and counts them', () => {
+    assert.equal(singletonWordsOf(`x\n${REFUSED_LOCK_LINE}\r\n[1:1/1:ERROR:chrome\\browser\\process_singleton_win.cc:99] second\n`), `holds 2 lines from Chromium's single-instance code (process_singleton): ${JSON.stringify(REFUSED_LOCK_LINE)}, "[1:1/1:ERROR:chrome\\\\browser\\\\process_singleton_win.cc:99] second"`);
+  });
+
+  it('says none for an empty output', () => {
+    assert.equal(singletonWordsOf(''), "holds no line from Chromium's single-instance code (process_singleton)");
   });
 });
 

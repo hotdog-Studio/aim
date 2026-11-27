@@ -87,6 +87,8 @@ export interface ShellDeps {
   env: NodeJS.ProcessEnv;
   /** Electron's `app.requestSingleInstanceLock()`. */
   requestLock: () => boolean;
+  /** Smoke mode only: says that the lock was refused, before this launch quits. Absent without smoke mode: a second launch stays silent. */
+  lockRefused?: () => void;
   /** Electron's `app.quit()`. Asked for only when no server lives. */
   quit: () => void;
   /** A native message box, for a failure with no window to show it in (Electron's `dialog.showErrorBox`). */

@@ -678,6 +678,10 @@ export function createShell(deps: ShellDeps): Shell {
     if (state !== 'idle') return;
     // A second launch: the first one shows its window (`secondInstance`), and this one starts nothing, reads nothing and writes nothing.
     if (!deps.requestLock()) {
+      // Known limit, not fixed here: Electron answers false both when a running AIM was told of this launch and when the profile's lock file is still held by an AIM that is being ended
+      // (killed or crashed: Windows ends a process asynchronously and keeps its files open last). A launch within those seconds ends silently with exit 0; launching again works.
+      // In smoke mode (and only then) one line says that the lock was refused.
+      if (deps.lockRefused !== undefined) attempt(deps.lockRefused);
       finish();
       return;
     }

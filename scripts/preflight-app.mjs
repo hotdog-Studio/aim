@@ -249,6 +249,16 @@ export const resultOf = (result) => (result?.startFailure === undefined ? json(r
 /** What a launch printed, for a message (the quit of an app prints nothing). */
 export const printedOf = (launch) => (launch.output ? `, and printed ${json(launch.output)}` : '');
 
+/**
+ * What the output of a start that ended while starting says of Chromium's single-instance code (`process_singleton`): every line from it, or that there was none. A start that finds the
+ * profile's lock held (another AIM runs, or one that is still ending) ends with exit 0 like a second launch, and these lines are the only sign in its output of which of the two it was.
+ */
+export function singletonWordsOf(text) {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.includes('process_singleton'));
+  if (lines.length === 0) return "holds no line from Chromium's single-instance code (process_singleton)";
+  return `holds ${lines.length} ${lines.length === 1 ? 'line' : 'lines'} from Chromium's single-instance code (process_singleton): ${lines.map((line) => json(line)).join(', ')}`;
+}
+
 /** What the shell's file said when a stage was not reached, for a message. */
 export const stageOf = (report) => (report === undefined ? 'no file' : `stage ${report.stage}, loads ${json(report.loads)}, errors ${json(report.errors)}`);
 
@@ -372,6 +382,8 @@ export async function runApp(deps) {
     d.removeReport(run);
     d.log(`preflight:app: ${step}: start`);
     run.logFrom = await d.logSize(run);
+    // The output file keeps every launch of the run: where this one begins is what its own lines are read from.
+    const outputFrom = (await outputSince(run, 0)).length;
     const proc = d.start(run);
     open.add(proc);
     let last;
@@ -393,9 +405,19 @@ export async function runApp(deps) {
     }
     // A start that did not get to its stage says where the app thinks its folders are before it fails: the file may already hold them, and it is the one line a failure like this loses.
     if ((proc.result !== undefined || !reached) && last?.app !== undefined) d.log(foldersLine(last));
-    check(proc.result === undefined, `${step}: the app ended while starting: expected it to run, observed ${resultOf(proc.result)}`);
+    if (proc.result !== undefined) {
+      throw new Error(`${step}: the app ended while starting: expected it to run, observed ${resultOf(proc.result)}; the app's output of this launch ${singletonWordsOf(await outputSince(run, outputFrom))}`);
+    }
     check(reached, `${step}: expected the shell's file to reach the stage within ${seconds(limitMs)}, observed ${stageOf(last)}`);
     return { proc, report: last };
+  }
+  /** The app's output from `from` on; empty when it cannot be read (a failure's words never fail for that). */
+  async function outputSince(run, from) {
+    try {
+      return (await d.appOutput(run)).slice(from);
+    } catch {
+      return '';
+    }
   }
   const checkedOrFailed = (report) => report.stage === 'checked' || report.errors.length > 0;
 

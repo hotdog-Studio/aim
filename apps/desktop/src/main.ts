@@ -96,6 +96,8 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     paths: plan.paths,
     env: process.env,
     requestLock: () => app.requestSingleInstanceLock(),
+    // Smoke mode only: a launch whose lock is refused says so before it quits.
+    ...(smoke === undefined ? {} : { lockRefused: smoke.lockRefused }),
     quit: () => app.quit(),
     showError: (message) => dialog.showErrorBox('AIM', message),
     createWindow: (handlers, pageSettings, options) => {

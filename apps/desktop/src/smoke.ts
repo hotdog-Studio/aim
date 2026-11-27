@@ -232,6 +232,8 @@ export interface Smoke {
   secondInstance: () => void;
   /** The launch cannot go on and ends with exit 1 (a plan that cannot be made, a folder that cannot be prepared, a shell that cannot be set up): one line in the log says which launch and why. */
   launchFailed: (mode: LaunchMode, message: string) => void;
+  /** This launch found the single-instance lock refused and ends with exit 0: one line in the log says so (a running AIM, or one that is ending, holds the profile). */
+  lockRefused: () => void;
   /** Stands in for the system's browser: records the address. */
   openExternal: (url: string) => void;
   /** The report as it stands now (for a test). */
@@ -304,6 +306,10 @@ export function launchFailedLine(mode: LaunchMode, message: string): string {
   const launch = mode === 'quit' ? 'AIM.exe --quit' : 'a normal start, which shows a message box';
   return `aim smoke: the launch cannot go on (${launch}) and ends with exit 1: ${message.replaceAll(/\s+/g, ' ').trim()}`;
 }
+
+/** What a launch says in smoke mode when the single-instance lock is refused: a running AIM, or one that is being ended and still holds the profile; either way this launch ends with exit 0. */
+export const LOCK_REFUSED_LINE =
+  'aim smoke: the single-instance lock was refused (another AIM runs, or one that is ending still holds the profile); this launch ends with exit 0';
 
 /**
  * The folders the report names, each as the system names it. A folder the system cannot name (Electron's `app.getPath` throws) is told as such: the report is an observer and
@@ -535,6 +541,7 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
       flush();
     },
     launchFailed: (mode, message) => deps.log(launchFailedLine(mode, message)),
+    lockRefused: () => deps.log(LOCK_REFUSED_LINE),
     openExternal: (url) => {
       report.openedExternal.push(url);
       flush();

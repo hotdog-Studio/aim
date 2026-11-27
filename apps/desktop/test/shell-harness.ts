@@ -51,6 +51,8 @@ export function fakeServer() {
 
 export interface Options {
   lock?: boolean;
+  /** The shell is given smoke mode's way of saying that the lock was refused (default: none, as without smoke mode); 'throws' makes it fail. */
+  lockRefused?: true | 'throws';
   platform?: DesktopPlatform;
   saved?: DesktopSettings;
   busy?: number[];
@@ -92,6 +94,17 @@ export interface Options {
   lockToken?: () => Promise<string | undefined>;
   /** The window refuses to begin again (it was secured): what `canRearm` answers. Default: it agrees. */
   rearmRefused?: boolean;
+}
+
+/** Smoke mode's way of saying that the lock was refused, as `ShellDeps.lockRefused`: none unless the test asks for it (then it records `lock refused` in `events`, and fails when told to). */
+function lockRefusedDep(option: Options['lockRefused'], events: string[]): Pick<ShellDeps, 'lockRefused'> {
+  if (option === undefined) return {};
+  return {
+    lockRefused: vi.fn(() => {
+      events.push('lock refused');
+      if (option === 'throws') throw new Error('no descriptor');
+    }),
+  };
 }
 
 export function harness(options: Options = {}) {
@@ -225,6 +238,7 @@ export function harness(options: Options = {}) {
     env: options.env ?? { PATH: 'x' },
     hostName: () => options.hostName ?? 'anna-pc',
     requestLock: vi.fn(() => options.lock ?? true),
+    ...lockRefusedDep(options.lockRefused, events),
     quit: vi.fn(() => {
       events.push('quit');
       if (options.quitThrows === true) throw new Error('cannot quit');
