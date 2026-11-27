@@ -498,14 +498,21 @@ describe('acquireInstanceLock', () => {
       expect(await leftovers()).toEqual([]); // the temp name is removed on a failure too
     });
 
+    /** A clock one second after the lock file's own modification time: the lock is young by that clock however long the machine took since the write. */
+    const justAfterWrite = async (): Promise<() => Date> => {
+      const written = (await stat(lockFile())).mtimeMs;
+      return () => new Date(written + 1000);
+    };
+
     it('waits for an unreadable lock that is young (it may be being written), and takes over one that is old', async () => {
       await writeFile(lockFile(), '');
+      const now = await justAfterWrite();
       const sleeps: number[] = [];
       const sleep = async (ms: number) => {
         sleeps.push(ms);
         await rm(lockFile()); // the writer finishes, or the holder goes
       };
-      const release = await acquireInstanceLock(base, { pid: 300, isAlive: () => true, sleep, ...none });
+      const release = await acquireInstanceLock(base, { pid: 300, isAlive: () => true, sleep, now, ...none });
       expect(sleeps).toHaveLength(1);
       expect((await read()).pid).toBe(300);
       await release();
@@ -520,7 +527,8 @@ describe('acquireInstanceLock', () => {
 
     it('gives up with an error when a young unreadable lock never goes away', async () => {
       await writeFile(lockFile(), '');
-      await expect(acquireInstanceLock(base, { pid: 300, sleep: () => Promise.resolve(), ...none })).rejects.toThrow(/keeps changing under us/);
+      const now = await justAfterWrite();
+      await expect(acquireInstanceLock(base, { pid: 300, sleep: () => Promise.resolve(), now, ...none })).rejects.toThrow(/keeps changing under us/);
     });
   });
 
