@@ -133,11 +133,11 @@ function blockdevicesOf(stdout: string): unknown[] {
 class LinuxLister implements Required<VolumeLister> {
   private mountColumn: MountColumn = 'plural';
   /**
-   * The device nodes AIM itself mounted and has not yet unmounted, in memory only. A worker that stops without closing its sessions leaves a
+   * The device nodes AIM itself mounted and has not yet unmounted, with the id of the card it mounted there, in memory only. A worker that stops without closing its sessions leaves a
    * read-only mount that the desktop's file manager shows and can eject; there is no clean-up of earlier runs' mounts, because nothing tells a
    * mount of AIM's from one of the desktop's.
    */
-  private readonly madeByAim = new Set<string>();
+  private readonly madeByAim = new Map<string, string>();
   /** The lines already said, so a poll every few seconds says each once. */
   private readonly said = new Set<string>();
   private readonly readable: (dir: string) => Promise<boolean>;
@@ -192,7 +192,7 @@ class LinuxLister implements Required<VolumeLister> {
     if (node === undefined) throw new Error('This card has no device node, so AIM cannot mount it.');
     const outcome = await udisksMount(this.deps.run, node);
     if (!outcome.ok) throw new Error(mountRefusal(outcome));
-    if (outcome.made) this.madeByAim.add(node);
+    if (outcome.made) this.madeByAim.set(node, volume.id ?? '');
     const mount = await this.mountedAt(node);
     if (mount === undefined) {
       if (outcome.made) await this.undo(node);
@@ -201,10 +201,17 @@ class LinuxLister implements Required<VolumeLister> {
     return mount;
   }
 
-  /** Called when the session on `volume` closes: unmounts the node if, and only if, AIM mounted it; a failure is said once and the mount is forgotten. */
+  /**
+   * Called when the session on `volume` closes. A fresh listing decides: if the node still shows the card AIM mounted there, and it is still
+   * mounted, it is unmounted; if the card was pulled, or another card is in the node (and the desktop may have mounted that one), nothing is
+   * unmounted and nothing is said. Either way AIM forgets the mount.
+   */
   async release(volume: VolumeInfo): Promise<void> {
     const node = volume.devPath;
-    if (node !== undefined && this.madeByAim.has(node)) await this.undo(node);
+    const id = node === undefined ? undefined : this.madeByAim.get(node);
+    if (node === undefined || id === undefined) return;
+    this.madeByAim.delete(node);
+    if (await this.isStillMounted(node, id)) await this.undo(node);
   }
 
   /**
@@ -217,6 +224,16 @@ class LinuxLister implements Required<VolumeLister> {
     this.madeByAim.delete(node);
     const outcome = await udisksUnmount(this.deps.run, node);
     return outcome.ok ? { ejected: true } : { ejected: false, reason: 'in_use', message: unmountRefusal(outcome) };
+  }
+
+  /** Whether a fresh listing shows card `id` in `node`, mounted; a listing that fails says no. */
+  private async isStillMounted(node: string, id: string): Promise<boolean> {
+    try {
+      const found = (await this.list()).find((volume) => volume.devPath === node);
+      return found?.id === id && found.mount !== '';
+    } catch {
+      return false;
+    }
   }
 
   /** Where the fresh listing shows `node` mounted and readable, or undefined (not mounted, not readable, or lsblk did not answer). */

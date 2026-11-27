@@ -370,3 +370,59 @@ describe('confirm for a card listed unmounted (the desktop may mount it before A
     expect(await lister.confirm(volume.mount, volume)).toBe('changed');
   });
 });
+
+describe('release after the card in the node changed (only a mount AIM made, of this very card, is undone)', () => {
+  const mountedByAim = async (): Promise<{ d: Desktop; lister: ReturnType<typeof listerOver>; volume: VolumeInfo }> => {
+    const d = desktopOf(unmountedCard());
+    const lister = listerOver(d);
+    const volume = await sdb1(lister);
+    await lister.mount(volume);
+    d.calls.length = 0;
+    return { d, lister, volume };
+  };
+
+  it('a card swapped into the node and mounted by the desktop is never unmounted: nothing runs but one listing', async () => {
+    const { d, lister, volume } = await mountedByAim();
+    const node = d.node('/dev/sdb1');
+    node.uuid = 'DEAD-BEEF';
+    node.label = 'OTHER';
+    node.mountpoints = ['/media/alice/OTHER'];
+    await lister.release(volume);
+    expect(d.calls.map((c) => c.cmd)).toEqual(['lsblk']);
+    expect(node.mountpoints).toEqual(['/media/alice/OTHER']);
+  });
+
+  it('a card that was pulled is forgotten without an unmount and without a word in the log', async () => {
+    const { d, lister, volume } = await mountedByAim();
+    d.node('/dev/sdb').children = [];
+    log.length = 0;
+    await lister.release(volume);
+    expect(d.udisksCalls()).toEqual([]);
+    expect(log).toEqual([]);
+  });
+
+  it('a close that cannot list says nothing, unmounts nothing and forgets', async () => {
+    const { d, lister, volume } = await mountedByAim();
+    d.lsblkFails = true;
+    await lister.release(volume);
+    d.lsblkFails = false;
+    await lister.release(volume);
+    expect(d.udisksCalls()).toEqual([]);
+    expect(log).toEqual([]);
+  });
+
+  it('the same card, still mounted, is unmounted at the close, once', async () => {
+    const { d, lister, volume } = await mountedByAim();
+    await lister.release(volume);
+    expect(d.udisksCalls().map((c) => c.args)).toEqual([['unmount', '--block-device', '/dev/sdb1', '--no-user-interaction']]);
+    await lister.release(volume);
+    expect(d.udisksCalls()).toHaveLength(1);
+  });
+
+  it('a card that is no longer mounted (the desktop ejected it) is forgotten without an unmount', async () => {
+    const { d, lister, volume } = await mountedByAim();
+    d.node('/dev/sdb1').mountpoints = [null];
+    await lister.release(volume);
+    expect(d.udisksCalls()).toEqual([]);
+  });
+});
