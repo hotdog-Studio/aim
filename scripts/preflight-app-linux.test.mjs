@@ -247,6 +247,9 @@ function shellFile(run, over = {}) {
   };
 }
 
+/** What Chromium's Linux file prints when the profile's lock is held (a start that meets it ends with exit 0). */
+const REFUSED_LOCK_LINE = '[3184:1127/144041.394:ERROR:chrome/browser/process_singleton_posix.cc:334] Failed to create /home/u/.config/AIM/SingletonLock: File exists (17)';
+
 /**
  * A Linux world in which the app is a few records: starting it adds the shell (`aim`), a zygote, the supervisor, the worker, the web (all of Node, named as Node names its thread, and the web as Next
  * names it) and a renderer; `--quit` removes them; a kill removes the shell, the zygote and the renderer at once and the supervisor's tree OLD_STOP_MS later. `fail` names the step that goes wrong.
@@ -265,6 +268,10 @@ function fakeLinuxWorld(fail = {}) {
   const runs = new Map();
   let mainOutput = '';
   let stopping;
+  /** The shell killed outright that the process listing still shows: its pids, and when it leaves the listing (`at` undefined: never). The listing is not what the lock depends on: see `exiting`. */
+  let lingering;
+  /** The killed shell's exit, not yet seen: its process record and when it is seen (`at` undefined: never). A start made before that finds the profile's lock held and ends with exit 0. */
+  let exiting;
   const OLD_STOP_MS = 8000;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
   const settle = () => {
@@ -272,6 +279,27 @@ function fakeLinuxWorld(fail = {}) {
       remove(stopping.pids);
       stopping = undefined;
     }
+    if (lingering?.at !== undefined && clock >= lingering.at) {
+      remove(lingering.pids);
+      lingering = undefined;
+    }
+    if (exiting?.at !== undefined && clock >= exiting.at) {
+      exiting.proc.result = { code: 1, signal: null };
+      exiting = undefined;
+    }
+  };
+  /**
+   * How the FIRST killed shell ends, by the world's options: `shellLingersMs`: its exit is seen, and it leaves the listing, that long after the kill; `listedAfterExitMs`: the listing outlives the exit by that much;
+   * `shellStays`: the exit is never seen and the shell stays listed; `exitNeverSeen`: the exit is never seen and the shell is not listed. None of them: both at once.
+   */
+  const endShell = (shell) => {
+    const exitIn = fail.shellLingersMs ?? 0;
+    const listedIn = exitIn + (fail.listedAfterExitMs ?? 0);
+    if (fail.shellStays === true || fail.exitNeverSeen === true) exiting = { proc: live.proc, at: undefined };
+    else if (exitIn > 0) exiting = { proc: live.proc, at: clock + exitIn };
+    if (fail.shellStays === true) lingering = { pids: shell, at: undefined };
+    else if (listedIn > 0 && fail.exitNeverSeen !== true) lingering = { pids: shell, at: clock + listedIn };
+    else remove(shell);
   };
   const start = (run) => {
     const base = nextPid;
@@ -343,9 +371,12 @@ function fakeLinuxWorld(fail = {}) {
     kill: (pid) => {
       calls.push(`kill ${pid}`);
       const shell = [pid, pid + 1, pid + 5];
-      remove(shell);
-      stopping = { pids: procs.filter((p) => p.pid >= pid && p.pid < pid + 10).map((p) => p.pid), at: clock + OLD_STOP_MS };
-      live.proc.result = { code: 1, signal: null };
+      const firstKill = calls.filter((c) => c.startsWith('kill ')).length === 1;
+      const family = procs.filter((p) => p.pid >= pid && p.pid < pid + 10).map((p) => p.pid);
+      if (firstKill) endShell(shell);
+      else remove(shell);
+      stopping = { pids: family.filter((p) => !shell.includes(p)), at: clock + (firstKill ? fail.oldStopMs ?? OLD_STOP_MS : OLD_STOP_MS) };
+      if (exiting === undefined || exiting.proc !== live.proc) live.proc.result = { code: 1, signal: null };
       return Promise.resolve();
     },
     launch: (run, args, limit, extraEnv) => {
@@ -379,7 +410,7 @@ function fakeLinuxWorld(fail = {}) {
     anonymousState: () => Promise.resolve(401),
     roamingEntries: () => { calls.push('roaming'); return ['something']; },
     fuses: () => Promise.resolve([{ 0: 48, 5: 49 }, { RunAsNode: 0, OnlyLoadAppFromAsar: 5 }, { runAsNode: false, onlyLoadAppFromAsar: true }]),
-    readLog: () => Promise.resolve((fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? ['Created the import folder ' + (runs.get('main')?.importDir ?? ''), 'start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', 'start: stop: the worker exited with 0 (5 ms)', 'start: stopped, exit 0'].join('\n')),
+    readLog: () => Promise.resolve((fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? ['Created the import folder ' + (runs.get('main')?.importDir ?? ''), fail.workerLine ?? 'aim v1.19.0 starting', 'start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', 'start: stop: the worker exited with 0 (5 ms)', 'start: stopped, exit 0'].join('\n')),
     jobs: () => Promise.resolve([{ id: 7, volume_id: 'fake-long', status: 'failed', message: 'interrupted' }]),
     visit: (run, pages) => Promise.resolve(pages.map((p) => ({ path: p, status: 200, html: true }))),
     partFiles: () => Promise.resolve([]),
@@ -412,7 +443,14 @@ function fakeLinuxWorld(fail = {}) {
   // The start right after a kill waits for the old run and says so: the shell's own words.
   const originalStart = world.start;
   world.start = (run) => {
-    if (run.name === 'main' && stopping !== undefined) mainOutput += `${PREVIOUS_RUN_WAITING_LINE}\n${previousRunStoppedLine(6400)}\n`;
+    settle();
+    // A start made before the killed shell's exit is seen meets the profile's lock held: Chromium refuses it, and the app ends with exit 0 like a second launch.
+    if (run.name === 'main' && exiting !== undefined) {
+      mainOutput += `${REFUSED_LOCK_LINE}\n`;
+      nextPid += 10;
+      return { pid: nextPid, result: { code: 0, signal: null } };
+    }
+    if (run.name === 'main' && stopping !== undefined && fail.noWait !== true) mainOutput += `${PREVIOUS_RUN_WAITING_LINE}\n${previousRunStoppedLine(6400)}\n`;
     return originalStart(run);
   };
   return { world, calls, logLines, endedWith };
@@ -543,6 +581,78 @@ describe('runApp on Linux', () => {
     const { world, logLines } = fakeLinuxWorld({ windows: [{ pid: 100, className: 'aim', title: 'Dashboard' }, { pid: 103, className: 'XTerm', title: 'tool' }] });
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /a visible window of class XTerm titled "tool" belongs to MainThread \(pid 103\): expected a window of aim's own processes only/);
+  });
+
+  it('waits for the killed shell\'s exit by its own name, says how long that took, and says what the restart waited for', async () => {
+    const { world, calls, logLines } = fakeLinuxWorld({ shellLingersMs: 2000 });
+    const start = world.start;
+    const supervisorListed = [];
+    world.start = (run) => {
+      supervisorListed.push([run.name, world.procs.some((p) => p.pid === 112)]);
+      return start(run);
+    };
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const log = logLines.join('\n');
+    const said = logLines.filter((l) => l.startsWith('preflight:app: kill run: the killed aim'));
+    assert.equal(said.length, 1, said.join('\n'));
+    const [, pid, ms] = /^preflight:app: kill run: the killed aim \(pid (\d+)\) exited (\d+) ms after the kill; it is no longer listed$/.exec(said[0]) ?? [];
+    assert.equal(pid, '110', said[0]);
+    assert.ok(Number(ms) >= 2000, `the line says ${ms} ms, and the exit came 2000 ms after the kill`);
+    assert.ok(logLines.indexOf(said[0]) < logLines.indexOf('preflight:app: start right after the kill: start'), 'the line comes before the restart');
+    assert.ok(!log.includes('AIM.exe'), 'no Windows program name in the Linux run');
+    assert.equal(calls.filter((c) => c === 'start main').length, 3);
+    // The rest of the killed tree (the supervisor and its children) was still stopping when the app started: that wait is what the run proves, and it stays the new start's.
+    assert.deepEqual(supervisorListed.filter(([name]) => name === 'main').map(([, listed]) => listed), [false, false, true]);
+    assert.match(log, /the app started \d+ ms after the kill, waited 6400 ms for the previous run to finish stopping, and loaded /);
+  });
+
+  it('does not demand the wait for the previous run when the old tree had stopped before the restart began, and says so', async () => {
+    const { world, logLines } = fakeLinuxWorld({ oldStopMs: 0, noWait: true });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const said = logLines.filter((l) => l.includes('the previous run had stopped'));
+    assert.equal(said.length, 1, said.join('\n'));
+    assert.match(said[0], /^preflight:app: kill run: the previous run had stopped \d+ ms before the restart began: there was nothing to wait for$/);
+    assert.ok(!logLines.some((l) => l.includes('waited undefined')), 'the summary does not print a wait that did not happen');
+    assert.ok(logLines.some((l) => l.includes('had no previous run to wait for')), 'the summary says there was none');
+  });
+
+  it('starts again at the exit although the process listing still shows the killed shell, and says that it is still listed', async () => {
+    const { world, logLines } = fakeLinuxWorld({ shellLingersMs: 2000, listedAfterExitMs: 5000 });
+    const start = world.start;
+    const listedAtRestart = [];
+    world.start = (run) => {
+      listedAtRestart.push([run.name, world.procs.some((p) => p.pid === 110)]);
+      return start(run);
+    };
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.deepEqual(listedAtRestart.filter(([name]) => name === 'main').map(([, listed]) => listed), [false, false, true], 'the restart did not wait for the listing');
+    const said = logLines.filter((l) => l.startsWith('preflight:app: kill run: the killed aim'));
+    assert.equal(said.length, 1, said.join('\n'));
+    assert.match(said[0], /^preflight:app: kill run: the killed aim \(pid 110\) exited \d+ ms after the kill; it is still listed \(the listing is not what the restart waits for\)$/);
+  });
+
+  it('is red, before it starts again, when the killed shell has not exited after the bound, says whether it is listed then, and gives no cause of Windows\'', async () => {
+    const listed = fakeLinuxWorld({ shellStays: true });
+    assert.equal(await runApp(listed.world), 1);
+    const failedListed = listed.logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failedListed, /kill run: expected the killed aim \(pid 110\) to exit within 60 s after the kill, observed no exit, and it is still listed at that moment(\n|$)/);
+    assert.ok(!failedListed.includes('Windows had not ended it'), failedListed);
+    assert.equal(listed.calls.filter((c) => c === 'start main').length, 2, 'the app was not started again');
+    const gone = fakeLinuxWorld({ exitNeverSeen: true });
+    assert.equal(await runApp(gone.world), 1);
+    const failedGone = gone.logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failedGone, /kill run: expected the killed aim \(pid 110\) to exit within 60 s after the kill, observed no exit, and it is not listed at that moment(\n|$)/);
+    assert.ok(!failedGone.includes('Windows had not ended it'), failedGone);
+    assert.equal(gone.calls.filter((c) => c === 'start main').length, 2, 'the app was not started again');
+  });
+
+  it('is red when the worker of the first start says another version than the one the shell reported, or no start line at all', async () => {
+    const dev = fakeLinuxWorld({ workerLine: 'aim vdev starting' });
+    assert.equal(await runApp(dev.world), 1);
+    assert.match(dev.logLines.find((l) => l.includes('FAILED at')), /the worker's version:\n {2}- the supervisor's log of the first start: expected the worker's start line to name the version the shell reported, 1\.19\.0, observed "aim vdev starting"/);
+    const silent = fakeLinuxWorld({ workerLine: 'the worker is silent' });
+    assert.equal(await runApp(silent.world), 1);
+    assert.match(silent.logLines.find((l) => l.includes('FAILED at')), /the worker's version:\n {2}- the supervisor's log of the first start: expected the worker's start line "aim v1\.19\.0 starting", observed the log without one/);
   });
 
   it('reads the log of a killed shell by the Linux lines: the worker\'s exit under SIGTERM, not a request it took', async () => {

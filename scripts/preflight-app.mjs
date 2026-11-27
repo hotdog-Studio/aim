@@ -718,11 +718,12 @@ export async function runApp(deps) {
   }
 
   /**
-   * The wait for the killed AIM.exe's own exit, the smoke's `proc.result`, and not for its place in the process listing; the restart does not wait for it (it is already running, and waits for the lock itself). The profile's
+   * The wait for the killed shell's own exit (AIM.exe on Windows, `aim` on Linux), the smoke's `proc.result`, and not for its place in the process listing; the restart does not wait for it (it is already running, and waits for the lock itself). The profile's
    * single-instance lock is a file that process holds open (a launch that meets the lock held was, before the shell waited for it, ended with exit 0 like a second launch; Jenkins build 24). Measured on the development PC, a fast one: a killed process that another process still holds a handle to is not listed, and a file a killed
    * process held open with no sharing was free the moment its exit was seen, five rounds of five; the agent is not measured. On the Windows agent the killed AIM.exe stayed listed for 44.6 s in Jenkins build 26 (the whole tree
    * took 45.5 s) and for more than 60 s in build 28, which failed on it (there the supervisor's log shows its stop in about 8.5 s); why it stays listed on the agent is not known, so the listing is read once, at the exit,
-   * and printed as information. The rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
+   * and printed as information. The wait is the same run on Linux: the shell's `proc.result` comes from the same `child.on('exit')`, and the lock a restart needs is the one the killed shell holds; the cause
+   * in the failure's sentence is Windows' alone, because nothing of the kind has been measured on Linux. The rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
    */
   async function waitForKilledShell(proc, tree, killedAt) {
     // The shell is the root of the tree seen before the kill (the check on the ffmpeg of that tree has found it there); listed by pid AND start time, since a pid can be reused.
@@ -736,10 +737,11 @@ export async function runApp(deps) {
       const listing = await listingOf(main);
       // What the listing shows was seen by the time it answered (not when it was asked for, a second or two earlier): that is the time its members are given.
       const listedAt = d.now() - killedAt;
+      const cause = linux ? '' : " (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)";
       const sampled = sampler === undefined ? undefined : sampleWords(proc.pid, LIMITS.sampleEveryMs, sampler.finish({ exited: exit !== undefined, listing: listing.rows, listedAt }));
       const sampledAfter = sampled === undefined ? '' : `; ${sampled}`;
-      check(exit !== undefined, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to exit within ${seconds(LIMITS.killGoneMs)} after the kill, observed no exit, and ${listing.said('it is still listed at that moment', 'it is not listed at that moment')} (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)${sampledAfter}`);
-      d.log(`preflight:app: kill run: the killed AIM.exe (pid ${proc.pid}) exited ${exitedAfter} ms after the kill; ${listing.said('it is still listed (the listing is not what the restart waits for)', 'it is no longer listed', true)}`);
+      check(exit !== undefined, `kill run: expected the killed ${words.shell} (pid ${proc.pid}) to exit within ${seconds(LIMITS.killGoneMs)} after the kill, observed no exit, and ${listing.said('it is still listed at that moment', 'it is not listed at that moment')}${cause}${sampledAfter}`);
+      d.log(`preflight:app: kill run: the killed ${words.shell} (pid ${proc.pid}) exited ${exitedAfter} ms after the kill; ${listing.said('it is still listed (the listing is not what the restart waits for)', 'it is no longer listed', true)}`);
       if (sampled !== undefined) d.log(`preflight:app: kill run: ${sampled}`);
     } finally {
       // A wait that was cut short (the run was interrupted) leaves no read going on.
