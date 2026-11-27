@@ -45,6 +45,11 @@
       "titleNote": true,
       "reason": "The case runs the machine's own lsblk and lists its real folders through the Linux card lister (Task 235); lsblk is a Linux program. Every rule of the lister runs on both machines over the recorded and written lsblk answers in test/fixtures/lsblk."
     },
+    "linux-real-udisks": {
+      "skippedOn": "windows",
+      "titleNote": true,
+      "reason": "The case runs the machine's own udisksctl (no system bus in the lane image, so every request answers that it cannot connect) for a device node that does not exist, and checks that the Linux card lister turns the answer into its plain-words refusal (Task 236); udisksctl is a Linux program. Every outcome of the mount and the unmount runs on both machines over written and captured answers in udisks.test.ts."
+    },
     "windows-real-os": {
       "skippedOn": "linux",
       "titleNote": true,
@@ -519,6 +524,12 @@
       "file": "apps/worker/src/sources/volume-lister-linux.real.test.ts",
       "title": "the Linux lister against the real lsblk (Linux only: lsblk is a Linux program)",
       "group": "linux-real-lsblk",
+      "cases": 1
+    },
+    {
+      "file": "apps/worker/src/sources/udisks.real.test.ts",
+      "title": "the real udisksctl (Linux only: udisksctl is a Linux program)",
+      "group": "linux-real-udisks",
       "cases": 1
     },
     {
