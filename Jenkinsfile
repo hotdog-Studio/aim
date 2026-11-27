@@ -378,14 +378,14 @@ node {
                                 }
                             }
                             stage('Windows app: preflight:app') {
-                                // the app's smoke, on the real desktop: it builds the unpacked app itself and may fetch what the packager needs. 45: it takes 2.7 minutes on the development PC; it has never run on this agent
+                                // the app's smoke, on the real desktop: it builds the unpacked app itself and may fetch what the packager needs. 45: it takes 2.7 minutes on the development PC, and it passed in 19.7 minutes on this agent in build 26 (2026-11-27)
                                 // (build 16's figures: about 2.5 times slower for sequential work, 8 to 10 times for parallel work), about seven starts of the app and the first fetch of Electron's zip and the builder's programs
                                 timeout(time: 45, unit: 'MINUTES') {
                                     bat 'corepack pnpm preflight:app --fetch'
                                 }
                             }
                             stage('Windows app: build:desktop') {
-                                // 60: a 7z payload at -mx=9 and a zip at -mx=7 of about 1.1 GB in 11,000 files take about 6 minutes on the development PC; this agent has two slower cores and a virus scanner that reads every file, and the stage has never run on it
+                                // 60: a 7z payload at -mx=9 and a zip at -mx=7 of about 1.1 GB in 11,000 files take about 6 minutes on the development PC; this agent has two slower cores and a virus scanner that reads every file, and the stage took about 37 minutes on it in build 26 (2026-11-27), with the installer
                                 timeout(time: 60, unit: 'MINUTES') {
                                     bat 'corepack pnpm build:desktop --fetch'
                                 }
