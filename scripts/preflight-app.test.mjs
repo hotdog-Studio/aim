@@ -1685,6 +1685,11 @@ describe('singletonWordsOf: what a start that ended says of Chromium\'s single-i
     assert.equal(singletonWordsOf(`x\n${REFUSED_LOCK_LINE}\r\n[1:1/1:ERROR:chrome\\browser\\process_singleton_win.cc:99] second\n`), `holds 2 lines from Chromium's single-instance code (process_singleton): ${JSON.stringify(REFUSED_LOCK_LINE)}, "[1:1/1:ERROR:chrome\\\\browser\\\\process_singleton_win.cc:99] second"`);
   });
 
+  it('matches the line of Chromium\'s Linux file (process_singleton_posix.cc) as it matches the Windows one, and keeps no other line', () => {
+    const posix = '[3184:1127/144041.394:ERROR:chrome/browser/process_singleton_posix.cc:334] Failed to create /home/u/.config/AIM/SingletonLock: File exists (17)';
+    assert.equal(singletonWordsOf(`aim smoke: AIM_DESKTOP_SMOKE is set\n${posix}\n[1:1/1:ERROR:dbus/bus.cc:406] Failed to connect to the bus\n`), `holds 1 line from Chromium's single-instance code (process_singleton): ${JSON.stringify(posix)}`);
+  });
+
   it('says none for an empty output, and that it could not be read for no output at all', () => {
     assert.equal(singletonWordsOf(''), "holds no line from Chromium's single-instance code (process_singleton)");
     assert.equal(singletonWordsOf(undefined), 'could not be read');
