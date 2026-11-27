@@ -163,6 +163,7 @@ describe('poll', () => {
       ownRoots: () => [],
       systemDrive: 'C:',
       log: () => {},
+      platform: 'win32',
     });
     await expect(s.poll()).rejects.toThrow('helper gone');
   });
@@ -405,7 +406,7 @@ describe('eject', () => {
 
 describe('the type', () => {
   it('is the Card reader: typeId volumes, capabilities that mount nothing, no camera, camera folders, removable', () => {
-    const type = volumesType({ lister: { list: async () => [] }, ownRoots: () => [], systemDrive: 'C:' });
+    const type = volumesType({ lister: { list: async () => [] }, ownRoots: () => [], systemDrive: 'C:', platform: 'win32' });
     expect([type.pluginKind, type.typeId, type.displayName]).toEqual(['source', 'volumes', 'Card reader']);
     expect(type.capabilities).toEqual({ mounts: false, camera: false, cameraFolders: true, removable: true });
     expect(VOLUMES_CAPABILITIES).toEqual(type.capabilities);
@@ -413,7 +414,7 @@ describe('the type', () => {
   });
 
   it('creates a source named for its instance', async () => {
-    const type = volumesType({ lister: { list: async () => [volume()] }, ownRoots: () => [], systemDrive: 'C:' });
+    const type = volumesType({ lister: { list: async () => [volume()] }, ownRoots: () => [], systemDrive: 'C:', platform: 'win32' });
     const created = type.create('card-reader-2', {}, { run: async () => ({ stdout: '', stderr: '', code: 0 }), log: () => {} });
     expect((await created.poll())[0]?.sourceInstance).toBe('card-reader-2');
     expect(created.kind).toBe('volumes');

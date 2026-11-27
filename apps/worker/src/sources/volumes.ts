@@ -65,8 +65,8 @@ export interface VolumesSourceDeps {
   /** `%SystemDrive%`, such as `C:`: that drive is never a card. A Windows fact: absent, and ignored, off Windows. */
   systemDrive?: string;
   log: (line: string) => void;
-  /** How roots are compared (`root-compare.ts`); default `win32`. */
-  platform?: Platform;
+  /** The platform the lister is for: how roots are compared (`root-compare.ts`), whether the Windows system drive is an own root, and which words an eject uses. No default. */
+  platform: Platform;
 }
 
 /** A volume of the last poll with the id it was offered under. */
@@ -95,7 +95,7 @@ export class VolumesSource implements Source {
 
   async poll(): Promise<DeviceInfo[]> {
     const volumes = await this.deps.lister.list();
-    const platform = this.deps.platform ?? 'win32';
+    const { platform } = this.deps;
     const system: OwnRoot[] = platform === 'win32' && this.deps.systemDrive !== undefined ? [{ path: `${this.deps.systemDrive}${path.win32.sep}`, why: 'the Windows system drive' }] : [];
     const own: OwnRoot[] = [...system, ...this.deps.ownRoots()];
     const listed = new Map<string, Listed>();
@@ -173,7 +173,7 @@ export interface VolumesTypeDeps {
   lister: VolumeLister;
   ownRoots: () => readonly OwnRoot[];
   systemDrive?: string;
-  platform?: Platform;
+  platform: Platform;
 }
 
 /** The `volumes` source type over `deps.lister`: typeId `volumes`, shown as "Card reader", with no settings of its own. */

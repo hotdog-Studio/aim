@@ -2,8 +2,10 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { SourceRunner } from '@aim/core/plugins';
-import { LSBLK_ARGS, LSBLK_ARGS_NO_MOUNTS, LSBLK_ARGS_ONE_MOUNT, parseLsblk, volumeIdFor } from '../lsblk.ts';
+import { LSBLK_ARGS, LSBLK_ARGS_NO_MOUNTS, LSBLK_ARGS_ONE_MOUNT, parseLsblk } from '../lsblk.ts';
 import { SysError } from '../sys.ts';
+import type { Runner } from '../sys.ts';
+import { BlockSource } from './block.ts';
 import { folderReader, linuxLister } from './volume-lister-linux.ts';
 import type { VolumeInfo } from './volume-lister.ts';
 
@@ -221,20 +223,62 @@ describe('the Linux volume lister: the identity is the block source\'s', () => {
     expect(Object.keys(ORIGIN).filter((name) => !names.includes(name))).toEqual([]);
   });
 
-  it.each(names)('%s: each card the lister gives has the id the block source\'s own parsing gives the same node', async (name) => {
+  /** The same answer with no node mounted: what the block source is given, which skips a disk that backs a mount outside its own folder. */
+  function nothingMounted(text: string): string {
+    const walk = (nodes: Array<Record<string, unknown>>): void => {
+      for (const n of nodes) {
+        n.mountpoints = [null];
+        if (Array.isArray(n.children)) walk(n.children as Array<Record<string, unknown>>);
+      }
+    };
+    const json = JSON.parse(text) as { blockdevices: Array<Record<string, unknown>> };
+    walk(json.blockdevices);
+    return JSON.stringify(json);
+  }
+
+  /** What `BlockSource.poll` (the real source, its own parsing and its blkid merge) reports of the answer, with blkid answering nothing: device node to id. */
+  async function blockIds(text: string): Promise<Map<string, string>> {
+    const run: Runner = async (cmd) => {
+      if (cmd === 'lsblk') return { stdout: text, stderr: '', code: 0 };
+      return { stdout: '', stderr: '', code: 2 };
+    };
+    const devices = await new BlockSource({ run, mountRoot: '/media/aim' }).poll();
+    return new Map(devices.map((d) => [d.devPath ?? '', d.id]));
+  }
+
+  it.each(names)('%s: each card the lister gives has the id BlockSource.poll gives the same node (blkid answering nothing)', async (name) => {
     const text = withMountColumn(fixture(name));
     const mine = await setup(text).list();
-    const blocks = new Map(parseLsblk(JSON.parse(text), { mountRoot: '/' }).map((c) => [c.devPath, volumeIdFor(c)]));
+    const blocks = await blockIds(nothingMounted(text));
     for (const volume of mine) expect(volume.id, `${name} ${volume.devPath}`).toBe(blocks.get(volume.devPath ?? ''));
-    // And nothing the block source would take from the lsblk text alone (a filesystem it names) is left out, mounted or not.
+  });
+
+  it.each(names)('%s: nothing the block source would take from the lsblk text alone is left out, mounted or not', async (name) => {
+    const text = withMountColumn(fixture(name));
+    const mine = await setup(text).list();
     const named = parseLsblk(JSON.parse(text), { mountRoot: '/' }).filter((c) => c.fstype !== undefined && c.fstype !== 'crypto_LUKS');
     const onSystem = new Set(['desktop-system-disks.json', 'desktop-pi-system-sd.json']);
     if (!onSystem.has(name)) expect(mine.map((v) => v.devPath)).toEqual(named.map((c) => c.devPath));
   });
 
+  it('the pin goes through the real path: a change in the id the block source forms would fail it (the id of a card with a uuid is not its size form)', async () => {
+    const blocks = await blockIds(nothingMounted(withMountColumn(fixture('card-reader.json'))));
+    expect([...blocks.values()]).toEqual(['6A4B-1F2E']);
+  });
+
   it('the block source\'s id of a card with neither UUID nor label is the size form, and so is ours', async () => {
     const volumes = await setup(withMountColumn(fixture('unpartitioned-card.json'))).list();
     expect(volumes.map((v) => v.id)).toEqual(['nolabel-31914983424']);
+  });
+});
+
+describe('the Linux volume lister: a swap partition that is not in use', () => {
+  it('does not make a removable disk the system\'s: only an active swap area (a [SWAP] mount point) does', async () => {
+    const json = JSON.parse(fixture('desktop-two-slot-reader.json'));
+    json.blockdevices[1].children.push({ name: 'sdb2', path: '/dev/sdb2', type: 'part', fstype: 'swap', label: null, uuid: 'x', size: 1, rm: true, hotplug: true, tran: 'usb', mountpoints: [null] });
+    expect((await setup(JSON.stringify(json)).list()).map((v) => v.devPath)).toEqual(['/dev/sdb1', '/dev/sdc1']);
+    json.blockdevices[1].children[1].mountpoints = ['[SWAP]'];
+    expect((await setup(JSON.stringify(json)).list()).map((v) => v.devPath)).toEqual(['/dev/sdc1']);
   });
 });
 
@@ -294,6 +338,31 @@ describe('the folder check the lister uses', () => {
     });
     expect(await readable('/media/alice/CARD')).toBe(true);
     expect(closed).toEqual(['/media/alice/CARD']);
+  });
+
+  it('two callers that ask for one folder while the first ask is open share its answer: one opendir, both true', async () => {
+    let opens = 0;
+    let finish: (() => void) | undefined;
+    const readable = folderReader({
+      opendir: () => {
+        opens += 1;
+        return new Promise((resolve) => {
+          finish = () => resolve({ close: async () => {} });
+        });
+      },
+    });
+    const first = readable('/media/alice/CARD');
+    const second = readable('/media/alice/CARD');
+    await new Promise((resolve) => setImmediate(resolve));
+    finish?.();
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(opens).toBe(1);
+    // Once the ask has ended a later one is a new ask.
+    const later = readable('/media/alice/CARD');
+    await new Promise((resolve) => setImmediate(resolve));
+    finish?.();
+    expect(await later).toBe(true);
+    expect(opens).toBe(2);
   });
 
   it('a folder that does not answer within the bound is not readable, and is not asked again while the first ask is open', async () => {

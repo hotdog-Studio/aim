@@ -107,7 +107,7 @@
           "children": [
             {
               "name": "luks-e3d4c5b6-0000-4000-8000-000000000003",
-              "path": "/dev/luks-e3d4c5b6-0000-4000-8000-000000000003",
+              "path": "/dev/mapper/luks-e3d4c5b6-0000-4000-8000-000000000003",
               "type": "crypt",
               "fstype": "ext4",
               "label": "secret",

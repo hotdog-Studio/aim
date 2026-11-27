@@ -55,13 +55,14 @@ interface Facts {
 
 /**
  * The mount points (absolute paths) and system-ness of every node of the answer, by device node. A disk is the system's when any node
- * under it is mounted at a system folder or is swap: a Raspberry Pi's system disk is a removable SD card, and none of it is ever offered.
+ * under it is mounted at a system folder or is an active swap area (lsblk's `[SWAP]` mount point; a swap partition that is not in use does not
+ * count): a Raspberry Pi's system disk is a removable SD card, and none of it is ever offered.
  */
 function factsOf(blockdevices: unknown[]): Map<string, Facts> {
   const facts = new Map<string, Facts>();
   for (const disk of blockdevices.filter(isRecord)) {
     const nodes = nodesOf(disk);
-    const system = nodes.some((node) => node.fstype === 'swap' || mountsOf(node).some((mount) => isSystemMount(mount)));
+    const system = nodes.some((node) => mountsOf(node).some((mount) => isSystemMount(mount)));
     for (const node of nodes) facts.set(devPathOf(node), { mounts: mountsOf(node).filter((m) => m.startsWith('/')), system });
   }
   return facts;
@@ -79,17 +80,18 @@ export interface FolderReaderOptions {
 }
 
 /**
- * Whether the process can read and list a folder: it opens it for listing (`opendir`) and closes it, within `timeoutMs`. A folder that
- * does not answer in time is not readable, and while its first ask is still open it is not asked again (a stuck mount holds one thread, not
- * one per poll).
+ * Whether the process can read and list a folder: it opens it for listing (`opendir`) and closes it, within `timeoutMs`. A caller that asks
+ * for a folder whose ask is still open (a poll and a `confirm` that overlap) gets that ask's answer, so neither sees a card as unreadable; a folder
+ * that does not answer in time is not readable, and until its first ask has ended it is not asked again (a stuck mount holds one thread, not one
+ * per poll).
  */
 export function folderReader(options: FolderReaderOptions = {}): (dir: string) => Promise<boolean> {
   const opendir: OpenDir = options.opendir ?? ((dir) => fs.promises.opendir(dir));
-  const asking = new Set<string>();
-  return async (dir) => {
-    if (asking.has(dir)) return false;
-    asking.add(dir);
-    const answer = await boundedStat(
+  const asking = new Map<string, Promise<boolean>>();
+  return (dir) => {
+    const open = asking.get(dir);
+    if (open !== undefined) return open;
+    const ask = boundedStat(
       dir,
       (folder) =>
         opendir(folder)
@@ -99,8 +101,9 @@ export function folderReader(options: FolderReaderOptions = {}): (dir: string) =
           }),
       options.timeoutMs ?? ROOT_STAT_TIMEOUT_MS,
       options.timer,
-    );
-    return answer.kind === 'answered';
+    ).then((answer) => answer.kind === 'answered');
+    asking.set(dir, ask);
+    return ask;
   };
 }
 
