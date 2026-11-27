@@ -7,10 +7,10 @@ import path from 'node:path';
 import { printable } from './printable.mjs';
 
 /**
- * The programs the worker asks for by name that no key of the manifest fetches (the system's: the block-device commands, gphoto2, the Immich CLI and the Windows
+ * The programs the worker asks for by name that no key of the manifest fetches (the system's: the block-device commands, udisksctl, gphoto2, the Immich CLI and the Windows
  * helper). `scripts/tools-manifest.test.mjs` pins the list to the worker's own table (`apps/worker/src/tool-needs.ts`: every name it asks for, less FETCHED_TOOLS).
  */
-export const SYSTEM_PROGRAMS = ['aim-helper', 'blkid', 'blockdev', 'gphoto2', 'immich', 'lsblk', 'mount', 'umount'];
+export const SYSTEM_PROGRAMS = ['aim-helper', 'blkid', 'blockdev', 'gphoto2', 'immich', 'lsblk', 'mount', 'udisksctl', 'umount'];
 
 const byName = (a, b) => a.localeCompare(b);
 

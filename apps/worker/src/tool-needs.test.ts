@@ -53,6 +53,7 @@ describe('TOOL_NEEDS', () => {
         'mount',
         'umount',
         'blockdev',
+        'udisksctl',
         HELPER_TOOL,
       ]),
     );
@@ -235,7 +236,8 @@ describe('toolsReport', () => {
 
   it('lists every tool once, missing ones included, in the registry order', async () => {
     const report = await toolsReport(doc({}), all, 'win32');
-    expect(report.map((t) => t.name)).toEqual(toolNames());
+    // udisksctl is a need of the Linux desktop only: a report without desktop mode does not list it.
+    expect(report.map((t) => t.name)).toEqual(toolNames().filter((name) => name !== 'udisksctl'));
     expect(new Set(report.map((t) => t.name)).size).toBe(report.length);
     expect(report.every((t) => !t.found)).toBe(true);
   });
@@ -293,7 +295,7 @@ describe('toolsReport', () => {
       },
       'win32',
     );
-    expect(asked.toSorted()).toEqual(toolNames().toSorted());
+    expect(asked.toSorted()).toEqual(toolNames().filter((name) => name !== 'udisksctl').toSorted());
   });
 });
 
@@ -303,10 +305,10 @@ describe('tools with no Windows build (windows: false)', () => {
   /** What the strip counts: not usable, not unavailable, and needed by something that is on. */
   const counted = (tools: ToolView[]): string[] => tools.filter((t) => !t.found && t.unavailable !== true && t.neededBy.some((n) => n.enabled)).map((t) => t.name);
 
-  it('marks the Linux device sources and nothing else (the desktop card reader needs lsblk, which block needs already)', () => {
+  it('marks the Linux device sources and nothing else (the desktop card reader needs lsblk, which block needs already, and udisksctl)', () => {
     const flagged = allNeeds().filter((need) => need.windows === false);
-    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['source:block', 'source:ptp', 'source:volumes']);
-    expect([...new Set(flagged.flatMap((need) => need.tools))].toSorted()).toEqual(DEVICE_TOOLS.toSorted());
+    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['source:block', 'source:ptp', 'source:volumes', 'source:volumes']);
+    expect([...new Set(flagged.flatMap((need) => need.tools))].toSorted()).toEqual([...DEVICE_TOOLS, 'udisksctl'].toSorted());
   });
 
   it('on win32 with the default settings and nothing installed: the six device tools are unavailable, only ffmpeg is counted', async () => {
@@ -396,7 +398,7 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
     const conditional = allNeeds().filter((need) => need.windows === 'when-found');
     expect(conditional.map((need) => need.typeId)).toEqual(['hdr', 'focus-stack', 'panorama']);
     expect(conditional.every((need) => need.fetchedBy === 'hugin')).toBe(true);
-    expect(allNeeds().filter((need) => need.windows === false).map((need) => need.typeId)).toEqual(['block', 'ptp', 'volumes']);
+    expect(allNeeds().filter((need) => need.windows === false).map((need) => need.typeId)).toEqual(['block', 'ptp', 'volumes', 'volumes']);
   });
 
   it('NEVER fetched (no record that the installer failed): the eight tools are missing, counted, warned about and say they can be fetched: nothing reads "Not available"', async () => {
@@ -598,6 +600,7 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
     'rclone/rcd.ts': ['rclone'],
     'sources/block.ts': ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'],
     'sources/volume-lister-linux.ts': ['lsblk'],
+    'sources/udisks.ts': ['udisksctl'],
     'sources/camera/gphoto2-transport.ts': ['gphoto2'],
     'sources/index.ts': ['gphoto2'],
   };
@@ -718,7 +721,7 @@ describe('the Windows helper as a need of the Windows sources (Task 205)', () =>
 
   it.each(['linux', 'darwin'] as const)('on %s shows nothing new: no helper in the report, no warning for a stored Windows source', async (platform) => {
     const report = await toolsReport(sources('volumes', 'wpd'), lookupOf({}), platform);
-    expect(report.map((t) => t.name)).toEqual(toolNames().filter((name) => name !== HELPER_TOOL));
+    expect(report.map((t) => t.name)).toEqual(toolNames().filter((name) => name !== HELPER_TOOL && name !== 'udisksctl'));
     expect(helper(report)).toBeUndefined();
     expect(await missingToolWarnings(sources('volumes', 'wpd'), lookupOf({}), platform)).toEqual([]);
   });
@@ -758,6 +761,7 @@ describe('the card reader of a Linux desktop needs lsblk (Task 235)', () => {
     expect(needs).toEqual([
       { kind: 'source', typeId: 'volumes', tools: [HELPER_TOOL], windowsOnly: true },
       { kind: 'source', typeId: 'volumes', tools: ['lsblk'], windows: false, desktopOnly: true },
+      { kind: 'source', typeId: 'volumes', tools: ['udisksctl'], windows: false, desktopOnly: true },
     ]);
   });
 
@@ -765,7 +769,7 @@ describe('the card reader of a Linux desktop needs lsblk (Task 235)', () => {
     const report = await toolsReport(sources('volumes'), none, 'linux', new Set(), undefined, true);
     expect(lsblk(report)?.neededBy).toEqual(expect.arrayContaining([{ kind: 'source', typeId: 'volumes', enabled: true }]));
     expect(lsblk(report)).toMatchObject({ found: false, install: 'sudo apt install util-linux' });
-    expect(await missingToolWarnings(sources('volumes'), none, 'linux', new Set(), true)).toEqual(['volumes name is on but needs lsblk, which is not installed.']);
+    expect(await missingToolWarnings(sources('volumes'), lookupOf({ udisksctl: '/usr/bin/udisksctl' }), 'linux', new Set(), true)).toEqual(['volumes name is on but needs lsblk, which is not installed.']);
   });
 
   it('a disabled one is listed and not counted, and warns of nothing', async () => {
@@ -790,6 +794,28 @@ describe('the card reader of a Linux desktop needs lsblk (Task 235)', () => {
       expect(lsblk(was)?.neededBy.map((n) => n.typeId), platform).toEqual(['block']);
     }
     expect(await missingToolWarnings(sources('volumes'), none, 'win32', new Set(), true)).toEqual(['volumes name is on but needs aim-helper, which is missing from this AIM build.']);
+  });
+
+  it('on a Linux desktop the same Card reader needs udisksctl, with the install hint, and a missing one is warned about', async () => {
+    const report = await toolsReport(sources('volumes'), none, 'linux', new Set(), undefined, true);
+    expect(report.find((t) => t.name === 'udisksctl')).toEqual({ name: 'udisksctl', found: false, install: 'sudo apt install udisks2', neededBy: [{ kind: 'source', typeId: 'volumes', enabled: true }] });
+    expect(await missingToolWarnings(sources('volumes'), none, 'linux', new Set(), true)).toEqual([
+      'volumes name is on but needs lsblk and udisksctl, which are not installed.',
+    ]);
+  });
+
+  it('udisksctl is nowhere in the report without desktop mode, on Windows or on macOS, and is never looked up there', async () => {
+    const asked: string[] = [];
+    const lookup: ToolLookup = async (name) => {
+      asked.push(name);
+      return undefined;
+    };
+    for (const platform of ['linux', 'win32', 'darwin'] as const) {
+      expect((await toolsReport(sources('volumes'), none, platform)).map((t) => t.name), platform).not.toContain('udisksctl');
+      await toolsReport(sources('volumes'), lookup, platform);
+      await missingToolWarnings(sources('volumes'), lookup, platform);
+    }
+    expect(asked).not.toContain('udisksctl');
   });
 
   it('a found lsblk is a found tool, as before', async () => {

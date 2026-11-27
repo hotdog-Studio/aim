@@ -11,11 +11,11 @@ import { pidsToEnd } from './start.mjs';
 import { nodeProgramOf, platformKey } from './tools-manifest.mjs';
 
 /**
- * The programs AIM may rightly start from the SYSTEM on Linux: the card reader's (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`: apps/worker/src/sources/block.ts) and the camera's
+ * The programs AIM may rightly start from the SYSTEM on Linux: the card reader's (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`: apps/worker/src/sources/block.ts; `udisksctl`, the desktop card reader's: sources/udisks.ts) and the camera's
  * (`gphoto2`: sources/ptp.ts). Every other program AIM starts is bundled (apps/worker/src/tool-needs.ts: the fetched tools, the Immich CLI) and must NOT be on the app's PATH.
  * scripts/app-linux.test.mjs pins this list to that table.
  */
-export const SYSTEM_PROGRAMS = ['lsblk', 'blkid', 'mount', 'umount', 'blockdev', 'gphoto2'];
+export const SYSTEM_PROGRAMS = ['lsblk', 'blkid', 'mount', 'umount', 'blockdev', 'gphoto2', 'udisksctl'];
 
 /** Where the system keeps those programs, the usual folder first. Never /usr/local: a local user may be able to write there, and what is found first is linked into the app's PATH. */
 export const SYSTEM_PROGRAM_DIRS = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
