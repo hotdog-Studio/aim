@@ -135,7 +135,7 @@ describe('<SettingsPage>', () => {
   it('saves Import behaviour as the whole document, then says Saved until the next edit', () => {
     cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
     mount();
-    cy.get(section('Import behaviour')).should('contain.text', 'Unmount the card (on Windows, eject it) after every exporter finishes.');
+    cy.get(section('Import behaviour')).should('contain.text', 'Unmount or eject the card after every exporter finishes.');
     cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').should('be.checked').uncheck();
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled').click();
     cy.wait('@put').its('request.body').should('deep.equal', { ...doc, general: { ...doc.general, auto_import: false }, revision: REVISION });

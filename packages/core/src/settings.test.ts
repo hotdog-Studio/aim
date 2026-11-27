@@ -510,7 +510,16 @@ describe('defaults per platform (Task 192)', () => {
   });
 });
 
-describe('defaults on a Linux desktop (Task 235)', () => {
+describe('defaults on a Linux desktop (Task 235, 236)', () => {
+  it('linux in desktop mode turns Unmount when done off, as Windows does: the desktop mounted the card and the user may be looking at it', () => {
+    expect(defaultGeneral('linux', true)).toEqual({ unmount_when_done: false });
+  });
+  it('desktop mode changes no general default elsewhere or when it is off', () => {
+    expect(defaultGeneral('linux', false)).toEqual({});
+    expect(defaultGeneral('linux')).toEqual({});
+    expect(defaultGeneral('win32', true)).toEqual({ unmount_when_done: false });
+    expect(defaultGeneral('darwin', true)).toEqual({});
+  });
   it('linux in desktop mode seeds the card reader of the volumes type where block was, and the camera as before', () => {
     expect(defaultSourceInstances('linux', true)).toEqual([
       { id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} },

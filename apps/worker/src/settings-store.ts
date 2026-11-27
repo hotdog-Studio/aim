@@ -155,7 +155,8 @@ export class SettingsStore {
       this.log(`settings: ignoring ${r.env}=${JSON.stringify(r.value)} (${r.message})`);
     }
     for (const a of report.accepted) this.log(`settings: ${a.env}=${JSON.stringify(a.value)} ${a.message}`);
-    const doc = parseSettings({ general: { ...defaultGeneral(this.platform), ...report.values }, sources: defaultSourceInstances(this.platform, isDesktop(this.env)) });
+    const desktop = isDesktop(this.env);
+    const doc = parseSettings({ general: { ...defaultGeneral(this.platform, desktop), ...report.values }, sources: defaultSourceInstances(this.platform, desktop) });
     this.db
       .insert(settings)
       .values({ key: KEY, value: JSON.stringify(doc) })
