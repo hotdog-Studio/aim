@@ -575,16 +575,21 @@ export async function runApp(deps) {
   }
 
   /**
-   * Windows ends a killed process asynchronously and keeps its files open last, so for a few seconds the killed AIM.exe is still listed and still holds the profile's lock file: Chromium then
-   * refuses the lock to a new start, which ends with exit 0 like a second launch (Jenkins build 24, about 5 s after the kill). The start therefore waits for that one process, known by its pid
-   * AND its start time (a pid can be reused); the rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
+   * The restart waits for the killed AIM.exe's own exit, the smoke's `proc.result`: the profile's single-instance lock is a file that process holds open, and its exit is the event that frees it (a start that meets
+   * the lock held ends with exit 0 like a second launch; Jenkins build 24). The process listing is not that event. Measured on the development PC: a killed process that another process still holds a handle to is not
+   * listed, and a file a killed process held open with no sharing is free the moment its exit is seen. On the Windows agent the killed AIM.exe stayed listed for 44.6 s (Jenkins build 26) and for more than 60 s
+   * (build 28, which failed on it) although the supervisor had stopped in about 8.5 s; why it stays listed there is not known, so the listing is read once, at the exit, and printed as information. The rest of the killed
+   * tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
    */
   async function waitForKilledShell(proc, tree, killedAt) {
-    // The shell is the root of the tree seen before the kill (the check on the ffmpeg of that tree has found it there).
+    // The shell is the root of the tree seen before the kill (the check on the ffmpeg of that tree has found it there); listed by pid AND start time, since a pid can be reused.
     const main = tree.find((p) => p.pid === proc.pid);
-    const left = await goneWithin([main], LIMITS.killGoneMs);
-    check(left.length === 0, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to be gone ${seconds(LIMITS.killGoneMs)} after the kill, observed it still listed (Windows had not ended it: a new start cannot take the profile's single-instance lock before)`);
-    d.log(`preflight:app: kill run: the killed AIM.exe (pid ${proc.pid}) was gone ${d.now() - killedAt} ms after the kill`);
+    const exit = await endedWithin(proc, LIMITS.killGoneMs);
+    // The time is taken before the listing, which is a call of its own that takes a second or two on Windows.
+    const exitedAfter = d.now() - killedAt;
+    const stillListed = survivors([main], await listed()).length > 0;
+    check(exit !== undefined, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to exit within ${seconds(LIMITS.killGoneMs)} after the kill, observed no exit, and it is ${stillListed ? 'still listed' : 'not listed'} at that moment (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)`);
+    d.log(`preflight:app: kill run: the killed AIM.exe (pid ${proc.pid}) exited ${exitedAfter} ms after the kill; ${stillListed ? 'it is still listed (the listing is not what the restart waits for)' : 'it is no longer listed'}`);
   }
 
   /** The start right after the kill recovered the job the kill interrupted, and nothing of it is left on disk. */
