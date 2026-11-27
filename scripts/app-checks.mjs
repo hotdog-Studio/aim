@@ -432,7 +432,7 @@ export function waitedMsOf(output) {
  * above zero: it did wait), and that it then started. `killToStartMs` and `killToGoneMs` (when the old tree was seen gone) are in the message when the line is missing, so a
  * red says whether the old run ended before the start could find it.
  *
- * The start now begins only after the killed AIM.exe is gone, so a slow machine can let the old supervisor's tree finish stopping before the start looks at the config folder, and a start
+ * The start now begins only after the killed AIM.exe has exited, so a slow machine can let the old supervisor's tree finish stopping before the start looks at the config folder, and a start
  * that finds the folder free has nothing to wait for. The lines are therefore demanded only when the old tree was still seen alive when the start began (`oldTreeAliveAtStart`, the default);
  * when it was already gone they are not, but a wait the output does say it began must still be well-formed (its "free" line, above 0 ms). The window that remains: the tree can end
  * during the start's own boot, after the smoke looked and before the shell does, and the start is then red for a wait that never began.
