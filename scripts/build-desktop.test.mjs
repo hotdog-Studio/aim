@@ -848,6 +848,18 @@ describe('the Linux build, with fake steps', () => {
     assert.ok(lines[0].includes('AIM 1.19.3, linux x64'));
   });
 
+  it('reads no native module of the unpacked app (the reading of PE imports is the Windows build\'s alone), and says nothing of any', async () => {
+    const { input, lines } = linuxWorld();
+    const read = [];
+    await buildDesktop({ ...input, checkModules: (appDir) => { read.push(appDir); return Promise.reject(new Error('a PE read was asked for on a Linux build')); }, options: { dirOnly: false, target: 'linux', arch: 'x64', fetch: false } });
+    assert.deepEqual(read, []);
+    assert.equal(lines.some((l) => l.includes('native modules')), false, lines.join('\n'));
+    // The default reader is not the one a Linux build uses either: a build with no injected reader passes without reading the app's folder for PE images.
+    const plain = linuxWorld({ arch: 'arm64' });
+    await buildDesktop({ ...plain.input, options: { dirOnly: false, target: 'linux', arch: 'arm64', fetch: false } });
+    assert.equal(plain.lines.some((l) => l.includes('native modules')), false);
+  });
+
   it('builds the arm64 app into linux-arm64-unpacked with --arm64, and with --dir makes no package', async () => {
     const { input, calls } = linuxWorld({ arch: 'arm64', outputs: false });
     const made = await buildDesktop({ ...input, options: { dirOnly: true, target: 'linux', arch: 'arm64', fetch: true } });
