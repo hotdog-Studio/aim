@@ -86,6 +86,12 @@ export class VolumesSource implements Source {
   private listed = new Map<string, Listed>();
   /** The skips already logged, so a poll every few seconds says each once per card. */
   private readonly said = new Set<string>();
+  /**
+   * The drives AIM mounted for one look and found to hold a folder AIM writes to (a destination that was plugged in and not mounted), by key, with the
+   * id they had. They are not offered, and so not mounted again, for as long as they stay listed with that id: unplugged, or another drive in the node, and
+   * the entry goes.
+   */
+  private readonly notCards = new Map<string, string>();
   private readonly deps: VolumesSourceDeps;
 
   constructor(deps: VolumesSourceDeps) {
@@ -93,13 +99,18 @@ export class VolumesSource implements Source {
     this.instance = deps.instance;
   }
 
+  /** The folder of AIM's that the volume mounted at `mount` holds, or undefined: the Windows system drive first, then the folders AIM uses (read again on every call). */
+  private ownRootHeldBy(mount: string): string | undefined {
+    const { platform, systemDrive } = this.deps;
+    const system: OwnRoot[] = platform === 'win32' && systemDrive !== undefined ? [{ path: `${systemDrive}${path.win32.sep}`, why: 'the Windows system drive' }] : [];
+    return [...system, ...this.deps.ownRoots()].find((root) => isWithinRoot(root.path, mount, platform))?.why;
+  }
+
   async poll(): Promise<DeviceInfo[]> {
     const volumes = await this.deps.lister.list();
-    const { platform } = this.deps;
-    const system: OwnRoot[] = platform === 'win32' && this.deps.systemDrive !== undefined ? [{ path: `${this.deps.systemDrive}${path.win32.sep}`, why: 'the Windows system drive' }] : [];
-    const own: OwnRoot[] = [...system, ...this.deps.ownRoots()];
     const listed = new Map<string, Listed>();
     const devices: DeviceInfo[] = [];
+    const seen = new Map<string, string>();
     for (const volume of volumes) {
       const { mount } = volume;
       // Present and not mounted: a Linux card AIM can mount at `open` is offered; any other (a filesystem it does not mount) is not, and is not said.
@@ -111,8 +122,11 @@ export class VolumesSource implements Source {
         this.say(`${key}|noid`, `volumes: ${key} has neither a serial nor a size; it is not offered as a card`);
         continue;
       }
-      // A card that is not mounted holds no folder of AIM's yet; once it is mounted the next poll judges it by its mount point.
-      const why = unmounted ? undefined : own.find((root) => isWithinRoot(root.path, mount, platform))?.why;
+      seen.set(key, id);
+      // A drive AIM already mounted for one look and found to hold a folder of AIM's is not a card, and is not mounted again while it stays plugged in.
+      if (this.notCards.get(key) === id) continue;
+      // A card that is not mounted holds no folder of AIM's to judge it by; it is judged by the folder it is mounted at once it is (see `open`).
+      const why = unmounted ? undefined : this.ownRootHeldBy(mount);
       if (why !== undefined) {
         this.say(`${mount}|${id}`, `volumes: ${mount} is not offered as a card: it holds ${why}`);
         continue;
@@ -129,6 +143,7 @@ export class VolumesSource implements Source {
         size: volume.size,
       });
     }
+    for (const [key, id] of this.notCards) if (seen.get(key) !== id) this.notCards.delete(key);
     this.listed = listed;
     return devices;
   }
@@ -144,6 +159,15 @@ export class VolumesSource implements Source {
     // A card nobody has mounted is mounted now, read-only, by the lister; it rejects with plain words when it cannot, and then there is no session.
     const root = volume.mount === '' ? await this.deps.lister.mount?.(volume) : volume.mount;
     if (root === undefined) throw new Error(`Card ${dev.id} is no longer mounted`);
+    // The drive was not mounted when it was listed, so it could not be judged by its folders: now it can. One that holds a folder AIM writes to is no card;
+    // what the lister mounted is undone before this refuses, and the drive is not offered again while it stays plugged in.
+    const why = volume.mount === '' ? this.ownRootHeldBy(root) : undefined;
+    if (why !== undefined) {
+      await this.deps.lister.release?.(volume);
+      this.notCards.set(keyOf(volume), dev.id);
+      this.say(`${keyOf(volume)}|${dev.id}|holds`, `volumes: ${keyOf(volume)} is not offered as a card: it holds ${why}`);
+      throw new Error(`This drive holds ${why}, which AIM writes to, so AIM does not read it as a card.`);
+    }
     // Closing undoes what the lister did for this card, and only that: a mount the desktop made stays.
     return new DirSession(dev.id, root, async () => {
       await this.deps.lister.release?.(volume);

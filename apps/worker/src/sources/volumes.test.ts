@@ -691,3 +691,84 @@ describe('a Linux card that is present and not mounted (Task 236)', () => {
     expect(await s.poll()).toHaveLength(1);
   });
 });
+
+describe('a drive AIM mounted that holds a folder AIM writes to (a destination that was plugged in and not mounted)', () => {
+  const drive = (extra: Partial<VolumeInfo> = {}): VolumeInfo => ({
+    id: 'AAAA-0001',
+    devPath: '/dev/sdd1',
+    mount: '',
+    label: 'BACKUP',
+    fstype: 'exfat',
+    size: 2_000_000_000_000,
+    removable: true,
+    bus: 'usb',
+    hasMedia: true,
+    mountable: true,
+    ...extra,
+  });
+  const WHY = 'the destination of "Archive"';
+
+  function setup(volumes: () => VolumeInfo[], mountPoint = '/media/alice/BACKUP'): { s: VolumesSource; mounted: string[]; released: string[] } {
+    const mounted: string[] = [];
+    const released: string[] = [];
+    const lister: VolumeLister = {
+      list: async () => volumes(),
+      confirm: async () => 'same',
+      mount: async (volume) => {
+        mounted.push(volume.devPath ?? '');
+        return mountPoint;
+      },
+      release: async (volume) => {
+        released.push(volume.devPath ?? '');
+      },
+    };
+    const s = new VolumesSource({ lister, instance: 'volumes', ownRoots: () => roots, log: (line) => log.push(line), platform: 'linux' });
+    return { s, mounted, released };
+  }
+
+  it('is mounted once, undone, refused in plain words, and not offered again while it stays listed', async () => {
+    roots = [{ path: '/media/alice/BACKUP/photos', why: WHY }];
+    let present = [drive()];
+    const { s, mounted, released } = setup(() => present);
+    const [dev] = await s.poll();
+    await expect(s.open(dev!)).rejects.toThrow(`This drive holds ${WHY}, which AIM writes to, so AIM does not read it as a card.`);
+    expect(mounted).toEqual(['/dev/sdd1']);
+    expect(released).toEqual(['/dev/sdd1']);
+    expect(await s.poll()).toEqual([]);
+    expect(await s.poll()).toEqual([]);
+    expect(mounted).toEqual(['/dev/sdd1']);
+    expect(log.filter((line) => line.includes('/dev/sdd1') && line.includes(WHY))).toHaveLength(1);
+    // Unplugged, then plugged in again: it is offered once more.
+    present = [];
+    expect(await s.poll()).toEqual([]);
+    present = [drive()];
+    expect(await s.poll()).toHaveLength(1);
+  });
+
+  it('is offered again when another drive takes the node (another id)', async () => {
+    roots = [{ path: '/media/alice/BACKUP/photos', why: WHY }];
+    let present = [drive()];
+    const { s } = setup(() => present);
+    const [dev] = await s.poll();
+    await expect(s.open(dev!)).rejects.toThrow('does not read it as a card');
+    present = [drive({ id: 'BBBB-0002' })];
+    expect((await s.poll()).map((d) => d.id)).toEqual(['BBBB-0002']);
+  });
+
+  it('a real card is unaffected: it is opened, and not released until it closes', async () => {
+    roots = [{ path: '/media/alice/BACKUP/photos', why: WHY }];
+    const { s, released } = setup(() => [drive({ id: '6A4B-1F2E', devPath: '/dev/sdb1', label: 'CARD' })], '/media/alice/CARD');
+    const [dev] = await s.poll();
+    const session = await s.open(dev!);
+    expect(session.root).toBe('/media/alice/CARD');
+    expect(released).toEqual([]);
+  });
+
+  it('judges a card the desktop mounted in the window by the folder the lister gave, as well', async () => {
+    roots = [{ path: '/media/alice/BACKUP', why: "AIM's import folder" }];
+    const { s, released } = setup(() => [drive()]);
+    const [dev] = await s.poll();
+    await expect(s.open(dev!)).rejects.toThrow("This drive holds AIM's import folder, which AIM writes to");
+    expect(released).toHaveLength(1);
+  });
+});
