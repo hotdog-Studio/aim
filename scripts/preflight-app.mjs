@@ -587,9 +587,23 @@ export async function runApp(deps) {
     const exit = await endedWithin(proc, LIMITS.killGoneMs);
     // The time is taken before the listing, which is a call of its own that takes a second or two on Windows.
     const exitedAfter = d.now() - killedAt;
-    const stillListed = survivors([main], await listed()).length > 0;
-    check(exit !== undefined, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to exit within ${seconds(LIMITS.killGoneMs)} after the kill, observed no exit, and it is ${stillListed ? 'still listed' : 'not listed'} at that moment (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)`);
-    d.log(`preflight:app: kill run: the killed AIM.exe (pid ${proc.pid}) exited ${exitedAfter} ms after the kill; ${stillListed ? 'it is still listed (the listing is not what the restart waits for)' : 'it is no longer listed'}`);
+    const listing = await listingOf(main);
+    check(exit !== undefined, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to exit within ${seconds(LIMITS.killGoneMs)} after the kill, observed no exit, and ${listing.said('it is still listed at that moment', 'it is not listed at that moment')} (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)`);
+    d.log(`preflight:app: kill run: the killed AIM.exe (pid ${proc.pid}) exited ${exitedAfter} ms after the kill; ${listing.said('it is still listed (the listing is not what the restart waits for)', 'it is no longer listed', true)}`);
+  }
+
+  /**
+   * One look at whether `main` (the killed AIM.exe, by pid AND start time) is still listed, for information only: a listing that cannot be read is said so, in plain words, and never ends the run or the sentence it would have had.
+   * `said(listed, gone, bracketed)` is the words of the answer; a listing that failed says `the listing could not be read: <why>`, in brackets in the line that is only information.
+   */
+  async function listingOf(main) {
+    try {
+      const stillListed = survivors([main], await listed()).length > 0;
+      return { said: (listedWords, goneWords) => (stillListed ? listedWords : goneWords) };
+    } catch (error) {
+      const why = `the listing could not be read: ${(error instanceof Error ? error.message : String(error)).replaceAll(/\s+/g, ' ').trim()}`;
+      return { said: (_listedWords, _goneWords, bracketed) => (bracketed === true ? `(${why})` : why) };
+    }
   }
 
   /** The start right after the kill recovered the job the kill interrupted, and nothing of it is left on disk. */

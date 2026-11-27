@@ -681,6 +681,54 @@ describe('runApp', () => {
     assert.equal(gone.calls.filter((c) => c === 'start main').length, 2, 'the app was not started again');
   });
 
+  // The listing at the exit is information only: a listing that cannot be read is said so, and ends neither the run nor the sentence the run would have had.
+  /**
+   * Makes the look at the listing that the killed AIM.exe's exit line is made from fail, once. The other watcher of the old tree (`goneWithin`) looks too, and its failure is not the point: the look is told by its caller
+   * (the stack names `waitForKilledShell`).
+   */
+  const failListingAtExit = (world, message) => {
+    const list = world.list;
+    let failed = false;
+    world.list = () => {
+      if (!failed && new Error('who asks').stack.includes('waitForKilledShell')) {
+        failed = true;
+        return Promise.reject(new Error(message));
+      }
+      return list();
+    };
+  };
+
+  it('says that the listing could not be read, with the reason in plain words, and goes on, when the look at the exit fails', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 2000 });
+    failListingAtExit(world, 'the process listing\ndid not answer');
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const said = logLines.filter((l) => l.startsWith('preflight:app: kill run: the killed AIM.exe'));
+    assert.equal(said.length, 1, said.join('\n'));
+    assert.match(said[0], /^preflight:app: kill run: the killed AIM\.exe \(pid 110\) exited \d+ ms after the kill; \(the listing could not be read: the process listing did not answer\)$/);
+  });
+
+  it('keeps the failure sentence of an exit that did not come when the look at the listing fails too', async () => {
+    const { world, calls, logLines } = fakeWorld({ shellStays: true });
+    const list = world.list;
+    let afterBound = false;
+    world.list = () => {
+      if (afterBound) return Promise.reject(new Error('the process listing did not answer'));
+      return list();
+    };
+    // The bound ran out when the wait has slept for all of it: from then on the listing fails.
+    const sleep = world.sleep;
+    let slept = 0;
+    world.sleep = (ms) => {
+      slept += ms;
+      afterBound = slept >= LIMITS.killGoneMs;
+      return sleep(ms);
+    };
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 60 s after the kill, observed no exit, and the listing could not be read: the process listing did not answer \(Windows had not ended it in that time/);
+    assert.equal(calls.filter((c) => c === 'start main').length, 2, 'the app was not started again');
+  });
+
   it('reads the listing by pid AND start time: a new process that took the killed AIM.exe\'s pid is not it', async () => {
     const { world, logLines } = fakeWorld();
     const kill = world.kill;
