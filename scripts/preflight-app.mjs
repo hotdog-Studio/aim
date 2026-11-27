@@ -575,11 +575,11 @@ export async function runApp(deps) {
   }
 
   /**
-   * The restart waits for the killed AIM.exe's own exit, the smoke's `proc.result`: the profile's single-instance lock is a file that process holds open, and its exit is the event that frees it (a start that meets
-   * the lock held ends with exit 0 like a second launch; Jenkins build 24). The process listing is not that event. Measured on the development PC: a killed process that another process still holds a handle to is not
-   * listed, and a file a killed process held open with no sharing is free the moment its exit is seen. On the Windows agent the killed AIM.exe stayed listed for 44.6 s (Jenkins build 26) and for more than 60 s
-   * (build 28, which failed on it) although the supervisor had stopped in about 8.5 s; why it stays listed there is not known, so the listing is read once, at the exit, and printed as information. The rest of the killed
-   * tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
+   * The restart waits for the killed AIM.exe's own exit, the smoke's `proc.result`, and not for its place in the process listing. The profile's single-instance lock is a file that process holds open (a start that meets
+   * the lock held ends with exit 0 like a second launch; Jenkins build 24). Measured on the development PC, a fast one: a killed process that another process still holds a handle to is not listed, and a file a killed
+   * process held open with no sharing was free the moment its exit was seen, five rounds of five; the agent is not measured. On the Windows agent the killed AIM.exe stayed listed for 44.6 s in Jenkins build 26 (the whole tree
+   * took 45.5 s) and for more than 60 s in build 28, which failed on it (there the supervisor's log shows its stop in about 8.5 s); why it stays listed on the agent is not known, so the listing is read once, at the exit,
+   * and printed as information. The rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
    */
   async function waitForKilledShell(proc, tree, killedAt) {
     // The shell is the root of the tree seen before the kill (the check on the ffmpeg of that tree has found it there); listed by pid AND start time, since a pid can be reused.
