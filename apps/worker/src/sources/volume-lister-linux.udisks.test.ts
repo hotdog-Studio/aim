@@ -319,3 +319,54 @@ describe('eject: unmount that one filesystem, never power anything off', () => {
     expect(d.udisksCalls().every((c) => c.args[0] === 'unmount')).toBe(true);
   });
 });
+
+describe('confirm for a card listed unmounted (the desktop may mount it before AIM opens it)', () => {
+  it('says same when the desktop mounted it in between, and the mount then meets AlreadyMounted and opens where the desktop put it, remembering nothing', async () => {
+    const d = desktopOf(unmountedCard());
+    const lister = listerOver(d);
+    const volume = await sdb1(lister);
+    expect(volume.mount).toBe('');
+    d.node('/dev/sdb1').mountpoints = ['/media/alice/CARD'];
+    d.mountAnswer = ALREADY;
+    expect(await lister.confirm(volume.mount, volume)).toBe('same');
+    expect(await lister.mount(volume)).toBe('/media/alice/CARD');
+    await lister.release(volume);
+    expect(d.udisksCalls().map((c) => c.args[0])).toEqual(['mount']);
+  });
+
+  it('says same while it is still not mounted', async () => {
+    const d = desktopOf(unmountedCard());
+    const lister = listerOver(d);
+    const volume = await sdb1(lister);
+    expect(await lister.confirm(volume.mount, volume)).toBe('same');
+  });
+
+  it('says changed when another card is in the node, mounted or not, and when the card is gone', async () => {
+    const d = desktopOf(unmountedCard());
+    const lister = listerOver(d);
+    const volume = await sdb1(lister);
+    d.node('/dev/sdb1').uuid = 'DEAD-BEEF';
+    expect(await lister.confirm(volume.mount, volume)).toBe('changed');
+    d.node('/dev/sdb1').mountpoints = ['/media/alice/CARD'];
+    expect(await lister.confirm(volume.mount, volume)).toBe('changed');
+    d.node('/dev/sdb1').fstype = null;
+    expect(await lister.confirm(volume.mount, volume)).toBe('changed');
+  });
+
+  it('says unknown when lsblk does not answer', async () => {
+    const d = desktopOf(unmountedCard());
+    const lister = listerOver(d);
+    const volume = await sdb1(lister);
+    d.lsblkFails = true;
+    expect(await lister.confirm(volume.mount, volume)).toBe('unknown');
+  });
+
+  it('a card listed mounted is still changed when it is now mounted somewhere else', async () => {
+    const d = desktopOf(unmountedCard());
+    d.node('/dev/sdb1').mountpoints = ['/media/alice/CARD'];
+    const lister = listerOver(d);
+    const volume = await sdb1(lister);
+    d.node('/dev/sdb1').mountpoints = ['/run/media/alice/CARD'];
+    expect(await lister.confirm(volume.mount, volume)).toBe('changed');
+  });
+});

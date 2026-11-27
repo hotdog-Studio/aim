@@ -165,7 +165,11 @@ class LinuxLister implements Required<VolumeLister> {
     return volumes.filter((volume): volume is VolumeInfo => volume !== undefined);
   }
 
-  /** Whether the volume the lister gave is still in its node, mounted where it was: asked before a session is opened on it. */
+  /**
+   * Whether the volume the lister gave is still in its node: asked before a session is opened on it. A volume listed mounted must still be mounted
+   * where it was. A volume listed NOT mounted is the same card whether or not the desktop has mounted it since (its automounter may have, between the
+   * poll and the open): `mount` then meets the desktop's mount and reads the card where it is.
+   */
   async confirm(_mount: string, listed: VolumeInfo): Promise<VolumeStanding> {
     let now: VolumeInfo[];
     try {
@@ -174,7 +178,8 @@ class LinuxLister implements Required<VolumeLister> {
       return 'unknown';
     }
     const same = now.find((volume) => volume.devPath === listed.devPath);
-    return same?.id === listed.id && same?.mount === listed.mount ? 'same' : 'changed';
+    if (same === undefined || same.id !== listed.id) return 'changed';
+    return listed.mount === '' || same.mount === listed.mount ? 'same' : 'changed';
   }
 
   /**
