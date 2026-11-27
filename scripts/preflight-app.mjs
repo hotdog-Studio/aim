@@ -575,7 +575,7 @@ export async function runApp(deps) {
 
   /**
    * The app of the start right after the kill takes the long card again (it is plugged in the folder that app watches), and is killed in its turn while it encodes; `AIM.exe --quit` is launched at once. The single-instance
-   * lock is free the moment the shell is gone, but the old server still holds the config folder's lock, and its files (D2): the quit must answer 0 only once nothing of the killed app
+   * lock is free once Windows has ended the shell (for a few seconds after a kill it may still be refused, and the quit then asks for it again every half second within its 90 s), but the old server still holds the config folder's lock, and its files (D2): the quit must answer 0 only once nothing of the killed app
    * is left, so a listing taken the moment it answers finds no process of the killed tree. Its time is in the log with how long the quit took, which says how long it waited.
    */
   async function quitRightAfterKill(run, proc) {
