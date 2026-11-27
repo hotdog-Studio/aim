@@ -42,11 +42,13 @@ const ERROR_NAME = 'org.freedesktop.UDisks2.Error.';
 /** udisksctl's line when no udisks service answers (no bus, or no daemon); it carries no error name. */
 const NO_DAEMON_TEXT = 'Error connecting to the udisks daemon';
 
-/** The service's own words after the error name, for an answer AIM has no words of its own for. */
+/** The service's own words after the error name (all of the text when it has none), for an answer AIM has no words of its own for. */
 function detailOf(text: string): string {
   const named = text.lastIndexOf(ERROR_NAME);
-  const from = named === -1 ? text : text.slice(text.indexOf(': ', named) + 2);
-  return from.trim().slice(0, 200);
+  if (named === -1) return text.trim().slice(0, 200);
+  const after = text.slice(named + ERROR_NAME.length);
+  const sentence = after.indexOf(': ');
+  return (sentence === -1 ? after : after.slice(sentence + 2)).trim().slice(0, 200);
 }
 
 /** The kind of failure a rejected `udisksctl` call is. */
@@ -57,7 +59,8 @@ function failureOf(error: unknown): UdisksRefusal {
   if (text.includes(`${ERROR_NAME}NotAuthorized`)) return { failure: 'not-allowed', detail: '' };
   if (text.includes(NO_DAEMON_TEXT)) return { failure: 'daemon', detail: '' };
   if (error instanceof SysError && error.kind === 'failed' && text.includes('ENOENT')) return { failure: 'missing', detail: '' };
-  return { failure: 'other', detail: detailOf(text) };
+  // What the program printed, not the runner's own prefix ("udisksctl mount exited with code 1:").
+  return { failure: 'other', detail: detailOf(error instanceof SysError && error.stderr.trim() !== '' ? error.stderr : text) };
 }
 
 /** Mounts `node` read-only. An already mounted node is a success that is not AIM's; never throws. */
@@ -122,6 +125,8 @@ export function unmountRefusal({ failure, detail }: UdisksRefusal): string {
 
 /** What AIM says of a card it mounted but cannot read or find (the desktop mounted it somewhere AIM cannot list). */
 export const CANNOT_READ_MESSAGE = 'AIM mounted this card but cannot read it where the desktop put it. Open the card in your file manager, or eject and plug it in again.';
+/** What a card reads when the desktop mounted it somewhere AIM cannot read, or it was gone when AIM looked (AIM did not mount it, so it does not say so). */
+export const DESKTOP_MOUNT_UNREADABLE_MESSAGE = 'The desktop has mounted this card where AIM cannot read it. Eject the card and plug it in again.';
 /** What an Eject says on Linux when the lister has no way to eject (a lister without `eject`: none ships today). */
 export const EJECT_NOT_POSSIBLE_MESSAGE_LINUX = 'AIM cannot eject this card here. Eject it in your file manager before removing it.';
 /** What an Eject says when two cards answer to one id and neither can be told apart. */

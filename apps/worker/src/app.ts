@@ -561,6 +561,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       onChange: pushState,
     });
     const devices = new DeviceManager({
+      platform,
       // Asked at every poll, so an instance saved in Settings is polled from the next one.
       sources: () => sourceSet.entries(),
       db,

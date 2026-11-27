@@ -13,7 +13,7 @@ import { LSBLK_ARGS_BY_COLUMN, LSBLK_ENV, NEXT_MOUNT_COLUMN, devPathOf, hasMount
 import type { BlockCandidate, MountColumn, Raw } from '../lsblk.ts';
 import { isWithinRoot } from '../root-compare.ts';
 import { MOUNTABLE_FSTYPES } from './block.ts';
-import { CANNOT_READ_MESSAGE, mountRefusal, udisksMount, udisksUnmount, unmountRefusal } from './udisks.ts';
+import { CANNOT_READ_MESSAGE, DESKTOP_MOUNT_UNREADABLE_MESSAGE, mountRefusal, udisksMount, udisksUnmount, unmountRefusal } from './udisks.ts';
 import type { VolumeInfo, VolumeLister, VolumeStanding } from './volume-lister.ts';
 
 /** lsblk reads sysfs and the udev database: milliseconds, unless the system is wedged (the block source's bound). */
@@ -196,7 +196,7 @@ class LinuxLister implements Required<VolumeLister> {
     const mount = await this.mountedAt(node);
     if (mount === undefined) {
       if (outcome.made) await this.undo(node);
-      throw new Error(CANNOT_READ_MESSAGE);
+      throw new Error(outcome.made ? CANNOT_READ_MESSAGE : DESKTOP_MOUNT_UNREADABLE_MESSAGE);
     }
     return mount;
   }

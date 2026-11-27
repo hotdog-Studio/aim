@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { SourceRunner } from '@aim/core/plugins';
 import { SysError } from '../sys.ts';
-import { CANNOT_READ_MESSAGE, mountRefusal, unmountRefusal } from './udisks.ts';
+import { CANNOT_READ_MESSAGE, DESKTOP_MOUNT_UNREADABLE_MESSAGE, mountRefusal, unmountRefusal } from './udisks.ts';
 import { linuxLister } from './volume-lister-linux.ts';
 import type { VolumeInfo } from './volume-lister.ts';
 
@@ -172,6 +172,19 @@ describe('mount: the desktop mounts it read-only and AIM reads where it is', () 
     d.lsblkFailsAfterMount = true;
     await expect(lister.mount(volume)).rejects.toThrow(CANNOT_READ_MESSAGE);
     expect(d.udisksCalls().map((c) => c.args[0])).toEqual(['mount', 'unmount']);
+  });
+
+  it('a mount the desktop made that is then unreadable or gone is refused in words that do not say AIM mounted it, and nothing is unmounted', async () => {
+    const d = desktopOf(unmountedCard());
+    const lister = listerOver(d, (dir) => dir !== '/media/alice/CARD');
+    const volume = await sdb1(lister);
+    d.mountAnswer = ALREADY;
+    d.node('/dev/sdb1').mountpoints = ['/media/alice/CARD'];
+    await expect(lister.mount(volume)).rejects.toThrow(DESKTOP_MOUNT_UNREADABLE_MESSAGE);
+    d.node('/dev/sdb1').mountpoints = [null];
+    await expect(lister.mount(volume)).rejects.toThrow(DESKTOP_MOUNT_UNREADABLE_MESSAGE);
+    expect(DESKTOP_MOUNT_UNREADABLE_MESSAGE).not.toMatch(/AIM mounted|windows/i);
+    expect(d.udisksCalls().map((c) => c.args[0])).toEqual(['mount', 'mount']);
   });
 
   it('uses the listed mount when the desktop had already mounted it, and does not count it as AIM\'s: release unmounts nothing', async () => {

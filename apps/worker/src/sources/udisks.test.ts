@@ -1,7 +1,7 @@
 import type { SourceRunner } from '@aim/core/plugins';
 import { SysError } from '../sys.ts';
 import { mountArgs, mountRefusal, unmountArgs, unmountRefusal, udisksMount, udisksUnmount } from './udisks.ts';
-import type { UdisksFailure } from './udisks.ts';
+import type { UdisksFailure, UdisksRefusal } from './udisks.ts';
 
 /**
  * The `udisksctl` answers the source turns into outcomes. CAPTURED: the one answer the lane image (udisks2 2.9.4-4+deb12u2, no system bus)
@@ -139,5 +139,25 @@ describe('the words a user reads', () => {
     expect(unmountRefusal({ failure: 'timeout', detail: '' })).toBe("The desktop's disk service did not answer in time. Try again in a moment.");
     expect(mountRefusal({ failure: 'other', detail: 'wrong fs type' })).toBe("The desktop's disk service could not mount this card: wrong fs type");
     expect(unmountRefusal({ failure: 'other', detail: 'wrong fs type' })).toBe("The desktop's disk service could not eject this card: wrong fs type");
+  });
+});
+
+describe('the words of an answer udisks has no name for', () => {
+  it('keeps the first character of a text with no error name, and none of the runner\'s own prefix', async () => {
+    const error = new SysError('udisksctl', ['mount'], 1, 'Error looking up object for device /dev/sdb1');
+    expect(error.message).toContain('exited with code 1');
+    const outcome = await udisksMount(runnerGiving(error).run, '/dev/sdb1');
+    expect(outcome).toEqual({ ok: false, failure: 'other', detail: 'Error looking up object for device /dev/sdb1' });
+    expect(mountRefusal(outcome as UdisksRefusal)).toBe("The desktop's disk service could not mount this card: Error looking up object for device /dev/sdb1");
+  });
+
+  it('keeps what follows an error name that has no sentence after it', async () => {
+    const outcome = await udisksUnmount(runnerGiving(exited('Error unmounting /dev/sdb1: GDBus.Error:org.freedesktop.UDisks2.Error.Failed')).run, '/dev/sdb1');
+    expect(outcome).toEqual({ ok: false, failure: 'other', detail: 'Failed' });
+  });
+
+  it('takes the sentence after the error name, as before, and a plain Error\'s message whole', async () => {
+    expect(await udisksMount(runnerGiving(exited(WRITTEN.failed)).run, '/dev/sdb1')).toMatchObject({ detail: 'Error mounting system-managed device /dev/sdb1: wrong fs type' });
+    expect(await udisksMount(runnerGiving(new Error('boom')).run, '/dev/sdb1')).toMatchObject({ failure: 'other', detail: 'boom' });
   });
 });

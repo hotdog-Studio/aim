@@ -129,7 +129,7 @@ export function defaultSourceInstances(platform: Platform = 'linux', desktop = f
 
 /**
  * The general settings a NEW install starts with where the platform decides (Task 192, D71): on Windows nothing ejects a card by
- * itself, so "Unmount when done" is off; so it is on a Linux desktop (`AIM_DESKTOP=1`, Task 236): the desktop mounted the card and the user may be looking at
+ * itself, so "Unmount when done" is off; so it is off on a Linux desktop (`AIM_DESKTOP=1`, Task 236): the desktop mounted the card and the user may be looking at
  * it. Linux without desktop mode and macOS change nothing (an empty object), so a Linux seed is the document it always was.
  * Applied under the env seed (an `AIM_UNMOUNT_WHEN_DONE` still wins) by `SettingsStore.seed` only.
  */

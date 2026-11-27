@@ -1,6 +1,7 @@
 import type { Db, VolumeRow } from '@aim/core/db';
 import type { DeviceState, DeviceView, JobStatus } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
+import type { Platform } from '@aim/core/platform';
 import { CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE, EJECT_IN_USE_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, EjectResult, Source, SourceSession } from '@aim/core/plugins';
 import { parseRules, resolveSettings } from '@aim/core/rules';
@@ -54,6 +55,8 @@ export interface Device {
 }
 
 export interface DeviceManagerDeps {
+  /** The platform the worker runs on: only the words of a failed eject depend on it (Linux words on `linux`). Absent: the Windows sentences, as they always were. */
+  platform?: Platform;
   /** Bare sources (named for their kind, with the capabilities they declare, else none) or entries; a function is asked at every poll, so instances can come and go. */
   sources: SourceList | (() => SourceList);
   db: Db;
@@ -133,6 +136,10 @@ export const UNMOUNTING_MESSAGE = 'Unmount in progress';
  */
 export const EJECT_STALL_HOLD_MS = 2 * EJECT_DEADLINE_MS;
 
+/** The same on a Linux worker (`DeviceManagerDeps.platform`): the desktop's disk service may still be at it. */
+export const EJECT_TIMEOUT_MESSAGE_LINUX = "The desktop's disk service did not finish ejecting this card in time. Try again in a moment.";
+/** What a Linux worker's card reads when the source threw from its eject (a lister of the Linux card reader never does): not ejected, and what to do. */
+export const EJECT_FAILED_MESSAGE_LINUX = 'AIM could not eject this card. Eject it in your file manager before removing it.';
 /** What the card reads after an eject that did not answer in `EJECT_DEADLINE_MS`: Windows may still be at it, which is not the same as "in use". */
 export const EJECT_TIMEOUT_MESSAGE = 'Windows did not finish ejecting this card in time. Try again in a moment.';
 
@@ -812,6 +819,13 @@ export class DeviceManager {
     }
   }
 
+  /** What a card reads when its source's eject threw or ran past the deadline: Linux words on a Linux worker, the Windows sentences everywhere else. */
+  private ejectFailureMessage(error: unknown): string {
+    const timedOut = error instanceof EjectDeadline;
+    if (this.deps.platform === 'linux') return timedOut ? EJECT_TIMEOUT_MESSAGE_LINUX : EJECT_FAILED_MESSAGE_LINUX;
+    return timedOut ? EJECT_TIMEOUT_MESSAGE : EJECT_IN_USE_MESSAGE;
+  }
+
   /**
    * Asks the card's source to eject it, once its session is closed; the caller has set `ejecting`, and this clears it in the turn the
    * answer comes back in. A source without `eject` is `unsupported`; so is one that says so. A throw, and an answer later than
@@ -831,7 +845,7 @@ export class DeviceManager {
       result = await this.ejectWithin(source, device.info.id);
     } catch (e) {
       this.log('warn', `eject of ${device.info.id} failed: ${messageOf(e)}`);
-      result = { ejected: false, reason: 'in_use', message: e instanceof EjectDeadline ? EJECT_TIMEOUT_MESSAGE : EJECT_IN_USE_MESSAGE };
+      result = { ejected: false, reason: 'in_use', message: this.ejectFailureMessage(e) };
     }
     device.ejecting = false;
     if (!this.sessions.isConnected(device)) return { kind: 'gone' };
