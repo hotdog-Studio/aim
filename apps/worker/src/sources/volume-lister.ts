@@ -33,6 +33,8 @@ export interface VolumeInfo {
   removable: boolean;
   bus?: string;
   hasMedia: boolean;
+  /** Linux: present, not mounted, and of a filesystem the lister can ask the desktop to mount read-only (`LinuxLister.mount`). Absent: nothing to mount, or already mounted. */
+  mountable?: true;
 }
 
 /** Whether the listed volume is still the one in its slot: `unknown` when the platform did not answer in time. */
@@ -48,6 +50,13 @@ export interface VolumeLister {
   eject?(mount: string, listed?: VolumeInfo): Promise<EjectResult>;
   /** Whether the volume at `mount` is still `listed`, asked before a session is opened on it. */
   confirm?(mount: string, listed: VolumeInfo): Promise<VolumeStanding>;
+  /**
+   * Makes `volume` (listed with an empty `mount`) readable and answers the folder to read it in. Rejects, with plain words for a user, when it
+   * cannot. Absent on a lister whose volumes the platform mounts by itself (Windows).
+   */
+  mount?(volume: VolumeInfo): Promise<string>;
+  /** Called when the session opened on `volume` closes: undoes what `mount` did for it, and only that. Never rejects. */
+  release?(volume: VolumeInfo): Promise<void>;
 }
 
 /** The part of the device helper the lister uses (`WinHelper` is one; tests pass a stand-in). */

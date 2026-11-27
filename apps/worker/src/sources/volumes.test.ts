@@ -521,12 +521,172 @@ describe('a Linux volume lister under the same source (the device node is the ke
   it('answers an eject as the source does where its lister cannot eject: refused, in use, never unsupported', async () => {
     const s = linuxSource(() => [linuxVolume()]);
     await s.poll();
-    expect(await s.eject('6A4B-1F2E')).toEqual({ ejected: false, reason: 'in_use', message: EJECT_NO_HELPER_MESSAGE });
+    expect(await s.eject('6A4B-1F2E')).toEqual({ ejected: false, reason: 'in_use', message: 'AIM cannot eject this card here. Eject it in your file manager before removing it.' });
   });
 
   it('refuses to eject one of two volumes with the same id (neither can be told apart)', async () => {
     const s = linuxSource(() => [linuxVolume(), linuxVolume({ devPath: '/dev/sdc1', mount: '/media/alice/CARD_' })]);
     await s.poll();
-    expect(await s.eject('6A4B-1F2E')).toEqual({ ejected: false, reason: 'in_use', message: EJECT_UNKNOWN_CARD_MESSAGE });
+    expect(await s.eject('6A4B-1F2E')).toEqual({ ejected: false, reason: 'in_use', message: 'AIM no longer lists this card. Eject it in your file manager before removing it.' });
+  });
+});
+
+describe('a Linux card that is present and not mounted (Task 236)', () => {
+  const unmounted = (extra: Partial<VolumeInfo> = {}): VolumeInfo => ({
+    id: '6A4B-1F2E',
+    devPath: '/dev/sdb1',
+    mount: '',
+    label: 'CARD',
+    fstype: 'exfat',
+    size: 31_913_934_848,
+    removable: true,
+    bus: 'usb',
+    hasMedia: true,
+    mountable: true,
+    ...extra,
+  });
+
+  interface Calls {
+    mounted: VolumeInfo[];
+    released: VolumeInfo[];
+  }
+
+  /** A source over a Linux lister that can mount: `mounts` is what mounting gives (a folder, or the error to reject with). */
+  function mountingSource(volumes: () => VolumeInfo[], mounts: () => string | Error): { s: VolumesSource; calls: Calls } {
+    const calls: Calls = { mounted: [], released: [] };
+    const lister: VolumeLister = {
+      list: async () => volumes(),
+      confirm: async () => 'same',
+      mount: async (volume) => {
+        calls.mounted.push(volume);
+        const answer = mounts();
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+      release: async (volume) => {
+        calls.released.push(volume);
+      },
+    };
+    return { s: new VolumesSource({ lister, instance: 'volumes', ownRoots: () => roots, log: (line) => log.push(line), platform: 'linux' }), calls };
+  }
+
+  it('is offered, keyed by its device node, as a mounted one is', async () => {
+    const { s } = mountingSource(() => [unmounted()], () => '/x');
+    expect(await s.poll()).toEqual([
+      { id: '6A4B-1F2E', sourceKind: 'volumes', sourceInstance: 'volumes', devPath: '/dev/sdb1', label: 'CARD', model: 'USB drive', fstype: 'exfat', size: 31_913_934_848 },
+    ]);
+  });
+
+  it('is not offered when its filesystem is not one the lister can mount (it is carried, not mountable)', async () => {
+    const { s } = mountingSource(() => [unmounted({ mountable: undefined, fstype: 'ext4' })], () => '/x');
+    expect(await s.poll()).toEqual([]);
+    expect(log).toEqual([]);
+  });
+
+  it('is mounted at open, and the session reads where the mount landed', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'aim-volumes-'));
+    try {
+      await writeFile(path.join(dir, 'a.txt'), 'a');
+      const { s, calls } = mountingSource(() => [unmounted()], () => dir);
+      const [dev] = await s.poll();
+      const session = await s.open(dev!);
+      expect(session.root).toBe(dir);
+      expect(calls.mounted.map((v) => v.devPath)).toEqual(['/dev/sdb1']);
+      expect(calls.released).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('closing the session releases the volume once, however many times it is closed', async () => {
+    const { s, calls } = mountingSource(() => [unmounted()], () => '/run/media/alice/CARD');
+    const [dev] = await s.poll();
+    const session = await s.open(dev!);
+    await session.close();
+    await session.close();
+    expect(calls.released.map((v) => v.devPath)).toEqual(['/dev/sdb1']);
+  });
+
+  it('a card the desktop mounted is opened where it is: nothing is mounted, and the close still tells the lister', async () => {
+    const mountedVolume = unmounted({ mount: '/media/alice/CARD', mountable: undefined });
+    const { s, calls } = mountingSource(() => [mountedVolume], () => new Error('must not mount'));
+    const [dev] = await s.poll();
+    const session = await s.open(dev!);
+    expect(session.root).toBe('/media/alice/CARD');
+    await session.close();
+    expect(calls.mounted).toEqual([]);
+    expect(calls.released).toHaveLength(1);
+  });
+
+  it('a mount that is refused fails the open with the lister\'s words, and nothing is left to release', async () => {
+    const { s, calls } = mountingSource(() => [unmounted()], () => new Error('The desktop did not allow AIM to mount this card.'));
+    const [dev] = await s.poll();
+    await expect(s.open(dev!)).rejects.toThrow('The desktop did not allow AIM to mount this card.');
+    expect(calls.released).toEqual([]);
+  });
+
+  it('a card swapped in the slot is refused before anything is mounted', async () => {
+    const calls: string[] = [];
+    const lister: VolumeLister = {
+      list: async () => [unmounted()],
+      confirm: async () => 'changed',
+      mount: async () => {
+        calls.push('mount');
+        return '/x';
+      },
+    };
+    const s = new VolumesSource({ lister, instance: 'volumes', ownRoots: () => [], log: () => {}, platform: 'linux' });
+    const [dev] = await s.poll();
+    await expect(s.open(dev!)).rejects.toThrow('has changed');
+    expect(calls).toEqual([]);
+  });
+
+  it('a lister that cannot mount refuses to open a card that is not mounted, saying so', async () => {
+    const lister: VolumeLister = { list: async () => [unmounted()] };
+    const s = new VolumesSource({ lister, instance: 'volumes', ownRoots: () => [], log: () => {}, platform: 'linux' });
+    const [dev] = await s.poll();
+    await expect(s.open(dev!)).rejects.toThrow('is no longer mounted');
+  });
+
+  it('keeps no volume out for an own root while it is not mounted (it has no mount point to hold a folder)', async () => {
+    roots = [{ path: '/media/alice/CARD/photos', why: 'the destination of "Archive"' }];
+    const { s } = mountingSource(() => [unmounted()], () => '/x');
+    expect(await s.poll()).toHaveLength(1);
+  });
+
+  it('two cards of a two-slot reader are opened and closed independently', async () => {
+    const one = unmounted();
+    const two = unmounted({ id: '2C9D-7E41', devPath: '/dev/sdc1', label: 'SLOT2' });
+    const { s, calls } = mountingSource(() => [one, two], () => '/x');
+    const [a, b] = await s.poll();
+    const first = await s.open(a!);
+    const second = await s.open(b!);
+    await first.close();
+    expect(calls.released.map((v) => v.devPath)).toEqual(['/dev/sdb1']);
+    await second.close();
+    expect(calls.released.map((v) => v.devPath)).toEqual(['/dev/sdb1', '/dev/sdc1']);
+  });
+
+  it('answers an eject of two cards that share an id in Linux words, naming no Windows', async () => {
+    const { s } = mountingSource(() => [unmounted(), unmounted({ devPath: '/dev/sdc1' })], () => '/x');
+    await s.poll();
+    const result = await s.eject('6A4B-1F2E');
+    expect(result).toEqual({ ejected: false, reason: 'in_use', message: 'AIM no longer lists this card. Eject it in your file manager before removing it.' });
+  });
+
+  it('passes the lister\'s eject through, with the node of the card and the volume it listed', async () => {
+    const asked: Array<[string, VolumeInfo | undefined]> = [];
+    const lister: VolumeLister = {
+      list: async () => [unmounted()],
+      eject: async (mount, was) => {
+        asked.push([mount, was]);
+        return { ejected: true };
+      },
+    };
+    const s = new VolumesSource({ lister, instance: 'volumes', ownRoots: () => [], log: () => {}, platform: 'linux' });
+    await s.poll();
+    expect(await s.eject('6A4B-1F2E')).toEqual({ ejected: true });
+    expect(asked[0]?.[1]?.devPath).toBe('/dev/sdb1');
+    expect(await s.poll()).toHaveLength(1);
   });
 });

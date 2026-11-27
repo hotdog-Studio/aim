@@ -178,7 +178,7 @@ describe('the Linux volume lister: what it offers', () => {
   it('a card present but not mounted is carried with its device node and id and an empty mount; a partition with no filesystem is not carried', async () => {
     const volumes = await listed('desktop-unmounted.json');
     expect(volumes).toEqual([
-      { id: '6A4B-1F2E', devPath: '/dev/sdb1', mount: '', label: 'CARD', fstype: 'exfat', size: 31913934848, removable: true, bus: 'usb', hasMedia: true },
+      { id: '6A4B-1F2E', devPath: '/dev/sdb1', mount: '', label: 'CARD', fstype: 'exfat', size: 31913934848, removable: true, bus: 'usb', hasMedia: true, mountable: true },
       { id: '3333-CCCC', devPath: '/dev/sdc1', mount: '/media/alice/MOUNTED', label: 'MOUNTED', fstype: 'vfat', size: 536870912, removable: true, bus: 'usb', hasMedia: true },
     ]);
   });
@@ -241,8 +241,9 @@ describe('the Linux volume lister: the identity is the block source\'s', () => {
 describe('the Linux volume lister: confirm and eject', () => {
   const card = (volumes: VolumeInfo[]): VolumeInfo => volumes[0]!;
 
-  it('has no eject of its own yet', () => {
-    expect(setup(fixture('desktop-two-slot-reader.json')).lister.eject).toBeUndefined();
+  it('mounts, releases and ejects through the disk service (udisks.test.ts and volume-lister-linux.udisks.test.ts)', () => {
+    const { lister } = setup(fixture('desktop-two-slot-reader.json'));
+    expect([typeof lister.mount, typeof lister.release, typeof lister.eject]).toEqual(['function', 'function', 'function']);
   });
 
   it('says same while the node holds the same card at the same mount', async () => {

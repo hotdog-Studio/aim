@@ -10,6 +10,7 @@ import type { DeviceInfo, EjectResult, Source, SourceCapabilities, SourceSession
 import { volumeIdFor } from '../lsblk.ts';
 import { isWithinRoot } from '../root-compare.ts';
 import { DirSession } from './dir-session.ts';
+import { EJECT_NOT_POSSIBLE_MESSAGE_LINUX, EJECT_UNKNOWN_CARD_MESSAGE_LINUX } from './udisks.ts';
 import { EJECT_NO_HELPER_MESSAGE, EJECT_UNKNOWN_CARD_MESSAGE } from './volume-lister-win.ts';
 import { listerFor } from './volume-lister.ts';
 import type { VolumeInfo, VolumeLister, VolumeListerDeps } from './volume-lister.ts';
@@ -101,19 +102,21 @@ export class VolumesSource implements Source {
     const devices: DeviceInfo[] = [];
     for (const volume of volumes) {
       const { mount } = volume;
-      // Present and not mounted (a Linux node nobody has mounted): not offered, and not said; the card is not there to read yet.
-      if (mount === '' || !isCardVolume(volume)) continue;
+      // Present and not mounted: a Linux card AIM can mount at `open` is offered; any other (a filesystem it does not mount) is not, and is not said.
+      const unmounted = mount === '';
+      if ((unmounted && volume.mountable !== true) || !isCardVolume(volume)) continue;
+      const key = keyOf(volume);
       const id = volumeIdOf(volume);
       if (id === undefined) {
-        this.say(`${mount}|noid`, `volumes: ${mount} has neither a serial nor a size; it is not offered as a card`);
+        this.say(`${key}|noid`, `volumes: ${key} has neither a serial nor a size; it is not offered as a card`);
         continue;
       }
-      const why = own.find((root) => isWithinRoot(root.path, mount, platform))?.why;
+      // A card that is not mounted holds no folder of AIM's yet; once it is mounted the next poll judges it by its mount point.
+      const why = unmounted ? undefined : own.find((root) => isWithinRoot(root.path, mount, platform))?.why;
       if (why !== undefined) {
         this.say(`${mount}|${id}`, `volumes: ${mount} is not offered as a card: it holds ${why}`);
         continue;
       }
-      const key = keyOf(volume);
       listed.set(key, { id, volume });
       devices.push({
         id,
@@ -133,19 +136,26 @@ export class VolumesSource implements Source {
   async open(dev: DeviceInfo): Promise<SourceSession> {
     const known = dev.devPath === undefined ? undefined : this.listed.get(dev.devPath);
     if (known?.id !== dev.id) throw new Error(`Card ${dev.id} is no longer listed`);
+    const { volume } = known;
     // A card swapped in the slot since the poll is another card: its files would be recorded under this one's id.
-    if ((await this.deps.lister.confirm?.(known.volume.mount, known.volume)) === 'changed') {
-      throw new Error(`The card in ${known.volume.mount} has changed since it was listed`);
+    if ((await this.deps.lister.confirm?.(volume.mount, volume)) === 'changed') {
+      throw new Error(`The card in ${keyOf(volume)} has changed since it was listed`);
     }
-    return new DirSession(dev.id, known.volume.mount, async () => {});
+    // A card nobody has mounted is mounted now, read-only, by the lister; it rejects with plain words when it cannot, and then there is no session.
+    const root = volume.mount === '' ? await this.deps.lister.mount?.(volume) : volume.mount;
+    if (root === undefined) throw new Error(`Card ${dev.id} is no longer mounted`);
+    // Closing undoes what the lister did for this card, and only that: a mount the desktop made stays.
+    return new DirSession(dev.id, root, async () => {
+      await this.deps.lister.release?.(volume);
+    });
   }
 
   async eject(id: string): Promise<EjectResult> {
     const matches = [...this.listed.values()].filter((entry) => entry.id === id);
     // Two volumes with one id are held as duplicates by the device manager; which one to eject cannot be told, so neither is.
-    if (matches.length !== 1) return refused(EJECT_UNKNOWN_CARD_MESSAGE);
+    if (matches.length !== 1) return refused(this.deps.platform === 'linux' ? EJECT_UNKNOWN_CARD_MESSAGE_LINUX : EJECT_UNKNOWN_CARD_MESSAGE);
     const { volume } = matches[0]!;
-    if (this.deps.lister.eject === undefined) return refused(EJECT_NO_HELPER_MESSAGE);
+    if (this.deps.lister.eject === undefined) return refused(this.deps.platform === 'linux' ? EJECT_NOT_POSSIBLE_MESSAGE_LINUX : EJECT_NO_HELPER_MESSAGE);
     const result = await this.deps.lister.eject(volume.mount, volume);
     if (result.ejected) this.listed.delete(keyOf(volume));
     return result;
