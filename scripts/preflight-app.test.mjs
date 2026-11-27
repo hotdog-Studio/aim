@@ -1199,6 +1199,49 @@ describe('a program that could not be started', () => {
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.includes('FAILED at'));
     assert.ok(failed.includes('observed {"code":0,"signal":null}; the app\'s output of this launch holds no line from Chromium\'s single-instance code (process_singleton)'), failed);
+    assert.ok(failed.includes('its smoke-mode lines: none printed'), failed);
+  });
+
+  it('quotes the smoke-mode lines of that launch too, so the shell\'s own "the single-instance lock was refused" shows', async () => {
+    const refused = 'aim smoke: the single-instance lock was refused (another AIM runs, or one that is ending still holds the profile); this launch ends with exit 0';
+    const { world, logLines } = endsAtOnce(`aim smoke: AIM_DESKTOP_SMOKE is set\n${refused}\n`);
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.ok(failed.includes(`its smoke-mode lines: 2 printed: "aim smoke: AIM_DESKTOP_SMOKE is set", ${JSON.stringify(refused)}`), failed);
+  });
+
+  it('says the output could not be read, and not that it held nothing, when reading it fails after the start', async () => {
+    const { world, logLines } = endsAtOnce('');
+    let reads = 0;
+    world.appOutput = () => (++reads === 1 ? Promise.resolve('older\n') : Promise.reject(new Error('EBUSY')));
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.ok(failed.includes('observed {"code":0,"signal":null}; the app\'s output of this launch could not be read'), failed);
+    assert.ok(!failed.includes('holds no line'), failed);
+  });
+
+  it('says the output could not be read when the file is shorter than where this launch began (it was replaced), and when the first read failed', async () => {
+    const shorter = endsAtOnce('');
+    let reads = 0;
+    shorter.world.appOutput = () => Promise.resolve(++reads === 1 ? 'a long earlier output\n' : 'x');
+    assert.equal(await runApp(shorter.world), 1);
+    assert.ok(shorter.logLines.find((l) => l.includes('FAILED at')).includes("the app's output of this launch could not be read"));
+    const first = endsAtOnce('');
+    reads = 0;
+    first.world.appOutput = () => (++reads === 1 ? Promise.reject(new Error('EBUSY')) : Promise.resolve(`earlier\n${REFUSED_LOCK_LINE}\n`));
+    assert.equal(await runApp(first.world), 1);
+    const failed = first.logLines.find((l) => l.includes('FAILED at'));
+    assert.ok(failed.includes("the app's output of this launch could not be read"), failed);
+    assert.ok(!failed.includes('process_singleton_win'), 'the earlier launches are not passed off as this one');
+  });
+
+  it('quotes at most five of the lines, and counts the rest', async () => {
+    const lines = Array.from({ length: 7 }, (_, i) => `[1:1/1:ERROR:chrome\\browser\\process_singleton_win.cc:${100 + i}] line ${i}`);
+    const { world, logLines } = endsAtOnce(`${lines.join('\n')}\n`);
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.ok(failed.includes('holds 7 lines from Chromium\'s single-instance code (process_singleton): '), failed);
+    assert.ok(failed.includes('line 4"') && !failed.includes('line 5"') && failed.includes(' and 2 more'), failed);
   });
 });
 
@@ -1207,8 +1250,9 @@ describe('singletonWordsOf: what a start that ended says of Chromium\'s single-i
     assert.equal(singletonWordsOf(`x\n${REFUSED_LOCK_LINE}\r\n[1:1/1:ERROR:chrome\\browser\\process_singleton_win.cc:99] second\n`), `holds 2 lines from Chromium's single-instance code (process_singleton): ${JSON.stringify(REFUSED_LOCK_LINE)}, "[1:1/1:ERROR:chrome\\\\browser\\\\process_singleton_win.cc:99] second"`);
   });
 
-  it('says none for an empty output', () => {
+  it('says none for an empty output, and that it could not be read for no output at all', () => {
     assert.equal(singletonWordsOf(''), "holds no line from Chromium's single-instance code (process_singleton)");
+    assert.equal(singletonWordsOf(undefined), 'could not be read');
   });
 });
 

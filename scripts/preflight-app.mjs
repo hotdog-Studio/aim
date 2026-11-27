@@ -260,9 +260,29 @@ function waitedSaid(output) {
  * profile's lock held (another AIM runs, or one that is still ending) ends with exit 0 like a second launch, and these lines are the only sign in its output of which of the two it was.
  */
 export function singletonWordsOf(text) {
+  if (text === undefined) return 'could not be read';
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.includes('process_singleton'));
   if (lines.length === 0) return "holds no line from Chromium's single-instance code (process_singleton)";
-  return `holds ${lines.length} ${lines.length === 1 ? 'line' : 'lines'} from Chromium's single-instance code (process_singleton): ${lines.map((line) => json(line)).join(', ')}`;
+  return `holds ${lines.length} ${lines.length === 1 ? 'line' : 'lines'} from Chromium's single-instance code (process_singleton): ${quotedLines(lines)}`;
+}
+
+/** At most five of the lines, each quoted, and how many more there were (the file's other quotes are bounded too). */
+const QUOTED_LINES = 5;
+function quotedLines(lines) {
+  const shown = lines.slice(0, QUOTED_LINES).map((line) => json(line)).join(', ');
+  return lines.length > QUOTED_LINES ? `${shown} and ${lines.length - QUOTED_LINES} more` : shown;
+}
+
+/**
+ * Everything a start that ended while starting printed, for the failure's sentence: what Chromium's single-instance code said (`singletonWordsOf`) and the launch's own smoke-mode lines, which hold the
+ * shell's "the single-instance lock was refused" even when Chromium printed nothing. `text` is undefined when the output could not be read.
+ */
+export function launchOutputWords(text) {
+  const single = `the app's output of this launch ${singletonWordsOf(text)}`;
+  if (text === undefined) return single;
+  const smoke = splitSmokeOutput(text).smokeLines;
+  const said = smoke.length === 0 ? 'none printed' : `${smoke.length} printed: ${quotedLines(smoke)}`;
+  return `${single}; its smoke-mode lines: ${said}`;
 }
 
 /** What the shell's file said when a stage was not reached, for a message. */
@@ -389,7 +409,7 @@ export async function runApp(deps) {
     d.log(`preflight:app: ${step}: start`);
     run.logFrom = await d.logSize(run);
     // The output file keeps every launch of the run: where this one begins is what its own lines are read from.
-    const outputFrom = (await outputSince(run, 0)).length;
+    const outputFrom = (await outputSince(run, 0))?.length;
     const proc = d.start(run);
     open.add(proc);
     let last;
@@ -412,17 +432,18 @@ export async function runApp(deps) {
     // A start that did not get to its stage says where the app thinks its folders are before it fails: the file may already hold them, and it is the one line a failure like this loses.
     if ((proc.result !== undefined || !reached) && last?.app !== undefined) d.log(foldersLine(last));
     if (proc.result !== undefined) {
-      throw new Error(`${step}: the app ended while starting: expected it to run, observed ${resultOf(proc.result)}; the app's output of this launch ${singletonWordsOf(await outputSince(run, outputFrom))}`);
+      throw new Error(`${step}: the app ended while starting: expected it to run, observed ${resultOf(proc.result)}; ${launchOutputWords(outputFrom === undefined ? undefined : await outputSince(run, outputFrom))}`);
     }
     check(reached, `${step}: expected the shell's file to reach the stage within ${seconds(limitMs)}, observed ${stageOf(last)}`);
     return { proc, report: last };
   }
-  /** The app's output from `from` on; empty when it cannot be read (a failure's words never fail for that). */
+  /** The app's output from `from` on; undefined when it cannot be read, or is shorter than `from` (the file was replaced): a failure's words never fail for that, and never say it held nothing. */
   async function outputSince(run, from) {
     try {
-      return (await d.appOutput(run)).slice(from);
+      const text = await d.appOutput(run);
+      return text.length < from ? undefined : text.slice(from);
     } catch {
-      return '';
+      return undefined;
     }
   }
   const checkedOrFailed = (report) => report.stage === 'checked' || report.errors.length > 0;
