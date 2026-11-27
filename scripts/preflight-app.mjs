@@ -249,6 +249,12 @@ export const resultOf = (result) => (result?.startFailure === undefined ? json(r
 /** What a launch printed, for a message (the quit of an app prints nothing). */
 export const printedOf = (launch) => (launch.output ? `, and printed ${json(launch.output)}` : '');
 
+/** What a start right after a kill's output says of its wait for the previous run, for the kill run's summary line. */
+function waitedSaid(output) {
+  const ms = waitedMsOf(output);
+  return ms === undefined ? 'had no previous run to wait for' : `waited ${ms} ms for the previous run to finish stopping`;
+}
+
 /**
  * What the output of a start that ended while starting says of Chromium's single-instance code (`process_singleton`): every line from it, or that there was none. A start that finds the
  * profile's lock held (another AIM runs, or one that is still ending) ends with exit 0 like a second launch, and these lines are the only sign in its output of which of the two it was.
@@ -523,15 +529,11 @@ export async function runApp(deps) {
     // The old tree is watched while the app starts again: when it was seen gone is what says whether the new start could have found it stopping.
     const oldGone = goneWithin(tree, LIMITS.killGoneMs).then((left) => ({ left, at: d.now() }));
     oldGone.catch(() => undefined);
-    // Windows ends a killed process asynchronously and keeps its files open last, so for a few seconds the killed AIM.exe is still listed and still holds the profile's lock file: Chromium then
-    // refuses the lock to a new start, which ends with exit 0 like a second launch (Jenkins build 24, about 5 s after the kill). The start therefore waits for that one process, known by its pid
-    // AND its start time (a pid can be reused); the rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
-    const main = tree.find((p) => p.pid === proc.pid);
-    check(main !== undefined, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to be among the processes seen before the kill, observed ${describeAll(tree)}`);
-    const mainLeft = await goneWithin([main], LIMITS.killGoneMs);
-    check(mainLeft.length === 0, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to be gone ${seconds(LIMITS.killGoneMs)} after the kill, observed it still listed (Windows had not ended it: a new start cannot take the profile's single-instance lock before)`);
-    d.log(`preflight:app: kill run: the killed AIM.exe (pid ${proc.pid}) was gone ${d.now() - killedAt} ms after the kill`);
-    const startedAfter = d.now() - killedAt;
+    await waitForKilledShell(proc, tree, killedAt);
+    // Whether the old tree is still alive as the restart begins decides whether the restart has a previous run to wait for (see previousRunProblems).
+    const aliveAtStart = survivors(tree, await listed()).length > 0;
+    const beganAt = d.now();
+    const startedAfter = beganAt - killedAt;
     // This start sees no card: the long card is still plugged in the folder the old run held, and an app that found it would import it again, which is not what is being proved.
     const restart = { ...run, fakeDir: run.noDevicesDir };
     const next = await startAndWait(restart, 'start right after the kill', checkedOrFailed, LIMITS.afterKillStartMs);
@@ -543,11 +545,25 @@ export async function runApp(deps) {
     const said = killedShellProblems(await d.readLog(run, killFrom));
     later('kill run: the stop in the log', said);
     const output = (await d.appOutput(run)).slice(outputFrom);
-    demand('start right after the kill: the wait for the previous run', previousRunProblems(output, { killToStartMs: startedAfter, killToGoneMs: gone.at - killedAt }));
+    if (!aliveAtStart) d.log(`preflight:app: kill run: the previous run had stopped ${Math.max(0, beganAt - gone.at)} ms before the restart began: there was nothing to wait for`);
+    demand('start right after the kill: the wait for the previous run', previousRunProblems(output, { killToStartMs: startedAfter, killToGoneMs: gone.at - killedAt, oldTreeAliveAtStart: aliveAtStart }));
     demand('start right after the kill: the shell\'s file', loadedAppProblems(next.report, run.expect));
-    d.log(`preflight:app: kill run: the shell was killed with an encode running: all ${tree.length} processes gone after ${took} s${said.length === 0 ? ', and the log says the parent was gone and the stop was orderly' : '; the log does NOT show the orderly stop (see the failures below)'}; the app started ${startedAfter} ms after the kill, waited ${waitedMsOf(output)} ms for the previous run to finish stopping, and loaded ${next.report.page.url} signed in`);
+    d.log(`preflight:app: kill run: the shell was killed with an encode running: all ${tree.length} processes gone after ${took} s${said.length === 0 ? ', and the log says the parent was gone and the stop was orderly' : '; the log does NOT show the orderly stop (see the failures below)'}; the app started ${startedAfter} ms after the kill, ${waitedSaid(output)}, and loaded ${next.report.page.url} signed in`);
     await d.removeLongCard(run);
     return { ...next, run: restart };
+  }
+
+  /**
+   * Windows ends a killed process asynchronously and keeps its files open last, so for a few seconds the killed AIM.exe is still listed and still holds the profile's lock file: Chromium then
+   * refuses the lock to a new start, which ends with exit 0 like a second launch (Jenkins build 24, about 5 s after the kill). The start therefore waits for that one process, known by its pid
+   * AND its start time (a pid can be reused); the rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
+   */
+  async function waitForKilledShell(proc, tree, killedAt) {
+    // The shell is the root of the tree seen before the kill (the check on the ffmpeg of that tree has found it there).
+    const main = tree.find((p) => p.pid === proc.pid);
+    const left = await goneWithin([main], LIMITS.killGoneMs);
+    check(left.length === 0, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to be gone ${seconds(LIMITS.killGoneMs)} after the kill, observed it still listed (Windows had not ended it: a new start cannot take the profile's single-instance lock before)`);
+    d.log(`preflight:app: kill run: the killed AIM.exe (pid ${proc.pid}) was gone ${d.now() - killedAt} ms after the kill`);
   }
 
   /** The start right after the kill recovered the job the kill interrupted, and nothing of it is left on disk. */

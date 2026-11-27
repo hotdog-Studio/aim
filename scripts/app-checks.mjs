@@ -431,11 +431,17 @@ export function waitedMsOf(output) {
  * the shell's own output (`output`, from where this start began) must say it waited for the previous run and that the run had stopped, how long it waited (the wait is
  * above zero: it did wait), and that it then started. `killToStartMs` and `killToGoneMs` (when the old tree was seen gone) are in the message when the line is missing, so a
  * red says whether the old run ended before the start could find it.
+ *
+ * The start now begins only after the killed AIM.exe is gone, so a slow machine can let the old supervisor's tree finish stopping before the start looks at the config folder, and a start
+ * that finds the folder free has nothing to wait for. The lines are therefore demanded only when the old tree was still seen alive when the start began (`oldTreeAliveAtStart`, the default);
+ * when it was already gone they are not, but a wait the output does say it began must still be well-formed (its "free" line, above 0 ms). The window that remains: the tree can end
+ * during the start's own boot, after the smoke looked and before the shell does, and the start is then red for a wait that never began.
  */
-export function previousRunProblems(output, { killToStartMs, killToGoneMs } = {}) {
+export function previousRunProblems(output, { killToStartMs, killToGoneMs, oldTreeAliveAtStart = true } = {}) {
   const problems = [];
   const timing = `; the old tree was seen gone ${killToGoneMs ?? '?'} ms after the kill, the start began ${killToStartMs ?? '?'} ms after it`;
   const what = "the shell's own output of the start right after the kill";
+  if (!oldTreeAliveAtStart && !output.includes(PREVIOUS_RUN_WAITING_LINE)) return problems;
   need(problems, output.includes(PREVIOUS_RUN_WAITING_LINE), what, `the line "${PREVIOUS_RUN_WAITING_LINE}"`, `${json(output.slice(-400))}${timing}`);
   const waited = waitedMsOf(output);
   need(problems, waited !== undefined, what, 'the line "aim: the config folder is free (waited N ms); starting"', `${json(output.slice(-400))}${timing}`);

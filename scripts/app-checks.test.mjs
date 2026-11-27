@@ -508,6 +508,29 @@ describe('previousRunProblems (a start right after the shell was killed waits fo
     assert.equal(previousRunProblems(PREVIOUS_RUN_WAITING_LINE).length, 1, 'a start that began waiting and never said it stopped');
   });
 
+  describe('when the old tree had already stopped before the start began (nothing to wait for)', () => {
+    const gone = { oldTreeAliveAtStart: false };
+
+    it('does not demand the waiting lines: a start that found the folder free says nothing of a wait', () => {
+      assert.deepEqual(previousRunProblems('aim: something else', gone), []);
+      assert.deepEqual(previousRunProblems('', gone), []);
+    });
+
+    it('still wants a wait that was said to be well-formed: its "free" line, and more than 0 ms', () => {
+      assert.deepEqual(previousRunProblems(said, gone), []);
+      const unfinished = previousRunProblems(PREVIOUS_RUN_WAITING_LINE, gone);
+      assert.equal(unfinished.length, 1);
+      assert.match(unfinished[0], /config folder is free \(waited N ms\)/);
+      const nothing = previousRunProblems(`${PREVIOUS_RUN_WAITING_LINE}\n${previousRunStoppedLine(0)}`, gone);
+      assert.equal(nothing.length, 1);
+      assert.match(nothing[0], /more than 0 ms, observed 0/);
+    });
+
+    it('is the default that the old tree was alive: the lines are demanded when nothing is said', () => {
+      assert.equal(previousRunProblems('aim: something else', { oldTreeAliveAtStart: true }).length, 2);
+    });
+  });
+
   it('wants a wait of more than 0 ms: a start that found nothing to wait for proved nothing', () => {
     const problems = previousRunProblems(`${PREVIOUS_RUN_WAITING_LINE}\n${previousRunStoppedLine(0)}`);
     assert.equal(problems.length, 1);

@@ -286,9 +286,10 @@ function fakeWorld(fail = {}) {
       return { pid: nextPid, result: { code: 0, signal: null } };
     }
     // A start made while the old supervisor still stops waits for it, and says so.
-    if (run.name === 'main' && stopping !== undefined && fail.noWait !== true) mainOutput += `${PREVIOUS_RUN_WAITING_LINE}
-${previousRunStoppedLine(fail.waitedMs ?? 6400)}
-`;
+    if (run.name === 'main' && stopping !== undefined && fail.noWait !== true) {
+      mainOutput += `${PREVIOUS_RUN_WAITING_LINE}\n`;
+      if (fail.noFreeLine !== true) mainOutput += `${previousRunStoppedLine(fail.waitedMs ?? 6400)}\n`;
+    }
     const base = nextPid;
     nextPid += 10;
     const mine = [
@@ -368,7 +369,7 @@ ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
         else if (firstKill && fail.shellLingersMs > 0) lingering = { pids: shell, at: clock + fail.shellLingersMs };
         else remove(shell);
         const rest = family.filter((p) => !shell.includes(p));
-        stopping = rest.length === 0 ? undefined : { pids: rest, at: clock + OLD_STOP_MS };
+        stopping = rest.length === 0 ? undefined : { pids: rest, at: clock + (fail.oldStopMs ?? OLD_STOP_MS) };
       }
       live.proc.result = { code: 1, signal: null };
       return Promise.resolve();
@@ -652,6 +653,32 @@ describe('runApp', () => {
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     const [, ms] = /was gone (\d+) ms after the kill/.exec(logLines.find((l) => l.includes('kill run: the killed AIM.exe'))) ?? [];
     assert.ok(ms !== undefined && Number(ms) < 2000, `the process that took the pid was waited for: ${ms}`);
+  });
+
+  // The previous run's wait is demanded only when there was something to wait for: on a slow agent the old tree can finish stopping while the restart waits for the killed AIM.exe, and the restart then finds the config folder free.
+  it('does not demand the wait for the previous run when the old tree had stopped before the restart began, and says so', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 2000, oldStopMs: 1000, noWait: true });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const said = logLines.filter((l) => l.includes('the previous run had stopped'));
+    assert.equal(said.length, 1, said.join('\n'));
+    assert.match(said[0], /^preflight:app: kill run: the previous run had stopped \d+ ms before the restart began: there was nothing to wait for$/);
+    assert.ok(logLines.indexOf(said[0]) < logLines.findIndex((l) => l.includes('the shell was killed with an encode running')), 'the line comes before the kill run\'s summary');
+    assert.ok(!logLines.some((l) => l.includes('waited undefined')), 'the summary does not print a wait that did not happen');
+  });
+
+  it('is red when the old tree was still alive after the restart began and the restart printed a waiting line without its "free" line', async () => {
+    const { world, logLines } = fakeWorld({ noFreeLine: true });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /start right after the kill: the wait for the previous run:\n {2}- the shell's own output of the start right after the kill: expected the line "aim: the config folder is free \(waited N ms\); starting"/);
+    assert.ok(!failed.includes('expected the line "aim: another run of AIM still uses'), 'the waiting line was there');
+  });
+
+  it('is red when the old tree was still alive after the restart began and the restart printed no waiting line, as before', async () => {
+    const { world, logLines } = fakeWorld({ noWait: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /start right after the kill: the wait for the previous run:\n {2}- the shell's own output of the start right after the kill: expected the line "aim: another run of AIM still uses the config folder/);
+    assert.ok(!logLines.some((l) => l.includes('the previous run had stopped')), 'no "nothing to wait for" line when the old tree was alive');
   });
 
   it('is red when the start right after the kill did not say it waited for the previous run, naming when the old tree was seen gone', async () => {
