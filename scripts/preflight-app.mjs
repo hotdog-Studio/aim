@@ -501,6 +501,14 @@ export async function runApp(deps) {
     // The old tree is watched while the app starts again: when it was seen gone is what says whether the new start could have found it stopping.
     const oldGone = goneWithin(tree, LIMITS.killGoneMs).then((left) => ({ left, at: d.now() }));
     oldGone.catch(() => undefined);
+    // Windows ends a killed process asynchronously and keeps its files open last, so for a few seconds the killed AIM.exe is still listed and still holds the profile's lock file: Chromium then
+    // refuses the lock to a new start, which ends with exit 0 like a second launch (Jenkins build 24, about 5 s after the kill). The start therefore waits for that one process, known by its pid
+    // AND its start time (a pid can be reused); the rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
+    const main = tree.find((p) => p.pid === proc.pid);
+    check(main !== undefined, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to be among the processes seen before the kill, observed ${describeAll(tree)}`);
+    const mainLeft = await goneWithin([main], LIMITS.killGoneMs);
+    check(mainLeft.length === 0, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to be gone ${seconds(LIMITS.killGoneMs)} after the kill, observed it still listed (Windows had not ended it: a new start cannot take the profile's single-instance lock before)`);
+    d.log(`preflight:app: kill run: the killed AIM.exe (pid ${proc.pid}) was gone ${d.now() - killedAt} ms after the kill`);
     const startedAfter = d.now() - killedAt;
     // This start sees no card: the long card is still plugged in the folder the old run held, and an app that found it would import it again, which is not what is being proved.
     const restart = { ...run, fakeDir: run.noDevicesDir };

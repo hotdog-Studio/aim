@@ -236,6 +236,9 @@ function shellFile(run, over = {}) {
   };
 }
 
+/** What Chromium prints in the output of a start that finds the profile's single-instance lock held (as read on the Jenkins Windows agent, build 24). */
+const REFUSED_LOCK_LINE = String.raw`[3184:1127/144041.394:ERROR:chrome\browser\process_singleton_win.cc:316] Lock file can not be created: The process cannot access the file because it is being used by another process. (0x20)`;
+
 /**
  * A world in which the app is a few records in a list: starting it adds the shell, a window process, the supervisor, the worker and the web; `--quit` removes them; a kill
  * removes the shell and its window at once and the supervisor's tree OLD_STOP_MS later (a stop in order takes its time: the clock only moves when something waits; `survivors` keeps it for ever). `fail` names the step that goes wrong. Every call is recorded in `calls`.
@@ -260,6 +263,8 @@ function fakeWorld(fail = {}) {
   /** What the app of the main run said on its own output, and the tree of a killed shell that is still stopping (its pids, and when they are gone). */
   let mainOutput = '';
   let stopping;
+  /** The shell killed outright that Windows has not ended yet (it is still listed): its pids, and when it goes (`at` undefined: never). A start made meanwhile finds the profile's lock held and ends with exit 0. */
+  let lingering;
   const OLD_STOP_MS = 8000;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
   const settle = () => {
@@ -267,8 +272,19 @@ function fakeWorld(fail = {}) {
       remove(stopping.pids);
       stopping = undefined;
     }
+    if (lingering?.at !== undefined && clock >= lingering.at) {
+      remove(lingering.pids);
+      lingering = undefined;
+    }
   };
   const start = (run) => {
+    settle();
+    // A start made while the killed shell is still listed meets the profile's lock held: Chromium refuses it, and the app ends with exit 0 like a second launch.
+    if (run.name === 'main' && lingering !== undefined) {
+      mainOutput += `${REFUSED_LOCK_LINE}\n`;
+      nextPid += 10;
+      return { pid: nextPid, result: { code: 0, signal: null } };
+    }
     // A start made while the old supervisor still stops waits for it, and says so.
     if (run.name === 'main' && stopping !== undefined && fail.noWait !== true) mainOutput += `${PREVIOUS_RUN_WAITING_LINE}
 ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
@@ -347,7 +363,10 @@ ${previousRunStoppedLine(fail.waitedMs ?? 6400)}
       if (fail.survivors === true) remove([pid]);
       else if (fail.fastStop === true && calls.filter((c) => c.startsWith('kill ')).length > 1) remove(family);
       else {
-        remove(shell);
+        const firstKill = calls.filter((c) => c.startsWith('kill ')).length === 1;
+        if (firstKill && fail.shellStays === true) lingering = { pids: shell, at: undefined };
+        else if (firstKill && fail.shellLingersMs > 0) lingering = { pids: shell, at: clock + fail.shellLingersMs };
+        else remove(shell);
         const rest = family.filter((p) => !shell.includes(p));
         stopping = rest.length === 0 ? undefined : { pids: rest, at: clock + OLD_STOP_MS };
       }
@@ -593,6 +612,46 @@ describe('runApp', () => {
     assert.match(logLines.find((l) => l.includes('quit right after a kill')), /AIM\.exe --quit answered 0 8000 ms later .*4 of the killed app's 6 processes were still running while it waited, and none was left when it answered/);
     assert.ok(calls.indexOf('kill 120') > calls.indexOf('unplug'), 'the second kill is after the recovery');
     assert.equal(calls.filter((c) => c === 'plug').length, 2, 'the card is plugged again for the second kill, so the old server has an encode to stop');
+  });
+
+  // Windows ends a killed process asynchronously and keeps its files open last: until the killed AIM.exe is gone, Chromium refuses the profile's lock to a new start, which ends with exit 0 (Jenkins build 24).
+  it('starts again only once the killed AIM.exe is no longer listed, says how long that took, and does not wait for the rest of the killed tree', async () => {
+    const { world, calls, logLines } = fakeWorld({ shellLingersMs: 2000 });
+    const start = world.start;
+    const startedWhileStopping = [];
+    world.start = (run) => {
+      startedWhileStopping.push([run.name, world.stoppingNow()]);
+      return start(run);
+    };
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const said = logLines.filter((l) => l.startsWith('preflight:app: kill run: the killed AIM.exe'));
+    assert.equal(said.length, 1, said.join('\n'));
+    const [, pid, ms] = /^preflight:app: kill run: the killed AIM\.exe \(pid (\d+)\) was gone (\d+) ms after the kill$/.exec(said[0]) ?? [];
+    assert.equal(pid, '110', said[0]);
+    assert.ok(Number(ms) >= 2000, `the line says ${ms} ms, and the shell stayed listed for 2000`);
+    assert.ok(logLines.indexOf(said[0]) < logLines.indexOf('preflight:app: start right after the kill: start'), 'the line comes before the restart');
+    assert.equal(calls.filter((c) => c === 'start main').length, 3);
+    // The rest of the killed tree (the supervisor and its children) was still stopping when the app started: that wait is what the run proves, and it stays the new start's.
+    assert.deepEqual(startedWhileStopping.filter(([name]) => name === 'main').map(([, stopping]) => stopping), [false, false, true]);
+  });
+
+  it('is red, before it starts again, when the killed AIM.exe is still listed after the bound', async () => {
+    const { world, calls, logLines } = fakeWorld({ shellStays: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /kill run: expected the killed AIM\.exe \(pid 110\) to be gone 60 s after the kill, observed it still listed \(Windows had not ended it: a new start cannot take the profile's single-instance lock before\)/);
+    assert.equal(calls.filter((c) => c === 'start main').length, 2, 'the app was not started again');
+  });
+
+  it('knows the killed AIM.exe by its start time too: a new process that took its pid does not keep the wait going', async () => {
+    const { world, logLines } = fakeWorld();
+    const kill = world.kill;
+    world.kill = async (pid) => {
+      await kill(pid);
+      world.procs.push({ pid, ppid: 0, name: 'notepad.exe', started: 'a later start' });
+    };
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const [, ms] = /was gone (\d+) ms after the kill/.exec(logLines.find((l) => l.includes('kill run: the killed AIM.exe'))) ?? [];
+    assert.ok(ms !== undefined && Number(ms) < 2000, `the process that took the pid was waited for: ${ms}`);
   });
 
   it('is red when the start right after the kill did not say it waited for the previous run, naming when the old tree was seen gone', async () => {
