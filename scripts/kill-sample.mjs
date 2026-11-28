@@ -42,25 +42,25 @@ const reasonOf = (error) => (error instanceof Error ? error.message : String(err
  * and `tree` every process seen before the kill, both as the process listing has them (`{ pid, started, name }`); times are `now() - killedAt`, the moment a read was ASKED for.
  * `finish({ exited, listing, listedAt })` ends the reads and answers at once, without waiting for one that is still out: `{ answered, failed, pending, last }`, where `answered` is
  * `[{ at, row, members }]` (`row`: the killed AIM.exe's row, or undefined when it was not listed; `members`: the other processes of the tree that were), `failed` the reasons of the reads that failed,
- * `pending` whether one had not answered, and `last` the last look at the tree: the process listing read right after the exit (`listing`, with the time it was read at: `listedAt`) when there is one, else the last sample.
+ * `pending` the read that had not answered (`{ at }`, when it was asked for) or undefined, and `last` the last look at the tree: the process listing read right after the exit (`listing`, with the time it was read at: `listedAt`) when there is one, else the last sample.
  */
 export function startSampler({ sample, now, sleep, everyMs, tree, main, killedAt }) {
   const pids = tree.map((p) => p.pid);
   const answered = [];
   const failed = [];
-  const state = { waiting: false, stopped: false, closed: false };
+  const state = { waiting: undefined, stopped: false, closed: false };
   const membersOf = (rows) => tree.filter((p) => p.pid !== main.pid && rows.some((r) => r.pid === p.pid && r.started === p.started)).map((p) => ({ name: p.name, pid: p.pid }));
 
   async function take() {
-    state.waiting = true;
     const at = now() - killedAt;
+    state.waiting = { at };
     try {
       const rows = await sample(pids);
       if (!state.closed) answered.push({ at, row: rows.find((r) => r.pid === main.pid && r.started === main.started), members: membersOf(rows) });
     } catch (error) {
       if (!state.closed) failed.push(reasonOf(error));
     } finally {
-      state.waiting = false;
+      state.waiting = undefined;
     }
   }
   async function keepTaking() {
@@ -72,10 +72,15 @@ export function startSampler({ sample, now, sleep, everyMs, tree, main, killedAt
   }
   void keepTaking();
 
+  const stop = () => {
+    state.stopped = true;
+    state.closed = true;
+  };
   return {
+    /** Ends the reads without saying anything: for a wait that was cut short (the run was interrupted), so that nothing goes on asking Windows after the run. */
+    stop,
     finish({ exited, listing, listedAt }) {
-      state.stopped = true;
-      state.closed = true;
+      stop();
       const lastSample = answered.at(-1);
       let last;
       if (listing !== undefined) last = { at: listedAt, members: membersOf(listing), listing: true, exited };
@@ -124,7 +129,7 @@ export function sampleWords(pid, everyMs, result) {
   if (answered.length > 0) parts.push(...countWords(answered.flatMap((a) => (a.row === undefined ? [] : [a.row]))));
   if (last !== undefined) parts.push(memberWords(last));
   if (failed.length > 0) parts.push(`${plural(failed.length, 'sample', 'samples')} failed (${[...new Set(failed)].join(', ')})`);
-  if (pending) parts.push('1 sample had not answered');
+  if (pending !== undefined) parts.push(`1 sample asked at ${pending.at} ms had not answered`);
   return `samples of the killed AIM.exe (pid ${pid}), every ${everyMs / 1000} s from the kill: ${parts.join('; ')}`;
 }
 

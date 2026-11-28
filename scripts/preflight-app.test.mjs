@@ -248,6 +248,9 @@ function fakeWorld(fail = {}) {
   const calls = [];
   /** The bound each launch was given: [run, what, limit]. */
   const limits = [];
+  /** The pids each read of the sampler asked about, and how many times Defender was asked. */
+  const sampled = [];
+  const defenderAsked = { count: 0 };
   const logLines = [];
   const procs = [{ pid: 1, ppid: 0, name: 'node.exe', started: '0' }];
   let clock = 0;
@@ -330,7 +333,7 @@ function fakeWorld(fail = {}) {
       const holds = p.pid === live.base + 2 || p.pid === live.base + 4;
       const program = p.name === 'AIM.exe' ? APP + '\\AIM.exe' : path.join(APP, 'resources', 'aim', 'node', 'node.exe');
       return {
-        pid: p.pid, name: p.name, path: program, commandLine: `"${program}"`, readable: true, error: undefined, holdsSecretVariable: holds, secretInVariables: holds ? ['AIM_DESKTOP_SECRET'] : [], secretInCommandLine: false,
+        pid: p.pid, name: p.name, path: program, commandLine: world.platform === 'win32' ? `"${program}"` : program, readable: true, error: undefined, holdsSecretVariable: holds, secretInVariables: holds ? ['AIM_DESKTOP_SECRET'] : [], secretInCommandLine: false,
       };
     }),
   });
@@ -479,10 +482,30 @@ function fakeWorld(fail = {}) {
     showLog: (run) => { calls.push(`show ${run.name}`); },
     keepLogs: () => { calls.push('keep'); },
     cleanup: () => { calls.push('cleanup'); if (fail.cleanup) throw new Error('EBUSY'); },
+    // What the kill run's sampler reads (Windows only). Every row of a listed process says the same counts, falling with each read; `cpuMsPerSample` is how far its CPU times move in each one; `sampleErrors` the number of
+    // reads that fail first; `sampleHangs` reads that never answer; `sampleLate` reads that answer only after a macrotask (after the exit has been seen). `defender`: 'off', 'unreadable' or, by default, on.
+    sample: (pids) => {
+      sampled.push(pids);
+      settle();
+      const number = sampled.length;
+      if (fail.sampleHangs === true) return new Promise(() => {});
+      if (number <= (fail.sampleErrors ?? 0)) return Promise.reject(new Error('PowerShell did not answer'));
+      const rows = procs.filter((p) => pids.includes(p.pid)).map((p) => ({
+        pid: p.pid, started: p.started, threads: Math.max(1, 40 - 10 * number), handles: Math.max(50, 1000 - 200 * number), kernel: 5_000_000 + number * (fail.cpuMsPerSample ?? 0) * 4000, user: 7_000_000 + number * (fail.cpuMsPerSample ?? 0) * 6000, workingSet: 1, name: p.name,
+      }));
+      return fail.sampleLate === true ? sleepMs(0).then(() => rows) : Promise.resolve(rows);
+    },
+    // The pause between two reads must not move the world's clock, which the run's own waits (and the old tree's stop) are measured on: here it is no wait at all, and the reads follow each other until they are finished.
+    sampleSleep: () => Promise.resolve(),
+    defender: () => {
+      defenderAsked.count += 1;
+      if (fail.defender === 'unreadable') return Promise.reject(new Error('Get-MpComputerStatus : not available'));
+      return Promise.resolve({ realTime: fail.defender !== 'off', tamper: 'True' });
+    },
     interrupt: () => { interrupted = true; },
     procs,
   };
-  return { world, calls, logLines, limits };
+  return { world, calls, logLines, limits, sampled, defenderAsked };
 }
 
 describe('runApp', () => {
@@ -1674,49 +1697,49 @@ describe('the samples of the killed AIM.exe (kill-sample.mjs): the words of the 
   const second = { at: 4020, row: row(12, 310, 5_400_000, 7_800_000), members };
 
   it('says that the CPU time advanced, by how much, and which processes of the tree outlived the exit and when each was last seen', () => {
-    const result = { answered: [first, second], failed: [], pending: false, last: { at: 4100, members, listing: true, exited: true } };
+    const result = { answered: [first, second], failed: [], pending: undefined, last: { at: 4100, members, listing: true, exited: true } };
     assert.equal(sampleWords(110, 2000, result), `${HEAD}2 answered (the first at 20 ms and the last at 4020 ms after the kill); threads 40 then 12; handles 900 then 310; CPU time advanced by 120 ms between the first and the last sample (kernel 40 ms, user 80 ms); outlived by node.exe(112) (last seen 4100 ms after the kill), ffmpeg.exe(116) (last seen 4100 ms after the kill)`);
   });
 
   it('says that the CPU time did not advance, and that nothing of the tree outlived the exit', () => {
     const still = { ...second, row: row(40, 900, 5_000_000, 7_000_000) };
-    const result = { answered: [first, still], failed: [], pending: false, last: { at: 4100, members: [], listing: true, exited: true } };
+    const result = { answered: [first, still], failed: [], pending: undefined, last: { at: 4100, members: [], listing: true, exited: true } };
     assert.equal(sampleWords(110, 2000, result), `${HEAD}2 answered (the first at 20 ms and the last at 4020 ms after the kill); threads 40 then 40; handles 900 then 900; CPU time did not advance between the first and the last sample (it had used 1200 ms); nothing else of the tree outlived it`);
   });
 
   it('says when the CPU time moved by less than a millisecond, and not that it stood still', () => {
     const tick = { ...second, row: row(40, 900, 5_000_100, 7_000_000) };
-    assert.match(sampleWords(110, 2000, { answered: [first, tick], failed: [], pending: false, last: undefined }), /CPU time advanced by less than 1 ms between the first and the last sample \(kernel less than 1 ms, user 0 ms\)/);
+    assert.match(sampleWords(110, 2000, { answered: [first, tick], failed: [], pending: undefined, last: undefined }), /CPU time advanced by less than 1 ms between the first and the last sample \(kernel less than 1 ms, user 0 ms\)/);
   });
 
   it('names what was last seen of the tree at the last sample when the listing after the exit could not be read, or the wait ended without an exit', () => {
-    const result = { answered: [first, second], failed: [], pending: false, last: { at: 4020, members: [members[0]], listing: false, exited: true } };
+    const result = { answered: [first, second], failed: [], pending: undefined, last: { at: 4020, members: [members[0]], listing: false, exited: true } };
     assert.match(sampleWords(110, 2000, result), /; still listed at the last look: node\.exe\(112\) \(last seen 4020 ms after the kill\)$/);
-    const none = { answered: [first], failed: [], pending: false, last: { at: 20, members: [], listing: false, exited: false } };
+    const none = { answered: [first], failed: [], pending: undefined, last: { at: 20, members: [], listing: false, exited: false } };
     assert.match(sampleWords(110, 2000, none), /; nothing else of the tree was listed at the last look$/);
-    const bound = { answered: [first, second], failed: [], pending: false, last: { at: 60_000, members, listing: true, exited: false } };
+    const bound = { answered: [first, second], failed: [], pending: undefined, last: { at: 60_000, members, listing: true, exited: false } };
     assert.match(sampleWords(110, 2000, bound), /; still listed at the last look: node\.exe\(112\) \(last seen 60000 ms after the kill\), ffmpeg\.exe\(116\) \(last seen 60000 ms after the kill\)$/);
   });
 
   it('says one sample in the words of one, with its counts and no CPU comparison', () => {
-    const result = { answered: [first], failed: [], pending: false, last: undefined };
+    const result = { answered: [first], failed: [], pending: undefined, last: undefined };
     assert.equal(sampleWords(110, 2000, result), `${HEAD}1 answered (at 20 ms after the kill); threads 40, handles 900 (it was listed in one sample only)`);
   });
 
   it('says that the killed AIM.exe was listed in none of the samples', () => {
     const gone = { at: 20, row: undefined, members: [] };
-    assert.equal(sampleWords(110, 2000, { answered: [gone, { ...gone, at: 2100 }], failed: [], pending: false, last: undefined }), `${HEAD}2 answered (the first at 20 ms and the last at 2100 ms after the kill); it was listed in none of them`);
+    assert.equal(sampleWords(110, 2000, { answered: [gone, { ...gone, at: 2100 }], failed: [], pending: undefined, last: undefined }), `${HEAD}2 answered (the first at 20 ms and the last at 2100 ms after the kill); it was listed in none of them`);
   });
 
   it('counts the samples that failed and names why, once for each reason', () => {
-    const result = { answered: [first, second], failed: ['PowerShell did not answer', 'PowerShell did not answer', 'access denied'], pending: false, last: undefined };
+    const result = { answered: [first, second], failed: ['PowerShell did not answer', 'PowerShell did not answer', 'access denied'], pending: undefined, last: undefined };
     assert.match(sampleWords(110, 2000, result), /; 3 samples failed \(PowerShell did not answer, access denied\)$/);
     assert.match(sampleWords(110, 2000, { ...result, failed: ['PowerShell did not answer'] }), /; 1 sample failed \(PowerShell did not answer\)$/);
   });
 
   it('says that no sample had answered when the exit was seen first, and that one was still waiting for its answer', () => {
-    const result = { answered: [], failed: [], pending: true, last: { at: 0, members, listing: true, exited: true } };
-    assert.equal(sampleWords(110, 2000, result), `${HEAD}none answered before the wait ended; outlived by node.exe(112) (last seen 0 ms after the kill), ffmpeg.exe(116) (last seen 0 ms after the kill); 1 sample had not answered`);
+    const result = { answered: [], failed: [], pending: { at: 0 }, last: { at: 0, members, listing: true, exited: true } };
+    assert.equal(sampleWords(110, 2000, result), `${HEAD}none answered before the wait ended; outlived by node.exe(112) (last seen 0 ms after the kill), ffmpeg.exe(116) (last seen 0 ms after the kill); 1 sample asked at 0 ms had not answered`);
   });
 
   it('asks Windows for the rows of the tree\'s own pids only, by pid and creation time in the same UTC ticks as the listing, and drops anything that is not a pid', () => {
@@ -1776,7 +1799,7 @@ describe('the sampler: it runs beside the wait, never in front of it', () => {
     assert.ok(asked.length > 1, 'it goes on while nothing stops it');
     assert.deepEqual(asked[0], [110, 112, 116]);
     const result = sampler.finish({ exited: true, listing: undefined, listedAt: 0 });
-    assert.equal(result.answered.length, asked.length - (result.pending ? 1 : 0));
+    assert.equal(result.answered.length, asked.length - (result.pending === undefined ? 0 : 1));
     assert.deepEqual(result.answered[0].row, rowOf(main, 1));
     assert.deepEqual(result.answered[0].members, [], 'a process with another creation time, and a gone one, are not listed members');
     assert.equal(result.answered[1].at, 2000, 'the second sample was asked for one pause after the first');
@@ -1788,11 +1811,24 @@ describe('the sampler: it runs beside the wait, never in front of it', () => {
     const sample = () => new Promise((resolve) => waiting.push(resolve));
     const sampler = startSampler({ sample, now, sleep, everyMs: 2000, tree, main, killedAt: 0 });
     const result = sampler.finish({ exited: true, listing: undefined, listedAt: 0 });
-    assert.deepEqual([result.answered, result.failed, result.pending], [[], [], true], 'the sample that had not answered is said so, and is not waited for');
+    assert.deepEqual([result.answered, result.failed, result.pending], [[], [], { at: 0 }], 'the sample that had not answered is said so, and is not waited for');
     waiting[0]([rowOf(main, 1)]);
     await turns(20);
     assert.equal(waiting.length, 1, 'no sample was asked for after the finish');
     assert.deepEqual(result.answered, [], 'a late answer changes nothing that was already said');
+  });
+
+  it('stops asking, without saying anything, when told to stop', async () => {
+    const { now, sleep } = clockOf();
+    let asked = 0;
+    const sample = () => {
+      asked += 1;
+      return Promise.resolve([rowOf(main, asked)]);
+    };
+    const sampler = startSampler({ sample, now, sleep, everyMs: 2000, tree, main, killedAt: 0 });
+    sampler.stop();
+    await turns(20);
+    assert.equal(asked, 1, 'only the first read, which was asked for as the sampler started');
   });
 
   it('counts a sample that failed, names why in plain words, and goes on', async () => {
@@ -1840,5 +1876,122 @@ describe('Defender\'s real-time scan (kill-sample.mjs): said once at the start o
     assert.equal(await defenderLine(() => Promise.resolve({ realTime: false, tamper: 'False' })), 'preflight:app: Defender\'s real-time protection is off, as Get-MpComputerStatus reports it (RealTimeProtectionEnabled False, IsTamperProtected False)');
     assert.equal(await defenderLine(() => Promise.reject(new Error('Get-MpComputerStatus : The term\nis not recognized'))), 'preflight:app: Defender\'s real-time protection could not be read: Get-MpComputerStatus : The term is not recognized');
     assert.equal(await defenderLine(() => { throw new Error('sync'); }), 'preflight:app: Defender\'s real-time protection could not be read: sync');
+  });
+});
+
+describe('runApp: the kill run samples the killed AIM.exe while it waits for its exit, as information only', () => {
+  const STAGE = 'preflight:app: kill run: ';
+  const WORDS = 'samples of the killed AIM.exe (pid 110), every 2 s from the kill: ';
+  const sampleLinesOf = (logLines) => logLines.filter((l) => l.startsWith(`${STAGE}${WORDS}`));
+
+  it('takes samples while the exit is not yet seen, and says in one line what they showed: the counts, the CPU time, and what of the tree outlived the exit', async () => {
+    const { world, logLines, sampled } = fakeWorld({ shellLingersMs: 6000, cpuMsPerSample: 100 });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const lines = sampleLinesOf(logLines);
+    assert.equal(lines.length, 1, lines.join('\n'));
+    assert.deepEqual(sampled[0], [110, 111, 112, 113, 114, 116], 'the first read asks about the whole tree seen before the kill');
+    const [, answered, firstAt, lastAt, lastThreads, lastHandles, cpu] = /: (\d+) answered \(the first at (\d+) ms and the last at (\d+) ms after the kill\); threads 30 then (\d+); handles 800 then (\d+); CPU time advanced by (\d+) ms between the first and the last sample \(kernel \d+ ms, user \d+ ms\); /.exec(lines[0]) ?? [];
+    assert.ok(Number(answered) >= 2 && Number(answered) <= sampled.length, lines[0]);
+    assert.ok(Number(lastAt) > Number(firstAt) && Number(lastThreads) < 30 && Number(lastHandles) < 800 && Number(cpu) > 0, lines[0]);
+    assert.match(lines[0], /; outlived by node\.exe\(112\) \(last seen \d+ ms after the kill\), node\.exe\(113\) \(last seen \d+ ms after the kill\), node\.exe\(114\) \(last seen \d+ ms after the kill\), ffmpeg\.exe\(116\) \(last seen \d+ ms after the kill\)$/);
+    assert.ok(logLines.indexOf(lines[0]) < logLines.indexOf('preflight:app: start right after the kill: start'), 'the line comes before the restart');
+  });
+
+  it('says that the CPU time did not advance when it did not', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 6000 });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.match(sampleLinesOf(logLines)[0], /; CPU time did not advance between the first and the last sample \(it had used 1200 ms\); /);
+  });
+
+  it('stops asking when the exit is seen: no read is made after the line', async () => {
+    const { world, logLines, sampled } = fakeWorld({ shellLingersMs: 6000 });
+    const log = world.log;
+    const readsAtTheLine = [];
+    world.log = (line) => {
+      if (line.startsWith(`${STAGE}${WORDS}`)) readsAtTheLine.push(sampled.length);
+      log(line);
+    };
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.deepEqual(readsAtTheLine.length, 1);
+    await sleepMs(20);
+    assert.equal(sampled.length, readsAtTheLine[0], 'the sampler went on after the exit was seen');
+  });
+
+  it('counts the samples that failed and names why, and the run goes on and is green', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 6000, sampleErrors: 2 });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.match(sampleLinesOf(logLines)[0], /; 2 samples failed \(PowerShell did not answer\)$/);
+  });
+
+  it('lets the exit be seen when a sample never answers: the run is green, and the line says that one had not answered', async () => {
+    const { world, calls, logLines, sampled } = fakeWorld({ shellLingersMs: 6000, sampleHangs: true });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.equal(calls.filter((c) => c === 'start main').length, 3, 'the app was started again');
+    assert.equal(sampled.length, 1, 'no second read is asked for while the first has not answered');
+    assert.match(sampleLinesOf(logLines)[0], /: none answered before the wait ended; outlived by node\.exe\(112\) .*; 1 sample asked at \d+ ms had not answered$/);
+  });
+
+  it('says that no sample had answered when the exit was seen before the first one did, and that the late answer changes nothing', async () => {
+    const { world, logLines } = fakeWorld({ sampleLate: true });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.match(sampleLinesOf(logLines)[0], /: none answered before the wait ended; .*; 1 sample asked at \d+ ms had not answered$/);
+  });
+
+  it('puts the samples in the sentence of a bound that ran out, and the bound is still the exit\'s', async () => {
+    const { world, calls, logLines, sampled } = fakeWorld({ shellStays: true });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 60 s after the kill, observed no exit, and it is still listed at that moment \(Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit\); samples of the killed AIM\.exe \(pid 110\), every 2 s from the kill: \d+ answered \(the first at \d+ ms and the last at \d+ ms after the kill\); threads 30 then \d+; handles 800 then \d+; CPU time did not advance between the first and the last sample \(it had used 1200 ms\); still listed at the last look: /);
+    assert.ok(sampled.length > 2, 'it sampled while it waited for the bound');
+    assert.equal(LIMITS.killGoneMs, 60_000, 'the bound is as it was');
+    assert.equal(calls.filter((c) => c === 'start main').length, 2, 'the app was not started again');
+  });
+
+  it('puts the samples in the sentence of a bound that ran out even when every sample hangs', async () => {
+    const { world, logLines } = fakeWorld({ exitNeverSeen: true, sampleHangs: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /observed no exit, and it is not listed at that moment \(Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit\); samples of the killed AIM\.exe \(pid 110\), every 2 s from the kill: none answered before the wait ended; .*; 1 sample asked at \d+ ms had not answered/);
+  });
+
+  it('asks for nothing more when the wait is cut short: a run that was interrupted at the wait leaves no read going on', async () => {
+    const { world, logLines, sampled } = fakeWorld({ shellStays: true, sampleLate: true });
+    const sample = world.sample;
+    world.sample = (pids) => {
+      world.interrupt();
+      return sample(pids);
+    };
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /interrupted \(Ctrl\+C or SIGTERM\)/);
+    const readsAtTheEnd = sampled.length;
+    await sleepMs(30);
+    assert.ok(sampled.length <= readsAtTheEnd + 1, `${sampled.length} reads after ${readsAtTheEnd} at the end of the run`);
+  });
+
+  it('says Defender\'s real-time protection once, at the start of the run, before anything is built', async () => {
+    const { world, logLines, defenderAsked } = fakeWorld();
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const lines = logLines.filter((l) => l.includes('Defender'));
+    assert.deepEqual(lines, ['preflight:app: Defender\'s real-time protection is on, as Get-MpComputerStatus reports it (RealTimeProtectionEnabled True, IsTamperProtected True)']);
+    assert.equal(defenderAsked.count, 1);
+    assert.ok(logLines.indexOf(lines[0]) < logLines.indexOf('preflight:app: building the unpacked app (and nothing the packager would download)'));
+  });
+
+  it('says that Defender\'s real-time protection is off, and that it could not be read, and the run is green either way', async () => {
+    const off = fakeWorld({ defender: 'off' });
+    assert.equal(await runApp(off.world), 0, off.logLines.join('\n'));
+    assert.deepEqual(off.logLines.filter((l) => l.includes('Defender')), ['preflight:app: Defender\'s real-time protection is off, as Get-MpComputerStatus reports it (RealTimeProtectionEnabled False, IsTamperProtected True)']);
+    const unreadable = fakeWorld({ defender: 'unreadable' });
+    assert.equal(await runApp(unreadable.world), 0, unreadable.logLines.join('\n'));
+    assert.deepEqual(unreadable.logLines.filter((l) => l.includes('Defender')), ['preflight:app: Defender\'s real-time protection could not be read: Get-MpComputerStatus : not available']);
+  });
+
+  it('samples nothing and says nothing of Defender off Windows', async () => {
+    const { world, logLines, sampled, defenderAsked } = fakeWorld({ shellLingersMs: 6000 });
+    world.platform = 'linux';
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(logLines.some((l) => l.startsWith(`${STAGE}the killed AIM.exe (pid 110) exited`)), 'the run got as far as the kill run\'s wait for the exit');
+    assert.equal(sampled.length, 0);
+    assert.equal(defenderAsked.count, 0);
+    assert.deepEqual(logLines.filter((l) => l.includes('Defender') || l.includes(WORDS)), []);
   });
 });

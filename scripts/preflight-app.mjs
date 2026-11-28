@@ -50,6 +50,7 @@ import {
   previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
+import { defenderLine, readDefender, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
 import { ENCODE_LIMIT_MS, appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors, workerVersionProblems } from './preflight-native.mjs';
 import { execBounded } from './bounds.mjs';
 import { runner } from './run.mjs';
@@ -135,6 +136,13 @@ export const LIMITS = {
   goneMs: 20_000,
   /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import gets 30 s) and the shell's children end with it. */
   killGoneMs: 60_000,
+  /**
+   * While the run waits for the killed AIM.exe's exit it reads the process and its tree every `sampleEveryMs` (the next read is asked for that long after the last one answered), as information only; one read is one
+   * PowerShell query of a handful of processes, cut by Node after `sampleMs` (0.7 to 2.4 s on the development PC in six timed runs, beside 2.0 to 2.7 s for the process listing over every process). Neither is a limit of the run: a read that is cut is a failed sample, and
+   * the wait for the exit does not depend on any of them.
+   */
+  sampleEveryMs: 2000,
+  sampleMs: 15_000,
   /** After the long card is plugged, an ffmpeg encoding it must appear: the device poll (3 s), the scan, then the encode (4 to 6 s measured); the native smoke's own wait. */
   encodeMs: ENCODE_LIMIT_MS,
   /** The impostor must be placed within this after the supervisor's log file appears. */
@@ -321,6 +329,7 @@ export function stepFailure(step, problems) {
  *   (it takes the web's port after the shell's free check), readSettings(run) -> the text of desktop.json, appOutput(run) -> the app's own output,
  *   stopStandin(), makeReadOnly(), manifest(), restoreWritable(),
  *   leftovers() -> [{ pid, name, path }] of programs running under the smoke's folder, endProcess(pid), pathProblems(),
+ *   sample(pids) -> the rows `parseSampleRows` reads (the kill run's reads of the killed AIM.exe and its tree; Windows only), sampleSleep(ms) (the pause between two of them: a clock of its own, so that the run's own waits are not moved by it), defender() -> { realTime, tamper } (Windows only),
  *   keepLogs(), showLog(run), cleanup().
  */
 export async function runApp(deps) {
@@ -584,25 +593,46 @@ export async function runApp(deps) {
   async function waitForKilledShell(proc, tree, killedAt) {
     // The shell is the root of the tree seen before the kill (the check on the ffmpeg of that tree has found it there); listed by pid AND start time, since a pid can be reused.
     const main = tree.find((p) => p.pid === proc.pid);
-    const exit = await endedWithin(proc, LIMITS.killGoneMs);
-    // The time is taken before the listing, which is a call of its own that takes a second or two on Windows.
-    const exitedAfter = d.now() - killedAt;
-    const listing = await listingOf(main);
-    check(exit !== undefined, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to exit within ${seconds(LIMITS.killGoneMs)} after the kill, observed no exit, and ${listing.said('it is still listed at that moment', 'it is not listed at that moment')} (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)`);
-    d.log(`preflight:app: kill run: the killed AIM.exe (pid ${proc.pid}) exited ${exitedAfter} ms after the kill; ${listing.said('it is still listed (the listing is not what the restart waits for)', 'it is no longer listed', true)}`);
+    // The samples run beside the wait for the exit and are never waited for: what they showed is read the moment the exit is seen (or the bound has run out).
+    const sampler = samplerOf(main, tree, killedAt);
+    try {
+      const exit = await endedWithin(proc, LIMITS.killGoneMs);
+      // The time is taken before the listing, which is a call of its own that takes a second or two on Windows.
+      const exitedAfter = d.now() - killedAt;
+      const listing = await listingOf(main);
+      const sampled = sampler === undefined ? undefined : sampleWords(proc.pid, LIMITS.sampleEveryMs, sampler.finish({ exited: exit !== undefined, listing: listing.rows, listedAt: exitedAfter }));
+      const sampledAfter = sampled === undefined ? '' : `; ${sampled}`;
+      check(exit !== undefined, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to exit within ${seconds(LIMITS.killGoneMs)} after the kill, observed no exit, and ${listing.said('it is still listed at that moment', 'it is not listed at that moment')} (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)${sampledAfter}`);
+      d.log(`preflight:app: kill run: the killed AIM.exe (pid ${proc.pid}) exited ${exitedAfter} ms after the kill; ${listing.said('it is still listed (the listing is not what the restart waits for)', 'it is no longer listed', true)}`);
+      if (sampled !== undefined) d.log(`preflight:app: kill run: ${sampled}`);
+    } finally {
+      // A wait that was cut short (the run was interrupted) leaves no read going on.
+      sampler?.stop();
+    }
+  }
+
+  /**
+   * The reads of the killed AIM.exe and its tree that run while the wait for its exit does (Windows only; information only, see `startSampler`), or undefined elsewhere. A read that cannot even be asked for
+   * is a failed sample, and nothing here ends the run.
+   */
+  function samplerOf(main, tree, killedAt) {
+    if (d.platform !== 'win32') return undefined;
+    return startSampler({ sample: (pids) => d.sample(pids), now: () => d.now(), sleep: (ms) => d.sampleSleep(ms), everyMs: LIMITS.sampleEveryMs, tree, main, killedAt });
   }
 
   /**
    * One look at whether `main` (the killed AIM.exe, by pid AND start time) is still listed, for information only: a listing that cannot be read is said so, in plain words, and never ends the run or the sentence it would have had.
-   * `said(listed, gone, bracketed)` is the words of the answer; a listing that failed says `the listing could not be read: <why>`, in brackets in the line that is only information.
+   * `said(listed, gone, bracketed)` is the words of the answer; a listing that failed says `the listing could not be read: <why>`, in brackets in the line that is only information. `rows` is the listing itself, undefined when it
+   * could not be read: the samples take it as the last look at the tree.
    */
   async function listingOf(main) {
     try {
-      const stillListed = survivors([main], await listed()).length > 0;
-      return { said: (listedWords, goneWords) => (stillListed ? listedWords : goneWords) };
+      const rows = await listed();
+      const stillListed = survivors([main], rows).length > 0;
+      return { rows, said: (listedWords, goneWords) => (stillListed ? listedWords : goneWords) };
     } catch (error) {
       const why = `the listing could not be read: ${(error instanceof Error ? error.message : String(error)).replaceAll(/\s+/g, ' ').trim()}`;
-      return { said: (_listedWords, _goneWords, bracketed) => (bracketed === true ? `(${why})` : why) };
+      return { rows: undefined, said: (_listedWords, _goneWords, bracketed) => (bracketed === true ? `(${why})` : why) };
     }
   }
 
@@ -870,6 +900,8 @@ export async function runApp(deps) {
   try {
     // The shell lets EXTERNAL_OPEN_LIMIT links through a minute: an attempt of the page beyond them would be dropped silently and read as "opened nothing".
     demand('the attempts of the page to leave its origin', budgetProblems(NAV_ACTIONS.filter((action) => action.opens).length, EXTERNAL_OPEN_LIMIT));
+    // Whether Defender's real-time scan is on is said once, first: it is what the slow waits of the run are compared with (information only, never judged; it cannot fail).
+    if (d.platform === 'win32') d.log(await defenderLine(() => d.defender()));
     d.log(`preflight:app: building the unpacked app (and nothing the packager would download)`);
     demand('the build', buildProblems(String((await d.build()) ?? '')));
     const copyFrom = d.now();
@@ -1234,6 +1266,7 @@ export async function createWorld({ argv, env = process.env }) {
     log: (line) => console.log(line),
     now: () => Date.now(),
     sleep: (ms) => sleepMs(ms),
+    sampleSleep: (ms) => sleepMs(ms),
     interrupted: () => interrupted,
     pathProblems: () => pathProblems(appPath(systemRoot), [...NATIVE_TOOLS, 'dnglab', 'restic', 'enfuse', 'align_image_stack', 'immich', 'node'], existsSync),
     async build() {
@@ -1277,6 +1310,8 @@ export async function createWorld({ argv, env = process.env }) {
     },
     removeReport: (run) => rmSync(run.shellFile, { force: true }),
     list: () => listProcesses(platform, env, { run: execText, readFile: (file) => readFileSync(file, 'utf8') }),
+    sample: (pids) => sampleProcesses(env, { run: (file, args) => execBounded(file, args, LIMITS.sampleMs, 'the read of the killed process did not finish') }, pids),
+    defender: () => readDefender(env, { run: execText }),
     lockPid(run) {
       try {
         return lockPidOf(readFileSync(path.join(run.configDir, 'aim.lock'), 'utf8'));
