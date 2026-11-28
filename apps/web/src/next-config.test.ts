@@ -23,3 +23,12 @@ describe('next.config run-time writes', () => {
     expect(nextConfig.experimental?.isrFlushToDisk).toBe(false);
   });
 });
+
+// No AIM page uses `next/image`, and Next's image optimiser, left on, answers `/_next/image` without a sign-in (the proxy does not run for
+// `/_next/`) and is the only code of the built web that loads `sharp`. With `unoptimized` the route answers 404 and loads nothing (measured on a
+// production build: the same 404 signed out and signed in).
+describe('next.config images', () => {
+  it("turns Next's image optimiser off", () => {
+    expect(nextConfig.images?.unoptimized).toBe(true);
+  });
+});

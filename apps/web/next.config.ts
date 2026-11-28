@@ -12,6 +12,10 @@ const nextConfig: NextConfig = {
   // pages and routes it renders at the first request, such as the 404 page and `icon.svg`); off, the same cache lives in memory only, and
   // what the build already prerendered is read from where it was put. The Docker image and a native run behave the same.
   experimental: { isrFlushToDisk: false },
+  // No AIM page uses `next/image`. Left on, Next's image optimiser answers `/_next/image` without a sign-in (the proxy does not run for `/_next/`)
+  // and loads `sharp` to do it; off, the route answers 404 before it validates anything or loads `sharp`. Next's file trace still copies `sharp` into
+  // the standalone output (the optimiser is a static require of its server), so the copy stays, but nothing loads it.
+  images: { unoptimized: true },
   // No page, answer or asset may be framed, in every mode (D9, C5-07).
   headers: () => [
     {

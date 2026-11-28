@@ -79,6 +79,7 @@ describe('proxy', () => {
       '/_next/static/chunks/app/layout-0123abcd.js',
       '/_next/static/css/0123abcd.css',
       '/_next/static/media/font.woff2',
+      // The whole of `/_next/` stays out of the proxy (its static files are linked from /login); the image route itself answers 404 (next.config's `images.unoptimized`).
       '/_next/image?url=%2Fx.png&w=64&q=75',
     ]) {
       expect(runsFor(url), url).toBe(false);
