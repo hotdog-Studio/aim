@@ -5,11 +5,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createBridge } from '../apps/desktop/src/bridge.ts';
-import { SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
+import { LOCK_REFUSED_LINE, SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
+import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountDeny, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, startLeftoverProblems,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, relaunchProblems, startLeftoverProblems,
   processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -779,5 +780,113 @@ describe('workerLateNote (task w3clip)', () => {
     assert.equal(workerLateNote(undefined), '');
     assert.equal(workerLateNote({ stateAsks: 3, stateWaitedMs: 1500 }), '; the worker came 1.5 s after the web (the state was asked 3 more times)');
     assert.equal(workerLateNote({ stateAsks: 1, stateWaitedMs: 500 }), '; the worker came 0.5 s after the web (the state was asked 1 more time)');
+  });
+});
+
+// What a launch that was refused the single-instance lock says in smoke mode (apps/desktop/src/relaunch.ts, smoke.ts): the smoke reads the lines to tell a launch that a running AIM acknowledged from one that waited for an AIM
+// that was still ending, and a start that found the lock free from one that had to wait for it.
+describe('the lines a refused launch says (launchWaitSteps, ackedLaunchProblems, relaunchProblems)', () => {
+  const ON = "aim smoke: AIM_DESKTOP_SMOKE is set: this run writes C:/x/shell.json and opens no link of the page in the system's browser";
+  const refused = LOCK_REFUSED_LINE;
+  const acknowledged = launchWaitLine({ kind: 'acknowledged' });
+  const late = launchWaitLine({ kind: 'acknowledged-late', waitedMs: 4100 });
+  const waiting = launchWaitLine({ kind: 'waiting' });
+  const gained = launchWaitLine({ kind: 'gained', waitedMs: 41_234 });
+  const gaveUp = launchWaitLine({ kind: 'gave-up', waitedMs: 90_050 });
+  const text = (...lines) => `${lines.join('\n')}\n`;
+
+  it('names each line of a refused launch, in the order they came, and leaves every other line out', () => {
+    assert.deepEqual(launchWaitSteps([ON, refused, waiting, gained]), ['refused', 'waiting', 'gained']);
+    assert.deepEqual(launchWaitSteps([ON, refused, acknowledged]), ['refused', 'acknowledged']);
+    assert.deepEqual(launchWaitSteps([refused, waiting, late]), ['refused', 'waiting', 'acknowledged-late']);
+    assert.deepEqual(launchWaitSteps([refused, waiting, gaveUp]), ['refused', 'waiting', 'gave-up']);
+    assert.deepEqual(launchWaitSteps([ON]), []);
+    assert.deepEqual(launchWaitSteps([`${gained} and more`, `x ${waiting}`]), [], 'a line is the whole line');
+  });
+
+  describe('ackedLaunchProblems: a launch while a live AIM runs is refused the lock and acknowledged', () => {
+    it('has nothing to say when both lines are there', () => {
+      assert.deepEqual(ackedLaunchProblems({ smokeLines: [ON, refused, acknowledged], output: '' }), []);
+    });
+
+    it('names the acknowledged line when the launch waited for an AIM that was ending instead, and quotes what the launch said', () => {
+      const problems = ackedLaunchProblems({ smokeLines: [ON, refused, waiting], output: '' });
+      assert.equal(problems.length, 1, problems.join('\n'));
+      assert.match(problems[0], /^the second launch: expected the acknowledged line \(the running AIM told this launch it was told: "aim smoke: the single-instance lock was refused and the running AIM acknowledged this launch; this launch ends with exit 0"\), observed none; the launch's smoke-mode lines were 3 printed: /);
+      assert.ok(problems[0].includes(JSON.stringify(waiting)), problems[0]);
+    });
+
+    it('names the refused line when the launch was not refused the lock, and both when it said nothing of either', () => {
+      const unrefused = ackedLaunchProblems({ smokeLines: [ON, acknowledged], output: '' });
+      assert.equal(unrefused.length, 1);
+      assert.match(unrefused[0], /^the second launch: expected the lock-refused line \(a live AIM holds the single-instance lock: "aim smoke: the single-instance lock was refused \(another AIM runs, or one that is ending still holds the profile\)/);
+      const nothing = ackedLaunchProblems({ smokeLines: [ON], output: 'a Chromium line' });
+      assert.equal(nothing.length, 2, nothing.join('\n'));
+      assert.match(nothing[0], /expected the lock-refused line/);
+      assert.match(nothing[1], /expected the acknowledged line/);
+      assert.ok(nothing[1].includes('its other output was "a Chromium line"'), nothing[1]);
+    });
+
+    it('does not take an acknowledgement that came late for the one at once: the line says how late it was', () => {
+      const problems = ackedLaunchProblems({ smokeLines: [ON, refused, waiting, late], output: '' });
+      assert.equal(problems.length, 1);
+      assert.match(problems[0], /expected the acknowledged line .*, observed none/);
+      assert.ok(problems[0].includes(JSON.stringify(late)), problems[0]);
+    });
+
+    it('says what it judges in the words it is given', () => {
+      assert.match(ackedLaunchProblems({ smokeLines: [], output: '' }, 'a third launch')[0], /^a third launch: expected the lock-refused line/);
+    });
+  });
+
+  describe('relaunchProblems: a launch that finds the lock held by an AIM that is ending waits for it, takes the lock, and starts', () => {
+    const free = text(ON);
+    const waited = text(ON, refused, waiting, gained);
+
+    it('accepts the two ways a start right after a kill can go: the lock was free, or the launch waited and took it', () => {
+      assert.deepEqual(relaunchProblems(free, { what: 'the start', waits: false }), []);
+      assert.deepEqual(relaunchProblems(waited, { what: 'the start', waits: false }), []);
+    });
+
+    it('accepts only the wait when the launch must have waited, and says the lock had been free when it did not', () => {
+      assert.deepEqual(relaunchProblems(waited, { what: 'the relaunch', waits: true }), []);
+      const problems = relaunchProblems(free, { what: 'the relaunch', waits: true });
+      assert.equal(problems.length, 1, problems.join('\n'));
+      assert.match(problems[0], /^the relaunch: expected the lock-refused line \(the old AIM still held the single-instance lock when this launch asked for it\), observed none: the launch said nothing of the lock \(it started as a first start; the old AIM had released the lock before the launch asked\); the launch's last output lines: \["aim smoke: AIM_DESKTOP_SMOKE is set/);
+    });
+
+    it('names the waiting line when a refused launch did not say it waited, and the lock-taken line when it never took the lock', () => {
+      const noWait = relaunchProblems(text(ON, refused, gained), { what: 'the start', waits: false });
+      assert.equal(noWait.length, 1, noWait.join('\n'));
+      assert.match(noWait[0], /^the start: expected the waiting line after the lock-refused line \(no running AIM acknowledged this launch\), observed none/);
+      const noGain = relaunchProblems(text(ON, refused, waiting), { what: 'the start', waits: false });
+      assert.equal(noGain.length, 1, noGain.join('\n'));
+      assert.match(noGain[0], /^the start: expected the lock-taken line after the waiting line \(the old AIM ended and this launch took the lock\), observed none/);
+      assert.ok(noGain[0].includes(JSON.stringify(waiting)), "the launch's last lines are quoted");
+    });
+
+    it('names a launch that was acknowledged, or gave up, as one that did not do what a launch after a kill or during a stop does', () => {
+      const acked = relaunchProblems(text(ON, refused, acknowledged), { what: 'the start', waits: false });
+      assert.ok(acked.some((p) => /^the start: expected no acknowledgement from a running AIM \(the AIM that held the lock was killed or stopping and writes none\), observed the line/.test(p)), acked.join('\n'));
+      const lateAck = relaunchProblems(text(ON, refused, waiting, late), { what: 'the start', waits: false });
+      assert.ok(lateAck.some((p) => p.includes('expected no acknowledgement')), lateAck.join('\n'));
+      const gave = relaunchProblems(text(ON, refused, waiting, gaveUp), { what: 'the start', waits: false });
+      assert.ok(gave.some((p) => /^the start: expected this launch to take the lock within the wait, observed the line/.test(p) && p.includes('gives up')), gave.join('\n'));
+    });
+
+    it('names lines that came in the wrong order', () => {
+      const problems = relaunchProblems(text(ON, waiting, refused, gained), { what: 'the start', waits: false });
+      assert.equal(problems.length, 1, problems.join('\n'));
+      assert.match(problems[0], /expected the lock-refused, waiting and lock-taken lines in that order, observed waiting, refused, gained/);
+    });
+
+    it('quotes the last five lines of what the launch printed, of every kind, and says when it printed none', () => {
+      const lines = Array.from({ length: 8 }, (_, i) => `line ${i}`);
+      const problems = relaunchProblems(text(...lines, refused, waiting), { what: 'the start', waits: false });
+      assert.equal(problems.length, 1);
+      assert.ok(problems[0].includes(`the launch's last output lines: ${JSON.stringify(['line 5', 'line 6', 'line 7', refused, waiting])}`), problems[0]);
+      assert.match(relaunchProblems('', { what: 'the relaunch', waits: true })[0], /the launch's last output lines: none printed/);
+      assert.match(relaunchProblems(undefined, { what: 'the relaunch', waits: true })[0], /the launch's output could not be read/);
+    });
   });
 });

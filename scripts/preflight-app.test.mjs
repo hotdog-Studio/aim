@@ -9,7 +9,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { setImmediate as nextTurn, setTimeout as sleepMs } from 'node:timers/promises';
-import { SMOKE_VARIABLE, SMOKE_FORMAT, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
+import { LOCK_REFUSED_LINE, SMOKE_VARIABLE, SMOKE_FORMAT, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
+import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
@@ -339,6 +340,20 @@ function fakeWorld(fail = {}) {
       };
     }),
   });
+  /**
+   * How long a launch takes on this world's machine (`coldMs`: the FIRST bare --quit of the run, a cold start; `bareMs`: every later bare --quit, warm, and the cold one's default; `impostorQuitMs`: the quit of the
+   * impostor run's app; `secondMs`: the second launch). A launch that takes longer than its bound is cut: no exit.
+   */
+  const launchMs = (what, run, hadApp) => {
+    if (what === 'quit' && !hadApp) {
+      bareQuits += 1;
+      return bareQuits === 1 ? (fail.coldMs ?? fail.bareMs ?? 12) : (fail.bareMs ?? 12);
+    }
+    if (what === 'quit' && run.name === 'impostor') return fail.impostorQuitMs ?? 12;
+    return what === 'second' ? (fail.secondMs ?? 12) : 12;
+  };
+  /** What a launch says of the single-instance lock: one made while a live AIM runs is refused it and acknowledged by that AIM (`secondLines`: what it said instead). */
+  const lockLines = (what) => (what === 'second' ? (fail.secondLines ?? [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'acknowledged' })]) : []);
   const world = {
     platform: 'win32',
     ownPid: OWN,
@@ -406,14 +421,7 @@ function fakeWorld(fail = {}) {
       // The wait for the old server happens while the launch runs, not when it is called: a listing taken meanwhile still sees the old tree.
       const waited = what === 'quit' && stopping !== undefined && fail.quitEarly !== true;
       const hadApp = procs.some((p) => p.pid >= 100);
-      // How long the launch takes on this world's machine (`coldMs`: the FIRST bare --quit of the run, a cold start; `bareMs`: every later bare --quit, warm, and the cold one's default; `impostorQuitMs`: the quit of the
-      // impostor run's app). A launch that takes longer than its bound is cut: no exit.
-      let took = 12;
-      if (what === 'quit' && !hadApp) {
-        bareQuits += 1;
-        took = bareQuits === 1 ? (fail.coldMs ?? fail.bareMs ?? 12) : (fail.bareMs ?? 12);
-      }
-      else if (what === 'quit' && run.name === 'impostor') took = fail.impostorQuitMs ?? 12;
+      const took = launchMs(what, run, hadApp);
       const bareAt = bareQuits;
       if (what === 'quit' && live?.proc.result === undefined && procs.some((p) => p.pid >= 100)) {
         remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
@@ -421,13 +429,14 @@ function fakeWorld(fail = {}) {
       }
       if (what === 'second' && fail.newServer) procs.push({ pid: 999, ppid: live.base, name: 'node.exe', started: String(live.base + 2000) });
       const says = fail.noSmokeLine ? [] : [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.otherFile ?? run.shellFile} and opens no link of the page in the system's browser`];
+      const refusedLines = lockLines(what);
       return Promise.resolve().then(() => {
         if (waited && stopping !== undefined) {
           clock = Math.max(clock, stopping.at);
           settle();
         }
         const timedOut = took > limit;
-        const outcome = { code: timedOut ? null : (fail[`launch ${what}`] ?? 0), ms: Math.min(took, limit), output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : says, engineLines: fail.engineLines ?? [], timedOut };
+        const outcome = { code: timedOut ? null : (fail[`launch ${what}`] ?? 0), ms: Math.min(took, limit), output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : [...says, ...refusedLines], engineLines: fail.engineLines ?? [], timedOut };
         // `bareResults[n]`: what the n-th bare `--quit` of the run (nothing running) really came to, over the above (the first is the cold launch, the second the hostile one, a third the one asked once more).
         return what === 'quit' && !hadApp ? { ...outcome, ...(fail.bareResults ?? [])[bareAt - 1] } : outcome;
       });
@@ -635,6 +644,38 @@ describe('runApp', () => {
     const { world, logLines } = fakeWorld({ report: { secondInstances: 0 } });
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.includes('FAILED at')), /second launch: expected the first instance to be told once within 10 s, observed 0/);
+  });
+
+  // The second launch of the running app is refused the lock and acknowledged by the running AIM: both lines are in its own output, and a red names the one that is missing.
+  it('passes a second launch whose own output says it was refused the lock and acknowledged, and names those lines in the log', async () => {
+    const { world, logLines } = fakeWorld();
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(logLines.some((l) => /^preflight:app: second launch: exit 0 after \d+ ms, refused the lock and acknowledged by the running AIM,/.test(l)), logLines.join('\n'));
+  });
+
+  it('is red when the second launch waited for an AIM that was ending instead of being acknowledged, and names the acknowledged line and what the launch said', async () => {
+    const waiting = launchWaitLine({ kind: 'waiting' });
+    const { world, logLines } = fakeWorld({ secondLines: [LOCK_REFUSED_LINE, waiting] });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /second launch:\n {2}- its own output: expected the acknowledged line \(the running AIM told this launch it was told: ".*"\), observed none; the launch's smoke-mode lines were 3 printed: /);
+    assert.ok(failed.includes(JSON.stringify(waiting)), failed);
+    assert.ok(!failed.includes('expected the lock-refused line'), 'the refused line was there');
+  });
+
+  it('is red when the second launch was not refused the lock at all, and names the refused line', async () => {
+    const { world, logLines } = fakeWorld({ secondLines: [] });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /- its own output: expected the lock-refused line \(a live AIM holds the single-instance lock: ".*"\), observed none; the launch's smoke-mode lines were 1 printed: /);
+    assert.match(failed, /- its own output: expected the acknowledged line/);
+  });
+
+  it('is red when the second launch never ended because nobody acknowledged it, and the sentence of the exit also names the missing line', async () => {
+    const { world, logLines } = fakeWorld({ secondMs: LIMITS.secondLaunchMs + 1, secondLines: [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'waiting' })] });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /^preflight:app: FAILED at second launch: expected the second AIM\.exe to exit 0 within 20 s, observed no exit; its own output: expected the acknowledged line \(/);
   });
 
   it('is red when a process of the app is left after the shell was killed, naming it', async () => {

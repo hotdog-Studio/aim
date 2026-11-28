@@ -2,7 +2,8 @@
 // was expected and what was observed, so a red run says what it saw. scripts/preflight-app.mjs gathers the facts; scripts/app-checks.test.mjs runs these on every shape.
 import path from 'node:path';
 import { URL } from 'node:url';
-import { SMOKE_FORMAT, probeProblems } from '../apps/desktop/src/smoke.ts';
+import { LOCK_REFUSED_LINE, SMOKE_FORMAT, probeProblems } from '../apps/desktop/src/smoke.ts';
+import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { REFUSED } from '../apps/desktop/src/ipc.ts';
 import { PREVIOUS_RUN_WAITING_LINE } from '../apps/desktop/src/previous-run.ts';
 import { STARTING_HEADING, portTakenText } from '../apps/desktop/src/texts.ts';
@@ -386,6 +387,91 @@ export function splitSmokeOutput(text) {
   const smokeLines = lines.filter((line) => line.startsWith(SMOKE_SAYS));
   const engineLines = lines.filter((line) => CHROMIUM_LOG.test(line));
   return { output: lines.filter((line) => !smokeLines.includes(line) && !engineLines.includes(line)).join('\n'), smokeLines, engineLines };
+}
+
+/** A time that cannot be one of a real line: where the lines that carry a wait are cut in two to match them (`launchWaitLine` is their one source). */
+const MARKER_MS = 987_654_321;
+
+/** Whether `line` is the line `launchWaitLine` says for `kind`, whatever time it carries. */
+function isWaitLine(line, kind) {
+  const [head, tail] = launchWaitLine({ kind, waitedMs: MARKER_MS }).split(String(MARKER_MS));
+  if (tail === undefined) return line === head;
+  return line.startsWith(head) && line.endsWith(tail) && /^\d+$/.test(line.slice(head.length, line.length - tail.length));
+}
+
+/** The lines smoke mode says for a launch that is refused the single-instance lock, by name (the lines come from apps/desktop/src/smoke.ts and relaunch.ts). */
+const WAIT_KINDS = [
+  ['refused', (line) => line === LOCK_REFUSED_LINE],
+  ...['acknowledged', 'waiting', 'gained', 'acknowledged-late', 'gave-up'].map((kind) => [kind, (line) => isWaitLine(line, kind)]),
+];
+
+/** Each line of a launch's smoke-mode lines that says what a refused launch did, by name, in the order they came; every other line is left out. */
+export function launchWaitSteps(smokeLines) {
+  return smokeLines.flatMap((line) => {
+    const found = WAIT_KINDS.find(([, is]) => is(line));
+    return found === undefined ? [] : [found[0]];
+  });
+}
+
+/** The smoke-mode lines of a launch, for a sentence. */
+const printedLines = (lines) => (lines.length === 0 ? 'none printed' : `${lines.length} printed: ${lines.map((line) => json(line)).join(', ')}`);
+
+/** The last `LAST_LINES` lines a launch printed, of every kind, for a sentence. */
+const LAST_LINES = 5;
+function lastLinesWords(text) {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
+  return `the launch's last output lines: ${lines.length === 0 ? 'none printed' : json(lines.slice(-LAST_LINES))}`;
+}
+
+/**
+ * The problems of a launch made while a live AIM runs: that AIM holds the single-instance lock, so the launch is refused it (the refused line), and the running AIM tells the launch it was told (the acknowledged line), which
+ * ends it with exit 0. A launch that was not refused, or that waited for an AIM that is ending instead because nothing acknowledged it, or that was acknowledged late, is named by the line that was missing.
+ * `launch` is `{ smokeLines, output }` as the smoke's launch gives it.
+ */
+export function ackedLaunchProblems(launch, what = 'the second launch') {
+  const steps = launchWaitSteps(launch.smokeLines);
+  const other = launch.output ? `; its other output was ${json(launch.output)}` : '';
+  const said = `the launch's smoke-mode lines were ${printedLines(launch.smokeLines)}${other}`;
+  const problems = [];
+  need(problems, steps.includes('refused'), what, `the lock-refused line (a live AIM holds the single-instance lock: ${json(LOCK_REFUSED_LINE)})`, `none; ${said}`);
+  need(problems, steps.includes('acknowledged'), what, `the acknowledged line (the running AIM told this launch it was told: ${json(launchWaitLine({ kind: 'acknowledged' }))})`, `none; ${said}`);
+  return problems;
+}
+
+/** What each of the three lines of a launch that waited for the lock must be, in order (`relaunchProblems`). */
+const WAIT_EXPECTED = [
+  ['refused', 'the lock-refused line (the old AIM still held the single-instance lock when this launch asked for it)'],
+  ['waiting', 'the waiting line after the lock-refused line (no running AIM acknowledged this launch)'],
+  ['gained', 'the lock-taken line after the waiting line (the old AIM ended and this launch took the lock)'],
+];
+
+/**
+ * The problems of a launch that may meet the lock held by an AIM that is ending (killed outright, or stopping in order): such an AIM writes no acknowledgement, so the launch says it waits, takes the lock when the
+ * old AIM has ended, and starts. `text` is everything the launch printed (undefined when it could not be read). With `waits` false the lock may also have been free at once: the launch then says nothing of the lock;
+ * with `waits` true it must have been held, and the wait is what is judged. A launch acknowledged by a running AIM, or one that gave up, is named; the first of the three lines that is missing is named with the
+ * launch's last output lines.
+ */
+export function relaunchProblems(text, { what, waits }) {
+  if (text === undefined) return [`${what}: expected the launch's own output, observed none: the launch's output could not be read`];
+  const lines = splitSmokeOutput(text).smokeLines;
+  const steps = launchWaitSteps(lines);
+  const tail = lastLinesWords(text);
+  const problems = [];
+  const add = (expected, observed) => problems.push(`${what}: expected ${expected}, observed ${observed}; ${tail}`);
+  for (const line of lines) {
+    if (isWaitLine(line, 'acknowledged') || isWaitLine(line, 'acknowledged-late')) add('no acknowledgement from a running AIM (the AIM that held the lock was killed or stopping and writes none)', `the line ${json(line)}`);
+    if (isWaitLine(line, 'gave-up')) add('this launch to take the lock within the wait', `the line ${json(line)} (this launch gives up)`);
+  }
+  const waited = steps.filter((kind) => WAIT_EXPECTED.some(([name]) => name === kind));
+  if (waited.length === 0 && !waits) return problems;
+  const missing = WAIT_EXPECTED.find(([kind]) => !waited.includes(kind));
+  if (missing !== undefined) {
+    const silent = waited.length === 0 ? ': the launch said nothing of the lock (it started as a first start; the old AIM had released the lock before the launch asked)' : '';
+    add(missing[1], `none${silent}`);
+  } else if (waited.join() !== WAIT_EXPECTED.map(([kind]) => kind).join()) {
+    add('the lock-refused, waiting and lock-taken lines in that order', waited.join(', '));
+  }
+  return problems;
 }
 
 /** The pages the read-only run visits as a signed-in browser, and what each must answer: the pages that the window shows and the routes the web serves from its folder. */

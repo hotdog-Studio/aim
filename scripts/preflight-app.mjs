@@ -13,7 +13,7 @@
 //   2  the first start: the shell's file (the window loaded the app signed in, the bridge, each tool and where it was found, the folders it reports all inside
 //      the throw-away profile, the header rule as Chromium keeps it); the processes (every one a program of the app's folder, the supervisor, the worker and
 //      the web on AIM's own Node, the window's secret in the environment of the supervisor and the web only and in no command line); scripts/smoke.mjs against
-//      the app's server, signing in as a browser with the password; a second launch (it starts no second server); `AIM.exe --quit` against the running app:
+//      the app's server, signing in as a browser with the password; a second launch (refused the lock and acknowledged by the running AIM, both said in its own output; it starts no second server); `AIM.exe --quit` against the running app:
 //      exit 0, an orderly stop in the log, nothing left of the tree.
 //   3  the shell killed outright during a real encode: nothing left, the stop in the log; the app started again RIGHT AFTER the kill, while the old supervisor still stops: it waits
 //      for it (the shell says so in its output) and loads signed in, and that start recovers the job; the app is killed again and `AIM.exe --quit` right after answers 0 only once nothing of it runs.
@@ -46,7 +46,7 @@ import { NAV_ACTIONS, SMOKE_VARIABLE, STATE_WAIT_MS } from '../apps/desktop/src/
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
-  BROWSER_PAGES, QUIT_LOG, accountDeny, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
+  BROWSER_PAGES, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
   previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
@@ -512,10 +512,16 @@ export async function runApp(deps) {
     d.log(`preflight:app: ${step}: --quit exited 0 after ${quit.ms} ms; the app and its ${tree.length - 1} other processes are gone; the log shows the orderly stop`);
   }
 
-  /** A second launch of the running app: it exits at once, the shell was told, and no second server started. */
+  /**
+   * A second launch of the running app: it is refused the lock and acknowledged by the running AIM (both lines are in its own output), it exits at once, the shell was told, and no second server started. A launch that nobody
+   * acknowledged waits for an AIM that is ending and would end only at its own bound: the sentence of the exit says which line was missing, and what the launch said instead.
+   */
   async function secondLaunch(run, proc, before) {
     const second = await d.launch(run, [], LIMITS.secondLaunchMs);
-    check(exitedZero(second), `second launch: expected the second AIM.exe to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}`);
+    const lines = ackedLaunchProblems(second, 'its own output');
+    const said = lines.length === 0 ? '' : `; ${lines.join('; ')}`;
+    check(exitedZero(second), `second launch: expected the second AIM.exe to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}${said}`);
+    demand('second launch', lines);
     const told = await pollValue(async () => (await d.report(run))?.secondInstances, (count) => count === 1, LIMITS.toldMs);
     check(told === 1, `second launch: expected the first instance to be told once within ${seconds(LIMITS.toldMs)}, observed ${told}`);
     const after = await inspectApp(run, proc);
@@ -523,7 +529,7 @@ export async function runApp(deps) {
     check(json(pids(after)) === json(pids(before)), `second launch: expected no new server (supervisor, worker and web unchanged), observed ${json(pids(before))} then ${json(pids(after))}`);
     const servers = (await listed()).filter((p) => /^node(\.exe)?$/i.test(p.name) && descendants(after.tree, proc.pid).some((q) => q.pid === p.pid));
     check(servers.length === 3, `second launch: expected the app's tree to hold three node.exe (supervisor, worker, web), observed ${servers.length}`);
-    d.log(`preflight:app: second launch: exit 0 after ${second.ms} ms, the first instance was told, the same supervisor, worker and web run`);
+    d.log(`preflight:app: second launch: exit 0 after ${second.ms} ms, refused the lock and acknowledged by the running AIM, the first instance was told, the same supervisor, worker and web run`);
   }
 
   /** The ffmpeg that is encoding the long clip below `proc`, waited for for `LIMITS.encodeMs`; undefined when none appears. */
