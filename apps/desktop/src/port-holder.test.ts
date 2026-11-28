@@ -200,7 +200,7 @@ describe('find', () => {
     ]);
   });
 
-  it('cannot name a holder off Windows: undefined, and no program is started', async () => {
+  it('cannot name a holder on Linux without a reader of /proc: undefined, and no program is started', async () => {
     const h = holders({}, { platform: 'linux' });
     expect(await h.portHolders.find(8000)).toBeUndefined();
     expect(h.calls).toEqual([]);
@@ -409,7 +409,7 @@ describe('end: by HANDLE, in one PowerShell, never through taskkill and never wi
     }
   });
 
-  it('ends nothing off Windows', async () => {
+  it('ends nothing on Linux without a reader of /proc', async () => {
     const h = holders({ 'kill:4321': 'ended' }, { platform: 'linux' });
     expect(await h.portHolders.end([OWN])).toBe(false);
     expect(h.calls).toEqual([]);

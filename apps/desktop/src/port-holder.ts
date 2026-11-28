@@ -14,10 +14,14 @@
 //     owner are compared with what was judged, the parent is looked at again, and only then is the process killed. There is no `taskkill` and no `/T`: a leftover web
 //     has no children of its own, and `/T` ends every process whose RECORDED parent pid is the leftover's, a stranger's among them (apps/worker/src/sys.ts says why
 //     the repository avoids it).
-//   - Linux (wave 4 builds the Linux app): `find` answers `undefined` there, which the shell reads as "taken by a program that cannot be named": the page names
-//     the port only and nothing is ended. A reader of `/proc/net/tcp` and `/proc/<pid>` can be added here without touching the shell.
+//   - Linux has the same rules and its own reader, `port-holder-linux.ts`: the table is `/proc/net/tcp` and `tcp6`, the holder is the process whose `/proc/<pid>/fd` links read
+//     `socket:[<inode>]`, it is described by `/proc/<pid>/exe`, `stat` and `status`, and the end is a SIGTERM and then, after a look at the same process again, a SIGKILL. A socket
+//     that no readable process holds (another user's program) makes `find` answer `undefined`: "taken by a program that cannot be named", the page names the port only and nothing is
+//     ended. Without a reader of /proc (`proc` not given) `find` answers `undefined` and nothing is ended.
 import path from 'node:path';
 import type { DesktopPlatform } from './paths.ts';
+import { createLinuxPortHolders } from './port-holder-linux.ts';
+import type { ProcFs } from './port-holder-linux.ts';
 
 /** How long `netstat.exe` may take; it answers at once, so this only bounds a wedged one. */
 export const NETSTAT_BOUND_MS = 15_000;
@@ -29,15 +33,19 @@ export const END_BOUND_MS = 30_000;
 /** One program that listens on the port. Every part but the pid is absent when it could not be read. */
 export interface PortHolder {
   pid: number;
-  /** The program's name, `node.exe`. */
+  /** The program's name, `node.exe` (`node` on Linux). */
   name?: string;
   /** The program's executable path. */
   path?: string;
-  /** `DOMAIN\name` of the account it runs as (what the end by handle compares again; it is shown, never matched against the shell's own account). */
+  /** `DOMAIN
+ame` of the account it runs as (what the end by handle compares again; it is shown, never matched against the shell's own account); on Linux the user id (`1000`, or `real:effective` when the two differ), which is what "the user's own" is decided by there. */
   owner?: string;
-  /** The SID of that account: what "the user's own" is decided by, against the SID of the shell's own token. */
+  /** Windows: the SID of that account: what "the user's own" is decided by, against the SID of the shell's own token. */
   ownerSid?: string;
-  /** The process's creation date as Windows states it (`yyyyMMddHHmmss.ffffff` and an offset): with the pid it names the process, even after the pid is reused. */
+  /**
+   * The process's creation date as Windows states it (`yyyyMMddHHmmss.ffffff` and an offset); on Linux field 22 of /proc/<pid>/stat, the start in clock ticks since boot: with
+   * the pid it names the process, even after the pid is reused.
+   */
   started?: string;
   /** Its parent, when a process with the parent's pid is alive now: the parts of it that could be read. Absent when the parent is gone (the holder is an orphan). */
   parent?: { path?: string; started?: string };
@@ -51,21 +59,25 @@ export interface PortHolderDeps {
   /** The shell's environment: only `SystemRoot` is read, to find the system's programs. */
   env: NodeJS.ProcessEnv;
   run: RunTool;
-  /** This install's server Node (`<resources>/aim/node/node.exe`). */
+  /** This install's server Node (`<resources>/aim/node/node.exe`; `<resources>/aim/node/bin/node` on Linux). */
   serverNode: string;
   /**
-   * The SID of the account the shell's own token belongs to; undefined (or a rejection) when it cannot be read, and then nothing is ever "own". Asked once, by the first `find` or `end` on
+   * Windows: the SID of the account the shell's own token belongs to; undefined (or a rejection) when it cannot be read, and then nothing is ever "own". Asked once, by the first `find` or `end` on
    * Windows, and never again: the environment (`USERDOMAIN`, `USERNAME`) describes the session and is not the token.
    */
-  userSid: () => Promise<string | undefined>;
+  userSid?: () => Promise<string | undefined>;
+  /** Linux: the account the shell runs as, its user id (`1000`); undefined when it is not known (then nothing is ever "own"). */
+  user?: string;
   /** Whether a live AIM holds this config folder's lock (`lockIsHeld`). */
   lockHeld: () => Promise<boolean>;
+  /** Linux only: /proc, the clock and the signal (`procFs` of `port-holder-system.ts`). Without it a Linux shell cannot name a holder. */
+  proc?: ProcFs;
 }
 
 export interface PortHolders {
   /**
-   * The programs that listen on `port` (on 127.0.0.1, 0.0.0.0 or ::); none when nothing does. Rejects when the system's table cannot be read. `undefined`: this
-   * platform cannot say who holds a port (Linux, for now), so the caller can only name the port.
+   * The programs that listen on `port` (on 127.0.0.1, 0.0.0.0 or ::; on Linux ::1 too); none when nothing does. Rejects when the system's table cannot be read. `undefined`: the
+   * system cannot say who holds a port (no reader of it, or on Linux a socket that no readable process holds), so the caller can only name the port.
    */
   find: (port: number) => Promise<PortHolder[] | undefined>;
   /**
@@ -200,8 +212,13 @@ export function endScript(judged: { pid: number; started: string; path: string; 
   ].join('\n');
 }
 
+/** The holder reader of a system with no reader of its table: nobody can be named and nothing is ended (the shell names the port only). */
+function createUnreadablePortHolders(deps: PortHolderDeps): PortHolders {
+  return { find: () => Promise.resolve(undefined), looksOwn: () => false, ofThisInstall: () => false, lockHeld: deps.lockHeld, end: () => Promise.resolve(false) };
+}
+
 export function createPortHolders(deps: PortHolderDeps): PortHolders {
-  const windows = deps.platform === 'win32';
+  if (deps.platform === 'linux') return deps.proc === undefined ? createUnreadablePortHolders(deps) : createLinuxPortHolders({ ...deps, proc: deps.proc }, END_BOUND_MS);
   const powershell = systemTool(deps.env, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
   function table(protocol: 'TCP' | 'TCPv6'): Promise<string> {
@@ -236,7 +253,7 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
   let ownSidRead: Promise<void> | undefined;
   const readOwnSid = (): Promise<void> => {
     ownSidRead ??= Promise.resolve()
-      .then(() => deps.userSid())
+      .then(() => deps.userSid?.())
       .then(
         (sid) => {
           ownSid = sid;
@@ -256,12 +273,11 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
     holder.started !== undefined &&
     isOrphan(holder);
 
-  const looksOwn = (holders: readonly PortHolder[]): boolean => windows && holders.length > 0 && holders.every((holder) => isOwn(holder));
+  const looksOwn = (holders: readonly PortHolder[]): boolean => holders.length > 0 && holders.every((holder) => isOwn(holder));
 
   const ofThisInstall = (holders: readonly PortHolder[]): boolean => holders.some((holder) => holder.path !== undefined && samePath(holder.path, deps.serverNode));
 
   async function find(port: number): Promise<PortHolder[] | undefined> {
-    if (!windows) return undefined;
     // The IPv4 table is the one that must be read; the IPv6 one is read when the system has it (a machine without IPv6 answers an error for it).
     const pids = new Set(parseListeners(await table('TCP'), port));
     try {
@@ -288,7 +304,7 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
 
   async function end(holders: readonly PortHolder[]): Promise<boolean> {
     // Nothing is started for a holder that does not look like an own orphan now (the judgement of the caller is made again here).
-    if (windows) await readOwnSid();
+    await readOwnSid();
     if (!looksOwn(holders)) return false;
     const results = await Promise.all(holders.map((holder) => endOne(holder)));
     return results.every(Boolean);

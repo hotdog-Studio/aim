@@ -255,6 +255,8 @@ run on Windows now, the group and the `fs-probe` one are gone, and no real-tool 
 | `linux-real-elf` | 1 | 1 | Windows | the machine's own Node program, an ELF file only on Linux, read by `scripts/elf-needs.mjs` and compared with `readelf -V`; the reader's rules run on both machines over ELF files written byte by byte |
 | `linux-real-lsblk` | 1 | 1 | Windows | the machine's own `lsblk` and real folders, through the Linux card lister (`volume-lister-linux.real.test.ts`); its rules run on both machines over recorded and written `lsblk` answers |
 | `linux-real-udisks` | 1 | 1 | Windows | the machine's own `udisksctl` for a device node that does not exist (no system bus in the lane image: it cannot connect), through the Linux card lister (`udisks.real.test.ts`); every outcome of the mount and the unmount runs on both machines over written and captured answers |
+| `linux-real-proc` | 1 | 5 | Windows | the machine's own /proc and sockets, through the Linux port holder of the desktop app: a listener of this user found with its program and start time, a program of another port not found, a leftover ended by SIGTERM and by SIGKILL after the bound (`port-holder-linux.real.test.ts`); the rules run on both machines over made-up tables |
+| `linux-real-root` | 1 | 1 | Windows and the Linux lane | the same reader as one user over the sockets of two, which needs the superuser to start programs as two users (run in the local lane image with `--user root`, no network); the same fact runs everywhere over a made-up table |
 | `symlink-privilege` | 2 | 1 | Windows | a runtime skip where the account may not make a link (a file symlink needs Developer Mode or administrator rights); the junction cases run everywhere |
 | `windows-real-os` | 20 | 35 | Linux | real icacls and access lists (the twins skip, with the reason in their title, where the temp folder keeps no access lists), PATHEXT, taskkill trees, PowerShell's real process list and `taskkill` of a real child under a folder with a space and a non-ASCII letter (`ci-desktop.test.mjs`), the read of another process's environment and command line through its PEB (`app-inspect.test.mjs`), console events, the job object; the injected-platform tests of the same code run on both |
 | `windows-real-helper` | 6 | 57 | Linux | the real `aim-helper.exe` (needs Windows and the in-box C# compiler); the fake helper runs on both |
@@ -262,7 +264,7 @@ run on Windows now, the group and the `fs-probe` one are gone, and no real-tool 
 | `fixture-gap` | 2 | 2 | neither | not a platform skip: the transformer contract skips when a fixture lacks something |
 | `skip-reason-helper` | 6 | 0 | neither | not a skip: an early return whose answer a suite skips on (`realHelperSkipReason()`, `aclsOnTemp()`), the `beforeAll` of a real-helper suite that returns when the suite is skipped, and `loopSuiteEnabled()` |
 
-Skipped on Windows: **196** cases in 72 places. Skipped on Linux: **92** cases in 26 places.
+Skipped on Windows: **202** cases in 74 places. Skipped on Linux: **93** cases in 27 places.
 
 What the list sees: `skipIf` and `runIf` on `it`, `test` and `describe`, a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`), a node:test `{ skip: }` or `{skip:` on the line of its
 call, the one-line early return `if (…) return` (judged like a `skipIf` condition), and a static `.skip(`/`xit(`, whose condition reads the HOST's platform: `process.platform` (also `process['platform']`), `process.env.OS`, `os.platform()`, `currentPlatform()`, `getuid`, `os.type`, `posix`,

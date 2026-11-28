@@ -1,0 +1,471 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { createPortHolders, END_BOUND_MS } from './port-holder.ts';
+import type { PortHolder } from './port-holder.ts';
+import { KILL_WAIT_MS, listeningInodes, parseStat, parseStatus } from './port-holder-linux.ts';
+import type { ProcFs } from './port-holder-linux.ts';
+
+const SERVER = '/opt/AIM/resources/aim/node/bin/node';
+const ME = '1000';
+const STARTED = '7000';
+
+/** One line of /proc/net/tcp (or tcp6): `host` is the kernel's hex spelling of the local address. */
+const row = (host: string, port: number, state: string, inode: number): string =>
+  `   0: ${host}:${port.toString(16).toUpperCase().padStart(4, '0')} ${'0'.repeat(host.length)}:0000 ${state} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1 ffff9d3e8b6a0000 100 0 0 10 0`;
+const HEADER = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode';
+const table = (...rows: string[]): string => [HEADER, ...rows].join('\n') + '\n';
+// The kernel's hex for the addresses of the table: 127.0.0.1, 0.0.0.0, 192.168.0.9, ::1 and ::.
+const LOOPBACK = '0100007F';
+const ANY = '00000000';
+const LAN = '0900A8C0';
+const LOOPBACK6 = '00000000000000000000000001000000';
+const ANY6 = '00000000000000000000000000000000';
+
+interface FakeProcess {
+  pid: number;
+  ppid?: number;
+  /** The program, or an error code when it cannot be read (EACCES). */
+  exe?: string | 'EACCES';
+  uid?: [number, number];
+  started?: string;
+  state?: string;
+  /** Inodes of the sockets it holds; `denied`: its fd folder cannot be read (another user's process). */
+  sockets?: number[];
+  denied?: boolean;
+  ignoresTerm?: boolean;
+  comm?: string;
+}
+
+const errno = (code: string): Error => Object.assign(new Error(code), { code });
+
+/** A /proc as a table of processes: reads, links, listings and signals are answered from it, and logged in the order they happen. */
+function fakeProc(initial: FakeProcess[], tables: { tcp?: string | Error; tcp6?: string | Error } = {}, links: Record<string, string> = {}) {
+  const procs = new Map(initial.map((p) => [p.pid, { ...p }]));
+  const log: string[] = [];
+  const signals: Array<[number, string]> = [];
+  let slept = 0;
+  const live = (pid: number): FakeProcess => {
+    const p = procs.get(pid);
+    if (p === undefined) throw errno('ENOENT');
+    return p;
+  };
+  const statOf = (p: FakeProcess): string =>
+    `${p.pid} (${p.comm ?? 'node'}) ${p.state ?? 'S'} ${p.ppid ?? 1} ${p.pid} ${p.pid} 0 -1 4194560 10 0 0 0 1 1 0 0 20 0 1 0 ${p.started ?? STARTED} 1000 100 18446744073709551615`;
+  const statusOf = (p: FakeProcess): string => {
+    const [real, effective] = p.uid ?? [1000, 1000];
+    return `Name:\tnode\nState:\t${p.state ?? 'S'} (sleeping)\nTgid:\t${p.pid}\nPid:\t${p.pid}\nPPid:\t${p.ppid ?? 1}\nUid:\t${real}\t${effective}\t${real}\t${real}\nGid:\t1000\t1000\t1000\t1000\n`;
+  };
+  const proc: ProcFs = {
+    readText: (file) => {
+      log.push(`read ${file}`);
+      if (file === '/proc/net/tcp' || file === '/proc/net/tcp6') {
+        const answer = file === '/proc/net/tcp' ? tables.tcp : tables.tcp6;
+        if (answer === undefined) return Promise.reject(errno('ENOENT'));
+        return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+      }
+      const match = /^\/proc\/(\d+)\/(stat|status)$/.exec(file);
+      if (match === null) return Promise.reject(errno('ENOENT'));
+      try {
+        const p = live(Number(match[1]));
+        return Promise.resolve(match[2] === 'stat' ? statOf(p) : statusOf(p));
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    },
+    readLink: (file) => {
+      log.push(`readlink ${file}`);
+      const exe = /^\/proc\/(\d+)\/exe$/.exec(file);
+      const fd = /^\/proc\/(\d+)\/fd\/(\d+)$/.exec(file);
+      try {
+        if (exe !== null) {
+          const p = live(Number(exe[1]));
+          if (p.exe === undefined || p.exe === 'EACCES') throw errno('EACCES');
+          return Promise.resolve(p.exe);
+        }
+        if (fd !== null) {
+          const inode = live(Number(fd[1])).sockets?.[Number(fd[2]) - 3];
+          return inode === undefined ? Promise.resolve('/dev/null') : Promise.resolve(`socket:[${inode}]`);
+        }
+        throw errno('ENOENT');
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    },
+    list: (dir) => {
+      log.push(`list ${dir}`);
+      if (dir === '/proc') return Promise.resolve(['net', 'self', ...[...procs.keys()].map(String)]);
+      const match = /^\/proc\/(\d+)\/fd$/.exec(dir);
+      try {
+        if (match === null) throw errno('ENOENT');
+        const p = live(Number(match[1]));
+        if (p.denied === true) throw errno('EACCES');
+        return Promise.resolve(['0', '1', '2', ...(p.sockets ?? []).map((_, index) => String(index + 3))]);
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    },
+    realPath: (file) => (links[file] === undefined ? Promise.resolve(file) : Promise.resolve(links[file])),
+    signal: (pid, signal) => {
+      log.push(`signal ${signal} ${pid}`);
+      signals.push([pid, signal]);
+      const p = procs.get(pid);
+      if (p === undefined) throw errno('ESRCH');
+      if (signal === 'SIGKILL' || p.ignoresTerm !== true) procs.delete(pid);
+    },
+    sleep: (ms) => {
+      slept += ms;
+      return Promise.resolve();
+    },
+  };
+  return { proc, procs, log, signals, slept: () => slept };
+}
+
+function holders(initial: FakeProcess[], tables: Parameters<typeof fakeProc>[1] = { tcp: table() }, over: { user?: string | null; links?: Record<string, string> } = {}) {
+  const fake = fakeProc(initial, tables, over.links);
+  const lockHeld = vi.fn(() => Promise.resolve(false));
+  const portHolders = createPortHolders({
+    platform: 'linux',
+    env: {},
+    run: () => Promise.reject(new Error('no program is started on Linux')),
+    serverNode: SERVER,
+    user: over.user === null ? undefined : (over.user ?? ME),
+    lockHeld,
+    proc: fake.proc,
+  });
+  return { portHolders, ...fake };
+}
+
+const LISTENING = table(row(LOOPBACK, 8000, '0A', 5001));
+const ORPHAN: FakeProcess = { pid: 4321, ppid: 1, exe: SERVER, sockets: [5001] };
+const OWN: PortHolder = { pid: 4321, name: 'node', path: SERVER, owner: ME, started: STARTED };
+
+describe('listeningInodes (the text of /proc/net/tcp and tcp6)', () => {
+  it('takes the sockets that LISTEN (state 0A) on the port on 127.0.0.1 or 0.0.0.0, each once', () => {
+    const text = table(row(LOOPBACK, 8000, '0A', 11), row(ANY, 8000, '0A', 12), row(ANY, 8000, '0A', 12), row(LOOPBACK, 80, '0A', 13));
+    expect(listeningInodes(text, 8000, 'tcp')).toEqual(['11', '12']);
+    expect(listeningInodes(text, 80, 'tcp')).toEqual(['13']);
+  });
+
+  it('takes ::1 and :: in the IPv6 table, and reads the two tables with their own spellings of an address', () => {
+    const text = table(row(LOOPBACK6, 8000, '0A', 21), row(ANY6, 8000, '0A', 22));
+    expect(listeningInodes(text, 8000, 'tcp6')).toEqual(['21', '22']);
+    expect(listeningInodes(text, 8000, 'tcp')).toEqual([]);
+    expect(listeningInodes(table(row(LOOPBACK, 8000, '0A', 23)), 8000, 'tcp6')).toEqual([]);
+  });
+
+  it('leaves out a connection, another port that ends in the same digits, another address, and a socket with no inode', () => {
+    const text = table(row(LOOPBACK, 8000, '01', 31), row(LOOPBACK, 18_000, '0A', 32), row(LAN, 8000, '0A', 33), row(LOOPBACK, 8000, '0A', 0), row(LOOPBACK, 8000, '06', 34));
+    expect(listeningInodes(text, 8000, 'tcp')).toEqual([]);
+  });
+
+  it('reads nothing from text that is not a table', () => {
+    for (const text of ['', 'sl local_address', '0: 0100007F:1F40 00000000:0000 0A', '  0: 0100007F:1F40 00000000:0000 0A a b c d e e notanumber 1']) expect(listeningInodes(text, 8000, 'tcp')).toEqual([]);
+  });
+});
+
+describe('parseStat and parseStatus', () => {
+  it('reads the state, the parent and field 22 (the start time) after the LAST bracket, so a name with spaces and brackets cannot shift them', () => {
+    const stat = (comm: string): string => `42 (${comm}) S 7 42 42 0 -1 4194560 10 0 0 0 1 1 0 0 20 0 1 0 99887766 1000 100`;
+    expect(parseStat(stat('node'))).toEqual({ state: 'S', ppid: 7, started: '99887766' });
+    expect(parseStat(stat('a b) S 1 (c'))).toEqual({ state: 'S', ppid: 7, started: '99887766' });
+  });
+
+  it('is undefined for text that is not a stat line', () => {
+    for (const text of ['', 'no bracket here', '42 (node) S 7 42', '42 (node) S 7 42 42 0 -1 4194560 10 0 0 0 1 1 0 0 20 0 1 0 notanumber 1']) expect(parseStat(text)).toBeUndefined();
+  });
+
+  it('reads the real and the effective user ids and the parent; the owner is the id when both are the same and "real:effective" otherwise', () => {
+    expect(parseStatus('Name:\tnode\nPPid:\t7\nUid:\t1000\t1000\t1000\t1000\nGid:\t1\t1\t1\t1\n')).toEqual({ owner: '1000', ppid: 7 });
+    expect(parseStatus('PPid:\t0\nUid:\t1000\t0\t0\t0\n')).toEqual({ owner: '1000:0', ppid: 0 });
+  });
+
+  it('keeps only the parts that are there', () => {
+    expect(parseStatus('Name:\tnode\n')).toEqual({});
+    expect(parseStatus('PPid:\tx\nUid:\t1000\n')).toEqual({});
+  });
+});
+
+describe('find on Linux: the kernel\'s own tables, and nothing sent to the holder', () => {
+  it('finds the listener by the inode of its socket and describes it: base name and path of its program, its user id, its start time', async () => {
+    const h = holders([ORPHAN, { pid: 99, exe: '/usr/bin/python3', sockets: [9999] }], { tcp: LISTENING, tcp6: table() });
+    expect(await h.portHolders.find(8000)).toEqual([OWN]);
+  });
+
+  it('reads /proc and nothing else, and sends no signal', async () => {
+    const h = holders([ORPHAN], { tcp: LISTENING, tcp6: table() });
+    await h.portHolders.find(8000);
+    expect(h.log.every((line) => /^(?:read|readlink|list) \/proc(?:\/|$)/.test(line))).toBe(true);
+    expect(h.signals).toEqual([]);
+  });
+
+  it('describes the parent when one is alive: the parts of it that can be read; a parent that is init (or none) is no parent', async () => {
+    const parent: FakeProcess = { pid: 77, ppid: 1, exe: '/usr/bin/bash', started: '6000' };
+    const live = holders([{ ...ORPHAN, ppid: 77 }, parent], { tcp: LISTENING });
+    expect((await live.portHolders.find(8000))?.[0]?.parent).toEqual({ path: '/usr/bin/bash', started: '6000' });
+    const hidden = holders([{ ...ORPHAN, ppid: 77 }, { ...parent, exe: 'EACCES' }], { tcp: LISTENING });
+    expect((await hidden.portHolders.find(8000))?.[0]?.parent).toEqual({ started: '6000' });
+    const init = holders([{ ...ORPHAN, ppid: 1 }, { pid: 1, exe: 'EACCES', uid: [0, 0] }], { tcp: LISTENING });
+    expect((await init.portHolders.find(8000))?.[0]?.parent).toBeUndefined();
+    const none = holders([{ ...ORPHAN, ppid: 0 }], { tcp: LISTENING });
+    expect((await none.portHolders.find(8000))?.[0]?.parent).toBeUndefined();
+  });
+
+  it('a parent that is gone by the time it is read is no parent (the holder is an orphan)', async () => {
+    const h = holders([{ ...ORPHAN, ppid: 77 }], { tcp: LISTENING });
+    expect((await h.portHolders.find(8000))?.[0]?.parent).toBeUndefined();
+  });
+
+  it('has nothing to name when nothing listens on the port, and tolerates a machine with no IPv6 table', async () => {
+    const h = holders([ORPHAN], { tcp: LISTENING });
+    expect(await h.portHolders.find(9)).toEqual([]);
+    expect(await h.portHolders.find(8000)).toEqual([OWN]);
+  });
+
+  it('reads the IPv6 table too: a program on :: holds the port', async () => {
+    const h = holders([ORPHAN], { tcp: table(), tcp6: table(row(ANY6, 8000, '0A', 5001)) });
+    expect(await h.portHolders.find(8000)).toEqual([OWN]);
+  });
+
+  it('rejects when the IPv4 table cannot be read (nothing is known then)', async () => {
+    const h = holders([ORPHAN], { tcp: errno('EIO') });
+    await expect(h.portHolders.find(8000)).rejects.toThrow('EIO');
+  });
+
+  it('a socket no readable process holds (another user\'s program, or another namespace\'s) cannot be named: undefined, as for a platform that cannot say', async () => {
+    const other = holders([{ pid: 55, exe: 'EACCES', uid: [1001, 1001], sockets: [5001], denied: true }, { ...ORPHAN, sockets: [5009] }], { tcp: LISTENING });
+    expect(await other.portHolders.find(8000)).toBeUndefined();
+    const nobody = holders([], { tcp: LISTENING });
+    expect(await nobody.portHolders.find(8000)).toBeUndefined();
+  });
+
+  it('one socket whose holder cannot be read beside one that can: nothing is named, so nothing can be ended while a stranger holds the port too', async () => {
+    const h = holders([ORPHAN, { pid: 55, uid: [1001, 1001], sockets: [5002], denied: true }], { tcp: table(row(LOOPBACK, 8000, '0A', 5001), row(ANY, 8000, '0A', 5002)) });
+    expect(await h.portHolders.find(8000)).toBeUndefined();
+  });
+
+  it('a socket held by two processes (inherited) names both', async () => {
+    const h = holders([ORPHAN, { ...ORPHAN, pid: 4322 }], { tcp: LISTENING });
+    expect((await h.portHolders.find(8000))?.map((holder) => holder.pid)).toEqual([4321, 4322]);
+  });
+
+  it('a holder that ended while it was being described is dropped, and one whose program cannot be read is known without a name or path', async () => {
+    const hidden = holders([{ ...ORPHAN, exe: 'EACCES' }], { tcp: LISTENING });
+    expect(await hidden.portHolders.find(8000)).toEqual([{ pid: 4321, owner: ME, started: STARTED }]);
+    const h = holders([ORPHAN], { tcp: LISTENING });
+    const read = h.proc.readText;
+    h.proc.readText = (file) => (file === '/proc/4321/stat' ? Promise.reject(errno('ESRCH')) : read(file));
+    expect(await h.portHolders.find(8000)).toEqual([]);
+  });
+
+  it('a process that is gone while the fd folders are read is skipped, not a failure', async () => {
+    const h = holders([ORPHAN, { pid: 12, sockets: [1], denied: true }], { tcp: LISTENING });
+    h.procs.delete(12);
+    expect(await h.portHolders.find(8000)).toEqual([OWN]);
+  });
+});
+
+describe('looksOwn on Linux: this install\'s server Node, of this user, an orphan, every part read', () => {
+  const own = (holder: PortHolder[], over: Parameters<typeof holders>[2] = {}) => holders([], { tcp: table() }, over).portHolders.looksOwn(holder);
+
+  it('is true for this install\'s server Node as this user, with no parent or an unrelated one', () => {
+    expect(own([OWN])).toBe(true);
+    expect(own([{ ...OWN, parent: { path: '/usr/lib/systemd/systemd', started: '1' } }])).toBe(true);
+  });
+
+  it('(a) is false for another program, another install\'s Node, a program that only has the same name, a replaced file, and any other spelling of the path (the file system is case sensitive)', () => {
+    for (const path of ['/usr/bin/node', '/opt/AIM2/resources/aim/node/bin/node', `${SERVER}.bak`, `${SERVER} (deleted)`, SERVER.toUpperCase(), '/opt/AIM/resources/aim/node/bin/../bin/node/x']) {
+      expect(own([{ ...OWN, path }]), path).toBe(false);
+    }
+  });
+
+  it('reads a path as the kernel states it: equal after normalising, and the real path of the install\'s Node when it is behind a link', async () => {
+    expect(own([{ ...OWN, path: '/opt/AIM/resources/aim//node/bin/./node' }])).toBe(true);
+    const h = holders([{ ...ORPHAN, exe: '/usr/share/aim/node-24' }], { tcp: LISTENING }, { links: { [SERVER]: '/usr/share/aim/node-24' } });
+    const found = await h.portHolders.find(8000);
+    expect(found?.[0]?.path).toBe('/usr/share/aim/node-24');
+    expect(h.portHolders.looksOwn(found ?? [])).toBe(true);
+    expect(h.portHolders.ofThisInstall(found ?? [])).toBe(true);
+  });
+
+  it('(b) is false for another user, for a process whose real and effective users differ, and when this user is not known', () => {
+    expect(own([{ ...OWN, owner: '1001' }])).toBe(false);
+    expect(own([{ ...OWN, owner: '1000:0' }])).toBe(false);
+    expect(own([OWN], { user: null })).toBe(false);
+  });
+
+  it('is false when a part could not be read, and for nothing', () => {
+    expect(own([{ pid: 1 }])).toBe(false);
+    expect(own([{ pid: 1, name: 'node', started: STARTED }])).toBe(false);
+    expect(own([{ pid: 1, name: 'node', path: SERVER, owner: ME }])).toBe(false);
+    expect(own([{ pid: 1, name: 'node', path: SERVER, started: STARTED }])).toBe(false);
+    expect(own([])).toBe(false);
+  });
+
+  it('is false when ONE of the holders is a foreigner', () => {
+    expect(own([OWN, { ...OWN, pid: 5, path: '/usr/bin/python3' }])).toBe(false);
+    expect(own([OWN, { ...OWN, pid: 5 }])).toBe(true);
+  });
+
+  describe('(d) the holder must be an orphan', () => {
+    const withParent = (parent: { path?: string; started?: string } | undefined) => own([{ ...OWN, ...(parent === undefined ? {} : { parent }) }]);
+
+    it('is true when the parent is gone, or is another program', () => {
+      expect(withParent(undefined)).toBe(true);
+      expect(withParent({ path: '/usr/bin/bash', started: '6000' })).toBe(true);
+    });
+
+    it('is false when the parent is alive but its program cannot be read (fail closed)', () => {
+      expect(withParent({ started: '6000' })).toBe(false);
+      expect(withParent({})).toBe(false);
+    });
+
+    it('is false when the parent is a live Node of this install that began before the holder, true when it began after (a reused pid)', () => {
+      expect(withParent({ path: SERVER, started: '6999' })).toBe(false);
+      expect(withParent({ path: SERVER, started: '7001' })).toBe(true);
+      expect(withParent({ path: SERVER, started: STARTED })).toBe(false);
+    });
+
+    it('is false when the parent is this install\'s Node and either start time cannot be read', () => {
+      expect(withParent({ path: SERVER })).toBe(false);
+      expect(own([{ ...OWN, started: 'unreadable', parent: { path: SERVER, started: '6000' } }])).toBe(false);
+    });
+  });
+});
+
+describe('end on Linux: SIGTERM, a wait, a second look, SIGKILL; each signal after the process was read again', () => {
+  it('re-reads the process, sends SIGTERM and returns true when it is gone', async () => {
+    const h = holders([ORPHAN], { tcp: LISTENING });
+    const found = (await h.portHolders.find(8000)) ?? [];
+    h.log.length = 0;
+    expect(await h.portHolders.end(found)).toBe(true);
+    expect(h.signals).toEqual([[4321, 'SIGTERM']]);
+    const firstSignal = h.log.findIndex((line) => line.startsWith('signal'));
+    for (const part of ['/proc/4321/stat', '/proc/4321/status', '/proc/4321/exe']) {
+      expect(h.log.findIndex((line) => line.endsWith(part)), part).toBeGreaterThanOrEqual(0);
+      expect(h.log.findIndex((line) => line.endsWith(part)), part).toBeLessThan(firstSignal);
+    }
+  });
+
+  it('waits END_BOUND_MS for it to go, looks again, and only then sends SIGKILL', async () => {
+    const h = holders([{ ...ORPHAN, ignoresTerm: true }], { tcp: LISTENING });
+    const found = (await h.portHolders.find(8000)) ?? [];
+    h.log.length = 0;
+    expect(await h.portHolders.end(found)).toBe(true);
+    expect(h.signals).toEqual([[4321, 'SIGTERM'], [4321, 'SIGKILL']]);
+    expect(h.slept()).toBeGreaterThanOrEqual(END_BOUND_MS);
+    const [term, kill] = [h.log.findIndex((line) => line === 'signal SIGTERM 4321'), h.log.findIndex((line) => line === 'signal SIGKILL 4321')];
+    expect(h.log.slice(term + 1, kill).filter((line) => line.endsWith('/proc/4321/exe')).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('does not send SIGKILL to a process that is no longer the one that was judged (its program changed: it ran another one)', async () => {
+    const h = holders([{ ...ORPHAN, ignoresTerm: true }], { tcp: LISTENING });
+    const found = (await h.portHolders.find(8000)) ?? [];
+    const term = h.proc.signal;
+    h.proc.signal = (pid, signal) => {
+      term(pid, signal);
+      const p = h.procs.get(pid);
+      if (p !== undefined) p.exe = '/usr/bin/other';
+    };
+    expect(await h.portHolders.end(found)).toBe(false);
+    expect(h.signals).toEqual([[4321, 'SIGTERM']]);
+  });
+
+  it('a process that stays after SIGKILL and its bound is not ended: false', async () => {
+    const h = holders([{ ...ORPHAN, ignoresTerm: true }], { tcp: LISTENING });
+    const found = (await h.portHolders.find(8000)) ?? [];
+    // A process nothing can end (stuck in the kernel): the signals are recorded and change nothing.
+    h.proc.signal = (pid, signal) => {
+      h.signals.push([pid, signal]);
+    };
+    expect(await h.portHolders.end(found)).toBe(false);
+    expect(h.signals).toEqual([[4321, 'SIGTERM'], [4321, 'SIGKILL']]);
+    expect(h.slept()).toBeGreaterThanOrEqual(END_BOUND_MS + KILL_WAIT_MS);
+  });
+
+  it('a zombie is a process that is gone', async () => {
+    const h = holders([{ ...ORPHAN, ignoresTerm: true }], { tcp: LISTENING });
+    const found = (await h.portHolders.find(8000)) ?? [];
+    const term = h.proc.signal;
+    h.proc.signal = (pid, signal) => {
+      term(pid, signal);
+      const p = h.procs.get(pid);
+      if (p !== undefined) p.state = 'Z';
+    };
+    expect(await h.portHolders.end(found)).toBe(true);
+    expect(h.signals).toEqual([[4321, 'SIGTERM']]);
+  });
+
+  it('a pid that another process took meanwhile (another start time) is not signalled: it is not the process that was judged', async () => {
+    const h = holders([{ ...ORPHAN, started: '8000' }], { tcp: LISTENING });
+    expect(await h.portHolders.end([OWN])).toBe(false);
+    expect(h.signals).toEqual([]);
+  });
+
+  it('a process that is gone is ended: true, no signal', async () => {
+    const h = holders([], { tcp: LISTENING });
+    expect(await h.portHolders.end([OWN])).toBe(true);
+    expect(h.signals).toEqual([]);
+  });
+
+  it('signals nothing when, at the last look, the program, the user or the parent is not what was judged', async () => {
+    const changes: Array<Partial<FakeProcess>> = [{ exe: '/usr/bin/other' }, { uid: [1001, 1001] }, { uid: [1000, 0] }, { exe: 'EACCES' }, { ppid: 77 }];
+    for (const change of changes) {
+      const h = holders([{ ...ORPHAN, ...change }, { pid: 77, exe: SERVER, started: '6000' }], { tcp: LISTENING });
+      expect(await h.portHolders.end([OWN]), JSON.stringify(change)).toBe(false);
+      expect(h.signals, JSON.stringify(change)).toEqual([]);
+    }
+  });
+
+  it('a signal that finds no process is the process gone; one refused for lack of rights is not an end', async () => {
+    const gone = holders([ORPHAN], { tcp: LISTENING });
+    gone.proc.signal = () => {
+      throw errno('ESRCH');
+    };
+    expect(await gone.portHolders.end([OWN])).toBe(true);
+    const denied = holders([ORPHAN], { tcp: LISTENING });
+    denied.proc.signal = () => {
+      throw errno('EPERM');
+    };
+    expect(await denied.portHolders.end([OWN])).toBe(false);
+  });
+
+  it('ends nothing and reads nothing for a holder that does not look like an own orphan now', async () => {
+    const adopted: PortHolder = { ...OWN, parent: { path: SERVER, started: '6000' } };
+    for (const holder of [{ ...OWN, path: '/usr/bin/python3' }, { ...OWN, owner: '1001' }, { pid: 4321 }, adopted]) {
+      const h = holders([ORPHAN], { tcp: LISTENING });
+      expect(await h.portHolders.end([holder])).toBe(false);
+      expect(h.log).toEqual([]);
+      expect(h.signals).toEqual([]);
+    }
+  });
+
+  it('with two holders, each is judged by itself, and the answer is true only when both are ended', async () => {
+    const h = holders([ORPHAN, { ...ORPHAN, pid: 99 }], { tcp: LISTENING });
+    expect(await h.portHolders.end([OWN, { ...OWN, pid: 99 }])).toBe(true);
+    const one = holders([ORPHAN, { ...ORPHAN, pid: 99, started: '1' }], { tcp: LISTENING });
+    expect(await one.portHolders.end([OWN, { ...OWN, pid: 99 }])).toBe(false);
+  });
+
+  it('sends only SIGTERM and SIGKILL, never signal 0, and never to a pid that was not judged', async () => {
+    const h = holders([{ ...ORPHAN, ignoresTerm: true }, { pid: 5, exe: '/usr/bin/other' }], { tcp: LISTENING });
+    await h.portHolders.end([OWN]);
+    expect(h.signals.every(([pid, signal]) => pid === 4321 && (signal === 'SIGTERM' || signal === 'SIGKILL'))).toBe(true);
+  });
+});
+
+describe('what the Linux reader may do', () => {
+  const source = readFileSync(new URL('./port-holder-linux.ts', import.meta.url), 'utf8');
+
+  it('sends nothing to a holder and starts no program: no network module, request, connection, child process or file-system module of its own', () => {
+    for (const forbidden of ['node:net', 'node:http', 'node:https', 'node:dgram', 'node:tls', 'node:fs', 'child_process', 'fetch(', '.connect(', 'createConnection', 'process.kill']) expect(source, forbidden).not.toContain(forbidden);
+  });
+
+  it('signals only through the injected reader, and only with the two signals', () => {
+    expect(source).not.toMatch(/SIG(?!TERM|KILL)[A-Z]+/);
+    expect(source.match(/\.signal\(/g)?.length).toBe(1);
+  });
+
+  it('says that the window between the last look and the signal is not closed', () => {
+    expect(source).toMatch(/pidfd/);
+  });
+});

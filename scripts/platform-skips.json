@@ -50,6 +50,16 @@
       "titleNote": true,
       "reason": "The case runs the machine's own udisksctl (no system bus in the lane image, so every request answers that it cannot connect) for a device node that does not exist, and checks that the Linux card lister turns the answer into its plain-words refusal (Task 236); udisksctl is a Linux program. Every outcome of the mount and the unmount runs on both machines over written and captured answers in udisks.test.ts."
     },
+    "linux-real-proc": {
+      "skippedOn": "windows",
+      "titleNote": true,
+      "reason": "The case reads the machine's own /proc/net/tcp and /proc/<pid> for listeners that the case itself starts (and, in the first suite, ends), through the Linux port holder of the desktop app (the shell's port module, design 6.7); /proc is Linux's. Every rule of the reader runs on both machines over made-up tables in port-holder-linux.test.ts."
+    },
+    "linux-real-root": {
+      "skippedOn": "either",
+      "titleNote": true,
+      "reason": "The case must start programs as two users to show that a socket of another user cannot be named by the first one, so it runs only as the superuser on Linux (the Windows machine has no /proc, and the lane runs as the node user, which cannot become another user); it was run in the local lane image with docker run --user root and no network (docs/testing.md, the desktop section). The same fact is proved over a made-up table, where the fd folder of the other user's process cannot be read, in port-holder-linux.test.ts."
+    },
     "windows-real-os": {
       "skippedOn": "linux",
       "titleNote": true,
@@ -530,6 +540,18 @@
       "file": "apps/worker/src/sources/udisks.real.test.ts",
       "title": "the real udisksctl (Linux only: udisksctl is a Linux program)",
       "group": "linux-real-udisks",
+      "cases": 1
+    },
+    {
+      "file": "apps/desktop/src/port-holder-linux.real.test.ts",
+      "title": "the Linux port holder over the real /proc (Linux only: /proc and its sockets)",
+      "group": "linux-real-proc",
+      "cases": 5
+    },
+    {
+      "file": "apps/desktop/src/port-holder-linux.real.test.ts",
+      "title": "the Linux port holder as one user, over the sockets of two (Linux, as root only: it starts programs as two users)",
+      "group": "linux-real-root",
       "cases": 1
     },
     {

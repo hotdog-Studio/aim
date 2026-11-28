@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { lockPipeName } from './lock-reader.ts';
 import { effectiveConfigDir } from './server.ts';
 import type { RunTool } from './port-holder.ts';
-import { configLockHeld, configLockToken, lockReadersFor, processAlive, runTool, textOrUndefined, tokenSid } from './port-holder-system.ts';
+import { configLockHeld, configLockToken, currentUid, lockReadersFor, processAlive, procFs, runTool, textOrUndefined, tokenSid } from './port-holder-system.ts';
 
 describe('runTool (the real program behind the port holder, run here on this Node)', () => {
   it('resolves with what the program printed, given its arguments as an array and not through a shell', async () => {
@@ -207,5 +208,50 @@ describe('the config folder the shell reads is the one the worker uses (serverEn
     expect(before).toBe('previous-run');
     expect(now).toBe('this-start');
     expect(now).not.toBe(before);
+  });
+});
+
+describe('currentUid (the shell\'s own user id, which a Linux holder\'s owner is compared with)', () => {
+  it('is the id as text, and unknown where the system has none (Windows) or will not say', () => {
+    expect(currentUid(() => 1000)).toBe('1000');
+    expect(currentUid(() => 0)).toBe('0');
+    expect(currentUid(undefined)).toBeUndefined();
+    expect(currentUid(() => -1)).toBeUndefined();
+  });
+});
+
+describe('procFs (the real reader behind the Linux port holder, run on a made folder and on a child this test starts)', () => {
+  it('reads the text of a file, lists a folder and gives the real path of a file; an error carries its code', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'aim-procfs-'));
+    try {
+      await writeFile(path.join(folder, 'file.txt'), 'text');
+      expect(await procFs.readText(path.join(folder, 'file.txt'))).toBe('text');
+      expect(await procFs.list(folder)).toEqual(['file.txt']);
+      expect(await procFs.realPath(path.join(folder, 'file.txt'))).toBe(await realpath(path.join(folder, 'file.txt')));
+      await expect(procFs.readText(path.join(folder, 'missing'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(procFs.readLink(path.join(folder, 'file.txt'))).rejects.toThrow();
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('sleeps for the time it is given', async () => {
+    const started = performance.now();
+    await procFs.sleep(30);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(25);
+  });
+
+  it('sends the signal it is given to the pid it is given: a child this test started ends with SIGTERM', async () => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+    const ended = new Promise<{ code: number | null; signal: string | null }>((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+    await new Promise<void>((resolve) => child.once('spawn', () => resolve()));
+    procFs.signal(child.pid ?? 0, 'SIGTERM');
+    // Linux reports the signal; Windows ends a process outright and reports exit code 1.
+    const result = await ended;
+    expect(result.signal === 'SIGTERM' || result.code === 1).toBe(true);
+  });
+
+  it('a signal to a pid that does not exist throws ESRCH', () => {
+    expect(() => procFs.signal(2_147_483_000, 'SIGTERM')).toThrow(expect.objectContaining({ code: 'ESRCH' }));
   });
 });

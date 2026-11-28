@@ -20,7 +20,7 @@ import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
 import { createProgramsRunning } from './install-programs.ts';
 import { createPortHolders } from './port-holder.ts';
-import { lockReadersFor, runTool, tokenSid } from './port-holder-system.ts';
+import { currentUid, lockReadersFor, procFs, runTool, tokenSid } from './port-holder-system.ts';
 import { askProof, newNonce } from './proof.ts';
 import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
@@ -157,8 +157,10 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
       env: process.env,
       run: runTool,
       serverNode: serverNodePath(plan.platform, plan.aimDir),
-      // The account of the shell's own token (whoami's SID), read once by the first look at the port.
+      // Windows: the account of the shell's own token (whoami's SID), read once by the first look at the port. Linux: the user id, and /proc.
       userSid: () => tokenSid(process.env, runTool),
+      user: currentUid(process.getuid?.bind(process)),
+      proc: procFs,
       lockHeld: locks.lockHeld,
     }),
     note: (line) => console.error(line),
