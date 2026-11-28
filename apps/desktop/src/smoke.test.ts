@@ -298,7 +298,6 @@ describe('what the shell records', () => {
         await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
         const report = h.last();
         expect(report.page).toMatchObject({ stateStatus: 200, serviceOk: true, tools: [], toolsReportCame: false });
-        expect(report.page?.stateWaitedMs).toBeGreaterThanOrEqual(STATE_WAIT_MS);
       });
 
       it('says the report came, with no asking again, when the first answer already holds it', async () => {

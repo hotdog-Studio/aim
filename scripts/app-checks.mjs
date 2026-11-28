@@ -2,7 +2,7 @@
 // was expected and what was observed, so a red run says what it saw. scripts/preflight-app.mjs gathers the facts; scripts/app-checks.test.mjs runs these on every shape.
 import path from 'node:path';
 import { URL } from 'node:url';
-import { LOCK_REFUSED_LINE, SMOKE_FORMAT, probeProblems } from '../apps/desktop/src/smoke.ts';
+import { LOCK_REFUSED_LINE, SMOKE_FORMAT, STATE_WAIT_MS, probeProblems } from '../apps/desktop/src/smoke.ts';
 import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { REFUSED } from '../apps/desktop/src/ipc.ts';
 import { PREVIOUS_RUN_WAITING_LINE } from '../apps/desktop/src/previous-run.ts';
@@ -114,10 +114,10 @@ function oneToolProblems(tool, { appDir, toolsDir, platform = 'win32', systemPro
 }
 
 /**
- * How long the shell waited for the worker's tools report before it wrote `toolsReportCame: false` (STATE_WAIT_MS in apps/desktop/src/smoke.ts, 60 s). A report that never came is
- * said as that, once: a list the worker never filled is no list of tools "not listed" one by one.
+ * A report that never came is said as that, once, with how long the shell waited for it before it wrote `toolsReportCame: false` (STATE_WAIT_MS in apps/desktop/src/smoke.ts): a list
+ * the worker never filled is no list of tools "not listed" one by one.
  */
-const TOOLS_REPORT_WAIT_S = 60;
+const TOOLS_REPORT_WAIT_S = STATE_WAIT_MS / 1000;
 
 /** The problems of the page's tools: the worker's report never came (the shell's file says so), or the report is judged tool by tool (`toolProblems`). */
 function toolsReportProblems(page, ex) {

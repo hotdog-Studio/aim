@@ -8,7 +8,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
-import { LOCK_REFUSED_LINE, SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
+import { LOCK_REFUSED_LINE, SMOKE_FORMAT, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS, SANDBOX_OFF_SWITCHES, splitSmokeOutput } from './app-checks.mjs';
 import { SYSTEM_PROGRAMS } from './app-linux.mjs';
@@ -205,7 +205,8 @@ describe('what main does on each system', () => {
 const USERNS = { main: 'user:[1]', renderer: 'user:[2]' };
 
 /** The shell's file of a right start of `run` on Linux. */
-function shellFile(run, over = {}) {
+/** `over` replaces members of the file; `pageOver` replaces members of its `page`. */
+function shellFile(run, { pageOver = {}, ...over } = {}) {
   const data = `${run.configHome}/AIM`;
   const tools = ['ffmpeg', 'ffprobe', 'rclone'].map((name) => ({ name, found: true, path: path.posix.join(run.toolsDir, name, 'bin', name), bundled: true, unavailable: false }));
   const system = SYSTEM_PROGRAMS.map((name) => ({ name, found: name !== 'gphoto2', path: name === 'gphoto2' ? null : path.posix.join(run.pathDir, name), bundled: false, unavailable: false }));
@@ -220,7 +221,7 @@ function shellFile(run, over = {}) {
     page: {
       url: `${run.origin}/`, title: 'AIM', stateStatus: 200, serviceOk: true, hasRequire: false, hasProcess: false, bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'linux', importFolderNote: null }, settings: {}, frameBridge: 'undefined',
       settingsRefused: "Error invoking remote method 'aim:settings:set': Error: AIM refused this call",
-      permissions: { geolocation: 'denied', notifications: 'denied', camera: 'denied', microphone: 'denied', 'clipboard-read': 'denied' }, notificationPermission: 'denied', directoryPicker: 'function', tools: [...tools, ...system],
+      permissions: { geolocation: 'denied', notifications: 'denied', camera: 'denied', microphone: 'denied', 'clipboard-read': 'denied' }, notificationPermission: 'denied', directoryPicker: 'function', tools: [...tools, ...system], ...pageOver,
     },
     processes: [{ pid: 100, type: 'Browser' }, { pid: 105, type: 'Tab' }],
     probes: {
@@ -572,6 +573,14 @@ describe('runApp on Linux', () => {
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /the app folder it was given:\n {2}- resources\/aim\/start\.mjs is missing/);
     assert.ok(!calls.some((c) => c.startsWith('start ') || c.startsWith('launch ')), 'something started');
+  });
+
+  it('says that the tools report of the worker never came, once, when the shell file says so (and not that each tool is not listed)', async () => {
+    const { world, logLines } = fakeLinuxWorld({ report: { pageOver: { tools: [], toolsReportCame: false } } });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
+    assert.match(failed, new RegExp(`the worker's tools report never came within ${STATE_WAIT_MS / 1000} s`));
+    assert.doesNotMatch(failed, /not listed/);
   });
 
   it('is red when chrome-sandbox is set-uid: the route proved must be the user namespace\'s, and its mode is said', async () => {

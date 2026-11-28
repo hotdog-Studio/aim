@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createBridge } from '../apps/desktop/src/bridge.ts';
-import { LOCK_REFUSED_LINE, SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
+import { LOCK_REFUSED_LINE, SMOKE_FORMAT, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
 import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
@@ -130,7 +130,7 @@ describe('reportProblems', () => {
     report.page.toolsReportCame = false;
     const problems = reportProblems(report, EX);
     assert.equal(problems.length, 1, problems.join('\n'));
-    assert.match(problems[0], /^the worker's tools report never came within 60 s/);
+    assert.ok(problems[0].startsWith(`the worker's tools report never came within ${STATE_WAIT_MS / 1000} s `), problems[0]);
     assert.ok(problems.every((p) => !p.includes('not listed')), problems.join('\n'));
   });
 
