@@ -7,6 +7,8 @@
 // is counted and left behind, never waited for, and a read that fails is counted and named. Nothing here can end the run or move a bound.
 import { CIM_UTC_TICKS, systemTool } from './start.mjs';
 
+const { AbortController } = globalThis;
+
 /** The PowerShell that prints the rows of `pids`: `pid,creation time in UTC ticks (as the process listing has it),threads,handles,kernel time,user time,working set,name`. Anything that is not a pid is left out. */
 export function sampleCommand(pids) {
   const filter = pids.filter((pid) => Number.isInteger(pid) && pid > 0).map((pid) => `ProcessId=${pid}`).join(' OR ');
@@ -27,18 +29,22 @@ export function parseSampleRows(text) {
   return rows;
 }
 
-/** The rows of `pids` as Windows has them now, asked from Windows PowerShell's absolute path; `io.run(file, args)` resolves with the program's output. No pid, no question. */
-export async function sampleProcesses(env, io, pids) {
+/**
+ * The rows of `pids` as Windows has them now, asked from Windows PowerShell's absolute path; `io.run(file, args, signal)` resolves with the program's output (and ends the program when `signal` is aborted).
+ * No pid, no question.
+ */
+export async function sampleProcesses(env, io, pids, signal) {
   if (!pids.some((pid) => Number.isInteger(pid) && pid > 0)) return [];
   const powershell = systemTool(env, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  return parseSampleRows(await io.run(powershell, ['-NoProfile', '-NonInteractive', '-Command', sampleCommand(pids)]));
+  return parseSampleRows(await io.run(powershell, ['-NoProfile', '-NonInteractive', '-Command', sampleCommand(pids)], signal));
 }
 
 /** Why a read failed, in plain words on one line. */
-const reasonOf = (error) => (error instanceof Error ? error.message : String(error)).replaceAll(/\s+/g, ' ').trim();
+export const reasonOf = (error) => (error instanceof Error ? error.message : String(error)).replaceAll(/\s+/g, ' ').trim();
 
 /**
- * Starts the reads: the first now, the next one `everyMs` after each answer, until `finish`. `sample(pids)` resolves with the rows of `pids` (`parseSampleRows`'s) or fails; `main` is the killed AIM.exe
+ * Starts the reads: the first now, the next one `everyMs` after each answer, until `finish` or `stop`. `sample(pids, signal)` resolves with the rows of `pids` (`parseSampleRows`'s) or fails, and `sleep(ms, signal)` is the pause;
+ * both are given one signal, aborted by `finish` and `stop`, so that a read still out and a pause still parked end with the run and hold nothing of the process up (an aborted read or pause is not a failed sample); `main` is the killed AIM.exe
  * and `tree` every process seen before the kill, both as the process listing has them (`{ pid, started, name }`); times are `now() - killedAt`, the moment a read was ASKED for.
  * `finish({ exited, listing, listedAt })` ends the reads and answers at once, without waiting for one that is still out: `{ answered, failed, pending, last }`, where `answered` is
  * `[{ at, row, members }]` (`row`: the killed AIM.exe's row, or undefined when it was not listed; `members`: the other processes of the tree that were), `failed` the reasons of the reads that failed,
@@ -49,13 +55,14 @@ export function startSampler({ sample, now, sleep, everyMs, tree, main, killedAt
   const answered = [];
   const failed = [];
   const state = { waiting: undefined, stopped: false, closed: false };
+  const abort = new AbortController();
   const membersOf = (rows) => tree.filter((p) => p.pid !== main.pid && rows.some((r) => r.pid === p.pid && r.started === p.started)).map((p) => ({ name: p.name, pid: p.pid }));
 
   async function take() {
     const at = now() - killedAt;
     state.waiting = { at };
     try {
-      const rows = await sample(pids);
+      const rows = await sample(pids, abort.signal);
       if (!state.closed) answered.push({ at, row: rows.find((r) => r.pid === main.pid && r.started === main.started), members: membersOf(rows) });
     } catch (error) {
       if (!state.closed) failed.push(reasonOf(error));
@@ -64,10 +71,14 @@ export function startSampler({ sample, now, sleep, everyMs, tree, main, killedAt
     }
   }
   async function keepTaking() {
-    while (!state.stopped) {
-      await take(); // NOSONAR S9382: the next read is asked for after this one answered
-      if (state.stopped) return;
-      await sleep(everyMs); // NOSONAR S9382: as above
+    try {
+      while (!state.stopped) {
+        await take(); // NOSONAR S9382: the next read is asked for after this one answered
+        if (state.stopped) return;
+        await sleep(everyMs, abort.signal); // NOSONAR S9382: as above
+      }
+    } catch {
+      // A pause that was aborted (or cannot be made) ends the reads: nothing here ends the run.
     }
   }
   void keepTaking();
@@ -75,6 +86,7 @@ export function startSampler({ sample, now, sleep, everyMs, tree, main, killedAt
   const stop = () => {
     state.stopped = true;
     state.closed = true;
+    abort.abort();
   };
   return {
     /** Ends the reads without saying anything: for a wait that was cut short (the run was interrupted), so that nothing goes on asking Windows after the run. */

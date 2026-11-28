@@ -47,11 +47,11 @@ export function timedOutRequest(what, error, limitMs) {
 /**
  * Runs a program from its absolute path with an argument array, ended by Node after `limitMs`; resolves with its stdout. `exec(file, args, options)` is the promisified
  * `execFile` by default. A program Node ended at its bound fails as `boundError` words it, with `subject` ("ffmpeg did not finish making the long clip"; "<name> did not finish"
- * by default) as the sentence's start; any other failure is rethrown as it was.
+ * by default) as the sentence's start; any other failure is rethrown as it was. A `signal` (optional), when aborted, ends the program and fails the call with an `AbortError`.
  */
-export async function execBounded(file, args, limitMs, subject = `${path.basename(file)} did not finish`, exec = execFileAsync) {
+export async function execBounded(file, args, limitMs, subject = `${path.basename(file)} did not finish`, exec = execFileAsync, signal = undefined) {
   try {
-    const { stdout } = await exec(file, args, { encoding: 'utf8', windowsHide: true, timeout: limitMs, maxBuffer: 16 * 1024 * 1024 });
+    const { stdout } = await exec(file, args, { encoding: 'utf8', windowsHide: true, timeout: limitMs, maxBuffer: 16 * 1024 * 1024, ...(signal === undefined ? {} : { signal }) });
     return stdout;
   } catch (error) {
     throw boundError(error, subject, limitMs) ?? error;

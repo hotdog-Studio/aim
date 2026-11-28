@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { setTimeout as sleepMs } from 'node:timers/promises';
+import { setImmediate as nextTurn, setTimeout as sleepMs } from 'node:timers/promises';
 import { SMOKE_VARIABLE, SMOKE_FORMAT, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
@@ -192,6 +192,8 @@ async function freeOne() {
 // ── runApp on a fake world ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const APP = path.join(SMOKE_DIR, APP_FOLDER);
+/** How many reads the fake world's sampler is answered (the most any case needed was 79). */
+const SAMPLE_READ_CAP = 500;
 
 /** The shell's file of a right start of `run`, as the shell writes it. */
 function shellFile(run, over = {}) {
@@ -249,6 +251,7 @@ function fakeWorld(fail = {}) {
   const limits = [];
   /** The pids each read of the sampler asked about, and how many times Defender was asked. */
   const sampled = [];
+  const held = [];
   const defenderAsked = { count: 0 };
   const logLines = [];
   const procs = [{ pid: 1, ppid: 0, name: 'node.exe', started: '0' }];
@@ -483,15 +486,18 @@ function fakeWorld(fail = {}) {
     cleanup: () => { calls.push('cleanup'); if (fail.cleanup) throw new Error('EBUSY'); },
     // What the kill run's sampler reads (Windows only). Every row of a listed process says the same counts, falling with each read; `cpuMsPerSample` is how far its CPU times move in each one; `sampleErrors` the number of
     // reads that fail first; `sampleHangs` reads that never answer; `sampleLate` reads that answer only after a macrotask (after the exit has been seen). `defender`: 'off', 'unreadable' or, by default, on.
+    // A read past SAMPLE_READ_CAP stays pending: a sampler that is not stopped (its pause here is no wait at all) would otherwise ask for ever, and the case would end in a loop of promises instead of in a failed assertion.
+    // `sampleHeld`: a read answers when the case lets it (`held`, the answers still out), at the case's pace.
     sample: (pids) => {
       sampled.push(pids);
       settle();
       const number = sampled.length;
-      if (fail.sampleHangs === true) return new Promise(() => {});
+      if (fail.sampleHangs === true || number > SAMPLE_READ_CAP) return new Promise(() => {});
       if (number <= (fail.sampleErrors ?? 0)) return Promise.reject(new Error('PowerShell did not answer'));
       const rows = procs.filter((p) => pids.includes(p.pid)).map((p) => ({
         pid: p.pid, started: p.started, threads: Math.max(1, 40 - 10 * number), handles: Math.max(50, 1000 - 200 * number), kernel: 5_000_000 + number * (fail.cpuMsPerSample ?? 0) * 4000, user: 7_000_000 + number * (fail.cpuMsPerSample ?? 0) * 6000, workingSet: 1, name: p.name,
       }));
+      if (fail.sampleHeld === true) return new Promise((resolve) => { held.push(() => resolve(rows)); });
       return fail.sampleLate === true ? sleepMs(0).then(() => rows) : Promise.resolve(rows);
     },
     // The pause between two reads must not move the world's clock, which the run's own waits (and the old tree's stop) are measured on: here it is no wait at all, and the reads follow each other until they are finished.
@@ -504,7 +510,7 @@ function fakeWorld(fail = {}) {
     interrupt: () => { interrupted = true; },
     procs,
   };
-  return { world, calls, logLines, limits, sampled, defenderAsked };
+  return { world, calls, logLines, limits, sampled, held, defenderAsked };
 }
 
 describe('runApp', () => {
@@ -1719,8 +1725,25 @@ describe('runApp: the kill run samples the killed AIM.exe while it waits for its
     };
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     assert.deepEqual(readsAtTheLine.length, 1);
-    await sleepMs(20);
+    // One turn of the event loop: whatever promises a sampler that was not stopped would still run (up to the fake's cap of reads) run before it.
+    await nextTurn();
     assert.equal(sampled.length, readsAtTheLine[0], 'the sampler went on after the exit was seen');
+  });
+
+  it('dates what outlived the exit by the moment the listing that saw it answered, not by the moment it was asked for', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 6000 });
+    const list = world.list;
+    // The listing right after the exit takes 1500 ms (the stack tells the look of the wait for the exit from the others).
+    world.list = async () => {
+      const asked = new Error('who asks').stack;
+      const rows = await list();
+      if (asked.includes('waitForKilledShell')) await world.sleep(1500);
+      return rows;
+    };
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const exitedAt = Number(/the killed AIM\.exe \(pid 110\) exited (\d+) ms after the kill/.exec(logLines.join('\n'))?.[1]);
+    const seenAt = Number(/outlived by node\.exe\(112\) \(last seen (\d+) ms after the kill\)/.exec(sampleLinesOf(logLines)[0])?.[1]);
+    assert.ok(seenAt >= exitedAt + 1500, `seen at ${seenAt} ms, exit seen at ${exitedAt} ms, and the listing took 1500 ms`);
   });
 
   it('counts the samples that failed and names why, and the run goes on and is green', async () => {
@@ -1760,7 +1783,7 @@ describe('runApp: the kill run samples the killed AIM.exe while it waits for its
   });
 
   it('asks for nothing more when the wait is cut short: a run that was interrupted at the wait leaves no read going on', async () => {
-    const { world, logLines, sampled } = fakeWorld({ shellStays: true, sampleLate: true });
+    const { world, logLines, sampled, held } = fakeWorld({ shellStays: true, sampleHeld: true });
     const sample = world.sample;
     world.sample = (pids) => {
       world.interrupt();
@@ -1769,8 +1792,12 @@ describe('runApp: the kill run samples the killed AIM.exe while it waits for its
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.includes('FAILED at')), /interrupted \(Ctrl\+C or SIGTERM\)/);
     const readsAtTheEnd = sampled.length;
-    await sleepMs(30);
-    assert.ok(sampled.length <= readsAtTheEnd + 1, `${sampled.length} reads after ${readsAtTheEnd} at the end of the run`);
+    // The reads that are still out are answered one after the other, as many as 50 times: a sampler that is still running asks again after each, and the case says so.
+    for (let answers = 0; answers < 50 && held.length > 0; answers += 1) {
+      held.shift()();
+      await nextTurn(); // NOSONAR S9382: one answer, then what it makes of it
+    }
+    assert.equal(sampled.length, readsAtTheEnd, `${sampled.length} reads after ${readsAtTheEnd} at the end of the run`);
   });
 
   it('says Defender\'s real-time protection once, at the start of the run, before anything is built', async () => {

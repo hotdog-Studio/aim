@@ -55,6 +55,8 @@ import {
 } from './preflight-native.mjs';
 import { missingToolsMessage } from './smoke-options.mjs';
 
+const { AbortController } = globalThis;
+
 // ── Pure helpers ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 describe('nativeEnv', () => {
@@ -197,6 +199,21 @@ describe('the long clip and the rclone config', () => {
       assert.equal(out, 'hello');
       assert.equal(seen[0].timeout, 12_345);
       assert.equal(seen[0].windowsHide, true);
+    });
+
+    it('hands the signal it was given to the program (an aborted program is ended), and no signal when it was given none', async () => {
+      const seen = [];
+      const exec = (file, args, options) => {
+        seen.push(options);
+        return Promise.resolve({ stdout: '' });
+      };
+      const controller = new AbortController();
+      await execBounded('C:/t/x.exe', ['a'], 1000, undefined, exec, controller.signal);
+      await execBounded('C:/t/x.exe', ['a'], 1000, undefined, exec);
+      assert.equal(seen[0].signal, controller.signal);
+      assert.equal('signal' in seen[1], false);
+      controller.abort();
+      await assert.rejects(execBounded(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], 20_000, undefined, undefined, controller.signal), { name: 'AbortError' });
     });
 
     it('names the program and the bound when a tool is ended by it (every other tool of the scripts goes through here)', async () => {

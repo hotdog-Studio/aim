@@ -50,7 +50,7 @@ import {
   previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
-import { defenderLine, readDefender, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
+import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
 import { ENCODE_LIMIT_MS, appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors, workerVersionProblems } from './preflight-native.mjs';
 import { execBounded } from './bounds.mjs';
 import { runner } from './run.mjs';
@@ -600,7 +600,9 @@ export async function runApp(deps) {
       // The time is taken before the listing, which is a call of its own that takes a second or two on Windows.
       const exitedAfter = d.now() - killedAt;
       const listing = await listingOf(main);
-      const sampled = sampler === undefined ? undefined : sampleWords(proc.pid, LIMITS.sampleEveryMs, sampler.finish({ exited: exit !== undefined, listing: listing.rows, listedAt: exitedAfter }));
+      // What the listing shows was seen by the time it answered (not when it was asked for, a second or two earlier): that is the time its members are given.
+      const listedAt = d.now() - killedAt;
+      const sampled = sampler === undefined ? undefined : sampleWords(proc.pid, LIMITS.sampleEveryMs, sampler.finish({ exited: exit !== undefined, listing: listing.rows, listedAt }));
       const sampledAfter = sampled === undefined ? '' : `; ${sampled}`;
       check(exit !== undefined, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to exit within ${seconds(LIMITS.killGoneMs)} after the kill, observed no exit, and ${listing.said('it is still listed at that moment', 'it is not listed at that moment')} (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)${sampledAfter}`);
       d.log(`preflight:app: kill run: the killed AIM.exe (pid ${proc.pid}) exited ${exitedAfter} ms after the kill; ${listing.said('it is still listed (the listing is not what the restart waits for)', 'it is no longer listed', true)}`);
@@ -617,7 +619,7 @@ export async function runApp(deps) {
    */
   function samplerOf(main, tree, killedAt) {
     if (d.platform !== 'win32') return undefined;
-    return startSampler({ sample: (pids) => d.sample(pids), now: () => d.now(), sleep: (ms) => d.sampleSleep(ms), everyMs: LIMITS.sampleEveryMs, tree, main, killedAt });
+    return startSampler({ sample: (pids, signal) => d.sample(pids, signal), now: () => d.now(), sleep: (ms, signal) => d.sampleSleep(ms, signal), everyMs: LIMITS.sampleEveryMs, tree, main, killedAt });
   }
 
   /**
@@ -631,7 +633,7 @@ export async function runApp(deps) {
       const stillListed = survivors([main], rows).length > 0;
       return { rows, said: (listedWords, goneWords) => (stillListed ? listedWords : goneWords) };
     } catch (error) {
-      const why = `the listing could not be read: ${(error instanceof Error ? error.message : String(error)).replaceAll(/\s+/g, ' ').trim()}`;
+      const why = `the listing could not be read: ${reasonOf(error)}`;
       return { rows: undefined, said: (_listedWords, _goneWords, bracketed) => (bracketed === true ? `(${why})` : why) };
     }
   }
@@ -1266,7 +1268,7 @@ export async function createWorld({ argv, env = process.env }) {
     log: (line) => console.log(line),
     now: () => Date.now(),
     sleep: (ms) => sleepMs(ms),
-    sampleSleep: (ms) => sleepMs(ms),
+    sampleSleep: (ms, signal) => sleepMs(ms, undefined, { signal }),
     interrupted: () => interrupted,
     pathProblems: () => pathProblems(appPath(systemRoot), [...NATIVE_TOOLS, 'dnglab', 'restic', 'enfuse', 'align_image_stack', 'immich', 'node'], existsSync),
     async build() {
@@ -1310,8 +1312,8 @@ export async function createWorld({ argv, env = process.env }) {
     },
     removeReport: (run) => rmSync(run.shellFile, { force: true }),
     list: () => listProcesses(platform, env, { run: execText, readFile: (file) => readFileSync(file, 'utf8') }),
-    sample: (pids) => sampleProcesses(env, { run: (file, args) => execBounded(file, args, LIMITS.sampleMs, 'the read of the killed process did not finish') }, pids),
-    defender: () => readDefender(env, { run: execText }),
+    sample: (pids, signal) => sampleProcesses(env, { run: (file, args, aborted) => execBounded(file, args, LIMITS.sampleMs, 'the read of the killed process did not finish', undefined, aborted) }, pids, signal),
+    defender: () => readDefender(env, { run: (file, args) => execBounded(file, args, LIMITS.sampleMs, 'the read of Defender\'s state did not finish') }),
     lockPid(run) {
       try {
         return lockPidOf(readFileSync(path.join(run.configDir, 'aim.lock'), 'utf8'));
