@@ -8,13 +8,20 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { SysError } from '../sys.ts';
 import type { SysErrorKind } from '../sys.ts';
 import { ToolError } from './tools.ts';
+import sharp from 'sharp';
 import {
   advance,
+  ALIGN_RATE_MS_PER_MP,
+  ALIGN_TIMEOUT_MS,
   alignArgs,
   barOf,
   copyArgs,
   copyMetadata,
+  FIRST_ALIGN_FACTOR,
+  FIRST_ALIGN_MIN_MS,
+  firstAlignBoundMs,
   incompleteBracket,
+  megapixelsOf,
   mergeDeps,
   mergeInto,
   passThrough,
@@ -70,6 +77,38 @@ describe('the arguments', () => {
     expect(kept.join(' ')).toMatch(/-x PreviewImage/);
     expect(kept.join(' ')).not.toMatch(/Orientation/);
     expect(copyArgs('/c/a.jpg', 1)).toEqual([...kept.slice(0, -1), '-Orientation#=1', '-overwrite_original']);
+  });
+});
+
+describe('the time the first alignment run is given', () => {
+  it('is ten times the measured rate per megapixel and frame, never under two minutes and never over the long bound', () => {
+    expect(FIRST_ALIGN_FACTOR).toBe(10);
+    expect(FIRST_ALIGN_MIN_MS).toBe(120_000);
+    expect(ALIGN_RATE_MS_PER_MP).toBeGreaterThan(0);
+    // At the floor: a small bracket is given the two minutes, not its few seconds.
+    expect(FIRST_ALIGN_MIN_MS).toBeGreaterThan(Math.ceil(FIRST_ALIGN_FACTOR * ALIGN_RATE_MS_PER_MP * 2 * 3));
+    expect(firstAlignBoundMs(2, 3)).toBe(FIRST_ALIGN_MIN_MS);
+    // Scaled: the sum of megapixels over the frames, between the floor and the cap, and growing with both.
+    const scaled = Math.ceil(FIRST_ALIGN_FACTOR * ALIGN_RATE_MS_PER_MP * 24 * 5);
+    expect(scaled).toBeGreaterThan(FIRST_ALIGN_MIN_MS);
+    expect(scaled).toBeLessThan(ALIGN_TIMEOUT_MS);
+    expect(firstAlignBoundMs(24, 5)).toBe(scaled);
+    expect(firstAlignBoundMs(24, 3)).toBeLessThan(firstAlignBoundMs(24, 5));
+    expect(firstAlignBoundMs(12, 5)).toBeLessThan(firstAlignBoundMs(24, 5));
+    // A fraction of a millisecond is rounded up.
+    expect(firstAlignBoundMs(24.001, 5)).toBe(Math.ceil(FIRST_ALIGN_FACTOR * ALIGN_RATE_MS_PER_MP * 24.001 * 5));
+    // At the cap: a bracket so large that its scaled bound passes the long one is given the long one.
+    expect(firstAlignBoundMs(1000, 20)).toBe(ALIGN_TIMEOUT_MS);
+  });
+
+  it('reads the size of a picture in megapixels from its header, and gives undefined for a file it cannot read', async () => {
+    const png = path.join(dir, 'two.png');
+    await sharp({ create: { width: 2000, height: 1000, channels: 3, background: '#888888' } }).png().toFile(png);
+    const text = path.join(dir, 'text.jpg');
+    await writeFile(text, 'not a picture');
+    expect(await megapixelsOf(png)).toBe(2);
+    expect(await megapixelsOf(text)).toBeUndefined();
+    expect(await megapixelsOf(path.join(dir, 'missing.jpg'))).toBeUndefined();
   });
 });
 

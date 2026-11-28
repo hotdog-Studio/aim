@@ -9,6 +9,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { formGroups } from './groups.ts';
+import { ALIGN_TIMEOUT_MS, FIRST_ALIGN_MIN_MS, firstAlignBoundMs } from './merge-common.ts';
 import { alignArgs, copyArgs, createHdrTransformer, enfuseArgs, HdrConfigSchema, hdrTransformer } from './hdr.ts';
 import type { HdrDeps } from './hdr.ts';
 import { derivedPath } from './paths.ts';
@@ -430,6 +431,38 @@ describe('hdr transformer', () => {
       expect(alignCalls()[1]!.args).toContain('-t');
       expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([20 * 60 * 1000, 20 * 60 * 1000]);
       expect(ctx.logs.find((l) => l.includes('retried with -t 5'))).toContain('timed out after 1200000ms');
+    });
+
+    it('gives the first run a bound scaled to the pictures and the retry the long one, and says the first bound once, in seconds, before the first run', async () => {
+      deps.megapixels = async () => 24;
+      const bound = firstAlignBoundMs(24, 3);
+      let saidBefore: string[] = [];
+      tools = async (call) => {
+        if (call.cmd === 'align_image_stack' && alignCalls().length === 1) {
+          saidBefore = [...ctx.logs];
+          throw timesOut(call);
+        }
+        return fakeTools(call);
+      };
+      const out = await run(make(), await bracket(3));
+      expect(out).toHaveLength(4);
+      expect(bound).toBeGreaterThan(FIRST_ALIGN_MIN_MS);
+      expect(bound).toBeLessThan(ALIGN_TIMEOUT_MS);
+      expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([bound, ALIGN_TIMEOUT_MS]);
+      expect(saidBefore).toEqual([`info: HDR merge: aligning 3 shots of up to 24 MP; the first run is given ${Math.ceil(bound / 1000)} s`]);
+      expect(ctx.logs.filter((l) => l.includes('is given'))).toHaveLength(1);
+      expect(ctx.logs.find((l) => l.includes('once more with -t 5'))).toBe(`info: HDR merge: align_image_stack timed out after ${bound}ms; running the alignment once more with -t 5`);
+    });
+
+    it('keeps the long bound for the first run when the size of a picture cannot be read', async () => {
+      deps.megapixels = async () => undefined;
+      tools = async (call) => {
+        if (call.cmd === 'align_image_stack' && alignCalls().length === 1) throw failsBy(call);
+        return fakeTools(call);
+      };
+      await run(make(), await bracket(3));
+      expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([ALIGN_TIMEOUT_MS, ALIGN_TIMEOUT_MS]);
+      expect(ctx.logs.some((l) => l.includes('is given'))).toBe(false);
     });
 
     it('does not run again when the job is cancelled during the first run', async () => {

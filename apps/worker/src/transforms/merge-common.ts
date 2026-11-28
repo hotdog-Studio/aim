@@ -1,5 +1,6 @@
-import { access, mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
+import sharp from 'sharp';
 import type { ExportContext, MediaBracket, MediaFile, Transformer } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { largestPreview, PREVIEW_TAGS } from '../previews.ts';
@@ -21,6 +22,17 @@ import { runTool, ToolError } from './tools.ts';
 export const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['jpg', 'jpeg', 'png', 'tif', 'tiff']);
 /** The most a group may spend aligning before it is given up as an alignment that failed: Hugin can search a featureless scene for minutes. */
 export const ALIGN_TIMEOUT_MS = 20 * 60 * 1000;
+/**
+ * What the first `align_image_stack` run costs per megapixel of a picture and per picture, in milliseconds: the slowest of the runs of
+ * Hugin 2022 that ended, measured in the lane image `aim-lane-test:8095cbc608a4` on 2026-11-28 (12 threads, no network; focus `-m` and plain,
+ * 3 and 5 frames, 2 runs each). The rate falls as the pictures grow, the tool's start-up being a part of the smallest runs: per MP and frame,
+ * 2 MP 251-312 ms (3.1 s for 5 frames), 6 MP 144-193 ms, 12 MP 117-163 ms, 24 MP 124-258 ms (22 s for 5 frames at 24 MP, plain).
+ */
+export const ALIGN_RATE_MS_PER_MP = 312;
+/** How many times slower than the measurement the first run may be (a slow server, a Raspberry Pi, a busy box) before it is cut short. */
+export const FIRST_ALIGN_FACTOR = 10;
+/** The least the first run is given: a small bracket's few seconds, scaled, would leave no room for the tool's start-up on a busy machine. */
+export const FIRST_ALIGN_MIN_MS = 120_000;
 /** How much of the job's bytes the alignment and extraction count for; the blend counts the rest. */
 export const ALIGN_SHARE = 0.6;
 
@@ -32,6 +44,25 @@ export interface Labels {
   noun: string;
   /** `shots`, `pictures`. */
   unit: string;
+}
+
+/**
+ * The most the first `align_image_stack` run of `frames` pictures of `megapixels` each is given: `FIRST_ALIGN_FACTOR` times what the measured
+ * rate says it costs, at least `FIRST_ALIGN_MIN_MS` and never more than `ALIGN_TIMEOUT_MS`. Hugin 2022's `-m` optimiser can loop without end on
+ * some focus brackets and the same frames end in a second with `-t 5`, so a first run that has not ended by then is the hang, not a slow
+ * run; if it was a slow run, cutting it short costs only the retry, which aligns too.
+ */
+export const firstAlignBoundMs = (megapixels: number, frames: number): number =>
+  Math.min(ALIGN_TIMEOUT_MS, Math.max(FIRST_ALIGN_MIN_MS, Math.ceil(FIRST_ALIGN_FACTOR * ALIGN_RATE_MS_PER_MP * megapixels * frames)));
+
+/** The size of the picture at `image` in megapixels, from its header; undefined when sharp cannot read it. The bytes are handed to sharp (as `previews.ts` does): sharp opening a path that holds no picture crashed the test worker now and then on Windows. */
+export async function megapixelsOf(image: string): Promise<number | undefined> {
+  try {
+    const { width, height } = await sharp(await readFile(image), { failOn: 'none' }).metadata();
+    return width !== undefined && height !== undefined && width > 0 && height > 0 ? (width * height) / 1_000_000 : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // --- The arguments ---------------------------------------------------------------------------------------
@@ -76,6 +107,8 @@ export interface MergeDeps {
   preview(src: string, dest: string): Promise<ExtractedPreview | undefined>;
   /** The worker's exiftool writing `args` to `file`. */
   exiftoolWrite(file: string, args: string[]): Promise<void>;
+  /** The size of the picture at `image` in megapixels, or undefined when it cannot be read. */
+  megapixels(image: string): Promise<number | undefined>;
 }
 
 const defaultDeps: MergeDeps = {
@@ -84,6 +117,7 @@ const defaultDeps: MergeDeps = {
     // A RAW carries tags a JPEG or TIFF cannot hold: those are warnings that must not fail the merge.
     await writeTags(file, args);
   },
+  megapixels: megapixelsOf,
 };
 
 /** The default dependencies with a unit test's `overrides` laid over them. */
@@ -253,15 +287,15 @@ interface AlignFailure {
 type AlignResult = { aligned: string[] } | AlignFailure;
 
 /**
- * One run of `align_image_stack`, with the extra argument when `retry`: the aligned TIFFs in order, or what the run said when it did not
+ * One run of `align_image_stack` under `timeoutMs`, with the extra argument when `retry`: the aligned TIFFs in order, or what the run said when it did not
  * succeed: a non-zero exit, a timeout, an exit 0 that wrote too few pictures. A cancel (`runTool` decides it by the job's `cancelled()`, and
  * starts no child when it is already set) and a missing tool throw. A timeout is told from a cancel by how the run ended (the runner's
  * kind), never by how long it took.
  */
-async function alignOnce(spec: FuseSpec, run: FuseRun, retry: boolean): Promise<AlignResult> {
+async function alignOnce(spec: FuseSpec, run: FuseRun, retry: boolean, timeoutMs: number): Promise<AlignResult> {
   const { shots, scratch, ctx } = run;
   try {
-    await runTool('align_image_stack', spec.align(path.join(scratch, 'aligned-'), shots.map((s) => s.image), retry), { ctx, timeoutMs: ALIGN_TIMEOUT_MS });
+    await runTool('align_image_stack', spec.align(path.join(scratch, 'aligned-'), shots.map((s) => s.image), retry), { ctx, timeoutMs });
   } catch (e) {
     const said = ctx.cancelled() ? undefined : toolSaid(e);
     if (said === undefined) throw e;
@@ -279,19 +313,37 @@ async function clearAligned(scratch: string): Promise<void> {
 }
 
 /**
- * Runs `align_image_stack` for every transform that aligns (D115, D125, Task 210): the old way first and, when that run did not
- * succeed (it failed, ran out of its time, or exited 0 with too few pictures; D125 says every alignment is retried like this), once
- * more with `-t 5` under the same bound, on a scratch folder cleared of what the first run left; a line in the job log says the second
- * run is about to start, because it may take as long as the first. A cancel stops the job as it always did and starts no second run; nor does a
+ * The time the first alignment run of `shots` is given, from the size of their pictures (`firstAlignBoundMs`), with the picture size it
+ * was scaled by; undefined, so the first run keeps the long bound, when the size of any picture cannot be read.
+ */
+async function firstAlignBound(deps: MergeDeps, shots: readonly Shot[]): Promise<{ ms: number; megapixels: number } | undefined> {
+  const sizes = await Promise.all(shots.map((shot) => deps.megapixels(shot.image)));
+  const known = sizes.filter((size): size is number => size !== undefined && Number.isFinite(size) && size > 0);
+  if (known.length === 0 || known.length !== sizes.length) return undefined;
+  const megapixels = Math.max(...known);
+  return { ms: firstAlignBoundMs(megapixels, shots.length), megapixels };
+}
+
+/**
+ * Runs `align_image_stack` for every transform that aligns (D115, D125, Task 210): the old way first, under a bound scaled to the
+ * pictures (`firstAlignBoundMs`, said once in the job log before the run), and, when that run did not succeed (it failed, ran out of
+ * its time, or exited 0 with too few pictures; D125 says every alignment is retried like this), once more with `-t 5` under the long
+ * bound `ALIGN_TIMEOUT_MS`, on a scratch folder cleared of what the first run left; a line in the job log says the second run is about
+ * to start, because it may take far longer than the first. A cancel stops the job as it always did and starts no second run; nor does a
  * missing tool. The aligned TIFFs in order, or what the tool said: with both runs unsuccessful that is the first outcome with the
  * retry's after it.
  */
 async function alignShots(spec: FuseSpec, run: FuseRun): Promise<{ aligned: string[] } | { said: string }> {
-  const first = await alignOnce(spec, run, false);
+  const bound = await firstAlignBound(spec.deps, run.shots);
+  if (bound !== undefined) {
+    const { label, unit } = spec.labels;
+    run.ctx.log('info', `${label}: aligning ${run.shots.length} ${unit} of up to ${Number(bound.megapixels.toFixed(1))} MP; the first run is given ${Math.ceil(bound.ms / 1000)} s`);
+  }
+  const first = await alignOnce(spec, run, false, bound?.ms ?? ALIGN_TIMEOUT_MS);
   if ('aligned' in first) return first;
   run.ctx.log('info', `${spec.labels.label}: ${first.said}; running the alignment once more with -t 5`);
   await clearAligned(run.scratch);
-  const second = await alignOnce(spec, run, true);
+  const second = await alignOnce(spec, run, true, ALIGN_TIMEOUT_MS);
   if ('aligned' in second) {
     run.ctx.log('info', `${spec.labels.label}: ${first.said}; the alignment was retried with -t 5, which worked`);
     return second;

@@ -12,6 +12,7 @@ import { alignArgs, createFocusStackTransformer, enfuseArgs, FocusStackConfigSch
 import type { FocusStackDeps } from './focus-stack.ts';
 import { formGroups } from './groups.ts';
 import { copyArgs } from './hdr.ts';
+import { ALIGN_TIMEOUT_MS, FIRST_ALIGN_MIN_MS, firstAlignBoundMs } from './merge-common.ts';
 import { derivedPath } from './paths.ts';
 
 const config = (given: Record<string, unknown> = {}) => FocusStackConfigSchema.parse(given);
@@ -413,6 +414,63 @@ describe('focus-stack transformer', () => {
       expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([20 * 60 * 1000, 20 * 60 * 1000]);
       expect(ctx.logs.filter((l) => l.includes('retried with -t 5'))).toHaveLength(1);
       expect(ctx.logs.find((l) => l.includes('retried with -t 5'))).toContain('timed out after 1200000ms');
+    });
+
+    describe('the first run is given a bound scaled to the pictures, the retry the long one', () => {
+      const bound = firstAlignBoundMs(24, 5);
+      const sizesAre = (sizeOf: (image: string) => number | undefined): void => {
+        deps.megapixels = async (image) => sizeOf(image);
+      };
+
+      it('gives the first run the scaled bound and says it once, in seconds, before that run starts', async () => {
+        sizesAre(() => 24);
+        let saidBefore: string[] = [];
+        tools = async (call) => {
+          if (call.cmd === 'align_image_stack') saidBefore = [...ctx.logs];
+          return fakeTools(call);
+        };
+        const out = await run(make(), await bracket(5));
+        expect(out).toHaveLength(6);
+        expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([bound]);
+        expect(bound).toBeGreaterThan(FIRST_ALIGN_MIN_MS);
+        expect(bound).toBeLessThan(ALIGN_TIMEOUT_MS);
+        expect(saidBefore).toEqual([`info: Focus stack: aligning 5 shots of up to 24 MP; the first run is given ${Math.ceil(bound / 1000)} s`]);
+        expect(ctx.logs.filter((l) => l.includes('is given'))).toHaveLength(1);
+      });
+
+      it('retries a first run that ran out of its bound with -t 5 under the long bound, and the log says it timed out after the bound', async () => {
+        sizesAre(() => 24);
+        tools = async (call) => {
+          if (call.cmd === 'align_image_stack' && alignCalls().length === 1) throw timesOut(call);
+          return fakeTools(call);
+        };
+        const out = await run(make(), await bracket(5));
+        expect(out).toHaveLength(6);
+        expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([bound, ALIGN_TIMEOUT_MS]);
+        expect(alignCalls()[0]!.args).not.toContain('-t');
+        expect(alignCalls()[1]!.args).toContain('-t');
+        expect(ctx.logs.filter((l) => l.includes('with -t 5'))).toEqual([
+          `info: Focus stack: align_image_stack timed out after ${bound}ms; running the alignment once more with -t 5`,
+          `info: Focus stack: align_image_stack timed out after ${bound}ms; the alignment was retried with -t 5, which worked`,
+        ]);
+      });
+
+      it('sizes the bound by the largest picture of the run', async () => {
+        sizesAre((image) => (image.endsWith('P0003.JPG') ? 24 : 2));
+        await run(make(), await bracket(5));
+        expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([bound]);
+      });
+
+      it('keeps the long bound for the first run, and says nothing of a bound, when the size of a picture cannot be read', async () => {
+        sizesAre((image) => (image.endsWith('P0002.JPG') ? undefined : 24));
+        tools = async (call) => {
+          if (call.cmd === 'align_image_stack' && alignCalls().length === 1) throw failsBy(call);
+          return fakeTools(call);
+        };
+        await run(make(), await bracket(5));
+        expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([ALIGN_TIMEOUT_MS, ALIGN_TIMEOUT_MS]);
+        expect(ctx.logs.some((l) => l.includes('is given'))).toBe(false);
+      });
     });
 
     it('reports the first timeout and says the retry timed out too when both run out of time', async () => {
