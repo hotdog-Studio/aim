@@ -1,6 +1,8 @@
 // The judges of the app smoke (scripts/app-checks.mjs, Task 222): each is run on a right fact and on each way it can be wrong, and every failure must name what was
 // expected and what was observed. They are pure: no Electron and no app is needed, which is the point (design 6.13: the gate does not need Electron to test the script).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createBridge } from '../apps/desktop/src/bridge.ts';
 import { SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
@@ -561,10 +563,27 @@ describe('killedShellProblems (what the supervisor says after the shell was kill
 });
 
 describe('the small decisions of the world', () => {
-  it('accountOf: DOMAIN\\user, or the user alone when there is no domain', () => {
-    assert.equal(accountOf({ USERDOMAIN: 'PC', USERNAME: 'anna' }), 'PC\\anna');
-    assert.equal(accountOf({ USERNAME: 'anna' }), 'anna');
-    assert.equal(accountOf({ USERDOMAIN: '', USERNAME: 'anna' }), 'anna');
+  it('accountOf: the token\'s account in icacls\'s SID form, from what `whoami /user /fo csv /nh` printed, in any language and whatever a name looks like', () => {
+    const sid = 'S-1-5-21-1111111111-2222222222-3333333333-1001';
+    assert.equal(accountOf(`"test-pc\\alice","${sid}"\r\n`), `*${sid}`);
+    assert.equal(accountOf(`"BENUTZER\\ä","${sid}"`), `*${sid}`);
+  });
+
+  it('the smoke names its account from the token only: neither of its files reads the session\'s domain or user variables, and every deny entry goes through accountOf', () => {
+    // Whole words only: the smoke's own AIM_USERNAME and SMOKE_USERNAME are AIM's, not the session's.
+    const sessionVariables = new RegExp(String.raw`\b(?:${['USER', 'DOMAIN'].join('')}|${['USER', 'NAME'].join('')})\b`);
+    for (const file of ['app-checks.mjs', 'preflight-app.mjs']) {
+      const source = readFileSync(join(import.meta.dirname, file), 'utf8');
+      assert.equal(sessionVariables.test(source), false, `${file} reads a variable of the session's account`);
+    }
+    const preflight = readFileSync(join(import.meta.dirname, 'preflight-app.mjs'), 'utf8');
+    assert.equal(preflight.includes('accountOf(env)'), false);
+    assert.ok(preflight.includes("'whoami.exe'"));
+  });
+
+  it('accountOf: no name is guessed, so output with no SID in it is an error that says what was printed', () => {
+    assert.throws(() => accountOf('ERROR: nope'), /whoami did not print the account SID.*ERROR: nope/);
+    assert.throws(() => accountOf(''), /whoami did not print the account SID/);
   });
 
   it('isHtmlPage: a page has an html element; an error body or an empty answer is not one', () => {

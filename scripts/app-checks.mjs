@@ -449,9 +449,14 @@ export function previousRunProblems(output, { killToStartMs, killToGoneMs, oldTr
   return problems;
 }
 
-/** The account a deny entry is made for: `DOMAIN\\user` from the environment (the domain may be empty). */
-export function accountOf(env) {
-  return `${env.USERDOMAIN ?? ''}\\${env.USERNAME ?? ''}`.replace(/^\\/, '');
+/**
+ * The account a deny entry is made for: the account of this process's TOKEN, in icacls's SID form (`*S-1-5-21-...`), read from what `whoami /user /fo csv /nh` printed. The session's
+ * environment describes the session (an ssh session names another domain than the account's) and is not the token; no name is guessed: output with no SID in it throws.
+ */
+export function accountOf(whoamiOutput) {
+  const sid = /S-1-\d+(?:-\d+)+/.exec(whoamiOutput)?.[0];
+  if (sid === undefined) throw new Error(`whoami did not print the account SID (it printed ${JSON.stringify(String(whoamiOutput).slice(0, 200))})`);
+  return `*${sid}`;
 }
 
 /** Whether a response's text is an HTML page (a page of the app, not an error body). */
