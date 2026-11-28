@@ -37,7 +37,7 @@
 // a fake world); `main` wires the real ones and runs only when this file is the entry point.
 import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
-import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { readFile, readdir, readlink } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -317,6 +317,32 @@ export function longClipArgs(out, seconds = LONG_CLIP_SECONDS) {
 /** Makes the long clip with `ffmpegFile` at `out`, with its own bound (LONG_CLIP_LIMIT_MS); a bound that ends the ffmpeg is named. */
 export function makeLongClip(ffmpegFile, out, exec = execFileAsync, limitMs = LONG_CLIP_LIMIT_MS) {
   return execBounded(ffmpegFile, longClipArgs(out), limitMs, 'ffmpeg did not finish making the long clip', exec);
+}
+
+/** The big file's name on its card, a photo (kind of file the folder exporter copies as it is, with no tool's work before the copy). */
+export const BIG_FILE_NAME = 'BIG00001.JPG';
+/**
+ * The big file's size. The worker's stop ends a running import at the next FILE boundary: an encode or an rclone copy is cut at once, but the folder exporter's copy of the file in hand (read, hashed, written,
+ * synced) runs to its end (`hashingCopy` is given no signal), and a stop that is asked for while it runs waits for it, up to the worker's 30 s. 4 GiB took 7.7 s to copy on a fast development PC (2 GiB in 3.8 s,
+ * NVMe, 12 threads); the Windows agent (a VM on two cores) is expected to take longer, which is the point and is not measured. The card needs the file, and the folder exporter's destination needs the same room
+ * again (a job is refused when the free space is less than its own size): 8 GiB in all, and the smoke removes the card as soon as the quit is over.
+ */
+export const BIG_FILE_BYTES = 4 * 2 ** 30;
+
+/**
+ * Makes the big file at `out` (its folders too): `header` (a real photo's first bytes, so the worker reads it as a photo) and then zeros up to `bytes`, made by stretching the file, which is instant: no gigabytes are
+ * written here (the file system reads the rest as zeros; on a file system with sparse files it takes no room either). The size must hold the header.
+ */
+export function makeBigFile(out, header, bytes) {
+  if (bytes < header.length) throw new Error(`the big file's size (${bytes} bytes) is smaller than its header (${header.length} bytes)`);
+  mkdirSync(path.dirname(out), { recursive: true });
+  const fd = openSync(out, 'w');
+  try {
+    writeSync(fd, header);
+    ftruncateSync(fd, bytes);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** The committed picture the built HEIC decoder is run on (a 320-pixel scene, 660 bytes). */

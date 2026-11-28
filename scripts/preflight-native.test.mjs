@@ -16,6 +16,8 @@ import { promisify } from 'node:util';
 import { describe, it } from 'node:test';
 import { lockPidOf } from './start.mjs';
 import {
+  BIG_FILE_BYTES,
+  BIG_FILE_NAME,
   ENCODE_LIMIT_MS,
   HEALTH_LIMIT_MS,
   HEIC_FIXTURE,
@@ -37,6 +39,7 @@ import {
   killTarget,
   listProcesses,
   longClipArgs,
+  makeBigFile,
   makeLongClip,
   execBounded,
   endLimitMs,
@@ -276,6 +279,43 @@ describe('the long clip and the rclone config', () => {
         assert.equal(error, broken);
         return true;
       });
+    });
+  });
+
+  // The big card of the app smoke's relaunch-during-a-quit step: one JPEG whose bytes are the real header of a fixture photo followed by nothing, stretched to the size that makes the folder exporter's copy last. The stop waits for
+  // the file the worker is copying (the copy cannot be cut), so the size is what keeps the old AIM stopping while the relaunch asks for the lock.
+  describe('makeBigFile', () => {
+    const scratch = () => mkdtempSync(path.join(tmpdir(), 'aim-bigfile-'));
+
+    it('makes a file of exactly the size asked, which starts with the header bytes and holds zeros after them, and makes its folders', () => {
+      const dir = scratch();
+      try {
+        const out = path.join(dir, 'DCIM', '100BIG', BIG_FILE_NAME);
+        const header = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 1, 2, 3, 4, 0xff, 0xd9]);
+        makeBigFile(out, header, 1_000_000);
+        const bytes = readFileSync(out);
+        assert.equal(bytes.length, 1_000_000);
+        assert.deepEqual([...bytes.subarray(0, header.length)], [...header]);
+        assert.ok(bytes.subarray(header.length).every((b) => b === 0), 'the rest of the file is zeros');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('refuses a size that would cut the header, and leaves no file', () => {
+      const dir = scratch();
+      try {
+        const out = path.join(dir, BIG_FILE_NAME);
+        assert.throws(() => makeBigFile(out, Buffer.alloc(100), 99), /the big file's size \(99 bytes\) is smaller than its header \(100 bytes\)/);
+        assert.throws(() => readFileSync(out), { code: 'ENOENT' });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('is named like a photo the worker imports (a JPG) and is 4 GiB', () => {
+      assert.match(BIG_FILE_NAME, /\.JPG$/);
+      assert.equal(BIG_FILE_BYTES, 4 * 2 ** 30);
     });
   });
 
