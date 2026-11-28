@@ -394,8 +394,10 @@ const MARKER_MS = 987_654_321;
 
 /** Whether `line` is the line `launchWaitLine` says for `kind`, whatever time it carries. */
 function isWaitLine(line, kind) {
-  const [head, tail] = launchWaitLine({ kind, waitedMs: MARKER_MS }).split(String(MARKER_MS));
-  if (tail === undefined) return line === head;
+  const parts = launchWaitLine({ kind, waitedMs: MARKER_MS }).split(String(MARKER_MS));
+  // One part: the line carries no time, so it is the whole line.
+  if (parts.length === 1) return line === parts[0];
+  const [head, tail] = parts;
   return line.startsWith(head) && line.endsWith(tail) && /^\d+$/.test(line.slice(head.length, line.length - tail.length));
 }
 
