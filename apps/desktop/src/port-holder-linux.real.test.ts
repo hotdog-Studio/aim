@@ -26,7 +26,7 @@ async function startListener(options: SpawnOptions = {}, ignore = false): Promis
 }
 
 const children: ChildProcess[] = [];
-/** Pids of grandchildren that this test made (orphans); each is ended in the clean-up unless the case ended it. */
+/** Pids of grandchildren that this test made (orphans); each is ended in the clean-up unless a case has SEEN it gone (`seenGone` drops it: a pid that is gone may be anyone's by then, and is never signalled). */
 const orphans: number[] = [];
 
 afterEach(() => {
@@ -58,6 +58,13 @@ const isGone = async (pid: number): Promise<boolean> => {
   const now = await stateOf(pid);
   return now === undefined || now.state === 'Z';
 };
+
+/** Whether the orphan `pid` is gone; when it is, it leaves the clean-up's list, so the clean-up never signals a pid this case has seen end. */
+async function seenGone(pid: number): Promise<boolean> {
+  const gone = await isGone(pid);
+  if (gone && orphans.includes(pid)) orphans.splice(orphans.indexOf(pid), 1);
+  return gone;
+}
 
 /** A free loopback port: bound for an instant and given back. */
 async function freePort(): Promise<number> {
@@ -135,7 +142,7 @@ describe.skipIf(process.platform !== 'linux')('the Linux port holder over the re
     }, { timeout: 20_000, interval: 100 });
     expect(found.map((holder: PortHolder) => holder.pid)).toEqual([pid]);
     expect(await holders.end(found)).toBe(true);
-    expect(await isGone(pid)).toBe(true);
+    expect(await seenGone(pid)).toBe(true);
     // The kernel lets go of a dead program's socket a moment after the program is gone (the shell waits for the port in the same way).
     await vi.waitFor(async () => expect(await holdersOf(process.execPath).find(port)).toEqual([]), { timeout: 10_000, interval: 50 });
   }, 40_000);
@@ -151,7 +158,7 @@ describe.skipIf(process.platform !== 'linux')('the Linux port holder over the re
     const started = performance.now();
     expect(await holders.end(found)).toBe(true);
     expect(performance.now() - started).toBeGreaterThanOrEqual(1400);
-    expect(await isGone(pid)).toBe(true);
+    expect(await seenGone(pid)).toBe(true);
   }, 40_000);
 });
 

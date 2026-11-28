@@ -34,6 +34,9 @@ interface FakeProcess {
   denied?: boolean;
   ignoresTerm?: boolean;
   comm?: string;
+  /** The id of its mount and pid namespaces (the shell's own is `1`); `nsDenied`: the links cannot be read. */
+  ns?: string;
+  nsDenied?: boolean;
 }
 
 const errno = (code: string): Error => Object.assign(new Error(code), { code });
@@ -55,6 +58,26 @@ function fakeProc(initial: FakeProcess[], tables: { tcp?: string | Error; tcp6?:
     const [real, effective] = p.uid ?? [1000, 1000];
     return `Name:\tnode\nState:\t${p.state ?? 'S'} (sleeping)\nTgid:\t${p.pid}\nPid:\t${p.pid}\nPPid:\t${p.ppid ?? 1}\nUid:\t${real}\t${effective}\t${real}\t${real}\nGid:\t1000\t1000\t1000\t1000\n`;
   };
+  /** What a link of /proc says: the program, a namespace, or a descriptor; throws the error a read of it would. */
+  const linkOf = (file: string): string => {
+    const ns = /^\/proc\/(\d+|self)\/ns\/(mnt|pid)$/.exec(file);
+    if (ns !== null) {
+      if (ns[1] === 'self') return `${ns[2]}:[1]`;
+      const p = live(Number(ns[1]));
+      if (p.nsDenied === true) throw errno('EACCES');
+      return `${ns[2]}:[${p.ns ?? '1'}]`;
+    }
+    const exe = /^\/proc\/(\d+)\/exe$/.exec(file);
+    if (exe !== null) {
+      const p = live(Number(exe[1]));
+      if (p.exe === undefined || p.exe === 'EACCES') throw errno('EACCES');
+      return p.exe;
+    }
+    const fd = /^\/proc\/(\d+)\/fd\/(\d+)$/.exec(file);
+    if (fd === null) throw errno('ENOENT');
+    const inode = live(Number(fd[1])).sockets?.[Number(fd[2]) - 3];
+    return inode === undefined ? '/dev/null' : `socket:[${inode}]`;
+  };
   const proc: ProcFs = {
     readText: (file) => {
       log.push(`read ${file}`);
@@ -74,19 +97,8 @@ function fakeProc(initial: FakeProcess[], tables: { tcp?: string | Error; tcp6?:
     },
     readLink: (file) => {
       log.push(`readlink ${file}`);
-      const exe = /^\/proc\/(\d+)\/exe$/.exec(file);
-      const fd = /^\/proc\/(\d+)\/fd\/(\d+)$/.exec(file);
       try {
-        if (exe !== null) {
-          const p = live(Number(exe[1]));
-          if (p.exe === undefined || p.exe === 'EACCES') throw errno('EACCES');
-          return Promise.resolve(p.exe);
-        }
-        if (fd !== null) {
-          const inode = live(Number(fd[1])).sockets?.[Number(fd[2]) - 3];
-          return inode === undefined ? Promise.resolve('/dev/null') : Promise.resolve(`socket:[${inode}]`);
-        }
-        throw errno('ENOENT');
+        return Promise.resolve(linkOf(file));
       } catch (error) {
         return Promise.reject(error instanceof Error ? error : new Error(String(error)));
       }
@@ -325,6 +337,13 @@ describe('looksOwn on Linux: this install\'s server Node, of this user, an orpha
       expect(withParent({ path: SERVER, started: STARTED })).toBe(false);
     });
 
+    it('is false when the parent is this install\'s Node whose file was replaced since it started (its link reads "(deleted)", as a supervisor across a package upgrade): its web is not an orphan; the holder\'s own replaced file stays a foreigner', () => {
+      expect(withParent({ path: `${SERVER} (deleted)`, started: '6999' })).toBe(false);
+      expect(withParent({ path: `${SERVER} (deleted)`, started: '7001' })).toBe(true);
+      expect(withParent({ path: '/usr/bin/bash (deleted)', started: '6999' })).toBe(true);
+      expect(own([{ ...OWN, path: `${SERVER} (deleted)` }])).toBe(false);
+    });
+
     it('is false when the parent is this install\'s Node and either start time cannot be read', () => {
       expect(withParent({ path: SERVER })).toBe(false);
       expect(own([{ ...OWN, started: 'unreadable', parent: { path: SERVER, started: '6000' } }])).toBe(false);
@@ -456,6 +475,92 @@ describe('end on Linux: SIGTERM, a wait, a second look, SIGKILL; each signal aft
     const h = holders([{ ...ORPHAN, ignoresTerm: true }, { pid: 5, exe: '/usr/bin/other' }], { tcp: LISTENING });
     await h.portHolders.end([OWN]);
     expect(h.signals.every(([pid, signal]) => pid === 4321 && (signal === 'SIGTERM' || signal === 'SIGKILL'))).toBe(true);
+  });
+});
+
+describe('the window between the last look and the signal', () => {
+  it('reads the parent first and the holder\'s start time last, so that nothing is read between the last start time and the judgement', async () => {
+    const h = holders([{ ...ORPHAN, ppid: 77 }, { pid: 77, exe: '/usr/bin/bash', started: '6000' }], { tcp: LISTENING });
+    await h.portHolders.find(8000);
+    expect(h.log.lastIndexOf('read /proc/4321/stat')).toBeGreaterThan(h.log.lastIndexOf('read /proc/77/stat'));
+    expect(h.log.lastIndexOf('read /proc/4321/stat')).toBeGreaterThan(h.log.lastIndexOf('readlink /proc/4321/exe'));
+  });
+
+  it('a pid taken by another process while it was being read (the start time differs between two reads) is no process judged: gone, and nothing is signalled', async () => {
+    const reusedAtSecondRead = () => {
+      const h = holders([ORPHAN], { tcp: LISTENING });
+      const read = h.proc.readText;
+      let reads = 0;
+      h.proc.readText = (file) => {
+        if (file === '/proc/4321/stat' && ++reads === 2) {
+          const p = h.procs.get(4321);
+          if (p !== undefined) p.started = '9999';
+        }
+        return read(file);
+      };
+      return h;
+    };
+    expect(await reusedAtSecondRead().portHolders.find(8000)).toEqual([]);
+    const ending = reusedAtSecondRead();
+    expect(await ending.portHolders.end([OWN])).toBe(true);
+    expect(ending.signals).toEqual([]);
+  });
+
+  it('a parent that changed while it was being read makes the holder one with a parent that cannot be read, not an orphan', async () => {
+    const h = holders([{ ...ORPHAN, ppid: 77 }, { pid: 77, exe: '/usr/bin/bash', started: '6000' }], { tcp: LISTENING });
+    const read = h.proc.readText;
+    h.proc.readText = (file) => {
+      if (file === '/proc/77/stat') {
+        const p = h.procs.get(4321);
+        if (p !== undefined) p.ppid = 88;
+      }
+      return read(file);
+    };
+    expect((await h.portHolders.find(8000))?.[0]?.parent).toEqual({});
+  });
+});
+
+describe('another namespace is a foreigner', () => {
+  it('a holder in another mount or pid namespace than the shell\'s, or whose namespaces cannot be read, is not own and is not ended', async () => {
+    for (const change of [{ ns: '2' }, { nsDenied: true }]) {
+      const h = holders([{ ...ORPHAN, ...change }], { tcp: LISTENING });
+      const found = (await h.portHolders.find(8000)) ?? [];
+      expect(found.map((holder) => holder.pid), JSON.stringify(change)).toEqual([4321]);
+      expect(h.portHolders.looksOwn(found), JSON.stringify(change)).toBe(false);
+      expect(await h.portHolders.end(found), JSON.stringify(change)).toBe(false);
+      expect(h.signals).toEqual([]);
+    }
+  });
+
+  it('a holder in the shell\'s own namespaces is judged as before, and the end re-reads the namespaces too', async () => {
+    const h = holders([ORPHAN], { tcp: LISTENING });
+    const found = (await h.portHolders.find(8000)) ?? [];
+    expect(h.portHolders.looksOwn(found)).toBe(true);
+    const running = h.procs.get(4321);
+    if (running !== undefined) running.ns = '3';
+    expect(await h.portHolders.end(found)).toBe(false);
+    expect(h.signals).toEqual([]);
+  });
+});
+
+describe('the real path of the install\'s Node is looked up once, and every call waits for it', () => {
+  it('a call that starts while the first is still waiting for the real path judges with it', async () => {
+    const h = holders([{ ...ORPHAN, exe: '/usr/share/aim/node-24' }], { tcp: LISTENING });
+    let release: (path: string) => void = () => undefined;
+    let asked = 0;
+    h.proc.realPath = () => {
+      asked += 1;
+      return new Promise<string>((resolve) => {
+        release = resolve;
+      });
+    };
+    const first = h.portHolders.find(8000);
+    const second = h.portHolders.end([{ ...OWN, path: '/usr/share/aim/node-24' }]);
+    await Promise.resolve();
+    release('/usr/share/aim/node-24');
+    expect(await second).toBe(true);
+    await first;
+    expect(asked).toBe(1);
   });
 });
 

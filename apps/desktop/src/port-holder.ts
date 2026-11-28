@@ -20,6 +20,7 @@
 //     ended. Without a reader of /proc (`proc` not given) `find` answers `undefined` and nothing is ended.
 import path from 'node:path';
 import type { DesktopPlatform } from './paths.ts';
+import { createJudge } from './port-holder-judge.ts';
 import { createLinuxPortHolders } from './port-holder-linux.ts';
 import type { ProcFs } from './port-holder-linux.ts';
 
@@ -49,6 +50,8 @@ ame` of the account it runs as (what the end by handle compares again; it is sho
   started?: string;
   /** Its parent, when a process with the parent's pid is alive now: the parts of it that could be read. Absent when the parent is gone (the holder is an orphan). */
   parent?: { path?: string; started?: string };
+  /** Linux: false when its mount or pid namespace is not the shell's own, or cannot be read (another container's program, which this module cannot judge); absent when it is the same. */
+  sameNamespace?: boolean;
 }
 
 /** Starts a system program from its absolute path with an argument array and a bound; resolves with its standard output, rejects when it fails or runs past the bound. */
@@ -234,20 +237,6 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
     }
   }
 
-  /**
-   * The holder is an orphan: its parent is gone, or is a live program that is not this install's Node, or is this install's Node that began AFTER it (a reused pid). A parent that
-   * is alive but whose program cannot be read is NOT an orphan: nothing proves it is not a supervisor of this install, and the rule is to fail closed.
-   */
-  function isOrphan(holder: PortHolder): boolean {
-    const parent = holder.parent;
-    if (parent === undefined) return true;
-    if (parent.path === undefined) return false;
-    if (!samePath(parent.path, deps.serverNode)) return true;
-    const parentStart = cimMicros(parent.started ?? '');
-    const holderStart = cimMicros(holder.started ?? '');
-    return parentStart !== undefined && holderStart !== undefined && parentStart > holderStart;
-  }
-
   // The shell's own account (its token's SID), read once for the run by the first `find` or `end`. Until it is read, or when it cannot be, nothing is own.
   let ownSid: string | undefined;
   let ownSidRead: Promise<void> | undefined;
@@ -263,19 +252,16 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
     return ownSidRead;
   };
 
-  const isOwn = (holder: PortHolder): boolean =>
-    holder.path !== undefined &&
-    samePath(holder.path, deps.serverNode) &&
-    holder.owner !== undefined &&
-    holder.ownerSid !== undefined &&
-    ownSid !== undefined &&
-    sameSid(holder.ownerSid, ownSid) &&
-    holder.started !== undefined &&
-    isOrphan(holder);
-
-  const looksOwn = (holders: readonly PortHolder[]): boolean => holders.length > 0 && holders.every((holder) => isOwn(holder));
-
-  const ofThisInstall = (holders: readonly PortHolder[]): boolean => holders.some((holder) => holder.path !== undefined && samePath(holder.path, deps.serverNode));
+  // The tests of "provably a leftover AIM of this user" are port-holder-judge.ts's, the same for both systems; here the program is compared as Windows paths, the account by SID (the holder's
+  // owner SID against the SID of the shell's own token, ignoring case; a holder whose account name was not read is a foreigner too, and so is every holder until the token's SID has been read
+  // or when it cannot be), and the start by the instant.
+  const { looksOwn, ofThisInstall } = createJudge({
+    isServer: (program) => samePath(program, deps.serverNode),
+    accountOf: (holder) => (holder.owner === undefined ? undefined : holder.ownerSid),
+    sameUser: sameSid,
+    startOf: cimMicros,
+    user: () => ownSid,
+  });
 
   async function find(port: number): Promise<PortHolder[] | undefined> {
     // The IPv4 table is the one that must be read; the IPv6 one is read when the system has it (a machine without IPv6 answers an error for it).

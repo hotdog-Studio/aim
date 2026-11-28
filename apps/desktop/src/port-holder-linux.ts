@@ -4,16 +4,21 @@
 //     and in the file descriptors of the processes the user may read (`/proc/<pid>/fd/*` that read `socket:[<inode>]`), and is described by /proc/<pid>/exe, /stat and /status.
 //   - A process is ended only when it is PROVABLY a leftover AIM of this user: (a) its program is this install's server Node, (b) its real and its effective user are the shell's
 //     own, (c) no live AIM holds the config folder's lock (asked by the caller), (d) it is an ORPHAN: its parent is init (pid 1), is gone, is not this install's Node, or is this
-//     install's Node that began AFTER it (a reused pid). Orphans are re-parented to init or to a subreaper, which are not this install's Node. A part that could not be read makes
-//     it a foreigner, and so does a socket that no readable process holds (another user's program, or one in another namespace or container): the page then names the port only.
-//     When two programs hold the port, nothing is ended.
+//     install's Node that began AFTER it (a reused pid). Orphans are re-parented to init or to a subreaper, which are not this install's Node. A parent whose program file was
+//     replaced since it started (its link reads "<path> (deleted)", a supervisor across a package upgrade) still counts as this install's Node, so its web is NOT an orphan; the
+//     holder's own replaced file is a foreigner. A part that could not be read makes it a foreigner, and so do a socket that no readable process holds (another user's program),
+//     and a process whose mount or pid namespace is not the shell's own or cannot be read (another container's): the page then names the port only.
+//     When two programs hold the port, nothing is ended. The four tests are port-holder-judge.ts's, the same as on Windows.
 //   - THE END is a SIGTERM, a wait of `endBoundMs` for the process to go, and, when it is still there and still the same process, a SIGKILL. The process is read again, and judged
 //     again, immediately before each signal: its start time (field 22 of /proc/<pid>/stat, which with the pid names a process even after the pid is reused), its program, its user
-//     and its parent. THE WINDOW between the last look and the signal is NOT closed: Node has no pidfd, so a pid that was reused in those milliseconds would be signalled. It is the
-//     width of one system call, against a pid that was alive a moment before and that the three tests above described as AIM's own.
+//     and its parent. THE WINDOW between the last look and the signal is NOT closed: Node has no pidfd, so a pid that was reused in it would be signalled. It is as narrow as this
+//     reader can make it: the parent is read first, the holder's program, user and namespaces next and its start time LAST (read before and after the rest, and the process is gone
+//     when the two differ), and the signal follows in the same turn of the event loop, with no read between the last start time and the judgement. What remains is the time the kernel takes to answer that last
+//     read and the few microtasks after it, against a pid that was alive a moment before and that the tests above described as AIM's own.
 // Plain logic: /proc, the clock and the signal come in as `ProcFs`, so every path is tested on made-up tables, and nothing here loads a file-system, network or child-process module.
 import path from 'node:path';
 import type { PortHolder, PortHolderDeps, PortHolders } from './port-holder.ts';
+import { createJudge } from './port-holder-judge.ts';
 
 /** How long the end waits between two looks at a process it has signalled. */
 const POLL_MS = 100;
@@ -98,6 +103,28 @@ async function attempt<T>(read: () => Promise<T>): Promise<Read<T>> {
 
 const normal = (file: string): string => path.posix.normalize(file);
 
+/** The mark the kernel puts after the path of a program whose file was replaced or removed since it started. */
+const REPLACED = / \(deleted\)$/;
+
+/** What a read of /proc/<pid>/stat says: `gone` (no such process, a zombie or a dead one), or the start time and the parent that could be parsed (a stat that cannot be parsed leaves them out). */
+type Seen = 'gone' | { started: string | undefined; ppid: number | undefined };
+
+function seenOf(read: Read<string>): Seen {
+  if (read === 'gone') return 'gone';
+  const parsed = typeof read === 'object' ? parseStat(read.value) : undefined;
+  return parsed?.state === 'Z' || parsed?.state === 'X' ? 'gone' : { started: parsed?.started, ppid: parsed?.ppid };
+}
+
+/** What a successful read answered, `undefined` for one that did not. */
+const valueOf = (read: Read<string>): string | undefined => (typeof read === 'object' ? read.value : undefined);
+
+/**
+ * Whether a process is in the shell's own mount and pid namespaces: its mount namespace must be read and the same; its pid namespace must be the same when the shell's own can be read.
+ * A process of another container (or one whose links cannot be read) is a program this reader cannot judge.
+ */
+const inNamespaces = (own: { mnt: string | undefined; pid: string | undefined }, mnt: string | undefined, pid: string | undefined): boolean =>
+  own.mnt !== undefined && mnt === own.mnt && (own.pid === undefined || pid === own.pid);
+
 /** A holder with the parts that were read: its program (`file`, the link /proc/<pid>/exe holds), its owner and its start time; the name is the program's base name. */
 const holderOf = (pid: number, file: string | undefined, owner: string | undefined, started: string | undefined): PortHolder => ({
   pid,
@@ -115,44 +142,73 @@ export function createLinuxPortHolders(deps: LinuxDeps, endBoundMs: number): Por
   const { proc } = deps;
   /** The programs that are this install's server Node: the path as the plan wrote it, and the real path behind it (the kernel states a program by its real path). */
   let servers = [normal(deps.serverNode)];
-  let resolved = false;
+  let resolving: Promise<void> | undefined;
 
-  async function resolveServer(): Promise<void> {
-    if (resolved) return;
-    resolved = true;
+  async function lookUpServer(): Promise<void> {
     const real = await attempt(() => proc.realPath(deps.serverNode));
     if (typeof real === 'object') servers = [...new Set([...servers, normal(real.value)])];
   }
 
+  /** The real path is looked up once; every call waits for that one answer (a call that starts while it is pending does not judge without it). */
+  const resolveServer = (): Promise<void> => (resolving ??= lookUpServer());
+
   const isServer = (file: string | undefined): boolean => file !== undefined && servers.includes(normal(file));
 
-  /** One process, read now: its own parts, and its parent's pid (from /status, else /stat). `undefined` when it is not there, or is a zombie (it holds no socket and answers no one). */
+  /** The mount and pid namespaces of the shell itself, read once. */
+  let own: Promise<{ mnt: string | undefined; pid: string | undefined }> | undefined;
+  const ownNamespaces = (): Promise<{ mnt: string | undefined; pid: string | undefined }> =>
+    (own ??= Promise.all([attempt(() => proc.readLink('/proc/self/ns/mnt')), attempt(() => proc.readLink('/proc/self/ns/pid'))]).then(([mnt, pid]) => ({ mnt: valueOf(mnt), pid: valueOf(pid) })));
+
+  /**
+   * The judge of port-holder-judge.ts: this install's Node is a program of the set above (case sensitive, normalised); a PARENT's program also counts with " (deleted)" taken off its end;
+   * the user is the id that was read; the start times are clock ticks.
+   */
+  const judge = createJudge({
+    isServer,
+    isServerParent: (program) => isServer(program.replace(REPLACED, '')),
+    sameUser: (owner, user) => owner === user,
+    startOf: ticksOf,
+    user: () => deps.user,
+  });
+
+  /**
+   * One process, read now: its own parts, and its parent's pid (from /status, else /stat). `undefined` when it is not there, is a zombie (it holds no socket and answers no one), or
+   * was another process by the end of the reading (its start time, read first and last, differs). The start time is read LAST, so nothing is read after it.
+   */
   async function readOne(pid: number): Promise<{ holder: PortHolder; ppid: number | undefined } | undefined> {
-    const [stat, status, exe] = await Promise.all([
-      attempt(() => proc.readText(`/proc/${pid}/stat`)),
+    const first = seenOf(await attempt(() => proc.readText(`/proc/${pid}/stat`)));
+    if (first === 'gone') return undefined;
+    const [status, exe, mnt, space, shell] = await Promise.all([
       attempt(() => proc.readText(`/proc/${pid}/status`)),
       attempt(() => proc.readLink(`/proc/${pid}/exe`)),
+      attempt(() => proc.readLink(`/proc/${pid}/ns/mnt`)),
+      attempt(() => proc.readLink(`/proc/${pid}/ns/pid`)),
+      ownNamespaces(),
     ]);
-    const parsed = typeof stat === 'object' ? parseStat(stat.value) : undefined;
-    if (stat === 'gone' || parsed?.state === 'Z' || parsed?.state === 'X') return undefined;
+    const parsed = seenOf(await attempt(() => proc.readText(`/proc/${pid}/stat`)));
+    if (parsed === 'gone' || parsed.started !== first.started) return undefined;
     const read = typeof status === 'object' ? parseStatus(status.value) : {};
-    const file = typeof exe === 'object' ? exe.value : undefined;
-    return { holder: holderOf(pid, file, read.owner, parsed?.started), ppid: read.ppid ?? parsed?.ppid };
+    const holder = holderOf(pid, valueOf(exe), read.owner, parsed.started);
+    return { holder: inNamespaces(shell, valueOf(mnt), valueOf(space)) ? holder : { ...holder, sameNamespace: false }, ppid: read.ppid ?? parsed.ppid };
   }
 
   /**
    * The process `pid`, read now, with its parent: the parts of the parent that could be read. A parent that is init (pid 1), none (pid 0) or gone is no parent, so the holder is
-   * an orphan; a parent that is alive and cannot be read at all is `{}` (not an orphan's: nothing proves it is not a supervisor of this install).
+   * an orphan; a parent that is alive and cannot be read at all is `{}` (not an orphan's: nothing proves it is not a supervisor of this install), and so is one that changed while it
+   * was read (the holder's own parent is read again after it). The parent is read BEFORE the holder's last reading, so that the holder's start time is the last thing read.
    */
   async function describe(pid: number): Promise<PortHolder | undefined> {
-    const one = await readOne(pid);
-    if (one === undefined) return undefined;
-    const { holder, ppid } = one;
-    if (ppid === 0 || ppid === 1) return holder;
-    if (ppid === undefined) return { ...holder, parent: {} };
+    const head = await readOne(pid);
+    if (head === undefined) return undefined;
+    const { ppid } = head;
+    if (ppid === 0 || ppid === 1) return head.holder;
+    if (ppid === undefined) return { ...head.holder, parent: {} };
     const parent = (await readOne(ppid))?.holder;
-    if (parent === undefined) return holder;
-    return { ...holder, parent: { ...(parent.path === undefined ? {} : { path: parent.path }), ...(parent.started === undefined ? {} : { started: parent.started }) } };
+    const last = await readOne(pid);
+    if (last === undefined) return undefined;
+    if (last.ppid !== ppid) return { ...last.holder, parent: {} };
+    if (parent === undefined) return last.holder;
+    return { ...last.holder, parent: { ...(parent.path === undefined ? {} : { path: parent.path }), ...(parent.started === undefined ? {} : { started: parent.started }) } };
   }
 
   /** The inodes among `wanted` that process `pid` holds as sockets; none when its file descriptors cannot be read (another user's process) or it is gone. */
@@ -181,23 +237,7 @@ export function createLinuxPortHolders(deps: LinuxDeps, endBoundMs: number): Por
     return holders.filter((holder): holder is PortHolder => holder !== undefined);
   }
 
-  /** The parent is no parent, or a program that is not this install's Node, or this install's Node that began after the holder; a parent that is alive and whose program cannot be read is not an orphan's. */
-  function isOrphan(holder: PortHolder): boolean {
-    const parent = holder.parent;
-    if (parent === undefined) return true;
-    if (parent.path === undefined) return false;
-    if (!isServer(parent.path)) return true;
-    const parentStart = ticksOf(parent.started);
-    const holderStart = ticksOf(holder.started);
-    return parentStart !== undefined && holderStart !== undefined && parentStart > holderStart;
-  }
-
-  const isOwn = (holder: PortHolder): boolean =>
-    isServer(holder.path) && holder.owner !== undefined && deps.user !== undefined && holder.owner === deps.user && holder.started !== undefined && isOrphan(holder);
-
-  const looksOwn = (holders: readonly PortHolder[]): boolean => holders.length > 0 && holders.every((holder) => isOwn(holder));
-
-  const ofThisInstall = (holders: readonly PortHolder[]): boolean => holders.some((holder) => isServer(holder.path));
+  const { isOwn, looksOwn, ofThisInstall } = judge;
 
   /** Whether `holder` is gone: no such process, a zombie, or another process under its pid (another start time). */
   async function isGone(holder: PortHolder): Promise<boolean> {
