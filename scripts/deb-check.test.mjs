@@ -14,7 +14,7 @@ import {
   readDeb, report, substituteTemplate, templateOptions,
 } from './deb-check.mjs';
 import { LINUX_ICON_SIZES } from './app-icons.mjs';
-import { DEB_DEPENDS } from '../apps/desktop/electron-builder.config.mjs';
+import { DEB_DEPENDS, DEB_RECOMMENDS } from '../apps/desktop/electron-builder.config.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const NOT_LINUX = process.platform !== 'linux' && 'Linux only: the real dpkg-deb, tar and bash of the system (the same logic runs over recorded outputs on every machine)';
@@ -29,7 +29,7 @@ Section: graphics
 Priority: optional
 Homepage: https://github.com/hotdog-Studio/aim
 Depends: libgtk-3-0 | libgtk-3-0t64, libnotify4
-Recommends: libappindicator3-1
+Recommends: libappindicator3-1, gphoto2
 Vendor: Thomas Southcott
 License: MIT
 Description: AIM, the Automatic Import Machine
@@ -133,7 +133,7 @@ const GOOD_MENU = '[Desktop Entry]\nName=AIM\nExec=/opt/AIM/aim %U\nTerminal=fal
 function goodRaw() {
   const control = [
     'Package: aim', 'Version: 1.19.8', 'Architecture: amd64', 'Maintainer: Thomas Southcott', 'Section: graphics', 'Priority: optional', 'Homepage: https://github.com/hotdog-Studio/aim',
-    `Depends: ${DEB_DEPENDS.join(', ')}`, 'Recommends: libappindicator3-1', 'Vendor: Thomas Southcott', 'License: MIT', 'Description: AIM, the Automatic Import Machine', ' An import tool.', '',
+    `Depends: ${DEB_DEPENDS.join(', ')}`, 'Recommends: libappindicator3-1, gphoto2', 'Vendor: Thomas Southcott', 'License: MIT', 'Description: AIM, the Automatic Import Machine', ' An import tool.', '',
   ].join('\n');
   return {
     control,
@@ -190,8 +190,21 @@ describe('a package with something wrong is refused, and the line says what', ()
 
   it('a missing field is said to be missing', () => {
     const raw = goodRaw();
-    raw.control = raw.control.replace('License: MIT\n', '').replace('Recommends: libappindicator3-1\n', '');
+    raw.control = raw.control.replace('License: MIT\n', '').replace('Recommends: libappindicator3-1, gphoto2\n', '');
     assert.deepEqual(failing(raw).map((one) => one.detail), ['License is missing', 'Recommends is missing']);
+  });
+
+  it('Recommends is exactly the configuration\'s list, the packager\'s default and then gphoto2: the default alone, gphoto2 alone, another order and an extra entry are each refused', () => {
+    assert.equal(DEB_RECOMMENDS.join(', '), 'libappindicator3-1, gphoto2', 'the line the recorded control files carry');
+    assert.deepEqual(failing(goodRaw()), []);
+    for (const [got, why] of [['libappindicator3-1', 'the default alone'], ['gphoto2', 'gphoto2 alone'], ['gphoto2, libappindicator3-1', 'another order'], ['libappindicator3-1, gphoto2, extra', 'an extra entry']]) {
+      const raw = goodRaw();
+      raw.control = raw.control.replace('Recommends: libappindicator3-1, gphoto2', `Recommends: ${got}`);
+      const found = failing(raw);
+      assert.equal(found.length, 1, why);
+      assert.match(found[0].text, /control Recommends is the packager's default and then gphoto2/);
+      assert.equal(found[0].detail, `Recommends is "${got}"`, why);
+    }
   });
 
   it('a Depends that lost an alternative, one that gained an entry, and one with the bar written another way (it is read, not compared as text)', () => {
@@ -466,7 +479,7 @@ describe('a real package, read by the real dpkg-deb, tar and bash', { skip: NOT_
     }
     mkdirSync(path.join(unpacked, 'resources', 'aim', 'tools', 'linux-x64', 'hugin'), { recursive: true });
     mkdirSync(path.join(unpacked, 'resources', 'aim', 'tools', 'linux-x64', 'ffmpeg'), { recursive: true });
-    const control = `Package: aim\nVersion: ${version}\nArchitecture: amd64\nMaintainer: Thomas Southcott\nSection: graphics\nPriority: optional\nHomepage: https://github.com/hotdog-Studio/aim\nDepends: ${DEB_DEPENDS.join(', ')}\nRecommends: libappindicator3-1\nVendor: Thomas Southcott\nLicense: MIT\nDescription: AIM, the Automatic Import Machine\n An import tool.\n`;
+    const control = `Package: aim\nVersion: ${version}\nArchitecture: amd64\nMaintainer: Thomas Southcott\nSection: graphics\nPriority: optional\nHomepage: https://github.com/hotdog-Studio/aim\nDepends: ${DEB_DEPENDS.join(', ')}\nRecommends: libappindicator3-1, gphoto2\nVendor: Thomas Southcott\nLicense: MIT\nDescription: AIM, the Automatic Import Machine\n An import tool.\n`;
     put(tree, 'DEBIAN/control', control);
     put(tree, 'DEBIAN/preinst', expected.shipped.preinst, 0o755);
     put(tree, 'DEBIAN/prerm', expected.shipped.prerm, 0o755);

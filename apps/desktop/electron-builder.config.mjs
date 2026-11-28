@@ -69,6 +69,17 @@ export const DEB_DEPENDS = [
   'libasound2 | libasound2t64',
   'libgbm1',
 ];
+/**
+ * The packager's own default Recommends for a .deb (its `getDefaultRecommends`: the tray's library), repeated here because giving `recommends` REPLACES that list. scripts/desktop-config.test.mjs
+ * compares it with the installed packager's, so an upgrade that changes it is seen.
+ */
+export const DEB_DEFAULT_RECOMMENDS = ['libappindicator3-1'];
+/**
+ * The `.deb`'s Recommends: the packager's default, then `gphoto2`. The worker runs `gphoto2` by name for a USB camera (the PTP source), so the package asks apt for the distribution's own: apt installs
+ * Recommends by default, and the distribution builds, updates and licenses it. Nothing of gphoto2 or libgphoto2 is bundled or fetched. A Recommends, not a Depends: an install with
+ * `--no-install-recommends` works, and a camera source then says that the package `gphoto2` is missing.
+ */
+export const DEB_RECOMMENDS = [...DEB_DEFAULT_RECOMMENDS, 'gphoto2'];
 /** The menu entry's file is `aim.desktop`; the packaged package.json's `desktopName` is the same name, which is what Electron names the app's windows and notifications by (its default would be `AIM.desktop`, from the product name). */
 export const DESKTOP_NAME = `${LINUX_EXECUTABLE}.desktop`;
 /** The menu entry's categories: Graphics, and Photography within it (the packager adds the last semicolon). */
@@ -214,6 +225,7 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       synopsis: 'AIM, the Automatic Import Machine',
       artifactName: DEB_ARTIFACT_NAME,
       depends: [...DEB_DEPENDS],
+      recommends: [...DEB_RECOMMENDS],
       // Straight to fpm, which writes each file as the whole preinst and prerm: dpkg calls them with its own arguments (no upgrade-only script).
       fpm: ['--before-install', BEFORE_INSTALL_SCRIPT, '--before-remove', BEFORE_REMOVE_SCRIPT],
     },

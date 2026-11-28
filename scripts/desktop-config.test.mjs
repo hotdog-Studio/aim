@@ -336,9 +336,16 @@ describe('the Debian package (design 6.10)', () => {
     assert.equal(stock.length, 9, 'the packager\'s defaults are nine');
     const names = config.DEB_DEPENDS.map((entry) => entry.split(' | ')[0]);
     for (const name of stock) assert.ok(names.includes(name), `${name} is one of the packager's defaults and stays`);
-    assert.equal(sample.deb.recommends, undefined, 'recommends stay the packager\'s default');
+    // Recommends: an option REPLACES the packager's default list, so the list is its default (read here from the packager) and then gphoto2, which the worker runs by name.
+    const stockRecommends = fpmTarget.prototype.getDefaultRecommends.call(undefined, 'deb');
+    assert.deepEqual(config.DEB_DEFAULT_RECOMMENDS, stockRecommends, 'the default list the configuration repeats is the packager\'s own');
+    assert.deepEqual(config.DEB_RECOMMENDS, [...stockRecommends, 'gphoto2'], 'the packager\'s default first, then gphoto2');
+    assert.deepEqual(sample.deb.recommends, config.DEB_RECOMMENDS);
+    assert.notEqual(sample.deb.recommends, config.DEB_RECOMMENDS, 'a copy: changing one configuration never changes the list');
+    assert.ok(!config.DEB_DEPENDS.includes('gphoto2'), 'gphoto2 is recommended, not depended on: an install with --no-install-recommends works');
     const source = readFileSync(path.join(libDir, 'out', 'targets', 'FpmTarget.js'), 'utf8');
     assert.ok(source.includes('fpmConfiguration.customDepends = depends;'), 'an array given as depends replaces the default list');
+    assert.ok(source.includes('fpmConfiguration.customRecommends = (0, builder_util_1.asArray)(recommends);'), 'recommends given replace the default list too, which is why the default is repeated first');
   });
 
   it('names its files aim_<version>_amd64.deb and aim_<version>_arm64.deb, by the packager\'s own expansion of the pattern', () => {

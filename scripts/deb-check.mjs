@@ -8,7 +8,7 @@
 // fields), `-c` (the contents), `-e` (the control scripts) and `--fsys-tarfile` piped to `tar -xO` (one file of the package), by absolute path, no shell but the one pipe.
 // What it requires (each is a line of its output):
 //   the control file     Package, Version (the release's EXACTLY: a build number is never a suffix), Architecture, Section, Maintainer and Vendor (a name, no address), Homepage, License, Depends (the
-//                        configuration's list, with its alternatives kept as alternatives) and the packager's default Recommends
+//                        configuration's list, with its alternatives kept as alternatives) and Recommends (the packager's default, then gphoto2, in that order)
 //   the control scripts  preinst and prerm are byte for byte the two shipped scripts, and executable; postinst and postrm are the packager's own templates after its own substitution (so that an upgrade
 //                        of the packager that changes them is seen), and hold its three steps: the /usr/bin link, the chrome-sandbox mode rule, the AppArmor profile
 //   the entries          every one owned by root:root, none set-uid or set-gid, none writable by group or others; the menu entry and the icons at the paths the configuration says, the entry's content field by
@@ -27,7 +27,7 @@ import { REQUIRED_FILES_LINUX, artifactNames } from './build-desktop.mjs';
 import { findLinks } from './build-app.mjs';
 import { nodeProgramOf, platformKey } from './tools-manifest.mjs';
 import {
-  BEFORE_INSTALL_SCRIPT, BEFORE_REMOVE_SCRIPT, DEB_DEPENDS, DESKTOP_CATEGORIES, DESKTOP_NAME, INSTALL_FOLDER, INSTALL_PROGRAM, LINUX_EXECUTABLE, PACKAGE_HOMEPAGE, PACKAGE_LICENSE,
+  BEFORE_INSTALL_SCRIPT, BEFORE_REMOVE_SCRIPT, DEB_DEPENDS, DEB_RECOMMENDS, DESKTOP_CATEGORIES, DESKTOP_NAME, INSTALL_FOLDER, INSTALL_PROGRAM, LINUX_EXECUTABLE, PACKAGE_HOMEPAGE, PACKAGE_LICENSE,
   PACKAGE_MAINTAINER, PACKAGE_NAME, PACKAGE_SECTION, PRODUCT_NAME, releaseVersion,
 } from '../apps/desktop/electron-builder.config.mjs';
 
@@ -36,8 +36,6 @@ const APP = path.join(ROOT, 'apps', 'desktop');
 
 /** The .deb architecture name of each machine architecture. */
 const DEB_ARCH = { x64: 'amd64', arm64: 'arm64' };
-/** The packager's default Recommends (its `getDefaultRecommends` for a .deb): AIM sets none of its own. */
-export const DEFAULT_RECOMMENDS = 'libappindicator3-1';
 /** The folder the package's entries have inside the install folder, as `dpkg-deb -c` writes names (`./opt/AIM`). */
 const INSTALL_PREFIX = `.${INSTALL_FOLDER}/`;
 /** The menu entry's path and the icons' folder, as the packager lays them out (`/usr/share/applications/<desktop name>.desktop`, `/usr/share/icons/hicolor/<n>x<n>/apps/<program>.png`). */
@@ -252,7 +250,7 @@ function controlRequirements(control, expected) {
     result(`control Homepage is ${PACKAGE_HOMEPAGE}`, fieldProblems(control, 'Homepage', PACKAGE_HOMEPAGE)),
     result(`control License is ${PACKAGE_LICENSE}`, fieldProblems(control, 'License', PACKAGE_LICENSE)),
     result("control Depends is the configuration's list, its alternatives kept as alternatives (a | b)", dependsProblems(control)),
-    result(`control Recommends is the packager's default (${DEFAULT_RECOMMENDS})`, fieldProblems(control, 'Recommends', DEFAULT_RECOMMENDS)),
+    result(`control Recommends is the packager's default and then gphoto2 (${DEB_RECOMMENDS.join(', ')}), in that order`, fieldProblems(control, 'Recommends', DEB_RECOMMENDS.join(', '))),
   ];
 }
 
