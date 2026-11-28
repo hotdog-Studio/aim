@@ -247,11 +247,12 @@ describe('HealthMonitor', () => {
           return { name, path: `/opt/${name}`, via: 'path', runnable: true };
         },
       });
-      m.start();
-      await delay(20);
+      const first = m.check();
+      await Promise.resolve();
       expect(m.view().tools).toEqual([]);
       gate.resolve();
-      await vi.waitFor(() => expect(m.view().tools.length).toBeGreaterThan(10));
+      await first;
+      expect(m.view().tools.length).toBeGreaterThan(10);
     });
 
     it('logs a tools report that fails, once per distinct message, and keeps the last report standing', async () => {
