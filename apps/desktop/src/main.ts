@@ -5,7 +5,7 @@
 // (sonar-project.properties). Task 222's smoke test is what runs it.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync, writeSync } from 'node:fs';
-import { hostname, userInfo } from 'node:os';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
@@ -18,7 +18,7 @@ import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
 import { createProgramsRunning } from './install-programs.ts';
 import { createPortHolders } from './port-holder.ts';
-import { currentUser, lockReadersFor, runTool } from './port-holder-system.ts';
+import { lockReadersFor, runTool, tokenSid } from './port-holder-system.ts';
 import { askProof, newNonce } from './proof.ts';
 import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
@@ -142,7 +142,8 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
       env: process.env,
       run: runTool,
       serverNode: path.win32.join(plan.aimDir, 'node', 'node.exe'),
-      user: currentUser(process.env, () => userInfo().username),
+      // The account of the shell's own token (whoami's SID), read once by the first look at the port.
+      userSid: () => tokenSid(process.env, runTool),
       lockHeld: locks.lockHeld,
     }),
     note: (line) => console.error(line),

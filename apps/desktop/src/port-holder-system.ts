@@ -22,19 +22,21 @@ export const runTool: RunTool = (file, args, boundMs) =>
     });
   });
 
+/** How long `whoami.exe` may take; it answers at once, so this only bounds a wedged one. */
+const WHOAMI_BOUND_MS = 15_000;
+
 /**
- * The account the shell runs as, `DOMAIN\name`; undefined when either part is missing or the system will not say the name (`userName` is `os.userInfo().username`, which
- * throws on a system with no entry for the user): nothing is then "the user's own".
+ * The SID of the account the shell's own token belongs to, from `whoami /user` (`"domain\name","S-1-5-21-…"`; the SID is the same in every language and has no letter a console
+ * code page could spoil, which a name does). The environment's `USERDOMAIN` and `USERNAME` describe the session (an ssh session says WORKGROUP) and are not read. Undefined when
+ * `whoami.exe` cannot be run or prints no SID: nothing is then "the user's own".
  */
-export function currentUser(env: NodeJS.ProcessEnv, userName: () => string): string | undefined {
-  const domain = env.USERDOMAIN;
-  let name: string;
+export async function tokenSid(env: NodeJS.ProcessEnv, run: RunTool): Promise<string | undefined> {
+  const whoami = path.win32.join(env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'whoami.exe');
   try {
-    name = userName();
+    return /S-1-\d+(?:-\d+)+/.exec(await run(whoami, ['/user', '/fo', 'csv', '/nh'], WHOAMI_BOUND_MS))?.[0];
   } catch {
     return undefined;
   }
-  return domain === undefined || domain === '' || name === '' ? undefined : `${domain}\\${name}`;
 }
 
 /** The text of the file `file`, `undefined` when it is not there; any other failure rejects (a lock that cannot be read is not a lock that is not there). */

@@ -5,7 +5,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { lockPipeName } from './lock-reader.ts';
 import { effectiveConfigDir } from './server.ts';
-import { configLockHeld, configLockToken, currentUser, lockReadersFor, processAlive, runTool, textOrUndefined } from './port-holder-system.ts';
+import type { RunTool } from './port-holder.ts';
+import { configLockHeld, configLockToken, lockReadersFor, processAlive, runTool, textOrUndefined, tokenSid } from './port-holder-system.ts';
 
 describe('runTool (the real program behind the port holder, run here on this Node)', () => {
   it('resolves with what the program printed, given its arguments as an array and not through a shell', async () => {
@@ -28,20 +29,37 @@ describe('runTool (the real program behind the port holder, run here on this Nod
   });
 });
 
-describe('currentUser', () => {
-  it('is DOMAIN\\name', () => {
-    expect(currentUser({ USERDOMAIN: 'ANNA-PC' }, () => 'José')).toBe(String.raw`ANNA-PC\José`);
+describe('tokenSid (the account the shell runs as is the token\'s, not the environment\'s)', () => {
+  const SID = 'S-1-5-21-1111111111-2222222222-3333333333-1001';
+  // What `whoami /user /fo csv /nh` printed on the development PC, with the name of a user whose letters the console's code page would spoil.
+  const OUT = `"anna-pc\\Jos\u00e9","${SID}"\r\n`;
+  const runner = (answer: string | Error) => {
+    const calls: Array<{ file: string; args: string[]; boundMs: number }> = [];
+    const run: RunTool = (file, args, boundMs) => {
+      calls.push({ file, args, boundMs });
+      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+    };
+    return { run, calls };
+  };
+
+  it('is the SID whoami prints, from the program under SystemRoot, by absolute path with an argument array, whatever USERDOMAIN and USERNAME say', async () => {
+    const { run, calls } = runner(OUT);
+    const env = { SystemRoot: String.raw`D:\WinNT`, USERDOMAIN: 'WORKGROUP', USERNAME: 'someone-else' };
+    expect(await tokenSid(env, run)).toBe(SID);
+    expect(calls).toEqual([{ file: String.raw`D:\WinNT\System32\whoami.exe`, args: ['/user', '/fo', 'csv', '/nh'], boundMs: expect.any(Number) }]);
+    expect(calls[0]?.boundMs).toBeGreaterThan(0);
   });
 
-  it('is unknown when either part is missing, or the system will not say the name', () => {
-    expect(currentUser({}, () => 'José')).toBeUndefined();
-    expect(currentUser({ USERDOMAIN: '' }, () => 'José')).toBeUndefined();
-    expect(currentUser({ USERDOMAIN: 'ANNA-PC' }, () => '')).toBeUndefined();
-    expect(
-      currentUser({ USERDOMAIN: 'ANNA-PC' }, () => {
-        throw new Error('no entry for the user');
-      }),
-    ).toBeUndefined();
+  it('looks under C:\\Windows when the environment has no SystemRoot', async () => {
+    const { run, calls } = runner(OUT);
+    expect(await tokenSid({}, run)).toBe(SID);
+    expect(calls[0]?.file).toBe(String.raw`C:\Windows\System32\whoami.exe`);
+  });
+
+  it('is unknown when whoami fails or prints no SID: nothing is then the user\'s own', async () => {
+    expect(await tokenSid({}, runner(new Error('whoami.exe is missing')).run)).toBeUndefined();
+    expect(await tokenSid({}, runner('ERROR: nothing').run)).toBeUndefined();
+    expect(await tokenSid({}, runner('').run)).toBeUndefined();
   });
 });
 

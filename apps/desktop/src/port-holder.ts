@@ -6,7 +6,7 @@
 //   - NOTHING IS EVER SENT TO THE HOLDER: no request, no proof, no connection. The holder is found in the system's own table (`netstat.exe -ano`) and
 //     described by the system's own process listing (Windows PowerShell's `Get-WmiObject Win32_Process`); both are started by absolute path, with an
 //     argument array, no console window and a bound, never through a shell.
-//   - A process is ended only when it is PROVABLY a leftover AIM of this user: (a) its program is this install's server Node, (b) it runs as the current user,
+//   - A process is ended only when it is PROVABLY a leftover AIM of this user: (a) its program is this install's server Node, (b) it runs as the current user (its owner's SID is the SID of the shell's own token),
 //     (c) no live AIM holds the config folder's lock (`aim.lock`), (d) it is an ORPHAN: its parent is not a live Node of this install that began before it (another
 //     config folder's supervisor, which would be ended with its web otherwise). A part that could not be read (another account's process hides its path and owner)
 //     makes it a foreigner, and so does any holder on the port that is not such a leftover: when two programs hold the port, nothing is ended.
@@ -33,8 +33,10 @@ export interface PortHolder {
   name?: string;
   /** The program's executable path. */
   path?: string;
-  /** `DOMAIN\name` of the account it runs as. */
+  /** `DOMAIN\name` of the account it runs as (what the end by handle compares again; it is shown, never matched against the shell's own account). */
   owner?: string;
+  /** The SID of that account: what "the user's own" is decided by, against the SID of the shell's own token. */
+  ownerSid?: string;
   /** The process's creation date as Windows states it (`yyyyMMddHHmmss.ffffff` and an offset): with the pid it names the process, even after the pid is reused. */
   started?: string;
   /** Its parent, when a process with the parent's pid is alive now: the parts of it that could be read. Absent when the parent is gone (the holder is an orphan). */
@@ -51,8 +53,11 @@ export interface PortHolderDeps {
   run: RunTool;
   /** This install's server Node (`<resources>/aim/node/node.exe`). */
   serverNode: string;
-  /** The account the shell runs as, `DOMAIN\name`; undefined when it is not known (then nothing is ever "own"). */
-  user: string | undefined;
+  /**
+   * The SID of the account the shell's own token belongs to; undefined (or a rejection) when it cannot be read, and then nothing is ever "own". Asked once, by the first `find` or `end` on
+   * Windows, and never again: the environment (`USERDOMAIN`, `USERNAME`) describes the session and is not the token.
+   */
+  userSid: () => Promise<string | undefined>;
   /** Whether a live AIM holds this config folder's lock (`lockIsHeld`). */
   lockHeld: () => Promise<boolean>;
 }
@@ -63,7 +68,10 @@ export interface PortHolders {
    * platform cannot say who holds a port (Linux, for now), so the caller can only name the port.
    */
   find: (port: number) => Promise<PortHolder[] | undefined>;
-  /** Parts (a), (b) and (d) of "provably AIM's own leftover" for every holder (and at least one holder): a part that is not known makes it a foreigner. Part (c), the lock, is `lockHeld`. */
+  /**
+   * Parts (a), (b) and (d) of "provably AIM's own leftover" for every holder (and at least one holder): a part that is not known makes it a foreigner. Part (c), the lock, is `lockHeld`.
+   * The shell's own account is read by `find` and `end` (the first of them): before that nothing is own.
+   */
   looksOwn: (holders: readonly PortHolder[]) => boolean;
   /** Whether any of the holders is a program of this install's server Node: the shell's own web may be one, while it is ending. */
   ofThisInstall: (holders: readonly PortHolder[]) => boolean;
@@ -108,7 +116,7 @@ export function parseListeners(text: string, port: number): number[] {
  * Its output is UTF-8 without a mark: the console's own code page would spoil a path with an accent in it, and the install's path is compared.
  */
 export function describeScript(pid: number): string {
-  return `[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; $p = Get-WmiObject Win32_Process -Filter 'ProcessId=${Math.trunc(pid)}'; if ($p) { $o = $p.GetOwner(); $q = Get-WmiObject Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId); ($p.Name, $p.ExecutablePath, $p.CreationDate, $o.Domain, $o.User, $q.ProcessId, $q.ExecutablePath, $q.CreationDate) -join [char]9 }`;
+  return `[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; $p = Get-WmiObject Win32_Process -Filter 'ProcessId=${Math.trunc(pid)}'; if ($p) { $o = $p.GetOwner(); $s = $p.GetOwnerSid(); $q = Get-WmiObject Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId); ($p.Name, $p.ExecutablePath, $p.CreationDate, $o.Domain, $o.User, $q.ProcessId, $q.ExecutablePath, $q.CreationDate, $s.Sid) -join [char]9 }`;
 }
 
 /** The byte-order mark a UTF-8 writer may put first. */
@@ -119,14 +127,18 @@ export function parseDescription(text: string, pid: number): PortHolder | undefi
   const line = (text.startsWith(BOM) ? text.slice(1) : text).split(/\r?\n/).find((candidate) => candidate.trim() !== '');
   if (line === undefined) return undefined;
   // Not trimmed: an empty first part (a process with no name) must not shift the others.
-  const [name = '', file = '', started = '', domain = '', user = '', parentPid = '', parentPath = '', parentStarted = ''] = line.split('\t');
+  const cells = line.split('\t');
+  const part = (index: number): string => cells[index] ?? '';
+  const only = <K extends string>(key: K, value: string): { [P in K]?: string } => (value === '' ? {} : ({ [key]: value } as { [P in K]?: string }));
+  const [domain, user] = [part(3), part(4)];
   return {
     pid,
-    ...(name === '' ? {} : { name }),
-    ...(file === '' ? {} : { path: file }),
-    ...(started === '' ? {} : { started }),
+    ...only('name', part(0)),
+    ...only('path', part(1)),
+    ...only('started', part(2)),
     ...(domain === '' || user === '' ? {} : { owner: `${domain}\\${user}` }),
-    ...(parentPid === '' ? {} : { parent: { ...(parentPath === '' ? {} : { path: parentPath }), ...(parentStarted === '' ? {} : { started: parentStarted }) } }),
+    ...only('ownerSid', part(8)),
+    ...(part(5) === '' ? {} : { parent: { ...only('path', part(6)), ...only('started', part(7)) } }),
   };
 }
 
@@ -147,8 +159,8 @@ const systemTool = (env: NodeJS.ProcessEnv, ...tail: string[]): string => path.w
 /** Two Windows paths are the same when they are the same after normalising and ignoring case. */
 const samePath = (a: string, b: string): boolean => path.win32.normalize(a).toLowerCase() === path.win32.normalize(b).toLowerCase();
 
-/** Two accounts (`DOMAIN\name`) are the same when they are equal ignoring case. */
-const sameUser = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+/** Two SIDs are the same when they are equal ignoring case. */
+const sameSid = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
 /**
  * The PowerShell that ends ONE holder by its handle and prints one word: `ended`, `gone` (no such process any more), `changed` (its creation date, program or owner is not what
@@ -218,12 +230,28 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
     return parentStart !== undefined && holderStart !== undefined && parentStart > holderStart;
   }
 
+  // The shell's own account (its token's SID), read once for the run by the first `find` or `end`. Until it is read, or when it cannot be, nothing is own.
+  let ownSid: string | undefined;
+  let ownSidRead: Promise<void> | undefined;
+  const readOwnSid = (): Promise<void> => {
+    ownSidRead ??= Promise.resolve()
+      .then(() => deps.userSid())
+      .then(
+        (sid) => {
+          ownSid = sid;
+        },
+        () => undefined,
+      );
+    return ownSidRead;
+  };
+
   const isOwn = (holder: PortHolder): boolean =>
     holder.path !== undefined &&
     samePath(holder.path, deps.serverNode) &&
     holder.owner !== undefined &&
-    deps.user !== undefined &&
-    sameUser(holder.owner, deps.user) &&
+    holder.ownerSid !== undefined &&
+    ownSid !== undefined &&
+    sameSid(holder.ownerSid, ownSid) &&
     holder.started !== undefined &&
     isOrphan(holder);
 
@@ -240,7 +268,7 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
     } catch {
       // No IPv6 table: only the IPv4 listeners are known.
     }
-    const holders = await Promise.all([...pids].map((pid) => describe(pid)));
+    const [holders] = await Promise.all([Promise.all([...pids].map((pid) => describe(pid))), readOwnSid()]);
     return holders.filter((holder): holder is PortHolder => holder !== undefined);
   }
 
@@ -259,6 +287,7 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
 
   async function end(holders: readonly PortHolder[]): Promise<boolean> {
     // Nothing is started for a holder that does not look like an own orphan now (the judgement of the caller is made again here).
+    if (windows) await readOwnSid();
     if (!looksOwn(holders)) return false;
     const results = await Promise.all(holders.map((holder) => endOne(holder)));
     return results.every(Boolean);

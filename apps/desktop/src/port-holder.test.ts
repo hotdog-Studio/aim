@@ -5,6 +5,9 @@ import type { PortHolder, RunTool } from './port-holder.ts';
 
 const NODE = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim\node\node.exe`;
 const USER = String.raw`ANNA-PC\José`;
+// The SID of that account: what `whoami /user` says of the token and what the holder's owner SID is compared with (no name is compared: the environment's and the console's spelling of one may differ).
+const SID = 'S-1-5-21-1111111111-2222222222-3333333333-1001';
+const OTHER_SID = 'S-1-5-21-1111111111-2222222222-3333333333-1002';
 const STARTED = '20261121031500.123456+000';
 const SYSTEM = String.raw`C:\Windows\System32`;
 
@@ -51,24 +54,32 @@ function system(answers: Record<string, string | Error>) {
   return { run, calls };
 }
 
-const described = (name: string, file: string, started = STARTED, domain = 'ANNA-PC', user = 'José', parent: { pid?: string; path?: string; started?: string } = {}): string =>
-  [name, file, started, domain, user, parent.pid ?? '', parent.path ?? '', parent.started ?? ''].join('\t');
+const described = (name: string, file: string, started = STARTED, domain = 'ANNA-PC', user = 'José', parent: { pid?: string; path?: string; started?: string } = {}, sid = SID): string =>
+  [name, file, started, domain, user, parent.pid ?? '', parent.path ?? '', parent.started ?? '', sid].join('\t');
 
 function holders(answers: Record<string, string | Error>, over: { noUser?: boolean; lock?: boolean; platform?: 'win32' | 'linux' } = {}) {
   const fake = system(answers);
+  const sidReads = vi.fn(() => Promise.resolve(over.noUser === true ? undefined : SID));
   const lockHeld = vi.fn(() => Promise.resolve(over.lock ?? false));
   const portHolders = createPortHolders({
     platform: over.platform ?? 'win32',
     env: { SystemRoot: String.raw`C:\Windows` },
     run: fake.run,
     serverNode: NODE,
-    user: over.noUser === true ? undefined : USER,
+    userSid: sidReads,
     lockHeld,
   });
-  return { portHolders, ...fake, lockHeld };
+  return { portHolders, ...fake, lockHeld, sidReads };
 }
 
-const OWN: PortHolder = { pid: 4321, name: 'node.exe', path: NODE, owner: USER, started: STARTED };
+const OWN: PortHolder = { pid: 4321, name: 'node.exe', path: NODE, owner: USER, ownerSid: SID, started: STARTED };
+
+/** Judges `holder` as the module does after a `find` or an `end` has read the account: the account is read before anything is judged. */
+async function judged(holder: PortHolder[], over?: Parameters<typeof holders>[1]): Promise<boolean> {
+  const h = holders({}, over);
+  await h.portHolders.end([]);
+  return h.portHolders.looksOwn(holder);
+}
 
 describe('parseListeners (the text of netstat -ano)', () => {
   it('takes the programs that LISTEN on the port on 127.0.0.1, 0.0.0.0 or :: (which can be dual-stack and then holds 127.0.0.1 too), each once, in any language', () => {
@@ -107,6 +118,12 @@ describe('describeScript and parseDescription', () => {
     expect(describeScript(1234)).toContain('ParentProcessId');
   });
 
+  it('asks for the owner\'s SID as the last part: it is what the account of the token is compared with', () => {
+    expect(describeScript(1234)).toContain('GetOwnerSid()');
+    expect(parseDescription(described('node.exe', NODE, STARTED, 'ANNA-PC', 'José', {}, OTHER_SID), 4321)?.ownerSid).toBe(OTHER_SID);
+    expect(parseDescription(described('node.exe', NODE, STARTED, 'ANNA-PC', 'José', {}, ''), 4321)).not.toHaveProperty('ownerSid');
+  });
+
   it('reads the parent when it is alive, and only its parts that are there; no parent part when it is gone', () => {
     const parent = { pid: '77', path: String.raw`C:\x\parent.exe`, started: '20261121030000.000000+000' };
     expect(parseDescription(described('node.exe', NODE, STARTED, 'ANNA-PC', 'José', parent), 4321)).toEqual({ ...OWN, parent: { path: parent.path, started: parent.started } });
@@ -114,11 +131,11 @@ describe('describeScript and parseDescription', () => {
     expect(parseDescription(described('node.exe', NODE), 4321)?.parent).toBeUndefined();
   });
 
-  it('reads the five parts, and only the parts that are there', () => {
+  it('reads the parts, and only the parts that are there', () => {
     expect(parseDescription(`${described('node.exe', NODE)}\r\n`, 4321)).toEqual(OWN);
-    expect(parseDescription(described('svchost.exe', '', '', '', ''), 9)).toEqual({ pid: 9, name: 'svchost.exe' });
-    expect(parseDescription(described('x.exe', 'C:\\x.exe', STARTED, 'D', ''), 9)).toEqual({ pid: 9, name: 'x.exe', path: 'C:\\x.exe', started: STARTED });
-    expect(parseDescription(described('', 'C:\\x.exe', STARTED, '', ''), 9)).toEqual({ pid: 9, path: 'C:\\x.exe', started: STARTED });
+    expect(parseDescription(described('svchost.exe', '', '', '', '', {}, ''), 9)).toEqual({ pid: 9, name: 'svchost.exe' });
+    expect(parseDescription(described('x.exe', 'C:\\x.exe', STARTED, 'D', '', {}, ''), 9)).toEqual({ pid: 9, name: 'x.exe', path: 'C:\\x.exe', started: STARTED });
+    expect(parseDescription(described('', 'C:\\x.exe', STARTED, '', '', {}, ''), 9)).toEqual({ pid: 9, path: 'C:\\x.exe', started: STARTED });
   });
 
   it('is undefined when the process printed nothing (it is gone), and survives a byte-order mark', () => {
@@ -136,7 +153,7 @@ describe('find', () => {
       'ps:4321': described('node.exe', NODE),
       'ps:888': described('python.exe', String.raw`C:\Python\python.exe`, STARTED, 'ANNA-PC', 'Other'),
     });
-    expect(await h.portHolders.find(8000)).toEqual([OWN, { pid: 888, name: 'python.exe', path: String.raw`C:\Python\python.exe`, started: STARTED, owner: String.raw`ANNA-PC\Other` }]);
+    expect(await h.portHolders.find(8000)).toEqual([OWN, { pid: 888, name: 'python.exe', path: String.raw`C:\Python\python.exe`, started: STARTED, owner: String.raw`ANNA-PC\Other`, ownerSid: SID }]);
     expect(h.calls[0]).toEqual({ file: `${SYSTEM}\\netstat.exe`, args: ['-ano', '-p', 'TCP'], boundMs: expect.any(Number) });
     expect(h.calls[1]?.args).toEqual(['-ano', '-p', 'TCPv6']);
     const shells = h.calls.filter((call) => call.file.endsWith('powershell.exe'));
@@ -168,7 +185,7 @@ describe('find', () => {
 
   it('finds the system programs under the environment\'s SystemRoot, and under C:\\Windows when it has none', async () => {
     const fake = system({ 'netstat.exe:-ano -p TCP': '', 'netstat.exe:-ano -p TCPv6': '' });
-    const make = (env: NodeJS.ProcessEnv) => createPortHolders({ platform: 'win32', env, run: fake.run, serverNode: NODE, user: USER, lockHeld: () => Promise.resolve(false) });
+    const make = (env: NodeJS.ProcessEnv) => createPortHolders({ platform: 'win32', env, run: fake.run, serverNode: NODE, userSid: () => Promise.resolve(SID), lockHeld: () => Promise.resolve(false) });
     await make({ SystemRoot: String.raw`D:\WinNT` }).find(1);
     await make({}).find(1);
     expect(fake.calls.map((call) => call.file)).toEqual([String.raw`D:\WinNT\System32\netstat.exe`, String.raw`D:\WinNT\System32\netstat.exe`, `${SYSTEM}\\netstat.exe`, `${SYSTEM}\\netstat.exe`]);
@@ -185,39 +202,66 @@ describe('find', () => {
 });
 
 describe('looksOwn: a leftover is only what is this install\'s server Node, of the current user, with every part read', () => {
-  const own = (holder: PortHolder[], over?: Parameters<typeof holders>[1]) => holders({}, over).portHolders.looksOwn(holder);
+  const own = judged;
 
-  it('is true for this install\'s server Node as this user, however Windows spells the path', () => {
-    expect(own([OWN])).toBe(true);
-    expect(own([{ ...OWN, path: NODE.toUpperCase() }])).toBe(true);
-    expect(own([{ ...OWN, path: NODE.replaceAll('\\', '/') }])).toBe(true);
-    expect(own([{ ...OWN, owner: USER.toLowerCase() }])).toBe(true);
+  it('is true for this install\'s server Node as this user, however Windows spells the path', async () => {
+    expect(await own([OWN])).toBe(true);
+    expect(await own([{ ...OWN, path: NODE.toUpperCase() }])).toBe(true);
+    expect(await own([{ ...OWN, path: NODE.replaceAll('\\', '/') }])).toBe(true);
+    expect(await own([{ ...OWN, ownerSid: SID.toLowerCase() }])).toBe(true);
   });
 
-  it('(a) is false for any other program, another install\'s Node, or a program that only has the same name', () => {
-    expect(own([{ ...OWN, path: String.raw`C:\Program Files\nodejs\node.exe` }])).toBe(false);
-    expect(own([{ ...OWN, path: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM2\resources\aim\node\node.exe` }])).toBe(false);
-    expect(own([{ ...OWN, path: `${NODE}.bak` }])).toBe(false);
-    expect(own([{ ...OWN, path: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim\node\node.exe\..\..\node.exe` }])).toBe(false);
+  it('(a) is false for any other program, another install\'s Node, or a program that only has the same name', async () => {
+    expect(await own([{ ...OWN, path: String.raw`C:\Program Files\nodejs\node.exe` }])).toBe(false);
+    expect(await own([{ ...OWN, path: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM2\resources\aim\node\node.exe` }])).toBe(false);
+    expect(await own([{ ...OWN, path: `${NODE}.bak` }])).toBe(false);
+    expect(await own([{ ...OWN, path: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim\node\node.exe\..\..\node.exe` }])).toBe(false);
   });
 
-  it('(b) is false for another account, and when either account is not known', () => {
-    expect(own([{ ...OWN, owner: String.raw`ANNA-PC\Other` }])).toBe(false);
-    expect(own([{ ...OWN, owner: String.raw`OTHER-PC\José` }])).toBe(false);
-    expect(own([OWN], { noUser: true })).toBe(false);
+  it('(b) is the token\'s account by its SID: another SID is a stranger, and the names are not compared at all', async () => {
+    expect(await own([{ ...OWN, ownerSid: OTHER_SID }])).toBe(false);
+    expect(await own([{ ...OWN, owner: String.raw`ANNA-PC\Other`, ownerSid: OTHER_SID }])).toBe(false);
+    // The domain a session names (ssh: WORKGROUP) or the console's spelling of a name is no reason to refuse one's own leftover.
+    expect(await own([{ ...OWN, owner: String.raw`WORKGROUP\José` }])).toBe(true);
+    expect(await own([{ ...OWN, owner: String.raw`OTHER-PC\Jos?` }])).toBe(true);
   });
 
-  it('is false when a part could not be read (another account\'s process hides its path and owner), and for nothing', () => {
-    expect(own([{ pid: 1 }])).toBe(false);
-    expect(own([{ pid: 1, name: 'node.exe', started: STARTED }])).toBe(false);
-    expect(own([{ pid: OWN.pid, name: OWN.name, path: OWN.path, owner: OWN.owner }])).toBe(false);
-    expect(own([{ pid: OWN.pid, name: OWN.name, path: OWN.path, started: STARTED }])).toBe(false);
-    expect(own([])).toBe(false);
+  it('is false when either SID is not known: the account could not be read, or the holder\'s owner could not', async () => {
+    expect(await own([OWN], { noUser: true })).toBe(false);
+    expect(await own([{ pid: OWN.pid, name: OWN.name, path: OWN.path, owner: OWN.owner, started: STARTED }])).toBe(false);
   });
 
-  it('is false when ONE of the holders is a foreigner: nothing is ended then', () => {
-    expect(own([OWN, { ...OWN, pid: 5, path: String.raw`C:\Python\python.exe` }])).toBe(false);
-    expect(own([OWN, { ...OWN, pid: 5 }])).toBe(true);
+  it('reads the account once for the run, however many times it looks and ends, and never when it is not on Windows', async () => {
+    const h = holders({ 'netstat.exe:-ano -p TCP': TCP, 'netstat.exe:-ano -p TCPv6': TCP6, 'ps:4321': described('node.exe', NODE), 'ps:888': described('x.exe', 'C:\\x.exe'), 'kill:4321': 'ended' });
+    await h.portHolders.find(8000);
+    await h.portHolders.find(8000);
+    await h.portHolders.end([OWN]);
+    expect(h.sidReads).toHaveBeenCalledTimes(1);
+    const linux = holders({}, { platform: 'linux' });
+    await linux.portHolders.find(8000);
+    await linux.portHolders.end([OWN]);
+    expect(linux.sidReads).not.toHaveBeenCalled();
+  });
+
+  it('a read of the account that fails leaves nothing own, and the look still names the holders', async () => {
+    const fake = system({ 'netstat.exe:-ano -p TCP': TCP, 'netstat.exe:-ano -p TCPv6': TCP6, 'ps:4321': described('node.exe', NODE), 'ps:888': described('x.exe', 'C:\\x.exe') });
+    const portHolders = createPortHolders({ platform: 'win32', env: {}, run: fake.run, serverNode: NODE, userSid: () => Promise.reject(new Error('whoami is missing')), lockHeld: () => Promise.resolve(false) });
+    const found = await portHolders.find(8000);
+    expect(found?.map((holder) => holder.pid)).toEqual([4321, 888]);
+    expect(portHolders.looksOwn(found ?? [])).toBe(false);
+  });
+
+  it('is false when a part could not be read (another account\'s process hides its path and owner), and for nothing', async () => {
+    expect(await own([{ pid: 1 }])).toBe(false);
+    expect(await own([{ pid: 1, name: 'node.exe', started: STARTED }])).toBe(false);
+    expect(await own([{ pid: OWN.pid, name: OWN.name, path: OWN.path, owner: OWN.owner, ownerSid: SID }])).toBe(false);
+    expect(await own([{ pid: OWN.pid, name: OWN.name, path: OWN.path, started: STARTED, ownerSid: SID }])).toBe(false);
+    expect(await own([])).toBe(false);
+  });
+
+  it('is false when ONE of the holders is a foreigner: nothing is ended then', async () => {
+    expect(await own([OWN, { ...OWN, pid: 5, path: String.raw`C:\Python\python.exe` }])).toBe(false);
+    expect(await own([OWN, { ...OWN, pid: 5 }])).toBe(true);
   });
 
   it('(c) the lock is asked of the caller\'s own check, not decided here', async () => {
@@ -227,13 +271,13 @@ describe('looksOwn: a leftover is only what is this install\'s server Node, of t
 });
 
 describe('cimMicros (a creation date as Windows states it, in microseconds since the epoch, UTC)', () => {
-  it('reads the date, the microseconds and the offset, so two spellings of one instant are equal', () => {
+  it('reads the date, the microseconds and the offset, so two spellings of one instant are equal', async () => {
     expect(cimMicros('20261121031500.123456+000')).toBe(BigInt(Date.UTC(2026, 10, 21, 3, 15, 0)) * 1000n + 123_456n);
     expect(cimMicros('20261121001500.000000-240')).toBe(cimMicros('20261121041500.000000+000'));
     expect(cimMicros('20261121051500.000000+060')).toBe(cimMicros('20261121041500.000000+000'));
   });
 
-  it('is undefined for anything else, and orders two dates', () => {
+  it('is undefined for anything else, and orders two dates', async () => {
     expect(cimMicros('')).toBeUndefined();
     expect(cimMicros('2026-11-21T03:15:00Z')).toBeUndefined();
     expect(cimMicros('20261121031500.123456')).toBeUndefined();
@@ -244,46 +288,46 @@ describe('cimMicros (a creation date as Windows states it, in microseconds since
 describe('looksOwn: the holder must be an ORPHAN (a live supervisor of this install, older than it, is not a leftover: another config folder)', () => {
   const own = (parent: { pid?: string; path?: string; started?: string } | undefined) => {
     const holder: PortHolder = { ...OWN, ...(parent === undefined ? {} : { parent: { ...(parent.path === undefined ? {} : { path: parent.path }), ...(parent.started === undefined ? {} : { started: parent.started }) } }) };
-    return holders({}).portHolders.looksOwn([holder]);
+    return judged([holder]);
   };
   const OLDER = '20261121030000.000000+000';
   const NEWER = '20261121040000.000000+000';
 
-  it('is true when the parent is gone, or is another program (a pid that was taken by something else)', () => {
-    expect(own(undefined)).toBe(true);
-    expect(own({ path: String.raw`C:\Windows\explorer.exe`, started: OLDER })).toBe(true);
+  it('is true when the parent is gone, or is another program (a pid that was taken by something else)', async () => {
+    expect(await own(undefined)).toBe(true);
+    expect(await own({ path: String.raw`C:\Windows\explorer.exe`, started: OLDER })).toBe(true);
   });
 
-  it('is false when the parent is ALIVE but its program cannot be read: not proven not to be a supervisor of this install (fail closed)', () => {
-    expect(own({ started: OLDER })).toBe(false);
-    expect(own({})).toBe(false);
+  it('is false when the parent is ALIVE but its program cannot be read: not proven not to be a supervisor of this install (fail closed)', async () => {
+    expect(await own({ started: OLDER })).toBe(false);
+    expect(await own({})).toBe(false);
   });
 
-  it('reads the parent\'s program as Windows does: forward slashes, dot segments and case are the same program', () => {
-    expect(own({ path: NODE.replaceAll('\\', '/'), started: OLDER })).toBe(false);
-    expect(own({ path: NODE.replace('\\node\\node.exe', '\\node\\..\\node\\node.exe'), started: OLDER })).toBe(false);
-    expect(own({ path: NODE.toLowerCase(), started: OLDER })).toBe(false);
+  it('reads the parent\'s program as Windows does: forward slashes, dot segments and case are the same program', async () => {
+    expect(await own({ path: NODE.replaceAll('\\', '/'), started: OLDER })).toBe(false);
+    expect(await own({ path: NODE.replace('\\node\\node.exe', '\\node\\..\\node\\node.exe'), started: OLDER })).toBe(false);
+    expect(await own({ path: NODE.toLowerCase(), started: OLDER })).toBe(false);
   });
 
-  it('is false when the parent is a live Node of this install that began before the holder: its supervisor, which another AIM is running', () => {
-    expect(own({ path: NODE, started: OLDER })).toBe(false);
-    expect(own({ path: NODE.toUpperCase(), started: OLDER })).toBe(false);
+  it('is false when the parent is a live Node of this install that began before the holder: its supervisor, which another AIM is running', async () => {
+    expect(await own({ path: NODE, started: OLDER })).toBe(false);
+    expect(await own({ path: NODE.toUpperCase(), started: OLDER })).toBe(false);
   });
 
-  it('is true when the parent is this install\'s Node but began AFTER the holder: the parent\'s pid was reused, the holder is an orphan', () => {
-    expect(own({ path: NODE, started: NEWER })).toBe(true);
+  it('is true when the parent is this install\'s Node but began AFTER the holder: the parent\'s pid was reused, the holder is an orphan', async () => {
+    expect(await own({ path: NODE, started: NEWER })).toBe(true);
   });
 
-  it('is false when the parent is this install\'s Node and either creation date cannot be read: it is not proven to be an orphan', () => {
-    expect(own({ path: NODE })).toBe(false);
-    const holder: PortHolder = { pid: 4321, name: 'node.exe', path: NODE, owner: USER, started: 'unreadable', parent: { path: NODE, started: OLDER } };
-    expect(holders({}).portHolders.looksOwn([holder])).toBe(false);
+  it('is false when the parent is this install\'s Node and either creation date cannot be read: it is not proven to be an orphan', async () => {
+    expect(await own({ path: NODE })).toBe(false);
+    const holder: PortHolder = { pid: 4321, name: 'node.exe', path: NODE, owner: USER, ownerSid: SID, started: 'unreadable', parent: { path: NODE, started: OLDER } };
+    expect(await judged([holder])).toBe(false);
   });
 
-  it('judges the dates by the instant, not by the text: the same hour under another offset', () => {
-    expect(own({ path: NODE, started: '20261120200000.000000-240' })).toBe(false);
-    expect(own({ path: NODE, started: '20261121020000.000000+060' })).toBe(false);
-    expect(own({ path: NODE, started: '20261121000000.000000-240' })).toBe(true);
+  it('judges the dates by the instant, not by the text: the same hour under another offset', async () => {
+    expect(await own({ path: NODE, started: '20261120200000.000000-240' })).toBe(false);
+    expect(await own({ path: NODE, started: '20261121020000.000000+060' })).toBe(false);
+    expect(await own({ path: NODE, started: '20261121000000.000000-240' })).toBe(true);
   });
 });
 
@@ -349,7 +393,7 @@ describe('end: by HANDLE, in one PowerShell, never through taskkill and never wi
 
   it('ends nothing, and starts no program, for a holder that does not look like an own orphan: another program, account, no creation date, or a live older supervisor of this install as its parent', async () => {
     const adopted: PortHolder = { ...OWN, parent: { path: NODE, started: '20261121030000.000000+000' } };
-    for (const holder of [{ ...OWN, path: String.raw`C:\Python\python.exe` }, { ...OWN, owner: String.raw`ANNA-PC\Other` }, { pid: 4321 }, adopted]) {
+    for (const holder of [{ ...OWN, path: String.raw`C:\Python\python.exe` }, { ...OWN, ownerSid: OTHER_SID }, { pid: 4321 }, adopted]) {
       const h = holders({ 'kill:4321': 'ended' });
       expect(await h.portHolders.end([holder])).toBe(false);
       expect(h.calls).toEqual([]);
