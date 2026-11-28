@@ -2,6 +2,7 @@
 // and the launch waits for it, says so in a box, takes the lock when it is free and starts as a first launch does. All on the fake clock the harness owns: no case measures seconds.
 import { describe, expect, it, vi } from 'vitest';
 import { RELAUNCH_POLL_MS, RELAUNCH_WAIT_MS, LAUNCH_ACK_POLL_MS, LAUNCH_ACK_WAIT_MS } from './relaunch.ts';
+import { SEEN_LAUNCH_MS } from './seen-launches.ts';
 import { RELAUNCH_FAILED_TEXT, STARTING_HEADING, STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STILL_CLOSING_TITLE } from './texts.ts';
 import { flush, harness, running } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
@@ -106,6 +107,41 @@ describe('a launch whose lock is held by an AIM that does not answer (one that i
     await h.tick(RELAUNCH_POLL_MS);
     const gained = h.waits.find((event) => (event as { kind: string }).kind === 'gained') as { waitedMs: number };
     expect(gained.waitedMs).toBeGreaterThanOrEqual(LAUNCH_ACK_WAIT_MS);
+  });
+
+  it('ends quietly when the running AIM acknowledges late, after the box was shown: the box closes, the ack file goes, nothing starts, and smoke mode says so', async () => {
+    const { h, started } = await waiting({ launchWait: true });
+    await waitLooks(h, 3);
+    const asked = vi.mocked(h.deps.requestLock).mock.calls.length;
+    h.setAck(true);
+    await h.tick(RELAUNCH_POLL_MS);
+    await started;
+    expect(h.events).toEqual(['box', 'boxClosed', 'quit']);
+    expect(h.deps.exit).not.toHaveBeenCalled();
+    expect(h.startServer).not.toHaveBeenCalled();
+    expect(h.showError).not.toHaveBeenCalled();
+    expect(h.deps.removeAck).toHaveBeenCalled();
+    expect(h.deps.requestLock).toHaveBeenCalledTimes(asked);
+    expect(h.waits).toEqual([{ kind: 'waiting' }, { kind: 'acknowledged-late', waitedMs: expect.any(Number) }]);
+    expect(h.shell.state()).toBe('ended');
+  });
+
+  it('is an acknowledgement even when the lock is free by then: the running AIM answered, so this launch does not start a second one', async () => {
+    const { h, started } = await waiting();
+    h.setAck(true);
+    h.setLock(true);
+    await h.tick(RELAUNCH_POLL_MS);
+    await started;
+    expect(h.startServer).not.toHaveBeenCalled();
+    expect(h.quits()).toBe(1);
+  });
+
+  it('a hidden start that is acknowledged late ends quietly too, with no box to close', async () => {
+    const { h, started } = await waiting({ startHidden: true });
+    h.setAck(true);
+    await h.tick(RELAUNCH_POLL_MS);
+    await started;
+    expect(h.events).toEqual(['quit']);
   });
 
   it('ends with exit 0 and starts nothing when the user clicks Cancel, and asks the lock no more', async () => {
@@ -231,6 +267,9 @@ describe('a hidden start (the sign-in entry) that finds the lock held by an AIM 
     const { h, started } = await waiting({ startHidden: true });
     await waitLooks(h, BOUND_LOOKS);
     await started;
+    // A start that fails says so, hidden or not: only the waiting box is left out.
+    expect(h.showError).toHaveBeenCalledWith(RELAUNCH_FAILED_TEXT);
+    expect(h.deps.stillClosingBox).not.toHaveBeenCalled();
     expect(h.events).toEqual([`error:${RELAUNCH_FAILED_TEXT}`, 'exit:1']);
   });
 });
@@ -256,6 +295,66 @@ describe('the running AIM, told of a launch', () => {
     gate.resolve();
     await flush();
     expect(h.window.reveal).toHaveBeenCalledTimes(1);
+  });
+
+  it('raises its window only the first time it is told of a launch: the same id again rewrites the ack and does nothing else', async () => {
+    const h = await running();
+    h.events.length = 0;
+    h.shell.secondInstance([], { aimLaunch: ID });
+    await flush();
+    h.shell.secondInstance([], { aimLaunch: ID });
+    h.shell.secondInstance([], { aimLaunch: ID });
+    await flush();
+    expect(h.window.reveal).toHaveBeenCalledTimes(1);
+    expect(h.deps.writeAck).toHaveBeenCalledTimes(3);
+    expect(h.events).toEqual([`ack:${ID}`, 'reveal', `ack:${ID}`, `ack:${ID}`]);
+  });
+
+  it('raises it for each different launch', async () => {
+    const h = await running();
+    h.shell.secondInstance([], { aimLaunch: ID });
+    h.shell.secondInstance([], { aimLaunch: '9b2f0c1e-5d7a-4c11-8f3e-0a1b2c3d4e5f' });
+    await flush();
+    expect(h.window.reveal).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts a repeat that arrives while the first ack is still being written as a repeat, and writes the acks one after the other', async () => {
+    const h = await running();
+    const gate = Promise.withResolvers<void>();
+    vi.mocked(h.deps.writeAck).mockImplementationOnce(() => gate.promise);
+    h.shell.secondInstance([], { aimLaunch: ID });
+    h.shell.secondInstance([], { aimLaunch: ID });
+    await flush();
+    expect(h.deps.writeAck).toHaveBeenCalledTimes(1);
+    gate.resolve();
+    await flush();
+    expect(h.deps.writeAck).toHaveBeenCalledTimes(2);
+    expect(h.window.reveal).toHaveBeenCalledTimes(1);
+  });
+
+  it('forgets a launch id after a minute (the clock that cannot go back), so the same id raises the window again', async () => {
+    const h = await running();
+    h.shell.secondInstance([], { aimLaunch: ID });
+    await flush();
+    h.advanceMonotonic(SEEN_LAUNCH_MS - 1);
+    h.shell.secondInstance([], { aimLaunch: ID });
+    await flush();
+    expect(h.window.reveal).toHaveBeenCalledTimes(1);
+    h.advanceMonotonic(2);
+    h.shell.secondInstance([], { aimLaunch: ID });
+    await flush();
+    expect(h.window.reveal).toHaveBeenCalledTimes(2);
+  });
+
+  it('writes the ack again for a repeated quit request and does not stop a second time', async () => {
+    const h = await running();
+    h.shell.secondInstance(['AIM.exe', '--quit'], { aimLaunch: ID });
+    await flush();
+    expect(h.shell.state()).toBe('stopping');
+    h.shell.secondInstance(['AIM.exe', '--quit'], { aimLaunch: ID });
+    await flush();
+    expect(h.deps.writeAck).toHaveBeenCalledTimes(2);
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
   });
 
   it.each([

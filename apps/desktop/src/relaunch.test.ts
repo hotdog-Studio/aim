@@ -72,7 +72,7 @@ describe('waitForLock', () => {
     const c = clock();
     let asks = 0;
     const retry = vi.fn(() => ++asks === 3);
-    const outcome = await waitForLock({ retry, sleep: c.sleep, monotonic: c.monotonic, since: 5_000 - 3_000, signal: c.controller.signal });
+    const outcome = await waitForLock({ retry, found: () => false, sleep: c.sleep, monotonic: c.monotonic, since: 5_000 - 3_000, signal: c.controller.signal });
     expect(outcome).toEqual({ kind: 'gained', waitedMs: 3_000 + 3 * RELAUNCH_POLL_MS });
     expect(c.pauses).toEqual([RELAUNCH_POLL_MS, RELAUNCH_POLL_MS, RELAUNCH_POLL_MS]);
   });
@@ -80,7 +80,7 @@ describe('waitForLock', () => {
   it('gives up when the bound from the refusal has passed, with the lock asked for once more at the end', async () => {
     const c = clock();
     const retry = vi.fn(() => false);
-    const outcome = await waitForLock({ retry, sleep: c.sleep, monotonic: c.monotonic, since: 5_000, signal: c.controller.signal });
+    const outcome = await waitForLock({ retry, found: () => false, sleep: c.sleep, monotonic: c.monotonic, since: 5_000, signal: c.controller.signal });
     expect(outcome.kind).toBe('gave-up');
     expect(outcome).toMatchObject({ waitedMs: expect.any(Number) });
     if (outcome.kind === 'gave-up') expect(outcome.waitedMs).toBeGreaterThanOrEqual(RELAUNCH_WAIT_MS);
@@ -89,7 +89,7 @@ describe('waitForLock', () => {
 
   it('counts the bound from the refusal, so the time already spent looking for the ack is not waited again', async () => {
     const c = clock();
-    const outcome = await waitForLock({ retry: () => false, sleep: c.sleep, monotonic: c.monotonic, since: 5_000 - (RELAUNCH_WAIT_MS - RELAUNCH_POLL_MS), signal: c.controller.signal });
+    const outcome = await waitForLock({ retry: () => false, found: () => false, sleep: c.sleep, monotonic: c.monotonic, since: 5_000 - (RELAUNCH_WAIT_MS - RELAUNCH_POLL_MS), signal: c.controller.signal });
     expect(outcome.kind).toBe('gave-up');
     expect(c.pauses).toEqual([RELAUNCH_POLL_MS]);
   });
@@ -98,14 +98,32 @@ describe('waitForLock', () => {
     const early = clock();
     early.controller.abort();
     const retry = vi.fn(() => false);
-    expect(await waitForLock({ retry, sleep: early.sleep, monotonic: early.monotonic, since: 5_000, signal: early.controller.signal })).toEqual({ kind: 'stopped' });
+    expect(await waitForLock({ retry, found: () => false, sleep: early.sleep, monotonic: early.monotonic, since: 5_000, signal: early.controller.signal })).toEqual({ kind: 'stopped' });
     expect(retry).not.toHaveBeenCalled();
     const later = clock();
     later.sleep.mockImplementationOnce(() => {
       later.controller.abort();
       return Promise.reject(new Error('aborted'));
     });
-    expect(await waitForLock({ retry, sleep: later.sleep, monotonic: later.monotonic, since: 5_000, signal: later.controller.signal })).toEqual({ kind: 'stopped' });
+    expect(await waitForLock({ retry, found: () => false, sleep: later.sleep, monotonic: later.monotonic, since: 5_000, signal: later.controller.signal })).toEqual({ kind: 'stopped' });
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('an ack that appears at a look ends the wait as acknowledged, with the lock not asked for at that look, however late it comes', async () => {
+    const c = clock();
+    let looks = 0;
+    const found = vi.fn(() => ++looks === 5);
+    const retry = vi.fn(() => false);
+    const outcome = await waitForLock({ retry, found, sleep: c.sleep, monotonic: c.monotonic, since: 5_000 - 3_000, signal: c.controller.signal });
+    expect(outcome).toEqual({ kind: 'acknowledged', waitedMs: 3_000 + 5 * RELAUNCH_POLL_MS });
+    expect(retry).toHaveBeenCalledTimes(4);
+  });
+
+  it('looks for the ack before it asks for the lock, so a holder that answered and then ended is an acknowledgement, not a start', async () => {
+    const c = clock();
+    const retry = vi.fn(() => true);
+    const outcome = await waitForLock({ retry, found: () => true, sleep: c.sleep, monotonic: c.monotonic, since: 5_000, signal: c.controller.signal });
+    expect(outcome.kind).toBe('acknowledged');
     expect(retry).not.toHaveBeenCalled();
   });
 
@@ -116,6 +134,7 @@ describe('waitForLock', () => {
         retry: () => {
           throw new Error('electron failed');
         },
+        found: () => false,
         sleep: c.sleep,
         monotonic: c.monotonic,
         since: 5_000,
@@ -130,6 +149,9 @@ describe('the smoke-mode lines', () => {
     expect(launchWaitLine({ kind: 'acknowledged' })).toBe('aim smoke: the single-instance lock was refused and the running AIM acknowledged this launch; this launch ends with exit 0');
     expect(launchWaitLine({ kind: 'waiting' })).toBe(
       `aim smoke: the single-instance lock was refused and no running AIM acknowledged this launch within ${LAUNCH_ACK_WAIT_MS} ms: a previous AIM is still ending; this launch waits for it for up to ${RELAUNCH_WAIT_MS} ms`,
+    );
+    expect(launchWaitLine({ kind: 'acknowledged-late', waitedMs: 7300 })).toBe(
+      'aim smoke: the running AIM acknowledged this launch late, 7300 ms after the single-instance lock was refused; the waiting box is closed and this launch ends with exit 0',
     );
     expect(launchWaitLine({ kind: 'gained', waitedMs: 2500 })).toBe('aim smoke: the single-instance lock was taken 2500 ms after it was refused; this launch starts');
     expect(launchWaitLine({ kind: 'gave-up', waitedMs: 90_100 })).toBe('aim smoke: the single-instance lock was still held 90100 ms after it was refused; this launch gives up and ends with exit 1');

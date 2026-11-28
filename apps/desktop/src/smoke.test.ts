@@ -799,7 +799,7 @@ describe('a launch that finds the single-instance lock refused (smoke mode says 
     expect(smoke?.report().secondInstances).toBe(0);
   });
 
-  it('says one line for each thing the refused launch does next (acknowledged, waiting, lock taken, gave up)', () => {
+  it('says one line for each thing the refused launch does next (acknowledged, waiting, lock taken, gave up, acknowledged late)', () => {
     const h = harness();
     const smoke = startSmoke(h.deps);
     h.log.mockClear();
@@ -807,12 +807,14 @@ describe('a launch that finds the single-instance lock refused (smoke mode says 
     smoke?.launchWait({ kind: 'waiting' });
     smoke?.launchWait({ kind: 'gained', waitedMs: 4200 });
     smoke?.launchWait({ kind: 'gave-up', waitedMs: 90_500 });
+    smoke?.launchWait({ kind: 'acknowledged-late', waitedMs: 7_300 });
     const lines = h.log.mock.calls.map(([line]) => String(line));
     expect(lines).toEqual([
       launchWaitLine({ kind: 'acknowledged' }),
       launchWaitLine({ kind: 'waiting' }),
       launchWaitLine({ kind: 'gained', waitedMs: 4200 }),
       launchWaitLine({ kind: 'gave-up', waitedMs: 90_500 }),
+      launchWaitLine({ kind: 'acknowledged-late', waitedMs: 7_300 }),
     ]);
     expect(lines.every((line) => line.startsWith('aim smoke: ') && !/[\r\n]/.test(line))).toBe(true);
   });

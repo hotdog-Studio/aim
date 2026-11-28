@@ -12,7 +12,7 @@ export const RELAUNCH_WAIT_MS = 90_000;
 export const RELAUNCH_POLL_MS = 500;
 
 /** What a refused launch did, as smoke mode is told (one line each, `launchWaitLine`). */
-export type LaunchWaitEvent = { kind: 'acknowledged' } | { kind: 'waiting' } | { kind: 'gained'; waitedMs: number } | { kind: 'gave-up'; waitedMs: number };
+export type LaunchWaitEvent = { kind: 'acknowledged' } | { kind: 'waiting' } | { kind: 'gained'; waitedMs: number } | { kind: 'gave-up'; waitedMs: number } | { kind: 'acknowledged-late'; waitedMs: number };
 
 /** A pause that rejects when `signal` aborts (the real clock's does). */
 type Sleep = (ms: number, signal: AbortSignal) => Promise<void>;
@@ -46,6 +46,8 @@ export async function waitForAck(deps: AckWaitDeps): Promise<'found' | 'none' | 
 }
 
 export interface LockWaitDeps {
+  /** Whether this launch's ack is there now: looked at in every look, before the lock is asked for. */
+  found: () => boolean;
   /** Asks for the single-instance lock again: true when it was taken. A throw goes to the caller. */
   retry: () => boolean;
   sleep: Sleep;
@@ -55,9 +57,12 @@ export interface LockWaitDeps {
   signal: AbortSignal;
 }
 
-export type LockWaitOutcome = { kind: 'gained'; waitedMs: number } | { kind: 'gave-up'; waitedMs: number } | { kind: 'stopped' };
+export type LockWaitOutcome = { kind: 'gained'; waitedMs: number } | { kind: 'gave-up'; waitedMs: number } | { kind: 'acknowledged'; waitedMs: number } | { kind: 'stopped' };
 
-/** Pauses `RELAUNCH_POLL_MS` and asks for the lock again, until it is taken (`gained`), `RELAUNCH_WAIT_MS` have passed since `since` (`gave-up`), or the signal ends it (`stopped`). */
+/**
+ * Pauses `RELAUNCH_POLL_MS`, looks for the ack (a running AIM that answers late, `acknowledged`) and only then asks for the lock again, until it is taken (`gained`), `RELAUNCH_WAIT_MS`
+ * have passed since `since` (`gave-up`), or the signal ends it (`stopped`).
+ */
 export async function waitForLock(deps: LockWaitDeps): Promise<LockWaitOutcome> {
   for (;;) {
     if (deps.signal.aborted) return { kind: 'stopped' };
@@ -67,6 +72,7 @@ export async function waitForLock(deps: LockWaitDeps): Promise<LockWaitOutcome> 
       return { kind: 'stopped' };
     }
     const waitedMs = Math.round(deps.monotonic() - deps.since);
+    if (deps.found()) return { kind: 'acknowledged', waitedMs };
     if (deps.retry()) return { kind: 'gained', waitedMs };
     if (waitedMs >= RELAUNCH_WAIT_MS) return { kind: 'gave-up', waitedMs };
   }
@@ -81,6 +87,8 @@ export function launchWaitLine(event: LaunchWaitEvent): string {
       return `aim smoke: the single-instance lock was refused and no running AIM acknowledged this launch within ${LAUNCH_ACK_WAIT_MS} ms: a previous AIM is still ending; this launch waits for it for up to ${RELAUNCH_WAIT_MS} ms`;
     case 'gained':
       return `aim smoke: the single-instance lock was taken ${event.waitedMs} ms after it was refused; this launch starts`;
+    case 'acknowledged-late':
+      return `aim smoke: the running AIM acknowledged this launch late, ${event.waitedMs} ms after the single-instance lock was refused; the waiting box is closed and this launch ends with exit 0`;
     case 'gave-up':
       return `aim smoke: the single-instance lock was still held ${event.waitedMs} ms after it was refused; this launch gives up and ends with exit 1`;
   }

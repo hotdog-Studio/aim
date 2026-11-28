@@ -41,6 +41,7 @@ import { waitForAck, waitForLock } from './relaunch.ts';
 import { isQuitRequest } from './quit-request.ts';
 import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } from './server.ts';
 import type { ServerHandle } from './server.ts';
+import { createSeenLaunches } from './seen-launches.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
@@ -100,6 +101,9 @@ export function createShell(deps: ShellDeps): Shell {
   let previousRunWait: AbortController | undefined;
   /** A launch that was refused the lock and is waiting (for the ack, then for the holder to end): the controller of the wait and the one of its box. A stop or Cancel aborts both (`finish`). */
   let refusal: { wait: AbortController; box: AbortController } | undefined;
+  /** The launches this AIM has been told of in the last minute, and the acks being written (one after the other): the window is raised for the first ask of a launch only. */
+  const seenLaunches = createSeenLaunches(() => deps.monotonic());
+  let ackWrites: Promise<void> = Promise.resolve();
   /** The start whose proof got no answer at all (the web was going): if its supervisor then ends with "already running", that is the wait for the previous run too (`onExited`). */
   let proofLostIn: number | undefined;
   /** The saved pair that `choosePorts` stepped around in this start (something held it, perhaps the old run's web, still ending): saved again when the wait for the previous run is over. */
@@ -717,11 +721,17 @@ export function createShell(deps: ShellDeps): Shell {
   async function waitForEndingAim(refusedAt: number, current: NonNullable<typeof refusal>): Promise<boolean> {
     sayLaunchWait({ kind: 'waiting' });
     if (deps.startHidden !== true) showStillClosing(current.box);
-    const outcome = await waitForLock({ retry: deps.requestLock, sleep: (ms, signal) => deps.clock.sleep(ms, signal), monotonic: deps.monotonic, since: refusedAt, signal: current.wait.signal });
+    const outcome = await waitForLock({ retry: deps.requestLock, found: ackThere, sleep: (ms, signal) => deps.clock.sleep(ms, signal), monotonic: deps.monotonic, since: refusedAt, signal: current.wait.signal });
     current.box.abort();
     if (outcome.kind === 'gained') {
       sayLaunchWait(outcome);
       return state === 'idle';
+    }
+    if (outcome.kind === 'acknowledged') {
+      // A running AIM answered late (it was busy): it shows its window, and this launch ends as one that was acknowledged at once.
+      sayLaunchWait({ kind: 'acknowledged-late', waitedMs: outcome.waitedMs });
+      finish();
+      return false;
     }
     if (outcome.kind === 'gave-up') {
       sayLaunchWait(outcome);
@@ -794,7 +804,12 @@ export function createShell(deps: ShellDeps): Shell {
         return;
       }
       // The launch's ack comes first, before anything is shown or stopped: that is the running AIM's word that it was told. An ack that cannot be written is logged and changes nothing else.
-      void new Promise<void>((resolve) => resolve(deps.writeAck(id))).catch(deps.log).finally(handle);
+      // A launch that waits asks again every 500 ms with the same id: only the first ask is acted on, the rest rewrite the ack (one write after the other).
+      const first = seenLaunches.first(id);
+      ackWrites = ackWrites.then(() => new Promise<void>((resolve) => resolve(deps.writeAck(id))).catch(deps.log));
+      void ackWrites.then(() => {
+        if (first) handle();
+      });
     },
     requestStop,
     mayQuit: () => {
