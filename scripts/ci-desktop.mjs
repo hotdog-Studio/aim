@@ -9,6 +9,8 @@
 //   node scripts/ci-desktop.mjs baseline  (agent, right after the checkout) record the crash dialogs and the system dialogs already open, so the clean-up does not charge one to this lane
 //   node scripts/ci-desktop.mjs clean     (agent, last, whatever happened) end every process still running from this workspace and report it by name and pid; fail on a system dialog
 //                                         ("Windows Security", the firewall's question) that was not there at the baseline: it is named and left as it is, never clicked or ended
+//   node scripts/ci-desktop.mjs handover-size             (agent, before the hand-over's stash) print what the stash holds, from the record: MB of 1,048,576 bytes and bytes; information only, always exits 0
+//   node scripts/ci-desktop.mjs handover-rate <ms>        (agent, after the stash) print its time and rate from the stash's milliseconds; information only, always exits 0
 //
 // Inputs: VERSION (what scripts/ci-version.sh printed, as the Jenkinsfile's Version stage decided it) for every command but clean. Exit codes: 0 done; 1 a check
 // failed, or `clean` found something left running or a new system dialog; 2 a bad command line, or `baseline` or `clean` on a machine that is not Windows; 3 `baseline` or `clean` could not
@@ -623,21 +625,65 @@ async function clean({ root, deps, log }) {
   return 1;
 }
 
+const MEGABYTE = 1_048_576;
+
+/** The hand-over's line before the stash: what it hands over, in MB of 1,048,576 bytes (one decimal) and in bytes. */
+export function handOverSizeLine(bytes) {
+  return `hand over: stashing ${(bytes / MEGABYTE).toFixed(1)} MB (${bytes} bytes) of ${DESKTOP_FOLDER}/ and ${RECORD_FILE}`;
+}
+
+/** The hand-over's line after the stash: its time (seconds, one decimal) and rate (MB/s, two decimals); a stash that took no time counts as one millisecond. */
+export function handOverRateLine(bytes, milliseconds) {
+  const ms = Math.max(milliseconds, 1);
+  return `hand over: stashed ${(bytes / MEGABYTE).toFixed(1)} MB in ${(ms / 1000).toFixed(1)} s (${(bytes / MEGABYTE / (ms / 1000)).toFixed(2)} MB/s)`;
+}
+
+/** The two files' bytes, from the record `collect` wrote. */
+async function recordedBytes(root) {
+  const record = parseRecord(await readFile(path.join(root, RECORD_FILE), 'utf8'));
+  return record.files.reduce((sum, file) => sum + file.bytes, 0);
+}
+
+/** `handover-size` (agent, before the stash): prints the size of what the hand-over stashes. Information only: it exits 0 and says why when it cannot tell. */
+async function handOverSize({ root, log }) {
+  try {
+    log(handOverSizeLine(await recordedBytes(root)));
+  } catch (error) {
+    log(`hand over: size not measured: ${firstLine(error)}`);
+  }
+  return 0;
+}
+
+/** `handover-rate <milliseconds>` (agent, after the stash): prints its time and rate from the stash's milliseconds. Information only: it exits 0 and says why when it cannot tell. */
+async function handOverRate({ root, args, log }) {
+  const given = args[0];
+  if (typeof given !== 'string' || !/^\d+$/.test(given)) {
+    log(`hand over: rate not measured: the stash's milliseconds (${given === undefined ? 'none given' : JSON.stringify(given)}) is not a whole number`);
+    return 0;
+  }
+  try {
+    log(handOverRateLine(await recordedBytes(root), Number(given)));
+  } catch (error) {
+    log(`hand over: rate not measured: ${firstLine(error)}`);
+  }
+  return 0;
+}
+
 const COMMANDS = { collect, verify, sums, stamp };
-/** The commands of the agent's hygiene (and the undo of the stamp): they need no VERSION and answer with their own exit code. */
-const HYGIENE = { baseline, clean, unstamp };
+/** The commands of the agent's hygiene (and the undo of the stamp, and the hand-over's two lines): they need no VERSION and answer with their own exit code. */
+const HYGIENE = { baseline, clean, unstamp, 'handover-size': handOverSize, 'handover-rate': handOverRate };
 
 /** Runs one command with the real environment and returns the exit code. `deps`: `root`, `log` and, for `baseline` and `clean`, `platform`, `workspace`, `ownPid`, `baseline`, `list` and `end`. */
 export async function runCommand(argv, env, deps = {}) {
   const log = deps.log ?? ((line) => console.log(line));
   const [command] = argv;
   if (!Object.hasOwn(COMMANDS, command ?? '') && !Object.hasOwn(HYGIENE, command ?? '')) {
-    log('usage: ci-desktop.mjs collect|verify|sums|stamp|unstamp|baseline|clean (unstamp, baseline and clean need no VERSION)');
+    log('usage: ci-desktop.mjs collect|verify|sums|stamp|unstamp|baseline|clean|handover-size|handover-rate <milliseconds> (unstamp, baseline, clean and the two handover commands need no VERSION)');
     return 2;
   }
   const root = deps.root ?? ROOT;
   try {
-    if (Object.hasOwn(HYGIENE, command)) return await HYGIENE[command]({ root, deps, log });
+    if (Object.hasOwn(HYGIENE, command)) return await HYGIENE[command]({ root, deps, log, args: argv.slice(1) });
     if (!env.VERSION) {
       log(`ci-desktop: ${command} needs VERSION`);
       return 2;

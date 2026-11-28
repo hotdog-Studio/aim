@@ -22,6 +22,8 @@ import {
   deliveryProblems,
   endWindowsProcess,
   folderProblems,
+  handOverRateLine,
+  handOverSizeLine,
   leftoversOf,
   listWindowsProcesses,
   listWindowsWindows,
@@ -398,6 +400,58 @@ describe('collect: the two files go to the lane\'s folder with a record', () => 
     await rm(path.join(root, BUILD_FOLDER), { recursive: true });
     await fakeBuild({ version: '1.19.2' });
     assert.equal((await run(['collect'])).code, 1, 'the artifacts must carry the version the Version stage decided');
+  });
+});
+
+describe('the hand-over\'s two lines: what the stage stashes before it, and its time and rate after it', () => {
+  it('say the size in MB of 1,048,576 bytes (one decimal) with the exact bytes, then the seconds (one decimal) and the rate (two)', () => {
+    assert.equal(handOverSizeLine(712_816_254), 'hand over: stashing 679.8 MB (712816254 bytes) of aim-desktop/ and aim-desktop-record.json');
+    assert.equal(handOverRateLine(104_857_600, 136_087), 'hand over: stashed 100.0 MB in 136.1 s (0.73 MB/s)');
+    assert.equal(handOverRateLine(712_816_254, 931_200), 'hand over: stashed 679.8 MB in 931.2 s (0.73 MB/s)');
+  });
+
+  it('count a stash that took no time as one millisecond, so the rate is a number', () => {
+    assert.equal(handOverRateLine(1_048_576, 0), 'hand over: stashed 1.0 MB in 0.0 s (1000.00 MB/s)');
+  });
+
+  /** A record of the given sizes, as collect writes it. */
+  const recordOf = (...sizes) => recordText({ version: VERSION, files: sizes.map((bytes, i) => ({ name: `f${i}.bin`, bytes, sha256: HASH_A })) });
+
+  it('handover-size prints the size line from the record, needs no VERSION and exits 0', async () => {
+    await writeFile(path.join(root, RECORD_FILE), recordOf(300_000_000, 412_816_254));
+    const { code, said } = await run(['handover-size'], { VERSION: '' });
+    assert.equal(code, 0);
+    assert.deepEqual(said, [handOverSizeLine(712_816_254)]);
+  });
+
+  it('handover-rate prints the time and rate line from the record and the stash\'s milliseconds', async () => {
+    await writeFile(path.join(root, RECORD_FILE), recordOf(104_857_600));
+    const { code, said } = await run(['handover-rate', '136087'], { VERSION: '' });
+    assert.equal(code, 0);
+    assert.deepEqual(said, ['hand over: stashed 100.0 MB in 136.1 s (0.73 MB/s)']);
+  });
+
+  it('exit 0 and say why when the record is missing or is not a record: the lines are information and never fail the stage', async () => {
+    for (const argv of [['handover-size'], ['handover-rate', '1000']]) {
+      const missing = await run(argv);
+      assert.equal(missing.code, 0, missing.text);
+      assert.match(missing.text, /^hand over: .* not measured: .*aim-desktop-record\.json/);
+    }
+    await writeFile(path.join(root, RECORD_FILE), 'not json');
+    for (const argv of [['handover-size'], ['handover-rate', '1000']]) {
+      const garbage = await run(argv);
+      assert.equal(garbage.code, 0, garbage.text);
+      assert.match(garbage.text, /^hand over: .* not measured: the record is not valid JSON/);
+    }
+  });
+
+  it('handover-rate exits 0 and says why when its argument is missing or is not a whole number of milliseconds', async () => {
+    await writeFile(path.join(root, RECORD_FILE), recordOf(1000));
+    for (const argv of [['handover-rate'], ['handover-rate', ''], ['handover-rate', 'abc'], ['handover-rate', '-5'], ['handover-rate', '1.5'], ['handover-rate', '1e3']]) {
+      const { code, text } = await run(argv);
+      assert.equal(code, 0, argv.join(' '));
+      assert.match(text, /^hand over: rate not measured: the stash's milliseconds .*is not a whole number/, argv.join(' '));
+    }
   });
 });
 

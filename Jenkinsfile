@@ -145,7 +145,7 @@ def onAgent(String label, int minutes, Closure body) {
 
 // A stage's own bound inside the lane's: `timeout`, and when THIS bound is what ended the stage, the failure names the stage and its bound ("<stage> did not finish within <n> minutes"). A
 // timeout aborts its body with no word about whose it was, so the lane's failure line (onAgent's) named only the lane's total, which is the wrong bound to look at: it did so for the hand-over of
-// build 37, the stage that ran out of 15. Only an interruption that ran the whole bound is the stage's own: a step that failed, the lane's total running out while the stage was still inside
+// build 37, the stage that ran out of 15. Only an interruption that ran the whole bound (less 5 seconds: this is the wall clock, `timeout` runs on its own) is the stage's own: a step that failed, the lane's total running out while the stage was still inside
 // its bound, and a user's abort all pass on as they were. The stage's expiry becomes a failure (`error`) where it was an abort.
 def stageTimeout(String name, int minutes, Closure body) {
     def started = System.currentTimeMillis()
@@ -154,7 +154,7 @@ def stageTimeout(String name, int minutes, Closure body) {
             body()
         }
     } catch (e) {
-        if (e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException && System.currentTimeMillis() - started >= minutes * 60 * 1000L) {
+        if (e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException && System.currentTimeMillis() - started >= minutes * 60 * 1000L - 5000L) {
             error "${name} did not finish within ${minutes} minutes"
         }
         throw e
@@ -446,21 +446,30 @@ node {
                         stage('Windows app: hand over') {
                             // the stash alone, LAST: several hundred megabytes go to the controller only when every stage before it passed, and not while the controller may still be in its SonarQube analysis (its memory is shared with that server). What the controller unstashes, checks before the tag and archives after it
                             // 45: the controller measured the link from this agent at 0.73 MB/s (a 100 MB stash took 136 s), so the 680 MB of the installer and the zip need about 15.5 minutes, and 15 ran out in build 37.
-                            // The stage says what it hands over (the record's sizes) before the stash and how long it took and at what rate after it, so every platform build measures the link
+                            // The stage says what it hands over before the stash and how long it took and at what rate after it, so every platform build measures the link. The two lines are printed by scripts/ci-desktop.mjs
+                            // (the record's sizes; the sandbox refuses a JSON parser, and the Groovy here is a clock, a subtraction and one division), are information only, and a failure to print one never fails the hand-over:
+                            // each command is in a try that only echoes. The stash itself is in no catch; when it runs out of its bound the finally says how long it had run
                             stageTimeout('Windows app: hand over', 45) {
-                                def handOverRecord = new groovy.json.JsonSlurperClassic().parseText(readFile('aim-desktop-record.json'))
-                                long bytes = 0
-                                for (handOverFile in handOverRecord.files) {
-                                    bytes += handOverFile.bytes as long
+                                try {
+                                    bat 'node scripts/ci-desktop.mjs handover-size'
+                                } catch (e) {
+                                    echo "hand over: the size line could not be printed: ${e}"
                                 }
-                                def megabytes = Math.round(bytes / 1048576.0 * 10) / 10.0
-                                echo "hand over: stashing ${megabytes} MB (${bytes} bytes) of aim-desktop/ and aim-desktop-record.json"
                                 def stashStarted = System.currentTimeMillis()
-                                stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'
-                                def milliseconds = Math.max(System.currentTimeMillis() - stashStarted, 1L)
-                                def seconds = Math.round(milliseconds / 100.0) / 10.0
-                                def rate = Math.round(bytes / 1048576.0 / (milliseconds / 1000.0) * 100) / 100.0
-                                echo "hand over: stashed ${megabytes} MB in ${seconds} s (${rate} MB/s)"
+                                def stashed = false
+                                try {
+                                    stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'
+                                    stashed = true
+                                } finally {
+                                    if (!stashed) {
+                                        echo "hand over: the stash ran ${(System.currentTimeMillis() - stashStarted) / 1000} s and did not finish"
+                                    }
+                                }
+                                try {
+                                    bat "node scripts/ci-desktop.mjs handover-rate ${System.currentTimeMillis() - stashStarted}"
+                                } catch (e) {
+                                    echo "hand over: the rate line could not be printed: ${e}"
+                                }
                             }
                         }
                     }

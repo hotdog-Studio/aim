@@ -408,7 +408,7 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     const handOver = stageText('Windows app: hand over');
     assert.ok(handOver.includes("stageTimeout('Windows app: hand over', 45) {"), 'the hand-over has 45 minutes');
     assert.ok(handOver.indexOf("stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'\n") > handOver.indexOf('stageTimeout('), 'the stash, inside that bound');
-    assert.ok(!handOver.includes('bat '), 'the hand-over runs no command');
+    assert.ok(!/\bbat\b(?! 'node scripts\/ci-desktop\.mjs handover-size'| "node scripts\/ci-desktop\.mjs handover-rate )/.test(handOver), 'the hand-over runs no command but the two information lines');
     assert.equal(code.split("stash name: 'aim-desktop'").length - 1, 1, 'the one stash of the lane is in the hand-over');
     assert.ok(!stageText('Windows app: collect').includes('stash'), 'collecting does not stash');
   });
@@ -449,22 +449,35 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.deepEqual(named, [...LANE.map(([name]) => name), CLEAN_STAGE], 'one per stage, in the order they run, the clean-up last');
     const helper = code.slice(at('def stageTimeout('), at('\n}\n', at('def stageTimeout(')) + 2);
     assert.match(helper, /def stageTimeout\(String name, int minutes, Closure body\) \{\s+def started = System\.currentTimeMillis\(\)\s+try \{\s+timeout\(time: minutes, unit: 'MINUTES'\) \{\s+body\(\)\s+\}\s+\} catch \(e\) \{/);
-    // only an interruption that ran its whole bound is this stage's own expiry: a failed step, the lane's total running out while the stage was still inside its bound, or a user's abort passes on as it was
-    assert.match(helper, /if \(e instanceof org\.jenkinsci\.plugins\.workflow\.steps\.FlowInterruptedException && System\.currentTimeMillis\(\) - started >= minutes \* 60 \* 1000L\) \{\s+error "\$\{name\} did not finish within \$\{minutes\} minutes"\s+\}\s+throw e/);
+    // only an interruption that ran its whole bound (less 5 seconds: the wall clock here against the clock `timeout` runs on) is this stage's own expiry: a failed step, the lane's total running out while the stage was still inside its bound, or a user's abort passes on as it was
+    assert.match(helper, /if \(e instanceof org\.jenkinsci\.plugins\.workflow\.steps\.FlowInterruptedException && System\.currentTimeMillis\(\) - started >= minutes \* 60 \* 1000L - 5000L\) \{\s+error "\$\{name\} did not finish within \$\{minutes\} minutes"\s+\}\s+throw e/);
   });
 
-  it('logs the hand-over\'s size before the stash and its time and rate after it, so every platform build measures the controller\'s link (the size is the record\'s: the two files, in MB of 1,048,576 bytes)', () => {
+  it('logs the hand-over\'s size before the stash and its time and rate after it, so every platform build measures the controller\'s link: two information lines printed by scripts/ci-desktop.mjs, no JSON and no arithmetic in Groovy beyond a subtraction and a division by 1000', () => {
     const handOver = stageText('Windows app: hand over');
-    assert.match(handOver, /new groovy\.json\.JsonSlurperClassic\(\)\.parseText\(readFile\('aim-desktop-record\.json'\)\)/);
-    assert.ok(handOver.includes("readFile('" + RECORD_FILE + "')"), 'the record the collect stage writes');
-    const size = handOver.indexOf('echo "hand over: stashing ${megabytes} MB (${bytes} bytes) of aim-desktop/ and ' + RECORD_FILE + '"');
+    assert.ok(!/JsonSlurper|readJSON|Math\.|as long/.test(handOver), 'the sandbox refused JsonSlurperClassic; the size and the rate come from the script');
+    assert.deepEqual([...handOver.matchAll(/\bbat\b[^\n]*/g)].map((m) => m[0]), ["bat 'node scripts/ci-desktop.mjs handover-size'", 'bat "node scripts/ci-desktop.mjs handover-rate ${System.currentTimeMillis() - stashStarted}"'], 'the hand-over runs these two commands and no other');
+    const size = handOver.indexOf("bat 'node scripts/ci-desktop.mjs handover-size'");
     const started = handOver.indexOf('def stashStarted = System.currentTimeMillis()');
     const stash = handOver.indexOf("stash name: 'aim-desktop'");
-    const rate = handOver.indexOf('echo "hand over: stashed ${megabytes} MB in ${seconds} s (${rate} MB/s)"');
+    const rate = handOver.indexOf('bat "node scripts/ci-desktop.mjs handover-rate');
     assert.ok(size >= 0 && size < started && started < stash && stash < rate, 'the size, the start of the clock, the stash, then the time and the rate');
-    assert.match(handOver, /def milliseconds = Math\.max\(System\.currentTimeMillis\(\) - stashStarted, 1L\)/);
-    assert.match(handOver, /def rate = Math\.round\(bytes \/ 1048576\.0 \/ \(milliseconds \/ 1000\.0\) \* 100\) \/ 100\.0/);
-    assert.match(handOver, /def seconds = Math\.round\(milliseconds \/ 100\.0\) \/ 10\.0/);
+    // a line that cannot be printed never fails the hand-over: each command is in its own try with a catch that only echoes
+    assert.match(handOver, /try \{\s+bat 'node scripts\/ci-desktop\.mjs handover-size'\s+\} catch \(e\) \{\s+echo "hand over: the size line could not be printed: \$\{e\}"\s+\}/);
+    assert.match(handOver, /try \{\s+bat "node scripts\/ci-desktop\.mjs handover-rate \$\{System\.currentTimeMillis\(\) - stashStarted\}"\s+\} catch \(e\) \{\s+echo "hand over: the rate line could not be printed: \$\{e\}"\s+\}/);
+  });
+
+  it('never wraps the stash in a catch, and when the stash itself runs out it says how long it had run (a finally that echoes only when the stash did not finish)', () => {
+    const handOver = stageText('Windows app: hand over');
+    const start = handOver.indexOf('def stashed = false');
+    assert.ok(start >= 0, 'the flag the finally reads');
+    const around = handOver.slice(start, handOver.indexOf('handover-rate'));
+    assert.match(around, /^def stashed = false\s+try \{\s+stash name: 'aim-desktop', includes: 'aim-desktop\/\*,aim-desktop-record\.json'\s+stashed = true\s+\} finally \{\s+if \(!stashed\) \{\s+echo "hand over: the stash ran \$\{\(System\.currentTimeMillis\(\) - stashStarted\) \/ 1000\} s and did not finish"\s+\}\s+\}/);
+    assert.ok(!around.includes('catch'), 'a failed or expired stash fails the stage as it did');
+  });
+
+  it('names a stage that ran out of its bound in the lane\'s failure line: onAgent\'s line ends in the exception, which carries the stage\'s name', () => {
+    assert.match(code, /did not finish within \$\{minutes\} minutes: \$\{e\}"/);
   });
 
   it('runs the Windows tests WITHOUT coverage and with two workers (the 2-core agent ran out of 40 minutes with coverage and one worker): the stage calls the root script test:ci:lane, which is vitest run --maxWorkers=2 and nothing more; the controller\'s own gate still runs test:ci', () => {
