@@ -283,6 +283,16 @@ function fakeWorld(fail = {}) {
   let bigJob = 'none';
   /** What `removeBigCard` was given as the part of the copy (one entry for each call). */
   const removedPart = [];
+  /** The app's web answers (true), or has been stopped by a quit that nothing started again yet (false): a read of it then fails as undici's does, `fetch failed` with the refused connection as its cause. `fail.webStaysUp` keeps it answering (the world as it was). */
+  let webUp = true;
+  /** The reads of the web that were refused because it was stopped (`readFails`: a read of that name always fails, as one that meets a dead web would). */
+  const refusedReads = [];
+  const reachWeb = (name) => {
+    const refused = (webUp || fail.webStaysUp === true) && fail.readFails !== name;
+    if (refused) return Promise.resolve();
+    refusedReads.push(name);
+    return Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8123'), { code: 'ECONNREFUSED' }) }));
+  };
   const OLD_STOP_MS = 8000;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
   /** The exit of the holder of the lock is seen: its record gets its code (a kill ends with 1, an orderly quit with 0). */
@@ -317,6 +327,7 @@ function fakeWorld(fail = {}) {
   };
   /** The app's processes of a start that has the lock (`proc` is the record the start was given). */
   const launched = (run, proc) => {
+    webUp = true;
     // A start made while the old supervisor still stops waits for it, and says so.
     if (run.name === 'main' && stopping !== undefined && fail.noWait !== true) {
       mainOutput += `${PREVIOUS_RUN_WAITING_LINE}\n`;
@@ -483,6 +494,7 @@ function fakeWorld(fail = {}) {
     },
     startQuit: () => {
       calls.push('start quit');
+      webUp = false;
       if (bigJob !== 'none') bigJob = 'stopped';
       const at = clock + (fail.quitStopMs ?? OLD_STOP_MS);
       const family = procs.filter((p) => p.pid >= live.base && p.pid < live.base + 10 && !(fail.quitLeaves === true && p.pid === live.base + 2)).map((p) => p.pid);
@@ -505,11 +517,12 @@ function fakeWorld(fail = {}) {
     },
     removeBigCard: (run, part) => { calls.push('unplug big'); removedPart.push(part); },
     logSize: () => Promise.resolve(0),
-    anonymousState: () => Promise.resolve(fail.anonymous ?? 401),
+    anonymousState: () => reachWeb('state').then(() => fail.anonymous ?? 401),
     roamingEntries: () => fail.roaming ?? [],
     fuses: () => Promise.resolve(fail.fuses ?? [{ 0: 48, 5: 49 }, { RunAsNode: 0, OnlyLoadAppFromAsar: 5 }, { runAsNode: false, onlyLoadAppFromAsar: true }]),
     readLog: () => Promise.resolve((fail.thirdLog !== undefined && calls.filter((c) => c === 'start main').length === 3 ? fail.thirdLog : undefined) ?? (fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? fail.log ?? standardLog().join('\n')),
-    jobs: () => {
+    jobs: async () => {
+      await reachWeb('jobs');
       const killed = fail.jobs ?? [{ id: 7, volume_id: 'fake-long', status: 'failed', message: fail.jobMessage ?? 'interrupted' }];
       const ended = bigJob === 'stopped' || fail.bigJobFails !== undefined;
       const endedStatus = fail.bigJobFails === undefined ? (fail.relaunchJobStatus ?? 'failed') : 'failed';
@@ -517,7 +530,7 @@ function fakeWorld(fail = {}) {
       const stopped = calls.includes('plug big') ? [{ id: 8, volume_id: 'fake-big', status: ended ? endedStatus : 'running', message: ended ? endedMessage : null }] : [];
       return Promise.resolve([...stopped, ...killed]);
     },
-    visit: (run, paths) => Promise.resolve(paths.map((p) => ({ path: p, status: fail.visit ?? 200, html: true }))),
+    visit: (run, paths) => reachWeb('visit').then(() => paths.map((p) => ({ path: p, status: fail.visit ?? 200, html: true }))),
     partFiles: () => Promise.resolve(fail.parts ?? (bigJob === 'copying' ? [path.join(APP, 'import', '.BIG00001.JPG.0123456789ab.part')] : [])),
     ownName: 'node.exe',
     placeImpostor: () => Promise.resolve(fail.impostorLate !== true),
@@ -588,6 +601,7 @@ function fakeWorld(fail = {}) {
     procs,
   };
   world.removedPart = removedPart;
+  world.refusedReads = refusedReads;
   return { world, calls, logLines, limits, sampled, held, defenderAsked };
 }
 
@@ -939,6 +953,26 @@ describe('runApp', () => {
       assert.ok(calls.indexOf('unplug big') > calls.lastIndexOf('start main'), 'the big card is taken away once the relaunch has the lock, and with it the 4 GiB it held');
       assert.equal(calls.filter((c) => c === 'plug').length, 2);
       assert.equal(calls.filter((c) => c === 'plug big').length, 1);
+    });
+
+    // The old app's web ends within milliseconds of the stop (Linux gate of 1.19.14: "the web exited with 143 (49 ms)"): a read of it between the quit and the relaunched app's load throws undici's "fetch failed".
+    // The fake web does the same from the quit until a start has the lock again, so a step that reads it then ends the run, as the real one did.
+    it("reads nothing of the old app's web between the quit and the relaunched app's load: not one read was refused, and the job is found in the relaunched app's list", async () => {
+      const { world, logLines } = fakeWorld();
+      assert.equal(await runApp(world), 0, logLines.join('\n'));
+      assert.deepEqual(world.refusedReads, []);
+      assert.ok(logLines.some((l) => l.includes('the job 8 of the big card was copying a file of 4096 MiB')), 'the job id the sentence names was read after the relaunch');
+    });
+
+    it('names the step, what it was reading and where when a read of the web fails, never a bare "fetch failed"', async () => {
+      for (const [readFails, step, what] of [['jobs', 'third start recovers the job', 'the job list'], ['visit', 'read-only run', 'the pages as a browser'], ['state', "the shell's file (the first start)", 'GET /api/state without the header']]) {
+        const { world, logLines } = fakeWorld({ readFails });
+        assert.equal(await runApp(world), 1);
+        const failed = logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
+        assert.ok(failed.startsWith(`preflight:app: FAILED at ${step}: could not read ${what} from http://127.0.0.1:`), failed);
+        assert.ok(failed.includes('fetch failed (ECONNREFUSED: connect ECONNREFUSED 127.0.0.1:8123)'), failed);
+        assert.notEqual(failed, 'preflight:app: FAILED at fetch failed');
+      }
     });
 
     // The copy is what keeps the stop going, and it runs from the moment its `.part` appears: nothing that takes seconds (the process listing, the log's size) may come between seeing it and the quit.

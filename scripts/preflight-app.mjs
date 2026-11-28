@@ -54,7 +54,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, PROGRAM_NAME, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sandboxHelperProblems, sandboxProblems, sandboxSummary, sessionCookieOf, splitSmokeOutput, standinHeardProblems, standinRequests, startLeftoverProblems, stopTookOf, unreadableLines, visitProblems, waitedMsOf, windowProblems, workerLateNote,
+  readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sandboxHelperProblems, sandboxProblems, sandboxSummary, sessionCookieOf, splitSmokeOutput, standinHeardProblems, standinRequests, startLeftoverProblems, stopTookOf, unreadableLines, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectLinux, inspectProcesses, linuxProcessesUnder, processesUnder } from './app-inspect.mjs';
 import {
@@ -411,6 +411,18 @@ export async function runApp(deps) {
   const demand = (step, problems) => {
     if (problems.length > 0) throw new Error(stepFailure(step, problems));
   };
+  /**
+   * A read of the app's web (the job list, a page): what throws says the step, what was being read and from where. undici's own message is only "fetch failed", which named nothing (it ended a run as `FAILED at fetch failed`).
+   * `run.origin` is the web of the app that run belongs to: a read made while that app is stopping, and before the next one has loaded, fails, and no step reads then.
+   */
+  const reading = async (step, what, run, read) => {
+    try {
+      return await read();
+    } catch (error) {
+      throw new Error(readFailure(step, what, run.origin, error), { cause: error });
+    }
+  };
+  const jobsOf = (run, step) => reading(step, 'the job list', run, () => d.jobs(run));
   /** Records a step's problems and goes on: the checks after it do not depend on it. */
   const later = (step, problems) => {
     if (problems.length > 0) findings.push(stepFailure(step, problems));
@@ -795,7 +807,7 @@ export async function runApp(deps) {
   /** The start right after the kill recovered the job the kill interrupted, and nothing of it is left on disk. */
   async function recoveredAfterKill({ run, proc, report }) {
     demand('third start: the shell\'s file', report.errors);
-    const jobs = await d.jobs(run);
+    const jobs = await jobsOf(run, 'third start recovers the job');
     const encode = jobs.find((j) => j.volume_id === 'fake-long');
     const problems = [];
     // The supervisor stopped in order with the encode running (finding A is fixed): the stop already ended the job as failed, so the start-up recovery has none left to mark. A job
@@ -859,13 +871,13 @@ export async function runApp(deps) {
    * The `.part` of the file the folder exporter is copying (the copy has begun and is not done), waited for for `LIMITS.copyBeginsMs`: `{ part }`, or `{ failed }` (the job of the big card, not among the `known` ids)
    * when that job ended before any copy began (the worker refuses a job that has no room, in a message of its own), or `{}` when neither came in time.
    */
-  async function copyInFlight(run, known) {
+  async function copyInFlight(run, known, step) {
     const seen = {};
     let rounds = 0;
     await poll(async () => {
       seen.part = (await d.partFiles(run))[0];
       if (seen.part === undefined && rounds++ % LIMITS.copyJobLookRounds === 0) {
-        seen.failed = (await d.jobs(run)).find((job) => job.volume_id === 'fake-big' && !known.has(job.id) && ['failed', 'cancelled'].includes(job.status));
+        seen.failed = (await jobsOf(run, step)).find((job) => job.volume_id === 'fake-big' && !known.has(job.id) && ['failed', 'cancelled'].includes(job.status));
       }
       return seen.part !== undefined || seen.failed !== undefined;
     }, LIMITS.copyBeginsMs, LIMITS.stopPollMs);
@@ -884,21 +896,19 @@ export async function runApp(deps) {
    */
   async function relaunchedDuringQuit(run, proc) {
     const step = 'relaunch during a quit';
-    const known = new Set((await d.jobs(run)).map((job) => job.id));
+    const known = new Set((await jobsOf(run, step)).map((job) => job.id));
     // What takes seconds is done BEFORE the card is plugged: once its `.part` is seen the copy is running, and the quit must start at once, with nothing read between.
     // The price: the tree is the app as it is now, so a program the job itself starts later (the exiftool pool is made on first use, for one) is not in it and the check that nothing of it is left is narrower
     // for that. The end of the run still demands that no program of the smoke folder runs, and the clean-up ends a stray; a second listing in the window is not worth the seconds it costs.
     const tree = await snapshot(proc);
     const logFrom = await d.logSize(run);
     await d.plugBigCard(run);
-    const { part, failed } = await copyInFlight(run, known);
+    const { part, failed } = await copyInFlight(run, known, step);
     check(failed === undefined, `${step}: expected a copy in flight (a .part file in the import folder), observed the job ${failed?.id} of the big card ended ${failed?.status} before any copy began: ${json(failed?.message ?? null)}`);
     // (the job list is read only for the sentence of a failure: a check's message is built before it is judged)
-    if (part === undefined) check(false, `${step}: expected a copy in flight (a .part file in the import folder) within ${seconds(LIMITS.copyBeginsMs)} of plugging the big card, observed none; the jobs: ${json(jobLines(await d.jobs(run)))}`);
+    if (part === undefined) check(false, `${step}: expected a copy in flight (a .part file in the import folder) within ${seconds(LIMITS.copyBeginsMs)} of plugging the big card, observed none; the jobs: ${json(jobLines(await jobsOf(run, step)))}`);
     const stopSeenAt = await quitBegun(run, step, logFrom);
-    // The job's id is only needed from here on: the job list is a login and a request, which the quit must not wait for while the copy runs.
-    const importing = (await d.jobs(run)).find((job) => job.volume_id === 'fake-big' && !known.has(job.id));
-    if (importing === undefined) check(false, `${step}: expected a job of the big card besides the ${known.size} that ended, observed ${json(jobLines(await d.jobs(run)))}`);
+    // Nothing reads the old app's web from here until the relaunched app has loaded: the stop ends that web within milliseconds (the job list is read at the end, from the relaunched app's, which serves the same folder).
     const relaunch = { ...run, shellFile: run.relaunchShellFile, outFile: run.relaunchOutFile, fakeDir: run.afterQuitDevicesDir };
     const began = await beginStart(relaunch, step);
     const next = await finishStart(relaunch, step, began, checkedOrFailed, LIMITS.afterQuitStartMs, relaunchWords('its own output', true));
@@ -913,12 +923,13 @@ export async function runApp(deps) {
     // The 4 GiB card and the finished copy of it (the one the stop waited for) are not needed any more, nothing of the old app runs: both go before the rest of the run, so the 8 GiB is free again while the run goes on.
     await d.removeBigCard(run, part);
     demand(step, logProblems(await d.readLog(run, logFrom), QUIT_LOG, "the supervisor's log of the quit"));
-    const jobs = await d.jobs(relaunch);
-    const ended = jobs.find((job) => job.id === importing.id);
-    demand(`${step}: the job the stop interrupted`, interruptedJobProblems(ended, importing.id, jobLines(jobs), 'big'));
+    const jobs = await jobsOf(relaunch, step);
+    const ended = jobs.find((job) => job.volume_id === 'fake-big' && !known.has(job.id));
+    if (ended === undefined) check(false, `${step}: expected a job of the big card besides the ${known.size} that ended, observed ${json(jobLines(jobs))}`);
+    demand(`${step}: the job the stop interrupted`, interruptedJobProblems(ended, ended.id, jobLines(jobs), 'big'));
     await saysWindows(relaunch, next.proc, step);
     const taken = lockTakenMsOf(splitSmokeOutput(output ?? '').smokeLines);
-    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${importing.id} of the big card was copying a file of ${BIG_FILE_BYTES / 2 ** 20} MiB; the supervisor's log showed the stop began, and the launch made at once, ${began.at - stopSeenAt} ms later, was refused the single-instance lock, said it waited, took the lock ${taken} ms after the refusal, and loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message}); ${await stopTookWords(run, logFrom)}`);
+    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${ended.id} of the big card was copying a file of ${BIG_FILE_BYTES / 2 ** 20} MiB; the supervisor's log showed the stop began, and the launch made at once, ${began.at - stopSeenAt} ms later, was refused the single-instance lock, said it waited, took the lock ${taken} ms after the refusal, and loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message}); ${await stopTookWords(run, logFrom)}`);
     return { run: relaunch, proc: next.proc };
   }
 
@@ -1044,7 +1055,7 @@ export async function runApp(deps) {
     demand('the shell\'s file (the first start)', reportProblems(report, run.expect));
     // What the page tried to do to leave its origin is judged apart: a red there does not stop the checks that follow.
     later('the page\'s attempts to leave its origin', navigationProblems(report));
-    const unsigned = await d.anonymousState(run);
+    const unsigned = await reading("the shell's file (the first start)", 'GET /api/state without the header', run, () => d.anonymousState(run));
     demand('a request without the header or a cookie', unsigned === 401 ? [] : [`GET /api/state: expected 401 (the web answers "signed in" only to the window's header), observed ${unsigned}`]);
     d.log(`preflight:app: the shell's file: the window loaded ${report.page.url} signed in; the bridge has ${report.page.bridge.keys.length} members; ${report.page.tools.filter((t) => t.found).length} tools found inside the app's tools folder; every folder of Electron's inside the throw-away profile; the header rule holds${workerLateNote(report.page)}`);
     const app = await requireProcesses(run, proc, 'the app\'s processes');
@@ -1070,7 +1081,7 @@ export async function runApp(deps) {
     const { proc, report } = await startAndWait(run, 'read-only run', checkedOrFailed, LIMITS.startMs);
     demand('the shell\'s file (the read-only run)', reportProblems(report, run.expect));
     await proveSandbox(run, proc, 'read-only run');
-    demand('the pages visited as a browser from the read-only copy', visitProblems(await d.visit(run, BROWSER_PAGES)));
+    demand('the pages visited as a browser from the read-only copy', visitProblems(await reading('read-only run', 'the pages as a browser', run, () => d.visit(run, BROWSER_PAGES))));
     await quitAndVerify(run, proc, 'read-only run: quit');
     await d.restoreWritable();
     demand('the read-only copy', manifestProblems(before, await d.manifest()));

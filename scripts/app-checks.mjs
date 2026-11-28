@@ -704,6 +704,18 @@ export function stopTookOf(text) {
   return undefined;
 }
 
+/**
+ * The sentence of a read of the app's web (the job list, the pages) that threw: undici says only "fetch failed" and keeps the reason (a refused connection, a reset) in `cause`, so a bare message names neither the step
+ * nor what was being read. `origin` is the address read from.
+ */
+export function readFailure(step, what, origin, error) {
+  const said = error instanceof Error ? error.message : String(error);
+  const cause = error instanceof Error ? error.cause : undefined;
+  const code = cause instanceof Error && cause.code !== undefined ? `${cause.code}: ` : '';
+  const because = cause instanceof Error ? ` (${code}${cause.message})` : '';
+  return `${step}: could not read ${what} from ${origin}: ${said}${because}`;
+}
+
 /** The problems of a log: each of `lines` must be in `text`. */
 export function logProblems(text, lines, what) {
   return lines.filter((line) => !text.includes(line)).map((line) => `${what}: expected the line "${line}" in the log, observed ${text === '' ? 'no log' : 'the log without it'}`);

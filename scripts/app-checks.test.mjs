@@ -10,7 +10,7 @@ import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, relaunchProblems, startLeftoverProblems, stopTookOf,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, startLeftoverProblems, stopTookOf,
   processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -971,5 +971,18 @@ describe('interruptedJobProblems (the import that an orderly stop ended while th
     assert.deepEqual(interruptedJobProblems({ id: 8, status: 'running', message: null }, 8, [], 'big'), ['the job 8 of the big card: expected it ended failed by the orderly stop that the relaunch met, observed running']);
     assert.deepEqual(interruptedJobProblems(undefined, 8, ['7:fake-big:failed'], 'big'), ['the job 8 of the big card: expected it in the job list, observed ["7:fake-big:failed"]']);
     assert.deepEqual(interruptedJobProblems({ id: 8, status: 'failed', message: 'interrupted' }, 8, [], 'big'), []);
+  });
+});
+
+describe('readFailure (a read of the app\'s web that failed names its step, what it read, and where)', () => {
+  it('names the step, what was read and the address, and what undici said and why', () => {
+    const refused = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:41263'), { code: 'ECONNREFUSED' }) });
+    assert.equal(readFailure('relaunch during a quit', 'the job list', 'http://127.0.0.1:41263', refused), 'relaunch during a quit: could not read the job list from http://127.0.0.1:41263: fetch failed (ECONNREFUSED: connect ECONNREFUSED 127.0.0.1:41263)');
+  });
+
+  it('says only what it was told when the error has no cause, and takes a message that is not an error as it is', () => {
+    assert.equal(readFailure('read-only run', 'the pages', 'http://127.0.0.1:1', new Error('GET /api/jobs answered 500')), 'read-only run: could not read the pages from http://127.0.0.1:1: GET /api/jobs answered 500');
+    assert.equal(readFailure('s', 'x', 'o', 'broken'), 's: could not read x from o: broken');
+    assert.equal(readFailure('s', 'x', 'o', Object.assign(new Error('fetch failed'), { cause: new Error('socket hang up') })), 's: could not read x from o: fetch failed (socket hang up)');
   });
 });
