@@ -250,8 +250,8 @@ export function createLinuxPortHolders(deps: LinuxDeps, endBoundMs: number): Por
 
   async function end(holders: readonly PortHolder[]): Promise<boolean> {
     // Nothing is read or signalled for a holder that does not look like an own orphan now (the judgement of the caller is made again here).
-    if (!looksOwn(holders)) return false;
     await resolveServer();
+    if (!looksOwn(holders)) return false;
     const results = await Promise.all(holders.map((holder) => endOne(holder)));
     return results.every(Boolean);
   }

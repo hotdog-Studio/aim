@@ -429,6 +429,12 @@ describe('end on Linux: SIGTERM, a wait, a second look, SIGKILL; each signal aft
     expect(await denied.portHolders.end([OWN])).toBe(false);
   });
 
+  it('judges a holder by the real path of the install\'s Node even when it is asked to end before any find (the Node is behind a link)', async () => {
+    const h = holders([{ ...ORPHAN, exe: '/usr/share/aim/node-24' }], { tcp: LISTENING }, { links: { [SERVER]: '/usr/share/aim/node-24' } });
+    expect(await h.portHolders.end([{ ...OWN, path: '/usr/share/aim/node-24' }])).toBe(true);
+    expect(h.signals).toEqual([[4321, 'SIGTERM']]);
+  });
+
   it('ends nothing and reads nothing for a holder that does not look like an own orphan now', async () => {
     const adopted: PortHolder = { ...OWN, parent: { path: SERVER, started: '6000' } };
     for (const holder of [{ ...OWN, path: '/usr/bin/python3' }, { ...OWN, owner: '1001' }, { pid: 4321 }, adopted]) {
