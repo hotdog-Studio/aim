@@ -314,14 +314,18 @@ async function clearAligned(scratch: string): Promise<void> {
 
 /**
  * The time the first alignment run of `shots` is given, from the size of their pictures (`firstAlignBoundMs`), with the picture size it
- * was scaled by; undefined, so the first run keeps the long bound, when the size of any picture cannot be read.
+ * was scaled by; undefined, so the first run keeps the long bound, when the size of any picture cannot be read. The pictures are read one
+ * at a time (each read holds the whole file) and the first one that cannot be read ends the reading: it already decides the long bound.
  */
 async function firstAlignBound(deps: MergeDeps, shots: readonly Shot[]): Promise<{ ms: number; megapixels: number } | undefined> {
-  const sizes = await Promise.all(shots.map((shot) => deps.megapixels(shot.image)));
-  const known = sizes.filter((size): size is number => size !== undefined && Number.isFinite(size) && size > 0);
-  if (known.length === 0 || known.length !== sizes.length) return undefined;
-  const megapixels = Math.max(...known);
-  return { ms: firstAlignBoundMs(megapixels, shots.length), megapixels };
+  let megapixels = 0;
+  for (const shot of shots) {
+    const size = await deps.megapixels(shot.image); // NOSONAR: one picture at a time keeps a long bracket's bytes from being held together
+    const readable = size !== undefined && Number.isFinite(size) && size > 0;
+    if (!readable) return undefined;
+    megapixels = Math.max(megapixels, size);
+  }
+  return megapixels > 0 ? { ms: firstAlignBoundMs(megapixels, shots.length), megapixels } : undefined;
 }
 
 /**

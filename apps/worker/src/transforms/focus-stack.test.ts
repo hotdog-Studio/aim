@@ -461,6 +461,46 @@ describe('focus-stack transformer', () => {
         expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([bound]);
       });
 
+      it('reads the pictures one at a time, so a long bracket never holds its pictures in memory together', async () => {
+        let open = 0;
+        let mostOpen = 0;
+        const reads: string[] = [];
+        deps.megapixels = async (image) => {
+          open += 1;
+          mostOpen = Math.max(mostOpen, open);
+          reads.push(path.basename(image));
+          await new Promise((resolve) => setImmediate(resolve));
+          open -= 1;
+          return 24;
+        };
+        await run(make(), await bracket(5));
+        expect(reads).toEqual(['P0001.JPG', 'P0002.JPG', 'P0003.JPG', 'P0004.JPG', 'P0005.JPG']);
+        expect(mostOpen).toBe(1);
+        expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([bound]);
+      });
+
+      it('stops reading at the first picture whose size cannot be read, which already gives the first run the long bound', async () => {
+        const reads: string[] = [];
+        deps.megapixels = async (image) => {
+          reads.push(path.basename(image));
+          return image.endsWith('P0002.JPG') ? undefined : 24;
+        };
+        await run(make(), await bracket(5));
+        expect(reads).toEqual(['P0001.JPG', 'P0002.JPG']);
+        expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([ALIGN_TIMEOUT_MS]);
+      });
+
+      it('does not run again when the job is cancelled during a first run that has the scaled bound, and throws the cancel', async () => {
+        sizesAre(() => 24);
+        tools = async (call) => {
+          ctx.cancel();
+          throw failsBy(call);
+        };
+        await expect(run(make(), await bracket(5))).rejects.toThrow(/cancelled/);
+        expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([bound]);
+        expect(ctx.logs.some((l) => l.includes('once more with -t 5'))).toBe(false);
+      });
+
       it('keeps the long bound for the first run, and says nothing of a bound, when the size of a picture cannot be read', async () => {
         sizesAre((image) => (image.endsWith('P0002.JPG') ? undefined : 24));
         tools = async (call) => {
