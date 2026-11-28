@@ -240,7 +240,7 @@ describe('HealthMonitor', () => {
       expect(m.view().tools).toEqual(before);
     });
 
-    it('has no tools in the view for as long as the first report\'s lookups run (a state asked then holds an empty list), and the whole report once they end', async () => {
+    it('today: the view holds no tools while the first report\'s lookups run (a state asked then holds an empty list), and the whole report once they end', async () => {
       const gate = Promise.withResolvers<void>();
       const m = monitorWith([], {
         resolveTool: async (name) => {
@@ -290,6 +290,38 @@ describe('HealthMonitor', () => {
       await m.check();
       expect(lines).toHaveLength(3);
       expect(lines[2]).toContain('access denied');
+    });
+
+    it('does not log once per interval for ever when failures take turns: the last 8 distinct messages are remembered, so a ninth one evicts the oldest', async () => {
+      let failure = 'A';
+      const lines: string[] = [];
+      const m = monitorWith([], {
+        log: (line) => lines.push(line),
+        resolveTool: async () => {
+          throw new Error(failure);
+        },
+      });
+      for (const next of ['A', 'B', 'A', 'B', 'A', 'B']) {
+        failure = next;
+        await m.check();
+      }
+      expect(lines).toHaveLength(2);
+      for (const next of ['C', 'D', 'E', 'F', 'G', 'H']) {
+        failure = next;
+        await m.check();
+      }
+      expect(lines).toHaveLength(8);
+      // A to H are remembered: A is not said again; the ninth message, I, pushes A out, and A is then news.
+      failure = 'A';
+      await m.check();
+      expect(lines).toHaveLength(8);
+      failure = 'I';
+      await m.check();
+      expect(lines).toHaveLength(9);
+      failure = 'A';
+      await m.check();
+      expect(lines).toHaveLength(10);
+      expect(lines[9]).toContain(': A');
     });
 
     it('logs a settings read that fails in a check, once per distinct message, and keeps the last result', async () => {
@@ -851,6 +883,24 @@ describe('HealthMonitor', () => {
     await m.check();
     expect(changes).toHaveLength(2);
     expect(changes[1]?.roots.nas?.free_bytes).toBe(122_000_000_000);
+  });
+
+  it('says a check that fails for another reason once, and again after a clean check', async () => {
+    let probeBroken = true;
+    const lines: string[] = [];
+    const m = monitorWith([nas(dir)], {
+      log: (line) => lines.push(line),
+      freeBytes: () => Promise.reject(Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' })),
+      onMounted: () => (probeBroken ? Promise.reject(new Error('mount probe failed')) : Promise.resolve(false)),
+    });
+    await m.check();
+    await m.check();
+    expect(lines).toEqual(['health check failed: mount probe failed']);
+    probeBroken = false;
+    await m.check();
+    probeBroken = true;
+    await m.check();
+    expect(lines).toEqual(['health check failed: mount probe failed', 'health check failed: mount probe failed']);
   });
 
   it('check() never throws; unreadable settings keep the last result', async () => {

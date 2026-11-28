@@ -90,6 +90,8 @@ const ALERT_GAP_MS = 60 * 60_000;
 const DAILY_GAP_MS = 24 * ALERT_GAP_MS;
 const IMMICH = 'immich';
 const FOLDER = 'folder';
+/** How many distinct failure messages of one part of a check are remembered as said. */
+const MAX_SAID = 8;
 /** How many repair lines `/state` carries; the rest is counted (SW-A-01). */
 const MAX_REPAIRS = 10;
 
@@ -163,8 +165,8 @@ export class HealthMonitor {
   private dailyAt: number | undefined;
   private last: Checked = { immich: {}, roots: {}, tools: [] };
   private shown: string;
-  /** What each part of a check last failed with and said so (part → message): the same failure repeating is not said again; a success clears it. */
-  private readonly failed = new Map<string, string>();
+  /** What each part of a check failed with and said so (part → its last `MAX_SAID` distinct messages): a message in the list is not said again; a success of the part clears it. */
+  private readonly said = new Map<string, string[]>();
   private inFlight: Promise<void> | undefined;
   /** The one extra check queued behind `inFlight` (see `check()`). */
   private rerun: Promise<void> | undefined;
@@ -270,6 +272,7 @@ export class HealthMonitor {
       ]);
       this.last = { immich: byId(immich), roots: byId(roots), tools: await tools };
       this.forgetAlerts();
+      this.said.delete('check');
     } catch (e) {
       // A check that fails keeps the last result.
       this.fail('check', 'health check failed', e);
@@ -281,7 +284,7 @@ export class HealthMonitor {
   private enabledExporters(): ExporterInstance[] | undefined {
     try {
       const enabled = this.deps.settings().exporters.filter((e) => e.enabled);
-      this.failed.delete('settings');
+      this.said.delete('settings');
       return enabled;
     } catch (e) {
       this.fail('settings', 'health check: the settings could not be read', e);
@@ -289,11 +292,12 @@ export class HealthMonitor {
     }
   }
 
-  /** Says `what` and the error's message in the log, unless `part` last failed with that same message. */
+  /** Says `what` and the error's message in the log, unless `part` said that message among its last `MAX_SAID` (failures that take turns, or carry a time, do not fill the log one line per interval). */
   private fail(part: string, what: string, error: unknown): void {
     const message = messageOf(error);
-    if (this.failed.get(part) === message) return;
-    this.failed.set(part, message);
+    const before = this.said.get(part) ?? [];
+    if (before.includes(message)) return;
+    this.said.set(part, [...before, message].slice(-MAX_SAID));
     try {
       (this.deps.log ?? console.warn)(`${what}: ${message}`);
     } catch {
@@ -315,7 +319,7 @@ export class HealthMonitor {
   private async checkTools(): Promise<HealthView['tools']> {
     try {
       const report = await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(this.deps.env ?? process.env, this.platform)))(), this.deps.toolFetch, isDesktop(this.deps.env ?? process.env));
-      this.failed.delete('tools');
+      this.said.delete('tools');
       return report;
     } catch (e) {
       this.fail('tools', 'health check: the tools report failed', e);
