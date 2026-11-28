@@ -513,11 +513,11 @@ export function ackedLaunchProblems(launch, what = 'the second launch') {
 }
 
 /**
- * The problems of the import that an orderly stop (`AIM.exe --quit` with the long card importing) interrupted, as the relaunched app lists it: `job` is the entry of the job list with `id` (undefined when it is not there), `listed`
- * the list as `jobLines` says it. It must have ended failed, and its message must say the stop ended it ("interrupted"), not another failure.
+ * The problems of the import that an orderly stop (`AIM.exe --quit` with a card importing) interrupted, as the relaunched app lists it: `job` is the entry of the job list with `id` (undefined when it is not there), `listed`
+ * the list as `jobLines` says it, `card` what the sentence calls the card (the long card, the big card). It must have ended failed, and its message must say the stop ended it ("interrupted"), not another failure.
  */
-export function interruptedJobProblems(job, id, listed) {
-  const what = `the job ${id} of the long card`;
+export function interruptedJobProblems(job, id, listed, card = 'long') {
+  const what = `the job ${id} of the ${card} card`;
   if (job === undefined) return [`${what}: expected it in the job list, observed ${json(listed)}`];
   if (job.status !== 'failed') return [`${what}: expected it ended failed by the orderly stop that the relaunch met, observed ${job.status}`];
   if (!/interrupted/.test(job.message ?? '')) return [`${what}: expected its message to say it was interrupted, observed ${json(job.message ?? null)}`];
@@ -531,13 +531,19 @@ const WAIT_EXPECTED = [
   ['gained', 'the lock-taken line after the waiting line (the old AIM ended and this launch took the lock)'],
 ];
 
+/** What a launch that said nothing of the lock says of itself: it started as a first start, so the old AIM had let the lock go before it asked (`free`: what the caller knows of how long that AIM stopped). */
+const silentLock = (free) => {
+  const known = free === undefined ? '' : `; ${free}`;
+  return `: the launch said nothing of the lock (it started as a first start; the old AIM had released the lock before the launch asked${known})`;
+};
+
 /**
  * The problems of a launch that may meet the lock held by an AIM that is ending (killed outright, or stopping in order): such an AIM writes no acknowledgement, so the launch says it waits, takes the lock when the
  * old AIM has ended, and starts. `text` is everything the launch printed (undefined when it could not be read). With `waits` false the lock may also have been free at once: the launch then says nothing of the lock;
  * with `waits` true it must have been held, and the wait is what is judged. A launch acknowledged by a running AIM, or one that gave up, is named; the first of the three lines that is missing is named with the
- * launch's last output lines.
+ * launch's last output lines. `free`, when the caller has it, is what the caller knows of the old AIM's stop: it is added to the sentence of a launch that found the lock free, which says how long the lock was held.
  */
-export function relaunchProblems(text, { what, waits }) {
+export function relaunchProblems(text, { what, waits, free }) {
   if (text === undefined) return [`${what}: expected the launch's own output, observed none: the launch's output could not be read`];
   const lines = splitSmokeOutput(text).smokeLines;
   const steps = launchWaitSteps(lines);
@@ -556,8 +562,7 @@ export function relaunchProblems(text, { what, waits }) {
   }
   const missing = WAIT_EXPECTED.find(([kind]) => !waited.includes(kind));
   if (missing !== undefined) {
-    const silent = waited.length === 0 ? ': the launch said nothing of the lock (it started as a first start; the old AIM had released the lock before the launch asked)' : '';
-    add(missing[1], `none${silent}`);
+    add(missing[1], `none${waited.length === 0 ? silentLock(free) : ''}`);
   } else if (waited.join() !== WAIT_EXPECTED.map(([kind]) => kind).join()) {
     add('the lock-refused, waiting and lock-taken lines in that order', waited.join(', '));
   }
@@ -685,6 +690,19 @@ export function budgetProblems(opens, limit) {
 
 /** The lines the log must hold after the app's own quit (`--quit`): the shell's `stop` line, and the orderly end. */
 export const QUIT_LOG = ['start: stop: the line "stop" on stdin', 'start: stopped, exit 0'];
+
+/**
+ * How long the stop of the app the supervisor's log is of took, by the supervisor's own count in milliseconds since the stop began: the line that says every child has ended, else the one that says the
+ * worker exited (the last of either, when the log holds more than one stop). `{ ms, line }` with the line's own words, or undefined when the log holds none (or is not a text).
+ */
+export function stopTookOf(text) {
+  if (typeof text !== 'string') return undefined;
+  for (const pattern of [/start: stop: every child has ended \((\d+) ms\)/g, /start: stop: the worker exited with \d+ \((\d+) ms\)/g]) {
+    const last = [...text.matchAll(pattern)].at(-1);
+    if (last !== undefined) return { ms: Number(last[1]), line: last[0] };
+  }
+  return undefined;
+}
 
 /** The problems of a log: each of `lines` must be in `text`. */
 export function logProblems(text, lines, what) {

@@ -10,7 +10,7 @@ import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, relaunchProblems, startLeftoverProblems,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, relaunchProblems, startLeftoverProblems, stopTookOf,
   processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -889,6 +889,16 @@ describe('the lines a refused launch says (launchWaitSteps, ackedLaunchProblems,
       assert.match(problems[0], /^the relaunch: expected the lock-refused line \(the old AIM still held the single-instance lock when this launch asked for it\), observed none: the launch said nothing of the lock \(it started as a first start; the old AIM had released the lock before the launch asked\); the launch's last output lines: \["aim smoke: AIM_DESKTOP_SMOKE is set/);
     });
 
+    it("adds what the caller knows of the old AIM's stop to the sentence of a launch that found the lock free, and only then", () => {
+      const note = "the old AIM's stop took 3053 ms by the supervisor's own count";
+      const problems = relaunchProblems(free, { what: 'the relaunch', waits: true, free: note });
+      assert.equal(problems.length, 1, problems.join('\n'));
+      assert.ok(problems[0].includes(`before the launch asked; ${note}); the launch's last output lines: `), problems[0]);
+      assert.deepEqual(relaunchProblems(waited, { what: 'the relaunch', waits: true, free: note }), []);
+      const noWait = relaunchProblems(text(ON, refused, gained), { what: 'the start', waits: true, free: note });
+      assert.ok(!noWait.join('\n').includes(note), 'a launch that was refused the lock says nothing of how long the old stop was');
+    });
+
     it('names the waiting line when a refused launch did not say it waited, and the lock-taken line when it never took the lock', () => {
       const noWait = relaunchProblems(text(ON, refused, gained), { what: 'the start', waits: false });
       assert.equal(noWait.length, 1, noWait.join('\n'));
@@ -925,6 +935,25 @@ describe('the lines a refused launch says (launchWaitSteps, ackedLaunchProblems,
   });
 });
 
+describe("stopTookOf (how long the old AIM's stop took, from the supervisor's own log)", () => {
+  it("reads the supervisor's count of the whole stop when the log has it, and says which line it read", () => {
+    const log = ['start: stop: the line "stop" on stdin', 'start: stop: the worker took the stop request (441 ms)', 'start: stop: the worker exited with 0 (2839 ms)', "start: stop: every child has ended (3053 ms); letting the helper's job go, exit 0", 'start: stopped, exit 0'].join('\n');
+    assert.deepEqual(stopTookOf(log), { ms: 3053, line: 'start: stop: every child has ended (3053 ms)' });
+  });
+
+  it("falls back to the worker's end when the log has no line for the whole stop", () => {
+    const log = 'start: stop: the line "stop" on stdin\nstart: stop: the worker exited with 0 (8423 ms)\nstart: stopped, exit 0';
+    assert.deepEqual(stopTookOf(log), { ms: 8423, line: 'start: stop: the worker exited with 0 (8423 ms)' });
+  });
+
+  it('gives the last of two counts of the same kind (a log of two stops names the later one) and nothing for a log without any', () => {
+    assert.equal(stopTookOf('start: stop: every child has ended (10 ms)\nstart: stop: every child has ended (20 ms)').ms, 20);
+    assert.equal(stopTookOf('start: stopped, exit 0'), undefined);
+    assert.equal(stopTookOf(''), undefined);
+    assert.equal(stopTookOf(undefined), undefined);
+  });
+});
+
 describe('interruptedJobProblems (the import that an orderly stop ended while the app was relaunched)', () => {
   it('has nothing to say for a job that ended failed with a message that says it was interrupted', () => {
     assert.deepEqual(interruptedJobProblems({ id: 8, status: 'failed', message: 'interrupted' }, 8, ['8:fake-long:failed']), []);
@@ -936,5 +965,11 @@ describe('interruptedJobProblems (the import that an orderly stop ended while th
     assert.deepEqual(interruptedJobProblems({ id: 8, status: 'running', message: null }, 8, []), ['the job 8 of the long card: expected it ended failed by the orderly stop that the relaunch met, observed running']);
     assert.deepEqual(interruptedJobProblems({ id: 8, status: 'failed', message: 'ffmpeg exited 1' }, 8, []), ['the job 8 of the long card: expected its message to say it was interrupted, observed "ffmpeg exited 1"']);
     assert.deepEqual(interruptedJobProblems({ id: 8, status: 'failed' }, 8, []), ['the job 8 of the long card: expected its message to say it was interrupted, observed null']);
+  });
+
+  it('names the card the caller says the job was of, the long card when it says none', () => {
+    assert.deepEqual(interruptedJobProblems({ id: 8, status: 'running', message: null }, 8, [], 'big'), ['the job 8 of the big card: expected it ended failed by the orderly stop that the relaunch met, observed running']);
+    assert.deepEqual(interruptedJobProblems(undefined, 8, ['7:fake-big:failed'], 'big'), ['the job 8 of the big card: expected it in the job list, observed ["7:fake-big:failed"]']);
+    assert.deepEqual(interruptedJobProblems({ id: 8, status: 'failed', message: 'interrupted' }, 8, [], 'big'), []);
   });
 });
