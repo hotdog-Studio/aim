@@ -171,7 +171,7 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['windows-desktop', 10, 354], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
+    assert.deepEqual(soon, [['windows-desktop', 10, 384], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -379,7 +379,7 @@ const LANE = [
   ['Windows app: test:ci:lane', "bat 'corepack pnpm test:ci:lane'", 75],
   ['Windows app: preflight:native', "bat 'corepack pnpm preflight:native'", 20],
   ['Windows app: preflight:lane:native', "bat 'corepack pnpm preflight:lane:native'", 30],
-  ['Windows app: hand over', null, 15],
+  ['Windows app: hand over', null, 45],
 ];
 const APP_STAGES = ['version', 'preflight:app', 'build:desktop', 'collect'];
 const TEST_STAGES = ['test:scripts', 'test:ci:lane', 'preflight:native', 'preflight:lane:native'];
@@ -406,7 +406,8 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     }
     // the files are collected early (the record names them) and handed over at the END: the hand-over is the stash alone, so the controller is not asked to take several hundred megabytes while it is still in its analysis
     const handOver = stageText('Windows app: hand over');
-    assert.match(handOver, /timeout\(time: 15, unit: 'MINUTES'\) \{\s+stash name: 'aim-desktop', includes: 'aim-desktop\/\*,aim-desktop-record\.json'\s+\}/);
+    assert.ok(handOver.includes("stageTimeout('Windows app: hand over', 45) {"), 'the hand-over has 45 minutes');
+    assert.ok(handOver.indexOf("stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'\n") > handOver.indexOf('stageTimeout('), 'the stash, inside that bound');
     assert.ok(!handOver.includes('bat '), 'the hand-over runs no command');
     assert.equal(code.split("stash name: 'aim-desktop'").length - 1, 1, 'the one stash of the lane is in the hand-over');
     assert.ok(!stageText('Windows app: collect').includes('stash'), 'collecting does not stash');
@@ -432,14 +433,38 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.match(stageText('Windows app: version back'), /bat 'node scripts\/ci-desktop\.mjs unstamp'/);
   });
 
-  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 354 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
-    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 354)").length - 1, 1);
+  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 384 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
+    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 384)").length - 1, 1);
     assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
-    const bounds = [...desktopText.matchAll(/timeout\(time: (\d+), unit: 'MINUTES'\)/g)].map((m) => Number(m[1]));
+    const bounds = [...desktopText.matchAll(/stageTimeout\('[^']+', (\d+)\)/g)].map((m) => Number(m[1]));
     assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES, 'the lane\'s steps and the clean-up');
-    assert.equal(sumOf(bounds), 339, 'the steps\' own bounds and the clean-up: the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo and the five of the collect are part of it');
-    assert.ok(sumOf(bounds) + 10 + 5 <= 354, 'the steps (339), the ten minutes the node may take to come and some time between stages (354) fit in the lane\'s 354, so a hung step is reported as that step');
-    for (const [name, , minutes] of LANE) assert.match(stageText(name), new RegExp(`timeout\\(time: ${minutes}, unit: 'MINUTES'\\)`), `${name} has its own bound`);
+    assert.equal(sumOf(bounds), 369, 'the steps\' own bounds and the clean-up: the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo, the five of the collect and the hand-over\'s 45 (a stash measured at 0.73 MB/s needs about 15.5 minutes for 680 MB) are part of it');
+    assert.ok(sumOf(bounds) + 10 + 5 <= 384, 'the steps (369), the ten minutes the node may take to come and some time between stages (384) fit in the lane\'s 384, so a hung step is reported as that step');
+    for (const [name, , minutes] of LANE) assert.ok(stageText(name).includes(`stageTimeout('${name}', ${minutes}) {`), `${name} has its own bound, under its own name`);
+  });
+
+  it('puts every stage of the lane under stageTimeout and under no bare timeout, so a stage that runs out of its bound is named in the failure (the lane\'s total names only itself)', () => {
+    assert.ok(!/\btimeout\(/.test(desktopText), 'no stage of the lane has a bound whose expiry is anonymous');
+    const named = [...desktopText.matchAll(/stageTimeout\('([^']+)', \d+\) \{/g)].map((m) => m[1]);
+    assert.deepEqual(named, [...LANE.map(([name]) => name), CLEAN_STAGE], 'one per stage, in the order they run, the clean-up last');
+    const helper = code.slice(at('def stageTimeout('), at('\n}\n', at('def stageTimeout(')) + 2);
+    assert.match(helper, /def stageTimeout\(String name, int minutes, Closure body\) \{\s+def started = System\.currentTimeMillis\(\)\s+try \{\s+timeout\(time: minutes, unit: 'MINUTES'\) \{\s+body\(\)\s+\}\s+\} catch \(e\) \{/);
+    // only an interruption that ran its whole bound is this stage's own expiry: a failed step, the lane's total running out while the stage was still inside its bound, or a user's abort passes on as it was
+    assert.match(helper, /if \(e instanceof org\.jenkinsci\.plugins\.workflow\.steps\.FlowInterruptedException && System\.currentTimeMillis\(\) - started >= minutes \* 60 \* 1000L\) \{\s+error "\$\{name\} did not finish within \$\{minutes\} minutes"\s+\}\s+throw e/);
+  });
+
+  it('logs the hand-over\'s size before the stash and its time and rate after it, so every platform build measures the controller\'s link (the size is the record\'s: the two files, in MB of 1,048,576 bytes)', () => {
+    const handOver = stageText('Windows app: hand over');
+    assert.match(handOver, /new groovy\.json\.JsonSlurperClassic\(\)\.parseText\(readFile\('aim-desktop-record\.json'\)\)/);
+    assert.ok(handOver.includes("readFile('" + RECORD_FILE + "')"), 'the record the collect stage writes');
+    const size = handOver.indexOf('echo "hand over: stashing ${megabytes} MB (${bytes} bytes) of aim-desktop/ and ' + RECORD_FILE + '"');
+    const started = handOver.indexOf('def stashStarted = System.currentTimeMillis()');
+    const stash = handOver.indexOf("stash name: 'aim-desktop'");
+    const rate = handOver.indexOf('echo "hand over: stashed ${megabytes} MB in ${seconds} s (${rate} MB/s)"');
+    assert.ok(size >= 0 && size < started && started < stash && stash < rate, 'the size, the start of the clock, the stash, then the time and the rate');
+    assert.match(handOver, /def milliseconds = Math\.max\(System\.currentTimeMillis\(\) - stashStarted, 1L\)/);
+    assert.match(handOver, /def rate = Math\.round\(bytes \/ 1048576\.0 \/ \(milliseconds \/ 1000\.0\) \* 100\) \/ 100\.0/);
+    assert.match(handOver, /def seconds = Math\.round\(milliseconds \/ 100\.0\) \/ 10\.0/);
   });
 
   it('runs the Windows tests WITHOUT coverage and with two workers (the 2-core agent ran out of 40 minutes with coverage and one worker): the stage calls the root script test:ci:lane, which is vitest run --maxWorkers=2 and nothing more; the controller\'s own gate still runs test:ci', () => {
@@ -493,7 +518,7 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
   it('leaves the desktop clean in a finally whatever happened, and a leftover fails the lane (a failure of the smoke, said in the description)', () => {
     assert.match(desktopText, new RegExp(String.raw`\} finally \{\s+stage\('${CLEAN_STAGE}'\) \{`));
     const clean = stageText(CLEAN_STAGE);
-    assert.match(clean, new RegExp(`timeout\\(time: ${CLEAN_MINUTES}, unit: 'MINUTES'\\)`));
+    assert.ok(clean.includes(`stageTimeout('${CLEAN_STAGE}', ${CLEAN_MINUTES}) {`));
     assert.match(clean, /if \(fileExists\('scripts\/ci-desktop\.mjs'\)\) \{\s+def status = bat\(returnStatus: true, script: 'node scripts\/ci-desktop\.mjs clean'\)/);
     assert.match(clean, /if \(status != 0\) \{\s+leftover = "[^"]*"\s+currentBuild\.description = leftover/);
     assert.match(desktopText, /\} finally \{[\s\S]*\}\s+if \(leftover != null\) \{\s+error leftover\s+\}\s+desktopStashed = true/, 'delivered only when the desktop is clean too');

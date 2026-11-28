@@ -143,6 +143,24 @@ def onAgent(String label, int minutes, Closure body) {
     }
 }
 
+// A stage's own bound inside the lane's: `timeout`, and when THIS bound is what ended the stage, the failure names the stage and its bound ("<stage> did not finish within <n> minutes"). A
+// timeout aborts its body with no word about whose it was, so the lane's failure line (onAgent's) named only the lane's total, which is the wrong bound to look at: it did so for the hand-over of
+// build 37, the stage that ran out of 15. Only an interruption that ran the whole bound is the stage's own: a step that failed, the lane's total running out while the stage was still inside
+// its bound, and a user's abort all pass on as they were. The stage's expiry becomes a failure (`error`) where it was an abort.
+def stageTimeout(String name, int minutes, Closure body) {
+    def started = System.currentTimeMillis()
+    try {
+        timeout(time: minutes, unit: 'MINUTES') {
+            body()
+        }
+    } catch (e) {
+        if (e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException && System.currentTimeMillis() - started >= minutes * 60 * 1000L) {
+            error "${name} did not finish within ${minutes} minutes"
+        }
+        throw e
+    }
+}
+
 // onAgent plus a SHORT bound on getting the node, separate from the bound on the work: the build fails with a line that says the agent did not answer when the stage has not started
 // on it within `answerMinutes` (the agent is offline, or busy with another build, whose stage may itself run for hours: Jenkins shows which under Manage nodes). Core steps only
 // (parallel, waitUntil): a plugin step such as nodesByLabel could not be shown to be installed (the agents' README lists no plugins), and it could only say "offline", not
@@ -329,7 +347,7 @@ node {
 
     // The Windows app lane (design §6.11, D112), run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
     // on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
-    // asked for through onAgentSoon, D95's ten minutes to START there, then 354 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 339, and with the ten minutes to wait for the node and five for the gaps, 339 + 10 + 5 = 354, the lane's total (an install, the tools' downloads, the Windows tests, the app's
+    // asked for through onAgentSoon, D95's ten minutes to START there, then 384 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 369, and with the ten minutes to wait for the node and five for the gaps, 369 + 10 + 5 = 384, the lane's total (an install, the tools' downloads, the Windows tests, the app's
     // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
     // stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the collect of the two files) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
     // what the checkout holds, byte for byte) before the four test stages, because scripts/workspace-packages.test.mjs requires every manifest to carry the root's 1.N.0: no test runs on a stamped
@@ -342,14 +360,14 @@ node {
     def desktopStages = {
         try {
             def commit = scmVars.GIT_COMMIT
-            onAgentSoon('windows-desktop', 10, 354) {
+            onAgentSoon('windows-desktop', 10, 384) {
                 def leftover = null
                 // what the agent's pnpm needs to run unattended; VERSION and the rest of imageEnv are given only to the steps that make the artifacts, never to the tests
                 def laneEnv = ['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
                 try {
                     withEnv(laneEnv) {
                         stage('Windows app: checkout') {
-                            timeout(time: 10, unit: 'MINUTES') {
+                            stageTimeout('Windows app: checkout', 10) {
                                 deleteDir()
                                 def got = checkout scm
                                 if (got.GIT_COMMIT != commit) {
@@ -360,81 +378,95 @@ node {
                             }
                         }
                         stage('Windows app: install') {
-                            timeout(time: 20, unit: 'MINUTES') {
+                            stageTimeout('Windows app: install', 20) {
                                 bat 'corepack pnpm install --frozen-lockfile'
                             }
                         }
                         stage('Windows app: tools:fetch') {
                             // the Windows tools and AIM's own Node: Jenkins may download them
-                            timeout(time: 20, unit: 'MINUTES') {
+                            stageTimeout('Windows app: tools:fetch', 20) {
                                 bat 'corepack pnpm tools:fetch'
                             }
                         }
                         withEnv(["VERSION=${version}"]) {
                             stage('Windows app: version') {
                                 // VERSION is set around this step: the number the Version stage decided, put into every manifest so the web bundle, the app and the artifacts' names carry it
-                                timeout(time: 2, unit: 'MINUTES') {
+                                stageTimeout('Windows app: version', 2) {
                                     bat 'node scripts/ci-desktop.mjs stamp'
                                 }
                             }
                             stage('Windows app: preflight:app') {
                                 // the app's smoke, on the real desktop: it builds the unpacked app itself and may fetch what the packager needs. 45: it takes 2.7 minutes on the development PC, and it passed in 19.7 minutes on this agent in build 26 (2026-11-27)
                                 // (build 16's figures: about 2.5 times slower for sequential work, 8 to 10 times for parallel work), about seven starts of the app and the first fetch of Electron's zip and the builder's programs
-                                timeout(time: 45, unit: 'MINUTES') {
+                                stageTimeout('Windows app: preflight:app', 45) {
                                     bat 'corepack pnpm preflight:app --fetch'
                                 }
                             }
                             stage('Windows app: build:desktop') {
                                 // 60: a 7z payload at -mx=9 and a zip at -mx=7 of about 1.1 GB in 11,000 files take about 6 minutes on the development PC; this agent has two slower cores and a virus scanner that reads every file, and the stage took about 37 minutes on it in build 26 (2026-11-27), with the installer
-                                timeout(time: 60, unit: 'MINUTES') {
+                                stageTimeout('Windows app: build:desktop', 60) {
                                     bat 'corepack pnpm build:desktop --fetch'
                                 }
                             }
                             stage('Windows app: collect') {
                                 // the installer and the zip, alone, into aim-desktop/ with a record of their size and hash (the release's number is VERSION, set around this step); they are stashed by the last stage of the lane
-                                timeout(time: 5, unit: 'MINUTES') {
+                                stageTimeout('Windows app: collect', 5) {
                                     bat 'node scripts/ci-desktop.mjs collect'
                                 }
                             }
                         }
                         stage('Windows app: version back') {
                             // the manifests the stamp wrote go back to what the checkout holds (it fails naming a manifest that still differs): the four test stages below run on the tree's own version, as they always did
-                            timeout(time: 2, unit: 'MINUTES') {
+                            stageTimeout('Windows app: version back', 2) {
                                 bat 'node scripts/ci-desktop.mjs unstamp'
                             }
                         }
                         stage('Windows app: test:scripts') {
                             // 30: it took about 14.5 minutes in build 16 (a mostly sequential stage runs about 2.5 times slower on this agent than on the development PC), and has more tests since
-                            timeout(time: 30, unit: 'MINUTES') {
+                            stageTimeout('Windows app: test:scripts', 30) {
                                 bat 'corepack pnpm test:scripts'
                             }
                         }
                         stage('Windows app: test:ci:lane') {
                             // without coverage (the controller's test:ci feeds SonarQube) and with two workers (the agent has 2 cores): the first full run with coverage and one worker used 40 minutes for 332 of about 388 files
-                            timeout(time: 75, unit: 'MINUTES') {
+                            stageTimeout('Windows app: test:ci:lane', 75) {
                                 bat 'corepack pnpm test:ci:lane'
                             }
                         }
                         stage('Windows app: preflight:native') {
-                            timeout(time: 20, unit: 'MINUTES') {
+                            stageTimeout('Windows app: preflight:native', 20) {
                                 bat 'corepack pnpm preflight:native'
                             }
                         }
                         stage('Windows app: preflight:lane:native') {
-                            timeout(time: 30, unit: 'MINUTES') {
+                            stageTimeout('Windows app: preflight:lane:native', 30) {
                                 bat 'corepack pnpm preflight:lane:native'
                             }
                         }
                         stage('Windows app: hand over') {
                             // the stash alone, LAST: several hundred megabytes go to the controller only when every stage before it passed, and not while the controller may still be in its SonarQube analysis (its memory is shared with that server). What the controller unstashes, checks before the tag and archives after it
-                            timeout(time: 15, unit: 'MINUTES') {
+                            // 45: the controller measured the link from this agent at 0.73 MB/s (a 100 MB stash took 136 s), so the 680 MB of the installer and the zip need about 15.5 minutes, and 15 ran out in build 37.
+                            // The stage says what it hands over (the record's sizes) before the stash and how long it took and at what rate after it, so every platform build measures the link
+                            stageTimeout('Windows app: hand over', 45) {
+                                def handOverRecord = new groovy.json.JsonSlurperClassic().parseText(readFile('aim-desktop-record.json'))
+                                long bytes = 0
+                                for (handOverFile in handOverRecord.files) {
+                                    bytes += handOverFile.bytes as long
+                                }
+                                def megabytes = Math.round(bytes / 1048576.0 * 10) / 10.0
+                                echo "hand over: stashing ${megabytes} MB (${bytes} bytes) of aim-desktop/ and aim-desktop-record.json"
+                                def stashStarted = System.currentTimeMillis()
                                 stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'
+                                def milliseconds = Math.max(System.currentTimeMillis() - stashStarted, 1L)
+                                def seconds = Math.round(milliseconds / 100.0) / 10.0
+                                def rate = Math.round(bytes / 1048576.0 / (milliseconds / 1000.0) * 100) / 100.0
+                                echo "hand over: stashed ${megabytes} MB in ${seconds} s (${rate} MB/s)"
                             }
                         }
                     }
                 } finally {
                     stage('Windows app: leave the desktop clean') {
-                        timeout(time: 5, unit: 'MINUTES') {
+                        stageTimeout('Windows app: leave the desktop clean', 5) {
                             if (fileExists('scripts/ci-desktop.mjs')) {
                                 def status = bat(returnStatus: true, script: 'node scripts/ci-desktop.mjs clean')
                                 if (status == 1) {
