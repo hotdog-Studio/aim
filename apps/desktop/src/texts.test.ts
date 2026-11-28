@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { READY_TIMEOUT_MS, ServerStartError } from './server.ts';
 import { ProofError } from './proof.ts';
-import { CLEAR_FAILED_TEXT, ClearStateError, IMPORT_FOLDER_NOTE, PROOF_FAILED_TEXT, PROOF_NO_ANSWER_TEXT, STARTING_HEADING, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, unexpectedExitText } from './texts.ts';
+import { CLEAR_FAILED_TEXT, ClearStateError, IMPORT_FOLDER_NOTE, PROOF_FAILED_TEXT, PROOF_NO_ANSWER_TEXT, RELAUNCH_FAILED_TEXT, STARTING_HEADING, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, relaunchFailedText, unexpectedExitText } from './texts.ts';
 
 describe('failureText', () => {
   it('names the config folder when another AIM holds it (exit code 3)', () => {
@@ -41,6 +41,18 @@ describe('failureText', () => {
     expect(failureText(new ServerStartError('stopped', 'x'))).toBe('AIM was stopped while it started.');
     expect(failureText(new Error('No free pair of ports between 8000 and 8099: another program holds them.'))).toBe('AIM could not start: No free pair of ports between 8000 and 8099: another program holds them.');
     expect(failureText('plain string')).toBe('AIM could not start: plain string');
+  });
+});
+
+describe('relaunchFailedText (the error box of a launch that waited 90 seconds for an AIM that did not end)', () => {
+  it('says the wait and what to do, and for a window that does not respond the way to end AIM on each system', () => {
+    const windows = relaunchFailedText('win32');
+    const linux = relaunchFailedText('linux');
+    expect(windows).toBe(`${RELAUNCH_FAILED_TEXT} If AIM's window does not respond, end AIM in Task Manager.`);
+    expect(linux).toBe(`${RELAUNCH_FAILED_TEXT} If AIM's window does not respond, end the program aim in your system monitor.`);
+    expect(windows).toContain('90 seconds');
+    expect(linux).not.toContain('Task Manager');
+    expect(windows).not.toContain('system monitor');
   });
 });
 

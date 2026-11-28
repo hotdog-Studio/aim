@@ -1,6 +1,6 @@
 // The ids of the launches a running AIM has been told of: the same launch asks again every 500 ms while it waits, and the window is raised for the first ask only.
 import { describe, expect, it } from 'vitest';
-import { SEEN_LAUNCH_MS, createSeenLaunches } from './seen-launches.ts';
+import { MAX_SEEN_LAUNCHES, SEEN_LAUNCH_MS, createSeenLaunches } from './seen-launches.ts';
 
 const ID = '123e4567-e89b-42d3-a456-426614174000';
 const OTHER = '9b2f0c1e-5d7a-4c11-8f3e-0a1b2c3d4e5f';
@@ -38,6 +38,15 @@ describe('createSeenLaunches', () => {
     seen.first(ID);
     now += 20;
     expect(seen.first(ID)).toBe(true);
+  });
+
+  it('keeps at most MAX_SEEN_LAUNCHES ids at once, the oldest dropped first, however fast they come', () => {
+    const seen = createSeenLaunches(() => 1_000);
+    const idOf = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    for (let n = 0; n < MAX_SEEN_LAUNCHES + 40; n++) expect(seen.first(idOf(n))).toBe(true);
+    expect(seen.size()).toBe(MAX_SEEN_LAUNCHES);
+    expect(seen.first(idOf(MAX_SEEN_LAUNCHES + 39))).toBe(false);
+    expect(seen.first(idOf(0))).toBe(true);
   });
 
   it('does not grow without bound: ids older than the minute are dropped as new ones come', () => {

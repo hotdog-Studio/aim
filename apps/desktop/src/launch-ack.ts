@@ -16,11 +16,12 @@ export const LAUNCH_FIELD = 'aimLaunch';
 /** An ack older than this is a leftover (its launch ended long ago); the running AIM deletes such files when it writes one. */
 export const ACK_STALE_MS = 60_000;
 
-/** A UUID, in the shape `crypto.randomUUID()` makes: nothing else is ever turned into a file name here. */
-const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+/** The shape of a UUID as `crypto.randomUUID()` makes it, written once: nothing else is ever turned into a file name here. */
+const UUID_SHAPE = String.raw`[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}`;
+const UUID = new RegExp(`^${UUID_SHAPE}$`, 'i');
 
 /** What the sweep may delete: an ack, or the half-written one that was never moved into place. */
-const ACK_NAME = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}(?:\.tmp)?$/i;
+const ACK_NAME = new RegExp(String.raw`^${UUID_SHAPE}(?:\.tmp)?$`, 'i');
 
 /** The id a launch carries in the data it passed to `requestSingleInstanceLock`, or undefined when the data holds none that is a UUID (anything else in it is ignored). */
 export function launchIdOf(additionalData: unknown): string | undefined {

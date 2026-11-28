@@ -3,12 +3,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RELAUNCH_POLL_MS, RELAUNCH_WAIT_MS, LAUNCH_ACK_POLL_MS, LAUNCH_ACK_WAIT_MS } from './relaunch.ts';
 import { SEEN_LAUNCH_MS } from './seen-launches.ts';
-import { RELAUNCH_FAILED_TEXT, STARTING_HEADING, STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STILL_CLOSING_TITLE } from './texts.ts';
+import { ACK_WRITE_BOUND_MS } from './shell.ts';
+import { RELAUNCH_FAILED_TEXT, RELAUNCH_UNRESPONSIVE_LINUX, RELAUNCH_UNRESPONSIVE_WINDOWS, STARTING_HEADING, STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STILL_CLOSING_TITLE, relaunchFailedText } from './texts.ts';
 import { flush, harness, running } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
 
 /** The looks of the second wait that bring the bound (counted from the refusal, so the wait for the ack is part of it). */
 const BOUND_LOOKS = Math.ceil((RELAUNCH_WAIT_MS - LAUNCH_ACK_WAIT_MS) / RELAUNCH_POLL_MS);
+/** What the error box says on the harness's platform (Windows). */
+const FAILED_WIN = relaunchFailedText('win32');
 const ID = '123e4567-e89b-42d3-a456-426614174000';
 
 /** A launch refused the lock, whose holder never answers: `ticks` looks of the ack wait have passed (all of them by default), so the shell is waiting for the lock. */
@@ -105,8 +108,23 @@ describe('a launch whose lock is held by an AIM that does not answer (one that i
     const { h } = await waiting({ launchWait: true });
     h.setLock(true);
     await h.tick(RELAUNCH_POLL_MS);
-    const gained = h.waits.find((event) => (event as { kind: string }).kind === 'gained') as { waitedMs: number };
-    expect(gained.waitedMs).toBeGreaterThanOrEqual(LAUNCH_ACK_WAIT_MS);
+    const gained = h.waits.find((event) => event.kind === 'gained');
+    expect(gained).toMatchObject({ kind: 'gained' });
+    expect(gained?.kind === 'gained' ? gained.waitedMs : 0).toBeGreaterThanOrEqual(LAUNCH_ACK_WAIT_MS);
+  });
+
+  it('waits for an AIM that is stopping in order (it wrote no ack), and starts as a first launch when that AIM has exited, long after the box was shown', async () => {
+    const { h, started } = await waiting({ launchWait: true });
+    await waitLooks(h, 40);
+    expect(h.deps.stillClosingBox).toHaveBeenCalledTimes(1);
+    expect(h.startServer).not.toHaveBeenCalled();
+    h.setLock(true);
+    await h.tick(RELAUNCH_POLL_MS);
+    await flush();
+    h.server.up();
+    await started;
+    expect(h.shell.state()).toBe('running');
+    expect(h.events.slice(0, 3)).toEqual(['box', 'boxClosed', 'createWindow']);
   });
 
   it('ends quietly when the running AIM acknowledges late, after the box was shown: the box closes, the ack file goes, nothing starts, and smoke mode says so', async () => {
@@ -163,8 +181,8 @@ describe('a launch whose lock is held by an AIM that does not answer (one that i
     h.setLock(false);
     await waitLooks(h, BOUND_LOOKS);
     await started;
-    expect(h.showError).toHaveBeenCalledWith(RELAUNCH_FAILED_TEXT);
-    expect(h.events).toEqual(['box', 'boxClosed', `error:${RELAUNCH_FAILED_TEXT}`, 'exit:1']);
+    expect(h.showError).toHaveBeenCalledWith(FAILED_WIN);
+    expect(h.events).toEqual(['box', 'boxClosed', `error:${FAILED_WIN}`, 'exit:1']);
     expect(h.quits()).toBe(0);
     expect(h.startServer).not.toHaveBeenCalled();
     expect(h.shell.state()).toBe('ended');
@@ -172,12 +190,65 @@ describe('a launch whose lock is held by an AIM that does not answer (one that i
     expect(h.deps.removeAck).toHaveBeenCalled();
   });
 
-  it('still ends with exit 1 when the error box cannot be shown, and when the exit throws', async () => {
-    const { h, started } = await waiting({ showErrorThrows: true, exitThrows: true });
+  it('still asks for exit 1 when the error box cannot be shown', async () => {
+    const { h, started } = await waiting({ showErrorThrows: true });
     await waitLooks(h, BOUND_LOOKS);
     await started;
-    expect(h.events.at(-1)).toBe('exit:1');
+    expect(h.deps.exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(h.shell.state()).toBe('ended');
+  });
+
+  it('does not fail when the exit itself throws: it was asked for once, with 1, and the shell has ended', async () => {
+    const { h, started } = await waiting({ exitThrows: true });
+    await waitLooks(h, BOUND_LOOKS);
+    await expect(started).resolves.toBeUndefined();
+    expect(h.deps.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(h.quits()).toBe(0);
+    expect(h.shell.state()).toBe('ended');
+  });
+
+  it('shows no error box when Cancel landed in the same turn as the bound (the click is the answer), and exits with nothing', async () => {
+    const { h, started } = await waiting();
+    await waitLooks(h, BOUND_LOOKS - 1);
+    h.advanceMonotonic(RELAUNCH_POLL_MS);
+    h.sleeps.shift()?.end();
+    h.clickCancel();
+    await started;
+    await flush();
+    expect(h.showError).not.toHaveBeenCalled();
+    expect(h.deps.exit).not.toHaveBeenCalled();
+    expect(h.quits()).toBe(1);
+    expect(h.shell.state()).toBe('ended');
+  });
+
+  it('does not start when Cancel landed in the same turn as a lock that was taken: the click wins, and nothing is left running', async () => {
+    const { h, started } = await waiting({ launchWait: true });
+    h.setLock(true);
+    h.advanceMonotonic(RELAUNCH_POLL_MS);
+    h.sleeps.shift()?.end();
+    h.clickCancel();
+    await started;
+    await flush();
+    expect(h.startServer).not.toHaveBeenCalled();
+    expect(h.deps.createWindow).not.toHaveBeenCalled();
+    expect(h.quits()).toBe(1);
+    expect(h.shell.state()).toBe('ended');
+  });
+
+  it('says on Linux the sentence for a program that does not respond (the system monitor, the program aim)', async () => {
+    const { h, started } = await waiting({ platform: 'linux' });
+    await waitLooks(h, BOUND_LOOKS);
+    await started;
+    expect(h.showError).toHaveBeenCalledWith(relaunchFailedText('linux'));
+    expect(h.showError.mock.calls[0]?.[0]).toContain(RELAUNCH_UNRESPONSIVE_LINUX);
+    expect(h.showError.mock.calls[0]?.[0]).not.toContain('Task Manager');
+  });
+
+  it('says on Windows the sentence for a program that does not respond (Task Manager)', async () => {
+    const { h, started } = await waiting();
+    await waitLooks(h, BOUND_LOOKS);
+    await started;
+    expect(h.showError.mock.calls[0]?.[0]).toContain(RELAUNCH_UNRESPONSIVE_WINDOWS);
   });
 
   it('is ended by a stop (a signal, the system) during the wait: the box closes, the app quits, the lock is asked no more', async () => {
@@ -268,9 +339,9 @@ describe('a hidden start (the sign-in entry) that finds the lock held by an AIM 
     await waitLooks(h, BOUND_LOOKS);
     await started;
     // A start that fails says so, hidden or not: only the waiting box is left out.
-    expect(h.showError).toHaveBeenCalledWith(RELAUNCH_FAILED_TEXT);
+    expect(h.showError).toHaveBeenCalledWith(FAILED_WIN);
     expect(h.deps.stillClosingBox).not.toHaveBeenCalled();
-    expect(h.events).toEqual([`error:${RELAUNCH_FAILED_TEXT}`, 'exit:1']);
+    expect(h.events).toEqual([`error:${FAILED_WIN}`, 'exit:1']);
   });
 });
 
@@ -284,7 +355,7 @@ describe('the running AIM, told of a launch', () => {
     expect(h.deps.writeAck).toHaveBeenCalledWith(ID);
   });
 
-  it('does not show its window until the ack is written, however long that takes', async () => {
+  it('does not show its window until the ack is written, and goes on without it once the write has had its bound, saying so in the log', async () => {
     const h = await running();
     h.events.length = 0;
     const gate = Promise.withResolvers<void>();
@@ -292,9 +363,45 @@ describe('the running AIM, told of a launch', () => {
     h.shell.secondInstance([], { aimLaunch: ID });
     await flush();
     expect(h.window.reveal).not.toHaveBeenCalled();
+    expect(h.sleeps.map((pause) => pause.ms)).toContain(ACK_WRITE_BOUND_MS);
+    h.sleeps.find((pause) => pause.ms === ACK_WRITE_BOUND_MS)?.end();
+    await flush();
+    expect(h.window.reveal).toHaveBeenCalledTimes(1);
+    expect(h.log).toHaveBeenCalledTimes(1);
     gate.resolve();
     await flush();
     expect(h.window.reveal).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows its window as soon as the write has settled, without waiting for the bound', async () => {
+    const h = await running();
+    h.shell.secondInstance([], { aimLaunch: ID });
+    await flush();
+    expect(h.window.reveal).toHaveBeenCalledTimes(1);
+    expect(h.log).not.toHaveBeenCalled();
+  });
+
+  it('writes no ack while it is stopping in order, and still raises its window once for the launch (it can be relaunched while it ends)', async () => {
+    const h = await running();
+    h.shell.requestStop();
+    expect(h.shell.state()).toBe('stopping');
+    h.events.length = 0;
+    h.shell.secondInstance([], { aimLaunch: ID });
+    h.shell.secondInstance([], { aimLaunch: ID });
+    await flush();
+    expect(h.deps.writeAck).not.toHaveBeenCalled();
+    expect(h.window.reveal).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes no ack once it has ended either', async () => {
+    const h = await running();
+    h.shell.requestStop();
+    h.server.exit(0);
+    await flush();
+    expect(h.shell.state()).toBe('ended');
+    h.shell.secondInstance([], { aimLaunch: ID });
+    await flush();
+    expect(h.deps.writeAck).not.toHaveBeenCalled();
   });
 
   it('raises its window only the first time it is told of a launch: the same id again rewrites the ack and does nothing else', async () => {
@@ -306,8 +413,8 @@ describe('the running AIM, told of a launch', () => {
     h.shell.secondInstance([], { aimLaunch: ID });
     await flush();
     expect(h.window.reveal).toHaveBeenCalledTimes(1);
-    expect(h.deps.writeAck).toHaveBeenCalledTimes(3);
-    expect(h.events).toEqual([`ack:${ID}`, 'reveal', `ack:${ID}`, `ack:${ID}`]);
+    expect(h.deps.writeAck).toHaveBeenCalledTimes(2);
+    expect(h.events).toEqual([`ack:${ID}`, 'reveal', `ack:${ID}`]);
   });
 
   it('raises it for each different launch', async () => {
@@ -318,7 +425,7 @@ describe('the running AIM, told of a launch', () => {
     expect(h.window.reveal).toHaveBeenCalledTimes(2);
   });
 
-  it('counts a repeat that arrives while the first ack is still being written as a repeat, and writes the acks one after the other', async () => {
+  it('coalesces the writes of one launch: a repeat that arrives while its ack is still being written starts no second write, and the window is raised once', async () => {
     const h = await running();
     const gate = Promise.withResolvers<void>();
     vi.mocked(h.deps.writeAck).mockImplementationOnce(() => gate.promise);
@@ -328,8 +435,23 @@ describe('the running AIM, told of a launch', () => {
     expect(h.deps.writeAck).toHaveBeenCalledTimes(1);
     gate.resolve();
     await flush();
-    expect(h.deps.writeAck).toHaveBeenCalledTimes(2);
+    expect(h.deps.writeAck).toHaveBeenCalledTimes(1);
     expect(h.window.reveal).toHaveBeenCalledTimes(1);
+    h.shell.secondInstance([], { aimLaunch: ID });
+    await flush();
+    expect(h.deps.writeAck).toHaveBeenCalledTimes(2);
+  });
+
+  it('a log that throws cannot stall the writes or the windows of the launches after it', async () => {
+    const h = await running({ writeAckFails: true });
+    h.log.mockImplementation(() => {
+      throw new Error('the log is gone');
+    });
+    h.shell.secondInstance([], { aimLaunch: ID });
+    await flush();
+    h.shell.secondInstance([], { aimLaunch: '9b2f0c1e-5d7a-4c11-8f3e-0a1b2c3d4e5f' });
+    await flush();
+    expect(h.window.reveal).toHaveBeenCalledTimes(2);
   });
 
   it('forgets a launch id after a minute (the clock that cannot go back), so the same id raises the window again', async () => {
@@ -346,14 +468,14 @@ describe('the running AIM, told of a launch', () => {
     expect(h.window.reveal).toHaveBeenCalledTimes(2);
   });
 
-  it('writes the ack again for a repeated quit request and does not stop a second time', async () => {
+  it('acknowledges a quit request while it is running, and a repeat of it (now stopping) writes no second ack and does not stop a second time', async () => {
     const h = await running();
     h.shell.secondInstance(['AIM.exe', '--quit'], { aimLaunch: ID });
     await flush();
     expect(h.shell.state()).toBe('stopping');
     h.shell.secondInstance(['AIM.exe', '--quit'], { aimLaunch: ID });
     await flush();
-    expect(h.deps.writeAck).toHaveBeenCalledTimes(2);
+    expect(h.deps.writeAck).toHaveBeenCalledTimes(1);
     expect(h.server.stop).toHaveBeenCalledTimes(1);
   });
 
@@ -408,6 +530,10 @@ describe('the words the box and the error box say', () => {
     expect(STILL_CLOSING_DETAIL).toBe('A previous AIM is still ending. This one starts as soon as it has.');
     expect(STILL_CLOSING_CANCEL).toBe('Cancel');
     expect(RELAUNCH_FAILED_TEXT).toBe('AIM could not start: a previous AIM did not finish closing within 90 seconds. Wait a moment, then start AIM again.');
+    expect(RELAUNCH_UNRESPONSIVE_WINDOWS).toBe("If AIM's window does not respond, end AIM in Task Manager.");
+    expect(RELAUNCH_UNRESPONSIVE_LINUX).toBe("If AIM's window does not respond, end the program aim in your system monitor.");
+    expect(relaunchFailedText('win32')).toBe(`${RELAUNCH_FAILED_TEXT} ${RELAUNCH_UNRESPONSIVE_WINDOWS}`);
+    expect(relaunchFailedText('linux')).toBe(`${RELAUNCH_FAILED_TEXT} ${RELAUNCH_UNRESPONSIVE_LINUX}`);
   });
 
   it('say the bound the wait keeps', () => {

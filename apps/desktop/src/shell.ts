@@ -45,7 +45,7 @@ import { createSeenLaunches } from './seen-launches.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
-import { ClearStateError, FAILED_HEADING, PREVIOUS_RUN_DETAIL, RELAUNCH_FAILED_TEXT, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, portTakenText, unexpectedExitText } from './texts.ts';
+import { ClearStateError, FAILED_HEADING, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, portTakenText, relaunchFailedText, unexpectedExitText } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
 import { createWebTrust } from './web-trust.ts';
 import { waitForWorkerLock } from './worker-lock.ts';
@@ -60,6 +60,9 @@ export const OTHER_DEVICES_PATH = '/settings#other-devices';
 
 /** A stop, and the app's quit, wait this long for an off that is being written again, no longer (design 6.7): a disk that never answers must not keep AIM from stopping. */
 export const OFF_WRITE_WAIT_MS = 2000;
+
+/** The ack of a launch may hold the window back this long, no longer: a write that cannot finish (a stalled disk) is logged and the window is shown without it. */
+export const ACK_WRITE_BOUND_MS = 1000;
 
 /** After a leftover AIM was ended, the shell waits at most this long for its port to be free before it says the port is taken. */
 export const PORT_FREE_WAIT_MS = 10_000;
@@ -101,9 +104,10 @@ export function createShell(deps: ShellDeps): Shell {
   let previousRunWait: AbortController | undefined;
   /** A launch that was refused the lock and is waiting (for the ack, then for the holder to end): the controller of the wait and the one of its box. A stop or Cancel aborts both (`finish`). */
   let refusal: { wait: AbortController; box: AbortController } | undefined;
-  /** The launches this AIM has been told of in the last minute, and the acks being written (one after the other): the window is raised for the first ask of a launch only. */
+  /** The launches this AIM has been told of in the last minute: the window is raised for the first ask of a launch only. */
   const seenLaunches = createSeenLaunches(() => deps.monotonic());
-  let ackWrites: Promise<void> = Promise.resolve();
+  /** The ack writes that have not settled, by launch id: an ask for an id whose ack is being written starts no second write. */
+  const ackWrites = new Map<string, Promise<void>>();
   /** The start whose proof got no answer at all (the web was going): if its supervisor then ends with "already running", that is the wait for the previous run too (`onExited`). */
   let proofLostIn: number | undefined;
   /** The saved pair that `choosePorts` stepped around in this start (something held it, perhaps the old run's web, still ending): saved again when the wait for the previous run is over. */
@@ -733,9 +737,10 @@ export function createShell(deps: ShellDeps): Shell {
       finish();
       return false;
     }
-    if (outcome.kind === 'gave-up') {
+    // A stop or Cancel that landed in the same turn as the bound is the answer: no error box after it.
+    if (outcome.kind === 'gave-up' && state === 'idle') {
       sayLaunchWait(outcome);
-      attempt(() => deps.showError(RELAUNCH_FAILED_TEXT));
+      attempt(() => deps.showError(relaunchFailedText(deps.platform)));
       finish(1);
     }
     return false;
@@ -772,7 +777,8 @@ export function createShell(deps: ShellDeps): Shell {
   async function start(): Promise<void> {
     if (state !== 'idle' || refusal !== undefined) return;
     // A second launch: the first one shows its window (`secondInstance`), and this one starts nothing, reads nothing and writes nothing. A refusal is also what an AIM that is still ending
-    // gives (killed or crashed: Windows ends a process asynchronously and keeps its files open last); the ack tells the two apart (`afterRefusal`).
+    // gives (killed or crashed: Windows ends a process asynchronously and keeps its files open last); the ack tells the two apart (`afterRefusal`). On Linux, as far as we know, Chromium's POSIX
+    // single-instance code clears a lock whose process is gone by itself, so this path is mostly Windows': nothing here depends on the platform, and no run of it on Linux exists yet.
     if (!deps.requestLock() && !(await afterRefusal())) return;
     setState('starting');
     try {
@@ -791,25 +797,55 @@ export function createShell(deps: ShellDeps): Shell {
     }
   }
 
+  /** What another launch asks of this AIM: with `--quit` the orderly stop, with `--hidden` nothing, otherwise the window shown. */
+  function onSecondLaunch(argv: readonly string[]): void {
+    if (isQuitRequest(argv)) requestStop();
+    else if (!isHiddenStart(argv)) visibility.reveal();
+  }
+
+  /** Writes the ack of launch `id`. Never rejects (a failing write, or a log that throws, changes nothing else); an ack being written for the id already is that write. */
+  function writeAckFor(id: string): Promise<void> {
+    const pending = ackWrites.get(id);
+    if (pending !== undefined) return pending;
+    const write = Promise.resolve()
+      .then(() => deps.writeAck(id))
+      .catch((error: unknown) => attempt(() => deps.log(error)))
+      .finally(() => ackWrites.delete(id));
+    ackWrites.set(id, write);
+    return write;
+  }
+
+  /** Waits until `write` has settled, or `ACK_WRITE_BOUND_MS` have passed (then it says so in the log): the window is not held back for ever by an ack that cannot be written. */
+  async function settledOrBound(write: Promise<void>): Promise<void> {
+    const timer = new AbortController();
+    const bound = deps.clock.sleep(ACK_WRITE_BOUND_MS, timer.signal).then(
+      () => true,
+      () => false,
+    );
+    const late = await Promise.race([write.then(() => false), bound]);
+    timer.abort();
+    if (late) attempt(() => deps.log(new Error(`the ack of a launch was not written within ${ACK_WRITE_BOUND_MS} ms; the window is shown without waiting for it`)));
+  }
+
+  /**
+   * Another launch told this AIM its id. The ack comes first, before anything is shown or stopped: it is this AIM's word that it was told. An AIM that is stopping in order, or has ended, writes none:
+   * it is not the AIM that will run, so the launch must wait for it to end, and then start (a relaunch while an AIM ends). A launch that waits asks again every 500 ms with the same id: only
+   * the first ask is acted on, the rest rewrite the ack.
+   */
+  async function toldOfLaunch(id: string, argv: readonly string[]): Promise<void> {
+    const first = seenLaunches.first(id);
+    const writing = state === 'stopping' || state === 'ended' ? undefined : writeAckFor(id);
+    if (!first) return;
+    if (writing !== undefined) await settledOrBound(writing);
+    onSecondLaunch(argv);
+  }
+
   return {
     start,
     secondInstance: (argv = [], additionalData) => {
-      const handle = (): void => {
-        if (isQuitRequest(argv)) requestStop();
-        else if (!isHiddenStart(argv)) visibility.reveal();
-      };
       const id = launchIdOf(additionalData);
-      if (id === undefined) {
-        handle();
-        return;
-      }
-      // The launch's ack comes first, before anything is shown or stopped: that is the running AIM's word that it was told. An ack that cannot be written is logged and changes nothing else.
-      // A launch that waits asks again every 500 ms with the same id: only the first ask is acted on, the rest rewrite the ack (one write after the other).
-      const first = seenLaunches.first(id);
-      ackWrites = ackWrites.then(() => new Promise<void>((resolve) => resolve(deps.writeAck(id))).catch(deps.log));
-      void ackWrites.then(() => {
-        if (first) handle();
-      });
+      if (id === undefined) onSecondLaunch(argv);
+      else void toldOfLaunch(id, argv);
     },
     requestStop,
     mayQuit: () => {

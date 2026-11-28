@@ -4,6 +4,9 @@
 /** How long a launch id is remembered, counted from the first time it was seen. */
 export const SEEN_LAUNCH_MS = 60_000;
 
+/** How many ids are remembered at most: when more come within the minute the oldest are dropped first (a flood of ids cannot make the memory grow). */
+export const MAX_SEEN_LAUNCHES = 256;
+
 export interface SeenLaunches {
   /** True the first time `id` is seen (and again once a minute has passed since); false for every ask after it. */
   first: (id: string) => boolean;
@@ -25,6 +28,11 @@ export function createSeenLaunches(now: () => number): SeenLaunches {
       forgetOld();
       if (seen.has(id)) return false;
       seen.set(id, now());
+      // A map keeps its keys in the order they were added, so the first key is the oldest.
+      for (const oldest of seen.keys()) {
+        if (seen.size <= MAX_SEEN_LAUNCHES) break;
+        seen.delete(oldest);
+      }
       return true;
     },
     size: () => seen.size,

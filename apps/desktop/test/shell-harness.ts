@@ -5,6 +5,7 @@ import type { AutostartControl } from '../src/autostart.ts';
 import { desktopPaths } from '../src/paths.ts';
 import type { DesktopPlatform } from '../src/paths.ts';
 import { expectedProof } from '../src/proof.ts';
+import type { LaunchWaitEvent } from '../src/relaunch.ts';
 import type { ProofAnswer } from '../src/proof.ts';
 import { DEFAULT_SETTINGS } from '../src/settings.ts';
 import type { DesktopSettings } from '../src/settings.ts';
@@ -142,7 +143,7 @@ export function harness(options: Options = {}) {
   /** The boxes "AIM is still closing" that are open, and the means to click Cancel on one. */
   const boxes: Array<() => void> = [];
   /** What smoke mode was told of a refused launch. */
-  const waits: unknown[] = [];
+  const waits: LaunchWaitEvent[] = [];
   const window = {
     showStatus: vi.fn((heading: string) => events.push(`status:${heading}`)),
     showFailure: vi.fn<ShellWindow['showFailure']>(() => events.push('failure')),
@@ -281,7 +282,7 @@ export function harness(options: Options = {}) {
       events.push(`exit:${code}`);
       if (options.exitThrows === true) throw new Error('cannot exit');
     }),
-    ...(options.launchWait === true ? { launchWait: vi.fn((event: unknown) => void waits.push(event)) } : {}),
+    ...(options.launchWait === true ? { launchWait: vi.fn((event: LaunchWaitEvent) => void waits.push(event)) } : {}),
     quit: vi.fn(() => {
       events.push('quit');
       if (options.quitThrows === true) throw new Error('cannot quit');

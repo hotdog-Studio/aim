@@ -1,5 +1,7 @@
 // What a launch that was refused the single-instance lock does next. It first looks for the running AIM's ack (`launch-ack.ts`): found, a running AIM was told and this launch ends.
-// Not found within `LAUNCH_ACK_WAIT_MS`, the holder cannot answer: an AIM that is still ending (killed or crashed; Windows ends a process asynchronously and keeps its files open last).
+// Not found within `LAUNCH_ACK_WAIT_MS`, the holder cannot answer: an AIM that is still ending (killed or crashed; Windows ends a process asynchronously and keeps its files open last, which is
+// the case measured on the Windows agent). On Linux the case is probably rarer: as far as we know Chromium's POSIX single-instance code clears a lock whose process is gone by itself, so this path
+// is mostly Windows'; no run of it on Linux exists yet, and nothing here depends on the platform.
 // Then the launch asks for the lock again every `RELAUNCH_POLL_MS` until it is taken or `RELAUNCH_WAIT_MS` have passed since the refusal. Plain logic: the clock, the ack and the lock
 // come in as parameters, and nothing here loads Electron.
 

@@ -1,5 +1,6 @@
 // The words the shell says to the user: the headings of its own pages, why a start did not work, and the sentence about the import folder.
 // Plain logic. Everything here is shown as TEXT (the pages set `textContent`), never as markup.
+import type { DesktopPlatform } from './paths.ts';
 import { ProofError } from './proof.ts';
 import { READY_TIMEOUT_MS, ServerStartError } from './server.ts';
 import { SettingsReadError } from './settings.ts';
@@ -18,13 +19,21 @@ export const UNEXPECTED_EXIT_HEADING = 'AIM has stopped';
 
 /**
  * A launch that was refused the single-instance lock and got no word from a running AIM: the holder is an AIM that is still ending. The box says so and offers one button;
- * the launch starts by itself when the lock is free. After 90 seconds it says `RELAUNCH_FAILED_TEXT` (a message box) and ends with exit 1.
+ * the launch starts by itself when the lock is free. After 90 seconds it says `relaunchFailedText` (a message box) and ends with exit 1.
  */
 export const STILL_CLOSING_TITLE = 'AIM';
 export const STILL_CLOSING_MESSAGE = 'AIM is still closing';
 export const STILL_CLOSING_DETAIL = 'A previous AIM is still ending. This one starts as soon as it has.';
 export const STILL_CLOSING_CANCEL = 'Cancel';
 export const RELAUNCH_FAILED_TEXT = 'AIM could not start: a previous AIM did not finish closing within 90 seconds. Wait a moment, then start AIM again.';
+/** What to do when the AIM that did not end is hung, as the system names it (the error box adds it after `RELAUNCH_FAILED_TEXT`). */
+export const RELAUNCH_UNRESPONSIVE_WINDOWS = "If AIM's window does not respond, end AIM in Task Manager.";
+export const RELAUNCH_UNRESPONSIVE_LINUX = "If AIM's window does not respond, end the program aim in your system monitor.";
+
+/** The error box of a launch that waited the 90 seconds for an AIM that did not end, with the sentence for a window that does not respond on `platform`. */
+export function relaunchFailedText(platform: DesktopPlatform): string {
+  return `${RELAUNCH_FAILED_TEXT} ${platform === 'win32' ? RELAUNCH_UNRESPONSIVE_WINDOWS : RELAUNCH_UNRESPONSIVE_LINUX}`;
+}
 
 /** The sentence for Settings when the default import folder was kept out of OneDrive (D119). It is plain on purpose: the docs task quotes it. */
 export const IMPORT_FOLDER_NOTE =
