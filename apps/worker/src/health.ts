@@ -53,6 +53,8 @@ export interface HealthMonitorDeps {
   notUnpacked?: () => ReadonlySet<string>;
   /** What the worker knows about the fetch command (`tool-needs.ts` `ToolFetch`: its architecture, and whether it runs from a checkout that has the command). Default none: no row says to fetch. */
   toolFetch?: ToolFetch;
+  /** Where a failed part of a check is said (the worker's log line). Default `console.warn`. */
+  log?: (line: string) => void;
   /** Called after a check whose view differs from the one before it. */
   onChange?: (view: HealthView) => void;
 }
@@ -161,6 +163,8 @@ export class HealthMonitor {
   private dailyAt: number | undefined;
   private last: Checked = { immich: {}, roots: {}, tools: [] };
   private shown: string;
+  /** What each part of a check last failed with and said so (part → message): the same failure repeating is not said again; a success clears it. */
+  private readonly failed = new Map<string, string>();
   private inFlight: Promise<void> | undefined;
   /** The one extra check queued behind `inFlight` (see `check()`). */
   private rerun: Promise<void> | undefined;
@@ -248,7 +252,11 @@ export class HealthMonitor {
   private async runCheck(): Promise<void> {
     this.runDaily();
     try {
-      const enabled = this.deps.settings().exporters.filter((e) => e.enabled);
+      const enabled = this.enabledExporters();
+      if (enabled === undefined) {
+        this.announce();
+        return;
+      }
       const ofType = (type: string): ExporterInstance[] => enabled.filter((e) => e.type === type);
       // The tools report is file-system lookups only, so it is taken at once and is in `view()` as soon as it is ready, not after an
       // Immich test that may take 15 s; the state frame still goes out once, when the check ends.
@@ -262,10 +270,35 @@ export class HealthMonitor {
       ]);
       this.last = { immich: byId(immich), roots: byId(roots), tools: await tools };
       this.forgetAlerts();
-    } catch {
-      // Unreadable settings keep the last result.
+    } catch (e) {
+      // A check that fails keeps the last result.
+      this.fail('check', 'health check failed', e);
     }
     this.announce();
+  }
+
+  /** The enabled exporter instances of the stored settings; none (and the reason said once) when they cannot be read, so the last result stands. */
+  private enabledExporters(): ExporterInstance[] | undefined {
+    try {
+      const enabled = this.deps.settings().exporters.filter((e) => e.enabled);
+      this.failed.delete('settings');
+      return enabled;
+    } catch (e) {
+      this.fail('settings', 'health check: the settings could not be read', e);
+      return undefined;
+    }
+  }
+
+  /** Says `what` and the error's message in the log, unless `part` last failed with that same message. */
+  private fail(part: string, what: string, error: unknown): void {
+    const message = messageOf(error);
+    if (this.failed.get(part) === message) return;
+    this.failed.set(part, message);
+    try {
+      (this.deps.log ?? console.warn)(`${what}: ${message}`);
+    } catch {
+      // A broken log must not stop the checks.
+    }
   }
 
   /** Drops the alert times of instances this check had no root for: deleted, disabled or broken. */
@@ -278,11 +311,14 @@ export class HealthMonitor {
     }
   }
 
-  /** The tools report for the stored settings (the lookups are file-system reads); the last one stands when it cannot be made. */
+  /** The tools report for the stored settings (the lookups are file-system reads); the last one stands when it cannot be made, and the reason is logged once. */
   private async checkTools(): Promise<HealthView['tools']> {
     try {
-      return await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(this.deps.env ?? process.env, this.platform)))(), this.deps.toolFetch, isDesktop(this.deps.env ?? process.env));
-    } catch {
+      const report = await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(this.deps.env ?? process.env, this.platform)))(), this.deps.toolFetch, isDesktop(this.deps.env ?? process.env));
+      this.failed.delete('tools');
+      return report;
+    } catch (e) {
+      this.fail('tools', 'health check: the tools report failed', e);
       return this.last.tools;
     }
   }

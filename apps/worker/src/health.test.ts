@@ -239,6 +239,84 @@ describe('HealthMonitor', () => {
       expect(m.view().tools).toEqual(before);
     });
 
+    it('has no tools in the view for as long as the first report\'s lookups run (a state asked then holds an empty list), and the whole report once they end', async () => {
+      const gate = Promise.withResolvers<void>();
+      const m = monitorWith([], {
+        resolveTool: async (name) => {
+          await gate.promise;
+          return { name, path: `/opt/${name}`, via: 'path', runnable: true };
+        },
+      });
+      m.start();
+      await delay(20);
+      expect(m.view().tools).toEqual([]);
+      gate.resolve();
+      await vi.waitFor(() => expect(m.view().tools.length).toBeGreaterThan(10));
+    });
+
+    it('logs a tools report that fails, once per distinct message, and keeps the last report standing', async () => {
+      foundTools = { ffmpeg: '/usr/bin/ffmpeg' };
+      let failure: string | undefined;
+      const lines: string[] = [];
+      const m = monitorWith([], {
+        log: (line) => lines.push(line),
+        resolveTool: async (name) => {
+          if (failure !== undefined) throw new Error(failure);
+          return name in foundTools ? { name, path: foundTools[name]!, via: 'path', runnable: true } : undefined;
+        },
+      });
+      await m.check();
+      const before = m.view().tools;
+      expect(lines).toEqual([]);
+      failure = 'disk gone';
+      await m.check();
+      await m.check();
+      await m.check();
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('tools report');
+      expect(lines[0]).toContain('disk gone');
+      expect(m.view().tools).toEqual(before);
+      failure = 'access denied';
+      await m.check();
+      await m.check();
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toContain('access denied');
+      // A report that works again clears the memory: the same failure after it is news again.
+      failure = undefined;
+      await m.check();
+      failure = 'access denied';
+      await m.check();
+      expect(lines).toHaveLength(3);
+      expect(lines[2]).toContain('access denied');
+    });
+
+    it('logs a settings read that fails in a check, once per distinct message, and keeps the last result', async () => {
+      foundTools = { ffmpeg: '/usr/bin/ffmpeg' };
+      const lines: string[] = [];
+      const good = AppSettingsSchema.parse({ exporters: [] });
+      let unreadable: string | undefined;
+      const m = monitorWith([], {
+        log: (line) => lines.push(line),
+        settings: () => {
+          if (unreadable !== undefined) throw new Error(unreadable);
+          return good;
+        },
+      });
+      await m.check();
+      const before = m.view().tools;
+      expect(before.length).toBeGreaterThan(0);
+      unreadable = 'settings not ready';
+      await m.check();
+      await m.check();
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('settings');
+      expect(lines[0]).toContain('settings not ready');
+      expect(m.view().tools).toEqual(before);
+      unreadable = undefined;
+      await m.check();
+      expect(lines).toHaveLength(1);
+    });
+
     it.each(['win32', 'linux'] as const)('offers the fetch on %s only when the monitor was told the worker runs from a checkout with the command, and says so for no one else', async (platform) => {
       settings = AppSettingsSchema.parse({});
       const fetchables = async (toolFetch?: { arch: string; checkout: boolean }): Promise<string[]> => {

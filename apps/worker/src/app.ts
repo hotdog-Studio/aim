@@ -548,6 +548,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       platform: opts.platform,
       toolFetch: opts.toolFetch,
       resolveTool: toolLookup,
+      log,
       repairs: () => settings.repairs(),
       // The job log's 90 days are kept daily as well as at start-up (GC8).
       daily: () => {
