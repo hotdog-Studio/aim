@@ -842,10 +842,11 @@ export function createShell(deps: ShellDeps): Shell {
 
   return {
     start,
-    secondInstance: (argv = [], additionalData) => {
+    secondInstance: (argv, additionalData) => {
+      const args = argv ?? [];
       const id = launchIdOf(additionalData);
-      if (id === undefined) onSecondLaunch(argv);
-      else void toldOfLaunch(id, argv);
+      if (id === undefined) onSecondLaunch(args);
+      else void toldOfLaunch(id, args);
     },
     requestStop,
     mayQuit: () => {

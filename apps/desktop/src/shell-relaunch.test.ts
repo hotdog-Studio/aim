@@ -355,6 +355,14 @@ describe('the running AIM, told of a launch', () => {
     expect(h.deps.writeAck).toHaveBeenCalledWith(ID);
   });
 
+  it('treats arguments Electron did not give as none: the ack and the window as for a launch with an empty list', async () => {
+    const h = await running();
+    h.events.length = 0;
+    h.shell.secondInstance(undefined, { aimLaunch: ID });
+    await flush();
+    expect(h.events).toEqual([`ack:${ID}`, 'reveal']);
+  });
+
   it('does not show its window until the ack is written, and goes on without it once the write has had its bound, saying so in the log', async () => {
     const h = await running();
     h.events.length = 0;
