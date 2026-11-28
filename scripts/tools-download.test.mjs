@@ -147,6 +147,34 @@ describe('downloadFile', () => {
     assert.equal(existsSync(dest()), false, 'a download that broke the cap leaves no file');
   });
 
+  // A refusal made on the head of a response (a declared length over the cap, a status, a redirect it will not follow) closes the connection: it does not read on to the end of a body it has refused,
+  // which a server may make as long as it likes (the 60 MB case of tools-fetch.test.mjs kept a connection open after the refusal, for as long as the body took).
+  const ENDLESS = 'a body that goes on and on';
+  const endless = (head) => (_req, res) => {
+    res.writeHead(...head);
+    res.write(Buffer.alloc(1000));
+  };
+  for (const [what, head, options, pattern] of [
+    ['a declared length over the cap', [200, { 'content-length': '60000000' }], { maxBytes: 1000 }, /60000000 bytes.*cap of 1000/],
+    ['a 404', [404, { 'content-length': '60000000' }], {}, /HTTP 404/],
+    ['a redirect to a host that is not on the list', [302, { location: 'https://elsewhere.example/x', 'content-length': '60000000' }], {}, /refused a redirect/],
+    ['a redirect without a Location', [302, { 'content-length': '60000000' }], {}, /without a Location/],
+  ]) {
+    it(`closes the connection at ${what} and does not read the rest of the body (${ENDLESS})`, { timeout: 20_000 }, async () => {
+      let ended;
+      const closed = new Promise((resolve) => {
+        ended = resolve;
+      });
+      handler = (req, res) => {
+        res.once('close', ended);
+        endless(head)(req, res);
+      };
+      await assert.rejects(downloadFile({ ...OPTIONS(), ...options, url: url('/refused'), dest: dest() }), pattern);
+      await closed;
+      assert.equal(existsSync(dest()), false);
+    });
+  }
+
   it('refuses a download that ends early (the connection dropped), and removes the part', async () => {
     handler = (req, res) => {
       res.writeHead(200, { 'content-length': String(BODY.length) });

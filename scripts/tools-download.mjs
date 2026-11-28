@@ -108,9 +108,17 @@ function capped(limit) {
   return { stream, state };
 }
 
+/**
+ * Ends the connection of a response whose body is not wanted (a refusal made on its head). The body is not read on to its end: a server may make it as long as it likes, and a connection that is read
+ * to the end stays open, and the bytes keep coming, for as long as that takes after the refusal has been made.
+ */
+function closeBody(response) {
+  response.body.destroy();
+}
+
 /** The next hop of a redirect from `response` at `current`, checked against `redirectHosts`. */
 function nextHop(response, current, redirectHosts) {
-  response.body.resume();
+  closeBody(response);
   const location = response.headers.location;
   if (location === undefined) throw refused(`HTTP ${response.statusCode} from ${current.host} without a Location`);
   try {
@@ -125,7 +133,7 @@ function nextHop(response, current, redirectHosts) {
 async function saveBody(response, { dest, maxBytes, expectedSize, signal, onData }) {
   const declared = Number(response.headers['content-length']);
   if (Number.isFinite(declared) && declared > maxBytes) {
-    response.body.resume();
+    closeBody(response);
     throw refused(`the server declares ${declared} bytes, over the cap of ${maxBytes}: refused`);
   }
   const { stream, state } = capped(maxBytes);
@@ -162,7 +170,7 @@ export async function downloadFile({ url, dest, allowedHosts, redirectHosts, max
       const response = await request(current, { signal: controller.signal, headers: HEADERS }); // NOSONAR S9382: each hop depends on the last
       if (REDIRECTS.has(response.statusCode)) {
         if (hops >= MAX_REDIRECTS) {
-          response.body.resume();
+          closeBody(response);
           throw refused(`more than ${MAX_REDIRECTS} redirects from ${url}`);
         }
         current = nextHop(response, current, redirectHosts);
@@ -170,7 +178,7 @@ export async function downloadFile({ url, dest, allowedHosts, redirectHosts, max
         continue;
       }
       if (response.statusCode !== 200) {
-        response.body.resume();
+        closeBody(response);
         throw statusFailure(response, current);
       }
       const bytes = await saveBody(response, { dest, maxBytes, expectedSize, signal: controller.signal, onData: rearm }); // NOSONAR S9382: the last hop
