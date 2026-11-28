@@ -422,7 +422,7 @@ export function lockTakenMsOf(smokeLines) {
 }
 
 /** The smoke-mode lines of a launch, for a sentence. */
-const printedLines = (lines) => (lines.length === 0 ? 'none printed' : `${lines.length} printed: ${lines.map((line) => json(line)).join(', ')}`);
+export const printedLines = (lines) => (lines.length === 0 ? 'none printed' : `${lines.length} printed: ${lines.map((line) => json(line)).join(', ')}`);
 
 /** The last `LAST_LINES` lines a launch printed, of every kind, for a sentence. */
 const LAST_LINES = 5;
@@ -483,7 +483,11 @@ export function relaunchProblems(text, { what, waits }) {
     if (isWaitLine(line, 'gave-up')) add('this launch to take the lock within the wait', `the line ${json(line)} (this launch gives up)`);
   }
   const waited = steps.filter((kind) => WAIT_EXPECTED.some(([name]) => name === kind));
-  if (waited.length === 0 && !waits) return problems;
+  if (waited.length === 0 && !waits) {
+    // A launch that found the lock free is a positive observation too: its own first smoke-mode line is there. An empty or lost output file is not a lock that was free.
+    if (lines.length === 0) add("the launch's own smoke-mode lines (every launch says first that smoke mode is on)", 'none: the output was empty, could not be read, or held no such line, which is not a lock that was free');
+    return problems;
+  }
   const missing = WAIT_EXPECTED.find(([kind]) => !waited.includes(kind));
   if (missing !== undefined) {
     const silent = waited.length === 0 ? ': the launch said nothing of the lock (it started as a first start; the old AIM had released the lock before the launch asked)' : '';
@@ -538,10 +542,11 @@ export function waitedMsOf(output) {
  * above zero: it did wait), and that it then started. `killToStartMs` and `killToGoneMs` (when the old tree was seen gone) are in the message when the line is missing, so a
  * red says whether the old run ended before the start could find it.
  *
- * The start now begins only after the killed AIM.exe has exited, so a slow machine can let the old supervisor's tree finish stopping before the start looks at the config folder, and a start
- * that finds the folder free has nothing to wait for. The lines are therefore demanded only when the old tree was still seen alive when the start began (`oldTreeAliveAtStart`, the default);
- * when it was already gone they are not, but a wait the output does say it began must still be well-formed (its "free" line, above 0 ms). The window that remains: the tree can end
- * during the start's own boot, after the smoke looked and before the shell does, and the start is then red for a wait that never began.
+ * The start is made at once after the kill, and a launch that is refused the lock waits for the killed AIM.exe's exit, which can come after the old supervisor's tree has finished stopping: a start
+ * that finds the folder free has nothing to wait for. The lines are therefore demanded only when the old servers were still listed when the shell could look at the config folder (`oldTreeAliveAtStart`,
+ * the default: for a launch that found the lock free, a listing taken beside its start; for one that waited, a listing taken when its lock-taken line was seen); when they were already gone they are not, but
+ * a wait the output does say it began must still be well-formed (its "free" line, above 0 ms). The window that remains: the tree can end between the listing and the shell's own look at the config
+ * folder, and the start is then red for a wait that never began.
  */
 export function previousRunProblems(output, { killToStartMs, killToGoneMs, oldTreeAliveAtStart = true } = {}) {
   const problems = [];

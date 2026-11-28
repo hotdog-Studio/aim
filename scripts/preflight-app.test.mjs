@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import console from 'node:console';
 import process from 'node:process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -345,6 +345,7 @@ function fakeWorld(fail = {}) {
     settle();
     const proc = { pid: nextPid, result: undefined };
     nextPid += 10;
+    if (run.name === 'main' && fail.noStartSmokeLine !== true) mainOutput += `aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${run.shellFile} and opens no link of the page in the system's browser\n`;
     // A start made before the killed shell's exit is seen meets the profile's lock held: it says it was refused and waits, and takes the lock when the shell has exited (`settle`).
     if (run.name === 'main' && exiting !== undefined) {
       mainOutput += refusedSays();
@@ -1044,6 +1045,61 @@ describe('runApp', () => {
     assert.equal(logLines.filter((l) => l.includes('the previous run had stopped before the restart looked at the config folder')).length, 1);
   });
 
+  // On the path where the launch waited for the lock, the shell looks at the config folder seconds after the killed AIM.exe's exit (a 3 s look for an acknowledgement, then the lock, then its boot): what says whether the
+  // previous run was still there to wait for is one listing of the old servers taken when the launch's lock-taken line is seen, not the listing taken at the exit.
+  /** Makes the listing asked for by the function `named` (by the stack, as the other cases here do) show none of the old servers: everything of the run but the script itself and the app's AIM.exe. */
+  const listsNoServersFor = (world, named) => {
+    const list = world.list;
+    world.list = async () => {
+      const rows = await list();
+      return new Error('who asks').stack.includes(named) ? rows.filter((p) => p.pid < 100 || p.name === 'AIM.exe') : rows;
+    };
+  };
+
+  it('demands the wait for the previous run on the waited path when the old servers were still listed when the launch took the lock, and is red without it', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /start right after the kill: the wait for the previous run:\n {2}- the shell's own output of the start right after the kill: expected the line "aim: another run of AIM still uses the config folder/);
+  });
+
+  it('does not demand it on the waited path when the old servers were gone when the launch took the lock, although they were listed at the exit', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true });
+    listsNoServersFor(world, 'serversListedWhenTaken');
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.equal(logLines.filter((l) => l.startsWith('preflight:app: kill run: the previous run had stopped before the restart looked at the config folder')).length, 1);
+  });
+
+  it('demands it on the waited path when the old servers were listed when the launch took the lock, although they were gone at the exit', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true });
+    listsNoServersFor(world, 'waitForKilledShell');
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /start right after the kill: the wait for the previous run:\n {2}- the shell's own output of the start right after the kill: expected the line "aim: another run of AIM still uses the config folder/);
+  });
+
+  it('says that the listing taken when the launch took the lock could not be read, does not demand the wait, and goes on', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true });
+    const list = world.list;
+    world.list = () => (new Error('who asks').stack.includes('serversListedWhenTaken') ? Promise.reject(new Error('the process listing did not answer')) : list());
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(logLines.includes('preflight:app: kill run: the listing taken when the launch took the lock could not be read, so whether the previous run had stopped when the restart looked at the config folder is not known: its wait is not demanded'), logLines.join('\n'));
+  });
+
+  it('keeps the listing beside the start as the basis of a launch that found the lock free', async () => {
+    const alive = fakeWorld({ noWait: true });
+    assert.equal(await runApp(alive.world), 1);
+    assert.match(alive.logLines.find((l) => l.includes('FAILED at')), /start right after the kill: the wait for the previous run:/);
+    const gone = fakeWorld({ noWait: true });
+    listsNoServersFor(gone.world, 'serversListedBesideStart');
+    assert.equal(await runApp(gone.world), 0, gone.logLines.join('\n'));
+  });
+
+  // The free path is a positive observation: the launch's own first smoke-mode line is there. An output file that was lost or is empty is not "the lock was free".
+  it('is red when the restart\'s own output holds no smoke-mode line at all, and says that this is not a lock that was free', async () => {
+    const { world, logLines } = fakeWorld({ noStartSmokeLine: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /start right after the kill: the lock wait:\n {2}- its own output: expected the launch's own smoke-mode lines \(every launch says first that smoke mode is on\), observed none: the output was empty, could not be read, or held no such line, which is not a lock that was free; the launch's last output lines: /);
+  });
+
   it('is red when the old tree was still alive after the restart began and the restart printed a waiting line without its "free" line', async () => {
     const { world, logLines } = fakeWorld({ noFreeLine: true });
     assert.equal(await runApp(world), 1);
@@ -1686,6 +1742,22 @@ describe('a start that the system refuses at once (the start call throws on Wind
     assert.equal(fds.size, 0);
     assert.match(resultOf(proc.result), /^could not be started \(/);
     rmSync(path.join(folder, 'app.out')); // fails on Windows if the descriptor were still open
+  });
+
+  it('startApp: hands its arguments to the program (a --quit that is dropped would start the app instead of quitting it), and none by default', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'aim-args-'));
+    folders.push(folder);
+    const fds = new Set();
+    const printArguments = 'process.stdout.write(JSON.stringify(process.argv.slice(1)))';
+    const withArgs = startApp({ exe: process.execPath, args: ['-e', printArguments, '--', '--quit'], cwd: folder, env, outFile: path.join(folder, 'with.out'), fds });
+    // No arguments: Node reads its program from the standard input, which is closed here, and ends at once.
+    const bare = startApp({ exe: process.execPath, cwd: folder, env, outFile: path.join(folder, 'bare.out'), fds });
+    await resultOf5s(withArgs);
+    await resultOf5s(bare);
+    assert.equal(withArgs.result?.code, 0);
+    assert.equal(readFileSync(path.join(folder, 'with.out'), 'utf8'), '["--quit"]');
+    assert.equal(bare.result?.code, 0);
+    assert.equal(readFileSync(path.join(folder, 'bare.out'), 'utf8'), '');
   });
 
   it('startApp: a program that does not exist is the same record (the error event), and its descriptor is closed too', async () => {

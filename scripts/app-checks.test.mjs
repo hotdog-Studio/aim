@@ -854,6 +854,15 @@ describe('the lines a refused launch says (launchWaitSteps, ackedLaunchProblems,
       assert.deepEqual(relaunchProblems(waited, { what: 'the start', waits: false }), []);
     });
 
+    it('takes a launch that found the lock free only when its own smoke-mode lines are there: an empty or lost output is not a free lock', () => {
+      for (const lost of ['', '\n', `${'[1:1/1:ERROR:net\\x.cc:1] a line of Chromium'}\n`]) {
+        const problems = relaunchProblems(lost, { what: 'the start', waits: false });
+        assert.equal(problems.length, 1, JSON.stringify(lost));
+        assert.match(problems[0], /^the start: expected the launch's own smoke-mode lines \(every launch says first that smoke mode is on\), observed none: the output was empty, could not be read, or held no such line, which is not a lock that was free; the launch's last output lines: /);
+      }
+      assert.deepEqual(relaunchProblems(`${ON}\n`, { what: 'the start', waits: false }), []);
+    });
+
     it('accepts only the wait when the launch must have waited, and says the lock had been free when it did not', () => {
       assert.deepEqual(relaunchProblems(waited, { what: 'the relaunch', waits: true }), []);
       const problems = relaunchProblems(free, { what: 'the relaunch', waits: true });

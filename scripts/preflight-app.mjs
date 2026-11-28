@@ -51,7 +51,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, processProblems, relaunchProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems, workerLateNote,
+  lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
@@ -446,15 +446,17 @@ export async function runApp(deps) {
 
   /**
    * Waits for the start `began` (`beginStart`) until the shell's file says `until`; returns the process and the file. `explain`, when given, is what a launch that waits for a lock says about itself
-   * (`relaunchWords`): it is added to the sentence of a start that ended, and of one that did not reach its stage, so that the line that was missing is named.
+   * (`relaunchWords`): it is added to the sentence of a start that ended, and of one that did not reach its stage, so that the line that was missing is named. `look`, when given, is asked at the start of every
+   * attempt (a start that waits for the lock has no file yet: the output is all it shows).
    */
-  async function finishStart(run, step, began, until, limitMs, explain) {
+  async function finishStart(run, step, began, until, limitMs, explain, look) {
     const { proc, outputFrom } = began;
     let last;
     let reached = false;
     let redirected = false;
     try {
       reached = await poll(async () => {
+        await look?.();
         if (proc.result !== undefined) return true;
         last = (await d.report(run)) ?? last;
         // The shell writes its folders before it starts the server: if they are not the throw-away profile's, the run ends here, before anything is imported.
@@ -604,10 +606,20 @@ export async function runApp(deps) {
     const began = await beginStart(restart, 'start right after the kill');
     const startedAfter = began.at - killedAt;
     // Whether the old servers are still alive as the restart begins decides whether it has a previous run to wait for when the lock was free (see previousRunProblems).
-    const aliveAtStart = listed().then((rows) => survivors(serversOf(tree), rows).length > 0);
-    aliveAtStart.catch(() => undefined);
-    const exit = await waitForKilledShell(proc, tree, killedAt);
-    const next = await finishStart(restart, 'start right after the kill', began, checkedOrFailed, LIMITS.afterKillStartMs, relaunchWords('its own output', false));
+    const serversListedBesideStart = async () => survivors(serversOf(tree), await listed()).length > 0;
+    const aliveBesideStart = serversListedBesideStart();
+    aliveBesideStart.catch(() => undefined);
+    // For a launch that waited for the lock it is one listing, taken when its lock-taken line is first seen: the shell looks at the config folder after that, not at the killed AIM.exe's exit.
+    const taken = { listed: false, alive: undefined };
+    const lookForLockTaken = async () => {
+      if (taken.listed) return;
+      const text = await outputSince(restart, began.outputFrom ?? 0);
+      if (text === undefined || !launchWaitSteps(splitSmokeOutput(text).smokeLines).includes('gained')) return;
+      taken.listed = true;
+      taken.alive = await serversListedWhenTaken(tree);
+    };
+    await waitForKilledShell(proc, tree, killedAt);
+    const next = await finishStart(restart, 'start right after the kill', began, checkedOrFailed, LIMITS.afterKillStartMs, relaunchWords('its own output', false), lookForLockTaken);
     const gone = await oldGone;
     const took = ((gone.at - killedAt) / 1000).toFixed(1);
     check(gone.left.length === 0, `kill run: expected nothing of the app's ${tree.length} processes to run ${seconds(LIMITS.killGoneMs)} after the shell was killed, observed ${describeAll(gone.left)}`);
@@ -617,11 +629,13 @@ export async function runApp(deps) {
     later('kill run: the stop in the log', said);
     const output = (await d.appOutput(run)).slice(began.outputFrom ?? 0);
     demand('start right after the kill: the lock wait', relaunchProblems(output, { what: 'its own output', waits: false }));
-    // A launch that waited for the lock looked at the config folder after the killed AIM.exe's exit, so what was alive then (the listing at the exit) says whether it had a previous run to wait for; one that found the lock free looked at once.
+    // A launch that waited for the lock looked at the config folder after it took the lock, so the listing taken when its lock-taken line was seen says whether it had a previous run to wait for (one taken now, when the line
+    // was not seen while waiting); one that found the lock free looked at once, and the listing beside its start says it.
     const waitedForLock = launchWaitSteps(splitSmokeOutput(output).smokeLines).includes('refused');
-    const aliveWhenLooked = waitedForLock ? exit.serversAliveAtExit : await aliveAtStart;
+    if (waitedForLock && !taken.listed) taken.alive = await serversListedWhenTaken(tree);
+    const aliveWhenLooked = waitedForLock ? taken.alive : await aliveBesideStart;
     if (aliveWhenLooked === false) d.log(`preflight:app: kill run: the previous run had stopped before the restart looked at the config folder (it was seen gone ${gone.at - killedAt} ms after the kill): there was nothing to wait for`);
-    if (aliveWhenLooked === undefined) d.log('preflight:app: kill run: the listing at the exit could not be read, so whether the previous run had stopped when the restart looked at the config folder is not known: its wait is not demanded');
+    if (aliveWhenLooked === undefined) d.log('preflight:app: kill run: the listing taken when the launch took the lock could not be read, so whether the previous run had stopped when the restart looked at the config folder is not known: its wait is not demanded');
     demand('start right after the kill: the wait for the previous run', previousRunProblems(output, { killToStartMs: startedAfter, killToGoneMs: gone.at - killedAt, oldTreeAliveAtStart: aliveWhenLooked === true }));
     demand('start right after the kill: the shell\'s file', loadedAppProblems(next.report, run.expect));
     const lockSaid = waitedForLock ? `its launch was refused the single-instance lock, said it waited, and took the lock ${lockTakenMsOf(splitSmokeOutput(output).smokeLines)} ms later` : 'its launch found the single-instance lock free at once';
@@ -635,8 +649,7 @@ export async function runApp(deps) {
    * single-instance lock is a file that process holds open (a launch that meets the lock held was, before the shell waited for it, ended with exit 0 like a second launch; Jenkins build 24). Measured on the development PC, a fast one: a killed process that another process still holds a handle to is not listed, and a file a killed
    * process held open with no sharing was free the moment its exit was seen, five rounds of five; the agent is not measured. On the Windows agent the killed AIM.exe stayed listed for 44.6 s in Jenkins build 26 (the whole tree
    * took 45.5 s) and for more than 60 s in build 28, which failed on it (there the supervisor's log shows its stop in about 8.5 s); why it stays listed on the agent is not known, so the listing is read once, at the exit,
-   * and printed as information. The rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves. It answers how long the exit took and whether
-   * the servers of the killed tree (everything but AIM.exe) were still listed when the listing was read (`serversAliveAtExit`, undefined when it could not be read).
+   * and printed as information. The rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
    */
   async function waitForKilledShell(proc, tree, killedAt) {
     // The shell is the root of the tree seen before the kill (the check on the ffmpeg of that tree has found it there); listed by pid AND start time, since a pid can be reused.
@@ -655,10 +668,18 @@ export async function runApp(deps) {
       check(exit !== undefined, `kill run: expected the killed AIM.exe (pid ${proc.pid}) to exit within ${seconds(LIMITS.killGoneMs)} after the kill, observed no exit, and ${listing.said('it is still listed at that moment', 'it is not listed at that moment')} (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)${sampledAfter}`);
       d.log(`preflight:app: kill run: the killed AIM.exe (pid ${proc.pid}) exited ${exitedAfter} ms after the kill; ${listing.said('it is still listed (the listing is not what the restart waits for)', 'it is no longer listed', true)}`);
       if (sampled !== undefined) d.log(`preflight:app: kill run: ${sampled}`);
-      return { exitedAfter, serversAliveAtExit: listing.rows === undefined ? undefined : survivors(serversOf(tree), listing.rows).length > 0 };
     } finally {
       // A wait that was cut short (the run was interrupted) leaves no read going on.
       sampler?.stop();
+    }
+  }
+
+  /** One listing: whether any server of `tree` is still listed now; undefined when the listing cannot be read (information only: the wait for the previous run is then not demanded). */
+  async function serversListedWhenTaken(tree) {
+    try {
+      return survivors(serversOf(tree), await listed()).length > 0;
+    } catch {
+      return undefined;
     }
   }
 
@@ -827,10 +848,7 @@ export async function runApp(deps) {
    * The smoke-mode lines a launch printed, every one in the order it came, for a message: they are the only sign that the program's own code ran. The first says smoke mode is on; a launch that
    * could not go on says why in the next.
    */
-  const smokeSaid = (launch) => {
-    const lines = launch.smokeLines ?? [];
-    return lines.length === 0 ? 'none printed' : `${lines.length} printed: ${lines.map((line) => json(line)).join(', ')}`;
-  };
+  const smokeSaid = (launch) => printedLines(launch.smokeLines ?? []);
 
   /**
    * The wait of the second ask, said for the message: nothing when the first launch's programs ended, which programs were still running when the wait ran out, or that the wait itself failed (the listing
