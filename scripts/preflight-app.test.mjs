@@ -279,6 +279,8 @@ function fakeWorld(fail = {}) {
   let quitProc;
   /** The start that found the lock held and waits for it: its process record, its pid, when it was refused and its run (the lock is taken in `settle`, once the holder's exit is seen). */
   let waitingStart;
+  /** The big card's file is being copied by the old app (a `.part` is in its import folder) until the quit is made. */
+  let copying = false;
   const OLD_STOP_MS = 8000;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
   /** The exit of the holder of the lock is seen: its record gets its code (a kill ends with 1, an orderly quit with 0). */
@@ -380,7 +382,7 @@ function fakeWorld(fail = {}) {
   };
   /** The supervisor's log of a right run (`noQuitStopLine`: the line that says the stop began is not there once `AIM.exe --quit` was started and not waited for). */
   const standardLog = () => [
-    'Created the import folder ' + (runs.get('main')?.importDir ?? ''), fail.workerLine ?? 'aim v1.19.0 starting', 'start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', 'start: stop: the worker took the stop request (5 ms)', 'start: stopped, exit 0',
+    'Created the import folder ' + (runs.get('main')?.importDir ?? ''), fail.workerLine ?? 'aim v1.19.0 starting', 'start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', 'start: stop: the worker took the stop request (5 ms)', ...(fail.noStopCount === true ? [] : [`start: stop: every child has ended (${fail.quitStopMs ?? OLD_STOP_MS} ms); letting the helper's job go, exit 0`]), 'start: stopped, exit 0',
   ].filter((line) => !(fail.noQuitStopLine === true && calls.includes('start quit') && line.includes('the line "stop" on stdin')));
   /** A `--quit` ends the app that runs (its processes are gone and the shell's exit is seen). */
   const quitLiveApp = () => {
@@ -479,6 +481,7 @@ function fakeWorld(fail = {}) {
     },
     startQuit: () => {
       calls.push('start quit');
+      copying = false;
       const at = clock + (fail.quitStopMs ?? OLD_STOP_MS);
       const family = procs.filter((p) => p.pid >= live.base && p.pid < live.base + 10 && !(fail.quitLeaves === true && p.pid === live.base + 2)).map((p) => p.pid);
       stopping = { pids: family, at };
@@ -491,9 +494,14 @@ function fakeWorld(fail = {}) {
     makeLongClip: () => { calls.push('clip'); },
     plugLongCard: () => {
       calls.push('plug');
-      if (fail.noEncode !== true && !(fail.noSecondEncode === true && calls.filter((c) => c === 'plug').length === 2) && !(fail.noThirdEncode === true && calls.filter((c) => c === 'plug').length > 2)) procs.push({ pid: live.base + 6, ppid: live.base + 3, name: 'ffmpeg.exe', started: String(live.base + 1000), line: 'ffmpeg -c:v libx264 LONG0001.MP4 out.mp4' });
+      if (fail.noEncode !== true && !(fail.noThirdEncode === true && calls.filter((c) => c === 'plug').length > 1)) procs.push({ pid: live.base + 6, ppid: live.base + 3, name: 'ffmpeg.exe', started: String(live.base + 1000), line: 'ffmpeg -c:v libx264 LONG0001.MP4 out.mp4' });
     },
     removeLongCard: () => { calls.push('unplug'); },
+    plugBigCard: () => {
+      calls.push('plug big');
+      copying = fail.noCopy !== true;
+    },
+    removeBigCard: () => { calls.push('unplug big'); },
     logSize: () => Promise.resolve(0),
     anonymousState: () => Promise.resolve(fail.anonymous ?? 401),
     roamingEntries: () => fail.roaming ?? [],
@@ -501,11 +509,11 @@ function fakeWorld(fail = {}) {
     readLog: () => Promise.resolve((fail.thirdLog !== undefined && calls.filter((c) => c === 'start main').length === 3 ? fail.thirdLog : undefined) ?? (fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? fail.log ?? standardLog().join('\n')),
     jobs: () => {
       const killed = fail.jobs ?? [{ id: 7, volume_id: 'fake-long', status: 'failed', message: fail.jobMessage ?? 'interrupted' }];
-      const stopped = calls.filter((c) => c === 'plug').length >= 2 ? [{ id: 8, volume_id: 'fake-long', status: fail.relaunchJobStatus ?? 'failed', message: fail.relaunchJobMessage ?? 'interrupted' }] : [];
+      const stopped = calls.includes('plug big') ? [{ id: 8, volume_id: 'fake-big', status: fail.relaunchJobStatus ?? 'failed', message: fail.relaunchJobMessage ?? 'interrupted' }] : [];
       return Promise.resolve([...stopped, ...killed]);
     },
     visit: (run, paths) => Promise.resolve(paths.map((p) => ({ path: p, status: fail.visit ?? 200, html: true }))),
-    partFiles: () => Promise.resolve(fail.parts ?? []),
+    partFiles: () => Promise.resolve(fail.parts ?? (copying ? [path.join(APP, 'import', 'BIG00001.JPG.part')] : [])),
     ownName: 'node.exe',
     placeImpostor: () => Promise.resolve(fail.impostorLate !== true),
     impostorRequests: () => fail.impostorRequests ?? [{ method: 'GET', url: '/api/health', header: false }],
@@ -585,7 +593,7 @@ describe('runApp', () => {
       'build', 'prepare',
       'launch quit', 'launch quit hostile', 'start main', 'smoke', 'launch second', 'launch quit',
       'clip', 'start main', 'plug', 'kill 110', 'start main', 'unplug',
-      'plug', 'start quit', 'start main',
+      'plug big', 'start quit', 'start main', 'unplug big',
       'plug', 'kill 140', 'launch quit',
       'read-only', 'start read-only', 'launch quit', 'writable',
       'start impostor', 'launch quit',
@@ -756,7 +764,8 @@ describe('runApp', () => {
     assert.match(said, /all \d+ processes gone after 8\.\d s.*the app started \d+ ms after the kill, its launch found the single-instance lock free at once, waited 6400 ms for the previous run to finish stopping, and loaded http:\/\/127\.0\.0\.1:\d+\/ signed in/);
     assert.match(logLines.find((l) => l.includes('quit right after a kill')), /AIM\.exe --quit answered 0 8000 ms later .*4 of the killed app's 6 processes were still running while it waited, and none was left when it answered/);
     assert.ok(calls.indexOf('kill 140') > calls.indexOf('unplug'), 'the second kill is after the recovery');
-    assert.equal(calls.filter((c) => c === 'plug').length, 3, 'the card is plugged again for the quit, and again for the second kill, so the old server has an encode to stop');
+    assert.equal(calls.filter((c) => c === 'plug').length, 2, 'the long card is plugged for the first kill and again for the second, so the old server has an encode to stop');
+    assert.equal(calls.filter((c) => c === 'plug big').length, 1, 'the big card is plugged once, for the quit that must find the old AIM copying');
   });
 
   // The profile's single-instance lock is the killed AIM.exe's open file, and its exit is what frees it (Jenkins build 24). The process listing is not that event: on the Windows agent the killed AIM.exe stayed listed for
@@ -917,18 +926,26 @@ describe('runApp', () => {
       };
       assert.equal(await runApp(world), 0, logLines.join('\n'));
       const said = logLines.find((l) => l.startsWith(`preflight:app: ${STEP}:`) && l.includes('loaded'));
-      assert.match(said, /^preflight:app: relaunch during a quit: AIM\.exe --quit asked the running AIM to stop while the job 8 of the long card imported; the supervisor's log showed the stop began, and the launch made at once, \d+ ms later, was refused the single-instance lock, said it waited, took the lock \d+ ms after the refusal, and loaded http:\/\/127\.0\.0\.1:\d+\/ signed in; the job 8 ended failed \(interrupted\)$/);
+      assert.match(said, /^preflight:app: relaunch during a quit: AIM\.exe --quit asked the running AIM to stop while the job 8 of the big card was copying a file of 4096 MiB; the supervisor's log showed the stop began, and the launch made at once, \d+ ms later, was refused the single-instance lock, said it waited, took the lock \d+ ms after the refusal, and loaded http:\/\/127\.0\.0\.1:\d+\/ signed in; the job 8 ended failed \(interrupted\); the old AIM's stop took 8000 ms by the supervisor's own count \("start: stop: every child has ended \(8000 ms\)"\)$/);
       assert.equal(quitEnded, 3, 'the --quit launch was ended (it has done its asking) before the relaunch was started: its later asks would quit the relaunched AIM');
       const at = (name) => calls.indexOf(name);
-      assert.ok(at('start quit') > at('plug') && at('start quit') < calls.lastIndexOf('start main'), 'the quit is made with an import running, and the relaunch follows it');
-      assert.equal(calls.filter((c) => c === 'plug').length, 3);
+      assert.ok(at('start quit') > at('plug big') && at('start quit') < calls.lastIndexOf('start main'), 'the quit is made with the big file copying, and the relaunch follows it');
+      assert.ok(calls.indexOf('unplug big') > calls.lastIndexOf('start main'), 'the big card is taken away once the relaunch has the lock, and with it the 4 GiB it held');
+      assert.equal(calls.filter((c) => c === 'plug').length, 2);
+      assert.equal(calls.filter((c) => c === 'plug big').length, 1);
     });
 
     it('is red when the launch found the lock free: the old AIM had already ended, so the wait was never met, and the sentence says so', async () => {
       const { world, logLines } = fakeWorld({ quitStopMs: 0 });
       assert.equal(await runApp(world), 1);
       const failed = logLines.find((l) => l.includes('FAILED at'));
-      assert.match(failed, lockWait(String.raw`the lock-refused line \(the old AIM still held the single-instance lock when this launch asked for it\), observed none: the launch said nothing of the lock \(it started as a first start; the old AIM had released the lock before the launch asked\); the launch's last output lines: `));
+      assert.match(failed, lockWait(String.raw`the lock-refused line \(the old AIM still held the single-instance lock when this launch asked for it\), observed none: the launch said nothing of the lock \(it started as a first start; the old AIM had released the lock before the launch asked; the old AIM's stop took 0 ms by the supervisor's own count \("start: stop: every child has ended \(0 ms\)"\)\); the launch's last output lines: `));
+    });
+
+    it('says in the sentence of a launch that found the lock free that the supervisor\'s log holds no count of the stop, when it holds none', async () => {
+      const { world, logLines } = fakeWorld({ quitStopMs: 0, noStopCount: true });
+      assert.equal(await runApp(world), 1);
+      assert.match(logLines.find((l) => l.includes('FAILED at')), lockWait(String.raw`the lock-refused line \(the old AIM still held the single-instance lock when this launch asked for it\), observed none: the launch said nothing of the lock \(it started as a first start; the old AIM had released the lock before the launch asked; the supervisor's log holds no count of how long the old AIM's stop took\); the launch's last output lines: `));
     });
 
     it('is red when the launch was refused the lock and did not say it waited, naming the waiting line', async () => {
@@ -976,6 +993,10 @@ describe('runApp', () => {
       assert.equal(LIMITS.afterQuitStartMs, RELAUNCH_WAIT_MS + 150_000 + STATE_WAIT_MS);
     });
 
+    it('waits for the big file\'s copy to begin as long as for an encode to appear: both come after the same device poll, scan and date reads', () => {
+      assert.equal(LIMITS.copyBeginsMs, ENCODE_LIMIT_MS);
+    });
+
     it('is red when the supervisor log never shows that the stop began, and the --quit launch is still ended', async () => {
       const { world, calls, logLines } = fakeWorld({ noQuitStopLine: true });
       assert.equal(await runApp(world), 1);
@@ -985,20 +1006,38 @@ describe('runApp', () => {
       assert.ok(calls.some((c) => /^end \d+$/.test(c)), 'the --quit launch and what the run left were ended');
     });
 
-    it('is red when no ffmpeg ever encodes the long clip, before any quit is made', async () => {
-      const { world, calls, logLines } = fakeWorld({ noSecondEncode: true });
+    // The old AIM's stop must outlast the relaunch's way to its lock request, and an encode or an rclone copy is cut at once by the stop; the file the folder exporter is copying is not. So the quit is made only
+    // while the big file's copy is in flight (its `.part` is in the import folder), and no encode is waited for here.
+    it('is red when no copy of the big file is ever in flight, before any quit is made, and says what the jobs read', async () => {
+      const { world, calls, logLines } = fakeWorld({ noCopy: true });
       assert.equal(await runApp(world), 1);
-      assert.match(logLines.find((l) => l.includes('FAILED at')), new RegExp(`${STEP}: expected an ffmpeg to be encoding the long clip within ${LIMITS.encodeMs / 1000} s of plugging its card, observed none`));
+      const failed = logLines.find((l) => l.includes('FAILED at'));
+      assert.match(failed, new RegExp(`${STEP}: expected a copy in flight \\(a \\.part file in the import folder\\) within ${LIMITS.copyBeginsMs / 1000} s of plugging the big card, observed none; the jobs: \\[`));
       assert.ok(!calls.includes('start quit'));
+    });
+
+    it('does not wait for an encode before the quit: with no ffmpeg ever encoding in the app, the relaunch step is as green as with one', async () => {
+      const { world, logLines } = fakeWorld({ noThirdEncode: true });
+      assert.equal(await runApp(world), 1);
+      const failed = logLines.find((l) => l.includes('FAILED at'));
+      assert.ok(!failed.includes(`${STEP}: expected an ffmpeg`), failed);
+      assert.ok(logLines.some((l) => l.startsWith(`preflight:app: ${STEP}:`) && l.includes('loaded')), 'the relaunch step ran to its end');
+    });
+
+    it('says in its information line that the supervisor\'s log holds no count of the stop, when it holds none, and stays green', async () => {
+      const { world, logLines } = fakeWorld({ noStopCount: true });
+      assert.equal(await runApp(world), 0, logLines.join('\n'));
+      const said = logLines.find((l) => l.startsWith(`preflight:app: ${STEP}:`) && l.includes('loaded'));
+      assert.ok(said.endsWith("; the supervisor's log holds no count of how long the old AIM's stop took"), said);
     });
 
     it('is red when the job the stop interrupted does not read failed (interrupted), naming what it read', async () => {
       const running = fakeWorld({ relaunchJobStatus: 'running' });
       assert.equal(await runApp(running.world), 1);
-      assert.match(running.logLines.find((l) => l.includes('FAILED at')), /the job 8 of the long card: expected it ended failed by the orderly stop that the relaunch met, observed running/);
+      assert.match(running.logLines.find((l) => l.includes('FAILED at')), /the job 8 of the big card: expected it ended failed by the orderly stop that the relaunch met, observed running/);
       const other = fakeWorld({ relaunchJobMessage: 'ffmpeg exited 1' });
       assert.equal(await runApp(other.world), 1);
-      assert.match(other.logLines.find((l) => l.includes('FAILED at')), /the job 8 of the long card: expected its message to say it was interrupted, observed "ffmpeg exited 1"/);
+      assert.match(other.logLines.find((l) => l.includes('FAILED at')), /the job 8 of the big card: expected its message to say it was interrupted, observed "ffmpeg exited 1"/);
     });
 
     it('is red when the AIM that was quit did not end with exit 0, or left processes behind when the relaunch took the lock', async () => {

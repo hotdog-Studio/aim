@@ -54,14 +54,14 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, PROGRAM_NAME, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sandboxHelperProblems, sandboxProblems, sandboxSummary, sessionCookieOf, splitSmokeOutput, standinHeardProblems, standinRequests, startLeftoverProblems, unreadableLines, visitProblems, waitedMsOf, windowProblems, workerLateNote,
+  lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sandboxHelperProblems, sandboxProblems, sandboxSummary, sessionCookieOf, splitSmokeOutput, standinHeardProblems, standinRequests, startLeftoverProblems, stopTookOf, unreadableLines, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectLinux, inspectProcesses, linuxProcessesUnder, processesUnder } from './app-inspect.mjs';
 import {
   STANDIN_SCRIPT_LINUX, SYSTEM_PROGRAMS, appFolderProblem, checkAppFolder, endTreeLinux, helperMode, layoutProblems, linkSystemPrograms, linuxProgramsOf, makeTreeReadOnly, makeTreeWritable, pidAliveLinux, rootRefusal, systemPathLine,
 } from './app-linux.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
-import { ENCODE_LIMIT_MS, appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeLongClip, nodeRunProblems, programOf, RCLONE_CONF, survivors, workerVersionProblems } from './preflight-native.mjs';
+import { BIG_FILE_BYTES, BIG_FILE_NAME, ENCODE_LIMIT_MS, appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeBigFile, makeLongClip, nodeRunProblems, programOf, RCLONE_CONF, survivors, workerVersionProblems } from './preflight-native.mjs';
 import { execBounded } from './bounds.mjs';
 import { runner } from './run.mjs';
 import { NATIVE_TOOLS } from './smoke-options.mjs';
@@ -70,6 +70,8 @@ import { descendants, endTree, lockPidOf, systemTool } from './start.mjs';
 const { fetch, AbortSignal } = globalThis;
 
 const ROOT = path.join(import.meta.dirname, '..');
+/** The photo whose first bytes head the big file: the basic fixture card's, which the run makes before any card is plugged, so the worker reads the big file as a photo. */
+const BIG_HEADER_FILE = path.join(ROOT, 'test', 'fixtures', 'cards', 'basic', 'DCIM', '100MSDCF', 'DSC00001.JPG');
 /** Where the unpacked app is built (`build:desktop --dir`), and where the smoke works: inside the checkout, removed at the start and at the end. */
 export const UNPACKED = path.join(ROOT, 'dist', 'desktop', 'win-unpacked');
 export const SMOKE_DIR = path.join(ROOT, 'dist', 'desktop-smoke');
@@ -165,6 +167,8 @@ export const LIMITS = {
   sampleMs: 15_000,
   /** After the long card is plugged, an ffmpeg encoding it must appear: the device poll (3 s), the scan, then the encode (4 to 6 s measured); the native smoke's own wait. */
   encodeMs: ENCODE_LIMIT_MS,
+  /** After the big card is plugged, its file's copy must be in flight (a `.part` in the import folder): the same device poll, scan and date reads as the encode's, and then the copy begins at once. */
+  copyBeginsMs: ENCODE_LIMIT_MS,
   /** The impostor must be placed within this after the supervisor's log file appears. */
   impostorMs: 30_000,
   /** One browser request. */
@@ -371,7 +375,7 @@ const wordsOf = (linux) => (linux ? { shell: PROGRAM_NAME.linux, nodeProgram: 'a
  *   list() -> processes, lockPid(run), pidAlive(pid), inspect(pids, supervisor), commandLine(pid), kill(pid),
  *   startQuit(run) -> { pid, result } (`AIM.exe --quit` started and not waited for: the running AIM is asked to stop in order, and the launch goes on asking until it is ended),
  *   launch(run, args, limitMs, extraEnv) -> { code, ms, output, smokeLines, timedOut, startFailure } (startFailure, when the program could not be started: { code, message, syscall, afterMs }), runSmoke(run) -> exit code,
- *   makeLongClip(run), plugLongCard(run), removeLongCard(run), logSize(run), readLog(run, from), anonymousState(run), roamingEntries(run), fuses(run) -> [wire, options, expected], jobs(run), visit(run, paths), partFiles(run),
+ *   makeLongClip(run), plugLongCard(run), removeLongCard(run), plugBigCard(run) (a card of one file of BIG_FILE_BYTES, which the folder exporter's copy takes long over), removeBigCard(run), logSize(run), readLog(run, from), anonymousState(run), roamingEntries(run), fuses(run) -> [wire, options, expected], jobs(run), visit(run, paths), partFiles(run),
  *   placeImpostor(run) -> boolean, impostorRequests(), impostorListening(), ownName (the impostor's program: this script's Node), stopImpostor(),
  *   startStandin(run) -> { pid, path } (a stand-in made from the app's own server Node, waiting), holdStandin(run) -> boolean (it takes the web's port now), placeStandin(run) -> boolean
  *   (it takes the web's port after the shell's free check), readSettings(run) -> the text of desktop.json, appOutput(run) -> the app's own output,
@@ -843,19 +847,40 @@ export async function runApp(deps) {
     });
   }
 
+  /** What the supervisor's log of a stop (from `logFrom`) says of how long the stop took, in words: the count it made itself, with its line, or that the log holds none. */
+  const stopTookWords = async (run, logFrom) => {
+    const took = stopTookOf(await d.readLog(run, logFrom));
+    return took === undefined ? "the supervisor's log holds no count of how long the old AIM's stop took" : `the old AIM's stop took ${took.ms} ms by the supervisor's own count (${json(took.line)})`;
+  };
+
+  /** The `.part` of the file the folder exporter is copying (the copy has begun and is not done), waited for for `LIMITS.copyBeginsMs`; undefined when none appears. */
+  async function copyInFlight(run) {
+    const seen = { part: undefined };
+    await poll(async () => {
+      seen.part = (await d.partFiles(run))[0];
+      return seen.part !== undefined;
+    }, LIMITS.copyBeginsMs, LIMITS.stopPollMs);
+    return seen.part;
+  }
+
   /**
    * AIM quit while an import runs, and launched again AT ONCE: an AIM that is stopping in order writes no acknowledgement (it is not the AIM that will run), so the launch is refused the lock, looks for an acknowledgement, finds
    * none, says it waits, takes the lock when the old AIM has ended, and starts as a first start does. Its own output shows those lines in that order, it loads the app signed in, the old AIM ended with exit 0 and left nothing, and the
    * job the stop interrupted reads failed (interrupted). The relaunch has files of its own (`relaunchShellFile`, `relaunchOutFile`) and no card; returns it, to be killed in its turn by the next step.
+   *
+   * The launch reaches its lock request a few seconds after the stop began (the `--quit` launch is ended first, then the new one starts), so the old AIM's stop must last longer than that, and it does so only through
+   * the product's own behaviour: a stop ends a job at the next FILE boundary. An encode and an rclone copy are cut at once (the stop of an encode took 3 s on both agents), but the folder exporter's copy of the file in hand
+   * is not (no signal reaches `hashingCopy`), and a stop asked for during it waits for it, up to 30 s (the quit question's own text says so). So the card is one file of `BIG_FILE_BYTES`, and the quit is made only once its
+   * `.part` is in the import folder. The folder exporter is the first of the settings' exporters (the smoke's own order 0), so the copy in flight is the first one and an rclone copy has not begun.
    */
   async function relaunchedDuringQuit(run, proc) {
     const step = 'relaunch during a quit';
     const known = new Set((await d.jobs(run)).map((job) => job.id));
-    await d.plugLongCard(run);
-    const found = await longEncodeOf(proc);
-    check(found !== undefined, `${step}: expected an ffmpeg to be encoding the long clip within ${seconds(LIMITS.encodeMs)} of plugging its card, observed none`);
-    const importing = (await d.jobs(run)).find((job) => job.volume_id === 'fake-long' && !known.has(job.id));
-    check(importing !== undefined, `${step}: expected a job of the long card besides the ${known.size} that ended, observed ${json(jobLines(await d.jobs(run)))}`);
+    await d.plugBigCard(run);
+    const part = await copyInFlight(run);
+    check(part !== undefined, `${step}: expected a copy in flight (a .part file in the import folder) within ${seconds(LIMITS.copyBeginsMs)} of plugging the big card, observed none; the jobs: ${json(jobLines(await d.jobs(run)))}`);
+    const importing = (await d.jobs(run)).find((job) => job.volume_id === 'fake-big' && !known.has(job.id));
+    check(importing !== undefined, `${step}: expected a job of the big card besides the ${known.size} that ended, observed ${json(jobLines(await d.jobs(run)))}`);
     const tree = await snapshot(proc);
     const logFrom = await d.logSize(run);
     const stopSeenAt = await quitBegun(run, step, logFrom);
@@ -863,20 +888,22 @@ export async function runApp(deps) {
     const began = await beginStart(relaunch, step);
     const next = await finishStart(relaunch, step, began, checkedOrFailed, LIMITS.afterQuitStartMs, relaunchWords('its own output', true));
     const output = await outputSince(relaunch, began.outputFrom ?? 0);
-    demand(`${step}: the lock wait`, relaunchProblems(output, { what: 'its own output', waits: true }));
+    demand(`${step}: the lock wait`, relaunchProblems(output, { what: 'its own output', waits: true, free: await stopTookWords(run, logFrom) }));
     demand(`${step}: the shell's file`, loadedAppProblems(next.report, run.expect));
     const result = await endedWithin(proc, LIMITS.goneMs);
     open.delete(proc);
     check(result?.code === 0, `${step}: expected the AIM that was quit to exit 0, observed ${resultOf(result)}`);
     const left = await goneWithin(tree, LIMITS.goneMs);
     check(left.length === 0, `${step}: expected nothing of the quit app's ${tree.length} processes to run ${seconds(LIMITS.goneMs)} after the relaunch took the lock, observed ${describeAll(left)}`);
+    // The 4 GiB card and its copy are not needed any more (nothing of the old app runs): the room goes back before the rest of the run.
+    await d.removeBigCard(run);
     demand(step, logProblems(await d.readLog(run, logFrom), QUIT_LOG, "the supervisor's log of the quit"));
     const jobs = await d.jobs(relaunch);
     const ended = jobs.find((job) => job.id === importing.id);
-    demand(`${step}: the job the stop interrupted`, interruptedJobProblems(ended, importing.id, jobLines(jobs)));
+    demand(`${step}: the job the stop interrupted`, interruptedJobProblems(ended, importing.id, jobLines(jobs), 'big'));
     await saysWindows(relaunch, next.proc, step);
     const taken = lockTakenMsOf(splitSmokeOutput(output ?? '').smokeLines);
-    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${importing.id} of the long card imported; the supervisor's log showed the stop began, and the launch made at once, ${began.at - stopSeenAt} ms later, was refused the single-instance lock, said it waited, took the lock ${taken} ms after the refusal, and loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message})`);
+    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${importing.id} of the big card was copying a file of ${BIG_FILE_BYTES / 2 ** 20} MiB; the supervisor's log showed the stop began, and the launch made at once, ${began.at - stopSeenAt} ms later, was refused the single-instance lock, said it waited, took the lock ${taken} ms after the refusal, and loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message}); ${await stopTookWords(run, logFrom)}`);
     return { run: relaunch, proc: next.proc };
   }
 
@@ -1635,6 +1662,14 @@ export async function createWorld({ argv, env = process.env, appFolder }) {
           AIM_BUNDLED_TOOLS_DIR: run.toolsDir,
         },
       }),
+    plugBigCard(run) {
+      const staged = path.join(run.fakeDir, '.big-card');
+      rmSync(staged, { recursive: true, force: true });
+      makeBigFile(path.join(staged, 'DCIM', '100BIG', BIG_FILE_NAME), readFileSync(BIG_HEADER_FILE), BIG_FILE_BYTES);
+      // Appears the way a card is plugged: made under a dot name (the fake source skips those) and then renamed into place.
+      renameSync(staged, path.join(run.fakeDir, 'big'));
+    },
+    removeBigCard: (run) => rmSync(path.join(run.fakeDir, 'big'), { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs }),
     async makeLongClip(run) {
       const ffmpeg = path.join(run.toolsDir, 'ffmpeg', 'bin', 'ffmpeg.exe');
       await makeLongClip(ffmpeg, path.join(run.workDir, LONG_CLIP_NAME));
