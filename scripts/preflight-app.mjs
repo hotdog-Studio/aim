@@ -820,8 +820,8 @@ export async function runApp(deps) {
     open.add(quit);
     try {
       const seen = await poll(async () => quit.result !== undefined || (await d.readLog(run, logFrom)).includes(QUIT_LOG[0]), LIMITS.quitMs, LIMITS.stopPollMs);
-      check(quit.result === undefined, `${step}: expected AIM.exe --quit to go on asking while the running AIM stops, observed ${resultOf(quit.result)}`);
-      check(seen, `${step}: expected the supervisor's log to show that the stop began (the line ${json(QUIT_LOG[0])}) within ${seconds(LIMITS.quitMs)} of AIM.exe --quit, observed ${json((await d.readLog(run, logFrom)).slice(-300))}`);
+      check(quit.result === undefined, `${step}: expected ${words.shell} --quit to go on asking while the running AIM stops, observed ${resultOf(quit.result)}`);
+      check(seen, `${step}: expected the supervisor's log to show that the stop began (the line ${json(QUIT_LOG[0])}) within ${seconds(LIMITS.quitMs)} of ${words.shell} --quit, observed ${json((await d.readLog(run, logFrom)).slice(-300))}`);
       return d.now();
     } finally {
       if (quit.result === undefined && quit.pid !== undefined) await endQuietly(quit.pid);
@@ -838,7 +838,8 @@ export async function runApp(deps) {
       const app = await inspectApp(run, proc);
       const { windows } = await d.inspect(app.tree.map((p) => p.pid), app.supervisorPid);
       const said = windows.length === 0 ? 'none' : windows.map((w) => `${w.className} ${json(w.title)} (pid ${w.pid})`).join(', ');
-      d.log(`preflight:app: ${step}: the relaunched app's visible windows, as information (the waiting box is a window of class #32770 and should be gone): ${said}`);
+      const box = linux ? 'the waiting box is a window of its own, a dialog of the desktop toolkit, and should be gone' : 'the waiting box is a window of class #32770 and should be gone';
+      d.log(`preflight:app: ${step}: the relaunched app's visible windows, as information (${box}): ${said}`);
     });
   }
 
@@ -875,7 +876,7 @@ export async function runApp(deps) {
     demand(`${step}: the job the stop interrupted`, interruptedJobProblems(ended, importing.id, jobLines(jobs)));
     await saysWindows(relaunch, next.proc, step);
     const taken = lockTakenMsOf(splitSmokeOutput(output ?? '').smokeLines);
-    d.log(`preflight:app: ${step}: AIM.exe --quit asked the running AIM to stop while the job ${importing.id} of the long card imported; the supervisor's log showed the stop began, and the launch made at once, ${began.at - stopSeenAt} ms later, was refused the single-instance lock, said it waited, took the lock ${taken} ms after the refusal, and loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message})`);
+    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${importing.id} of the long card imported; the supervisor's log showed the stop began, and the launch made at once, ${began.at - stopSeenAt} ms later, was refused the single-instance lock, said it waited, took the lock ${taken} ms after the refusal, and loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message})`);
     return { run: relaunch, proc: next.proc };
   }
 
@@ -1617,7 +1618,7 @@ export async function createWorld({ argv, env = process.env, appFolder }) {
     programOf: (pid) => programOf(platform, env, ioOf, pid),
     kill: (pid) => execText(systemTool(env, 'taskkill.exe'), ['/PID', String(pid), '/F']),
     endProcess: (pid) => endTree(pid, { platform, grace: false }),
-    startQuit: (run) => startApp({ exe: run.exe, args: ['--quit'], cwd: SMOKE_DIR, env: runEnv(run), outFile: run.quitOutFile, fds: outFds }),
+    startQuit: (run) => startApp({ exe: run.exe, args: ['--quit'], cwd: SMOKE_DIR, env: runEnv(run), outFile: run.quitOutFile, fds: outFds, held }),
     launch: (run, args, limitMs, extraEnv = {}) => launchApp({ exe: run.exe, args, cwd: SMOKE_DIR, env: { ...runEnv(run), ...extraEnv }, limitMs, platform }),
     runSmoke: (run) =>
       exitCode(process.execPath, [path.join(ROOT, 'scripts', 'smoke.mjs')], {
@@ -1826,7 +1827,7 @@ function linuxWorld({ env, exitCode, version, appDir, appFolder, getStandin, set
       const run = runPaths({ name, appDir: realpathSync(appDir), webPort: ports[name][0], workerPort: ports[name][1], version, platform: 'linux' });
       run.node = realpathSync(run.node);
       apps.set(name, run);
-      for (const dir of [run.configHome, run.dataHome, run.cacheHome, run.temp, run.fakeDir, run.noDevicesDir, run.rcloneDir, path.dirname(run.shellFile), path.join(run.configDir, 'plugins'), path.join(run.configDir, 'rclone')]) mkdirSync(dir, { recursive: true });
+      for (const dir of [run.configHome, run.dataHome, run.cacheHome, run.temp, run.fakeDir, run.noDevicesDir, run.afterQuitDevicesDir, run.rcloneDir, path.dirname(run.shellFile), path.join(run.configDir, 'plugins'), path.join(run.configDir, 'rclone')]) mkdirSync(dir, { recursive: true });
       const made = linkSystemPrograms({ folder: run.pathDir });
       madePaths.set(name, run.pathDir);
       if (madePaths.size === 1) console.log(systemPathLine({ folder: run.pathDir, ...made }));

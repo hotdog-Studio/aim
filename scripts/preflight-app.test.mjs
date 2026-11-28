@@ -2159,14 +2159,4 @@ describe('runApp: the kill run samples the killed AIM.exe while it waits for its
     assert.equal(await runApp(unreadable.world), 0, unreadable.logLines.join('\n'));
     assert.deepEqual(unreadable.logLines.filter((l) => l.includes('Defender')), ['preflight:app: Defender\'s real-time protection could not be read: Get-MpComputerStatus : not available']);
   });
-
-  it('samples nothing and says nothing of Defender off Windows', async () => {
-    const { world, logLines, sampled, defenderAsked } = fakeWorld({ shellLingersMs: 6000 });
-    world.platform = 'linux';
-    assert.equal(await runApp(world), 0, logLines.join('\n'));
-    assert.ok(logLines.some((l) => l.startsWith(`${STAGE}the killed AIM.exe (pid 110) exited`)), 'the run got as far as the kill run\'s wait for the exit');
-    assert.equal(sampled.length, 0);
-    assert.equal(defenderAsked.count, 0);
-    assert.deepEqual(logLines.filter((l) => l.includes('Defender') || l.includes(WORDS)), []);
-  });
 });
