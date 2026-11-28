@@ -219,6 +219,14 @@ function fieldProblems(control, name, wanted) {
   return got === wanted ? [] : [`${name} is "${got}"`];
 }
 
+/** The problems of Recommends: the configuration's list, read as a list (split on commas, trimmed) and compared in order, so how the joiner spaces it does not matter. */
+function recommendsProblems(control) {
+  const got = control.get('Recommends');
+  if (got === undefined) return ['Recommends is missing'];
+  const have = got.split(',').map((entry) => entry.trim()).filter((entry) => entry !== '');
+  return JSON.stringify(have) === JSON.stringify(DEB_RECOMMENDS) ? [] : [`Recommends is "${got}"`];
+}
+
 /** The problems of Maintainer or Vendor: the person's name, with no address. */
 function personProblems(control, name) {
   const got = control.get(name);
@@ -250,7 +258,7 @@ function controlRequirements(control, expected) {
     result(`control Homepage is ${PACKAGE_HOMEPAGE}`, fieldProblems(control, 'Homepage', PACKAGE_HOMEPAGE)),
     result(`control License is ${PACKAGE_LICENSE}`, fieldProblems(control, 'License', PACKAGE_LICENSE)),
     result("control Depends is the configuration's list, its alternatives kept as alternatives (a | b)", dependsProblems(control)),
-    result(`control Recommends is the packager's default and then gphoto2 (${DEB_RECOMMENDS.join(', ')}), in that order`, fieldProblems(control, 'Recommends', DEB_RECOMMENDS.join(', '))),
+    result(`control Recommends is the packager's default and then gphoto2 (${DEB_RECOMMENDS.join(', ')}), in that order`, recommendsProblems(control)),
   ];
 }
 

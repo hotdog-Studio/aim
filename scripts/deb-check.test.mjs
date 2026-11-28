@@ -197,6 +197,9 @@ describe('a package with something wrong is refused, and the line says what', ()
   it('Recommends is exactly the configuration\'s list, the packager\'s default and then gphoto2: the default alone, gphoto2 alone, another order and an extra entry are each refused', () => {
     assert.equal(DEB_RECOMMENDS.join(', '), 'libappindicator3-1, gphoto2', 'the line the recorded control files carry');
     assert.deepEqual(failing(goodRaw()), []);
+    const spaced = goodRaw();
+    spaced.control = spaced.control.replace('Recommends: libappindicator3-1, gphoto2', 'Recommends: libappindicator3-1,gphoto2');
+    assert.deepEqual(failing(spaced), [], 'the list is read, not compared as text: how the joiner spaces it does not matter');
     for (const [got, why] of [['libappindicator3-1', 'the default alone'], ['gphoto2', 'gphoto2 alone'], ['gphoto2, libappindicator3-1', 'another order'], ['libappindicator3-1, gphoto2, extra', 'an extra entry']]) {
       const raw = goodRaw();
       raw.control = raw.control.replace('Recommends: libappindicator3-1, gphoto2', `Recommends: ${got}`);

@@ -707,9 +707,7 @@ describe('gphoto2 in the Linux app: the distribution\'s own, found on PATH after
       bundledDir: () => path.join(root, 'vendor', 'tools', 'linux-x64'),
     });
 
-  it('resolves the package\'s /usr/bin/gphoto2 on PATH to its absolute path, via path, and locateCommand starts it by that path', async () => {
-    touch('vendor/tools/linux-x64/ffmpeg/bin/ffmpeg');
-    touch('vendor/tools/linux-x64/hugin/usr/bin/enfuse');
+  it('with no gphoto2 in the bundled folder, resolves the PATH copy by its absolute path, via path, and locateCommand starts it by that path', async () => {
     const installed = touch('usr/bin/gphoto2');
     const resolver = linuxResolver(['usr/bin']);
     expect(await resolver.resolve('gphoto2')).toEqual({ name: 'gphoto2', path: installed, via: 'path', runnable: true });
@@ -717,8 +715,7 @@ describe('gphoto2 in the Linux app: the distribution\'s own, found on PATH after
     expect(await locateCommand('gphoto2')).toEqual({ file: installed });
   });
 
-  it('finds nothing when the package is not installed (--no-install-recommends, or removed): the camera source is then missing its tool, never a bundled one', async () => {
-    touch('vendor/tools/linux-x64/ffmpeg/bin/ffmpeg');
+  it('finds nothing when no gphoto2 is on PATH either (--no-install-recommends, or removed): the lookup says missing', async () => {
     touch('usr/bin/ffmpeg');
     const resolver = linuxResolver(['usr/bin']);
     expect(await resolver.resolve('gphoto2')).toBeUndefined();
