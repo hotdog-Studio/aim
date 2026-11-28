@@ -345,6 +345,16 @@ export function makeBigFile(out, header, bytes) {
   }
 }
 
+/**
+ * The finished copy of the big file that the part `part` is copying (the worker writes `.<name>.<12 hex>.part` beside the destination and renames it to `<name>` when it is done), or undefined when `part` is
+ * not the big file's part. Used to take the 4 GiB copy away once the old app has stopped.
+ */
+export function bigCopyOf(part) {
+  const at = Math.max(part.lastIndexOf('/'), part.lastIndexOf('\\')) + 1;
+  const named = /^\.(.+)\.[0-9a-f]{12}\.part$/.exec(part.slice(at));
+  return named?.[1] === BIG_FILE_NAME ? part.slice(0, at) + BIG_FILE_NAME : undefined;
+}
+
 /** The committed picture the built HEIC decoder is run on (a 320-pixel scene, 660 bytes). */
 export const HEIC_FIXTURE = path.join('test', 'fixtures', 'heic', 'scene-320.heic');
 

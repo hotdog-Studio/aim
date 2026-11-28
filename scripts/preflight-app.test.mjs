@@ -279,8 +279,10 @@ function fakeWorld(fail = {}) {
   let quitProc;
   /** The start that found the lock held and waits for it: its process record, its pid, when it was refused and its run (the lock is taken in `settle`, once the holder's exit is seen). */
   let waitingStart;
-  /** The big card's file is being copied by the old app (a `.part` is in its import folder) until the quit is made. */
-  let copying = false;
+  /** The big card's job: 'copying' (a `.part` is in the import folder, the job runs), 'idle' (plugged, nothing begins, the job runs), 'stopped' (the quit was made: the job ends as the fake says). */
+  let bigJob = 'none';
+  /** What `removeBigCard` was given as the part of the copy (one entry for each call). */
+  const removedPart = [];
   const OLD_STOP_MS = 8000;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
   /** The exit of the holder of the lock is seen: its record gets its code (a kill ends with 1, an orderly quit with 0). */
@@ -481,7 +483,7 @@ function fakeWorld(fail = {}) {
     },
     startQuit: () => {
       calls.push('start quit');
-      copying = false;
+      if (bigJob !== 'none') bigJob = 'stopped';
       const at = clock + (fail.quitStopMs ?? OLD_STOP_MS);
       const family = procs.filter((p) => p.pid >= live.base && p.pid < live.base + 10 && !(fail.quitLeaves === true && p.pid === live.base + 2)).map((p) => p.pid);
       stopping = { pids: family, at };
@@ -499,9 +501,9 @@ function fakeWorld(fail = {}) {
     removeLongCard: () => { calls.push('unplug'); },
     plugBigCard: () => {
       calls.push('plug big');
-      copying = fail.noCopy !== true;
+      bigJob = fail.noCopy === true || fail.bigJobFails !== undefined ? 'idle' : 'copying';
     },
-    removeBigCard: () => { calls.push('unplug big'); },
+    removeBigCard: (run, part) => { calls.push('unplug big'); removedPart.push(part); },
     logSize: () => Promise.resolve(0),
     anonymousState: () => Promise.resolve(fail.anonymous ?? 401),
     roamingEntries: () => fail.roaming ?? [],
@@ -509,11 +511,14 @@ function fakeWorld(fail = {}) {
     readLog: () => Promise.resolve((fail.thirdLog !== undefined && calls.filter((c) => c === 'start main').length === 3 ? fail.thirdLog : undefined) ?? (fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? fail.log ?? standardLog().join('\n')),
     jobs: () => {
       const killed = fail.jobs ?? [{ id: 7, volume_id: 'fake-long', status: 'failed', message: fail.jobMessage ?? 'interrupted' }];
-      const stopped = calls.includes('plug big') ? [{ id: 8, volume_id: 'fake-big', status: fail.relaunchJobStatus ?? 'failed', message: fail.relaunchJobMessage ?? 'interrupted' }] : [];
+      const ended = bigJob === 'stopped' || fail.bigJobFails !== undefined;
+      const endedStatus = fail.bigJobFails === undefined ? (fail.relaunchJobStatus ?? 'failed') : 'failed';
+      const endedMessage = fail.bigJobFails ?? fail.relaunchJobMessage ?? 'interrupted';
+      const stopped = calls.includes('plug big') ? [{ id: 8, volume_id: 'fake-big', status: ended ? endedStatus : 'running', message: ended ? endedMessage : null }] : [];
       return Promise.resolve([...stopped, ...killed]);
     },
     visit: (run, paths) => Promise.resolve(paths.map((p) => ({ path: p, status: fail.visit ?? 200, html: true }))),
-    partFiles: () => Promise.resolve(fail.parts ?? (copying ? [path.join(APP, 'import', 'BIG00001.JPG.part')] : [])),
+    partFiles: () => Promise.resolve(fail.parts ?? (bigJob === 'copying' ? [path.join(APP, 'import', '.BIG00001.JPG.0123456789ab.part')] : [])),
     ownName: 'node.exe',
     placeImpostor: () => Promise.resolve(fail.impostorLate !== true),
     impostorRequests: () => fail.impostorRequests ?? [{ method: 'GET', url: '/api/health', header: false }],
@@ -582,6 +587,7 @@ function fakeWorld(fail = {}) {
     interrupt: () => { interrupted = true; },
     procs,
   };
+  world.removedPart = removedPart;
   return { world, calls, logLines, limits, sampled, held, defenderAsked };
 }
 
@@ -935,6 +941,54 @@ describe('runApp', () => {
       assert.equal(calls.filter((c) => c === 'plug big').length, 1);
     });
 
+    // The copy is what keeps the stop going, and it runs from the moment its `.part` appears: nothing that takes seconds (the process listing, the log's size) may come between seeing it and the quit.
+    it('takes the process listing and the log size before the card is plugged, so that the quit starts the moment the part is seen', async () => {
+      const { world, logLines } = fakeWorld();
+      const events = [];
+      const wrap = (name, say) => {
+        const original = world[name];
+        world[name] = (...args) => {
+          const result = original(...args);
+          const said = say(result);
+          if (said !== undefined) events.push(said);
+          return result;
+        };
+      };
+      wrap('list', () => 'list');
+      wrap('logSize', () => 'log size');
+      wrap('plugBigCard', () => 'plug big');
+      wrap('startQuit', () => 'quit');
+      let seen = false;
+      const partFiles = world.partFiles;
+      world.partFiles = async (run) => {
+        const parts = await partFiles(run);
+        if (parts.length > 0 && !seen) {
+          seen = true;
+          events.push('part seen');
+        }
+        return parts;
+      };
+      assert.equal(await runApp(world), 0, logLines.join('\n'));
+      const plugged = events.indexOf('plug big');
+      assert.deepEqual(events.slice(plugged, events.indexOf('quit') + 1), ['plug big', 'part seen', 'quit'], 'from the plug to the quit: the part is seen and the quit follows, nothing is read between');
+      assert.ok(events.slice(0, plugged).includes('list') && events.slice(0, plugged).includes('log size'), 'the listing and the log size were taken before the card was plugged');
+    });
+
+    it('takes the card away with the copy it made: the part it saw names the finished file', async () => {
+      const { world, logLines } = fakeWorld();
+      assert.equal(await runApp(world), 0, logLines.join('\n'));
+      assert.deepEqual(world.removedPart, [path.join(APP, 'import', '.BIG00001.JPG.0123456789ab.part')]);
+    });
+
+    it('ends the wait for the copy at once when the job of the big card failed before any copy began, and prints the job\'s own message', async () => {
+      const { world, calls, logLines } = fakeWorld({ bigJobFails: 'Not enough free space in /import: 2 GB free, the job needs 4 GB' });
+      assert.equal(await runApp(world), 1);
+      const failed = logLines.find((l) => l.includes('FAILED at'));
+      assert.match(failed, new RegExp(`${STEP}: expected a copy in flight \\(a \\.part file in the import folder\\), observed the job 8 of the big card ended failed before any copy began: "Not enough free space in /import: 2 GB free, the job needs 4 GB"`));
+      assert.ok(!calls.includes('start quit'));
+      assert.ok(!logLines.some((l) => l.includes('within 180 s')), 'the wait did not run to its bound');
+    });
+
     it('is red when the launch found the lock free: the old AIM had already ended, so the wait was never met, and the sentence says so', async () => {
       const { world, logLines } = fakeWorld({ quitStopMs: 0 });
       assert.equal(await runApp(world), 1);
@@ -1016,11 +1070,12 @@ describe('runApp', () => {
       assert.ok(!calls.includes('start quit'));
     });
 
-    it('does not wait for an encode before the quit: with no ffmpeg ever encoding in the app, the relaunch step is as green as with one', async () => {
+    it('needs no encode of its own: with no ffmpeg encoding after the first kill, the relaunch step still runs to its end and the run is red only at the later step that waits for one', async () => {
       const { world, logLines } = fakeWorld({ noThirdEncode: true });
       assert.equal(await runApp(world), 1);
       const failed = logLines.find((l) => l.includes('FAILED at'));
       assert.ok(!failed.includes(`${STEP}: expected an ffmpeg`), failed);
+      assert.match(failed, /quit right after a kill: expected an ffmpeg to be encoding the long clip/);
       assert.ok(logLines.some((l) => l.startsWith(`preflight:app: ${STEP}:`) && l.includes('loaded')), 'the relaunch step ran to its end');
     });
 

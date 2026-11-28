@@ -278,8 +278,10 @@ function fakeLinuxWorld(fail = {}) {
   let quitProc;
   /** The start that found the lock held and waits for it: its process record, when it was refused and its run (the lock is taken in `settle`, once the holder's exit is seen). */
   let waitingStart;
-  /** The big card's file is being copied by the old app (a `.part` is in its import folder) until the quit is made. */
-  let copying = false;
+  /** The big card's job: 'copying' (a `.part` is in the import folder, the job runs), 'idle' (plugged, nothing begins, the job runs), 'stopped' (the quit was made: the job ends as the fake says). */
+  let bigJob = 'none';
+  /** What `removeBigCard` was given as the part of the copy (one entry for each call). */
+  const removedPart = [];
   const OLD_STOP_MS = 8000;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
   const settle = () => {
@@ -432,7 +434,7 @@ ${more}${waits}`;
     },
     startQuit: () => {
       calls.push('start quit');
-      copying = false;
+      if (bigJob !== 'none') bigJob = 'stopped';
       const at = clock + (fail.quitStopMs ?? OLD_STOP_MS);
       stopping = { pids: procs.filter((p) => p.pid >= live.base && p.pid < live.base + 10 && !(fail.quitLeaves === true && p.pid === live.base + 2)).map((p) => p.pid), at };
       exiting = { proc: live.proc, at, code: fail.quitExitCode ?? 0 };
@@ -472,9 +474,9 @@ ${more}${waits}`;
     removeLongCard: () => { calls.push('unplug'); },
     plugBigCard: () => {
       calls.push('plug big');
-      copying = fail.noCopy !== true;
+      bigJob = fail.noCopy === true || fail.bigJobFails !== undefined ? 'idle' : 'copying';
     },
-    removeBigCard: () => { calls.push('unplug big'); },
+    removeBigCard: (run, part) => { calls.push('unplug big'); removedPart.push(part); },
     logSize: () => Promise.resolve(0),
     anonymousState: () => Promise.resolve(401),
     roamingEntries: () => { calls.push('roaming'); return ['something']; },
@@ -482,11 +484,14 @@ ${more}${waits}`;
     readLog: () => Promise.resolve((fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? ['Created the import folder ' + (runs.get('main')?.importDir ?? ''), fail.workerLine ?? 'aim v1.19.0 starting', 'start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', ...(fail.noStopCount === true ? [] : [`start: stop: the worker exited with 0 (${fail.quitStopMs ?? OLD_STOP_MS} ms)`]), 'start: stopped, exit 0'].filter((line) => !(fail.noQuitStopLine === true && calls.includes('start quit') && line.includes('the line "stop" on stdin'))).join('\n')),
     jobs: () => {
       const killed = [{ id: 7, volume_id: 'fake-long', status: 'failed', message: 'interrupted' }];
-      const stopped = calls.includes('plug big') ? [{ id: 8, volume_id: 'fake-big', status: fail.relaunchJobStatus ?? 'failed', message: fail.relaunchJobMessage ?? 'interrupted' }] : [];
+      const ended = bigJob === 'stopped' || fail.bigJobFails !== undefined;
+      const endedStatus = fail.bigJobFails === undefined ? (fail.relaunchJobStatus ?? 'failed') : 'failed';
+      const endedMessage = fail.bigJobFails ?? fail.relaunchJobMessage ?? 'interrupted';
+      const stopped = calls.includes('plug big') ? [{ id: 8, volume_id: 'fake-big', status: ended ? endedStatus : 'running', message: ended ? endedMessage : null }] : [];
       return Promise.resolve([...stopped, ...killed]);
     },
     visit: (run, pages) => Promise.resolve(pages.map((p) => ({ path: p, status: 200, html: true }))),
-    partFiles: () => Promise.resolve(copying ? [path.posix.join(APP, 'import', 'BIG00001.JPG.part')] : []),
+    partFiles: () => Promise.resolve(bigJob === 'copying' ? [path.posix.join(APP, 'import', '.BIG00001.JPG.0123456789ab.part')] : []),
     placeImpostor: () => Promise.resolve(true),
     impostorRequests: () => [{ method: 'GET', url: '/api/health', header: false }],
     impostorListening: () => true,
@@ -525,6 +530,7 @@ ${more}${waits}`;
     cleanup: () => { calls.push('cleanup'); },
     procs,
   };
+  world.removedPart = removedPart;
   return { world, calls, logLines, endedWith, sampled, defenderAsked };
 }
 
@@ -830,6 +836,37 @@ describe('runApp on Linux', () => {
       assert.ok(!line.includes('#32770'), 'a Windows window class is not named in the Linux run');
       const box = fakeLinuxWorld({ windows: [{ pid: 100, className: 'aim', title: 'Dashboard · AIM' }, { pid: 100, className: 'Gtk', title: 'AIM' }] });
       assert.equal(await runApp(box.world), 0, box.logLines.join('\n'));
+    });
+
+    it('takes the process listing and the log size before the card is plugged, so that the quit starts the moment the part is seen; takes the card and its copy away; ends the wait at once on a failed job and prints its message', async () => {
+      const { world, logLines } = fakeLinuxWorld();
+      const events = [];
+      for (const [name, said] of [['list', 'list'], ['logSize', 'log size'], ['plugBigCard', 'plug big'], ['startQuit', 'quit']]) {
+        const original = world[name];
+        world[name] = (...args) => {
+          events.push(said);
+          return original(...args);
+        };
+      }
+      let seen = false;
+      const partFiles = world.partFiles;
+      world.partFiles = async (run) => {
+        const parts = await partFiles(run);
+        if (parts.length > 0 && !seen) {
+          seen = true;
+          events.push('part seen');
+        }
+        return parts;
+      };
+      assert.equal(await runApp(world), 0, logLines.join('\n'));
+      const plugged = events.indexOf('plug big');
+      assert.deepEqual(events.slice(plugged, events.indexOf('quit') + 1), ['plug big', 'part seen', 'quit']);
+      assert.ok(events.slice(0, plugged).includes('list') && events.slice(0, plugged).includes('log size'));
+      assert.deepEqual(world.removedPart, [path.posix.join(APP, 'import', '.BIG00001.JPG.0123456789ab.part')]);
+      const failing = fakeLinuxWorld({ bigJobFails: 'Not enough free space in /import: 2 GB free, the job needs 4 GB' });
+      assert.equal(await runApp(failing.world), 1);
+      assert.match(failing.logLines.find((l) => l.includes('FAILED at')), new RegExp(`${quitStep}: expected a copy in flight \\(a \\.part file in the import folder\\), observed the job 8 of the big card ended failed before any copy began: "Not enough free space in /import: 2 GB free, the job needs 4 GB"`));
+      assert.ok(!failing.calls.includes('start quit'));
     });
 
     it('is red when the relaunch found the lock free (the stop had ended before it asked), when the box never closes, or when a stopping app acknowledged the launch', async () => {

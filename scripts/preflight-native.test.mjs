@@ -16,7 +16,6 @@ import { promisify } from 'node:util';
 import { describe, it } from 'node:test';
 import { lockPidOf } from './start.mjs';
 import {
-  BIG_FILE_BYTES,
   BIG_FILE_NAME,
   ENCODE_LIMIT_MS,
   HEALTH_LIMIT_MS,
@@ -28,6 +27,7 @@ import {
   RCLONE_CONF,
   STOP_GONE_LIMIT_MS,
   appRoles,
+  bigCopyOf,
   chooseNode,
   commandLineOf,
   describeAll,
@@ -313,9 +313,13 @@ describe('the long clip and the rclone config', () => {
       }
     });
 
-    it('is named like a photo the worker imports (a JPG) and is 4 GiB', () => {
-      assert.match(BIG_FILE_NAME, /\.JPG$/);
-      assert.equal(BIG_FILE_BYTES, 4 * 2 ** 30);
+    // The folder exporter copies into a hidden `.<name>.<12 hex>.part` and renames it to the name: the copy that stays after the stop is the part's name without the dot and the hex.
+    it('names the finished copy of the file a part is copying, and nothing for another file', () => {
+      assert.equal(bigCopyOf('C:/x/import/photos/.BIG00001.JPG.0123456789ab.part'), 'C:/x/import/photos/BIG00001.JPG');
+      assert.equal(bigCopyOf('/w/import/.BIG00001.JPG.0123456789ab.part'), '/w/import/BIG00001.JPG');
+      assert.equal(bigCopyOf('C:/x/import/BIG00001.JPG'), undefined);
+      assert.equal(bigCopyOf('C:/x/import/.BIG00001.JPG.nothex.part'), undefined);
+      assert.equal(bigCopyOf('C:/x/import/.OTHER.JPG.0123456789ab.part'), undefined);
     });
   });
 
