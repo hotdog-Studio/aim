@@ -6,7 +6,7 @@ import { SMOKE_FORMAT, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import {
   BRIDGE_KEYS, PROGRAM_NAME, SANDBOX_OFF_SWITCHES, appProblems, fuseProblems, impostorProblems, isChromiumChild, isUnder, killedShellProblems, pathProblems, processProblems, reportProblems, sandboxHelperProblems, sandboxProblems, sandboxSummary,
-  splitSmokeOutput, standinAtRaceProblems, standinRequests, standinUntouchedProblems, steppedAroundProblems, toolProblems, unreadableLines, windowProblems,
+  splitSmokeOutput, standinHeardProblems, standinRequests, toolProblems, unreadableLines, windowProblems,
 } from './app-checks.mjs';
 
 const APP = '/w/dist/desktop-smoke/José Müller app';
@@ -342,75 +342,61 @@ describe('splitSmokeOutput on Linux', () => {
 });
 
 describe('the impostor, the stand-in and the program that holds a port on Linux', () => {
-  const REASON = portTakenText(8123, []);
+  const HOLDER = { pid: 4321, name: 'node' };
+  const REASON = portTakenText(8123, [HOLDER]);
   const failed = `file:///x/failed.html?heading=AIM+could+not+start&reason=${encodeURIComponent(REASON)}&log=`;
   const report = () => ({ loads: ['file:///x/starting.html', failed], shellPages: [{ url: 'x', bridge: 'undefined', shown: 'Starting' }, { url: failed, bridge: 'undefined', shown: `AIM could not start\n${REASON}` }] });
   const STANDIN = { pid: 4242, path: '/app/node' };
 
-  it('expects the failed page of an impostor to name the port and no program when the product cannot name the holder', () => {
+  it('expects the failed page of an impostor to name the port and the program that holds it, as on Windows (the product reads it from /proc)', () => {
     const asked = [{ method: 'GET', url: '/api/health', header: false }];
-    assert.deepEqual(impostorProblems({ report: report(), requests: asked, port: 8123, holder: undefined, listening: true }), []);
-    const named = report();
-    named.loads[1] = `file:///x/failed.html?reason=${encodeURIComponent(portTakenText(8123, [{ pid: 1, name: 'node' }]))}`;
-    assert.match(impostorProblems({ report: named, requests: asked, port: 8123, holder: undefined, listening: true }).join('\n'), /the failed page's reason/);
+    assert.deepEqual(impostorProblems({ report: report(), requests: asked, port: 8123, holder: HOLDER, listening: true }), []);
+    const unnamed = report();
+    unnamed.loads[1] = `file:///x/failed.html?reason=${encodeURIComponent(portTakenText(8123, []))}`;
+    assert.match(impostorProblems({ report: unnamed, requests: asked, port: 8123, holder: HOLDER, listening: true }).join('\n'), /the failed page's reason/);
+  });
+
+  it('still expects the port only when the holder cannot be named (another user\'s program)', () => {
+    const asked = [{ method: 'GET', url: '/api/health', header: false }];
+    const portOnly = { loads: ['file:///x/starting.html', `file:///x/failed.html?reason=${encodeURIComponent(portTakenText(8123, []))}`], shellPages: [{ url: 'x', bridge: 'undefined', shown: 'Starting' }, { url: `file:///x/failed.html?reason=${encodeURIComponent(portTakenText(8123, []))}`, bridge: 'undefined', shown: portTakenText(8123, []) }] };
+    assert.deepEqual(impostorProblems({ report: portOnly, requests: asked, port: 8123, holder: undefined, listening: true }), []);
   });
 
   const poll = (over = {}) => `request ${JSON.stringify({ line: 'GET /api/health HTTP/1.1', header: false, ...over })}
 `;
-  const untouched = (said, over = {}) => standinUntouchedProblems({ standin: STANDIN, port: 8123, remaining: [{ pid: 4242 }], output: 'aim: the config folder is free (waited 90 ms); starting', said, ...over });
+  const heard = (said, over = {}) => standinHeardProblems({ standin: STANDIN, said, ...over });
 
-  it('leaves a stand-in alone when it runs, was not signalled and was sent nothing (a connection with no bytes is the shell\'s own look at whether the port is free), and says what it was not', () => {
-    assert.deepEqual(untouched('waiting\nlistening\nconnection\nconnection\n'), []);
-    const problems = standinUntouchedProblems({ standin: STANDIN, port: 8123, remaining: [], output: 'aim: ended a leftover AIM that held port 8123: process 4242', said: 'waiting\nsignalled:SIGTERM\nconnection\n' + poll() }).join('\n');
-    assert.match(problems, /expected still running/);
-    assert.match(problems, /expected no line about ending a leftover/);
-    assert.match(problems, /what the stand-in \(process 4242\) heard: expected no signal/);
-    assert.match(problems, /what the stand-in \(process 4242\) was sent: expected nothing/);
+  it('is satisfied by a stand-in that heard one SIGTERM and was sent nothing (a connection with no bytes is the shell\'s own look at whether the port is free)', () => {
+    assert.deepEqual(heard('waiting\nlistening\nconnection\nconnection\nsignalled:SIGTERM\n'), []);
   });
 
-  it('at the start of the app, where the shell steps to another port before it asks anything, even a health poll is a request the stand-in must not have been sent', () => {
-    assert.match(untouched('connection\n' + poll()).join('\n'), /was sent: expected nothing, observed/);
+  it('is red when the stand-in heard no signal, a second one or another one, and says what it heard', () => {
+    assert.match(heard('waiting\nlistening\nconnection\n').join('\n'), /what the stand-in \(process 4242\) heard: expected one SIGTERM, which is how a leftover is ended, and no other signal, observed \[\]/);
+    assert.match(heard('listening\nsignalled:SIGTERM\nsignalled:SIGTERM\n').join('\n'), /heard: expected one SIGTERM/);
+    assert.match(heard('listening\nsignalled:SIGTERM\nsignalled:SIGHUP\n').join('\n'), /heard: expected one SIGTERM.*signalled:SIGHUP/);
+    assert.match(heard('listening\nsignalled:SIGHUP\n').join('\n'), /heard: expected one SIGTERM/);
+  });
+
+  it('at the start of the app, where the shell ends the stand-in before it asks anything, even a health poll is a request the stand-in must not have been sent', () => {
+    assert.match(heard('connection\n' + poll() + 'signalled:SIGTERM\n').join('\n'), /was sent: expected nothing, observed/);
   });
 
   it('at race time accepts the shell\'s own readiness question, GET /api/health with no header, any number of times, and fails on anything else', () => {
-    assert.deepEqual(untouched('connection\n' + poll() + 'connection\n' + poll(), { healthPolls: true }), []);
-    assert.deepEqual(untouched('connection\n' + poll({ line: 'GET /api/health?x=1 HTTP/1.1' }), { healthPolls: true }), []);
-    assert.deepEqual(untouched('connection\n' + poll({ line: 'GET /api/health HTTP/1.0' }), { healthPolls: true }), [], 'HTTP/1.0');
+    const term = 'signalled:SIGTERM\n';
+    assert.deepEqual(heard('connection\n' + poll() + 'connection\n' + poll() + term, { healthPolls: true }), []);
+    assert.deepEqual(heard('connection\n' + poll({ line: 'GET /api/health?x=1 HTTP/1.1' }) + term, { healthPolls: true }), []);
+    assert.deepEqual(heard('connection\n' + poll({ line: 'GET /api/health HTTP/1.0' }) + term, { healthPolls: true }), [], 'HTTP/1.0');
     for (const version of ['HTTP/2.0', 'HTTP/1.2', 'HTTP/0.9', 'HTTP/1', 'http/1.1']) {
-      assert.match(untouched('connection\n' + poll({ line: `GET /api/health ${version}` }), { healthPolls: true }).join('\n'), /was sent: expected nothing but header-less/, version);
+      assert.match(heard('connection\n' + poll({ line: `GET /api/health ${version}` }) + term, { healthPolls: true }).join('\n'), /was sent: expected nothing but header-less/, version);
     }
     for (const wrong of [poll({ header: true }), poll({ line: 'GET /api/state HTTP/1.1' }), poll({ line: 'POST /api/health HTTP/1.1' }), poll({ line: 'GET /api/desktop/proof?nonce=ab HTTP/1.1' }), poll({ line: '\u0016\u0003\u0001\u0002' })]) {
-      assert.match(untouched('connection\n' + wrong, { healthPolls: true }).join('\n'), /was sent: expected nothing but header-less GET \/api\/health polls/, wrong);
+      assert.match(heard('connection\n' + wrong + term, { healthPolls: true }).join('\n'), /was sent: expected nothing but header-less GET \/api\/health polls/, wrong);
     }
-  });
-
-  it('uses the strict rule at the start (steppedAroundProblems) and the readiness rule at race time (standinAtRaceProblems)', () => {
-    const said = 'listening\nconnection\n' + poll();
-    const right = { ...goodReport(), loads: ['file:///x/starting.html', 'http://127.0.0.1:34267/'], page: { ...goodReport().page, url: 'http://127.0.0.1:34267/' } };
-    assert.match(steppedAroundProblems({ report: right, ex: EX, port: 8123, standin: STANDIN, remaining: [{ pid: 4242 }], output: '', said }).join('\n'), /was sent: expected nothing, observed/);
-    assert.deepEqual(standinAtRaceProblems({ report: report(), port: 8123, standin: STANDIN, remaining: [{ pid: 4242 }], output: '', said }), []);
-    assert.match(standinAtRaceProblems({ report: report(), port: 8123, standin: STANDIN, remaining: [{ pid: 4242 }], output: '', said: said + poll({ header: true }) }).join('\n'), /was sent: expected nothing but header-less/);
   });
 
   it('counts the requests a stand-in was sent, and reads a line it cannot parse as a request that is not one', () => {
     assert.deepEqual(standinRequests('connection\n' + poll() + poll({ header: true }) + 'request not json\n'), [{ line: 'GET /api/health HTTP/1.1', header: false }, { line: 'GET /api/health HTTP/1.1', header: true }, { line: 'request not json', header: false }]);
     assert.deepEqual(standinRequests('waiting\nlistening\n'), []);
-  });
-
-  it('steps around: the window loaded the app on another loopback port than the stand-in\'s, and the stand-in is untouched', () => {
-    const right = { ...goodReport(), loads: ['file:///x/starting.html', 'http://127.0.0.1:34267/'], page: { ...goodReport().page, url: 'http://127.0.0.1:34267/' } };
-    const problems = steppedAroundProblems({ report: right, ex: EX, port: 8123, standin: STANDIN, remaining: [{ pid: 4242 }], output: '', said: 'listening\n' });
-    assert.ok(!problems.some((p) => p.includes('the origin the window loaded') || p.includes('the stand-in')), problems.join('\n'));
-    const same = steppedAroundProblems({ report: { ...right, loads: [`${ORIGIN}/`], page: { ...right.page, url: `${ORIGIN}/` } }, ex: EX, port: 8123, standin: STANDIN, remaining: [{ pid: 4242 }], output: '', said: '' });
-    assert.match(same.join('\n'), /the origin the window loaded: expected a loopback address on a port other than 8123/);
-  });
-
-  it('at race time: the window ends on the failed page that names the port and no program, and no page of the app was loaded', () => {
-    assert.deepEqual(standinAtRaceProblems({ report: report(), port: 8123, standin: STANDIN, remaining: [{ pid: 4242 }], output: '', said: 'listening\nconnection\n' }), []);
-    const wrong = { loads: ['file:///x/starting.html', `${ORIGIN}/`], shellPages: [] };
-    const problems = standinAtRaceProblems({ report: wrong, port: 8123, standin: STANDIN, remaining: [{ pid: 4242 }], output: '', said: '' }).join('\n');
-    assert.match(problems, /pages of 127\.0\.0\.1:8123 the window loaded: expected none/);
-    assert.match(problems, /the failed page's reason/);
   });
 });
 

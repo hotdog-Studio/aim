@@ -313,7 +313,7 @@ function oneProcessProblems(entry, seen, appDir, holders, roles, platform) {
  * `{ pid, name }` of the program the impostor runs in; `listening` is whether it still listens; `report` is the shell's file.
  */
 export function impostorProblems({ report, requests, port, holder, listening }) {
-  // `holder` is undefined where the product cannot name the program that holds a port (Linux: it is a Windows-only reading): the page then names the port and no program.
+  // `holder` is undefined when the program that holds the port cannot be named (another user's program on Linux): the page then names the port and no program.
   const holders = holder === undefined ? [] : [holder];
   const problems = [];
   const seenHeader = requests.filter((r) => r.header);
@@ -743,19 +743,6 @@ export function sandboxHelperProblems(mode) {
   return (mode & 0o4000) === 0 ? [] : [`chrome-sandbox: expected no set-uid bit (the user-namespace route is the one proved), observed mode ${(mode & 0o7777).toString(8)}`];
 }
 
-/**
- * The problems of a start made with a stand-in already on the saved web port, on a platform where the product cannot name the program that holds a port (Linux): nothing is changed, the
- * ports step around. The window loaded the app signed in on ANOTHER loopback origin than the stand-in's, the stand-in still runs (it is not ended), the shell's own output says nothing of
- * ending a leftover, and the stand-in was never signalled and never sent anything (`said`: what it wrote, `signalled:<name>` for a signal it received and `data` for bytes it was sent).
- * `ex` is the run's expectation (its `origin` is the stand-in's), `standin` is `{ pid, path }`.
- */
-export function steppedAroundProblems({ report, ex, port, standin, remaining, output, said }) {
-  const origin = typeof report.page?.url === 'string' ? new URL(report.page.url).origin : undefined;
-  const problems = loadedAppProblems(report, { ...ex, origin: origin ?? ex.origin });
-  need(problems, origin !== undefined && origin !== ex.origin && /^http:\/\/127\.0\.0\.1:\d+$/.test(origin), 'the origin the window loaded', `a loopback address on a port other than ${port}`, json(origin));
-  return [...problems, ...standinUntouchedProblems({ standin, port, remaining, output, said })];
-}
-
 /** The requests a stand-in said it was sent (`request {line, header}` lines of `STANDIN_SCRIPT_LINUX`), each as `{ line, header }`; a line that is not parsable is one that is not an HTTP request. */
 export function standinRequests(said) {
   return said.split('\n').filter((line) => line.startsWith('request ')).map((line) => {
@@ -772,34 +759,18 @@ export function standinRequests(said) {
 const HEALTH_POLL = /^GET \/api\/health(?:\?\S*)? HTTP\/1\.[01]$/;
 
 /**
- * The problems of a stand-in the product could not name and so left alone: it still runs (`remaining` is what of it the process listing still holds), the shell's own output says nothing
- * about ending a leftover, it was never signalled, and it was sent nothing (`said` is what it wrote: `signalled:<name>` for each signal it heard, `request {...}` for each request; a
- * connection with no bytes is the shell's own look at whether the port is free, and is no harm). With `healthPolls` (the stand-in that takes the port at race time, while the shell polls the port
- * it chose for the web) a request that is a GET of /api/health with no header is the shell's readiness question and is accepted, as the impostor's judge accepts it; any other request, any request WITH the header and
- * any bytes that are no HTTP request are not. Where the shell has stepped to another port before it asks anything (the stand-in on the saved port at the start), nothing at all is accepted.
+ * The problems of what the Linux stand-in (`STANDIN_SCRIPT_LINUX`) heard and was sent, in a run where the product ends it as it ends the Windows one (`leftoverProblems` and
+ * `startLeftoverProblems` judge the rest: the process listing, the shell's own line, the window): it heard ONE signal, SIGTERM, which is how the product ends a leftover, and no other (a
+ * SIGKILL needs no word: the script stops at the SIGTERM), and it was sent nothing (`said` is what it wrote: `signalled:<name>` for each signal it heard, `request {...}` for each
+ * request; a connection with no bytes is the shell's own look at whether the port is free, and is no harm). With `healthPolls` (the stand-in that takes the port at race time, while the shell polls the
+ * port it chose for the web) a request that is a GET of /api/health with no header is the shell's readiness question and is accepted, as the impostor's judge accepts it; any other request, any
+ * request WITH the header and any bytes that are no HTTP request are not. Where the shell has ended the stand-in before it asks anything (the stand-in on the saved port at the start), nothing at all is accepted.
  */
-export function standinUntouchedProblems({ standin, port, remaining, output, said, healthPolls = false }) {
+export function standinHeardProblems({ standin, said, healthPolls = false }) {
   const problems = [];
-  need(problems, remaining.length === 1, `the stand-in (process ${standin.pid}) that held port ${port}`, 'still running (the shell ends no program it cannot name)', remaining.length === 1 ? 'running' : 'gone');
-  need(problems, !output.toLowerCase().includes('ended a leftover'), 'the shell\'s own output', 'no line about ending a leftover', json(output.slice(-400)));
-  need(problems, !said.includes('signalled:'), `what the stand-in (process ${standin.pid}) heard`, 'no signal', json(said));
+  const signals = said.split('\n').filter((line) => line.startsWith('signalled:'));
+  need(problems, signals.length === 1 && signals[0] === 'signalled:SIGTERM', `what the stand-in (process ${standin.pid}) heard`, 'one SIGTERM, which is how a leftover is ended, and no other signal', json(signals));
   const sent = standinRequests(said).filter((request) => !(healthPolls && !request.header && HEALTH_POLL.test(request.line)));
-  need(problems, sent.length === 0, `what the stand-in (process ${standin.pid}) was sent`, healthPolls ? 'nothing but header-less GET /api/health polls (the shell\'s readiness question)' : 'nothing', json(sent));
+  need(problems, sent.length === 0, `what the stand-in (process ${standin.pid}) was sent`, healthPolls ? "nothing but header-less GET /api/health polls (the shell's readiness question)" : 'nothing', json(sent));
   return problems;
-}
-
-/**
- * The problems of the stand-in that takes the web's port at RACE time (after the shell's free check, before the web binds), on a platform where the product cannot name the holder: the web
- * cannot bind and the shell ends nothing, so the window ends on the failed page that names the port and no program (and never the app), and the stand-in is left as it was
- * (`standinUntouchedProblems`). `report` is the shell's file.
- */
-export function standinAtRaceProblems({ report, port, standin, remaining, output, said }) {
-  const problems = [];
-  const appLoads = report.loads.filter((url) => !url.startsWith('file:'));
-  need(problems, appLoads.length === 0, `pages of 127.0.0.1:${port} the window loaded`, 'none', json(appLoads));
-  const failed = report.loads.findLast((url) => url.includes('failed.html'));
-  const expected = portTakenText(port, []);
-  need(problems, failed !== undefined && new URL(failed).searchParams.get('reason') === expected, 'the failed page\'s reason', json(expected), json(failed === undefined ? 'no failed page' : new URL(failed).searchParams.get('reason')));
-  need(problems, report.shellPages.findLast((p) => p.url === failed)?.shown?.includes(expected) === true, 'the text the failed page shows', `its reason, "${expected.slice(0, 40)}…"`, 'not shown');
-  return [...problems, ...standinUntouchedProblems({ standin, port, remaining, output, said, healthPolls: true })];
 }

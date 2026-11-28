@@ -748,7 +748,7 @@
     },
     {
       "file": "scripts/app-linux.test.mjs",
-      "title": "hears a signal and does not obey it, so a smoke can tell it was signalled (POSIX only: a Windows process has no catchable signal)",
+      "title": "hears a signal, so a smoke can tell it was signalled: a SIGTERM is obeyed (the program ends, as a leftover AIM web does), any other is not (POSIX only: a Windows process has no catchable signal)",
       "group": "posix-signals",
       "cases": 1
     },

@@ -330,7 +330,7 @@ function fakeLinuxWorld(fail = {}) {
     }),
   });
   const failedReport = (run) => {
-    const reason = portTakenText(run.webPort, []);
+    const reason = portTakenText(run.webPort, [{ pid: OWN, name: 'node' }]);
     const failed = `file:///x/failed.html?reason=${encodeURIComponent(reason)}`;
     return shellFile(run, { stage: 'starting', loads: ['file:///x/starting.html', failed], shellPages: [{ url: 'file:///x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }, { url: failed, bridge: 'undefined', shown: reason }], page: undefined });
   };
@@ -350,11 +350,15 @@ function fakeLinuxWorld(fail = {}) {
     checkApp: () => { calls.push('checkApp'); return Promise.resolve(fail.layout ?? []); },
     prepare: () => { calls.push('prepare'); },
     setup: (name) => { const run = paths(name, { webPort: 8123 + runs.size * 2, workerPort: 8124 + runs.size * 2 }); runs.set(name, run); return run; },
-    start: (run) => { calls.push(`start ${run.name}`); return start(run); },
+    start: (run) => {
+      calls.push(`start ${run.name}`);
+      // A stand-in that already holds the port when the app starts is ended by the shell before it steps around the port.
+      if (run.name === 'leftover-start' && fail.standinSurvives !== true) remove([standin]);
+      return start(run);
+    },
     report: (run) => {
       if (fail.noReport) return undefined;
-      if (run.name === 'impostor' || (run.name === 'leftover' && fail.raceLoads !== true)) return failedReport(run);
-      if (run.name === 'leftover-start') return shellFile(run, { loads: ['file:///x/starting.html', `http://127.0.0.1:${run.webPort + 2}/`], page: { ...shellFile(run).page, url: `http://127.0.0.1:${run.webPort + 2}/` } });
+      if (run.name === 'impostor') return failedReport(run);
       return shellFile(run, { secondInstances: calls.filter((c) => c === 'launch second').length, ...(fail.report ?? {}) });
     },
     removeReport: () => {},
@@ -424,10 +428,13 @@ function fakeLinuxWorld(fail = {}) {
       return Promise.resolve({ pid: standin, path: run.node });
     },
     holdStandin: () => { calls.push('hold standin'); return Promise.resolve(true); },
-    placeStandin: () => { calls.push('place standin'); return Promise.resolve(true); },
-    standinSaid: () => (calls.includes('place standin') && fail.raceSaid !== undefined ? fail.raceSaid : (fail.said ?? 'waiting\nlistening\nconnection\n')),
-    readSettings: (run) => Promise.resolve(JSON.stringify({ webPort: run.webPort + 2, workerPort: run.workerPort + 2 })),
-    appOutput: () => Promise.resolve(mainOutput),
+    placeStandin: () => { calls.push('place standin'); if (fail.standinSurvives !== true) remove([standin]); return Promise.resolve(true); },
+    standinSaid: () => (calls.includes('place standin') && fail.raceSaid !== undefined ? fail.raceSaid : (fail.said ?? 'waiting\nlistening\nconnection\nsignalled:SIGTERM\n')),
+    readSettings: (run) => Promise.resolve(JSON.stringify({ webPort: run.webPort, workerPort: run.workerPort })),
+    appOutput: (run) => {
+      if (!run.name.startsWith('leftover')) return Promise.resolve(mainOutput);
+      return Promise.resolve(fail.noEndedLine === true ? 'nothing said' : `aim: ended a leftover AIM that held port ${run.webPort}: process ${standin} (${run.node})`);
+    },
     stopStandin: () => { calls.push('stop standin'); remove([standin]); },
     stopImpostor: () => { calls.push('stop impostor'); },
     makeReadOnly: () => { calls.push('read-only'); },
@@ -469,16 +476,17 @@ describe('runApp on Linux', () => {
       'plug', 'kill 120', 'launch quit',
       'read-only', 'start read-only', 'launch quit', 'writable',
       'start impostor', 'launch quit',
-      'start standin', 'hold standin', 'start leftover-start', 'launch quit', 'stop standin',
-      'start standin', 'start leftover', 'place standin', 'launch quit', 'stop standin',
+      'start standin', 'hold standin', 'start leftover-start', 'launch quit',
+      'start standin', 'start leftover', 'place standin', 'launch quit',
       'stop impostor', 'stop standin', 'cleanup',
     ]);
     const log = logLines.join('\n');
     assert.match(log, /chrome-sandbox in the app's copy has mode 755: not set-uid/);
     assert.match(log, /Chromium's sandbox is on, proved from outside: 1 renderer\(s\) \(pid 105\): user namespace user:\[2\] against the main program's user:\[1\]; NSpid 105\/17\/1; Seccomp_filters: 3 against the main program's 2/);
     assert.match(log, /1 lines of Chromium's about the bus it does not find/);
-    assert.match(log, /the app stepped around the stand-in/);
-    assert.match(log, /the window shows the failed page that names the port and no program/);
+    assert.match(log, /the shell ended the stand-in \(process 777\) that held port \d+ before it stepped around it, said so, kept the saved ports in desktop.json, and the window loaded \S+ signed in; the stand-in heard one SIGTERM and was sent nothing/);
+    assert.match(log, /leftover run: the shell ended the stand-in \(process 778\) that held port \d+, said so, started again, and the window loaded \S+ signed in; the stand-in heard one SIGTERM and was sent nothing but the shell's own readiness question \(0 header-less GET \/api\/health polls\)/);
+    assert.match(log, /the window shows the failed page that names the port and node \(process 1\)/);
     assert.match(logLines.at(-1), /^preflight:app PASSED in [\d.]+ min$/);
   });
 
@@ -544,37 +552,48 @@ describe('runApp on Linux', () => {
     assert.match(logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /expected no switch that turns the sandbox off, observed --no-sandbox/);
   });
 
-  it('is red when a stand-in on the saved port was signalled, or sent bytes', async () => {
-    const { world, logLines } = fakeLinuxWorld({ said: 'waiting\nlistening\nsignalled:SIGTERM\nrequest {"line":"GET / HTTP/1.1","header":false}\n' });
-    assert.equal(await runApp(world), 1);
-    const failed = logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
-    assert.match(failed, /what the stand-in \(process 777\) heard: expected no signal/);
+  it('is red when the stand-in on the saved port heard no SIGTERM or another signal, or was sent bytes', async () => {
+    const none = fakeLinuxWorld({ said: 'waiting\nlistening\nconnection\n' });
+    assert.equal(await runApp(none.world), 1);
+    assert.match(none.logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /what the stand-in \(process 777\) heard: expected one SIGTERM/);
+    const other = fakeLinuxWorld({ said: 'waiting\nlistening\nsignalled:SIGTERM\nsignalled:SIGHUP\nrequest {"line":"GET / HTTP/1.1","header":false}\n' });
+    assert.equal(await runApp(other.world), 1);
+    const failed = other.logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
+    assert.match(failed, /what the stand-in \(process 777\) heard: expected one SIGTERM.*signalled:SIGHUP/);
     assert.match(failed, /what the stand-in \(process 777\) was sent: expected nothing/);
   });
 
   const poll = (over = {}) => `request ${JSON.stringify({ line: 'GET /api/health HTTP/1.1', header: false, ...over })}\n`;
 
   it('at race time accepts the shell\'s own readiness polls and says how many, and is red for any other request', async () => {
-    const { world, logLines } = fakeLinuxWorld({ raceSaid: `waiting\nlistening\nconnection\n${poll()}connection\n${poll()}` });
+    const { world, logLines } = fakeLinuxWorld({ raceSaid: `waiting\nlistening\nconnection\n${poll()}connection\n${poll()}signalled:SIGTERM\n` });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     assert.match(logLines.join('\n'), /was sent nothing but the shell's own readiness question \(2 header-less GET \/api\/health polls\)/);
-    const other = fakeLinuxWorld({ raceSaid: `waiting\nlistening\n${poll({ header: true })}` });
+    const other = fakeLinuxWorld({ raceSaid: `waiting\nlistening\n${poll({ header: true })}signalled:SIGTERM\n` });
     assert.equal(await runApp(other.world), 1);
     assert.match(other.logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /was sent: expected nothing but header-less GET \/api\/health polls/);
   });
 
   it('at the start of the app even a readiness poll sent to the stand-in is red', async () => {
-    const { world, logLines } = fakeLinuxWorld({ said: `waiting\nlistening\n${poll()}` });
+    const { world, logLines } = fakeLinuxWorld({ said: `waiting\nlistening\n${poll()}signalled:SIGTERM\n` });
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /was sent: expected nothing, observed/);
   });
 
-  it('is red when the app does not step around the stand-in at the start (it loads the saved origin, the stand-in\'s)', async () => {
+  it('is red when the shell leaves the stand-in standing, at the start and at race time, as on Windows', async () => {
+    const survives = fakeLinuxWorld({ standinSurvives: true });
+    assert.equal(await runApp(survives.world), 1);
+    assert.match(survives.logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /the leftover AIM at the start:\n {2}- the leftover AIM \(process 777\) that held port \d+: expected ended by the shell, observed still running/);
+    const silent = fakeLinuxWorld({ noEndedLine: true });
+    assert.equal(await runApp(silent.world), 1);
+    assert.match(silent.logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /the leftover AIM at the start:\n {2}- the shell's own output: expected the line "aim: ended a leftover AIM that held port/);
+  });
+
+  it('is red when the saved ports were rewritten at the start of the app (the shell stepped around the leftover instead of ending it)', async () => {
     const { world, logLines } = fakeLinuxWorld();
-    const real = world.report;
-    world.report = (run) => (run.name === 'leftover-start' ? shellFile(run) : real(run));
+    world.readSettings = (run) => Promise.resolve(JSON.stringify({ webPort: run.webPort + 2, workerPort: run.workerPort + 2 }));
     assert.equal(await runApp(world), 1);
-    assert.match(logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /the origin the window loaded: expected a loopback address on a port other than/);
+    assert.match(logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /the saved web port in desktop\.json after the start: expected \d+ \(kept: the leftover was ended, the port not stepped around\)/);
   });
 
   it('is red when the window of a program that is not the app is visible, and names its owner', async () => {

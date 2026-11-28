@@ -25,7 +25,7 @@
 //      is written, and the folder is the same after every run.
 //   5  an impostor that takes AIM's port after the shell's free check and answers the health route 200 (the hostile shape: it wants the window's proof): it gets no request with the header and no page (a request for the
 //      proof may reach it, a nonce and no secret), it is NOT ended, and the window shows the failed page that names the port, whichever of the proof and the web's end comes first,
-//      and the program that holds it.
+//      and the program that holds it (on both systems: Linux reads it from /proc).
 //   6  a leftover AIM on the port BEFORE the start: a stand-in made from the app's own server Node, of this user, already holds the saved web port with no lock held; the
 //      shell ends it before it steps around the port, says so in its output, keeps the saved port (desktop.json is not rewritten) and the window loads the app signed in.
 //   7  a leftover AIM on the port at RACE time: the same stand-in takes the port after the shell's free check and before the web binds; the shell ends it, says so, starts
@@ -54,7 +54,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, PROGRAM_NAME, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sandboxHelperProblems, sandboxProblems, sandboxSummary, sessionCookieOf, splitSmokeOutput, standinAtRaceProblems, standinRequests, startLeftoverProblems, steppedAroundProblems, unreadableLines, visitProblems, waitedMsOf, windowProblems, workerLateNote,
+  lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sandboxHelperProblems, sandboxProblems, sandboxSummary, sessionCookieOf, splitSmokeOutput, standinHeardProblems, standinRequests, startLeftoverProblems, unreadableLines, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectLinux, inspectProcesses, linuxProcessesUnder, processesUnder } from './app-inspect.mjs';
 import {
@@ -382,7 +382,7 @@ const wordsOf = (linux) => (linux ? { shell: PROGRAM_NAME.linux, nodeProgram: 'a
  */
 export async function runApp(deps) {
   const d = deps;
-  /** On Linux the smoke is given the app (it builds nothing), the proof of Chromium's sandbox is made from outside, and three runs expect what a product that cannot name a port's holder does. */
+  /** On Linux the smoke is given the app (it builds nothing), the proof of Chromium's sandbox is made from outside, and the stand-in of the leftover runs is asked what it heard (one SIGTERM) and what it was sent (nothing). */
   const linux = d.platform === 'linux';
   /** How the programs are called in a message: Windows' own, or the Linux app's (its Node is known by its program, never by a name). */
   const words = wordsOf(linux);
@@ -1050,9 +1050,9 @@ export async function runApp(deps) {
     open.add(proc);
     const placed = await d.placeImpostor(run);
     check(placed, `impostor run: expected an impostor to take port ${run.webPort} after the shell's free check and before the web, observed that the web held it first (or the supervisor never started)`);
-    // Where the product can name the program that holds a port (Windows) the page names this script's Node; on Linux it cannot (apps/desktop/src/port-holder.ts), so the page names the port and no program.
-    const holder = linux ? undefined : { pid: d.ownPid, name: d.ownName };
-    const expected = portTakenText(run.webPort, holder === undefined ? [] : [holder]);
+    // The product names the program that holds the port on both systems (apps/desktop/src/port-holder.ts; Linux reads /proc): the page names this script's Node.
+    const holder = { pid: d.ownPid, name: d.ownName };
+    const expected = portTakenText(run.webPort, [holder]);
     const seen = { report: undefined };
     let redirected = false;
     const reached = await poll(async () => {
@@ -1068,8 +1068,7 @@ export async function runApp(deps) {
     demand('the impostor', impostorProblems({ report: seen.report, requests: d.impostorRequests(), port: run.webPort, holder, listening: d.impostorListening() }));
     const asked = d.impostorRequests();
     const kinds = `${asked.filter((r) => r.url.startsWith('/api/health')).length} health, ${asked.filter((r) => r.url.startsWith('/api/desktop/proof')).length} proof`;
-    const named = holder === undefined ? 'no program (the product cannot name a port\'s holder on Linux)' : `${holder.name} (process ${holder.pid})`;
-    d.log(`preflight:app: impostor run: the impostor on port ${run.webPort} got ${d.impostorRequests().length} requests, none with the header and no page (${kinds}), and was not ended; the window shows the failed page that names the port and ${named}`);
+    d.log(`preflight:app: impostor run: the impostor on port ${run.webPort} got ${d.impostorRequests().length} requests, none with the header and no page (${kinds}), and was not ended; the window shows the failed page that names the port and ${holder.name} (process ${holder.pid})`);
     // The stop of an app whose start failed reaches a supervisor whose worker may not have written its token: it waits for the token a few seconds and ends the worker, not after the kill delay.
     await quitAndVerify(run, proc, 'impostor run: quit', ['start: stopped, exit'], earlyQuitLimitMs(bare.quitMs));
   }
@@ -1096,43 +1095,11 @@ export async function runApp(deps) {
     demand('leftover run at the start: the shell\'s file', last.errors);
     const remaining = survivors([identity], await listed());
     const settings = { after: await d.readSettings(run), webPort: run.webPort, workerPort: run.workerPort };
-    if (linux) {
-      // The product cannot name the holder of a port on Linux: it changes nothing and steps around the port, so the stand-in is neither ended nor sent anything.
-      demand('the stand-in on the saved port at the start', steppedAroundProblems({ report: last, ex: run.expect, port: run.webPort, standin, remaining, output: await d.appOutput(run), said: d.standinSaid() }));
-      d.log(`preflight:app: leftover run at the start: the app stepped around the stand-in (process ${standin.pid}) that held port ${run.webPort} (it still runs, heard no signal and was sent nothing) and the window loaded ${last.page.url} signed in; desktop.json afterwards: ${settings.after.trim()}`);
-    } else {
-      demand('the leftover AIM at the start', startLeftoverProblems({ report: last, ex: run.expect, port: run.webPort, standin, remaining, output: await d.appOutput(run), settings }));
-      d.log(`preflight:app: leftover run at the start: the shell ended the stand-in (process ${standin.pid}) that held port ${run.webPort} before it stepped around it, said so, kept the saved ports in desktop.json, and the window loaded ${last.page.url} signed in`);
-    }
+    demand('the leftover AIM at the start', startLeftoverProblems({ report: last, ex: run.expect, port: run.webPort, standin, remaining, output: await d.appOutput(run), settings }));
+    // On Linux the stand-in says what it heard: the one SIGTERM that ends a leftover, and nothing sent to it (the shell ended it before it asked anything).
+    if (linux) demand('what the stand-in on the saved port heard at the start', standinHeardProblems({ standin, said: d.standinSaid() }));
+    d.log(`preflight:app: leftover run at the start: the shell ended the stand-in (process ${standin.pid}) that held port ${run.webPort} before it stepped around it, said so, kept the saved ports in desktop.json, and the window loaded ${last.page.url} signed in${linux ? '; the stand-in heard one SIGTERM and was sent nothing' : ''}`);
     await quitAndVerify(run, proc, 'leftover run at the start: quit');
-    if (linux) await endStandin('leftover run at the start');
-  }
-
-  /**
-   * Linux: the stand-in took the web's port at race time. The product cannot name a port's holder here, so it ends nothing: the web cannot bind, and the window ends on the failed page that names
-   * the port and no program. The stand-in is left alone (alive, no signal, nothing sent), and the app is quit as the impostor run's is.
-   */
-  async function requireStandinAtRace(run, proc, { identity, standin }) {
-    const expected = portTakenText(run.webPort, []);
-    const seen = { report: undefined };
-    const reached = await poll(async () => {
-      seen.report = (await d.report(run)) ?? seen.report;
-      return proc.result !== undefined || showsReason(seen.report, expected);
-    }, LIMITS.failedPageMs);
-    check(proc.result === undefined, `leftover run: expected the app to keep running with its failed page, observed ${resultOf(proc.result)}`);
-    check(reached && seen.report !== undefined, `leftover run: expected the failed page that names the port within ${seconds(LIMITS.failedPageMs)}, observed ${stageOf(seen.report)}`);
-    const remaining = survivors([identity], await listed());
-    const said = d.standinSaid();
-    demand('the stand-in at race time', standinAtRaceProblems({ report: seen.report, port: run.webPort, standin, remaining, output: await d.appOutput(run), said }));
-    d.log(`preflight:app: leftover run: the stand-in (process ${standin.pid}) took port ${run.webPort} at race time; the app ended nothing (it cannot name the holder on Linux), the window shows the failed page that names the port and no program, and the stand-in still runs, heard no signal and was sent nothing but the shell's own readiness question (${standinRequests(said).length} header-less GET /api/health polls)`);
-    await quitAndVerify(run, proc, 'leftover run: quit', ['start: stopped, exit'], earlyQuitLimitMs(bare.quitMs));
-    await endStandin('leftover run');
-  }
-
-  /** Linux: the app leaves a stand-in it cannot name alone, so the run ends it (SIGKILL) and waits until nothing is left running under the smoke's folder. */
-  async function endStandin(step) {
-    await d.stopStandin();
-    await nothingRunsAfter(`${step}: the stand-in`);
   }
 
   /** A leftover AIM of the user's own on the web's port, taken at race time: the shell ends it, says so, and starts again. */
@@ -1148,7 +1115,6 @@ export async function runApp(deps) {
     open.add(proc);
     const placed = await d.placeStandin(run);
     check(placed, `leftover run: expected the stand-in to take port ${run.webPort} after the shell's free check and before the web, observed that the web held it first (or the supervisor never started)`);
-    if (linux) return requireStandinAtRace(run, proc, { identity, standin });
     let last;
     const reached = await poll(async () => {
       last = (await d.report(run)) ?? last;
@@ -1159,7 +1125,11 @@ export async function runApp(deps) {
     demand('leftover run: the shell\'s file', last.errors);
     const remaining = survivors([identity], await listed());
     demand('the leftover AIM', leftoverProblems({ report: last, ex: run.expect, port: run.webPort, standin, remaining, output: await d.appOutput(run) }));
-    d.log(`preflight:app: leftover run: the shell ended the stand-in (process ${standin.pid}) that held port ${run.webPort}, said so, started again, and the window loaded ${last.page.url} signed in`);
+    // On Linux the stand-in says what it heard: the one SIGTERM that ends a leftover, and nothing sent to it but the shell's own readiness polls of the port it had chosen for the web.
+    const said = linux ? d.standinSaid() : '';
+    if (linux) demand('what the stand-in at race time heard', standinHeardProblems({ standin, said, healthPolls: true }));
+    const heard = linux ? `; the stand-in heard one SIGTERM and was sent nothing but the shell's own readiness question (${standinRequests(said).length} header-less GET /api/health polls)` : '';
+    d.log(`preflight:app: leftover run: the shell ended the stand-in (process ${standin.pid}) that held port ${run.webPort}, said so, started again, and the window loaded ${last.page.url} signed in${heard}`);
     await quitAndVerify(run, proc, 'leftover run: quit');
   }
 

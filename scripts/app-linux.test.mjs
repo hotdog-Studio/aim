@@ -449,14 +449,30 @@ describe('the stand-in of the Linux runs', () => {
     ]);
   });
 
-  it('hears a signal and does not obey it, so a smoke can tell it was signalled (POSIX only: a Windows process has no catchable signal)', { skip: process.platform === 'win32' && 'POSIX only: Windows has no catchable signal for a child process' }, async () => {
+  it('hears a signal, so a smoke can tell it was signalled: a SIGTERM is obeyed (the program ends, as a leftover AIM web does), any other is not (POSIX only: a Windows process has no catchable signal)', { skip: process.platform === 'win32' && 'POSIX only: Windows has no catchable signal for a child process' }, async () => {
     const [port] = await freePorts(1);
     const made = standinProcess(process.execPath, port, {}, { script: STANDIN_SCRIPT_LINUX, stopSignal: 'SIGKILL' });
     stand.push(made);
     await made.ready;
+    assert.equal(await made.listen(10_000), true);
+    const heard = async (word) => {
+      for (let tries = 0; tries < 50 && !made.said().includes(word); tries += 1) await sleepMs(50); // NOSONAR S9382: a poll
+      return made.said().includes(word);
+    };
+    process.kill(made.pid, 'SIGHUP');
+    assert.equal(await heard('signalled:SIGHUP'), true);
+    await connect(port, '');
     process.kill(made.pid, 'SIGTERM');
-    for (let tries = 0; tries < 50 && !made.said().includes('signalled:SIGTERM'); tries += 1) await sleepMs(50); // NOSONAR S9382: a poll
-    assert.match(made.said(), /signalled:SIGTERM/);
-    assert.equal(await made.listen(10_000), true, 'it ended on the signal');
+    assert.equal(await heard('signalled:SIGTERM'), true);
+    let code;
+    for (let tries = 0; tries < 100 && code === undefined; tries += 1) {
+      try {
+        await connect(port, '');
+      } catch (refused) {
+        code = refused.code;
+      }
+      if (code === undefined) await sleepMs(50); // NOSONAR S9382: a poll
+    }
+    assert.equal(code, 'ECONNREFUSED', 'it ended on the SIGTERM and holds the port no more');
   });
 });
