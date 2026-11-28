@@ -958,6 +958,7 @@ describe('runApp', () => {
       wrap('logSize', () => 'log size');
       wrap('plugBigCard', () => 'plug big');
       wrap('startQuit', () => 'quit');
+      wrap('jobs', () => 'jobs');
       let seen = false;
       const partFiles = world.partFiles;
       world.partFiles = async (run) => {
@@ -970,7 +971,10 @@ describe('runApp', () => {
       };
       assert.equal(await runApp(world), 0, logLines.join('\n'));
       const plugged = events.indexOf('plug big');
-      assert.deepEqual(events.slice(plugged, events.indexOf('quit') + 1), ['plug big', 'part seen', 'quit'], 'from the plug to the quit: the part is seen and the quit follows, nothing is read between');
+      const quit = events.indexOf('quit');
+      assert.deepEqual(events.slice(events.indexOf('part seen'), quit + 1), ['part seen', 'quit'], 'after the part is seen the quit follows at once: no listing, no log size, no job list is read between');
+      assert.ok(events.slice(plugged, quit).every((e) => e !== 'list' && e !== 'log size'), 'nothing is listed between the plug and the quit');
+      assert.ok(events.slice(quit).includes('jobs'), 'the job list is read after the quit (the job id is only needed then)');
       assert.ok(events.slice(0, plugged).includes('list') && events.slice(0, plugged).includes('log size'), 'the listing and the log size were taken before the card was plugged');
     });
 

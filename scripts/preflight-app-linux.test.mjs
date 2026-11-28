@@ -841,7 +841,7 @@ describe('runApp on Linux', () => {
     it('takes the process listing and the log size before the card is plugged, so that the quit starts the moment the part is seen; takes the card and its copy away; ends the wait at once on a failed job and prints its message', async () => {
       const { world, logLines } = fakeLinuxWorld();
       const events = [];
-      for (const [name, said] of [['list', 'list'], ['logSize', 'log size'], ['plugBigCard', 'plug big'], ['startQuit', 'quit']]) {
+      for (const [name, said] of [['list', 'list'], ['logSize', 'log size'], ['plugBigCard', 'plug big'], ['startQuit', 'quit'], ['jobs', 'jobs']]) {
         const original = world[name];
         world[name] = (...args) => {
           events.push(said);
@@ -860,7 +860,10 @@ describe('runApp on Linux', () => {
       };
       assert.equal(await runApp(world), 0, logLines.join('\n'));
       const plugged = events.indexOf('plug big');
-      assert.deepEqual(events.slice(plugged, events.indexOf('quit') + 1), ['plug big', 'part seen', 'quit']);
+      const quit = events.indexOf('quit');
+      assert.deepEqual(events.slice(events.indexOf('part seen'), quit + 1), ['part seen', 'quit'], 'after the part is seen the quit follows at once: nothing is read between');
+      assert.ok(events.slice(plugged, quit).every((e) => e !== 'list' && e !== 'log size'));
+      assert.ok(events.slice(quit).includes('jobs'), 'the job list is read after the quit');
       assert.ok(events.slice(0, plugged).includes('list') && events.slice(0, plugged).includes('log size'));
       assert.deepEqual(world.removedPart, [path.posix.join(APP, 'import', '.BIG00001.JPG.0123456789ab.part')]);
       const failing = fakeLinuxWorld({ bigJobFails: 'Not enough free space in /import: 2 GB free, the job needs 4 GB' });

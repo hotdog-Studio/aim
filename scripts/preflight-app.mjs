@@ -886,15 +886,19 @@ export async function runApp(deps) {
     const step = 'relaunch during a quit';
     const known = new Set((await d.jobs(run)).map((job) => job.id));
     // What takes seconds is done BEFORE the card is plugged: once its `.part` is seen the copy is running, and the quit must start at once, with nothing read between.
+    // The price: the tree is the app as it is now, so a program the job itself starts later (the exiftool pool is made on first use, for one) is not in it and the check that nothing of it is left is narrower
+    // for that. The end of the run still demands that no program of the smoke folder runs, and the clean-up ends a stray; a second listing in the window is not worth the seconds it costs.
     const tree = await snapshot(proc);
     const logFrom = await d.logSize(run);
     await d.plugBigCard(run);
     const { part, failed } = await copyInFlight(run, known);
     check(failed === undefined, `${step}: expected a copy in flight (a .part file in the import folder), observed the job ${failed?.id} of the big card ended ${failed?.status} before any copy began: ${json(failed?.message ?? null)}`);
-    check(part !== undefined, `${step}: expected a copy in flight (a .part file in the import folder) within ${seconds(LIMITS.copyBeginsMs)} of plugging the big card, observed none; the jobs: ${json(jobLines(await d.jobs(run)))}`);
-    const importing = (await d.jobs(run)).find((job) => job.volume_id === 'fake-big' && !known.has(job.id));
-    check(importing !== undefined, `${step}: expected a job of the big card besides the ${known.size} that ended, observed ${json(jobLines(await d.jobs(run)))}`);
+    // (the job list is read only for the sentence of a failure: a check's message is built before it is judged)
+    if (part === undefined) check(false, `${step}: expected a copy in flight (a .part file in the import folder) within ${seconds(LIMITS.copyBeginsMs)} of plugging the big card, observed none; the jobs: ${json(jobLines(await d.jobs(run)))}`);
     const stopSeenAt = await quitBegun(run, step, logFrom);
+    // The job's id is only needed from here on: the job list is a login and a request, which the quit must not wait for while the copy runs.
+    const importing = (await d.jobs(run)).find((job) => job.volume_id === 'fake-big' && !known.has(job.id));
+    if (importing === undefined) check(false, `${step}: expected a job of the big card besides the ${known.size} that ended, observed ${json(jobLines(await d.jobs(run)))}`);
     const relaunch = { ...run, shellFile: run.relaunchShellFile, outFile: run.relaunchOutFile, fakeDir: run.afterQuitDevicesDir };
     const began = await beginStart(relaunch, step);
     const next = await finishStart(relaunch, step, began, checkedOrFailed, LIMITS.afterQuitStartMs, relaunchWords('its own output', true));
