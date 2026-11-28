@@ -10,7 +10,7 @@ import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, relaunchProblems, startLeftoverProblems,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, relaunchProblems, startLeftoverProblems,
   processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -802,6 +802,12 @@ describe('the lines a refused launch says (launchWaitSteps, ackedLaunchProblems,
     assert.deepEqual(launchWaitSteps([refused, waiting, gaveUp]), ['refused', 'waiting', 'gave-up']);
     assert.deepEqual(launchWaitSteps([ON]), []);
     assert.deepEqual(launchWaitSteps([`${gained} and more`, `x ${waiting}`]), [], 'a line is the whole line');
+  });
+
+  it('reads how long after its refusal a launch took the lock from its lock-taken line, and says nothing when it has none', () => {
+    assert.equal(lockTakenMsOf([ON, refused, waiting, gained]), 41_234);
+    assert.equal(lockTakenMsOf([ON, refused, waiting]), undefined);
+    assert.equal(lockTakenMsOf([]), undefined);
   });
 
   describe('ackedLaunchProblems: a launch while a live AIM runs is refused the lock and acknowledged', () => {

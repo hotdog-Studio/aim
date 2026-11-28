@@ -413,12 +413,20 @@ export function launchWaitSteps(smokeLines) {
   });
 }
 
+/** How long after its refusal a launch that waited took the single-instance lock, in ms, as its lock-taken line says; undefined when it said none. */
+export function lockTakenMsOf(smokeLines) {
+  const line = smokeLines.find((candidate) => isWaitLine(candidate, 'gained'));
+  if (line === undefined) return undefined;
+  const [head, tail] = launchWaitLine({ kind: 'gained', waitedMs: MARKER_MS }).split(String(MARKER_MS));
+  return Number(line.slice(head.length, line.length - tail.length));
+}
+
 /** The smoke-mode lines of a launch, for a sentence. */
 const printedLines = (lines) => (lines.length === 0 ? 'none printed' : `${lines.length} printed: ${lines.map((line) => json(line)).join(', ')}`);
 
 /** The last `LAST_LINES` lines a launch printed, of every kind, for a sentence. */
 const LAST_LINES = 5;
-function lastLinesWords(text) {
+export function lastLinesWords(text) {
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
   return `the launch's last output lines: ${lines.length === 0 ? 'none printed' : json(lines.slice(-LAST_LINES))}`;
 }

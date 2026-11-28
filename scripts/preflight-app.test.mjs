@@ -10,7 +10,7 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { setImmediate as nextTurn, setTimeout as sleepMs } from 'node:timers/promises';
 import { LOCK_REFUSED_LINE, SMOKE_VARIABLE, SMOKE_FORMAT, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
-import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
+import { RELAUNCH_WAIT_MS, launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
@@ -272,8 +272,10 @@ function fakeWorld(fail = {}) {
   let stopping;
   /** The shell killed outright that the process listing still shows: its pids, and when it leaves the listing (`at` undefined: never). The listing is not what the lock depends on: see `exiting`. */
   let lingering;
-  /** The killed shell's exit, not yet seen: its process record and when it is seen (`at` undefined: never). A start made before that finds the profile's lock held and ends with exit 0. */
+  /** The killed shell's exit, not yet seen: its process record and when it is seen (`at` undefined: never). A start made before that finds the profile's lock held: it says so, waits, and takes the lock at the exit. */
   let exiting;
+  /** The start that found the lock held and waits for it: its process record, its pid, when it was refused and its run (the lock is taken in `settle`, once the holder's exit is seen). */
+  let waitingStart;
   const OLD_STOP_MS = 8000;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
   const settle = () => {
@@ -289,6 +291,7 @@ function fakeWorld(fail = {}) {
       exiting.proc.result = { code: 1, signal: null };
       exiting = undefined;
     }
+    if (waitingStart !== undefined && exiting === undefined && fail.restartNeverGains !== true) takeLock();
   };
   /**
    * How the FIRST killed shell ends, by the world's options: `shellLingersMs`: its exit is seen, and it leaves the listing, that long after the kill; `listedAfterExitMs`: the listing outlives the exit by that much;
@@ -303,21 +306,14 @@ function fakeWorld(fail = {}) {
     else if (listedIn > 0 && fail.exitNeverSeen !== true) lingering = { pids: shell, at: clock + listedIn };
     else remove(shell);
   };
-  const start = (run) => {
-    settle();
-    // A start made before the killed shell's exit is seen meets the profile's lock held: Chromium refuses it, and the app ends with exit 0 like a second launch.
-    if (run.name === 'main' && exiting !== undefined) {
-      mainOutput += `${REFUSED_LOCK_LINE}\n`;
-      nextPid += 10;
-      return { pid: nextPid, result: { code: 0, signal: null } };
-    }
+  /** The app's processes of a start that has the lock (`proc` is the record the start was given). */
+  const launched = (run, proc) => {
     // A start made while the old supervisor still stops waits for it, and says so.
     if (run.name === 'main' && stopping !== undefined && fail.noWait !== true) {
       mainOutput += `${PREVIOUS_RUN_WAITING_LINE}\n`;
       if (fail.noFreeLine !== true) mainOutput += `${previousRunStoppedLine(fail.waitedMs ?? 6400)}\n`;
     }
-    const base = nextPid;
-    nextPid += 10;
+    const base = proc.pid;
     const mine = [
       { pid: base, ppid: OWN, name: 'AIM.exe', started: String(base) },
       { pid: base + 1, ppid: base, name: 'AIM.exe', started: String(base) },
@@ -326,8 +322,32 @@ function fakeWorld(fail = {}) {
       { pid: base + 4, ppid: base + 2, name: 'node.exe', started: String(base) },
     ];
     procs.push(...mine);
-    const proc = { pid: base, result: undefined };
     live = { proc, run, base };
+  };
+  /** The start that waited for the lock takes it: the holder's exit has been seen (`gained`: the line it says, unless the case wants it missing). */
+  const takeLock = () => {
+    const held = waitingStart;
+    waitingStart = undefined;
+    if (fail.noGainedLine !== true) mainOutput += `${launchWaitLine({ kind: 'gained', waitedMs: clock - held.at })}\n`;
+    launched(held.run, held.proc);
+  };
+  /** What a start says when the profile's lock is held: it was refused (`restartSays`: what else it said) and, unless the case wants it missing, that it waits. */
+  const refusedSays = () => {
+    const more = (fail.restartSays ?? []).map((line) => `${line}\n`).join('');
+    const waits = fail.noWaitingLine === true ? '' : `${launchWaitLine({ kind: 'waiting' })}\n`;
+    return `${LOCK_REFUSED_LINE}\n${more}${waits}`;
+  };
+  const start = (run) => {
+    settle();
+    const proc = { pid: nextPid, result: undefined };
+    nextPid += 10;
+    // A start made before the killed shell's exit is seen meets the profile's lock held: it says it was refused and waits, and takes the lock when the shell has exited (`settle`).
+    if (run.name === 'main' && exiting !== undefined) {
+      mainOutput += refusedSays();
+      waitingStart = { proc, run, at: clock };
+      return proc;
+    }
+    launched(run, proc);
     return proc;
   };
   const inspection = () => ({
@@ -351,6 +371,18 @@ function fakeWorld(fail = {}) {
     }
     if (what === 'quit' && run.name === 'impostor') return fail.impostorQuitMs ?? 12;
     return what === 'second' ? (fail.secondMs ?? 12) : 12;
+  };
+  /** A `--quit` ends the app that runs (its processes are gone and the shell's exit is seen). */
+  const quitLiveApp = () => {
+    if (live?.proc.result !== undefined || !procs.some((p) => p.pid >= 100)) return;
+    remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
+    live.proc.result = { code: fail.exitCode ?? 0, signal: null };
+  };
+  /** What a launch that ended (or was cut at its bound) came to: its code, its time, and what smoke mode said. */
+  const outcomeOf = (what, run, limit, took) => {
+    const says = fail.noSmokeLine ? [] : [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.otherFile ?? run.shellFile} and opens no link of the page in the system's browser`];
+    const timedOut = took > limit;
+    return { code: timedOut ? null : (fail[`launch ${what}`] ?? 0), ms: Math.min(took, limit), output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : [...says, ...lockLines(what)], engineLines: fail.engineLines ?? [], timedOut };
   };
   /** What a launch says of the single-instance lock: one made while a live AIM runs is refused it and acknowledged by that AIM (`secondLines`: what it said instead). */
   const lockLines = (what) => (what === 'second' ? (fail.secondLines ?? [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'acknowledged' })]) : []);
@@ -376,7 +408,7 @@ function fakeWorld(fail = {}) {
       return start(run);
     },
     report: (run) => {
-      if (fail.noReport) return undefined;
+      if (fail.noReport || waitingStart !== undefined) return undefined;
       if (run.name === 'impostor') {
         const failed = `file:///C:/x/failed.html?reason=${encodeURIComponent(fail.reason ?? portTakenText(run.webPort, [{ pid: OWN, name: 'node.exe' }]))}`;
         return shellFile(run, { stage: 'starting', loads: ['file:///C:/x/starting.html', failed], shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }, { url: failed, bridge: 'undefined', shown: fail.reason ?? portTakenText(run.webPort, [{ pid: OWN, name: 'node.exe' }]) }], page: undefined });
@@ -423,20 +455,14 @@ function fakeWorld(fail = {}) {
       const hadApp = procs.some((p) => p.pid >= 100);
       const took = launchMs(what, run, hadApp);
       const bareAt = bareQuits;
-      if (what === 'quit' && live?.proc.result === undefined && procs.some((p) => p.pid >= 100)) {
-        remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
-        live.proc.result = { code: fail.exitCode ?? 0, signal: null };
-      }
+      if (what === 'quit') quitLiveApp();
       if (what === 'second' && fail.newServer) procs.push({ pid: 999, ppid: live.base, name: 'node.exe', started: String(live.base + 2000) });
-      const says = fail.noSmokeLine ? [] : [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.otherFile ?? run.shellFile} and opens no link of the page in the system's browser`];
-      const refusedLines = lockLines(what);
       return Promise.resolve().then(() => {
         if (waited && stopping !== undefined) {
           clock = Math.max(clock, stopping.at);
           settle();
         }
-        const timedOut = took > limit;
-        const outcome = { code: timedOut ? null : (fail[`launch ${what}`] ?? 0), ms: Math.min(took, limit), output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : [...says, ...refusedLines], engineLines: fail.engineLines ?? [], timedOut };
+        const outcome = outcomeOf(what, run, limit, took);
         // `bareResults[n]`: what the n-th bare `--quit` of the run (nothing running) really came to, over the above (the first is the cold launch, the second the hostile one, a third the one asked once more).
         return what === 'quit' && !hadApp ? { ...outcome, ...(fail.bareResults ?? [])[bareAt - 1] } : outcome;
       });
@@ -608,7 +634,7 @@ describe('runApp', () => {
   it('gives every start, besides its own work, the time the shell waits for a worker that answers later than the web (task w3clip)', () => {
     assert.equal(LIMITS.startMs, 150_000 + STATE_WAIT_MS);
     assert.equal(LIMITS.leftoverMs, 270_000 + STATE_WAIT_MS);
-    assert.equal(LIMITS.afterKillStartMs, 210_000 + STATE_WAIT_MS);
+    assert.equal(LIMITS.afterKillStartMs, RELAUNCH_WAIT_MS + 150_000 + STATE_WAIT_MS, "the shell's own relaunch wait, then a whole start");
   });
 
   it('is red when the PATH given to the app holds a tool, before anything starts', async () => {
@@ -697,15 +723,15 @@ describe('runApp', () => {
     // The third start of the main run is the one right after the kill: the old tree was still stopping when it began.
     assert.deepEqual(startedWhileStopping.filter(([name]) => name === 'main').map(([, stopping]) => stopping), [false, false, true]);
     const said = logLines.find((l) => l.includes('the app started') && l.includes('after the kill'));
-    assert.match(said, /all \d+ processes gone after 8\.\d s.*the app started \d+ ms after the kill, waited 6400 ms for the previous run to finish stopping, and loaded http:\/\/127\.0\.0\.1:\d+\/ signed in/);
+    assert.match(said, /all \d+ processes gone after 8\.\d s.*the app started \d+ ms after the kill, its launch found the single-instance lock free at once, waited 6400 ms for the previous run to finish stopping, and loaded http:\/\/127\.0\.0\.1:\d+\/ signed in/);
     assert.match(logLines.find((l) => l.includes('quit right after a kill')), /AIM\.exe --quit answered 0 8000 ms later .*4 of the killed app's 6 processes were still running while it waited, and none was left when it answered/);
     assert.ok(calls.indexOf('kill 120') > calls.indexOf('unplug'), 'the second kill is after the recovery');
     assert.equal(calls.filter((c) => c === 'plug').length, 2, 'the card is plugged again for the second kill, so the old server has an encode to stop');
   });
 
   // The profile's single-instance lock is the killed AIM.exe's open file, and its exit is what frees it (Jenkins build 24). The process listing is not that event: on the Windows agent the killed AIM.exe stayed listed for
-  // 44.6 s (build 26) and over 60 s (build 28) although the supervisor had stopped in about 8.5 s.
-  it('starts again once the killed AIM.exe has exited, says how long that took, and does not wait for the rest of the killed tree', async () => {
+  // 44.6 s (build 26) and over 60 s (build 28) although the supervisor had stopped in about 8.5 s. The restart is made at once, without waiting for the exit: a launch refused the lock says it waits and takes the lock at the exit.
+  it('starts again at once, before the killed AIM.exe has exited: the launch is refused the lock, says it waits, takes the lock at the exit, and the exit time is told', async () => {
     const { world, calls, logLines } = fakeWorld({ shellLingersMs: 2000 });
     const start = world.start;
     const startedWhileStopping = [];
@@ -719,36 +745,64 @@ describe('runApp', () => {
     const [, pid, ms] = /^preflight:app: kill run: the killed AIM\.exe \(pid (\d+)\) exited (\d+) ms after the kill; it is no longer listed$/.exec(said[0]) ?? [];
     assert.equal(pid, '110', said[0]);
     assert.ok(Number(ms) >= 2000, `the line says ${ms} ms, and the exit came 2000 ms after the kill`);
-    assert.ok(logLines.indexOf(said[0]) < logLines.indexOf('preflight:app: start right after the kill: start'), 'the line comes before the restart');
+    assert.ok(logLines.indexOf('preflight:app: start right after the kill: start') < logLines.indexOf(said[0]), 'the restart began before the exit was seen');
     assert.equal(calls.filter((c) => c === 'start main').length, 3);
-    // The rest of the killed tree (the supervisor and its children) was still stopping when the app started: that wait is what the run proves, and it stays the new start's.
+    // The rest of the killed tree (the supervisor and its children) was still stopping when the app started.
     assert.deepEqual(startedWhileStopping.filter(([name]) => name === 'main').map(([, stopping]) => stopping), [false, false, true]);
+    const summary = logLines.find((l) => l.includes('the app started') && l.includes('after the kill'));
+    assert.match(summary, /the app started \d+ ms after the kill, its launch was refused the single-instance lock, said it waited, and took the lock \d+ ms later, waited 6400 ms for the previous run to finish stopping, and loaded /);
   });
 
-  it('starts again at the exit although the process listing still shows the killed AIM.exe, and says that it is still listed', async () => {
+  it('does not wait for the process listing either: the killed AIM.exe may be listed after its exit, and the line says that it is still listed', async () => {
     const { world, logLines } = fakeWorld({ shellLingersMs: 2000, listedAfterExitMs: 5000 });
-    const start = world.start;
-    const listedAtRestart = [];
-    world.start = (run) => {
-      listedAtRestart.push([run.name, world.procs.some((p) => p.pid === 110)]);
-      return start(run);
-    };
     assert.equal(await runApp(world), 0, logLines.join('\n'));
-    assert.deepEqual(listedAtRestart.filter(([name]) => name === 'main').map(([, listed]) => listed), [false, false, true], 'the restart did not wait for the listing');
     const said = logLines.filter((l) => l.startsWith('preflight:app: kill run: the killed AIM.exe'));
     assert.equal(said.length, 1, said.join('\n'));
     assert.match(said[0], /^preflight:app: kill run: the killed AIM\.exe \(pid 110\) exited \d+ ms after the kill; it is still listed \(the listing is not what the restart waits for\)$/);
   });
 
-  it('is red, before it starts again, when the killed AIM.exe has not exited after the bound, and says whether it is listed then', async () => {
+  it('is red, naming the exit that did not come, when the killed AIM.exe has not exited after the bound, and says whether it is listed then; the restart that waits is ended by the clean-up', async () => {
     const listed = fakeWorld({ shellStays: true });
     assert.equal(await runApp(listed.world), 1);
     assert.match(listed.logLines.find((l) => l.includes('FAILED at')), /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 60 s after the kill, observed no exit, and it is still listed at that moment \(Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit\)/);
-    assert.equal(listed.calls.filter((c) => c === 'start main').length, 2, 'the app was not started again');
+    assert.equal(listed.calls.filter((c) => c === 'start main').length, 3, 'the restart was made at once and waits for the lock');
+    assert.equal(listed.world.procs.length, 1, 'the clean-up ended what the run left');
     const gone = fakeWorld({ exitNeverSeen: true });
     assert.equal(await runApp(gone.world), 1);
     assert.match(gone.logLines.find((l) => l.includes('FAILED at')), /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 60 s after the kill, observed no exit, and it is not listed at that moment \(Windows had not ended it in that time/);
-    assert.equal(gone.calls.filter((c) => c === 'start main').length, 2, 'the app was not started again');
+    assert.equal(gone.calls.filter((c) => c === 'start main').length, 3, 'the restart was made at once and waits for the lock');
+  });
+
+  // What the restart's own output must show (the smoke-mode lines of a refused launch): the lock was free at once and it said nothing of it, or it said it was refused, waited, and took the lock.
+  const slowExit = { shellLingersMs: 2000 };
+  const restartProblem = (what) => new RegExp(`start right after the kill: the lock wait:\\n {2}- its own output: expected ${what}`);
+
+  it('is red when the restart was refused the lock and did not say it waited, naming the waiting line and what the launch said', async () => {
+    const { world, logLines } = fakeWorld({ ...slowExit, noWaitingLine: true });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, restartProblem(String.raw`the waiting line after the lock-refused line \(no running AIM acknowledged this launch\), observed none; the launch's last output lines: `));
+    assert.ok(failed.includes(JSON.stringify(LOCK_REFUSED_LINE)), 'the refused line is quoted');
+  });
+
+  it('is red when the restart said it waited and never said it took the lock, naming the lock-taken line', async () => {
+    const { world, logLines } = fakeWorld({ ...slowExit, noGainedLine: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), restartProblem(String.raw`the lock-taken line after the waiting line \(the old AIM ended and this launch took the lock\), observed none; the launch's last output lines: `));
+  });
+
+  it('is red when the restart was acknowledged by a running AIM (a killed AIM writes no acknowledgement)', async () => {
+    const { world, logLines } = fakeWorld({ ...slowExit, restartSays: [launchWaitLine({ kind: 'acknowledged' })] });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), restartProblem(String.raw`no acknowledgement from a running AIM \(the AIM that held the lock was killed or stopping and writes none\), observed the line "aim smoke: the single-instance lock was refused and the running AIM acknowledged`));
+  });
+
+  it('is red when the restart waits for a lock it never takes, and says which line was missing instead of only that the shell wrote no file', async () => {
+    const { world, logLines } = fakeWorld({ ...slowExit, restartNeverGains: true });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, new RegExp(`start right after the kill: expected the shell's file to reach the stage within ${LIMITS.afterKillStartMs / 1000} s, observed no file; its own output: expected the lock-taken line after the waiting line`));
+    assert.equal(world.procs.length, 1, 'the clean-up ended the launch that waits');
   });
 
   // The listing at the exit is information only: a listing that cannot be read is said so, and ends neither the run nor the sentence the run would have had.
@@ -796,7 +850,7 @@ describe('runApp', () => {
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.includes('FAILED at'));
     assert.match(failed, /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 60 s after the kill, observed no exit, and the listing could not be read: the process listing did not answer \(Windows had not ended it in that time/);
-    assert.equal(calls.filter((c) => c === 'start main').length, 2, 'the app was not started again');
+    assert.equal(calls.filter((c) => c === 'start main').length, 3, 'the restart was made at once');
   });
 
   it('reads the listing by pid AND start time: a new process that took the killed AIM.exe\'s pid is not it', async () => {
@@ -810,15 +864,22 @@ describe('runApp', () => {
     assert.match(logLines.find((l) => l.includes('kill run: the killed AIM.exe')), /exited \d+ ms after the kill; it is no longer listed$/);
   });
 
-  // The previous run's wait is demanded only when there was something to wait for: on a slow agent the old tree can finish stopping while the restart waits for the killed AIM.exe, and the restart then finds the config folder free.
-  it('does not demand the wait for the previous run when the old tree had stopped before the restart began, and says so', async () => {
+  // The previous run's wait is demanded only when there was something to wait for: the old tree can finish stopping before the shell looks at the config folder (a launch that waits for the killed AIM.exe's
+  // exit looks after it: on the Windows agent the exit took 37 to over 60 s, the supervisor's stop 8.5 s), and the shell then finds the config folder free.
+  it('does not demand the wait for the previous run when the old tree had stopped by the time the restart took the lock, and says so', async () => {
     const { world, logLines } = fakeWorld({ shellLingersMs: 2000, oldStopMs: 1000, noWait: true });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     const said = logLines.filter((l) => l.includes('the previous run had stopped'));
     assert.equal(said.length, 1, said.join('\n'));
-    assert.match(said[0], /^preflight:app: kill run: the previous run had stopped \d+ ms before the restart began: there was nothing to wait for$/);
-    assert.ok(logLines.indexOf(said[0]) < logLines.findIndex((l) => l.includes('the shell was killed with an encode running')), 'the line comes before the kill run\'s summary');
+    assert.match(said[0], /^preflight:app: kill run: the previous run had stopped before the restart looked at the config folder \(it was seen gone \d+ ms after the kill\): there was nothing to wait for$/);
+    assert.ok(logLines.indexOf(said[0]) < logLines.findIndex((l) => l.includes('the shell was killed with an encode running')), "the line comes before the kill run's summary");
     assert.ok(!logLines.some((l) => l.includes('waited undefined')), 'the summary does not print a wait that did not happen');
+  });
+
+  it('does not demand it either when the old tree had stopped before the restart asked for the lock, which was free at once', async () => {
+    const { world, logLines } = fakeWorld({ oldStopMs: 1, noWait: true });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.equal(logLines.filter((l) => l.includes('the previous run had stopped before the restart looked at the config folder')).length, 1);
   });
 
   it('is red when the old tree was still alive after the restart began and the restart printed a waiting line without its "free" line', async () => {
@@ -1747,7 +1808,7 @@ describe('runApp: the kill run samples the killed AIM.exe while it waits for its
     assert.ok(Number(answered) >= 2 && Number(answered) <= sampled.length, lines[0]);
     assert.ok(Number(lastAt) > Number(firstAt) && Number(lastThreads) < 30 && Number(lastHandles) < 800 && Number(cpu) > 0, lines[0]);
     assert.match(lines[0], /; outlived by node\.exe\(112\) \(last seen \d+ ms after the kill\), node\.exe\(113\) \(last seen \d+ ms after the kill\), node\.exe\(114\) \(last seen \d+ ms after the kill\), ffmpeg\.exe\(116\) \(last seen \d+ ms after the kill\)$/);
-    assert.ok(logLines.indexOf(lines[0]) < logLines.indexOf('preflight:app: start right after the kill: start'), 'the line comes before the restart');
+    assert.ok(logLines.indexOf(lines[0]) > logLines.indexOf('preflight:app: start right after the kill: start'), 'the line comes after the restart began: it is made at once');
   });
 
   it('says that the CPU time did not advance when it did not', async () => {
@@ -1814,7 +1875,7 @@ describe('runApp: the kill run samples the killed AIM.exe while it waits for its
     assert.match(failed, /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 60 s after the kill, observed no exit, and it is still listed at that moment \(Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit\); samples of the killed AIM\.exe \(pid 110\), every 2 s from the kill: \d+ answered \(the first at \d+ ms and the last at \d+ ms after the kill\); threads 30 then \d+; handles 800 then \d+; CPU time did not advance between the first and the last sample \(it had used 1200 ms\); still listed at the last look: /);
     assert.ok(sampled.length > 2, 'it sampled while it waited for the bound');
     assert.equal(LIMITS.killGoneMs, 60_000, 'the bound is as it was');
-    assert.equal(calls.filter((c) => c === 'start main').length, 2, 'the app was not started again');
+    assert.equal(calls.filter((c) => c === 'start main').length, 3, 'the restart was made at once');
   });
 
   it('puts the samples in the sentence of a bound that ran out even when every sample hangs', async () => {
