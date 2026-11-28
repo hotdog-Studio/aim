@@ -696,6 +696,37 @@ describe.each<Platform>(['linux', 'win32'])('the programs that ship with AIM (th
   });
 });
 
+// The Linux .deb bundles no gphoto2 and recommends the distribution's package, so the worker finds it on PATH, in /usr/bin, and starts it by that absolute path (D131).
+describe('gphoto2 in the Linux app: the distribution\'s own, found on PATH after the bundled folder, which has none', () => {
+  const linuxResolver = (pathDirs: string[]) =>
+    createToolResolver({
+      platform: 'linux',
+      env: { PATH: pathDirs.map((d) => path.join(root, d)).join(path.delimiter) },
+      toolsDir: path.join(root, 'tools'),
+      now: () => 0,
+      bundledDir: () => path.join(root, 'vendor', 'tools', 'linux-x64'),
+    });
+
+  it('resolves the package\'s /usr/bin/gphoto2 on PATH to its absolute path, via path, and locateCommand starts it by that path', async () => {
+    touch('vendor/tools/linux-x64/ffmpeg/bin/ffmpeg');
+    touch('vendor/tools/linux-x64/hugin/usr/bin/enfuse');
+    const installed = touch('usr/bin/gphoto2');
+    const resolver = linuxResolver(['usr/bin']);
+    expect(await resolver.resolve('gphoto2')).toEqual({ name: 'gphoto2', path: installed, via: 'path', runnable: true });
+    setToolResolver(resolver);
+    expect(await locateCommand('gphoto2')).toEqual({ file: installed });
+  });
+
+  it('finds nothing when the package is not installed (--no-install-recommends, or removed): the camera source is then missing its tool, never a bundled one', async () => {
+    touch('vendor/tools/linux-x64/ffmpeg/bin/ffmpeg');
+    touch('usr/bin/ffmpeg');
+    const resolver = linuxResolver(['usr/bin']);
+    expect(await resolver.resolve('gphoto2')).toBeUndefined();
+    setToolResolver(resolver);
+    expect(await locateCommand('gphoto2')).toEqual({ missing: true });
+  });
+});
+
 describe('bundledToolsDir: the programs that ship with the worker are at a KNOWN place relative to its own module, never searched for up the tree (W3-fetch fix round 1)', () => {
   const folder = (relative: string): string => {
     const dir = path.join(root, relative);
