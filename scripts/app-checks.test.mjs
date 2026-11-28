@@ -124,6 +124,25 @@ describe('reportProblems', () => {
     assert.deepEqual(reportProblems(report, EX), []);
   });
 
+  it('says the worker\'s tools report never came, once and in those words, when the shell\'s file says so (not that every tool is "not listed")', () => {
+    const report = goodReport();
+    report.page.tools = [];
+    report.page.toolsReportCame = false;
+    const problems = reportProblems(report, EX);
+    assert.equal(problems.length, 1, problems.join('\n'));
+    assert.match(problems[0], /^the worker's tools report never came within 60 s/);
+    assert.ok(problems.every((p) => !p.includes('not listed')), problems.join('\n'));
+  });
+
+  it('names no tools report problem when the shell\'s file says it came, and keeps the per-tool sentences for a file that says nothing of it', () => {
+    const came = goodReport();
+    came.page.toolsReportCame = true;
+    assert.deepEqual(reportProblems(came, EX), []);
+    const older = goodReport();
+    older.page.tools = [];
+    assert.ok(reportProblems(older, EX).some((p) => p.includes('observed not listed')));
+  });
+
   it('names a file that cannot be read or is of another format', () => {
     assert.match(reportProblems(undefined, EX)[0], /expected format 1, observed no readable file/);
     assert.match(reportProblems({ ...goodReport(), format: 2 }, EX)[0], /expected format 1, observed 2/);

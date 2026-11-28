@@ -79,6 +79,11 @@ export interface PageFacts {
   settings?: unknown;
   settingsError?: string;
   tools?: ToolFact[];
+  /**
+   * Whether the worker's tools report (`health.tools`) held at least one tool when the wait for the worker ended. False: the report had not come, or had failed (the worker's log says which),
+   * within STATE_WAIT_MS; it is not "no tool was found", which is a report with every tool listed as missing.
+   */
+  toolsReportCame?: boolean;
   /** What `setSettings` with a key the page may not change answered. */
   settingsRefused?: string;
   frameBridge: string;
@@ -438,12 +443,17 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
 
   /**
    * The worker may answer later than the web: the first ask of `/api/state` is then a 503 and the page's stream is not yet connected, and both mend by themselves. The state is asked
-   * again, up to STATE_WAIT_MS, until the worker answers and the page shows the service up; the page's facts then hold the late answer and how long it took. A page that never
+   * again, up to STATE_WAIT_MS, until the worker answers, the page shows the service up and the worker's tools report holds a tool (its first health check may end after it begins to answer); the page's facts then hold the late answer and how long it took, and `toolsReportCame` says whether the report came. A page that never
    * recovers keeps its last answer, which the gate's script judges.
    */
   async function waitForWorker(contents: SmokeContents, page: PageFacts): Promise<void> {
-    const ready = (): boolean => page.stateStatus === 200 && page.serviceOk === true;
-    if (ready()) return;
+    // The worker's first tools report is taken by its first health check, which may end after the worker begins to answer: a state with an empty list is a report not yet there.
+    const reported = (): boolean => (page.tools?.length ?? 0) > 0;
+    const ready = (): boolean => page.stateStatus === 200 && page.serviceOk === true && reported();
+    if (ready()) {
+      page.toolsReportCame = true;
+      return;
+    }
     const began = deps.now().getTime();
     let asks = 0;
     while (!ready() && deps.now().getTime() - began < STATE_WAIT_MS) {
@@ -451,6 +461,7 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
       Object.assign(page, (await contents.executeJavaScript(STATE_SCRIPT)) as Partial<PageFacts>); // NOSONAR S9382: a poll
       asks += 1;
     }
+    page.toolsReportCame = reported();
     page.stateAsks = asks;
     page.stateWaitedMs = deps.now().getTime() - began;
   }

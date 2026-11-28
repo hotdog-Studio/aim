@@ -32,6 +32,7 @@ const PAGE: PageFacts = {
   title: 'AIM',
   stateStatus: 200,
   serviceOk: true,
+  tools: [{ name: 'ffmpeg', found: true, path: 'C:/t/ffmpeg.exe', bundled: true, unavailable: false }],
   hasRequire: false,
   hasProcess: false,
   bridge: { keys: ['getSettings', 'platform', 'version'], version: '1.19.0', platform: 'win32', importFolderNote: null },
@@ -231,7 +232,7 @@ describe('what the shell records', () => {
   });
 
   describe('a worker that answers later than the web (task w3clip)', () => {
-    const late = (): PageFacts => ({ ...PAGE, stateStatus: 503, serviceOk: false });
+    const late = (): PageFacts => ({ ...PAGE, stateStatus: 503, serviceOk: false, tools: undefined });
     const up = { stateStatus: 200, serviceOk: true, tools: [{ name: 'ffmpeg', found: true, path: 'C:/t/ffmpeg.exe', bundled: true, unavailable: false }] };
 
     it('asks the state again until the worker answers and the page shows the service up, then keeps the late answer and says how long it waited', async () => {
@@ -271,6 +272,55 @@ describe('what the shell records', () => {
       expect(report.page?.tools).toBeUndefined();
       expect(report.page?.stateWaitedMs).toBeGreaterThanOrEqual(STATE_WAIT_MS);
       expect(report.page?.stateWaitedMs).toBeLessThan(STATE_WAIT_MS + 5000);
+    });
+
+    describe('the worker\'s tools report (task w3tools)', () => {
+      const none = { stateStatus: 200, serviceOk: true, tools: [] };
+
+      it('waits for a non-empty tools report when the worker answers and the page shows the service up with the report still empty, and keeps the late report', async () => {
+        const h = harness();
+        const smoke = startSmoke(h.deps);
+        const page = fakeContents({ page: { ...PAGE, tools: [] }, states: [none, none, up] });
+        smoke?.watch(page.contents, WINDOW);
+        await page.load(APP_URL);
+        await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+        const report = h.last();
+        expect(report.page).toMatchObject({ stateStatus: 200, serviceOk: true, tools: up.tools, stateAsks: 3, toolsReportCame: true });
+        expect(page.asked.slice(0, 4)).toEqual([PAGE_SCRIPT, STATE_SCRIPT, STATE_SCRIPT, STATE_SCRIPT]);
+      });
+
+      it('says the report never came, after STATE_WAIT_MS, when every answer holds an empty one (the field, and the file still reaches its checked stage)', async () => {
+        const h = harness();
+        const smoke = startSmoke(h.deps);
+        const page = fakeContents({ page: { ...PAGE, tools: [] }, states: [none] });
+        smoke?.watch(page.contents, WINDOW);
+        await page.load(APP_URL);
+        await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+        const report = h.last();
+        expect(report.page).toMatchObject({ stateStatus: 200, serviceOk: true, tools: [], toolsReportCame: false });
+        expect(report.page?.stateWaitedMs).toBeGreaterThanOrEqual(STATE_WAIT_MS);
+      });
+
+      it('says the report came, with no asking again, when the first answer already holds it', async () => {
+        const h = harness();
+        const smoke = startSmoke(h.deps);
+        const page = fakeContents();
+        smoke?.watch(page.contents, WINDOW);
+        await page.load(APP_URL);
+        await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+        expect(h.last().page).toMatchObject({ toolsReportCame: true });
+        expect(h.last().page).not.toHaveProperty('stateAsks');
+      });
+
+      it('also says it never came when the worker never answered at all', async () => {
+        const h = harness();
+        const smoke = startSmoke(h.deps);
+        const page = fakeContents({ page: { ...PAGE, stateStatus: 503, serviceOk: false, tools: undefined }, states: [{ stateStatus: 503, serviceOk: false }] });
+        smoke?.watch(page.contents, WINDOW);
+        await page.load(APP_URL);
+        await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+        expect(h.last().page).toMatchObject({ stateStatus: 503, toolsReportCame: false });
+      });
     });
 
     it('also waits for a page whose state answers 200 but which does not show the service up, and leaves it so when it never does', async () => {

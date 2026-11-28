@@ -114,6 +114,18 @@ function oneToolProblems(tool, { appDir, toolsDir, platform = 'win32', systemPro
 }
 
 /**
+ * How long the shell waited for the worker's tools report before it wrote `toolsReportCame: false` (STATE_WAIT_MS in apps/desktop/src/smoke.ts, 60 s). A report that never came is
+ * said as that, once: a list the worker never filled is no list of tools "not listed" one by one.
+ */
+const TOOLS_REPORT_WAIT_S = 60;
+
+/** The problems of the page's tools: the worker's report never came (the shell's file says so), or the report is judged tool by tool (`toolProblems`). */
+function toolsReportProblems(page, ex) {
+  if (page?.toolsReportCame === false) return [`the worker's tools report never came within ${TOOLS_REPORT_WAIT_S} s (its first health check had not ended, or failed: the worker's log says which)`];
+  return toolProblems(page?.tools, ex);
+}
+
+/**
  * The problems of the shell's file, or of its first part: `ex` is `{ version, appDir, root, origin, toolsDir }`. `root` is the run's throw-away profile (the folder
  * LOCALAPPDATA, APPDATA, TEMP and USERPROFILE were pointed into): every folder the shell reports for its own data must lie inside it, which is what makes the redirection certain.
  */
@@ -123,7 +135,7 @@ export function reportProblems(report, ex) {
   const problems = [];
   need(problems, report.errors.length === 0, 'the checks the shell made of itself', 'no error', json(report.errors));
   need(problems, report.stage === 'checked', 'the shell\'s stage', 'checked', report.stage);
-  problems.push(...appProblems(report.app, ex), ...loadProblems(report, ex), ...pageProblems(report.page, ex, platformOf(ex)), ...toolProblems(report.page?.tools, ex), ...windowReadProblems(report));
+  problems.push(...appProblems(report.app, ex), ...loadProblems(report, ex), ...pageProblems(report.page, ex, platformOf(ex)), ...toolsReportProblems(report.page, ex), ...windowReadProblems(report));
   const tabs = (report.processes ?? []).filter((p) => p.type === 'Tab');
   // Electron's `sandboxed` metric exists on Windows and macOS only: on Linux the renderers' sandbox is proved from outside, by `sandboxProblems`.
   if (ex.platform === 'linux') need(problems, tabs.length > 0, 'the renderer process', 'one listed by the app', 'none');
