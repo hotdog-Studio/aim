@@ -90,6 +90,7 @@ function monitorWith(exporters: unknown[], extra: Partial<HealthMonitorDeps> = {
     schema: 7,
     now: () => new Date(clock),
     resolveTool: async (name) => (name in foundTools ? { name, path: foundTools[name]!, via: 'path', runnable: true } : undefined),
+    log: () => undefined,
     ...extra,
   });
   return monitor;
