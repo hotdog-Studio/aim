@@ -3,7 +3,7 @@
     "posix-modes": {
       "skippedOn": "windows",
       "titleNote": true,
-      "reason": "The case sets or reads POSIX mode bits (chmod 000 or 555, the execute bit) and expects the system to refuse; a Windows folder or file has no such bits and root ignores them. Where the product does the real operation (listing a folder, linking, walking, reading the token) the case has a Windows twin with a real ACL deny or a real access list; where the product asks access(W_OK), which on Windows cannot see an ACL, the case stays POSIX only."
+      "reason": "The case sets or reads POSIX mode bits (chmod 000 or 555, the execute bit) and expects the system to refuse; a Windows folder or file has no such bits and root ignores them (a case that needs an unprivileged user also skips where the account is the superuser, with that reason in its skip string: app-linux.test.mjs's real write bits, which the Jenkins controller's container, a root one, would fail). Where the product does the real operation (listing a folder, linking, walking, reading the token) the case has a Windows twin with a real ACL deny or a real access list; where the product asks access(W_OK), which on Windows cannot see an ACL, the case stays POSIX only."
     },
     "posix-processes": {
       "skippedOn": "windows",
@@ -33,7 +33,7 @@
     "posix-archive-tools": {
       "skippedOn": "windows",
       "titleNote": true,
-      "reason": "The case runs the system's own tar, gzip, bzip2 or dpkg-deb by their absolute path in /usr/bin on real archives it builds with them (design 6.8: the fetch unpacks the Linux kinds with those and no JavaScript decoder); Windows has none of them. The same code, with the same rules, runs against the fakes of scripts/test-linux-fakes.mjs on both machines (tools-unpack.test.mjs, tools-fetch-linux.test.mjs)."
+      "reason": "The case runs the system's own tar, gzip, bzip2 or dpkg-deb by their absolute path in /usr/bin on real archives it builds with them (design 6.8: the fetch unpacks the Linux kinds with those and no JavaScript decoder); Windows has none of them, and a Linux machine that lacks one of the programs a suite needs skips that suite too, naming the program (the Jenkins controller's container has no bzip2), and never starts a program it did not find. The same code, with the same rules, runs against the fakes of scripts/test-linux-fakes.mjs on both machines (tools-unpack.test.mjs, tools-fetch-linux.test.mjs)."
     },
     "linux-real-elf": {
       "skippedOn": "windows",

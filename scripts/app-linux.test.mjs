@@ -157,7 +157,7 @@ describe('the read-only copy, by modes', () => {
     }
   });
 
-  it('stops a process of this user from making a file or a folder where the write bits are gone, and from nothing once they are back (Linux only: the real modes, as an unprivileged user)', { skip: process.platform !== 'linux' && 'Linux only: the real write bits of a real folder' }, () => {
+  it('stops a process of this user from making a file or a folder where the write bits are gone, and from nothing once they are back (Linux only: the real modes, as an unprivileged user)', { skip: (process.platform !== 'linux' && 'Linux only: the real write bits of a real folder') || (process.getuid?.() === 0 && 'an unprivileged user only: the superuser ignores the write bits, so nothing would refuse') }, () => {
     const root = mkdtempSync(path.join(tmpdir(), 'aim-linux-modes-'));
     try {
       mkdirSync(path.join(root, 'deep'));

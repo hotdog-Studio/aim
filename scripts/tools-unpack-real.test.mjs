@@ -1,7 +1,7 @@
 // The REAL programs, on real archives (Task 230a, design 6.8): the system's tar (gzip, xz), bzip2 and dpkg-deb unpack what `corepack pnpm tools:fetch` hands them, by absolute
 // path with argument arrays. The fixtures are built here with the same system tools (tar, bzip2, dpkg-deb), so the lane image and the Jenkins agents (which have them, and
 // xz-utils and bzip2 since the lane image's Dockerfile gained them) run all of it; Windows has none of them and skips these cases (scripts/test-linux-fakes.mjs and
-// scripts/tools-unpack.test.mjs run every rule of the same code against fakes on every machine). A case that needs `xz` and finds none says so and skips.
+// scripts/tools-unpack.test.mjs run every rule of the same code against fakes on every machine). A case that needs `xz` and finds none says so and skips; so does a suite that needs another program of the system (tar, gzip, bzip2, dpkg-deb) and finds none, naming it (the Jenkins controller's container has no bzip2), and a skipped case never starts a program it did not find.
 // What these prove that the fakes cannot: the argument list works with GNU tar and dpkg-deb, the execute bit survives, a link that stays is kept and a link that leaves is refused.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -15,10 +15,18 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { fetchTools } from './tools-fetch.mjs';
 import { MARKER } from './tools-manifest.mjs';
-import { createSetUnpacker, findSystemTool, resolveSystemTools, unpackBz2, unpackEnv, unpackMembers } from './tools-unpack.mjs';
+import { createSetUnpacker, resolveSystemTools, SYSTEM_DIRS, unpackBz2, unpackEnv, unpackMembers } from './tools-unpack.mjs';
 
 const NOT_LINUX = process.platform !== 'linux' && 'Linux only: the real tar, gzip, bzip2 and dpkg-deb of the system (the same code runs against fakes on every machine)';
 const TOOLS = resolveSystemTools('linux');
+/**
+ * The skip string of a case that needs these system programs: false when they are all there, else a sentence that names the ones that are not (the lookup is the fetch's own: the system folders, by
+ * absolute path), so that a machine without one skips the case and never starts a program it did not find. The lane image has all of them; the Jenkins controller's container has no bzip2.
+ */
+const lacking = (...names) => {
+  const gone = names.filter((name) => TOOLS[name] === undefined);
+  return gone.length > 0 && `this machine has no ${gone.join(' and ')} in ${SYSTEM_DIRS.join(', ')} (the lane image has ${gone.length > 1 ? 'them' : 'it'})`;
+};
 const XZ = TOOLS.xz === undefined ? "xz is not installed here (the lane image has xz-utils since Task 230a; Debian's slim images do not)" : false;
 const execFileAsync = promisify(execFile);
 const sha = (buffer) => createHash('sha256').update(buffer).digest('hex');
@@ -82,19 +90,30 @@ function makeDeb(name, files, links = {}) {
   return readFileSync(deb);
 }
 
-/** The .deb of a folder whose names hold control characters, which `dpkg-deb -b` refuses to pack: an ar archive of debian-binary, a control tar and a data tar made by tar (GNU tar packs any name). */
+/** One member of an ar archive: the 60-byte header (the name and its slash, the date, the owner, the group, the mode, the size, the end mark), the bytes, and a newline when their number is odd. */
+function arMember(name, data) {
+  const field = (text, width) => text.padEnd(width, ' ');
+  const header = field(`${name}/`, 16) + field('0', 12) + field('0', 6) + field('0', 6) + field('100644', 8) + field(String(data.length), 10) + '`\n';
+  return Buffer.concat([Buffer.from(header, 'latin1'), data, data.length % 2 === 1 ? Buffer.from('\n') : Buffer.alloc(0)]);
+}
+
+/**
+ * The .deb of a folder whose names hold control characters, which `dpkg-deb -b` refuses to pack: an ar archive of debian-binary, a control tar and a data tar made by tar (GNU tar packs any
+ * name). The ar archive is written here (its format is a header and the bytes of each member), so that the case needs no `ar` program, which a machine that has dpkg-deb may lack.
+ */
 function makeDebByHand(dir, root, deb) {
   const env = unpackEnv();
-  writeFileSync(path.join(dir, 'debian-binary'), '2.0\n');
-  execFileSync(TOOLS.tar, ['-czf', path.join(dir, 'control.tar.gz'), '-C', path.join(root, 'DEBIAN'), '.'], { env });
-  execFileSync(TOOLS.tar, ['-czf', path.join(dir, 'data.tar.gz'), '--exclude=./DEBIAN', '-C', root, '.'], { env });
-  execFileSync(findSystemTool('ar'), ['rc', deb, 'debian-binary', 'control.tar.gz', 'data.tar.gz'], { env, cwd: dir });
+  const control = path.join(dir, 'control.tar.gz');
+  const data = path.join(dir, 'data.tar.gz');
+  execFileSync(TOOLS.tar, ['-czf', control, '-C', path.join(root, 'DEBIAN'), '.'], { env });
+  execFileSync(TOOLS.tar, ['-czf', data, '--exclude=./DEBIAN', '-C', root, '.'], { env });
+  writeFileSync(deb, Buffer.concat([Buffer.from('!<arch>\n'), arMember('debian-binary', Buffer.from('2.0\n')), arMember('control.tar.gz', readFileSync(control)), arMember('data.tar.gz', readFileSync(data))]));
 }
 
 const members = (over) => ({ files: [{ from: 'top/bin/prog', to: 'bin/prog' }, { from: 'top/LICENSE', to: 'LICENSE' }], limits: LIMITS, tools: TOOLS, run, ...over });
 const areas = () => ({ tmp: folder('tmp'), stage: path.join(folder('stage'), 'out') });
 
-describe('a tar, with the real tar', { skip: NOT_LINUX }, () => {
+describe('a tar, with the real tar', { skip: NOT_LINUX || lacking('tar', 'gzip') }, () => {
   /** A source folder for an archive: a program, a licence, a header nobody asked for and a link. */
   const source = () => {
     const src = folder('src');
@@ -139,7 +158,7 @@ describe('a tar, with the real tar', { skip: NOT_LINUX }, () => {
   });
 });
 
-describe('a .deb, with the real dpkg-deb (xz-compressed data, no xz program involved)', { skip: NOT_LINUX }, () => {
+describe('a .deb, with the real dpkg-deb (xz-compressed data, no xz program involved)', { skip: NOT_LINUX || lacking('dpkg-deb') }, () => {
   it('takes usr/bin/dnglab out, executable, and runs no maintainer script', async () => {
     const buffer = makeDeb('dnglab', { 'usr/bin/dnglab': { data: '#!/bin/sh\necho dnglab 0.8.0\n', mode: 0o755 }, 'usr/share/doc/dnglab/copyright': 'c' });
     const { tmp, stage } = areas();
@@ -156,11 +175,11 @@ describe('a .deb, with the real dpkg-deb (xz-compressed data, no xz program invo
   });
 });
 
-describe('a bz2, with the real bzip2', { skip: NOT_LINUX }, () => {
+describe('a bz2, with the real bzip2', { skip: NOT_LINUX || lacking('bzip2') }, () => {
   it('unpacks one compressed program and makes it executable', async () => {
     const src = folder('bz');
     write(src, 'restic_1_linux_amd64', '#!/bin/sh\necho restic 0.19.1\n');
-    execFileSync(findSystemTool('bzip2'), ['--', path.join(src, 'restic_1_linux_amd64')], { env: unpackEnv() });
+    execFileSync(TOOLS.bzip2, ['--', path.join(src, 'restic_1_linux_amd64')], { env: unpackEnv() });
     const buffer = readFileSync(path.join(src, 'restic_1_linux_amd64.bz2'));
     const { tmp, stage } = areas();
     const done = await unpackBz2({ buffer, sha256: sha(buffer), file: 'restic_1_linux_amd64.bz2', output: 'restic', limits: { maxEntries: 1, maxUnpackedBytes: 1000 }, tmp, stage, tools: TOOLS, run });
@@ -172,7 +191,7 @@ describe('a bz2, with the real bzip2', { skip: NOT_LINUX }, () => {
   });
 });
 
-describe('a set of Debian packages, with the real dpkg-deb: the links rule', { skip: NOT_LINUX }, () => {
+describe('a set of Debian packages, with the real dpkg-deb: the links rule', { skip: NOT_LINUX || lacking('dpkg-deb', 'tar', 'gzip') }, () => {
   const tool = { limits: { maxEntries: 1000, maxUnpackedBytes: 10_000_000 }, drop: ['usr/share/doc', 'usr/share/man', 'usr/share/locale'], keepCopyright: true };
   const lib = 'usr/lib/x86_64-linux-gnu';
   const partOf = (name, buffer) => ({ part: { name, version: '1.0-1', file: `${name}_1.0-1_amd64.deb`, sha256: sha(buffer), size: buffer.length }, buffer });
@@ -274,7 +293,7 @@ describe('a set of Debian packages, with the real dpkg-deb: the links rule', { s
   });
 });
 
-describe('the whole fetch with the real programs, from a folder, with no network', { skip: NOT_LINUX }, () => {
+describe('the whole fetch with the real programs, from a folder, with no network', { skip: NOT_LINUX || lacking('dpkg-deb', 'tar', 'gzip') }, () => {
   it('fetches a tar.gz, a bz2, a .deb and a set into folders whose programs the resolver can run (X_OK), then finds them in place', async () => {
     const root = folder('root');
     const from = folder('from');
