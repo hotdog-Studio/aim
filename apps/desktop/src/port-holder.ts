@@ -38,8 +38,7 @@ export interface PortHolder {
   name?: string;
   /** The program's executable path. */
   path?: string;
-  /** `DOMAIN
-ame` of the account it runs as (what the end by handle compares again; it is shown, never matched against the shell's own account); on Linux the user id (`1000`, or `real:effective` when the two differ), which is what "the user's own" is decided by there. */
+  /** `DOMAIN\name` of the account it runs as (what the end by handle compares again; it is shown, never matched against the shell's own account); on Linux the user id (`1000`, or `real:effective` when the two differ), which is what "the user's own" is decided by there. */
   owner?: string;
   /** Windows: the SID of that account: what "the user's own" is decided by, against the SID of the shell's own token. */
   ownerSid?: string;
