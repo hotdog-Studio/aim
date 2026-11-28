@@ -431,6 +431,16 @@ describe('the hand-over\'s two lines: what the stage stashes before it, and its 
     assert.deepEqual(said, ['hand over: stashed 100.0 MB in 136.1 s (0.73 MB/s)']);
   });
 
+  it('a record with no files is a size of zero, not an error', async () => {
+    await writeFile(path.join(root, RECORD_FILE), recordOf());
+    const size = await run(['handover-size']);
+    assert.equal(size.code, 0);
+    assert.deepEqual(size.said, ['hand over: stashing 0.0 MB (0 bytes) of aim-desktop/ and aim-desktop-record.json']);
+    const rate = await run(['handover-rate', '2500']);
+    assert.equal(rate.code, 0);
+    assert.deepEqual(rate.said, ['hand over: stashed 0.0 MB in 2.5 s (0.00 MB/s)']);
+  });
+
   it('exit 0 and say why when the record is missing or is not a record: the lines are information and never fail the stage', async () => {
     for (const argv of [['handover-size'], ['handover-rate', '1000']]) {
       const missing = await run(argv);

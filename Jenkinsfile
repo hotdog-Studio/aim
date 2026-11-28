@@ -448,12 +448,11 @@ node {
                             // 45: the controller measured the link from this agent at 0.73 MB/s (a 100 MB stash took 136 s), so the 680 MB of the installer and the zip need about 15.5 minutes, and 15 ran out in build 37.
                             // The stage says what it hands over before the stash and how long it took and at what rate after it, so every platform build measures the link. The two lines are printed by scripts/ci-desktop.mjs
                             // (the record's sizes; the sandbox refuses a JSON parser, and the Groovy here is a clock, a subtraction and one division), are information only, and a failure to print one never fails the hand-over:
-                            // each command is in a try that only echoes. The stash itself is in no catch; when it runs out of its bound the finally says how long it had run
+                            // each command asks for its exit status (no catch: a catch would also swallow an abort, or the bound expiring during the command) and a non-zero one is only echoed. The stash itself is in no catch; when it runs out of its bound the finally says how long it had run
                             stageTimeout('Windows app: hand over', 45) {
-                                try {
-                                    bat 'node scripts/ci-desktop.mjs handover-size'
-                                } catch (e) {
-                                    echo "hand over: the size line could not be printed: ${e}"
+                                def sizeStatus = bat(returnStatus: true, script: 'node scripts/ci-desktop.mjs handover-size')
+                                if (sizeStatus != 0) {
+                                    echo "hand over: the size line could not be printed (exit ${sizeStatus})"
                                 }
                                 def stashStarted = System.currentTimeMillis()
                                 def stashed = false
@@ -465,10 +464,9 @@ node {
                                         echo "hand over: the stash ran ${(System.currentTimeMillis() - stashStarted) / 1000} s and did not finish"
                                     }
                                 }
-                                try {
-                                    bat "node scripts/ci-desktop.mjs handover-rate ${System.currentTimeMillis() - stashStarted}"
-                                } catch (e) {
-                                    echo "hand over: the rate line could not be printed: ${e}"
+                                def rateStatus = bat(returnStatus: true, script: "node scripts/ci-desktop.mjs handover-rate ${System.currentTimeMillis() - stashStarted}")
+                                if (rateStatus != 0) {
+                                    echo "hand over: the rate line could not be printed (exit ${rateStatus})"
                                 }
                             }
                         }

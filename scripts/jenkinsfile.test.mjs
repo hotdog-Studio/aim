@@ -408,7 +408,7 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     const handOver = stageText('Windows app: hand over');
     assert.ok(handOver.includes("stageTimeout('Windows app: hand over', 45) {"), 'the hand-over has 45 minutes');
     assert.ok(handOver.indexOf("stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'\n") > handOver.indexOf('stageTimeout('), 'the stash, inside that bound');
-    assert.ok(!/\bbat\b(?! 'node scripts\/ci-desktop\.mjs handover-size'| "node scripts\/ci-desktop\.mjs handover-rate )/.test(handOver), 'the hand-over runs no command but the two information lines');
+    assert.ok(!/\bbat\b(?!\(returnStatus: true, script: ('node scripts\/ci-desktop\.mjs handover-size'|"node scripts\/ci-desktop\.mjs handover-rate ))/.test(handOver), 'the hand-over runs no command but the two information lines');
     assert.equal(code.split("stash name: 'aim-desktop'").length - 1, 1, 'the one stash of the lane is in the hand-over');
     assert.ok(!stageText('Windows app: collect').includes('stash'), 'collecting does not stash');
   });
@@ -456,15 +456,16 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
   it('logs the hand-over\'s size before the stash and its time and rate after it, so every platform build measures the controller\'s link: two information lines printed by scripts/ci-desktop.mjs, no JSON and no arithmetic in Groovy beyond a subtraction and a division by 1000', () => {
     const handOver = stageText('Windows app: hand over');
     assert.ok(!/JsonSlurper|readJSON|Math\.|as long/.test(handOver), 'the sandbox refused JsonSlurperClassic; the size and the rate come from the script');
-    assert.deepEqual([...handOver.matchAll(/\bbat\b[^\n]*/g)].map((m) => m[0]), ["bat 'node scripts/ci-desktop.mjs handover-size'", 'bat "node scripts/ci-desktop.mjs handover-rate ${System.currentTimeMillis() - stashStarted}"'], 'the hand-over runs these two commands and no other');
-    const size = handOver.indexOf("bat 'node scripts/ci-desktop.mjs handover-size'");
+    assert.deepEqual([...handOver.matchAll(/\bbat\b[^\n]*/g)].map((m) => m[0]), ["bat(returnStatus: true, script: 'node scripts/ci-desktop.mjs handover-size')", 'bat(returnStatus: true, script: "node scripts/ci-desktop.mjs handover-rate ${System.currentTimeMillis() - stashStarted}")'], 'the hand-over runs these two commands and no other, each asking for its exit status');
+    const size = handOver.indexOf("script: 'node scripts/ci-desktop.mjs handover-size'");
     const started = handOver.indexOf('def stashStarted = System.currentTimeMillis()');
     const stash = handOver.indexOf("stash name: 'aim-desktop'");
-    const rate = handOver.indexOf('bat "node scripts/ci-desktop.mjs handover-rate');
+    const rate = handOver.indexOf('script: "node scripts/ci-desktop.mjs handover-rate');
     assert.ok(size >= 0 && size < started && started < stash && stash < rate, 'the size, the start of the clock, the stash, then the time and the rate');
-    // a line that cannot be printed never fails the hand-over: each command is in its own try with a catch that only echoes
-    assert.match(handOver, /try \{\s+bat 'node scripts\/ci-desktop\.mjs handover-size'\s+\} catch \(e\) \{\s+echo "hand over: the size line could not be printed: \$\{e\}"\s+\}/);
-    assert.match(handOver, /try \{\s+bat "node scripts\/ci-desktop\.mjs handover-rate \$\{System\.currentTimeMillis\(\) - stashStarted\}"\s+\} catch \(e\) \{\s+echo "hand over: the rate line could not be printed: \$\{e\}"\s+\}/);
+    // a line that cannot be printed never fails the hand-over, and no catch is left in the stage (a catch would also swallow an abort, or the bound expiring during the command): the exit status is read and a non-zero one is echoed
+    assert.ok(!/\bcatch\b/.test(handOver), 'no catch in the hand-over');
+    assert.match(handOver, /def sizeStatus = bat\(returnStatus: true, script: 'node scripts\/ci-desktop\.mjs handover-size'\)\s+if \(sizeStatus != 0\) \{\s+echo "hand over: the size line could not be printed \(exit \$\{sizeStatus\}\)"\s+\}/);
+    assert.match(handOver, /def rateStatus = bat\(returnStatus: true, script: "node scripts\/ci-desktop\.mjs handover-rate \$\{System\.currentTimeMillis\(\) - stashStarted\}"\)\s+if \(rateStatus != 0\) \{\s+echo "hand over: the rate line could not be printed \(exit \$\{rateStatus\}\)"\s+\}/);
   });
 
   it('never wraps the stash in a catch, and when the stash itself runs out it says how long it had run (a finally that echoes only when the stash did not finish)', () => {
