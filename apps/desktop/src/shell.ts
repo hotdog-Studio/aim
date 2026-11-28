@@ -29,6 +29,7 @@
 import { attempt } from './attempt.ts';
 import { isHiddenStart } from './autostart.ts';
 import { createAutostartFollow } from './autostart-follow.ts';
+import { launchIdOf } from './launch-ack.ts';
 import { createPageSide } from './page-side.ts';
 import type { PortHolder, PortHolders } from './port-holder.ts';
 import { choosePorts } from './ports.ts';
@@ -36,12 +37,14 @@ import { MAX_PREVIOUS_RUN_WAITS, PREVIOUS_RUN_WAITING_LINE, PREVIOUS_RUN_WAIT_MS
 import type { PortPair } from './ports.ts';
 import { ProofError, proofMatches } from './proof.ts';
 import { createQuitFlow } from './quit-flow.ts';
+import { waitForAck, waitForLock } from './relaunch.ts';
 import { isQuitRequest } from './quit-request.ts';
 import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } from './server.ts';
 import type { ServerHandle } from './server.ts';
 import { createSettingsStore } from './settings-store.ts';
+import type { LaunchWaitEvent } from './relaunch.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
-import { ClearStateError, FAILED_HEADING, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, portTakenText, unexpectedExitText } from './texts.ts';
+import { ClearStateError, FAILED_HEADING, PREVIOUS_RUN_DETAIL, RELAUNCH_FAILED_TEXT, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, portTakenText, unexpectedExitText } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
 import { createWebTrust } from './web-trust.ts';
 import { waitForWorkerLock } from './worker-lock.ts';
@@ -95,6 +98,8 @@ export function createShell(deps: ShellDeps): Shell {
   /** What the waits of this run have used of the one minute (`PREVIOUS_RUN_WAIT_MS`), by the monotonic clock: a second "already running" is waited for too, within the same bound. */
   let previousRunSpentMs = 0;
   let previousRunWait: AbortController | undefined;
+  /** A launch that was refused the lock and is waiting (for the ack, then for the holder to end): the controller of the wait and the one of its box. A stop or Cancel aborts both (`finish`). */
+  let refusal: { wait: AbortController; box: AbortController } | undefined;
   /** The start whose proof got no answer at all (the web was going): if its supervisor then ends with "already running", that is the wait for the previous run too (`onExited`). */
   let proofLostIn: number | undefined;
   /** The saved pair that `choosePorts` stepped around in this start (something held it, perhaps the old run's web, still ending): saved again when the wait for the previous run is over. */
@@ -204,13 +209,18 @@ export function createShell(deps: ShellDeps): Shell {
     if (next !== 'ended') traySide.refresh();
   }
 
-  /** Tells the app to quit, once. `app.quit()` fires the close and `before-quit` again; by then nothing is busy, so both let it go. The tray goes first (Windows leaves a dead icon otherwise). */
-  function finish(): void {
+  /**
+   * Tells the app to quit, once. `app.quit()` fires the close and `before-quit` again; by then nothing is busy, so both let it go. The tray goes first (Windows leaves a dead icon otherwise).
+   * With an `exitCode` the app exits with it at once instead (a refused launch that gave up: exit 1).
+   */
+  function finish(exitCode?: number): void {
     if (state === 'ended') return;
     previousRunWait?.abort();
+    refusal?.box.abort();
+    refusal?.wait.abort();
     setState('ended');
     traySide.remove();
-    attempt(() => deps.quit());
+    attempt(() => (exitCode === undefined ? deps.quit() : deps.exit(exitCode)));
   }
 
   /** Shows the window and opens the app at `path` when it is loaded; otherwise the window is only shown. */
@@ -264,7 +274,7 @@ export function createShell(deps: ShellDeps): Shell {
     const retry = trust.devices.retryOff();
     if (state === 'stopping') {
       // An off that is still being written when the supervisor ends is waited for, for `OFF_WRITE_WAIT_MS` at most, before the app quits.
-      if (trust.devices.offPending()) void settledWithin(retry).then(finish);
+      if (trust.devices.offPending()) void settledWithin(retry).then(() => finish());
       else finish();
     } else if (state === 'running' && code === WEB_ENDED_EXIT) {
       // The web's end, and the line that says so was not read first.
@@ -674,17 +684,86 @@ export function createShell(deps: ShellDeps): Shell {
     }
   }
 
-  async function start(): Promise<void> {
-    if (state !== 'idle') return;
-    // A second launch: the first one shows its window (`secondInstance`), and this one starts nothing, reads nothing and writes nothing.
-    if (!deps.requestLock()) {
-      // Known limit, not fixed here: Electron answers false both when a running AIM was told of this launch and when the profile's lock file is still held by an AIM that is being ended
-      // (killed or crashed: Windows ends a process asynchronously and keeps its files open last). A launch within those seconds ends silently with exit 0; launching again works.
-      // In smoke mode (and only then) one line says that the lock was refused.
-      if (deps.lockRefused !== undefined) attempt(deps.lockRefused);
-      finish();
-      return;
+  /** Says what a refused launch did, in smoke mode only; a failing writer cannot stop the launch. */
+  function sayLaunchWait(event: LaunchWaitEvent): void {
+    const say = deps.launchWait;
+    if (say !== undefined) attempt(() => say(event));
+  }
+
+  /** This launch's ack, looked for: a folder that cannot be asked about is an ack that is not there. */
+  function ackThere(): boolean {
+    try {
+      return deps.ackFound();
+    } catch (error) {
+      deps.log(error);
+      return false;
     }
+  }
+
+  /** The box "AIM is still closing". Its Cancel ends this launch with exit 0; a box that cannot be shown is logged and the wait goes on without it. */
+  function showStillClosing(box: AbortController): void {
+    deps.stillClosingBox(box.signal).then(
+      () => {
+        if (!box.signal.aborted) finish();
+      },
+      (error: unknown) => deps.log(error),
+    );
+  }
+
+  /**
+   * The lock was refused and no running AIM answered: the holder is an AIM that is still ending. The launch says so (a box; none for a hidden start), asks for the lock again until it is
+   * taken, and gives up with the error box and exit 1 when the bound from the refusal has passed. True when the lock was taken and this launch starts as a first launch does.
+   */
+  async function waitForEndingAim(refusedAt: number, current: NonNullable<typeof refusal>): Promise<boolean> {
+    sayLaunchWait({ kind: 'waiting' });
+    if (deps.startHidden !== true) showStillClosing(current.box);
+    const outcome = await waitForLock({ retry: deps.requestLock, sleep: (ms, signal) => deps.clock.sleep(ms, signal), monotonic: deps.monotonic, since: refusedAt, signal: current.wait.signal });
+    current.box.abort();
+    if (outcome.kind === 'gained') {
+      sayLaunchWait(outcome);
+      return state === 'idle';
+    }
+    if (outcome.kind === 'gave-up') {
+      sayLaunchWait(outcome);
+      attempt(() => deps.showError(RELAUNCH_FAILED_TEXT));
+      finish(1);
+    }
+    return false;
+  }
+
+  /**
+   * A launch the single-instance lock was refused to. The running AIM that was told writes this launch's ack (`launch-ack.ts`): found within the wait, this launch ends (exit 0), as a
+   * second launch always did. Not found, the holder is an AIM that is still ending (killed or crashed), and this launch waits for it (`waitForEndingAim`). True when the lock was taken.
+   */
+  async function afterRefusal(): Promise<boolean> {
+    const refusedAt = deps.monotonic();
+    const current = { wait: new AbortController(), box: new AbortController() };
+    refusal = current;
+    if (deps.lockRefused !== undefined) attempt(deps.lockRefused);
+    try {
+      const ack = await waitForAck({ found: ackThere, sleep: (ms, signal) => deps.clock.sleep(ms, signal), monotonic: deps.monotonic, signal: current.wait.signal });
+      if (ack === 'found') {
+        sayLaunchWait({ kind: 'acknowledged' });
+        finish();
+        return false;
+      }
+      return ack === 'none' && (await waitForEndingAim(refusedAt, current));
+    } catch (error) {
+      // Electron's lock could not be asked again: nothing is left to wait for.
+      deps.log(error);
+      finish();
+      return false;
+    } finally {
+      refusal = undefined;
+      attempt(() => deps.removeAck());
+    }
+  }
+
+  async function start(): Promise<void> {
+    if (state !== 'idle' || refusal !== undefined) return;
+    // A second launch: the first one shows its window (`secondInstance`), and this one starts nothing, reads nothing and writes nothing. A refusal is also what an AIM that is still ending
+    // gives (killed or crashed: Windows ends a process asynchronously and keeps its files open last); the ack tells the two apart (`afterRefusal`).
+    if (!deps.requestLock() && !(await afterRefusal())) return;
     setState('starting');
     try {
       const startHidden = deps.startHidden === true;
@@ -704,9 +783,18 @@ export function createShell(deps: ShellDeps): Shell {
 
   return {
     start,
-    secondInstance: (argv = []) => {
-      if (isQuitRequest(argv)) requestStop();
-      else if (!isHiddenStart(argv)) visibility.reveal();
+    secondInstance: (argv = [], additionalData) => {
+      const handle = (): void => {
+        if (isQuitRequest(argv)) requestStop();
+        else if (!isHiddenStart(argv)) visibility.reveal();
+      };
+      const id = launchIdOf(additionalData);
+      if (id === undefined) {
+        handle();
+        return;
+      }
+      // The launch's ack comes first, before anything is shown or stopped: that is the running AIM's word that it was told. An ack that cannot be written is logged and changes nothing else.
+      void new Promise<void>((resolve) => resolve(deps.writeAck(id))).catch(deps.log).finally(handle);
     },
     requestStop,
     mayQuit: () => {

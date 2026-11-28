@@ -51,6 +51,16 @@ export function fakeServer() {
 
 export interface Options {
   lock?: boolean;
+  /** Whether the running AIM's ack for this launch is there when the refused launch looks (default: yes, as for a running AIM that was told). */
+  ack?: boolean;
+  /** Writing an ack (the running AIM's side) fails. */
+  writeAckFails?: boolean;
+  /** The box "AIM is still closing" fails to show (its promise rejects). */
+  boxFails?: boolean;
+  /** `ShellDeps.exit` throws. */
+  exitThrows?: boolean;
+  /** The shell is given smoke mode's way of saying what a refused launch did (`ShellDeps.launchWait`): the lines it was told are in `waits`. */
+  launchWait?: boolean;
   /** The shell is given smoke mode's way of saying that the lock was refused (default: none, as without smoke mode); 'throws' makes it fail. */
   lockRefused?: true | 'throws';
   platform?: DesktopPlatform;
@@ -126,6 +136,13 @@ export function harness(options: Options = {}) {
   const deviceQuestions: Array<PromiseWithResolvers<boolean>> = [];
   /** The pauses the shell asked its clock for, and the means to end one. */
   const sleeps: Array<{ ms: number; end: () => void }> = [];
+  /** What the lock answers when the shell asks (a refused launch asks again), and whether the running AIM's ack for this launch is there. */
+  let lockNow = options.lock ?? true;
+  let ackNow = options.ack ?? true;
+  /** The boxes "AIM is still closing" that are open, and the means to click Cancel on one. */
+  const boxes: Array<() => void> = [];
+  /** What smoke mode was told of a refused launch. */
+  const waits: unknown[] = [];
   const window = {
     showStatus: vi.fn((heading: string) => events.push(`status:${heading}`)),
     showFailure: vi.fn<ShellWindow['showFailure']>(() => events.push('failure')),
@@ -237,8 +254,34 @@ export function harness(options: Options = {}) {
     paths: platform === 'win32' ? WIN_PATHS : LINUX_PATHS,
     env: options.env ?? { PATH: 'x' },
     hostName: () => options.hostName ?? 'anna-pc',
-    requestLock: vi.fn(() => options.lock ?? true),
+    requestLock: vi.fn(() => lockNow),
     ...lockRefusedDep(options.lockRefused, events),
+    ackFound: vi.fn(() => ackNow),
+    removeAck: vi.fn(),
+    writeAck: vi.fn((id: string) => {
+      events.push(`ack:${id}`);
+      return options.writeAckFails === true ? Promise.reject(new Error('the folder is read-only')) : Promise.resolve();
+    }),
+    stillClosingBox: vi.fn((signal: AbortSignal) => {
+      events.push('box');
+      if (options.boxFails === true) return Promise.reject(new Error('no message box'));
+      return new Promise<void>((resolve) => {
+        boxes.push(resolve);
+        signal.addEventListener(
+          'abort',
+          () => {
+            events.push('boxClosed');
+            resolve();
+          },
+          { once: true },
+        );
+      });
+    }),
+    exit: vi.fn((code: number) => {
+      events.push(`exit:${code}`);
+      if (options.exitThrows === true) throw new Error('cannot exit');
+    }),
+    ...(options.launchWait === true ? { launchWait: vi.fn((event: unknown) => void waits.push(event)) } : {}),
     quit: vi.fn(() => {
       events.push('quit');
       if (options.quitThrows === true) throw new Error('cannot quit');
@@ -356,6 +399,23 @@ export function harness(options: Options = {}) {
     sayTo: (index: number, status: StatusLine) => required(startServer.mock.calls[index]?.[0].onStatus, 'status listener')(status),
     /** The pauses the shell asked its clock for. */
     sleeps,
+    /** The clock moves `ms` and the oldest pause ends: one look of a wait. */
+    tick: async (ms: number) => {
+      monotonicNow += ms;
+      required(sleeps.shift(), 'pause').end();
+      await flush();
+    },
+    /** What the lock answers from now on, and whether the ack is there from now on. */
+    setLock: (taken: boolean) => {
+      lockNow = taken;
+    },
+    setAck: (there: boolean) => {
+      ackNow = there;
+    },
+    /** The user clicks Cancel on the box that is open. */
+    clickCancel: () => required(boxes.shift(), 'box')(),
+    /** What smoke mode was told of a refused launch, in order. */
+    waits,
     /** The server's `lan` sends. */
     lan: server.lan,
     /** The quit question that is open, and its answer. */

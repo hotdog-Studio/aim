@@ -2,6 +2,7 @@ import net from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
 import type { AppFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
+import { launchWaitLine } from './relaunch.ts';
 import { renameRetry } from './rename-retry.ts';
 import { SECRET_HEADER } from './window.ts';
 import type { SessionLike } from './window.ts';
@@ -788,7 +789,7 @@ describe('a launch that finds the single-instance lock refused (smoke mode says 
     const smoke = startSmoke(h.deps);
     h.log.mockClear();
     smoke?.lockRefused();
-    expect(h.log.mock.calls).toEqual([['aim smoke: the single-instance lock was refused (another AIM runs, or one that is ending still holds the profile); this launch ends with exit 0']]);
+    expect(h.log.mock.calls).toEqual([['aim smoke: the single-instance lock was refused (another AIM runs, or one that is ending still holds the profile); the next line says what this launch does']]);
   });
 
   it('is not counted as a second launch that reached this instance (that is the other instance\'s count)', () => {
@@ -796,6 +797,24 @@ describe('a launch that finds the single-instance lock refused (smoke mode says 
     const smoke = startSmoke(h.deps);
     smoke?.lockRefused();
     expect(smoke?.report().secondInstances).toBe(0);
+  });
+
+  it('says one line for each thing the refused launch does next (acknowledged, waiting, lock taken, gave up)', () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    h.log.mockClear();
+    smoke?.launchWait({ kind: 'acknowledged' });
+    smoke?.launchWait({ kind: 'waiting' });
+    smoke?.launchWait({ kind: 'gained', waitedMs: 4200 });
+    smoke?.launchWait({ kind: 'gave-up', waitedMs: 90_500 });
+    const lines = h.log.mock.calls.map(([line]) => String(line));
+    expect(lines).toEqual([
+      launchWaitLine({ kind: 'acknowledged' }),
+      launchWaitLine({ kind: 'waiting' }),
+      launchWaitLine({ kind: 'gained', waitedMs: 4200 }),
+      launchWaitLine({ kind: 'gave-up', waitedMs: 90_500 }),
+    ]);
+    expect(lines.every((line) => line.startsWith('aim smoke: ') && !/[\r\n]/.test(line))).toBe(true);
   });
 });
 

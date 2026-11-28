@@ -7,6 +7,7 @@ import type { Notice } from './notify.ts';
 import type { PageCalls } from './page-calls.ts';
 import type { DesktopPaths, DesktopPlatform } from './paths.ts';
 import type { PortHolders } from './port-holder.ts';
+import type { LaunchWaitEvent } from './relaunch.ts';
 import type { ProofAnswer } from './proof.ts';
 import type { ServerDeps, ServerHandle } from './server.ts';
 import type { DesktopSettings } from './settings.ts';
@@ -85,9 +86,27 @@ export interface ShellDeps {
   paths: DesktopPaths;
   /** The shell's own environment: the server's, plus what the shell sets (`serverEnv`). */
   env: NodeJS.ProcessEnv;
-  /** Electron's `app.requestSingleInstanceLock()`. */
+  /**
+   * Electron's `app.requestSingleInstanceLock({ aimLaunch: <this launch's id> })`: false when a running AIM was told of this launch AND when the lock is still held by an AIM that is
+   * being ended. It may be asked again after a `false` (a refused launch waits for the holder that way).
+   */
   requestLock: () => boolean;
-  /** Smoke mode only: says that the lock was refused, before this launch quits. Absent without smoke mode: a second launch stays silent. */
+  /** Whether the ack of THIS launch (the file the running AIM writes when it is told of it, `launch-ack.ts`) is there. May throw: the shell takes that for "not there". */
+  ackFound: () => boolean;
+  /** Deletes this launch's own ack. Never rejects; the shell does not wait for it. */
+  removeAck: () => void;
+  /** The running AIM's side: writes the ack of the launch `id` (a UUID the shell has checked). Rejects when it cannot; the shell logs that and goes on. */
+  writeAck: (id: string) => Promise<void>;
+  /**
+   * The box "AIM is still closing" with one button, Cancel (Electron's `dialog.showMessageBox` with `signal`). Resolves when the user chose Cancel or the signal closed it; a
+   * rejection is logged and the wait goes on without the box. Not shown for a hidden start.
+   */
+  stillClosingBox: (signal: AbortSignal) => Promise<void>;
+  /** Electron's `app.exit(code)`: ends this launch with `code` at once. Used only by a refused launch that gave up (exit 1). */
+  exit: (code: number) => void;
+  /** Smoke mode only: says what a refused launch did (acknowledged, waiting, lock taken, gave up). Absent without smoke mode. */
+  launchWait?: (event: LaunchWaitEvent) => void;
+  /** Smoke mode only: says that the lock was refused, before this launch looks for the ack. Absent without smoke mode: a second launch stays silent. */
   lockRefused?: () => void;
   /** Electron's `app.quit()`. Asked for only when no server lives. */
   quit: () => void;
@@ -156,9 +175,10 @@ export interface Shell {
   start: () => Promise<void>;
   /**
    * Another launch found the lock taken (`argv` is its command line): with `--quit` this instance quits the orderly way; with `--hidden` (the sign-in
-   * entry firing for an AIM that is already up) nothing is shown and nothing changes; any other shows the window.
+   * entry firing for an AIM that is already up) nothing is shown and nothing changes; any other shows the window. `additionalData` is what that launch passed to the lock: when it
+   * carries a launch id (a UUID in `aimLaunch`) the ack is written FIRST, before anything is shown or stopped (anything else in the data is ignored).
    */
-  secondInstance: (argv?: readonly string[]) => void;
+  secondInstance: (argv?: readonly string[], additionalData?: unknown) => void;
   /** Asks AIM to stop in order and quits the app when the supervisor has exited. Asking again, or after the end, does nothing more. Before the start it quits at once. */
   requestStop: () => void;
   /** Electron's `before-quit`: true when no server lives. Otherwise asks the stop and says false; the quit comes by itself at the exit. */

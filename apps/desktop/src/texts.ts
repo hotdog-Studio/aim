@@ -16,6 +16,16 @@ export const STOPPING_DETAIL = 'AIM is finishing what it is doing. An import tha
 export const FAILED_HEADING = 'AIM could not start';
 export const UNEXPECTED_EXIT_HEADING = 'AIM has stopped';
 
+/**
+ * A launch that was refused the single-instance lock and got no word from a running AIM: the holder is an AIM that is still ending. The box says so and offers one button;
+ * the launch starts by itself when the lock is free. After 90 seconds it says `RELAUNCH_FAILED_TEXT` (a message box) and ends with exit 1.
+ */
+export const STILL_CLOSING_TITLE = 'AIM';
+export const STILL_CLOSING_MESSAGE = 'AIM is still closing';
+export const STILL_CLOSING_DETAIL = 'A previous AIM is still ending. This one starts as soon as it has.';
+export const STILL_CLOSING_CANCEL = 'Cancel';
+export const RELAUNCH_FAILED_TEXT = 'AIM could not start: a previous AIM did not finish closing within 90 seconds. Wait a moment, then start AIM again.';
+
 /** The sentence for Settings when the default import folder was kept out of OneDrive (D119). It is plain on purpose: the docs task quotes it. */
 export const IMPORT_FOLDER_NOTE =
   'Your Pictures folder is inside OneDrive, so the default import folder is the AIM folder in your user folder instead: OneDrive would upload your raw photos and video and replace them with online-only placeholders. You can still choose a OneDrive folder yourself.';

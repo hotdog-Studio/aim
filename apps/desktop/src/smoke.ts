@@ -13,6 +13,8 @@ import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { LaunchMode } from './boot.ts';
+import { launchWaitLine } from './relaunch.ts';
+import type { LaunchWaitEvent } from './relaunch.ts';
 import { attachSecret, SECRET_HEADER } from './window.ts';
 import type { SessionLike } from './window.ts';
 
@@ -232,8 +234,10 @@ export interface Smoke {
   secondInstance: () => void;
   /** The launch cannot go on and ends with exit 1 (a plan that cannot be made, a folder that cannot be prepared, a shell that cannot be set up): one line in the log says which launch and why. */
   launchFailed: (mode: LaunchMode, message: string) => void;
-  /** This launch found the single-instance lock refused and ends with exit 0: one line in the log says so (a running AIM, or one that is ending, holds the profile). */
+  /** This launch found the single-instance lock refused: one line in the log says so (a running AIM, or one that is ending, holds the profile); `launchWait` says what it did next. */
   lockRefused: () => void;
+  /** What the refused launch did next (the running AIM acknowledged it, it waits for an AIM that is ending, it took the lock, it gave up): one line each. */
+  launchWait: (event: LaunchWaitEvent) => void;
   /** Stands in for the system's browser: records the address. */
   openExternal: (url: string) => void;
   /** The report as it stands now (for a test). */
@@ -307,9 +311,9 @@ export function launchFailedLine(mode: LaunchMode, message: string): string {
   return `aim smoke: the launch cannot go on (${launch}) and ends with exit 1: ${message.replaceAll(/\s+/g, ' ').trim()}`;
 }
 
-/** What a launch says in smoke mode when the single-instance lock is refused: a running AIM, or one that is being ended and still holds the profile; either way this launch ends with exit 0. */
+/** What a launch says in smoke mode when the single-instance lock is refused: a running AIM, or one that is being ended and still holds the profile; the line after it (`launchWaitLine`) says which. */
 export const LOCK_REFUSED_LINE =
-  'aim smoke: the single-instance lock was refused (another AIM runs, or one that is ending still holds the profile); this launch ends with exit 0';
+  'aim smoke: the single-instance lock was refused (another AIM runs, or one that is ending still holds the profile); the next line says what this launch does';
 
 /**
  * The folders the report names, each as the system names it. A folder the system cannot name (Electron's `app.getPath` throws) is told as such: the report is an observer and
@@ -542,6 +546,7 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     },
     launchFailed: (mode, message) => deps.log(launchFailedLine(mode, message)),
     lockRefused: () => deps.log(LOCK_REFUSED_LINE),
+    launchWait: (event) => deps.log(launchWaitLine(event)),
     openExternal: (url) => {
       report.openedExternal.push(url);
       flush();

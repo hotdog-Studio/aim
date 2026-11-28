@@ -4,6 +4,7 @@
 // clock. One of the two files that load Electron (src/imports.test.ts); Sonar does not count its coverage, as no unit test can load it
 // (sonar-project.properties). Task 222's smoke test is what runs it.
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync, writeSync } from 'node:fs';
 import { hostname } from 'node:os';
 import path from 'node:path';
@@ -14,6 +15,7 @@ import { planBoot, readKnownFolders } from './boot.ts';
 import type { BootPlan } from './boot.ts';
 import { enter } from './entry.ts';
 import { isPortFree } from './free-port.ts';
+import { ACK_FOLDER, LAUNCH_FIELD, createAckFiles, nodeAckIo } from './launch-ack.ts';
 import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
 import { createProgramsRunning } from './install-programs.ts';
@@ -28,6 +30,7 @@ import { atomicWrite, chooseOpener, pathFacts, startSmoke, writeSmokeLine } from
 import type { AppFacts } from './smoke.ts';
 import { readSettings, writeSettings } from './settings.ts';
 import { createShell } from './shell.ts';
+import { STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STILL_CLOSING_TITLE } from './texts.ts';
 import { createTray } from './tray.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
 
@@ -88,6 +91,9 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
 
   // The lock the shell reads is the one the worker keeps in ITS config folder: the shell's AIM_CONFIG_DIR over the plan's.
   const locks = lockReadersFor(process.env, plan.paths.configDir);
+  // This launch's id for the single-instance lock, and the folder where a running AIM writes the ack of a launch it was told of (userData is shared by every launch of this profile).
+  const launchId = randomUUID();
+  const acks = createAckFiles(path.join(app.getPath('userData'), ACK_FOLDER), nodeAckIo, () => Date.now());
 
   const aim = createShell({
     platform: plan.platform,
@@ -95,9 +101,18 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     aimDir: plan.aimDir,
     paths: plan.paths,
     env: process.env,
-    requestLock: () => app.requestSingleInstanceLock(),
-    // Smoke mode only: a launch whose lock is refused says so before it quits.
-    ...(smoke === undefined ? {} : { lockRefused: smoke.lockRefused }),
+    // The launch's id travels with the lock request: a running AIM that is told of this launch writes the ack of that id, and a refused launch looks for it (launch-ack.ts, relaunch.ts).
+    requestLock: () => app.requestSingleInstanceLock({ [LAUNCH_FIELD]: launchId }),
+    ackFound: () => acks.exists(launchId),
+    removeAck: () => void acks.remove(launchId),
+    writeAck: (id) => acks.write(id),
+    stillClosingBox: async (signal) => {
+      // Cancel is the only button; a box that the signal closes answers as a Cancel does (Electron).
+      await dialog.showMessageBox({ type: 'info', title: STILL_CLOSING_TITLE, message: STILL_CLOSING_MESSAGE, detail: STILL_CLOSING_DETAIL, buttons: [STILL_CLOSING_CANCEL], defaultId: 0, cancelId: 0, signal });
+    },
+    exit: (code) => app.exit(code),
+    // Smoke mode only: a launch whose lock is refused says so, and what it does next.
+    ...(smoke === undefined ? {} : { lockRefused: smoke.lockRefused, launchWait: smoke.launchWait }),
     quit: () => app.quit(),
     showError: (message) => dialog.showErrorBox('AIM', message),
     createWindow: (handlers, pageSettings, options) => {
@@ -178,9 +193,9 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   });
 
   Menu.setApplicationMenu(null);
-  app.on('second-instance', (_event, argv) => {
+  app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
     smoke?.secondInstance();
-    aim.secondInstance(argv);
+    aim.secondInstance(argv, additionalData);
   });
   // Every way of quitting (the window's close, app.quit, the system) goes through the shell: the app does not exit while the server lives.
   app.on('before-quit', (event) => {
