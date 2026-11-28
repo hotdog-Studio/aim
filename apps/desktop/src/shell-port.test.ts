@@ -15,9 +15,16 @@ const WEB_ENDED = { type: 'web', state: 'ended' } as const;
 const exited70 = (): ServerStartError => new ServerStartError('exited', 'AIM stopped while it started (exit code 70)', 70);
 
 /** The port holders' reader as a fake: what it finds, whether it calls the holders AIM's own, whether a lock is held and whether the end works. */
-function fakeHolders(over: { found?: PortHolder[]; unnamed?: boolean; findFails?: Error; own?: boolean; thisInstall?: boolean; lock?: boolean; ended?: boolean } = {}) {
+function fakeHolders(over: { found?: PortHolder[]; later?: Array<PortHolder[] | undefined>; unnamed?: boolean; findFails?: Error; own?: boolean; thisInstall?: boolean; lock?: boolean; ended?: boolean } = {}) {
   const found = over.unnamed === true ? undefined : (over.found ?? [LEFTOVER]);
-  const find = vi.fn<PortHolders['find']>(() => (over.findFails === undefined ? Promise.resolve(found) : Promise.reject(over.findFails)));
+  const later = [...(over.later ?? [])];
+  let looks = 0;
+  const find = vi.fn<PortHolders['find']>(() => {
+    looks += 1;
+    if (over.findFails !== undefined) return Promise.reject(over.findFails);
+    // `later`: what the looks after the first answer, in order (an `undefined` is "the system cannot name the holder").
+    return Promise.resolve(looks > 1 && later.length > 0 ? later.shift() : found);
+  });
   const looksOwn = vi.fn<PortHolders['looksOwn']>((holders) => holders.length > 0 && (over.own ?? true));
   const ofThisInstall = vi.fn<PortHolders['ofThisInstall']>(() => over.thisInstall ?? over.own ?? true);
   const lockHeld = vi.fn<PortHolders['lockHeld']>(() => Promise.resolve(over.lock ?? false));
@@ -116,6 +123,27 @@ describe('a holder that is not AIM\'s own leftover is never ended', () => {
     await started;
     await flush();
     expect(reasons(h).at(-1)).toBe(portTakenText(8000, [PYTHON]));
+  });
+});
+
+describe('a second look that cannot name the holder ends nothing, on either system', () => {
+  it.each(['win32', 'linux'] as const)('on %s: the first look found a leftover of this install, the look after the supervisor ended answers "cannot name it": the page names the port only and nothing is ended', async (platform) => {
+    const holders = fakeHolders({ own: true, later: [undefined] });
+    const { h, finishFirst } = await webEndsDuringStart({ platform, portHolders: holders.holders });
+    await finishFirst();
+    expect(holders.find).toHaveBeenCalledTimes(2);
+    expect(holders.end).not.toHaveBeenCalled();
+    expect(h.startServer).toHaveBeenCalledTimes(1);
+    expect(reasons(h).at(-1)).toBe(portTakenText(8000, undefined));
+  });
+
+  it.each(['win32', 'linux'] as const)('on %s: a second look that FAILS still keeps the first list (as before)', async (platform) => {
+    const holders = fakeHolders({ own: true });
+    holders.find.mockResolvedValueOnce([LEFTOVER]).mockRejectedValueOnce(new Error('table unreadable'));
+    const { h, finishFirst } = await webEndsDuringStart({ platform, portHolders: holders.holders });
+    await finishFirst();
+    expect(holders.end).toHaveBeenCalledTimes(1);
+    expect(h.startServer).toHaveBeenCalledTimes(2);
   });
 });
 

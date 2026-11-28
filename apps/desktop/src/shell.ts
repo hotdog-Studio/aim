@@ -527,6 +527,12 @@ export function createShell(deps: ShellDeps): Shell {
   /** What a look at the port answered: the holders (undefined: the platform cannot say who holds a port), or that the table could not be read (the failure was logged). */
   type PortRead = { read: true; holders: PortHolder[] | undefined } | { read: false };
 
+  /** The holders a look found, or `first` when the look failed (the first list is kept then). */
+  const holdersOr = (look: PortRead, first: PortHolder[]): PortHolder[] => (look.read ? look.holders : undefined) ?? first;
+
+  /** A look that read the port and found a socket no readable program holds: the holder cannot be named. */
+  const cannotName = (look: PortRead): boolean => look.read && look.holders === undefined;
+
   /** Looks at who listens on the port now. A look that fails is logged and answers `read: false`, so each caller keeps what it knew before. */
   async function readPort(look: PortLook): Promise<PortRead> {
     try {
@@ -584,7 +590,12 @@ export function createShell(deps: ShellDeps): Shell {
     await look.server.exited;
     if (!look.mine()) return;
     const again = await readPort(look);
-    const now = (again.read ? again.holders : undefined) ?? first;
+    // A look that answers "cannot name it" (a socket nobody readable holds) is not a look that failed: the first list is not kept, nothing is ended, and the page names the port only.
+    if (cannotName(again)) {
+      if (look.mine()) await showPortTaken(look.port, undefined);
+      return;
+    }
+    const now = holdersOr(again, first);
     if (!look.mine() || now.length === 0) return;
     if (leftoverEnded || !look.holders.looksOwn(now) || (await look.holders.lockHeld())) {
       if (look.mine()) await showPortTaken(look.port, now);
