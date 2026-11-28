@@ -46,7 +46,7 @@ import { NAV_ACTIONS, SMOKE_VARIABLE, STATE_WAIT_MS } from '../apps/desktop/src/
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
-  BROWSER_PAGES, QUIT_LOG, accountOf, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
+  BROWSER_PAGES, QUIT_LOG, accountDeny, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
   previousRunProblems, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
@@ -1204,11 +1204,11 @@ export async function createWorld({ argv, env = process.env }) {
   }
   const runEnv = (run) => appEnv({ base: env, run, systemRoot });
 
-  /** The account of this process's token for icacls (`*SID`), read once with `whoami /user` and kept: the session's environment is not the account. */
-  let accountRead;
-  const ownAccount = () => (accountRead ??= execText(systemTool(env, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh']).then(accountOf));
-  /** `icacls <folder> /remove:d <the account>`: the deny entry of the read-only check taken away. */
-  const removeDeny = (folder) => ownAccount().then((account) => execText(systemTool(env, 'icacls.exe'), [folder, '/remove:d', account]));
+  /** The deny entry of the read-only check and its removal, both for the account of this process's token (`*SID` from `whoami /user`, read once): the session's environment is not the account. */
+  const smokeAccount = accountDeny({
+    whoami: () => execText(systemTool(env, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh']),
+    icacls: (args) => execText(systemTool(env, 'icacls.exe'), args),
+  });
 
   /** A signed-in browser: the cookie and the CSRF token of `POST /api/auth/login`; `get(path)` answers `{ status, text, json }`. */
   async function browser(run) {
@@ -1241,7 +1241,7 @@ export async function createWorld({ argv, env = process.env }) {
       if (cards !== 0) throw new Error(`make-fixture-cards exited ${cards}`);
       // What a crashed earlier run left: a deny entry on its app folder (rmSync would stop on it) and programs running from under the folder.
       const leftBehind = path.join(SMOKE_DIR, APP_FOLDER);
-      if (existsSync(leftBehind)) await removeDeny(leftBehind).catch(() => undefined);
+      if (existsSync(leftBehind)) await smokeAccount.removeDeny(leftBehind).catch(() => undefined);
       for (const p of await processesUnder({ env, folder: SMOKE_DIR }).catch(() => [])) await endTree(p.pid, { platform, grace: false }).catch(() => undefined); // NOSONAR S9382: a few, one after the other
       rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs });
       rmSync(LOGS_DIR, { recursive: true, force: true });
@@ -1405,7 +1405,7 @@ export async function createWorld({ argv, env = process.env }) {
     stopStandin: () => Promise.resolve(standin?.stop()),
     manifest: () => manifestOf(appDir),
     async makeReadOnly() {
-      await execText(systemTool(env, 'icacls.exe'), [appDir, '/deny', `${await ownAccount()}:(OI)(CI)(WD,AD,WEA,WA,DC)`]);
+      await smokeAccount.deny(appDir, '(OI)(CI)(WD,AD,WEA,WA,DC)');
       // Proof that it is read-only: a file cannot be made at the top of the folder or deep inside it.
       for (const where of [appDir, path.join(appDir, 'resources', 'aim', 'web'), path.join(appDir, 'resources', 'aim', 'node')]) {
         const probe = path.join(where, 'aim-smoke-write-probe.tmp');
@@ -1419,7 +1419,7 @@ export async function createWorld({ argv, env = process.env }) {
       }
     },
     async restoreWritable() {
-      await removeDeny(appDir);
+      await smokeAccount.removeDeny(appDir);
     },
     leftovers: () => processesUnder({ env, folder: SMOKE_DIR }),
     showLog(run) {
@@ -1439,7 +1439,7 @@ export async function createWorld({ argv, env = process.env }) {
       for (const fd of outFds) closeSync(fd);
       outFds.clear();
       // A folder that was made unwritable is made writable first; a deny entry left behind would keep the folder from being removed.
-      if (existsSync(appDir)) await removeDeny(appDir).catch(() => undefined);
+      if (existsSync(appDir)) await smokeAccount.removeDeny(appDir).catch(() => undefined);
       rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs });
     },
   };

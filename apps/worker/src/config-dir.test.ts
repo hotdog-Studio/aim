@@ -145,6 +145,15 @@ describe('the recorded SDDL of the access list', () => {
     expect(ownSidOf('"BENUTZER\\ä","S-1-5-21-5-6-7-1001"')).toBe('S-1-5-21-5-6-7-1001');
     expect(ownSidOf('ERROR: nope')).toBeUndefined();
   });
+
+  it('takes only the LAST field of the CSV: a name that holds an SID-shaped part is never the account', () => {
+    expect(ownSidOf(String.raw`"S-1-1-0\evil","${OWN_SID}"` + '\r\n')).toBe(OWN_SID);
+    expect(ownSidOf(String.raw`"pc\S-1-1-0","${OWN_SID}"`)).toBe(OWN_SID);
+    // No SID in the last field: the first field alone is not an answer.
+    expect(ownSidOf(String.raw`"pc\S-1-1-0","not a sid"`)).toBeUndefined();
+    expect(ownSidOf(String.raw`"pc\S-1-1-0"`)).toBeUndefined();
+    expect(ownSidOf('S-1-1-0')).toBeUndefined();
+  });
 });
 
 describe('where icacls and whoami are, and who the grant names', () => {
@@ -152,6 +161,9 @@ describe('where icacls and whoami are, and who the grant names', () => {
     expect(icaclsPath({ SystemRoot: 'D:\\Win' })).toBe(ICACLS);
     expect(icaclsPath({})).toBe('C:\\Windows\\System32\\icacls.exe');
     expect(whoamiPath({ SystemRoot: 'D:\\Win' })).toBe(WHOAMI);
+    // An empty SystemRoot is no SystemRoot: the program is never a relative path.
+    expect(whoamiPath({ SystemRoot: '' })).toBe('C:\\Windows\\System32\\whoami.exe');
+    expect(icaclsPath({ SystemRoot: '' })).toBe('C:\\Windows\\System32\\icacls.exe');
   });
 
   it('grants the account by its SID, SYSTEM and Administrators (by SID) full control and removes the inherited entries', () => {
@@ -296,7 +308,9 @@ describe('prepareConfigDir on Windows, when icacls refuses', () => {
       }).catch((e: unknown) => e);
       expect(result).toBeInstanceOf(ConfigDirNotPrivate);
       const reason = whoami instanceof Error ? 'whoami.exe is missing' : 'whoami did not print the account SID';
-      expect((result as Error).message).toContain(`(the account AIM runs as could not be read: ${reason})`);
+      expect((result as Error).message).toBe(`AIM could not read which Windows account it runs as (${reason}), so it did not make its config folder ${dir} private.`);
+      // The folder's place is not the cause: the advice about moving it does not apply.
+      expect((result as Error).message).not.toContain('AIM_CONFIG_DIR');
       expect(calls.filter((c) => c.args.includes('/grant:r'))).toEqual([]);
       expect(removed).toEqual([dir]);
     }

@@ -454,9 +454,33 @@ export function previousRunProblems(output, { killToStartMs, killToGoneMs, oldTr
  * environment describes the session (an ssh session names another domain than the account's) and is not the token; no name is guessed: output with no SID in it throws.
  */
 export function accountOf(whoamiOutput) {
-  const sid = /S-1-\d+(?:-\d+)+/.exec(whoamiOutput)?.[0];
+  // Only the LAST field counts, so a name that holds an SID-shaped part is never the account. The worker (config-dir.ts) and the shell (port-holder-system.ts) hold the same pattern;
+  // scripts/whoami-sid.test.mjs keeps the three alike.
+  const sid = /"(S-1-\d+(?:-\d+)+)"\s*$/m.exec(whoamiOutput)?.[1];
   if (sid === undefined) throw new Error(`whoami did not print the account SID (it printed ${JSON.stringify(String(whoamiOutput).slice(0, 200))})`);
   return `*${sid}`;
+}
+
+/**
+ * The deny entry of the read-only check and its removal, both naming the account of the process's token (`accountOf` of one `whoami` read, kept once it worked). `whoami` is the
+ * function that runs `whoami /user /fo csv /nh` and resolves with what it printed; `icacls` runs icacls with an argument array. A `whoami` that fails (or prints no SID) places no
+ * entry and removes none: the call rejects at the read, nothing is guessed, and the failure is not kept, so the next call asks again.
+ */
+export function accountDeny({ whoami, icacls }) {
+  let account;
+  const own = () => {
+    account ??= whoami()
+      .then(accountOf)
+      .catch((error) => {
+        account = undefined;
+        throw error;
+      });
+    return account;
+  };
+  return {
+    deny: async (folder, rights) => icacls([folder, '/deny', `${await own()}:${rights}`]),
+    removeDeny: async (folder) => icacls([folder, '/remove:d', await own()]),
+  };
 }
 
 /** Whether a response's text is an HTML page (a page of the app, not an error body). */

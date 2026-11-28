@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { lockIsHeld, lockPipeName, lockTokenOf, somethingListensOn } from './lock-reader.ts';
+import { systemTool } from './port-holder.ts';
 import type { RunTool } from './port-holder.ts';
 import { effectiveConfigDir } from './server.ts';
 
@@ -31,9 +32,10 @@ const WHOAMI_BOUND_MS = 15_000;
  * `whoami.exe` cannot be run or prints no SID: nothing is then "the user's own".
  */
 export async function tokenSid(env: NodeJS.ProcessEnv, run: RunTool): Promise<string | undefined> {
-  const whoami = path.win32.join(env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'whoami.exe');
   try {
-    return /S-1-\d+(?:-\d+)+/.exec(await run(whoami, ['/user', '/fo', 'csv', '/nh'], WHOAMI_BOUND_MS))?.[0];
+    // Only the LAST field counts, so a name that holds an SID-shaped part is never the account. The worker (config-dir.ts) and the smoke (scripts/app-checks.mjs) hold the same
+    // pattern; scripts/whoami-sid.test.mjs keeps the three alike.
+    return /"(S-1-\d+(?:-\d+)+)"\s*$/m.exec(await run(systemTool(env, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], WHOAMI_BOUND_MS))?.[1];
   } catch {
     return undefined;
   }

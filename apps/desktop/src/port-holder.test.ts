@@ -188,7 +188,16 @@ describe('find', () => {
     const make = (env: NodeJS.ProcessEnv) => createPortHolders({ platform: 'win32', env, run: fake.run, serverNode: NODE, userSid: () => Promise.resolve(SID), lockHeld: () => Promise.resolve(false) });
     await make({ SystemRoot: String.raw`D:\WinNT` }).find(1);
     await make({}).find(1);
-    expect(fake.calls.map((call) => call.file)).toEqual([String.raw`D:\WinNT\System32\netstat.exe`, String.raw`D:\WinNT\System32\netstat.exe`, `${SYSTEM}\\netstat.exe`, `${SYSTEM}\\netstat.exe`]);
+    // An empty SystemRoot is none: the program is never a relative path.
+    await make({ SystemRoot: '' }).find(1);
+    expect(fake.calls.map((call) => call.file)).toEqual([
+      String.raw`D:\WinNT\System32\netstat.exe`,
+      String.raw`D:\WinNT\System32\netstat.exe`,
+      `${SYSTEM}\\netstat.exe`,
+      `${SYSTEM}\\netstat.exe`,
+      `${SYSTEM}\\netstat.exe`,
+      `${SYSTEM}\\netstat.exe`,
+    ]);
   });
 
   it('cannot name a holder off Windows: undefined, and no program is started', async () => {

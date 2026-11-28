@@ -112,7 +112,8 @@ export function parseListeners(text: string, port: number): number[] {
 
 /**
  * The PowerShell command that prints one tab-separated line for process `pid`: name, executable path, creation date, owner's domain and name, then its parent's pid (when a
- * process with it is alive), program and creation date; nothing when there is no such process.
+ * process with it is alive), program and creation date, and last the SID of the owner (`GetOwnerSid()`, the ninth part: what "the user's own" is decided by, against the SID of
+ * the shell's own token); nothing when there is no such process.
  * Its output is UTF-8 without a mark: the console's own code page would spoil a path with an accent in it, and the install's path is compared.
  */
 export function describeScript(pid: number): string {
@@ -153,8 +154,8 @@ export function cimMicros(raw: string): bigint | undefined {
   return local - BigInt(offset) * 60_000_000n;
 }
 
-/** `<SystemRoot>\System32\<tail>`, built with Windows rules on any host; `C:\Windows` when the environment has no SystemRoot. */
-const systemTool = (env: NodeJS.ProcessEnv, ...tail: string[]): string => path.win32.join(env.SystemRoot ?? String.raw`C:\Windows`, 'System32', ...tail);
+/** `<SystemRoot>\System32\<tail>`, built with Windows rules on any host; `C:\Windows` when the environment has no SystemRoot or an empty one (never a relative program). */
+export const systemTool = (env: NodeJS.ProcessEnv, ...tail: string[]): string => path.win32.join(env.SystemRoot || String.raw`C:\Windows`, 'System32', ...tail);
 
 /** Two Windows paths are the same when they are the same after normalising and ignoring case. */
 const samePath = (a: string, b: string): boolean => path.win32.normalize(a).toLowerCase() === path.win32.normalize(b).toLowerCase();

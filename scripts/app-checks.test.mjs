@@ -9,7 +9,7 @@ import { SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, startLeftoverProblems,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountDeny, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, startLeftoverProblems,
   processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -579,12 +579,77 @@ describe('the small decisions of the world', () => {
     const preflight = readFileSync(join(import.meta.dirname, 'preflight-app.mjs'), 'utf8');
     assert.equal(preflight.includes('accountOf(env)'), false);
     assert.ok(preflight.includes("'whoami.exe'"));
+    assert.ok(preflight.includes('accountDeny('), 'the world makes its deny entries through accountDeny');
+    assert.equal(preflight.includes("'/deny'"), false);
+    assert.equal(preflight.includes("'/remove:d'"), false);
   });
 
   it('accountOf: no name is guessed, so output with no SID in it is an error that says what was printed', () => {
     assert.throws(() => accountOf('ERROR: nope'), /whoami did not print the account SID.*ERROR: nope/);
     assert.throws(() => accountOf(''), /whoami did not print the account SID/);
   });
+
+  it('accountOf: only the LAST field counts, so a name that holds an SID-shaped part is never the account', () => {
+    const sid = 'S-1-5-21-1111111111-2222222222-3333333333-1001';
+    assert.equal(accountOf(String.raw`"S-1-1-0\evil","${sid}"` + '\r\n'), `*${sid}`);
+    assert.equal(accountOf(String.raw`"pc\S-1-1-0","${sid}"`), `*${sid}`);
+    assert.throws(() => accountOf(String.raw`"pc\S-1-1-0","not a sid"`), /whoami did not print the account SID/);
+    assert.throws(() => accountOf(String.raw`"pc\S-1-1-0"`), /whoami did not print the account SID/);
+  });
+});
+
+describe('accountDeny: the deny entry of the read-only check and its removal name the same account', () => {
+  const SID = 'S-1-5-21-1111111111-2222222222-3333333333-1001';
+  const rig = (whoamiAnswers) => {
+    const calls = [];
+    let reads = 0;
+    const deny = accountDeny({
+      whoami: () => {
+        const answer = whoamiAnswers[Math.min(reads, whoamiAnswers.length - 1)];
+        reads += 1;
+        return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+      },
+      icacls: (args) => {
+        calls.push(args);
+        return Promise.resolve('');
+      },
+    });
+    return { deny, calls, reads: () => reads };
+  };
+
+  it('puts the entry and takes it away by the same *SID, reading whoami once', async () => {
+    const { deny, calls, reads } = rig([`"pc\\anna","${SID}"\r\n`]);
+    await deny.deny('C:\\app', '(OI)(CI)(WD,AD,WEA,WA,DC)');
+    await deny.removeDeny('C:\\app');
+    await deny.removeDeny('C:\\other');
+    assert.deepEqual(calls, [
+      ['C:\\app', '/deny', `*${SID}:(OI)(CI)(WD,AD,WEA,WA,DC)`],
+      ['C:\\app', '/remove:d', `*${SID}`],
+      ['C:\\other', '/remove:d', `*${SID}`],
+    ]);
+    assert.equal(reads(), 1);
+  });
+
+  it('places no deny when whoami fails, and its clean-up fails at the read, not at a guess; the caller\'s own clean-up goes on', async () => {
+    const { deny, calls } = rig([new Error('whoami.exe is missing')]);
+    await assert.rejects(() => deny.deny('C:\\app', '(OI)(CI)(WD)'), /whoami\.exe is missing/);
+    await assert.rejects(() => deny.removeDeny('C:\\app'), /whoami\.exe is missing/);
+    // What preflight-app's clean-up does: it catches the failure and goes on to remove the scratch folder.
+    assert.equal(await deny.removeDeny('C:\\app').then(() => 'went on', () => 'went on'), 'went on');
+    assert.deepEqual(calls, []);
+  });
+
+  it('asks whoami again after a failure (a failed read is not kept for the run), and says what was printed when it has no SID', async () => {
+    const { deny, calls, reads } = rig([new Error('busy'), 'ERROR: nope', `"pc\\anna","${SID}"`]);
+    await assert.rejects(() => deny.deny('C:\\app', '(WD)'), /busy/);
+    await assert.rejects(() => deny.deny('C:\\app', '(WD)'), /whoami did not print the account SID.*ERROR: nope/);
+    await deny.deny('C:\\app', '(WD)');
+    assert.equal(reads(), 3);
+    assert.deepEqual(calls, [['C:\\app', '/deny', `*${SID}:(WD)`]]);
+  });
+});
+
+describe('the small decisions of the world, continued', () => {
 
   it('isHtmlPage: a page has an html element; an error body or an empty answer is not one', () => {
     assert.equal(isHtmlPage('<!DOCTYPE html><html lang="en"><body>x'), true);

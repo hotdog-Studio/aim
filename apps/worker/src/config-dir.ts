@@ -40,9 +40,12 @@ const TRUSTEE_NAMES: Record<string, string> = {
 
 /** The Windows config folder could not be made private and is the default one: AIM does not start. */
 export class ConfigDirNotPrivate extends Error {
-  constructor(dir: string, reason: string) {
+  /** `cause` is `account` when the account AIM runs as could not be read (`whoami`): the folder's place is then not what is wrong, and the message does not advise moving it. */
+  constructor(dir: string, reason: string, cause: 'icacls' | 'account' = 'icacls') {
     super(
-      String.raw`AIM could not make its config folder ${dir} private (${reason}). Set AIM_CONFIG_DIR to a folder in your own user profile, for example C:\Users\<you>\AppData\Local\AIM, and start AIM again.`,
+      cause === 'account'
+        ? `AIM could not read which Windows account it runs as (${reason}), so it did not make its config folder ${dir} private.`
+        : String.raw`AIM could not make its config folder ${dir} private (${reason}). Set AIM_CONFIG_DIR to a folder in your own user profile, for example C:\Users\<you>\AppData\Local\AIM, and start AIM again.`,
     );
     this.name = 'ConfigDirNotPrivate';
   }
@@ -101,9 +104,12 @@ export function whoamiPath(env: NodeJS.ProcessEnv): string {
   return path.win32.join(env.SystemRoot || String.raw`C:\Windows`, 'System32', 'whoami.exe');
 }
 
-/** The account's SID in what `whoami /user /fo csv /nh` prints (`"domain\name","S-1-5-21-…"`): the SID is the same in every language. */
+/**
+ * The account's SID in what `whoami /user /fo csv /nh` prints (`"domain\name","S-1-5-21-…"`): the SID is the same in every language. Only the LAST field counts, so a name that
+ * holds an SID-shaped part is never taken for the account. The same pattern is in the desktop shell and in the smoke (scripts/whoami-sid.test.mjs keeps the three alike).
+ */
 export function ownSidOf(output: string): string | undefined {
-  return /S-1-\d+(?:-\d+)+/.exec(output)?.[0];
+  return /"(S-1-\d+(?:-\d+)+)"\s*$/m.exec(output)?.[1];
 }
 
 /**
@@ -170,7 +176,7 @@ async function makePrivate(dir: string, own: OwnSid, icacls: string, env: NodeJS
     if (sameAsDefault) {
       // Left as it was found, so the next start tries again and does not take an open folder for a private one.
       await (deps.rmdir ?? rmdir)(dir).catch(() => undefined);
-      throw new ConfigDirNotPrivate(dir, messageOf(e));
+      throw 'reason' in own ? new ConfigDirNotPrivate(dir, own.reason, 'account') : new ConfigDirNotPrivate(dir, messageOf(e));
     }
     const problem = `The AIM config folder ${dir} could not be made private (${messageOf(e)}); other accounts on this PC may be able to read it`;
     deps.log(problem);

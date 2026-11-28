@@ -50,10 +50,19 @@ describe('tokenSid (the account the shell runs as is the token\'s, not the envir
     expect(calls[0]?.boundMs).toBeGreaterThan(0);
   });
 
-  it('looks under C:\\Windows when the environment has no SystemRoot', async () => {
-    const { run, calls } = runner(OUT);
-    expect(await tokenSid({}, run)).toBe(SID);
-    expect(calls[0]?.file).toBe(String.raw`C:\Windows\System32\whoami.exe`);
+  it('looks under C:\\Windows when the environment has no SystemRoot, or an empty one (never a relative program)', async () => {
+    for (const env of [{}, { SystemRoot: '' }]) {
+      const { run, calls } = runner(OUT);
+      expect(await tokenSid(env, run)).toBe(SID);
+      expect(calls[0]?.file).toBe(String.raw`C:\Windows\System32\whoami.exe`);
+    }
+  });
+
+  it('takes only the LAST field: a name that holds an SID-shaped part is never the account', async () => {
+    expect(await tokenSid({}, runner(String.raw`"S-1-1-0\evil","${SID}"` + '\r\n').run)).toBe(SID);
+    expect(await tokenSid({}, runner(String.raw`"pc\S-1-1-0","${SID}"`).run)).toBe(SID);
+    expect(await tokenSid({}, runner(String.raw`"pc\S-1-1-0","not a sid"`).run)).toBeUndefined();
+    expect(await tokenSid({}, runner(String.raw`"pc\S-1-1-0"`).run)).toBeUndefined();
   });
 
   it('is unknown when whoami fails or prints no SID: nothing is then the user\'s own', async () => {
