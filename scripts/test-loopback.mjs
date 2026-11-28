@@ -16,7 +16,7 @@ export function loopbackRequest(target, { signal, headers }) {
 
 /**
  * A listener on 127.0.0.1 (port chosen by the system) that answers every request with `handler(req, res)`. Resolves with `{ port, url(path),
- * requests (the paths asked, in order), close() }`; `close()` destroys every open connection first and resolves when the listener is gone.
+ * requests (the paths asked, in order), close() }`; `close()` destroys every open connection first and resolves when each of them has closed and the listener is gone.
  */
 export async function startLoopback(handler) {
   const requests = [];
@@ -38,9 +38,13 @@ export async function startLoopback(handler) {
     isListening: () => server.listening,
     openSockets: () => sockets.size,
     close: async () => {
+      // A destroyed socket is closed when its own 'close' event has been emitted (a loop turn later, and the listener's close callback comes before it): wait for each one, so that a
+      // connection still open when this is called is not counted open after it resolves.
+      const closing = [...sockets].map((socket) => new Promise((resolve) => socket.once('close', resolve)));
       for (const socket of sockets) socket.destroy();
+      await Promise.all(closing);
       await new Promise((resolve) => server.close(resolve));
-      await new Promise((resolve) => setImmediate(resolve)); // the sockets' own close events
+      await new Promise((resolve) => setImmediate(resolve));
     },
   };
 }
