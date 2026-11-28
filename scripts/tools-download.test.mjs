@@ -150,24 +150,31 @@ describe('downloadFile', () => {
   // A refusal made on the head of a response (a declared length over the cap, a status, a redirect it will not follow) closes the connection: it does not read on to the end of a body it has refused,
   // which a server may make as long as it likes (the 60 MB case of tools-fetch.test.mjs kept a connection open after the refusal, for as long as the body took).
   const ENDLESS = 'a body that goes on and on';
-  const endless = (head) => (_req, res) => {
-    res.writeHead(...head);
-    res.write(Buffer.alloc(1000));
-  };
-  for (const [what, head, options, pattern] of [
-    ['a declared length over the cap', [200, { 'content-length': '60000000' }], { maxBytes: 1000 }, /60000000 bytes.*cap of 1000/],
-    ['a 404', [404, { 'content-length': '60000000' }], {}, /HTTP 404/],
-    ['a redirect to a host that is not on the list', [302, { location: 'https://elsewhere.example/x', 'content-length': '60000000' }], {}, /refused a redirect/],
-    ['a redirect without a Location', [302, { 'content-length': '60000000' }], {}, /without a Location/],
-  ]) {
+  const BIG = '60000000';
+  /** Each case: what it is, the head the server sends (a function, for one that names the server's own URL), the options, the message, and how many connections must have been closed by the client. */
+  const REFUSALS = [
+    ['a declared length over the cap', () => [200, { 'content-length': BIG }], { maxBytes: 1000 }, /60000000 bytes.*cap of 1000/, 1],
+    ['a 404', () => [404, { 'content-length': BIG }], {}, /HTTP 404/, 1],
+    ['a redirect to a host that is not on the list', () => [302, { location: 'https://elsewhere.example/x', 'content-length': BIG }], {}, /refused a redirect/, 1],
+    ['a redirect without a Location', () => [302, { 'content-length': BIG }], {}, /without a Location/, 1],
+    ['a 503, which may pass on another try', () => [503, { 'content-length': BIG }], {}, /HTTP 503/, 1],
+    ['a 429, which may pass on another try', () => [429, { 'content-length': BIG }], {}, /HTTP 429/, 1],
+    ['a sixth redirect (each hop and the last one: six connections)', () => [302, { location: url('/refused'), 'content-length': BIG }], {}, /more than 5 redirects/, 6],
+  ];
+  for (const [what, head, options, pattern, connections] of REFUSALS) {
     it(`closes the connection at ${what} and does not read the rest of the body (${ENDLESS})`, { timeout: 20_000 }, async () => {
       let ended;
+      let closes = 0;
       const closed = new Promise((resolve) => {
         ended = resolve;
       });
-      handler = (req, res) => {
-        res.once('close', ended);
-        endless(head)(req, res);
+      handler = (_req, res) => {
+        res.once('close', () => {
+          closes += 1;
+          if (closes === connections) ended();
+        });
+        res.writeHead(...head());
+        res.write(Buffer.alloc(1000));
       };
       await assert.rejects(downloadFile({ ...OPTIONS(), ...options, url: url('/refused'), dest: dest() }), pattern);
       await closed;

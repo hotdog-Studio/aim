@@ -32,6 +32,24 @@ describe('startLoopback', () => {
     req.destroy();
   });
 
+  it('settled() is true at once with no connection, true as soon as the last one closes by itself, and false when one is still open after its bound; close() then ends it', async () => {
+    const server = await startLoopback((_req, res) => {
+      res.writeHead(200, { 'content-length': '60000000' });
+      res.write(Buffer.alloc(1000));
+    });
+    assert.equal(await server.settled(), true);
+    const req = await openRequest(server.port);
+    assert.equal(await server.settled(20), false, 'a connection nobody closed is still open after the bound');
+    const closes = server.settled(20_000);
+    req.destroy();
+    assert.equal(await closes, true, 'the client closed it: the wait ends as soon as that is so');
+    const held = await openRequest(server.port);
+    assert.equal(await server.settled(20), false);
+    await server.close();
+    assert.equal(server.openSockets(), 0);
+    held.destroy();
+  });
+
   it('close() of a listener with no connection resolves at once and counts none', async () => {
     const server = await startLoopback((_req, res) => res.end('ok'));
     await server.close();

@@ -110,6 +110,17 @@ function makeDebByHand(dir, root, deb) {
   writeFileSync(deb, Buffer.concat([Buffer.from('!<arch>\n'), arMember('debian-binary', Buffer.from('2.0\n')), arMember('control.tar.gz', readFileSync(control)), arMember('data.tar.gz', readFileSync(data))]));
 }
 
+describe('arMember, the ar member the hand-made package is written with (on every machine: it starts no program)', () => {
+  it('writes the 60-byte header, the bytes, and a newline after an odd number of them and none after an even number', () => {
+    const odd = arMember('data.tar.gz', Buffer.from('abc'));
+    assert.equal(odd.subarray(0, 60).toString('latin1'), 'data.tar.gz/    0           0     0     100644  3         `\n');
+    assert.equal(odd.subarray(60).toString('latin1'), 'abc\n');
+    const even = arMember('debian-binary', Buffer.from('2.0\n'));
+    assert.equal(even.length, 64, 'an even number of bytes is not padded');
+    assert.equal(even.subarray(0, 16).toString('latin1'), 'debian-binary/  ');
+  });
+});
+
 const members = (over) => ({ files: [{ from: 'top/bin/prog', to: 'bin/prog' }, { from: 'top/LICENSE', to: 'LICENSE' }], limits: LIMITS, tools: TOOLS, run, ...over });
 const areas = () => ({ tmp: folder('tmp'), stage: path.join(folder('stage'), 'out') });
 

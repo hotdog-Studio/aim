@@ -49,8 +49,12 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // Asked BEFORE close(), which destroys what is open: the code under test must have closed every connection by itself (the bound is the machine's slowness, never a pass for a leak).
+  const settled = await server.settled();
+  const open = server.openSockets();
   await server.close();
   assert.equal(server.isListening(), false, 'the listener must be closed');
+  assert.equal(settled, true, `no connection may stay open: ${open} still open 5 s after the run ended`);
   assert.equal(server.openSockets(), 0, 'no connection may stay open');
   rmSync(root, { recursive: true, force: true });
 });
@@ -356,6 +360,7 @@ describe('what a bad download does', () => {
       ['a 404', (_req, res) => res.writeHead(404).end('no')],
       ['a wrong hash', (_req, res) => res.end(Buffer.concat([ALPHA.subarray(0, ALPHA.length - 1), Buffer.from('X')]))],
       ['a body over the cap', (_req, res) => res.end(Buffer.alloc(60_000_000, 1))],
+      ['a body over the cap that never ends', (_req, res) => res.writeHead(200, { 'content-length': '60000000' }).write(Buffer.alloc(1000, 1))],
       ['a refused redirect', (_req, res) => res.writeHead(302, { location: 'https://downloads.example.net/alpha.zip' }).end()],
     ];
     for (const [what, handler] of cases) {
