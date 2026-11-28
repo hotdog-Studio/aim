@@ -446,6 +446,18 @@ export function ackedLaunchProblems(launch, what = 'the second launch') {
   return problems;
 }
 
+/**
+ * The problems of the import that an orderly stop (`AIM.exe --quit` with the long card importing) interrupted, as the relaunched app lists it: `job` is the entry of the job list with `id` (undefined when it is not there), `listed`
+ * the list as `jobLines` says it. It must have ended failed, and its message must say the stop ended it ("interrupted"), not another failure.
+ */
+export function interruptedJobProblems(job, id, listed) {
+  const what = `the job ${id} of the long card`;
+  if (job === undefined) return [`${what}: expected it in the job list, observed ${json(listed)}`];
+  if (job.status !== 'failed') return [`${what}: expected it ended failed by the orderly stop that the relaunch met, observed ${job.status}`];
+  if (!/interrupted/.test(job.message ?? '')) return [`${what}: expected its message to say it was interrupted, observed ${json(job.message ?? null)}`];
+  return [];
+}
+
 /** What each of the three lines of a launch that waited for the lock must be, in order (`relaunchProblems`). */
 const WAIT_EXPECTED = [
   ['refused', 'the lock-refused line (the old AIM still held the single-instance lock when this launch asked for it)'],

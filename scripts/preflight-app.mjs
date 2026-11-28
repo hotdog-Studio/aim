@@ -17,7 +17,9 @@
 //      exit 0, an orderly stop in the log, nothing left of the tree.
 //   3  the shell killed outright during a real encode: nothing left, the stop in the log; the app started again AT ONCE, without waiting for the killed AIM.exe's exit: its own output shows either
 //      a normal start (the lock was free) or the shell's lock-refused, waiting and lock-taken lines (the killed AIM.exe still held the lock); either way it waits for the old supervisor that still
-//      stops (the shell says so in its output), loads signed in, and recovers the job; the app is killed again and `AIM.exe --quit` right after answers 0 only once nothing of it runs.
+//      stops (the shell says so in its output), loads signed in, and recovers the job; then that app is quit with an import running (`AIM.exe --quit`, ended once the stop is seen in the supervisor's log)
+//      and launched again at once: an AIM that is stopping acknowledges nothing, so the launch's own output shows the lock-refused, waiting and lock-taken lines, it loads signed in, the old AIM
+//      ended with exit 0 and left nothing, and the interrupted job reads failed (interrupted); that app is killed in its turn and `AIM.exe --quit` right after answers 0 only once nothing of it runs.
 //   4  a run from a copy of the app that nothing may write to (a deny entry on its folder): every page the browser visits is served, nothing under the folder
 //      is written, and the folder is the same after every run.
 //   5  an impostor that takes AIM's port after the shell's free check and answers the health route 200 (the hostile shape: it wants the window's proof): it gets no request with the header and no page (a request for the
@@ -48,7 +50,7 @@ import { NAV_ACTIONS, SMOKE_VARIABLE, STATE_WAIT_MS } from '../apps/desktop/src/
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
-  BROWSER_PAGES, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
+  BROWSER_PAGES, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
   lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, processProblems, relaunchProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
@@ -108,6 +110,13 @@ export const LIMITS = {
    * looks for an acknowledgement) and then a whole start, which waits for the old run's stop (an import gets 30 s; 45 s at worst) when that is still going on.
    */
   afterKillStartMs: RELAUNCH_WAIT_MS + 150_000 + STATE_WAIT_MS,
+  /**
+   * The launch made at once after `AIM.exe --quit` was asked to stop an app that imports: the old AIM is stopping and writes no acknowledgement, so the launch looks for one for 3 s, says it waits, asks for the lock again for up
+   * to RELAUNCH_WAIT_MS (90 s) from the refusal, and then makes a whole start.
+   */
+  afterQuitStartMs: RELAUNCH_WAIT_MS + 150_000 + STATE_WAIT_MS,
+  /** The pause between two looks at the supervisor's log for the line that says the stop began: short, because the launch must reach the lock while the old AIM still holds it (the stop of an import takes 7 s or more). */
+  stopPollMs: 100,
   /** `AIM.exe --quit` right after the app was killed: it answers only once the old server is gone (its bound is 90 s). */
   quitAfterKillMs: 100_000,
   /**
@@ -327,6 +336,7 @@ export function stepFailure(step, problems) {
  *   build() -> the build's output text, prepare() (the copy of the app and the folders), setup(name) -> run (the paths, ports and expectations of one run),
  *   start(run) -> { pid, result } (result is undefined until the process ended; { code, signal } or { startFailure } when it could not be started), report(run) -> the shell's file or undefined, removeReport(run),
  *   list() -> processes, lockPid(run), pidAlive(pid), inspect(pids, supervisor), commandLine(pid), kill(pid),
+ *   startQuit(run) -> { pid, result } (`AIM.exe --quit` started and not waited for: the running AIM is asked to stop in order, and the launch goes on asking until it is ended),
  *   launch(run, args, limitMs, extraEnv) -> { code, ms, output, smokeLines, timedOut, startFailure } (startFailure, when the program could not be started: { code, message, syscall, afterMs }), runSmoke(run) -> exit code,
  *   makeLongClip(run), plugLongCard(run), removeLongCard(run), logSize(run), readLog(run, from), anonymousState(run), roamingEntries(run), fuses(run) -> [wire, options, expected], jobs(run), visit(run, paths), partFiles(run),
  *   placeImpostor(run) -> boolean, impostorRequests(), impostorListening(), ownName (the impostor's program: this script's Node), stopImpostor(),
@@ -700,7 +710,77 @@ export async function runApp(deps) {
     demand('third start recovers the job', problems);
     const said = encode.message ? ` (${encode.message})` : '';
     d.log(`preflight:app: third start: the app started again; the job ${encode.id} of the long card ended ${encode.status}${said} by the orderly stop, the recovery had none to mark, nothing is running or left half-copied`);
-    await quitRightAfterKill(run, proc);
+    const relaunched = await relaunchedDuringQuit(run, proc);
+    await quitRightAfterKill(relaunched.run, relaunched.proc);
+  }
+
+  /**
+   * Asks the running AIM to quit in order, the way the installer does and the tray's Quit does after its question (`AIM.exe --quit`: the running AIM stops as when its window's last close is asked for), and waits until the
+   * supervisor's log shows that the stop began. The `--quit` launch asks for the lock again every half second until the old AIM is gone, and each ask would reach whatever AIM then holds it and ask that one to quit too, so
+   * once the stop is seen it is ended (it has done what it was made for). Returns when the stop was seen.
+   */
+  async function quitBegun(run, step, logFrom) {
+    const quit = d.startQuit(run);
+    open.add(quit);
+    try {
+      const seen = await poll(async () => quit.result !== undefined || (await d.readLog(run, logFrom)).includes(QUIT_LOG[0]), LIMITS.quitMs, LIMITS.stopPollMs);
+      check(quit.result === undefined, `${step}: expected AIM.exe --quit to go on asking while the running AIM stops, observed ${resultOf(quit.result)}`);
+      check(seen, `${step}: expected the supervisor's log to show that the stop began (the line ${json(QUIT_LOG[0])}) within ${seconds(LIMITS.quitMs)} of AIM.exe --quit, observed ${json((await d.readLog(run, logFrom)).slice(-300))}`);
+      return d.now();
+    } finally {
+      if (quit.result === undefined && quit.pid !== undefined) await endQuietly(quit.pid);
+      open.delete(quit);
+    }
+  }
+
+  /**
+   * The visible windows of the relaunched app, said once as information and never judged: the box "AIM is still closing" is a native message box that the shell closes when the lock is taken, and a box left open would be a
+   * window of its own in this list (a message box is a window of class `#32770`). Which class Electron's box has on the agent is not known yet, so nothing here fails the run; a listing that cannot be made is one line.
+   */
+  async function saysWindows(run, proc, step) {
+    await quietly(`${step}: the visible windows of the relaunched app could not be listed`, async () => {
+      const app = await inspectApp(run, proc);
+      const { windows } = await d.inspect(app.tree.map((p) => p.pid), app.supervisorPid);
+      const said = windows.length === 0 ? 'none' : windows.map((w) => `${w.className} ${json(w.title)} (pid ${w.pid})`).join(', ');
+      d.log(`preflight:app: ${step}: the relaunched app's visible windows, as information (the waiting box is a window of class #32770 and should be gone): ${said}`);
+    });
+  }
+
+  /**
+   * AIM quit while an import runs, and launched again AT ONCE: an AIM that is stopping in order writes no acknowledgement (it is not the AIM that will run), so the launch is refused the lock, looks for an acknowledgement, finds
+   * none, says it waits, takes the lock when the old AIM has ended, and starts as a first start does. Its own output shows those lines in that order, it loads the app signed in, the old AIM ended with exit 0 and left nothing, and the
+   * job the stop interrupted reads failed (interrupted). The relaunch has files of its own (`relaunchShellFile`, `relaunchOutFile`) and no card; returns it, to be killed in its turn by the next step.
+   */
+  async function relaunchedDuringQuit(run, proc) {
+    const step = 'relaunch during a quit';
+    const known = new Set((await d.jobs(run)).map((job) => job.id));
+    await d.plugLongCard(run);
+    const found = await longEncodeOf(proc);
+    check(found !== undefined, `${step}: expected an ffmpeg to be encoding the long clip within ${seconds(LIMITS.encodeMs)} of plugging its card, observed none`);
+    const importing = (await d.jobs(run)).find((job) => job.volume_id === 'fake-long' && !known.has(job.id));
+    check(importing !== undefined, `${step}: expected a job of the long card besides the ${known.size} that ended, observed ${json(jobLines(await d.jobs(run)))}`);
+    const tree = await snapshot(proc);
+    const logFrom = await d.logSize(run);
+    const stopSeenAt = await quitBegun(run, step, logFrom);
+    const relaunch = { ...run, shellFile: run.relaunchShellFile, outFile: run.relaunchOutFile, fakeDir: run.afterQuitDevicesDir };
+    const began = await beginStart(relaunch, step);
+    const next = await finishStart(relaunch, step, began, checkedOrFailed, LIMITS.afterQuitStartMs, relaunchWords('its own output', true));
+    const output = await outputSince(relaunch, began.outputFrom ?? 0);
+    demand(`${step}: the lock wait`, relaunchProblems(output, { what: 'its own output', waits: true }));
+    demand(`${step}: the shell's file`, loadedAppProblems(next.report, run.expect));
+    const result = await endedWithin(proc, LIMITS.goneMs);
+    open.delete(proc);
+    check(result?.code === 0, `${step}: expected the AIM that was quit to exit 0, observed ${resultOf(result)}`);
+    const left = await goneWithin(tree, LIMITS.goneMs);
+    check(left.length === 0, `${step}: expected nothing of the quit app's ${tree.length} processes to run ${seconds(LIMITS.goneMs)} after the relaunch took the lock, observed ${describeAll(left)}`);
+    demand(step, logProblems(await d.readLog(run, logFrom), QUIT_LOG, "the supervisor's log of the quit"));
+    const jobs = await d.jobs(relaunch);
+    const ended = jobs.find((job) => job.id === importing.id);
+    demand(`${step}: the job the stop interrupted`, interruptedJobProblems(ended, importing.id, jobLines(jobs)));
+    await saysWindows(relaunch, next.proc, step);
+    const taken = lockTakenMsOf(splitSmokeOutput(output ?? '').smokeLines);
+    d.log(`preflight:app: ${step}: AIM.exe --quit asked the running AIM to stop while the job ${importing.id} of the long card imported; the supervisor's log showed the stop began, and the launch made at once, ${began.at - stopSeenAt} ms later, was refused the single-instance lock, said it waited, took the lock ${taken} ms after the refusal, and loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message})`);
+    return { run: relaunch, proc: next.proc };
   }
 
   /**
@@ -1103,6 +1183,12 @@ export function runPaths({ name, appDir, base = SMOKE_DIR, cardsDir = path.join(
     workDir: work,
     shellFile: path.join(work, 'shell.json'),
     outFile: path.join(work, 'app.out'),
+    /** The files of the relaunch that is made while the app is quitting: the app that is stopping must not write into the new launch's, and the `AIM.exe --quit` that asks for the stop prints into its own. */
+    relaunchShellFile: path.join(work, 'shell-relaunch.json'),
+    relaunchOutFile: path.join(work, 'relaunch.out'),
+    quitOutFile: path.join(work, 'quit.out'),
+    /** An empty folder of fake devices for the relaunched app (the long card is still plugged in the folder the quitting app holds). */
+    afterQuitDevicesDir: path.join(work, 'no-devices-after-quit'),
     fakeDir: path.join(work, 'fake'),
     /** An empty folder of fake devices: the start right after the kill sees no card (the long card is still in `fakeDir`, held by the old run, and an app that found it would import it again). */
     noDevicesDir: path.join(work, 'no-devices'),
@@ -1232,7 +1318,7 @@ export async function launchApp({ exe, args, cwd, env, limitMs, platform }) {
  * A program that could not be started never exited: what the system said is kept as `result.startFailure` (`startFailureOf`), whether the start call threw or the child reported it, no check reads it as an
  * exit code, and the descriptor is closed and forgotten (a leaked one keeps the file locked).
  */
-export function startApp({ exe, cwd, env, outFile, fds }) {
+export function startApp({ exe, args = [], cwd, env, outFile, fds }) {
   const out = openSync(outFile, 'a');
   fds.add(out);
   const startedAt = Date.now();
@@ -1242,7 +1328,7 @@ export function startApp({ exe, cwd, env, outFile, fds }) {
   };
   let child;
   try {
-    child = spawn(exe, [], { cwd, env, stdio: ['ignore', out, out], windowsHide: false });
+    child = spawn(exe, args, { cwd, env, stdio: ['ignore', out, out], windowsHide: false });
   } catch (spawnError) {
     return { pid: undefined, result: failed(spawnError) };
   }
@@ -1334,7 +1420,7 @@ export async function createWorld({ argv, env = process.env }) {
       const run = runPaths({ name, appDir, webPort: ports[name][0], workerPort: ports[name][1], version });
       apps.set(name, run);
       // (the import folder is left to the app to make: its log line says AIM_IMPORT_ROOT took effect)
-      for (const dir of [run.local, run.roaming, run.temp, run.fakeDir, run.noDevicesDir, run.rcloneDir, path.dirname(run.shellFile), path.join(run.configDir, 'plugins'), path.join(run.configDir, 'rclone')]) mkdirSync(dir, { recursive: true });
+      for (const dir of [run.local, run.roaming, run.temp, run.fakeDir, run.noDevicesDir, run.afterQuitDevicesDir, run.rcloneDir, path.dirname(run.shellFile), path.join(run.configDir, 'plugins'), path.join(run.configDir, 'rclone')]) mkdirSync(dir, { recursive: true });
       writeFileSync(run.settingsFile, `${JSON.stringify({ webPort: run.webPort, workerPort: run.workerPort })}\n`);
       writeFileSync(path.join(run.configDir, 'rclone', 'rclone.conf'), RCLONE_CONF);
       cpSync(path.join(ROOT, 'apps', 'worker', 'test', 'fixtures', 'plugins', 'proxy-transform.mjs'), path.join(run.configDir, 'plugins', 'proxy-transform.mjs'));
@@ -1368,6 +1454,7 @@ export async function createWorld({ argv, env = process.env }) {
     commandLine: (pid) => commandLineOf(platform, env, ioOf, pid),
     kill: (pid) => execText(systemTool(env, 'taskkill.exe'), ['/PID', String(pid), '/F']),
     endProcess: (pid) => endTree(pid, { platform, grace: false }),
+    startQuit: (run) => startApp({ exe: run.exe, args: ['--quit'], cwd: SMOKE_DIR, env: runEnv(run), outFile: run.quitOutFile, fds: outFds }),
     launch: (run, args, limitMs, extraEnv = {}) => launchApp({ exe: run.exe, args, cwd: SMOKE_DIR, env: { ...runEnv(run), ...extraEnv }, limitMs, platform }),
     runSmoke: (run) =>
       exitCode(process.execPath, [path.join(ROOT, 'scripts', 'smoke.mjs')], {
@@ -1508,7 +1595,7 @@ export async function createWorld({ argv, env = process.env }) {
     keepLogs() {
       mkdirSync(LOGS_DIR, { recursive: true });
       for (const run of apps.values()) {
-        for (const file of [run.logFile, run.shellFile, run.outFile]) {
+        for (const file of [run.logFile, run.shellFile, run.outFile, run.relaunchShellFile, run.relaunchOutFile, run.quitOutFile]) {
           if (existsSync(file)) cpSync(file, path.join(LOGS_DIR, `${run.name}-${path.basename(file)}`));
         }
       }

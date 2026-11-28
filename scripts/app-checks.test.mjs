@@ -10,7 +10,7 @@ import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, relaunchProblems, startLeftoverProblems,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, relaunchProblems, startLeftoverProblems,
   processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -894,5 +894,19 @@ describe('the lines a refused launch says (launchWaitSteps, ackedLaunchProblems,
       assert.match(relaunchProblems('', { what: 'the relaunch', waits: true })[0], /the launch's last output lines: none printed/);
       assert.match(relaunchProblems(undefined, { what: 'the relaunch', waits: true })[0], /the launch's output could not be read/);
     });
+  });
+});
+
+describe('interruptedJobProblems (the import that an orderly stop ended while the app was relaunched)', () => {
+  it('has nothing to say for a job that ended failed with a message that says it was interrupted', () => {
+    assert.deepEqual(interruptedJobProblems({ id: 8, status: 'failed', message: 'interrupted' }, 8, ['8:fake-long:failed']), []);
+    assert.deepEqual(interruptedJobProblems({ id: 8, status: 'failed', message: 'The job was interrupted by a stop' }, 8, []), []);
+  });
+
+  it('names the job that is not in the list, one that is not failed, and a failure that was not the stop', () => {
+    assert.deepEqual(interruptedJobProblems(undefined, 8, ['7:fake-long:failed']), ['the job 8 of the long card: expected it in the job list, observed ["7:fake-long:failed"]']);
+    assert.deepEqual(interruptedJobProblems({ id: 8, status: 'running', message: null }, 8, []), ['the job 8 of the long card: expected it ended failed by the orderly stop that the relaunch met, observed running']);
+    assert.deepEqual(interruptedJobProblems({ id: 8, status: 'failed', message: 'ffmpeg exited 1' }, 8, []), ['the job 8 of the long card: expected its message to say it was interrupted, observed "ffmpeg exited 1"']);
+    assert.deepEqual(interruptedJobProblems({ id: 8, status: 'failed' }, 8, []), ['the job 8 of the long card: expected its message to say it was interrupted, observed null']);
   });
 });
