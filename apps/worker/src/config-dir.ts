@@ -72,10 +72,8 @@ export interface ConfigDirDeps {
   log(line: string): void;
   /** Raises one `system.error` (the notifications are not up yet at start-up; the worker queues it). Default: the log only. */
   report?(message: string): void;
-  /** For `SystemRoot`, `USERDOMAIN`, `USERNAME`, `AIM_ALLOWED_ROOTS`. Default `process.env`. */
+  /** For `SystemRoot` (where `icacls` and `whoami` are), `AIM_ALLOWED_ROOTS` and the default folders. The account is not read from it: it is the token's, which `whoami` says. Default `process.env`. */
   env?: NodeJS.ProcessEnv;
-  /** The account running AIM, as icacls names it. Default `USERDOMAIN\USERNAME` from the environment, else the OS's user name. */
-  account?: string;
   /** Default `fs.promises.mkdir`; it resolves with the first folder it created, or undefined when the folder was there. */
   mkdir?: (dir: string, options: { recursive: true }) => Promise<string | undefined>;
   /** Removes an empty folder (the one AIM created and could not make private). Default `fs.promises.rmdir`. */
@@ -88,20 +86,14 @@ export interface ConfigDirDeps {
   removeFile?: (file: string) => Promise<unknown>;
 }
 
-/** The account running AIM as `DOMAIN\name`; the environment first because `os.userInfo()` leaves the domain out, which the read-back needs. */
-export function accountOf(env: NodeJS.ProcessEnv, osUser: () => string = () => os.userInfo().username): string {
-  const name = env.USERNAME || osUser();
-  return env.USERDOMAIN ? `${env.USERDOMAIN}\\${name}` : name;
-}
-
 /** `icacls.exe` at its fixed place under `%SystemRoot%\System32` (never found on PATH). */
 export function icaclsPath(env: NodeJS.ProcessEnv): string {
   return path.win32.join(env.SystemRoot || String.raw`C:\Windows`, 'System32', 'icacls.exe');
 }
 
-/** The arguments that make `dir` private: the parent's entries removed, full control for the account, SYSTEM and Administrators only. */
-export function icaclsGrantArgs(dir: string, account: string): string[] {
-  return [dir, '/inheritance:r', '/grant:r', `${account}:(OI)(CI)F`, `${SYSTEM_SID}:(OI)(CI)F`, `${ADMINISTRATORS_SID}:(OI)(CI)F`];
+/** The arguments that make `dir` private: the parent's entries removed, full control for the account (named by its SID, icacls's `*SID` form), SYSTEM and Administrators only. */
+export function icaclsGrantArgs(dir: string, ownSid: string): string[] {
+  return [dir, '/inheritance:r', '/grant:r', `*${ownSid}:(OI)(CI)F`, `${SYSTEM_SID}:(OI)(CI)F`, `${ADMINISTRATORS_SID}:(OI)(CI)F`];
 }
 
 /** `whoami.exe` at its fixed place under `%SystemRoot%\System32`. */
@@ -149,16 +141,30 @@ export async function prepareConfigDir(dir: string, platform: Platform, deps: Co
     if (isDesktop(env) && importRootInUse(env, platform)) await ensureImportRoot(env, platform, mkdir, deps.log);
     return;
   }
-  const account = deps.account ?? accountOf(env);
   const icacls = icaclsPath(env);
-  if (created) await makePrivate(dir, account, icacls, env, deps);
-  await checkPrivate(dir, icacls, env, deps);
+  // The account is the token's, read once and before the grant, so the grant and the read-back name the same one.
+  const own = await readOwnSid(env, deps);
+  if (created) await makePrivate(dir, own, icacls, env, deps);
+  await checkPrivate(dir, own, icacls, deps);
   if (importRootInUse(env, platform)) await ensureImportRoot(env, platform, mkdir, deps.log);
 }
 
-async function makePrivate(dir: string, account: string, icacls: string, env: NodeJS.ProcessEnv, deps: ConfigDirDeps): Promise<void> {
+/** The SID of the account whose token this process holds (`whoami /user`), or why it could not be read: no name is ever guessed in its place. */
+type OwnSid = { sid: string } | { reason: string };
+
+async function readOwnSid(env: NodeJS.ProcessEnv, deps: ConfigDirDeps): Promise<OwnSid> {
   try {
-    await deps.run(icacls, icaclsGrantArgs(dir, account), { timeoutMs: 15_000 });
+    const sid = ownSidOf((await deps.run(whoamiPath(env), ['/user', '/fo', 'csv', '/nh'], { timeoutMs: 15_000 })).stdout);
+    return sid === undefined ? { reason: 'whoami did not print the account SID' } : { sid };
+  } catch (e) {
+    return { reason: messageOf(e) };
+  }
+}
+
+async function makePrivate(dir: string, own: OwnSid, icacls: string, env: NodeJS.ProcessEnv, deps: ConfigDirDeps): Promise<void> {
+  try {
+    if ('reason' in own) throw new Error(`the account AIM runs as could not be read: ${own.reason}`);
+    await deps.run(icacls, icaclsGrantArgs(dir, own.sid), { timeoutMs: 15_000 });
   } catch (e) {
     const sameAsDefault = path.win32.normalize(dir).toLowerCase() === path.win32.normalize(defaultConfigDirOf('win32', env)).toLowerCase();
     if (sameAsDefault) {
@@ -177,13 +183,12 @@ async function makePrivate(dir: string, account: string, icacls: string, env: No
  * SDDL, whose trustees are SIDs or fixed aliases, and `whoami /user` gives the account's SID. Whatever cannot be read is one log
  * line, not an alert: the check says nothing it cannot back.
  */
-async function checkPrivate(dir: string, icacls: string, env: NodeJS.ProcessEnv, deps: ConfigDirDeps): Promise<void> {
+async function checkPrivate(dir: string, own: OwnSid, icacls: string, deps: ConfigDirDeps): Promise<void> {
   try {
-    const ownSid = ownSidOf((await deps.run(whoamiPath(env), ['/user', '/fo', 'csv', '/nh'], { timeoutMs: 15_000 })).stdout);
-    if (ownSid === undefined) throw new Error('whoami did not print the account SID');
+    if ('reason' in own) throw new Error(own.reason);
     const trustees = trusteesOf(await savedList(dir, icacls, deps));
     if (trustees.length === 0) throw new Error('the saved list has no entries to read');
-    const strangers = strangersOf(trustees, ownSid);
+    const strangers = strangersOf(trustees, own.sid);
     if (strangers.length === 0) return;
     const problem = `The AIM config folder can be read by other accounts: ${strangers.join(', ')}`;
     deps.log(problem);

@@ -15,7 +15,9 @@ import type { HelperChild } from './win-helper.ts';
  * known source type. Both helpers are the fake helper (a Node script) with their own request logs.
  */
 const FAKE = path.join(import.meta.dirname, '..', 'test', 'fixtures', 'fake-win-helper.mjs');
-const RUN = () => Promise.resolve({ stdout: '', stderr: '', code: 0 });
+// Every program answers with nothing, except `whoami`, which names the account (its SID is what makes the config folder private on Windows: with none, the worker reports the folder as open).
+const WHOAMI_OUT = String.raw`"pc\me","S-1-5-21-1-2-3-1001"` + '\r\n';
+const RUN = (cmd: string) => Promise.resolve({ stdout: cmd.endsWith('whoami.exe') ? WHOAMI_OUT : '', stderr: '', code: 0 });
 
 let dir: string;
 let configDir: string;

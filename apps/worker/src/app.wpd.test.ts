@@ -18,7 +18,9 @@ import type { HelperChild } from './win-helper.ts';
  * nothing of it. Both helpers are the fake helper (a Node script) with request logs of their own.
  */
 const FAKE = path.join(import.meta.dirname, '..', 'test', 'fixtures', 'fake-win-helper.mjs');
-const RUN = () => Promise.resolve({ stdout: '', stderr: '', code: 0 });
+// Every program answers with nothing, except `whoami`, which names the account (its SID is what makes the config folder private on Windows: with none, the worker reports the folder as open).
+const WHOAMI_OUT = String.raw`"pc\me","S-1-5-21-1-2-3-1001"` + '\r\n';
+const RUN = (cmd: string) => Promise.resolve({ stdout: cmd.endsWith('whoami.exe') ? WHOAMI_OUT : '', stderr: '', code: 0 });
 const ID = String.raw`\\?\usb#vid_04a9&pid_32b4#0000a1b2c3d4#{6ac27878-a6fa-4155-ba85-f98f491d4f33}`;
 const CAMERA = { id: ID, vendor: 'Canon Inc.', model: 'Canon EOS R5', serial: '000A1B2C3D4E', name: 'Canon EOS R5', protocol: 'PTP: 1.00', files: [] };
 

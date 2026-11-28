@@ -13,7 +13,6 @@ import {
   AlreadyRunning,
   ConfigDirNotPrivate,
   LOCK_FILE,
-  accountOf,
   acquireInstanceLock,
   icaclsGrantArgs,
   icaclsPath,
@@ -41,8 +40,8 @@ afterEach(async () => {
   await rm(base, { recursive: true, force: true });
 });
 
-const WIN_ENV = { SystemRoot: 'D:\\Win', USERDOMAIN: 'TEST-PC', USERNAME: 'alice', ProgramData: 'C:\\ProgramData', SystemDrive: 'C:' };
-const ACCOUNT = 'TEST-PC\\alice';
+// The environment does not describe the token: an ssh session says WORKGROUP for the domain, and a user may have changed either variable. Nothing here may read them.
+const WIN_ENV = { SystemRoot: 'D:\\Win', USERDOMAIN: 'WORKGROUP', USERNAME: 'not-the-token-account', ProgramData: 'C:\\ProgramData', SystemDrive: 'C:' };
 const ICACLS = 'D:\\Win\\System32\\icacls.exe';
 const WHOAMI = 'D:\\Win\\System32\\whoami.exe';
 const SAVE_FILE = 'C:\\Temp\\aim-acl-test.txt';
@@ -148,22 +147,19 @@ describe('the recorded SDDL of the access list', () => {
   });
 });
 
-describe('who runs AIM, and where icacls and whoami are', () => {
-  it('names the account as DOMAIN\\name from the environment, else the OS user, and finds the tools under SystemRoot', () => {
-    expect(accountOf({ USERDOMAIN: 'D', USERNAME: 'n' })).toBe('D\\n');
-    expect(accountOf({ USERNAME: 'n' })).toBe('n');
-    expect(accountOf({}, () => 'osuser')).toBe('osuser');
+describe('where icacls and whoami are, and who the grant names', () => {
+  it('finds the tools under SystemRoot', () => {
     expect(icaclsPath({ SystemRoot: 'D:\\Win' })).toBe(ICACLS);
     expect(icaclsPath({})).toBe('C:\\Windows\\System32\\icacls.exe');
     expect(whoamiPath({ SystemRoot: 'D:\\Win' })).toBe(WHOAMI);
   });
 
-  it('grants the account, SYSTEM and Administrators (by SID) full control and removes the inherited entries', () => {
-    expect(icaclsGrantArgs('C:\\ProgramData\\AIM', ACCOUNT)).toEqual([
+  it('grants the account by its SID, SYSTEM and Administrators (by SID) full control and removes the inherited entries', () => {
+    expect(icaclsGrantArgs('C:\\ProgramData\\AIM', OWN_SID)).toEqual([
       'C:\\ProgramData\\AIM',
       '/inheritance:r',
       '/grant:r',
-      'TEST-PC\\alice:(OI)(CI)F',
+      `*${OWN_SID}:(OI)(CI)F`,
       '*S-1-5-18:(OI)(CI)F',
       '*S-1-5-32-544:(OI)(CI)F',
     ]);
@@ -189,8 +185,9 @@ describe.each(['win32', 'linux', 'darwin'] satisfies Platform[])('prepareConfigD
     expect(calls).toEqual(
       win
         ? [
-            { cmd: ICACLS, args: icaclsGrantArgs(dir, ACCOUNT) },
+            // The token is read once, before the grant, and the grant and the read-back name the same account.
             { cmd: WHOAMI, args: ['/user', '/fo', 'csv', '/nh'] },
+            { cmd: ICACLS, args: icaclsGrantArgs(dir, OWN_SID) },
             { cmd: ICACLS, args: [dir, '/save', SAVE_FILE] },
           ]
         : [],
@@ -269,7 +266,6 @@ describe('prepareConfigDir on Windows, when icacls refuses', () => {
       run,
       log: () => {},
       env: WIN_ENV,
-      account: ACCOUNT,
       mkdir: () => Promise.resolve(dir),
       rmdir: (d) => {
         removed.push(d);
@@ -283,6 +279,46 @@ describe('prepareConfigDir on Windows, when icacls refuses', () => {
     );
     expect(removed).toEqual([dir]);
     expect(startFailure(await result.catch((e: unknown) => e))?.code).toBe(1);
+  });
+
+  it('never guesses the account from the environment: when the token cannot be read, no grant is made and the start says the account could not be read', async () => {
+    const dir = defaultDirs('win32', WIN_ENV).configDir;
+    for (const whoami of ['ERROR: nothing', new Error('whoami.exe is missing')]) {
+      const removed: string[] = [];
+      const { run, calls } = fakeRun('ok', whoami);
+      const result = await prepareConfigDir(dir, 'win32', {
+        run,
+        log: () => {},
+        env: WIN_ENV,
+        mkdir: () => Promise.resolve(dir),
+        rmdir: (d) => Promise.resolve(removed.push(d)),
+        ...aclFiles().deps,
+      }).catch((e: unknown) => e);
+      expect(result).toBeInstanceOf(ConfigDirNotPrivate);
+      const reason = whoami instanceof Error ? 'whoami.exe is missing' : 'whoami did not print the account SID';
+      expect((result as Error).message).toContain(`(the account AIM runs as could not be read: ${reason})`);
+      expect(calls.filter((c) => c.args.includes('/grant:r'))).toEqual([]);
+      expect(removed).toEqual([dir]);
+    }
+  });
+
+  it('on a folder the owner chose, an account that cannot be read leaves the folder as it is with one system.error, and the check says why it did not run', async () => {
+    const dir = 'D:\\Data\\AIM';
+    const { run, calls } = fakeRun('ok', 'ERROR: nothing');
+    const reports: string[] = [];
+    const lines: string[] = [];
+    await prepareConfigDir(dir, 'win32', {
+      run,
+      log: (l) => lines.push(l),
+      report: (m) => reports.push(m),
+      env: { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'D:\\Photos' },
+      mkdir: () => Promise.resolve(dir),
+      ...aclFiles().deps,
+    });
+    const problem = 'The AIM config folder D:\\Data\\AIM could not be made private (the account AIM runs as could not be read: whoami did not print the account SID); other accounts on this PC may be able to read it';
+    expect(reports).toEqual([problem]);
+    expect(lines).toEqual([problem, 'Could not check who can read the AIM config folder D:\\Data\\AIM: whoami did not print the account SID']);
+    expect(calls).toHaveLength(1);
   });
 
   it('still stops when the leftover folder cannot be removed', async () => {
@@ -383,7 +419,8 @@ describe('the real icacls (Windows only)', () => {
     async () => {
       const dir = path.join(base, 'private config');
       const reports: string[] = [];
-      const env = { ...process.env, AIM_ALLOWED_ROOTS: base };
+      // A session whose environment names another domain and user than its token (ssh says WORKGROUP): the folder is still made private to the token's account.
+      const env = { ...process.env, USERDOMAIN: 'WORKGROUP', USERNAME: 'not-the-token-account', AIM_ALLOWED_ROOTS: base };
       const deps = { run: realRun, log: () => {}, report: (m: string) => reports.push(m), env };
       await prepareConfigDir(dir, 'win32', deps);
       expect(reports).toEqual([]);
