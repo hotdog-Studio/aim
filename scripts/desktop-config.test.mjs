@@ -67,8 +67,8 @@ describe('the identity', () => {
 
   it('names no company anywhere (the organisation is a GitHub name, never a holder)', () => {
     const texts = [JSON.stringify(sample), read('apps', 'desktop', 'package.json'), read('apps', 'desktop', 'build', 'installer.nsh'), read('apps', 'desktop', 'electron-builder.config.mjs'), read('apps', 'desktop', 'electron-builder.linux.config.mjs')];
-    // The two names that hold the organisation's GitHub name are an application id and the project's address: neither names a holder.
-    for (const text of texts) assert.doesNotMatch(text.replaceAll('io.github.hotdog-studio.aim', '').replaceAll(config.PACKAGE_HOMEPAGE, ''), /hotdog[ .-]?studio|\bInc\b|\bLtd\b|\bLLC\b|\bGmbH\b/i);
+    // The one name that holds the organisation's GitHub name is the application id: it names no holder.
+    for (const text of texts) assert.doesNotMatch(text.replaceAll('io.github.hotdog-studio.aim', ''), /hotdog[ .-]?studio|\bInc\b|\bLtd\b|\bLLC\b|\bGmbH\b/i);
   });
 
   it('puts the shell in the archive and the server folder beside it, as resources/aim', () => {
@@ -77,7 +77,7 @@ describe('the identity', () => {
     assert.equal(sample.asar, true);
     assert.deepEqual(sample.files, ['dist/**/*', 'static/**/*']);
     assert.equal(json('apps', 'desktop', 'package.json').main, 'dist/main.cjs');
-    // The two PNG icons go into every package; the .ico files are Windows only (the Linux package carries none).
+    // The two PNG icons go into every build; the .ico files are Windows only (the Linux app carries none).
     assert.deepEqual(
       sample.extraResources.slice(1).map((r) => r.to),
       ['THIRD-PARTY-NOTICES.md', 'LICENSE.txt', 'icons/icon.png', 'icons/icon-unread.png'],
@@ -237,15 +237,16 @@ describe('a packaged AIM is no general-purpose runtime (the fuses)', () => {
 describe('the two configurations: Windows reads one, Linux the other', () => {
   const withoutMetadata = (value) => ({ ...value, extraMetadata: undefined, beforeBuild: undefined });
 
-  it('hold the Windows packager\'s metadata exactly as it was (name and version, no homepage: the installer writes a homepage into the uninstall entry as four links), and the Linux one adds the two facts the .deb needs', () => {
+  it('hold the Windows packager\'s metadata exactly as it was (name and version, no homepage: the installer writes a homepage into the uninstall entry as four links), and the Linux one adds the desktop name', () => {
     assert.deepEqual(sample.extraMetadata, { name: 'AIM', version: '1.19.3' });
     assert.deepEqual(config.default.extraMetadata, { name: 'AIM', version: json('package.json').version });
-    assert.deepEqual(linuxSample.extraMetadata, { name: 'AIM', version: '1.19.3', homepage: config.PACKAGE_HOMEPAGE, desktopName: config.DESKTOP_NAME });
+    assert.deepEqual(linuxSample.extraMetadata, { name: 'AIM', version: '1.19.3', desktopName: config.DESKTOP_NAME });
     assert.equal(JSON.stringify(sample).includes('homepage'), false);
+    assert.equal(JSON.stringify(linuxSample).includes('homepage'), false);
     assert.equal(JSON.stringify(sample).includes('desktopName'), false);
   });
 
-  it('differ in nothing else', () => {
+  it('differ in nothing else (the linux block is in both: the packager reads the one for the platform it is told)', () => {
     assert.deepEqual(withoutMetadata(linuxSample), withoutMetadata(sample));
     assert.equal(sample.beforeBuild(), false);
     assert.equal(linuxSample.beforeBuild(), false);
@@ -253,128 +254,45 @@ describe('the two configurations: Windows reads one, Linux the other', () => {
 
   it('are two files: the packager reads electron-builder.config.mjs for Windows and electron-builder.linux.config.mjs for Linux, one function making both', () => {
     assert.deepEqual(withoutMetadata(linuxFile.default), withoutMetadata(config.createConfig({ target: 'linux' })));
-    assert.deepEqual(linuxFile.default.extraMetadata, { name: 'AIM', version: json('package.json').version, homepage: config.PACKAGE_HOMEPAGE, desktopName: config.DESKTOP_NAME });
+    assert.deepEqual(linuxFile.default.extraMetadata, { name: 'AIM', version: json('package.json').version, desktopName: config.DESKTOP_NAME });
     assert.equal(config.default.extraMetadata.homepage, undefined);
     assert.match(read('apps', 'desktop', 'electron-builder.linux.config.mjs'), /export default createConfig\(\{ target: 'linux' \}\);/);
   });
 });
 
-describe('the Debian package (design 6.10)', () => {
+describe('the Linux app (design 6.10)', () => {
   const fromLib = createRequire(path.join(libDir, 'package.json'));
   const { AppInfo: PackagerAppInfo } = fromLib('./out/appInfo');
-  const { expandMacro } = fromLib('./out/util/macroExpander');
-  const { getArtifactArchName, toLinuxArchString, Arch } = fromLib('builder-util');
-  const fpmTarget = fromLib('./out/targets/FpmTarget').default;
   const { LinuxTargetHelper } = fromLib('./out/targets/LinuxTargetHelper');
   const { convertIcon } = fromLib('./out/util/iconConverter');
   // What the packaged package.json is: the desktop package's with extraMetadata laid over it.
   const metadata = { ...json('apps', 'desktop', 'package.json'), ...linuxSample.extraMetadata };
   const info = { metadata, config: linuxSample, devMetadata: null, repositoryInfo: Promise.resolve(null) };
   const appInfo = new PackagerAppInfo(info, undefined, sample.linux);
-  const merged = { ...linuxSample.linux, ...linuxSample.deb };
 
-  it('is the package aim, in the section graphics, by Thomas Southcott with no e-mail address, under the MIT licence, with the project address as its homepage: the facts a built package is read back against', () => {
-    assert.equal(config.PACKAGE_NAME, 'aim');
-    assert.equal(config.PACKAGE_SECTION, 'graphics');
-    assert.equal(config.PACKAGE_MAINTAINER, 'Thomas Southcott');
-    assert.equal(config.PACKAGE_HOMEPAGE, 'https://github.com/hotdog-Studio/aim');
-    assert.equal(config.PACKAGE_LICENSE, 'MIT');
-    assert.equal(sample.deb.packageName, config.PACKAGE_NAME);
-    assert.equal(sample.deb.packageCategory, config.PACKAGE_SECTION);
-    assert.equal(sample.deb.maintainer, config.PACKAGE_MAINTAINER);
-    assert.equal(sample.deb.vendor, config.PACKAGE_MAINTAINER);
-    assert.doesNotMatch(config.PACKAGE_MAINTAINER, /[<>@]/, 'no e-mail address: the field is a name');
-    assert.equal(linuxSample.extraMetadata.homepage, config.PACKAGE_HOMEPAGE);
-    assert.equal(json('apps', 'desktop', 'package.json').license, config.PACKAGE_LICENSE, 'the licence the package says is the one the packaged package.json carries');
-    assert.equal(json('package.json').license, config.PACKAGE_LICENSE);
-    assert.match(read('CHANGELOG.md'), new RegExp(`^\\[Unreleased\\]: ${config.PACKAGE_HOMEPAGE}/compare/`, 'm'), 'the address the tracked changelog already gives');
-  });
-
-  it('installs into /opt/AIM with the program /opt/AIM/aim, whose name the configuration sets itself', () => {
-    assert.equal(config.INSTALL_FOLDER, '/opt/AIM');
-    assert.equal(config.INSTALL_PROGRAM, '/opt/AIM/aim');
-    assert.equal(config.LINUX_EXECUTABLE, 'aim');
-    assert.equal(config.INSTALL_FOLDER, `/opt/${sample.productName}`);
-    assert.equal(config.INSTALL_PROGRAM, `${config.INSTALL_FOLDER}/${config.LINUX_EXECUTABLE}`);
-    assert.equal(sample.linux.executableName, config.LINUX_EXECUTABLE);
-    // Where the packager puts the app and what it names the program: read from its source, not restated.
-    assert.ok(readFileSync(path.join(libDir, 'out', 'targets', 'LinuxTargetHelper.js'), 'utf8').includes('exports.installPrefix = "/opt";'));
-    assert.ok(readFileSync(path.join(libDir, 'out', 'linuxPackager.js'), 'utf8').includes('const executableName = (_a = this.platformSpecificBuildOptions.executableName) !== null && _a !== void 0 ? _a : info.config.executableName;'));
-    assert.equal(appInfo.sanitizedProductName, 'AIM');
-    assert.equal(appInfo.productFilename, 'aim', 'the product file name is the executable name once it is set');
-    const after = readFileSync(path.join(libDir, 'templates', 'linux', 'after-install.tpl'), 'utf8');
-    assert.ok(after.includes("update-alternatives --install '/usr/bin/${executable}' '${executable}' '/opt/${sanitizedProductName}/${executable}' 100"), '/usr/bin/aim comes from the packager\'s own post-install, through update-alternatives');
-  });
-
-  it('gives the packager what it asks of a .deb: a homepage and a maintainer, so its own check passes with no author address, and names the package aim', async () => {
-    const packager = { appInfo, info, platformSpecificBuildOptions: sample.linux, config: sample };
-    const meta = await fpmTarget.prototype.computeFpmMetaInfoOptions.call({ packager, options: merged });
-    assert.deepEqual(meta, { name: 'aim', maintainer: 'Thomas Southcott', url: config.PACKAGE_HOMEPAGE, vendor: 'Thomas Southcott' });
-    assert.equal(metadata.author.email, undefined, 'the author has no address: it is the maintainer option that spares the packager asking for one');
-  });
-
-  it('keeps the packager\'s own nine dependencies, adds perl, udisks2, libcups2, libasound2 and libgbm1, and offers the t64 name of the four libraries Ubuntu 24.04 renamed (the setting REPLACES the packager\'s list)', () => {
-    assert.deepEqual(config.DEB_DEPENDS, [
-      'libgtk-3-0 | libgtk-3-0t64',
-      'libnotify4',
-      'libnss3',
-      'libxss1',
-      'libxtst6',
-      'xdg-utils',
-      'libatspi2.0-0 | libatspi2.0-0t64',
-      'libuuid1',
-      'libsecret-1-0',
-      'perl',
-      'udisks2',
-      'libcups2 | libcups2t64',
-      'libasound2 | libasound2t64',
-      'libgbm1',
-    ]);
-    assert.deepEqual(sample.deb.depends, config.DEB_DEPENDS);
-    assert.notEqual(sample.deb.depends, config.DEB_DEPENDS, 'a copy: changing one configuration never changes the list');
-    const stock = fpmTarget.prototype.getDefaultDepends.call(undefined, 'deb');
-    assert.equal(stock.length, 9, 'the packager\'s defaults are nine');
-    const names = config.DEB_DEPENDS.map((entry) => entry.split(' | ')[0]);
-    for (const name of stock) assert.ok(names.includes(name), `${name} is one of the packager's defaults and stays`);
-    // Recommends: an option REPLACES the packager's default list, so the list is its default (read here from the packager) and then gphoto2, which the worker runs by name.
-    const stockRecommends = fpmTarget.prototype.getDefaultRecommends.call(undefined, 'deb');
-    assert.deepEqual(config.DEB_DEFAULT_RECOMMENDS, stockRecommends, 'the default list the configuration repeats is the packager\'s own');
-    assert.deepEqual(config.DEB_RECOMMENDS, [...stockRecommends, 'gphoto2'], 'the packager\'s default first, then gphoto2');
-    assert.deepEqual(sample.deb.recommends, config.DEB_RECOMMENDS);
-    assert.notEqual(sample.deb.recommends, config.DEB_RECOMMENDS, 'a copy: changing one configuration never changes the list');
-    assert.ok(!config.DEB_DEPENDS.includes('gphoto2'), 'gphoto2 is recommended, not depended on: an install with --no-install-recommends works');
-    const source = readFileSync(path.join(libDir, 'out', 'targets', 'FpmTarget.js'), 'utf8');
-    assert.ok(source.includes('fpmConfiguration.customDepends = depends;'), 'an array given as depends replaces the default list');
-    assert.ok(source.includes('fpmConfiguration.customRecommends = (0, builder_util_1.asArray)(recommends);'), 'recommends given replace the default list too, which is why the default is repeated first');
-  });
-
-  it('names its files aim_<version>_amd64.deb and aim_<version>_arm64.deb, by the packager\'s own expansion of the pattern', () => {
-    assert.equal(sample.deb.artifactName, config.DEB_ARTIFACT_NAME);
+  it('has no package of its own: no deb block, no package facts, no maintainer script, no package name pattern (the .deb is gone; the AppImage is not built yet)', () => {
+    assert.equal(sample.deb, undefined);
+    assert.equal(linuxSample.deb, undefined);
+    assert.equal(JSON.stringify(sample).includes('fpm'), false);
+    for (const gone of ['PACKAGE_NAME', 'PACKAGE_SECTION', 'PACKAGE_MAINTAINER', 'PACKAGE_HOMEPAGE', 'PACKAGE_LICENSE', 'INSTALL_FOLDER', 'INSTALL_PROGRAM', 'DEB_ARTIFACT_NAME', 'DEB_DEPENDS', 'DEB_DEFAULT_RECOMMENDS', 'DEB_RECOMMENDS', 'BEFORE_INSTALL_SCRIPT', 'BEFORE_REMOVE_SCRIPT']) {
+      assert.equal(gone in config, false, `${gone} is exported no more`);
+    }
     assert.equal(sample.artifactName, undefined);
-    const expand = (arch) => expandMacro(sample.deb.artifactName, getArtifactArchName(arch, 'deb'), appInfo, { os: 'linux', ext: 'deb' });
-    assert.equal(expand(Arch.x64), 'aim_1.19.3_amd64.deb');
-    assert.equal(expand(Arch.arm64), 'aim_1.19.3_arm64.deb');
-    assert.equal(toLinuxArchString(Arch.x64, 'deb'), 'amd64');
-    assert.equal(toLinuxArchString(Arch.arm64, 'deb'), 'arm64');
+    assert.equal(readdirSync(path.join(APP, 'build')).includes('linux'), false, 'the maintainer scripts folder is gone');
   });
 
-  it('builds the .deb alone, for the architecture the command line names (no AppImage, no snap)', () => {
-    assert.deepEqual(sample.linux.target, [{ target: 'deb' }]);
+  it('builds the unpacked app alone (the dir target), for the architecture the command line names: the packager\'s own default for Linux is an AppImage, which is not built yet', () => {
+    assert.deepEqual(sample.linux.target, [{ target: 'dir' }]);
     assert.equal(sample.linux.target[0].arch, undefined, 'the packager takes the architecture from --x64 or --arm64');
   });
 
-  it('uses the packager\'s own post-install and post-removal scripts unchanged, and adds a pre-install and a pre-removal script through its pass-through to fpm, nothing for an upgrade only', () => {
-    assert.equal(sample.deb.afterInstall, undefined);
-    assert.equal(sample.deb.afterRemove, undefined);
-    assert.equal(sample.deb.appArmorProfile, undefined);
-    assert.equal(sample.linux.afterInstall, undefined);
-    assert.deepEqual(sample.deb.fpm, ['--before-install', config.BEFORE_INSTALL_SCRIPT, '--before-remove', config.BEFORE_REMOVE_SCRIPT]);
-    assert.equal(config.BEFORE_INSTALL_SCRIPT, path.join(APP, 'build', 'linux', 'aim-preinst.sh'));
-    assert.equal(config.BEFORE_REMOVE_SCRIPT, path.join(APP, 'build', 'linux', 'aim-prerm.sh'));
-    assert.ok(path.isAbsolute(config.BEFORE_INSTALL_SCRIPT) && path.isAbsolute(config.BEFORE_REMOVE_SCRIPT), 'the packager runs fpm from the app\'s folder; an absolute path needs no cwd');
-    assert.ok(!sample.deb.fpm.some((argument) => /upgrade/.test(argument)), 'no upgrade-only script: fpm then writes each as the whole preinst and prerm, which dpkg calls with its own arguments');
-    const options = readFileSync(path.join(libDir, 'out', 'options', 'linuxOptions.d.ts'), 'utf8');
-    assert.match(options, /--before-install=build\/deb-preinstall\.sh/, 'the pass-through is the packager\'s own documented way');
+  it('names the program aim, whose name the configuration sets itself', () => {
+    assert.equal(config.LINUX_EXECUTABLE, 'aim');
+    assert.equal(sample.linux.executableName, config.LINUX_EXECUTABLE);
+    // What the packager names the program: read from its source, not restated.
+    assert.ok(readFileSync(path.join(libDir, 'out', 'linuxPackager.js'), 'utf8').includes('const executableName = (_a = this.platformSpecificBuildOptions.executableName) !== null && _a !== void 0 ? _a : info.config.executableName;'));
+    assert.equal(appInfo.sanitizedProductName, 'AIM');
+    assert.equal(appInfo.productFilename, 'aim', 'the product file name is the executable name once it is set');
   });
 
   it('puts the menu entry under Graphics and Photography, named for the program, and gives Electron the same desktop name so that windows and notifications belong to it', async () => {
@@ -382,11 +300,11 @@ describe('the Debian package (design 6.10)', () => {
     assert.equal(config.DESKTOP_NAME, 'aim.desktop');
     assert.equal(linuxSample.extraMetadata.desktopName, config.DESKTOP_NAME, 'Electron reads desktopName from the packaged package.json');
     assert.equal(sample.linux.syncDesktopName, true);
-    const packager = { appInfo, info, executableName: config.LINUX_EXECUTABLE, platformSpecificBuildOptions: merged, config: sample, fileAssociations: [] };
+    const packager = { appInfo, info, executableName: config.LINUX_EXECUTABLE, platformSpecificBuildOptions: sample.linux, config: sample, fileAssociations: [] };
     const helper = new LinuxTargetHelper(packager);
-    assert.equal(helper.getDesktopFileName(), 'aim', 'the file the packager installs is aim.desktop: the desktop name without its suffix');
-    const entry = await helper.computeDesktopEntry(merged);
-    assert.match(entry, /^\[Desktop Entry\]\nName=AIM\nExec=\/opt\/AIM\/aim %U\nTerminal=false\nType=Application\nIcon=aim\nStartupWMClass=aim\n/);
+    assert.equal(helper.getDesktopFileName(), 'aim', 'the file the packager makes is aim.desktop: the desktop name without its suffix');
+    const entry = await helper.computeDesktopEntry(sample.linux);
+    assert.match(entry, /^\[Desktop Entry\]\nName=AIM\n/);
     assert.match(entry, /\nCategories=Graphics;Photography;\n/);
     assert.equal(`${helper.getDesktopFileName()}.desktop`, config.DESKTOP_NAME);
   });

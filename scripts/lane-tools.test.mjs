@@ -11,8 +11,7 @@ import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { checkTools, pinsOf } from './assert-lane-tools.mjs';
-import { DEB_DEPENDS } from '../apps/desktop/electron-builder.config.mjs';
-import { CONTEXT_FILES, createdAtMs, ensureLaneImage, FETCH_FILES, KEEP_TAGS, laneDockerfile, laneImageHere, laneTag, MIN_AGE_MS, PACKAGER_FILES, pinsDockerfile, staleTags, TOOLS_DIR } from './lane-image.mjs';
+import { APP_LIBRARIES, CONTEXT_FILES, createdAtMs, ensureLaneImage, FETCH_FILES, KEEP_TAGS, laneDockerfile, laneImageHere, laneTag, MIN_AGE_MS, PACKAGER_FILES, pinsDockerfile, staleTags, TOOLS_DIR } from './lane-image.mjs';
 import { parseArgs } from './tools-fetch.mjs';
 import { ascmhlVersion, dockerfilePin, immichClosure, immichPinProblems, LINUX_ONLY_PROBES, probesFor, probesForHost, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
 
@@ -315,18 +314,17 @@ describe('the lane image', () => {
     });
   });
 
-  describe('the packager\'s archives and the desktop app\'s libraries (design 6.10, Task 231)', () => {
+  describe('the packager\'s Electron zips and the desktop app\'s libraries (design 6.10, Task 231)', () => {
     const text = laneDockerfile('1.2');
     const lines = text.split('\n');
-    const first = (entry) => entry.split('|')[0].trim();
     const aptLine = lines.find((l) => l.startsWith('RUN ') && l.includes('xvfb'));
     const packagesOf = (line) => line.slice(line.indexOf('--no-install-recommends') + '--no-install-recommends'.length).split('>')[0].trim().split(/\s+/);
 
-    it('installs, in one more apt step of its own, binutils (fpm runs the system\'s ar), a virtual display and the small X programs, and the FIRST alternative of every entry of the package\'s Depends, read from that list', () => {
+    it('installs, in one more apt step of its own, a virtual display and the small X programs, and the app\'s libraries (APP_LIBRARIES: Debian 12\'s names, no Ubuntu alternative, no binutils: nothing runs fpm\'s ar any more)', () => {
       assert.ok(aptLine, 'there is an apt step for the desktop app');
-      assert.deepEqual(packagesOf(aptLine), ['binutils', 'xvfb', 'xauth', 'x11-utils', ...DEB_DEPENDS.map((entry) => first(entry))]);
-      for (const alternative of DEB_DEPENDS.filter((entry) => entry.includes('|'))) assert.ok(!aptLine.includes(alternative.split('|')[1].trim()), `${alternative}: only the first alternative`);
-      assert.ok(packagesOf(aptLine).includes('libgtk-3-0') && !packagesOf(aptLine).includes('libgtk-3-0t64'));
+      assert.deepEqual(packagesOf(aptLine), ['xvfb', 'xauth', 'x11-utils', ...APP_LIBRARIES]);
+      assert.ok(packagesOf(aptLine).includes('libgtk-3-0') && !packagesOf(aptLine).includes('libgtk-3-0t64') && !packagesOf(aptLine).includes('binutils'));
+      assert.ok(APP_LIBRARIES.every((name) => /^[a-z0-9][a-z0-9.+-]*$/.test(name)), 'plain package names: no alternative, no version');
     });
 
     it('runs that step as root after the fetch of the tools (a change of the list repeats it and nothing before it) and before the node user, with the connections bounded', () => {
@@ -343,7 +341,7 @@ describe('the lane image', () => {
       assert.ok(!dockerfile.includes('xvfb') && !dockerfile.includes('x11-utils'), 'the release image installs no display');
     });
 
-    it('fetches the packager\'s archives as the node user, before the dependencies, from files copied for that one step and removed after it, and fails the build when one is wrong', () => {
+    it('fetches the packager\'s Electron zips as the node user, before the dependencies, from files copied for that one step and removed after it, and fails the build when one is wrong', () => {
       const copyScripts = lines.find((l) => l.startsWith('COPY --chown=node:node scripts/fetch-packager.mjs '));
       const copyPins = lines.find((l) => l.startsWith('COPY --chown=node:node apps/desktop/packager-pins.mjs '));
       const run = lines.find((l) => l.startsWith('RUN ') && l.includes('fetch-packager.mjs'));
@@ -376,15 +374,15 @@ describe('the lane image', () => {
       const docker = laneDockerfile('1.2');
       const base = laneTag(docker, files());
       for (const file of PACKAGER_FILES) assert.notEqual(laneTag(docker, files({ [file]: 'changed' })), base, `${file} is not in the hash`);
-      for (const unrelated of ['scripts/build-desktop.mjs', 'apps/desktop/electron-builder.config.mjs', 'apps/desktop/electron-builder.linux.config.mjs', 'scripts/preflight-deb.mjs', 'scripts/deb-check.mjs', 'scripts/lane-image.mjs']) {
+      for (const unrelated of ['scripts/build-desktop.mjs', 'apps/desktop/electron-builder.config.mjs', 'apps/desktop/electron-builder.linux.config.mjs', 'scripts/preflight-linux-app.mjs', 'scripts/lane-image.mjs']) {
         assert.ok(!CONTEXT_FILES.includes(unrelated), `${unrelated} is in the hash of the image`);
         assert.equal(laneTag(docker, files({ [unrelated]: 'changed' })), base, unrelated);
       }
     });
 
-    it('is a new image when the package\'s Depends change (the line above is read from the list), and the same image otherwise', () => {
-      assert.notEqual(laneTag(laneDockerfile('1.2', [...DEB_DEPENDS, 'libnew1']), files()), laneTag(laneDockerfile('1.2'), files()));
-      assert.equal(laneTag(laneDockerfile('1.2', DEB_DEPENDS), files()), laneTag(laneDockerfile('1.2'), files()));
+    it('is a new image when the app\'s libraries change (the line above is read from the list), and the same image otherwise', () => {
+      assert.notEqual(laneTag(laneDockerfile('1.2', [...APP_LIBRARIES, 'libnew1']), files()), laneTag(laneDockerfile('1.2'), files()));
+      assert.equal(laneTag(laneDockerfile('1.2', APP_LIBRARIES), files()), laneTag(laneDockerfile('1.2'), files()));
     });
   });
 
@@ -502,7 +500,7 @@ describe('the lane image', () => {
       assert.equal(tag, await ensureLaneImage({ runner: fakeRunner(() => undefined).runner, tree: 'TREE', log: () => undefined, now: NOW }), 'the very tag ensureLaneImage would use');
       assert.deepEqual(there.calls.filter(([cmd]) => cmd === 'docker'), [['docker', 'image', 'inspect', tag]]);
       const missing = fakeRunner((args) => (args[0] === 'image' && args[1] === 'inspect' ? { status: 1, stdout: '' } : undefined));
-      assert.throws(() => laneImageHere({ runner: missing.runner, tree: 'TREE' }), /the lane image aim-lane-test:[0-9a-f]{12} is not on this machine, and this command builds nothing and pulls nothing: make it with `corepack pnpm preflight:lane` or one whole `corepack pnpm preflight:deb`/);
+      assert.throws(() => laneImageHere({ runner: missing.runner, tree: 'TREE' }), /the lane image aim-lane-test:[0-9a-f]{12} is not on this machine, and this command builds nothing and pulls nothing: make it with `corepack pnpm preflight:lane` or one whole `corepack pnpm preflight:linux-app`/);
       assert.deepEqual(missing.calls.filter(([cmd]) => cmd === 'docker').map((call) => call.slice(1, 3)), [['image', 'inspect']]);
       assert.equal(dockerCalls(missing.calls, 'build').length, 0);
     });

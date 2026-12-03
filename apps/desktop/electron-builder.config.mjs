@@ -1,14 +1,13 @@
 // The packager's configuration for the desktop app (design 6.10, Task 221): electron-builder 26.18.1, pinned. `corepack pnpm build:desktop` (scripts/build-desktop.mjs)
 // passes this file to it as `--config`; scripts/desktop-config.test.mjs pins every value below and checks the whole object against the packager's own schema.
 //
-// What it makes, in `dist/desktop/`: for Windows x64 the unpacked app, a per-user installer and a zip of the same folder; for Linux (x64 and arm64) the unpacked app and a .deb:
+// What it makes, in `dist/desktop/`: for Windows x64 the unpacked app, a per-user installer and a zip of the same folder; for Linux (x64 and arm64) the unpacked app alone (the .deb is gone; the Linux desktop app will ship as an AppImage):
 //   dist/desktop/win-unpacked/           AIM.exe, resources/app.asar (the shell: dist/main.cjs, dist/preload.cjs, static/) and resources/aim/ (the server folder)
 //   dist/desktop/AIM-<version>-win-x64-setup.exe, dist/desktop/AIM-<version>-win-x64.zip
 //   dist/desktop/linux-unpacked/         (arm64: linux-arm64-unpacked) aim, chrome-sandbox, resources/app.asar and resources/aim/ (the server folder)
-//   dist/desktop/aim_<version>_amd64.deb, dist/desktop/aim_<version>_arm64.deb
-// The packager takes the platform and the architecture from its command line (scripts/build-desktop.mjs): the `win` block is read for `--win`, the `linux` and `deb` blocks for `--linux`.
+// The packager takes the platform and the architecture from its command line (scripts/build-desktop.mjs): the `win` block is read for `--win`, the `linux` block for `--linux`.
 //
-// Everything that needs a program from the internet is named in the report of Task 221 (and, for the Linux package, of Task 231); the settings that keep it short are the icons (an .ico for
+// Everything that needs a program from the internet is named in the report of Task 221; the settings that keep it short are the icons (an .ico for
 // Windows, a folder of PNG files by size for Linux, so that the packager runs no icon tool) and the unsigned Windows build below.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -30,65 +29,15 @@ export { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName };
 /** Electron's zip for Windows x64, and its SHA-256 in ELECTRON_CHECKSUMS. */
 export const ELECTRON_ZIP = electronZipName('win32', 'x64');
 
-// The Debian package's facts (design 6.10): exported so that what reads a built package back compares with these and not with a second copy.
-/** The package's name: the file is `aim_<version>_<arch>.deb`, the control file's Package is this. */
-export const PACKAGE_NAME = 'aim';
-/** The control file's Section. */
-export const PACKAGE_SECTION = 'graphics';
-/** Maintainer and Vendor: a person's name; there is no address of hers anywhere in the project, so none is given. */
-export const PACKAGE_MAINTAINER = PUBLISHER;
-/** The control file's Homepage: the project's address (the one the changelog's links use). */
-export const PACKAGE_HOMEPAGE = 'https://github.com/hotdog-Studio/aim';
-/** The licence the package says (the packaged package.json's own `license`). */
-export const PACKAGE_LICENSE = 'MIT';
+// The Linux app's facts (design 6.10): exported so that what reads a built app back compares with these and not with a second copy.
 /** The program's name on Linux: set explicitly, so that it never depends on how the packager turns the package's name into one. */
 export const LINUX_EXECUTABLE = 'aim';
-/** Where the package installs the app (the packager's own `/opt/<product name>`) and its program; `/usr/bin/aim` is made from it by the packager's post-install script. */
-export const INSTALL_FOLDER = `/opt/${PRODUCT_NAME}`;
-export const INSTALL_PROGRAM = `${INSTALL_FOLDER}/${LINUX_EXECUTABLE}`;
-/** The `.deb`'s file name, in the packager's pattern: `${arch}` becomes amd64 or arm64 for a `.deb`. */
-export const DEB_ARTIFACT_NAME = `${PACKAGE_NAME}_\${version}_\${arch}.\${ext}`;
-/**
- * The `.deb`'s Depends. Setting the option REPLACES the packager's default list, so this repeats its nine (libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0, libuuid1,
- * libsecret-1-0) and adds perl and udisks2 (design 6.10) and libcups2, libasound2 and libgbm1 (libraries Electron loads that the default list lacks). Four have the name Ubuntu 24.04 gave the library
- * after its 64-bit time change (`t64`) as an alternative. The four `t64` names are not read from any source in this tree: the install test of a built package in debian:12 and ubuntu:24.04 proves them.
- */
-export const DEB_DEPENDS = [
-  'libgtk-3-0 | libgtk-3-0t64',
-  'libnotify4',
-  'libnss3',
-  'libxss1',
-  'libxtst6',
-  'xdg-utils',
-  'libatspi2.0-0 | libatspi2.0-0t64',
-  'libuuid1',
-  'libsecret-1-0',
-  'perl',
-  'udisks2',
-  'libcups2 | libcups2t64',
-  'libasound2 | libasound2t64',
-  'libgbm1',
-];
-/**
- * The packager's own default Recommends for a .deb (its `getDefaultRecommends`: the tray's library), repeated here because giving `recommends` REPLACES that list. scripts/desktop-config.test.mjs
- * compares it with the installed packager's, so an upgrade that changes it is seen.
- */
-export const DEB_DEFAULT_RECOMMENDS = ['libappindicator3-1'];
-/**
- * The `.deb`'s Recommends: the packager's default, then `gphoto2`. The worker runs `gphoto2` by name for a USB camera (the PTP source), so the package asks apt for the distribution's own: apt installs
- * Recommends by default, and the distribution builds, updates and licenses it. Nothing of gphoto2 or libgphoto2 is bundled or fetched. A Recommends, not a Depends: an install with
- * `--no-install-recommends` works, and a camera source then says that the package `gphoto2` is missing.
- */
-export const DEB_RECOMMENDS = [...DEB_DEFAULT_RECOMMENDS, 'gphoto2'];
 /** The menu entry's file is `aim.desktop`; the packaged package.json's `desktopName` is the same name, which is what Electron names the app's windows and notifications by (its default would be `AIM.desktop`, from the product name). */
 export const DESKTOP_NAME = `${LINUX_EXECUTABLE}.desktop`;
 /** The menu entry's categories: Graphics, and Photography within it (the packager adds the last semicolon). */
 export const DESKTOP_CATEGORIES = 'Graphics;Photography';
 /** The folder of PNG files by size the packager takes as the package's icons (`<size>x<size>.png`, scripts/app-icons.mjs renders it), below the build resources folder. */
 export { LINUX_ICON_FOLDER };
-/** The maintainer scripts AIM adds: dpkg runs the pre-install one before it unpacks and the pre-removal one before it removes, each asking a running AIM to stop (apps/desktop/build/linux/). */
-export const BEFORE_INSTALL_SCRIPT = path.join(APP, 'build', 'linux', 'aim-preinst.sh');
-export const BEFORE_REMOVE_SCRIPT = path.join(APP, 'build', 'linux', 'aim-prerm.sh');
 /** The server folder's place inside `resources/`: `<resources>/aim` is where the shell looks (design 6.1). */
 export const SERVER_FOLDER = 'aim';
 /** Where the build puts the server folder before the packager copies it into the app (scripts/build-desktop.mjs makes it with `build:app --with-node`). */
@@ -141,10 +90,9 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     // The app's own version is the release's: the file names, `app.getVersion()` and the exe's version info all take it from here (package.json keeps the sprint's 1.N.0).
     // The name is the packaged package.json's only: a one-click per-user installer takes its install folder from the package's NAME, not the product name (`getWindowsInstallationDirName`
     // in the packager's targets/targetUtil.js, used for NSIS's APP_FILENAME), and the workspace's `@aim/desktop` would make `%LOCALAPPDATA%\Programs\@aimdesktop`. The workspace package keeps its name.
-    // The Linux package needs two more facts in the packaged package.json: the packager takes the .deb's Homepage from the metadata's homepage and refuses to build without one, and Electron names the
-    // app's windows and notifications by `desktopName`, which must be the menu entry's file name. Only the Linux configuration has them: the Windows installer writes a homepage into the uninstall
-    // entry as four links (help, about, update and readme), so the Windows metadata stays what it always was.
-    extraMetadata: { name: PRODUCT_NAME, version, ...(target === 'linux' ? { homepage: PACKAGE_HOMEPAGE, desktopName: DESKTOP_NAME } : {}) },
+    // The Linux app needs one more fact in the packaged package.json: Electron names the app's windows and notifications by `desktopName`, which must be the menu entry's file name. Only the Linux
+    // configuration has it, so the Windows metadata stays what it always was.
+    extraMetadata: { name: PRODUCT_NAME, version, ...(target === 'linux' ? { desktopName: DESKTOP_NAME } : {}) },
     directories: { output: outputDir, buildResources: 'build' },
     // The shell's two bundles and its two static pages, and package.json (the packager adds it). The shell has no runtime dependency (design 6.1): nothing of node_modules goes in.
     files: ['dist/**/*', 'static/**/*'],
@@ -205,10 +153,10 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       // `warningsAsErrors` is left at the packager's default (true), on purpose: it shows no compiler output unless DEBUG is set, so a warning in a script nobody has compiled would pass unseen
       // if this were off; on, the first build stops with the compiler's own message.
     },
-    // The Linux package: a .deb alone, for the architecture the command line names (`--x64` or `--arm64`). The packager's own post-install and post-removal scripts stay as they are (the
-    // /usr/bin link through update-alternatives, Chromium's sandbox, the AppArmor profile); AIM adds a pre-install and a pre-removal script (below), which ask a running AIM to stop.
+    // The Linux app: the unpacked folder alone, for the architecture the command line names (`--x64` or `--arm64`), until the AppImage (Sprint 20): the `dir` target says so, where the packager's
+    // own default for Linux would be an AppImage. There is no package block.
     linux: {
-      target: [{ target: 'deb' }],
+      target: [{ target: 'dir' }],
       executableName: LINUX_EXECUTABLE,
       // A folder of PNG files named by size, which the packager installs into the icon theme as they are: given a single picture it would run an icon tool, which it downloads.
       icon: LINUX_ICON_FOLDER,
@@ -216,18 +164,6 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       // The menu entry is named by the packaged package.json's `desktopName` (extraMetadata above) and carries it as StartupWMClass, so that the windows belong to it. What a real desktop does with that
       // (grouping the windows under the entry's icon, showing a notification's source) is not shown by anything here.
       syncDesktopName: true,
-    },
-    deb: {
-      packageName: PACKAGE_NAME,
-      packageCategory: PACKAGE_SECTION,
-      maintainer: PACKAGE_MAINTAINER,
-      vendor: PACKAGE_MAINTAINER,
-      synopsis: 'AIM, the Automatic Import Machine',
-      artifactName: DEB_ARTIFACT_NAME,
-      depends: [...DEB_DEPENDS],
-      recommends: [...DEB_RECOMMENDS],
-      // Straight to fpm, which writes each file as the whole preinst and prerm: dpkg calls them with its own arguments (no upgrade-only script).
-      fpm: ['--before-install', BEFORE_INSTALL_SCRIPT, '--before-remove', BEFORE_REMOVE_SCRIPT],
     },
   };
 }

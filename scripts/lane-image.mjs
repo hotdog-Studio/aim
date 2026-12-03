@@ -3,10 +3,9 @@
 // the workspace's dependencies installed for the unprivileged `node` user, so a run only has to extract the tree and start the suites.
 // It also carries the Linux tools of scripts/tools-manifest.json, fetched by `tools:fetch` for the image's own architecture into /opt/aim-tools/linux-<arch> and checked
 // against the glibc floor (`elf-needs`) as one step of the build (design 6.8, 6.10): a fetch that is not whole, or a program over the floor, is a failed image and never a tagged one.
-// For the desktop app (design 6.10, Task 231) it also carries, as layers of their own after the tools: the libraries the .deb's Depends names (the first alternative of each entry of the list in
-// apps/desktop/electron-builder.config.mjs, read from it), binutils (fpm runs the system's `ar`), a virtual display and the small X programs; and, as the node user, the programs the packager
-// downloads for a Linux build (Electron's zips and the packager's 7-Zip and fpm), placed in the packager's caches by scripts/fetch-packager.mjs at the pins of apps/desktop/packager-pins.mjs, so
-// that `preflight:deb` builds a package in a container with no download. Only those two files (the fetcher and the pins) are in the hash with their imports: the build and the configuration are not.
+// For the desktop app (design 6.10, Task 231) it also carries, as layers of their own after the tools: the libraries the Linux app loads (APP_LIBRARIES below), a virtual display and the small X
+// programs; and, as the node user, the programs the packager downloads for a Linux build (Electron's zips), placed in the packager's cache by scripts/fetch-packager.mjs at the pins of
+// apps/desktop/packager-pins.mjs, so that `preflight:linux-app` builds the unpacked app in a container with no download. Only those two files (the fetcher and the pins) are in the hash with their imports: the build and the configuration are not.
 // The layer is the cache: nothing else persists between runs, and about 300 MB over 110 requests on every run would fit no stage's bound. The image's own tools (apt and the
 // projects' releases, found on PATH) stay as they are: the Docker lane's first pass proves them, its second pass the fetched ones (scripts/lane-run.mjs).
 // Tagged `aim-lane-test:<hash>` where the hash covers the lane's Dockerfile text and every file the image is built from (the repo's
@@ -21,7 +20,6 @@ import console from 'node:console';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DEB_DEPENDS } from '../apps/desktop/electron-builder.config.mjs';
 import { ascmhlVersion, toolSteps } from './lane-tools.mjs';
 
 export const LANE_REPO = 'aim-lane-test';
@@ -83,11 +81,15 @@ export const PACKAGER_FILES = ['scripts/fetch-packager.mjs', 'scripts/pin-reader
 /** Where the packager layer's files are put while it runs. */
 const PACKAGER_DIR = '/tmp/aim-packager';
 
-/** What the desktop app's tests need in the lane image besides the libraries of the package's Depends: fpm's `ar`, a virtual display and the small X programs. */
-export const DESKTOP_PACKAGES = ['binutils', 'xvfb', 'xauth', 'x11-utils'];
+/** What the desktop app's tests need in the lane image besides the libraries of APP_LIBRARIES: a virtual display and the small X programs. */
+export const DESKTOP_PACKAGES = ['xvfb', 'xauth', 'x11-utils'];
 
-/** The libraries the package depends on, as Debian packages: the FIRST alternative of every entry of the Depends list (the second is Ubuntu 24.04's name for the same library). */
-export const debLibraries = (depends = DEB_DEPENDS) => depends.map((entry) => entry.split('|')[0].trim());
+/**
+ * The libraries and programs the Linux app loads or runs, as Debian 12 packages (the lane image is Debian 12): the libraries Electron loads (GTK 3, the notification and tray libraries, NSS, the
+ * accessibility bus, the sound, print and graphics libraries, libsecret), `xdg-utils`, `perl` (exiftool's) and `udisks2` (drives). The list is the one the app smoke ran on while the app had a package,
+ * unchanged: the image runs the app on what it has always had.
+ */
+export const APP_LIBRARIES = ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'perl', 'udisks2', 'libcups2', 'libasound2', 'libgbm1'];
 
 /** The files the image is built from, read from the tree the run tests, relative to the repo root. */
 export const CONTEXT_FILES = [
@@ -110,7 +112,7 @@ export const CONTEXT_FILES = [
  * Dockerfile (their pins) and the requirements file, which are removed after, so the run's `tar -xf -` as `node` can fill /w. The fetch is the next step, as root and
  * before `USER node`: its own layer, so a change to the manifest repeats it and not the apt installs.
  */
-export function laneDockerfile(ascmhlPin, depends = DEB_DEPENDS) {
+export function laneDockerfile(ascmhlPin, libraries = APP_LIBRARIES) {
   const tools = ['set -eu', ...toolSteps(ascmhlPin)].join(' && ');
   const packagerScripts = PACKAGER_FILES.filter((file) => file.startsWith('scripts/'));
   return [
@@ -121,7 +123,7 @@ export function laneDockerfile(ascmhlPin, depends = DEB_DEPENDS) {
     `RUN ${tools} && rm -rf /w/Dockerfile /w/scripts && corepack enable`,
     `COPY ${FETCH_FILES.join(' ')} /w/scripts/`,
     `RUN ${fetchSteps().join(' && ')}`,
-    `RUN ${desktopAptStep(depends)}`,
+    `RUN ${desktopAptStep(libraries)}`,
     'RUN chown node:node /w',
     `RUN mkdir -p ${PACKAGER_DIR}/scripts ${PACKAGER_DIR}/apps/desktop && chown -R node:node ${PACKAGER_DIR}`,
     'USER node',
@@ -156,12 +158,12 @@ const fetchSteps = () => [
 ];
 
 /**
- * The apt step for the desktop app: its own layer after the fetch of the tools, so that a change of the Depends list repeats it and nothing before it. `apt-get update` again (the tools layer's lists are
- * removed here, with this layer's own), the connections bounded the way the install test's are (three retries, a 30 second time-out), the libraries of the package's Depends and the display and X programs.
+ * The apt step for the desktop app: its own layer after the fetch of the tools, so that a change of the library list repeats it and nothing before it. `apt-get update` again (the tools layer's lists are
+ * removed here, with this layer's own), the connections bounded (three retries, a 30 second time-out), the app's libraries and the display and X programs.
  */
-const desktopAptStep = (depends) => [
+const desktopAptStep = (libraries) => [
   'apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq >/dev/null',
-  `DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y -qq --no-install-recommends ${[...DESKTOP_PACKAGES, ...debLibraries(depends)].join(' ')} >/dev/null`,
+  `DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y -qq --no-install-recommends ${[...DESKTOP_PACKAGES, ...libraries].join(' ')} >/dev/null`,
   'rm -rf /var/lib/apt/lists/*',
 ].join(' && ');
 
@@ -222,12 +224,12 @@ function laneInputs({ runSync, tree }) {
 
 /**
  * The tag of the lane image for the git tree `tree`, when that image is already on this machine: asks docker only whether it is there (`docker image inspect`) and never builds, lists, removes or pulls. Throws, with
- * the way to make it, when it is not. For the commands that must not use a network (`preflight:deb --smoke`).
+ * the way to make it, when it is not. For the commands that must not use a network (`preflight:linux-app --app`).
  */
 export function laneImageHere({ runner, tree }) {
   const { tag } = laneInputs({ runSync: runner.runSync, tree });
   if (runner.runSync('docker', ['image', 'inspect', tag], { stdio: 'ignore' }).status !== 0) {
-    throw new Error(`the lane image ${tag} is not on this machine, and this command builds nothing and pulls nothing: make it with \`corepack pnpm preflight:lane\` or one whole \`corepack pnpm preflight:deb\``);
+    throw new Error(`the lane image ${tag} is not on this machine, and this command builds nothing and pulls nothing: make it with \`corepack pnpm preflight:lane\` or one whole \`corepack pnpm preflight:linux-app\``);
   }
   return tag;
 }

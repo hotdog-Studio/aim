@@ -1,4 +1,4 @@
-// Tests for scripts/fetch-packager.mjs (design 6.10, Task 231): the layer of the lane image that puts the packager's Linux archives where `build:desktop` looks for them. A fake
+// Tests for scripts/fetch-packager.mjs (design 6.10, Task 231): the layer of the lane image that puts the packager's Linux Electron zips where `build:desktop` looks for them. A fake
 // transport (no connection is made, nothing listens), a made-up list of files with the hashes of made-up bytes, and the real pins compared with the build's own pre-check.
 // Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
@@ -10,7 +10,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { URL } from 'node:url';
-import { ELECTRON_CHECKSUMS, ELECTRON_RELEASE_URL, LINUX_ARCHIVES, PACKAGER_HOSTS, electronZipName } from '../apps/desktop/packager-pins.mjs';
+import { ELECTRON_CHECKSUMS, ELECTRON_RELEASE_URL, PACKAGER_HOSTS, electronZipName } from '../apps/desktop/packager-pins.mjs';
 import { packagerCaches } from './build-desktop.mjs';
 import { MAX_BYTES, cacheRoots, fetchPackager, packagerFiles, placeOf } from './fetch-packager.mjs';
 
@@ -25,10 +25,10 @@ beforeEach(() => {
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 const BYTES = Buffer.from('stand-in archive bytes '.repeat(50));
-/** One made-up file of the electron kind and one of the builder kind, with the hash of BYTES. */
+/** Two made-up files of the kind the fetcher places (Electron's zips), with the hash of BYTES. */
 const MADE_UP = () => [
-  { label: 'Electron made-up.zip', url: 'https://github.com/electron/electron/releases/download/v0/made-up.zip', root: 'electron', dir: 'ab12', file: 'made-up.zip', sha256: sha(BYTES) },
-  { label: '7-Zip made-up.tar.gz', url: 'https://github.com/electron-userland/electron-builder-binaries/releases/download/7zip@0/made-up.tar.gz', root: 'builder', dir: '7zip@0', file: 'made-up.tar.gz', sha256: sha(BYTES) },
+  { label: 'Electron made-up.zip', url: 'https://github.com/electron/electron/releases/download/v0/made-up.zip', dir: 'ab12', file: 'made-up.zip', sha256: sha(BYTES) },
+  { label: 'Electron other-made-up.zip', url: 'https://github.com/electron/electron/releases/download/v0/other-made-up.zip', dir: 'ab12', file: 'other-made-up.zip', sha256: sha(BYTES) },
 ];
 
 /** A transport that answers every request from `answer(url)` (`{ statusCode, headers, body }`) and records the URLs it was asked for. */
@@ -47,23 +47,22 @@ const run = (request, files = MADE_UP()) => fetchPackager({ files, env: {}, home
 const leftovers = (folder) => (existsSync(folder) ? readdirSync(folder, { recursive: true }).filter((name) => name.endsWith('.part')) : []);
 
 describe('the places', () => {
-  it('are the packager\'s own for Linux: XDG_CACHE_HOME or ~/.cache, then electron/<hash of the release folder> and electron-builder/<release>', () => {
-    assert.deepEqual(cacheRoots({ env: {}, home: '/home/node' }), { electron: path.join('/home/node', '.cache', 'electron'), builder: path.join('/home/node', '.cache', 'electron-builder') });
+  it('are the packager\'s own for Linux: XDG_CACHE_HOME or ~/.cache, then electron/<hash of the release folder>', () => {
+    assert.deepEqual(cacheRoots({ env: {}, home: '/home/node' }), { electron: path.join('/home/node', '.cache', 'electron') });
     const xdg = path.resolve('/var/xdg');
-    assert.deepEqual(cacheRoots({ env: { XDG_CACHE_HOME: xdg }, home: '/home/node' }), { electron: path.join(xdg, 'electron'), builder: path.join(xdg, 'electron-builder') });
-    const own = path.resolve('/var/builder-cache');
-    assert.equal(cacheRoots({ env: { ELECTRON_BUILDER_CACHE: own }, home: '/home/node' }).builder, own);
-    assert.equal(cacheRoots({ env: { XDG_CACHE_HOME: 'relative', ELECTRON_BUILDER_CACHE: ' ' }, home: '/home/node' }).builder, path.join('/home/node', '.cache', 'electron-builder'), 'a blank or relative value counts as unset');
+    assert.deepEqual(cacheRoots({ env: { XDG_CACHE_HOME: xdg }, home: '/home/node' }), { electron: path.join(xdg, 'electron') });
+    assert.deepEqual(cacheRoots({ env: { XDG_CACHE_HOME: 'relative' }, home: '/home/node' }), { electron: path.join('/home/node', '.cache', 'electron') }, 'a relative value counts as unset');
+    assert.deepEqual(cacheRoots({ env: { XDG_CACHE_HOME: ' ' }, home: '/home/node' }), { electron: path.join('/home/node', '.cache', 'electron') }, 'a blank value counts as unset');
   });
 
-  it('hold, for an x64 machine, Electron\'s zip for x64 and for arm64 and the packager\'s 7-Zip and fpm for x64; for an arm64 machine Electron\'s arm64 zip only; for any other machine nothing', () => {
-    const names = (arch) => packagerFiles(arch).map((entry) => `${entry.root}:${entry.file}`);
-    assert.deepEqual(names('x64'), [`electron:${electronZipName('linux', 'x64')}`, `electron:${electronZipName('linux', 'arm64')}`, 'builder:7zip-linux-x64.tar.gz', 'builder:fpm-1.17.0-ruby-3.4.3-linux-amd64.7z']);
-    assert.deepEqual(names('arm64'), [`electron:${electronZipName('linux', 'arm64')}`]);
+  it('hold, for an x64 machine, Electron\'s zip for x64 and for arm64 and nothing else (no 7-Zip, no fpm); for an arm64 machine Electron\'s arm64 zip only; for any other machine nothing', () => {
+    const names = (arch) => packagerFiles(arch).map((entry) => entry.file);
+    assert.deepEqual(names('x64'), [electronZipName('linux', 'x64'), electronZipName('linux', 'arm64')]);
+    assert.deepEqual(names('arm64'), [electronZipName('linux', 'arm64')]);
     assert.deepEqual(names('ia32'), []);
   });
 
-  it('take the address of each file from the pins: Electron\'s from its release folder, each builder archive from the builder release named for it, and all on the one host the downloader may ask', () => {
+  it('take the address of each file from the pins: Electron\'s from its release folder, and all on the one host the downloader may ask', () => {
     for (const entry of packagerFiles('x64')) {
       const url = new URL(entry.url);
       assert.equal(url.protocol, 'https:');
@@ -75,29 +74,26 @@ describe('the places', () => {
     assert.equal(zip.url, `${ELECTRON_RELEASE_URL}/${zip.file}`);
     assert.equal(zip.sha256, ELECTRON_CHECKSUMS[zip.file]);
     assert.equal(zip.dir, sha(Buffer.from(ELECTRON_RELEASE_URL)), 'the packager\'s cache folder is the SHA-256 of the release\'s folder address');
-    const fpm = packagerFiles('x64').at(-1);
-    assert.equal(fpm.url, `https://github.com/electron-userland/electron-builder-binaries/releases/download/fpm@2.1.4/${fpm.file}`);
-    assert.equal(fpm.dir, 'fpm@2.1.4');
     assert.deepEqual(PACKAGER_HOSTS, { allowed: ['github.com'], redirects: ['github.com', 'githubusercontent.com'] });
   });
 
   for (const hostArch of ['x64', 'arm64']) {
     it(`are the very files the build's pre-check asks for on an ${hostArch} machine, at the same places below the cache folders, with the same hashes`, async () => {
       const wanted = new Map();
-      // What the pre-check asks for, for every package or unpacked app this machine can make: an x64 machine makes the x64 and the arm64 app and package, an arm64 one only the unpacked arm64 app.
-      const targets = hostArch === 'x64' ? [['x64', false], ['x64', true], ['arm64', true]] : [['arm64', false]];
-      for (const [arch, full] of targets) {
-        const caches = await packagerCaches({ app: APP, target: 'linux', arch, hostArch });
+      // What the pre-check asks for, for every unpacked app this machine can make: an x64 machine makes the x64 and the arm64 app, an arm64 one only the arm64 app (a Linux build needs no builder archive).
+      const archs = hostArch === 'x64' ? ['x64', 'arm64'] : ['arm64'];
+      for (const arch of archs) {
+        const caches = await packagerCaches({ app: APP, target: 'linux', arch });
         wanted.set(`electron/${path.basename(path.dirname(caches.electron.file))}/${path.basename(caches.electron.file)}`, caches.electron.sha256);
-        if (full) for (const archive of caches.archives) wanted.set(`builder/${archive.release}/${archive.file}`, archive.sha256);
+        assert.deepEqual(caches.archives, [], 'the unpacked Linux app asks for no builder archive');
       }
-      const fetched = new Map(packagerFiles(hostArch).map((entry) => [`${entry.root}/${entry.dir}/${entry.file}`, entry.sha256]));
+      const fetched = new Map(packagerFiles(hostArch).map((entry) => [`electron/${entry.dir}/${entry.file}`, entry.sha256]));
       assert.deepEqual([...fetched].toSorted(), [...wanted].toSorted());
     });
   }
 
-  it('are the same list as the pins hold for each host architecture (a bump of a pin is one edit, in apps/desktop/packager-pins.mjs)', () => {
-    assert.deepEqual(packagerFiles('x64').filter((entry) => entry.root === 'builder').map((entry) => [entry.dir, entry.file, entry.sha256]), LINUX_ARCHIVES.x64.map((a) => [a.release, a.file, a.sha256]));
+  it('are the same list as the pins hold (a bump of a pin is one edit, in apps/desktop/packager-pins.mjs)', () => {
+    assert.deepEqual(packagerFiles('x64').map((entry) => [entry.file, entry.sha256]), [electronZipName('linux', 'x64'), electronZipName('linux', 'arm64')].map((file) => [file, ELECTRON_CHECKSUMS[file]]));
   });
 });
 

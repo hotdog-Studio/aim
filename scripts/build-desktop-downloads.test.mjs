@@ -10,7 +10,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { BUILDER_ARCHIVES, BUILD_NUMBER_VARIABLES, CONFIG_FILE, LINUX_ARCHIVES, buildDesktop, fetchAdvice, missingDownloads, packagerCaches, packagerEnv, parseArgs, redirectingVariables } from './build-desktop.mjs';
+import { BUILDER_ARCHIVES, BUILD_NUMBER_VARIABLES, CONFIG_FILE, buildDesktop, fetchAdvice, missingDownloads, packagerCaches, packagerEnv, parseArgs, redirectingVariables } from './build-desktop.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const APP = path.join(ROOT, 'apps', 'desktop');
@@ -296,7 +296,7 @@ describe('the environment of the packager step', () => {
     // The ones that decide a download, each handled by the script: the update check and the cache mode are set for the packager's step, the builder-binaries ones that move a
     // download are refused without --fetch (redirectingVariables), the cache folder and the local copies are what the check itself reads, the mirror family is read by the same code in
     // the same environment as the check (ELECTRON_MIRROR and the npm_config forms of mirror, customDir, customFilename, customVersion change the URL and so the cache folder).
-    for (const handled of ['NO_UPDATE_NOTIFIER', 'ELECTRON_DOWNLOAD_CACHE_MODE', 'ELECTRON_BUILDER_CACHE', 'ELECTRON_BUILDER_BINARIES_ALLOW_HTTP', 'ELECTRON_BUILDER_BINARIES_CUSTOM_DIR', 'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL', 'ELECTRON_BUILDER_BINARIES_MIRROR', 'ELECTRON_BUILDER_7ZIP_PATH', 'ELECTRON_BUILDER_NSIS_DIR', 'ELECTRON_BUILDER_NSIS_RESOURCES_DIR', 'ELECTRON_BUILDER_ICONS_TOOLSET_DIR', 'ELECTRON_GET_USE_PROXY', 'LOCALAPPDATA', 'XDG_CACHE_HOME', 'HTTPS_PROXY', 'https_proxy', 'CUSTOM_FPM_PATH', 'USE_SYSTEM_FPM', ...BUILD_NUMBER_VARIABLES]) assert.ok(names.has(handled), handled);
+    for (const handled of ['NO_UPDATE_NOTIFIER', 'ELECTRON_DOWNLOAD_CACHE_MODE', 'ELECTRON_BUILDER_CACHE', 'ELECTRON_BUILDER_BINARIES_ALLOW_HTTP', 'ELECTRON_BUILDER_BINARIES_CUSTOM_DIR', 'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL', 'ELECTRON_BUILDER_BINARIES_MIRROR', 'ELECTRON_BUILDER_7ZIP_PATH', 'ELECTRON_BUILDER_NSIS_DIR', 'ELECTRON_BUILDER_NSIS_RESOURCES_DIR', 'ELECTRON_BUILDER_ICONS_TOOLSET_DIR', 'ELECTRON_GET_USE_PROXY', 'LOCALAPPDATA', 'XDG_CACHE_HOME', 'HTTPS_PROXY', 'https_proxy', ...BUILD_NUMBER_VARIABLES]) assert.ok(names.has(handled), handled);
   });
 
   it('finds no electron-builder.env beside the configuration (the packager reads one from its folder at every start)', () => {
@@ -531,39 +531,19 @@ describe('the files and hashes it expects are the packager\'s and Electron\'s ow
   });
 });
 
-// ── The Linux package (Task 231) ─────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── The unpacked Linux app (Task 231) ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-describe('what a Linux build downloads: the files and hashes are the packager\'s own', () => {
+describe('what a Linux build downloads: Electron\'s zip alone', () => {
   const libDir = path.dirname(createRequire(createRequire(path.join(APP, 'package.json')).resolve('electron-builder/package.json')).resolve('app-builder-lib/package.json'));
   const source = (...parts) => readFileSync(path.join(libDir, 'out', ...parts), 'utf8');
 
-  it('lists, for each architecture of the host, the 7-Zip archive and fpm\'s, each with the hash the packager holds (toolsets/7zip.js and toolsets/linux.js)', () => {
-    assert.deepEqual(Object.keys(LINUX_ARCHIVES).toSorted(), ['arm64', 'x64']);
-    assert.deepEqual(LINUX_ARCHIVES.x64.map((a) => [a.release, a.file]), [['7zip@1.0.0', '7zip-linux-x64.tar.gz'], ['fpm@2.1.4', 'fpm-1.17.0-ruby-3.4.3-linux-amd64.7z']]);
-    assert.deepEqual(LINUX_ARCHIVES.arm64.map((a) => [a.release, a.file]), [['7zip@1.0.0', '7zip-linux-arm64.tar.gz'], ['fpm@2.1.4', 'fpm-1.17.0-ruby-3.4.3-linux-arm64v8.7z']]);
-    const sevenZip = source('toolsets', '7zip.js');
-    const linux = source('toolsets', 'linux.js');
-    for (const archive of Object.values(LINUX_ARCHIVES).flat()) {
-      const held = archive.label === 'fpm' ? linux : sevenZip;
-      assert.ok(held.includes(`"${archive.file}": "${archive.sha256}"`), `${archive.file}: ${archive.sha256}`);
+  it('lists no builder archive for any host architecture: the unpacked app needs neither 7-Zip nor fpm', async () => {
+    for (const arch of ['x64', 'arm64']) {
+      assert.deepEqual((await packagerCaches({ app: APP, target: 'linux', arch })).archives, [], `the ${arch} app`);
     }
-    assert.ok(linux.includes('getBinFromUrl)("fpm@2.1.4", filename, fpmChecksums[filename])'), 'fpm comes from release fpm@2.1.4');
-    assert.ok(source('toolsets', '7zip.js').includes('releaseName: `7zip@1.0.0`'), 'and the 7-Zip from 7zip@1.0.0');
   });
 
-  it('picks them by the HOST\'s architecture (process.arch), not by the package\'s: the packager reads no target for them', () => {
-    const linux = source('toolsets', 'linux.js');
-    assert.match(linux, /if \(process\.platform === "linux"\) \{\s+if \(process\.arch == "x64"\) \{\s+return "fpm-1\.17\.0-ruby-3\.4\.3-linux-amd64\.7z";\s+\}\s+else if \(process\.arch === "arm64"\) \{\s+return "fpm-1\.17\.0-ruby-3\.4\.3-linux-arm64v8\.7z";/);
-    assert.match(source('toolsets', '7zip.js'), /if \(arch === "arm64"\) \{\s+return "7zip-linux-arm64\.tar\.gz";\s+\}\s+if \(arch === "ia32"\) \{\s+return "7zip-linux-ia32\.tar\.gz";\s+\}\s+return "7zip-linux-x64\.tar\.gz";/);
-  });
-
-  it('keeps fpm where the packager keeps an archive: <cache>/<release>/<file> (the release is the last folder of its URL)', () => {
-    const binDownload = source('binDownload.js');
-    assert.ok(binDownload.includes('const releaseName = path.basename(overrideUrl);'));
-    assert.ok(binDownload.includes('url = `${baseUrl}${middleUrl}/${filenameWithExt}`;'));
-  });
-
-  it('removes from the packager every variable the packager numbers a build by, and the list is the packager\'s own: the first of these six that is set becomes the .deb\'s iteration', () => {
+  it('removes from the packager every variable the packager numbers a build by, and the list is the packager\'s own: the first of these six that is set becomes a Linux package\'s iteration', () => {
     const appInfo = source('appInfo.js');
     const chain = /const buildNumberEnvs = ([^;]+);/.exec(appInfo)?.[1] ?? '';
     const named = [...chain.matchAll(/process\.env\.([A-Z_]+)/g)].map((m) => m[1]);
@@ -578,18 +558,17 @@ describe('what a Linux build downloads: the files and hashes are the packager\'s
 });
 
 describe('where the packager looks for a Linux build', () => {
-  it('is Electron\'s zip for the TARGET (linux x64 or arm64) in @electron/get\'s cache, and the archives of the HOST\'s architecture', async () => {
-    const x64 = await packagerCaches({ app: APP, target: 'linux', arch: 'x64', hostArch: 'x64' });
+  it('is Electron\'s zip for the TARGET (linux x64 or arm64) in @electron/get\'s cache, and no archive', async () => {
+    const x64 = await packagerCaches({ app: APP, target: 'linux', arch: 'x64' });
     assert.equal(path.basename(x64.electron.file), 'electron-v45.3.4-linux-x64.zip');
     assert.equal(x64.electron.label, 'Electron 45.3.4 for Linux x64');
     assert.equal(x64.electron.sha256, config.ELECTRON_CHECKSUMS['electron-v45.3.4-linux-x64.zip']);
-    assert.deepEqual(x64.archives, LINUX_ARCHIVES.x64);
-    const arm64 = await packagerCaches({ app: APP, target: 'linux', arch: 'arm64', hostArch: 'x64' });
+    assert.deepEqual(x64.archives, []);
+    const arm64 = await packagerCaches({ app: APP, target: 'linux', arch: 'arm64' });
     assert.equal(path.basename(arm64.electron.file), 'electron-v45.3.4-linux-arm64.zip');
     assert.equal(arm64.electron.sha256, config.ELECTRON_CHECKSUMS['electron-v45.3.4-linux-arm64.zip']);
-    assert.deepEqual(arm64.archives, LINUX_ARCHIVES.x64, 'a package for arm64 made on x64 uses the x64 host\'s fpm');
+    assert.deepEqual(arm64.archives, []);
     assert.equal(path.dirname(arm64.electron.file), path.dirname(x64.electron.file), 'one download folder for every file of the release');
-    assert.deepEqual((await packagerCaches({ app: APP, target: 'linux', arch: 'arm64', hostArch: 'arm64' })).archives, LINUX_ARCHIVES.arm64);
     assert.equal(x64.builderCacheDir, (await packagerCaches({ app: APP })).builderCacheDir);
   });
 
@@ -600,73 +579,43 @@ describe('where the packager looks for a Linux build', () => {
   });
 });
 
-describe('the check of the packager\'s caches for a .deb', () => {
-  const x64 = LINUX_ARCHIVES.x64.map((a) => ({ ...a, sha256: sha(`content of ${a.file}`) }));
+describe('the check of the packager\'s cache for the unpacked Linux app', () => {
   const electronLinux = { label: 'Electron 45.3.4 for Linux x64', sha256: sha('electron zip') };
-  /** A cache that has Electron's Linux zip and both archives of the host. */
+  /** A cache that has Electron's Linux zip and nothing else. */
   function fillLinux() {
     const electronFile = path.join(dir, 'electron-cache', 'abc123', 'electron-v45.3.4-linux-x64.zip');
-    const builderCacheDir = path.join(dir, 'builder-cache');
     put(electronFile, 'electron zip');
-    for (const a of x64) put(path.join(builderCacheDir, a.release, a.file), `content of ${a.file}`);
-    return { electron: { ...electronLinux, file: electronFile }, builderCacheDir, archives: x64 };
+    return { electron: { ...electronLinux, file: electronFile }, builderCacheDir: path.join(dir, 'builder-cache'), archives: [] };
   }
 
-  it('finds nothing missing when Electron\'s zip, 7-Zip and fpm are there, and wants Electron\'s zip alone for --dir', async () => {
+  it('finds nothing missing when Electron\'s zip is there, for the full set and for --dir alike (no archive is asked for)', async () => {
     const caches = fillLinux();
-    assert.deepEqual(await missingDownloads({ ...caches, full: true, env: {}, fpm: true }), []);
-    for (const a of x64) rmSync(path.join(caches.builderCacheDir, a.release), { recursive: true });
-    assert.deepEqual(await missingDownloads({ ...caches, full: false, env: {}, fpm: true }), []);
-    const missing = await missingDownloads({ ...caches, full: true, env: {}, fpm: true });
-    assert.deepEqual(missing.map((m) => [m.label, m.file]), x64.map((a) => [a.label, path.join(caches.builderCacheDir, a.release, a.file)]));
+    assert.deepEqual(await missingDownloads({ ...caches, full: true, env: {} }), []);
+    assert.deepEqual(await missingDownloads({ ...caches, full: false, env: {} }), []);
   });
 
-  it('names fpm at <cache>/fpm@2.1.4/<file> when it alone is missing, and a file that is there but is not the one expected', async () => {
+  it('names Electron\'s zip when it is missing, and when it is there but is not the one expected', async () => {
     const caches = fillLinux();
-    const fpm = x64.find((a) => a.label === 'fpm');
-    rmSync(path.join(caches.builderCacheDir, fpm.release, fpm.file));
-    let missing = await missingDownloads({ ...caches, full: true, env: {}, fpm: true });
-    assert.deepEqual(missing.map((m) => [m.label, m.file, m.why]), [['fpm', path.join(caches.builderCacheDir, 'fpm@2.1.4', fpm.file), 'is not there']]);
-    writeFileSync(path.join(caches.builderCacheDir, fpm.release, fpm.file), 'a truncated download');
-    missing = await missingDownloads({ ...caches, full: true, env: {}, fpm: true });
-    assert.match(missing[0].why, /is not the file expected \(its SHA-256 differs\)/);
+    writeFileSync(caches.electron.file, 'a truncated download');
+    const wrong = await missingDownloads({ ...caches, full: false, env: {} });
+    assert.match(wrong[0].why, /is not the file expected \(its SHA-256 differs\)/);
+    rmSync(caches.electron.file);
+    const gone = await missingDownloads({ ...caches, full: false, env: {} });
+    assert.deepEqual(gone.map((m) => [m.label, m.file, m.why]), [[electronLinux.label, caches.electron.file, 'is not there']]);
   });
 
-  it('stops a package build, as the redirect variables do, when a variable replaces fpm: CUSTOM_FPM_PATH (not blank) or USE_SYSTEM_FPM=true; the message says to unset it or use --fetch', async () => {
+  it('stops, as for Windows, on a variable that sends the packager\'s programs elsewhere (the message says to unset it or use --fetch), and no longer on the variables that replaced fpm', async () => {
     const caches = fillLinux();
-    for (const env of [{ CUSTOM_FPM_PATH: '/opt/fpm/fpm' }, { USE_SYSTEM_FPM: 'true' }]) {
-      const missing = await missingDownloads({ ...caches, full: true, env, fpm: true });
-      assert.equal(missing.length, 1, JSON.stringify(env));
-      assert.equal(missing[0].kind, 'unjudged');
-      assert.match(missing[0].why, new RegExp(`${Object.keys(env)[0]} is set: .*cannot say what it would fetch; unset it, or use --fetch`));
-      assert.doesNotMatch(fetchAdvice(missing, { dirOnly: false, target: 'linux', arch: 'x64' }), /Fetch what is missing/);
-    }
-    for (const env of [{ CUSTOM_FPM_PATH: '' }, { CUSTOM_FPM_PATH: '   ' }, { USE_SYSTEM_FPM: 'false' }, { USE_SYSTEM_FPM: '1' }, { USE_SYSTEM_FPM: 'TRUE' }]) {
-      assert.deepEqual(await missingDownloads({ ...caches, full: true, env, fpm: true }), [], `${JSON.stringify(env)} the packager reads as not set`);
-    }
-  });
-
-  it('does not stop --dir for a variable that replaces fpm (no fpm runs), nor a Windows build (the variables are the Linux package\'s)', async () => {
-    const caches = fillLinux();
-    assert.deepEqual(await missingDownloads({ ...caches, full: false, env: { CUSTOM_FPM_PATH: '/x', USE_SYSTEM_FPM: 'true' }, fpm: true }), []);
-    assert.deepEqual(redirectingVariables({ CUSTOM_FPM_PATH: '/x', USE_SYSTEM_FPM: 'true' }), []);
-    assert.deepEqual(redirectingVariables({ CUSTOM_FPM_PATH: '/x', USE_SYSTEM_FPM: 'true' }, { fpm: true }), ['CUSTOM_FPM_PATH', 'USE_SYSTEM_FPM']);
-  });
-
-  it('still stops on the redirect variables for a Linux build, and honours the 7-Zip local copy the Windows build honours', async () => {
-    const caches = fillLinux();
-    const missing = await missingDownloads({ ...caches, full: true, env: { ELECTRON_BUILDER_BINARIES_CUSTOM_DIR: 'x' }, fpm: true });
+    const missing = await missingDownloads({ ...caches, full: false, env: { ELECTRON_BUILDER_BINARIES_CUSTOM_DIR: 'x' } });
     assert.equal(missing[0].kind, 'unjudged');
-    const sevenZip = x64.find((a) => a.label === '7-Zip');
-    rmSync(path.join(caches.builderCacheDir, sevenZip.release), { recursive: true });
-    const local = path.join(dir, 'local-7za');
-    writeFileSync(local, 'x');
-    assert.deepEqual(await missingDownloads({ ...caches, full: true, env: { ELECTRON_BUILDER_7ZIP_PATH: local }, fpm: true }), []);
+    assert.match(missing[0].why, /ELECTRON_BUILDER_BINARIES_CUSTOM_DIR is set: .*cannot say what it would fetch; unset it, or use --fetch/);
+    assert.deepEqual(await missingDownloads({ ...caches, full: true, env: { CUSTOM_FPM_PATH: '/x', USE_SYSTEM_FPM: 'true' } }), [], 'no fpm runs: nothing to replace');
+    assert.deepEqual(redirectingVariables({ CUSTOM_FPM_PATH: '/x', USE_SYSTEM_FPM: 'true' }), []);
   });
 
   it('puts the target and the architecture into the command that fetches, and --from as it was given', () => {
-    const missing = [{ label: 'fpm', file: '/c/fpm.7z', why: 'is not there' }];
-    assert.match(fetchAdvice(missing, { dirOnly: false, target: 'linux', arch: 'x64' }), /with: corepack pnpm build:desktop --target=linux --arch=x64 --fetch \(/);
+    const missing = [{ label: 'Electron 45.3.4 for Linux x64', file: '/c/electron.zip', why: 'is not there' }];
+    assert.match(fetchAdvice(missing, { dirOnly: true, target: 'linux', arch: 'x64' }), /with: corepack pnpm build:desktop --target=linux --arch=x64 --dir --fetch \(/);
     assert.match(fetchAdvice(missing, { dirOnly: true, target: 'linux', arch: 'arm64', from: '/srv/aim-arm64' }), /with: corepack pnpm build:desktop --target=linux --arch=arm64 --dir --from=\/srv\/aim-arm64 --fetch \(/);
     assert.match(fetchAdvice(missing, { dirOnly: false }), /with: corepack pnpm build:desktop --fetch \(/, 'the Windows command is as it was');
   });
