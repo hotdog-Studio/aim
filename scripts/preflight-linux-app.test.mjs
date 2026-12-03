@@ -41,8 +41,8 @@ function fakeDocker(overrides = {}) {
       [() => joined.includes('memory.peak'), () => ok(PEAKS_OUTPUT), 'peaks'],
       [() => joined.includes('tar -xf -'), () => ok(), 'tree'],
       [() => joined.includes('build:desktop'), () => ok('build-desktop: done'), 'build'],
-      [() => args.includes('-cf') && joined.includes('/tmp/aim-linux-app.tar'), () => ok(), 'pack'],
-      [() => args.includes('sha256sum'), () => ok(`${HASH}  /tmp/aim-linux-app.tar\n`), 'checksum'],
+      [() => args.includes('-cf') && joined.includes('/home/node/aim-linux-app.tar'), () => ok(), 'pack'],
+      [() => args.includes('sha256sum'), () => ok(`${HASH}  /home/node/aim-linux-app.tar\n`), 'checksum'],
       [() => args.includes('cat') && options.stdoutFile !== undefined, () => ok(), 'copy-out'],
     ];
     const [, respond, kind] = rules.find(([matches]) => matches()) ?? [undefined, () => ({ code: 99, output: `no answer for ${joined}`, timedOut: false, sourceCode: 0 }), 'unknown'];
@@ -216,7 +216,7 @@ describe('the stage, when everything holds', () => {
     assert.deepEqual(tree.args, ['exec', '-i', BUILD, 'sh', '-c', 'cd /w && tar -xf -']);
     const out = docker.calls.find((call) => call.kind === 'copy-out');
     assert.equal(out.options.stdoutFile, TEMP_TAR);
-    assert.deepEqual(out.args, ['exec', BUILD, 'cat', '/tmp/aim-linux-app.tar']);
+    assert.deepEqual(out.args, ['exec', BUILD, 'cat', '/home/node/aim-linux-app.tar']);
     // (`docker rm -f -v` has a -v of its own: it removes the container's anonymous volumes.)
     // (the smoke container's own options are pinned exactly in a test of their own: it is the one container with a network option, `none`)
     for (const call of docker.calls.filter((c) => c.kind !== 'remove' && c.kind !== 'smoke-run')) for (const flag of ['-v', '--volume', '--mount', '--privileged', '--device', '--pid', '--network', '--net']) assert.ok(!call.args.includes(flag), `${flag} in ${call.args.join(' ')}`);
@@ -238,8 +238,8 @@ describe('the stage, when everything holds', () => {
   it('packs the unpacked app (the folder linux-unpacked of the build) as a tar in the build container and reads its checksum there, each by the right arguments', async () => {
     const docker = fakeDocker();
     await run(docker);
-    assert.deepEqual(docker.calls.find((c) => c.kind === 'pack').args, ['exec', '-w', '/w', BUILD, 'tar', '-cf', '/tmp/aim-linux-app.tar', '-C', 'dist/desktop/linux-unpacked', '.']);
-    assert.deepEqual(docker.calls.find((c) => c.kind === 'checksum').args, ['exec', BUILD, 'sha256sum', '/tmp/aim-linux-app.tar']);
+    assert.deepEqual(docker.calls.find((c) => c.kind === 'pack').args, ['exec', '-w', '/w', BUILD, 'tar', '-cf', '/home/node/aim-linux-app.tar', '-C', 'dist/desktop/linux-unpacked', '.']);
+    assert.deepEqual(docker.calls.find((c) => c.kind === 'checksum').args, ['exec', BUILD, 'sha256sum', '/home/node/aim-linux-app.tar']);
   });
 
   it('bounds every command: the build and the smoke by the table, the tree and the copies by ten minutes, the quick ones by two', async () => {

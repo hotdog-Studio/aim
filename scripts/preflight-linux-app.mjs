@@ -38,9 +38,9 @@ export const LIMITS = { build: 30 * 60, tree: 10 * 60, copy: 10 * 60, smoke: 20 
 /** Where the build container keeps the fetched tools (the lane image's own architecture), and where the app is built. */
 const TOOLS_FOLDER = '/opt/aim-tools/linux-x64';
 const WORKSPACE = '/w';
-/** The unpacked app in the build container (below the workspace), and the tar the stage makes of it. */
+/** The unpacked app in the build container (below the workspace), and the tar the stage makes of it (in the build user's home: not a folder every user may write). */
 const UNPACKED = 'dist/desktop/linux-unpacked';
-const BUILT_TAR = '/tmp/aim-linux-app.tar';
+const BUILT_TAR = '/home/node/aim-linux-app.tar';
 
 /** The seccomp profile of the smoke container, the repository's own file, as the checkout that runs the stage has it (the docker client reads it, so on Jenkins it is the agent's path). */
 export const PROFILE = path.join(ROOT, 'scripts', 'seccomp-userns-test-container.json');
@@ -145,7 +145,7 @@ export async function runLinuxAppStage({ exec, ensureImage, tree, profile = PROF
     const tag = await ensureImage();
     const { value: arch, took: checked } = await timed(() => docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true }));
     if (arch.output.trim() !== 'amd64') {
-      skipStage(say, arch.output.trim());
+      skipStage(say, arch.output.trim() || undefined);
       return { ok: true, skipped: true, lines: printed };
     }
     say(`preflight:linux-app: the lane image ${tag} is for amd64 (took ${checked})`);
@@ -226,8 +226,7 @@ export async function runSmokeAlone({ exec, ensureImage, tree, profile = PROFILE
 }
 
 /** The two lines of a stage that ran nothing because the lane image is not for x64. */
-function skipStage(say, architecture) {
-  const named = architecture || 'of an unknown architecture';
+function skipStage(say, named = 'of an unknown architecture') {
   say(`preflight:linux-app: not run: the lane image is ${named}, and this stage builds the x64 app (the unpacked arm64 app is built on the arm64 machine, and started there with --app)`);
   say(`preflight:linux-app SKIPPED (the lane image is ${named}, not amd64: nothing was built or started)`);
 }
