@@ -76,7 +76,7 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
     { kind: 'source', typeId: 'volumes', tools: [HELPER_TOOL], windowsOnly: true },
     // On a Linux desktop the card reader of the same type lists the volumes the desktop mounted through lsblk (Task 235).
     { kind: 'source', typeId: 'volumes', tools: ['lsblk'], windows: false, desktopOnly: true },
-    // ... and mounts a card nobody mounted, and ejects one, through the desktop's disk service (Task 236; the `.deb` depends on udisks2).
+    // ... and mounts a card nobody mounted, and ejects one, through the desktop's disk service (Task 236; the distribution's udisks2 runs it).
     { kind: 'source', typeId: 'volumes', tools: ['udisksctl'], windows: false, desktopOnly: true },
     { kind: 'source', typeId: 'wpd', tools: [HELPER_TOOL], windowsOnly: true },
   ],
