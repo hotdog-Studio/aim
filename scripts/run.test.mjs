@@ -78,8 +78,9 @@ describe('run.mjs runSync() timeout (Task 197: a tool that never exits must not 
 describe('resolveCommand', () => {
   it('starts a program directly, and a Windows .cmd shim through cmd.exe with an argument array', () => {
     assert.deepEqual(resolveCommand(['corepack', 'pnpm', 'preflight'], 'linux'), { file: 'corepack', args: ['pnpm', 'preflight'] });
-    assert.deepEqual(resolveCommand(['corepack', 'pnpm', 'preflight'], 'win32', { ComSpec: 'C:\sys\cmd.exe' }), {
-      file: 'C:\sys\cmd.exe',
+    const comSpec = String.raw`C:\sys\cmd.exe`;
+    assert.deepEqual(resolveCommand(['corepack', 'pnpm', 'preflight'], 'win32', { ComSpec: comSpec }), {
+      file: comSpec,
       args: ['/d', '/s', '/c', 'corepack', 'pnpm', 'preflight'],
     });
     assert.deepEqual(resolveCommand([process.execPath, 'x.mjs'], 'win32'), { file: process.execPath, args: ['x.mjs'] });
