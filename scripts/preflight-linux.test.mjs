@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { LIMITS } from './preflight-deb.mjs';
 import { finishLinux } from './preflight-linux.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -99,13 +98,5 @@ describe('what the script wires', () => {
     assert.match(deb, /label: env\.AIM_GATE_LABEL/, 'and to the package stage\'s containers (stageInputs reads it from the environment it is given: the process\'s)');
     assert.match(deb, /stageInputs\(\{ runSync, argv: process\.argv\.slice\(2\), env: process\.env \}\)/);
     assert.match(deb, /\.\.\.labelArgs\(label\)/);
-  });
-
-  it('gives the Linux half the room for all four: 155 minutes by default (75 before the package stage: 45 for the container\'s own steps and 30 for the lane), plus the first bounds of the package stage: 30 minutes for the build, 15 for each install, and 20 for the app smoke', () => {
-    const gate = readFileSync(path.join(ROOT, 'scripts', 'sdd', 'gate.mjs'), 'utf8');
-    assert.match(gate, /linux: limit\('linux', 155\)/);
-    assert.match(gate, /defaults: prepare 15, linux 155, preflight 60 minutes/);
-    assert.equal(75 + 30 + 15 + 15 + 20, 155);
-    assert.equal(LIMITS.smoke / 60, 20, 'the smoke\'s own bound is the 20 that the gate adds');
   });
 });

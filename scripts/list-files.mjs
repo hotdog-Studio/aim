@@ -1,4 +1,4 @@
-// list-files.mjs — the files of a checkout, as the repo's check scripts (check-rulings, check-state-fetches) read them.
+// list-files.mjs — the files of a checkout, as the repo's check script (check-state-fetches) reads them.
 //
 // In a git checkout (a `.git` at the root) it is `git ls-files`: exactly the tracked files. Anywhere else, such as the `git archive` tree
 // `preflight:linux` runs `test:scripts` in, or a release tarball, it walks the directory and leaves out what .gitignore keeps out of a

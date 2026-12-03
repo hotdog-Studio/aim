@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer';
 import { spawn, spawnSync } from 'node:child_process';
 import console from 'node:console';
 import { closeSync, openSync } from 'node:fs';
+import process from 'node:process';
 
 /**
  * `run` and `exitCode` for commands started in `cwd` with `baseEnv`. `run` resolves with the
@@ -44,4 +45,17 @@ export function runner(cwd, baseEnv, { spawn: spawnChild = spawn, spawnSync: spa
   }
   const exitCode = async (command, args, options) => (await run(command, args, options)).code;
   return { run, exitCode, start, runSync };
+}
+
+/** Commands that are `.cmd` shims on Windows, which Node will not start without cmd.exe. */
+const WINDOWS_SHIMS = new Set(['corepack', 'pnpm', 'npm', 'npx']);
+
+/**
+ * `{ file, args }` for an argv array, with no shell string anywhere: on Windows a shim such as `corepack` goes through `cmd /d /s /c`,
+ * so its arguments must hold no spaces or cmd metacharacters (ours are fixed script names and flags). Everything else starts directly.
+ */
+export function resolveCommand(argv, platform = process.platform, env = process.env) {
+  const [first, ...rest] = argv;
+  if (platform === 'win32' && WINDOWS_SHIMS.has(first)) return { file: env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', first, ...rest] };
+  return { file: first, args: rest };
 }

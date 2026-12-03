@@ -8,6 +8,9 @@
 .git
 .claude
 .superpowers
+# The sprint workflow's records and tools are kept outside git
+docs/superpowers
+scripts/sdd
 .scannerwork
 results
 e2e

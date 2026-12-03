@@ -1,4 +1,4 @@
-// git.mjs — one place that runs `git` for the repo's own scripts (check-rulings, check-state-fetches, scripts/sdd/*).
+// git.mjs — one place that runs `git` for the repo's own scripts (check-state-fetches).
 import { execFileSync } from 'node:child_process';
 
 /** Runs `git <args>` in `cwd` and returns stdout; a non-zero exit throws with git's stderr. */

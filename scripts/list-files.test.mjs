@@ -1,5 +1,5 @@
 // Tests for scripts/list-files.mjs: the checkout's files from git when there is a `.git`, from a directory walk when there is not (the
-// `git archive` tree `preflight:linux` runs test:scripts in), and that the two check scripts run in such a tree.
+// `git archive` tree `preflight:linux` runs test:scripts in), and that the check script runs in such a tree.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -71,7 +71,7 @@ describe('a git archive tree (no .git), as preflight:linux has it', { skip: !exi
     assert.equal(out.status, 0, out.stderr);
   }
 
-  it('lists the files git tracks, and both check scripts pass in it', { timeout: 120_000 }, () => {
+  it('lists the files git tracks, and the check script passes in it', { timeout: 120_000 }, () => {
     mkdirSync(extracted);
     checkoutHead();
     assert.equal(existsSync(path.join(extracted, '.git')), false);
@@ -82,9 +82,9 @@ describe('a git archive tree (no .git), as preflight:linux has it', { skip: !exi
       .split('\0')
       .filter((f) => f !== '' && !f.startsWith('test/fixtures/') && !f.startsWith('.claude/') && !f.startsWith('.superpowers/'));
     assert.deepEqual(tracked.filter((f) => !walked.has(f)), []);
-    assert.ok(walked.has('scripts/check-rulings.mjs'));
+    assert.ok(walked.has('scripts/check-state-fetches.mjs'));
 
-    for (const script of ['check-rulings.mjs', 'check-state-fetches.mjs']) {
+    for (const script of ['check-state-fetches.mjs']) {
       const r = spawnSync(process.execPath, [path.join(extracted, 'scripts', script)], { cwd: extracted, encoding: 'utf8' });
       assert.equal(r.status, 0, `${script} in the archive tree: ${r.stdout}${r.stderr}`);
     }

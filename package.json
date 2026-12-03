@@ -21,7 +21,7 @@
     "test:ci": "vitest run --coverage",
     "test:ci:lane": "vitest run --maxWorkers=2",
     "test:coverage": "vitest run --project web --coverage --coverage.include=src/server/** --coverage.reportsDirectory=coverage/server",
-    "test:scripts": "node --test scripts/*.test.mjs scripts/sdd/*.test.mjs",
+    "test:scripts": "node --test scripts/*.test.mjs",
     "lint": "node --max-old-space-size=4096 node_modules/eslint/bin/eslint.js .",
     "format": "prettier --write",
     "lint:report": "node --max-old-space-size=4096 node_modules/eslint/bin/eslint.js . -f json -o results/eslint/eslint-report.json",

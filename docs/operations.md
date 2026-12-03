@@ -3239,8 +3239,7 @@ on; the sections it links to hold the detail: [Pro cameras](#pro-cameras-sidecar
 
 The pro-media features above have not been checked against the devices themselves yet. There are three checks, for the
 owner to run. The results are written in one place only, the table under "Hardware-check results" in Task 101 of the
-implementation plan (`docs/superpowers/plans/2026-10-25-aim-implementation-plan.md`); this section says how to run each
-check and what the device row should read.
+implementation plan, which is kept outside the repository; this section says how to run each check and what the device row should read.
 
 - **A Thunderbolt or PCIe CFexpress reader.** Plug in the reader with a card. On the host run
   `lsblk -o NAME,TRAN,HOTPLUG,RM`, then look at the dashboard. The card should appear, which it does when the reader's

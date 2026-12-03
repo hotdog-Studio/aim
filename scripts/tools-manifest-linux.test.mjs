@@ -192,7 +192,7 @@ describe('the Linux archive kinds of the tools manifest', () => {
   });
 });
 
-describe('the Linux entries of the real manifest (every value read from the finding, docs/superpowers/specs/2026-11-17-desktop-tools-finding.md)', () => {
+describe('the Linux entries of the real manifest (every value read from the desktop tools finding)', () => {
   const real = loadManifest();
   const KEYS = ['linux-x64', 'linux-arm64'];
   const tools = (key) => real.platforms[key].tools;

@@ -127,7 +127,7 @@ export class ReportFilter {
 export function runContainer({ start, tag, tree, name, suites = LANE_SUITES, gateLabel, write = (text) => process.stdout.write(text) }) {
   return new Promise((resolve) => {
     const archive = start('git', ['archive', '--format=tar', tree], { stdio: ['ignore', 'pipe', 'inherit'] });
-    // scripts/sdd/gate.mjs labels what a gate starts (AIM_GATE_LABEL) so that it can remove the container of a gate it stops or times out.
+    // The sprint gate labels what a gate starts (AIM_GATE_LABEL) so that it can remove the container of a gate it stops or times out.
     const label = gateLabel === undefined || gateLabel === '' ? [] : ['--label', `aim-gate=${gateLabel}`];
     const docker = start('docker', ['run', '--rm', '-i', '--name', name, ...label, '--user', 'node', tag, 'sh', '-c', inContainer(suites)], {
       stdio: ['pipe', 'pipe', 'inherit'],

@@ -551,11 +551,6 @@ describe('what a Linux build downloads: the files and hashes are the packager\'s
     assert.ok(source('toolsets', '7zip.js').includes('releaseName: `7zip@1.0.0`'), 'and the 7-Zip from 7zip@1.0.0');
   });
 
-  it('are the finding\'s hashes (§8.2)', () => {
-    const finding = readFileSync(path.join(ROOT, 'docs', 'superpowers', 'specs', '2026-11-17-desktop-tools-finding.md'), 'utf8');
-    for (const archive of Object.values(LINUX_ARCHIVES).flat()) assert.ok(finding.includes(archive.sha256), archive.file);
-  });
-
   it('picks them by the HOST\'s architecture (process.arch), not by the package\'s: the packager reads no target for them', () => {
     const linux = source('toolsets', 'linux.js');
     assert.match(linux, /if \(process\.platform === "linux"\) \{\s+if \(process\.arch == "x64"\) \{\s+return "fpm-1\.17\.0-ruby-3\.4\.3-linux-amd64\.7z";\s+\}\s+else if \(process\.arch === "arm64"\) \{\s+return "fpm-1\.17\.0-ruby-3\.4\.3-linux-arm64v8\.7z";/);

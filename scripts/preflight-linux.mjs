@@ -90,7 +90,7 @@ function main() {
   ].join(' && ');
 
   const archive = start('git', ['archive', '--format=tar', 'HEAD'], { stdio: ['ignore', 'pipe', 'inherit'] });
-  // scripts/sdd/gate.mjs sets AIM_GATE_LABEL so it can remove this container when it stops or times out a gate.
+  // the sprint gate sets AIM_GATE_LABEL so it can remove this container when it stops or times out a gate.
   const gateLabel = process.env.AIM_GATE_LABEL ? ['--label', `aim-gate=${process.env.AIM_GATE_LABEL}`] : [];
   const docker = start('docker', ['run', '--rm', '-i', ...gateLabel, image, 'sh', '-c', inContainer], {
     stdio: ['pipe', 'inherit', 'inherit'],

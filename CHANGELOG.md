@@ -283,9 +283,7 @@ Sprint 17, hardening from a full review of the project. The tags are `v1.17.0`, 
 - A fake camera joins the push end-to-end stack, with camera and phone journeys, and a first-destination journey through the Settings UI.
 - `corepack pnpm lint` carries the SonarQube rules that kept failing the quality gate (complexity, nested conditionals and templates, mutating sorts,
   bare command names, a test with no assertion, backtracking regular expressions) as errors.
-- `corepack pnpm test:scripts` checks that every ruling number cited in code resolves to the rulings register, and that no component test counts
-  `/api/state` requests without holding them.
-- The sprint controller's tools are committed under `scripts/sdd/`.
+- `corepack pnpm test:scripts` checks that no component test counts `/api/state` requests without holding them.
 - An API reference for the web app's HTTP API: [`docs/api.md`](docs/api.md), and OpenAPI 3.1 documents for it ([`docs/openapi.yaml`](docs/openapi.yaml)) and for
   the worker's loopback API ([`docs/openapi-worker.yaml`](docs/openapi-worker.yaml)). Tests keep them true: every route is in the document and the
   other way round, and a request body that has a zod schema is generated from it.

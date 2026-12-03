@@ -47,7 +47,7 @@ corepack pnpm test                                              # everything, on
 corepack pnpm exec vitest run --project worker                  # one project: core, worker, web or desktop
 corepack pnpm exec vitest run apps/worker/src/lsblk.test.ts     # one file
 corepack pnpm exec vitest --project core                        # watch mode
-corepack pnpm test:scripts                                      # the scripts' node:test suites, check-rulings and the state-fetch check among them
+corepack pnpm test:scripts                                      # the scripts' node:test suites, the state-fetch check among them
 corepack pnpm format <files>                                    # Prettier on the files you name
 ```
 
@@ -139,23 +139,12 @@ The Sonar analyzer's Node.js heap is set the same way, in `sonar-project.propert
 `CI=true` (Jenkins sets it) typescript-eslint takes the process for a single command-line run and builds its programs from the files on disk, so a
 sample linted at the path of an existing file reports that file's own text, not the sample. `corepack pnpm lint` itself is such a run and keeps the inference.
 
-`corepack pnpm test:scripts` also runs two checks over the tracked sources:
+`corepack pnpm test:scripts` also runs a check over the tracked sources:
 
-- `scripts/check-rulings.mjs` fails on an `R<n>` cited in code, tests, scripts, pipeline or container files that has no entry in
-  the [rulings register](superpowers/plans/rulings-register.md), or whose entry is SUPERSEDED or LOST, unless the same line cites
-  the replacement the entry names. An entry that is RETIRED or UNUSED passes; `node scripts/check-rulings.mjs --list` prints those
-  citations. Canon's "EOS R5", a quoted `'R5'` camera string and Hugin's `R0` are not rulings. Docs are not read. Code cites a
-  deferred item or a sprint task by its task or decision (`Task 127b`, `D41`, `O10`), not by a bare ledger number: a convention,
-  not a check.
 - `scripts/check-state-fetches.mjs` fails on a component spec that counts the page's `/api/state` requests (it intercepts
   `/api/state` under an alias and reads `cy.get('@alias.all')`) without calling `holdStateFetches()` (R743). The check is per file.
 
-Both list files with `git ls-files`, or walk the folder where there is no `.git` (the archive tree of `preflight:linux`).
-
-`scripts/sdd/` holds the sprint controller's tools: the gate, review packages, worktree preparation and the Sonar and Jenkins
-readers. The gate runs `preflight:linux` first and `preflight` after it, takes a lock, labels its Docker container, gives each
-stage a time-out (15, 75 and 60 minutes: the Linux half is the container's own steps and then the Docker lane, two passes) and kills a stage's whole process tree when it runs over; `node scripts/sdd/gate.mjs
---stop` ends the stage, the container and the lock. [scripts/sdd/README.md](../scripts/sdd/README.md) is the reference.
+It lists files with `git ls-files`, or walks the folder where there is no `.git` (the archive tree of `preflight:linux`).
 
 ### Coverage
 
@@ -1545,7 +1534,7 @@ up -d` would start the production `docker-compose.yml` under the showcase's proj
 | `AIM_LOOP_CONTAINER` | the loop suite | Set by `preflight:loop` inside its container; the suite runs only there |
 | `AIM_LOOP_LOCK_DIR`, `AIM_LOOP_LOCK_WAIT_S` | `scripts/with-loop-lock.sh` | The folder of the lock file and the wait for it in seconds (default 1200). For the script's own tests. |
 | `PREFLIGHT_IMAGE` | `preflight:linux` | The image to run in; `node:24-bookworm-slim` by default. `preflight:lane` always uses its own image. |
-| `AIM_GATE_LABEL` | `preflight:linux` | Set by `scripts/sdd/gate.mjs`: the container gets the label `aim-gate=<value>` so the gate can remove it |
+| `AIM_GATE_LABEL` | `preflight:linux` | Set by the sprint gate: the container gets the label `aim-gate=<value>` so the gate can remove it |
 | `GPHOTO2_FIXTURE_DIR`, `GPHOTO2_STATE_FILE`, `GPHOTO2_BUSY`, `GPHOTO2_MODEL`, `GPHOTO2_MAKER`, `GPHOTO2_LISTED`, `GPHOTO2_PORT`, `GPHOTO2_SERIAL`, `GPHOTO2_DELAY` | the fake `gphoto2` | The camera's storage folder and, for the e2e stack, the state file that switches it at run time; the others set its identity, a busy state and a per-file delay (the fake's header describes each) |
 
 The variables the app itself reads, `AIM_TEST_HOOKS` and `AIM_FAKE_DEVICES` among them, are in the

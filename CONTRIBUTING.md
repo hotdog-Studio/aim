@@ -58,7 +58,7 @@ this is the part a contributor needs.
 | Layer or lane | Command | Needs | What it proves |
 | --- | --- | --- | --- |
 | Unit and integration (Vitest) | `corepack pnpm test` | Node | Pure logic, the importer, exporters, the worker's HTTP API and the web's route handlers, against a real SQLite file and fixture cards |
-| The scripts | `corepack pnpm test:scripts` | Node | The repo's own tooling: the supervisor, the release rules, the ruling-number check, the licence notices, the lint-rule samples |
+| The scripts | `corepack pnpm test:scripts` | Node | The repo's own tooling: the supervisor, the release rules, the licence notices, the lint-rule samples |
 | Component (Cypress) | `corepack pnpm cypress:component` | The Cypress binary | Each client component, with intercepted requests and a fake event stream, and the accessibility contrast checks |
 | End to end (Cypress on the image) | `corepack pnpm preflight:image` | Docker | The built image with fake devices: first run, imports, re-inserts, uploads, a fake camera, phone width, axe |
 | Real-tool lane | `corepack pnpm preflight:lane` | Docker | The suites that need rclone, restic, ffmpeg, Hugin, dnglab and the rest, in a cached image |
@@ -156,10 +156,8 @@ a nested conditional or template literal, a mutating `.sort()` or `.reverse()` o
 command name in a process call, an `await` in a loop (a same-line `// NOSONAR` with the reason when the sequence is intended), a test with no
 direct `expect`. The list is in [docs/testing.md](docs/testing.md#lint-and-the-checks-in-testscripts).
 
-**Rulings.** The design choices made along the way are numbered `R<n>` in
-[docs/superpowers/plans/rulings-register.md](docs/superpowers/plans/rulings-register.md). A code comment may cite one. A citation to a number the
-register does not hold, or holds as superseded, fails `corepack pnpm test:scripts`, so cite a ruling only when you have read its entry. A choice of
-your own does not need a number; say it in the pull request.
+**Rulings.** Some design choices made along the way are cited in code comments as `R<n>`. The register that numbers them is kept outside the
+repository, so no check reads those citations. A choice of your own does not need a number; say it in the pull request.
 
 ### What the code must keep true
 

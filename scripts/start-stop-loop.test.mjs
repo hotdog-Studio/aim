@@ -1,4 +1,4 @@
-// The design's "to verify" for the stop flow (docs/superpowers/specs/2026-11-12-windows-compat-design.md, 5.6): the worker's own interrupt
+// The design's "to verify" for the stop flow (the Windows compatibility design, 5.6): the worker's own interrupt
 // handling and the supervisor's stop request, arriving together on Ctrl+C, end in exit code 0 and no `.dirty-shutdown` marker every
 // time. The REAL worker (apps/worker/src/main.ts) runs under the REAL supervisor with a stand-in web, 20 times in a row.
 //

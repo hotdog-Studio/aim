@@ -48,3 +48,7 @@ dist/aim/
 
 # The desktop app's icons (Task 221): scripts/app-icons.mjs renders them from the web's two SVG icons
 apps/desktop/build/icons/
+
+# The sprint workflow's records and tools: kept out of git, never part of the image build
+docs/superpowers
+scripts/sdd

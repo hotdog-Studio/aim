@@ -33,8 +33,7 @@ import { parse as parseYaml } from 'yaml';
 import { build as buildWinHelper } from './build-win-helper.mjs';
 import { modulesWord, nativeModules } from './native-modules.mjs';
 import { checkToolsFolder, describeNeeds, fixOf, programNeeds as realProgramNeeds, toolNeeds } from './pe-needs.mjs';
-import { runner } from './run.mjs';
-import { resolveCommand } from './sdd/lib.mjs';
+import { resolveCommand, runner } from './run.mjs';
 import { toolLinkProblem } from './tool-links.mjs';
 import { fetchedToolsDir, loadManifest, MARKER, NODE_NAME, nodeOf, nodeProgramOf, platformKey, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 
@@ -51,7 +50,7 @@ export function versionOf(root, read = (file) => readFileSync(file, 'utf8')) {
 /**
  * The commands of a build, in order, each `{ argv, env }` (env laid over the caller's): the web build, the worker build and the worker's
  * deploy into `deployTarget`. `deployTarget` is given relative to the repo root, where the commands run, so on Windows (where `corepack`
- * is a `.cmd` shim started through cmd.exe, see scripts/sdd/lib.mjs `resolveCommand`) no argument holds a space.
+ * is a `.cmd` shim started through cmd.exe, see scripts/run.mjs `resolveCommand`) no argument holds a space.
  */
 export function buildCommands({ version, deployTarget }) {
   return [

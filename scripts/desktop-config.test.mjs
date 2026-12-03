@@ -429,12 +429,6 @@ describe('Electron\'s three zips', () => {
     assert.notEqual(sample.electronDownload.checksums, config.ELECTRON_CHECKSUMS, 'a copy');
   });
 
-  it('are the hashes of the finding\'s table', () => {
-    const finding = read('docs', 'superpowers', 'specs', '2026-11-17-desktop-tools-finding.md');
-    assert.ok(finding.includes(`\`electron-v45.3.4-linux-x64.zip\` | \`${config.ELECTRON_CHECKSUMS['electron-v45.3.4-linux-x64.zip']}\``));
-    assert.ok(finding.includes(`\`electron-v45.3.4-linux-arm64.zip\` | \`${config.ELECTRON_CHECKSUMS['electron-v45.3.4-linux-arm64.zip']}\``));
-  });
-
   it('are one set of fuses for every platform: the object has no platform in it', () => {
     assert.equal(Object.keys(config.FUSES).length, 5);
     assert.deepEqual(sample.electronFuses, config.FUSES);

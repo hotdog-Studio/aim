@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { runner } from './run.mjs';
+import { resolveCommand, runner } from './run.mjs';
 
 let dir;
 
@@ -72,5 +72,16 @@ describe('run.mjs runSync() timeout (Task 197: a tool that never exits must not 
     const res = runSync(process.execPath, ['-e', 'setTimeout(() => undefined, 60000)'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 300 });
     assert.equal(res.error?.code, 'ETIMEDOUT');
     assert.ok(Date.now() - started < 15_000, 'the call returned long after its timeout');
+  });
+});
+
+describe('resolveCommand', () => {
+  it('starts a program directly, and a Windows .cmd shim through cmd.exe with an argument array', () => {
+    assert.deepEqual(resolveCommand(['corepack', 'pnpm', 'preflight'], 'linux'), { file: 'corepack', args: ['pnpm', 'preflight'] });
+    assert.deepEqual(resolveCommand(['corepack', 'pnpm', 'preflight'], 'win32', { ComSpec: 'C:\sys\cmd.exe' }), {
+      file: 'C:\sys\cmd.exe',
+      args: ['/d', '/s', '/c', 'corepack', 'pnpm', 'preflight'],
+    });
+    assert.deepEqual(resolveCommand([process.execPath, 'x.mjs'], 'win32'), { file: process.execPath, args: ['x.mjs'] });
   });
 });
