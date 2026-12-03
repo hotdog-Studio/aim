@@ -363,7 +363,7 @@ describe('the layout rule and the places of the app', () => {
     assert.deepEqual(seen, [['/app', { version: '1.19.0', target: 'linux', arch: 'arm64', key: 'linux-arm64' }]]);
   });
 
-  it('puts the program, the sandbox helper, the app\'s Node and its tools where the package does', () => {
+  it('puts the program, the sandbox helper, the app\'s Node and its tools where the app\'s layout does', () => {
     assert.deepEqual(linuxProgramsOf('/opt/AIM', 'x64'), { exe: '/opt/AIM/aim', helper: '/opt/AIM/chrome-sandbox', node: '/opt/AIM/resources/aim/node/bin/node', toolsDir: '/opt/AIM/resources/aim/tools/linux-x64' });
     assert.equal(linuxProgramsOf('/opt/AIM', 'arm64').toolsDir, '/opt/AIM/resources/aim/tools/linux-arm64');
   });

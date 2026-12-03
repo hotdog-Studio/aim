@@ -33,7 +33,7 @@ const paths = (name = 'main', over = {}) => runPaths({ name, appDir: APP, base: 
 describe('runPaths on Linux', () => {
   const run = paths();
 
-  it('puts the program, the app\'s Node and its tools where the package does, and every folder of the run inside the profile, whose name has a space and a non-ASCII letter', () => {
+  it('puts the program, the app\'s Node and its tools where the app\'s layout does, and every folder of the run inside the profile, whose name has a space and a non-ASCII letter', () => {
     assert.equal(run.exe, `${APP}/aim`);
     assert.equal(run.node, `${APP}/resources/aim/node/bin/node`);
     assert.equal(run.toolsDir, `${APP}/resources/aim/tools/linux-x64`);
@@ -134,7 +134,7 @@ describe('what main does on each system', () => {
     const { code, lines } = await capture(() => main([], 'linux', noUid));
     assert.equal(code, 0);
     assert.deepEqual(lines, [SKIPPED_LINE]);
-    assert.match(SKIPPED_LINE, /^preflight:app SKIPPED \(.*on Linux it runs against a package's payload; the package stage gives it one, or pass --app=<folder>\)$/);
+    assert.match(SKIPPED_LINE, /^preflight:app SKIPPED \(.*on Linux it runs against an unpacked app; the Linux app stage gives it one, or pass --app=<folder>\)$/);
     assert.ok(!/PASSED/.test(SKIPPED_LINE));
   });
 
@@ -148,7 +148,7 @@ describe('what main does on each system', () => {
   it('on Windows refuses --app with a sentence, and without it changes nothing', () => {
     assert.deepEqual(argumentRefusal({ platform: 'win32', given: { given: true, folder: '/x' }, uid: undefined }), { line: APP_REFUSED_LINE, code: 2 });
     assert.equal(argumentRefusal({ platform: 'win32', given: { given: false }, uid: undefined }), undefined);
-    assert.match(APP_REFUSED_LINE, /--app names the folder of a Linux package's payload; on Windows the stage builds the app itself/);
+    assert.match(APP_REFUSED_LINE, /--app names the folder of an unpacked Linux app; on Windows the stage builds the app itself/);
   });
 
   it('on Linux with an app and an unprivileged user goes on, and with a bad --app refuses', () => {

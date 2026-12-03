@@ -2,7 +2,7 @@
 // The app smoke (Task 222, design 6.13): the first time the desktop app runs for real, on this machine, every time the gate runs.
 //
 //   corepack pnpm preflight:app [--fetch] [--keep-logs]          (Windows)
-//   corepack pnpm preflight:app --app=<folder> [--keep-logs]     (Linux: the folder that holds the program `aim`, a package's opt/AIM)
+//   corepack pnpm preflight:app --app=<folder> [--keep-logs]     (Linux: the folder that holds the program `aim`, an unpacked app: linux-unpacked)
 //
 // It builds the unpacked app (`build:desktop --dir`; `--fetch`, when given, is handed on to that build and never added here: a build without it downloads
 // nothing and says what to fetch once), copies it to a folder whose name has a space and a non-ASCII letter under dist/desktop-smoke (inside the checkout, so a
@@ -340,10 +340,10 @@ export const appSupported = (platform) => platform === 'win32' || platform === '
 export const NOT_BUILT_LINE = (platform) => `preflight:app: the desktop app is not built on ${platform} yet (the Linux app is wave 4 of Sprint 19): nothing to do`;
 
 /** What the stage prints on Linux when it is given no app: a skip, which reads as one and is never "passed". */
-export const SKIPPED_LINE = 'preflight:app SKIPPED (no app was given: on Linux it runs against a package\'s payload; the package stage gives it one, or pass --app=<folder>)';
+export const SKIPPED_LINE = 'preflight:app SKIPPED (no app was given: on Linux it runs against an unpacked app; the Linux app stage gives it one, or pass --app=<folder>)';
 
 /** What the stage says when `--app` is given on Windows, where it builds the app itself. */
-export const APP_REFUSED_LINE = 'preflight:app: --app names the folder of a Linux package\'s payload; on Windows the stage builds the app itself (build:desktop --dir): run it without --app';
+export const APP_REFUSED_LINE = 'preflight:app: --app names the folder of an unpacked Linux app; on Windows the stage builds the app itself (build:desktop --dir): run it without --app';
 
 /**
  * The folder `--app=<folder>` names, resolved from `cwd`: `{ given: false }` when the argument is not there, `{ given: true, folder }`, or `{ given: true, problem }` when it names nothing
@@ -353,7 +353,7 @@ export function appArgument(argv, cwd = process.cwd()) {
   const words = argv.filter((word) => word === '--app' || word.startsWith('--app='));
   if (words.length === 0) return { given: false };
   const value = words.at(-1).slice('--app='.length);
-  return value === '' || words.at(-1) === '--app' ? { given: true, problem: 'preflight:app: --app needs the folder that holds the program aim, as --app=<folder> (a package\'s opt/AIM)' } : { given: true, folder: path.resolve(cwd, value) };
+  return value === '' || words.at(-1) === '--app' ? { given: true, problem: 'preflight:app: --app needs the folder that holds the program aim, as --app=<folder> (an unpacked app: linux-unpacked)' } : { given: true, folder: path.resolve(cwd, value) };
 }
 
 /** The arguments of the build: the unpacked app only, and `--fetch` only when this stage was given it. */
@@ -1386,7 +1386,7 @@ function windowsPlaces({ profile, appDir }) {
 }
 
 /**
- * Linux: the program `aim`, the app's Node and tools by the package's layout, and the folders the shell and Electron use (apps/desktop/src/paths.ts: `$XDG_DATA_HOME/aim`; Electron's own data is
+ * Linux: the program `aim`, the app's Node and tools by the app's layout, and the folders the shell and Electron use (apps/desktop/src/paths.ts: `$XDG_DATA_HOME/aim`; Electron's own data is
  * under `$XDG_CONFIG_HOME/AIM`, its temp folder follows `TMPDIR`), all inside the profile. `pathDir` is the one folder of the app's PATH. The made profile has no Pictures folder, as on Windows.
  */
 function linuxPlaces({ profile, base, name, appDir, arch }) {

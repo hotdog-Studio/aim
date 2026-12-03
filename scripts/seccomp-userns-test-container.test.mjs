@@ -1,7 +1,7 @@
-// scripts/seccomp-userns-test-container.json: the seccomp profile of the ONE kind of container that starts the packaged Linux app under test (Task 232), and the rule the file must keep.
+// scripts/seccomp-userns-test-container.json: the seccomp profile of the ONE kind of container that starts the unpacked Linux app under test (Task 232), and the rule the file must keep.
 //
-// Why it exists. Chromium's sandbox, in the form a .deb gives it on Debian 12 and (through the package's AppArmor profile) on Ubuntu 24.04, needs the user-namespace route: `chrome-sandbox` is not
-// set-uid and the renderer is made with `clone(CLONE_NEWUSER)`. Docker's default seccomp profile refuses `unshare` and `clone` with that flag to a user without CAP_SYS_ADMIN, so the app cannot start
+// Why it exists. Chromium's sandbox, as an unprivileged user gets it from an unpacked app (the files are the user's own, so `chrome-sandbox` is not set-uid), needs the user-namespace route: the renderer
+// is made with `clone(CLONE_NEWUSER)`. Docker's default seccomp profile refuses `unshare` and `clone` with that flag to a user without CAP_SYS_ADMIN, so the app cannot start
 // its sandbox in a container that runs under it, and the only other way (`--no-sandbox`) would test an app that is not the one a user runs.
 //
 // What it is. A REFUSE-LIST written by hand from Docker's documented list of calls its default profile blocks (without `clone` and `unshare`, and without `ptrace`), and then TIGHTENED BY MEASUREMENT in

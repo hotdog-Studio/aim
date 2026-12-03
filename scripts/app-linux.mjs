@@ -1,5 +1,5 @@
-// What the app smoke does differently on Linux (design 6.13, Task 232): where the Windows smoke builds the unpacked app and copies it, the Linux smoke is GIVEN the app (a package's
-// payload, `opt/AIM` as `dpkg-deb -x` extracts it, or an unpacked build) and checks it with the repository's own rule for the Linux app. These are the pieces of its world that have no
+// What the app smoke does differently on Linux (design 6.13, Task 232): where the Windows smoke builds the unpacked app and copies it, the Linux smoke is GIVEN the app (an
+// unpacked build: `linux-unpacked`) and checks it with the repository's own rule for the Linux app. These are the pieces of its world that have no
 // Windows twin: the PATH it gives the app, the read-only copy made with modes, the end of a tree with no job object, liveness that ignores zombies, the stand-in that proves nothing is
 // ever sent to a program the product cannot name. scripts/preflight-app.mjs wires them in; scripts/app-linux.test.mjs runs them on every platform where it can.
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync } from 'node:fs';
@@ -180,9 +180,9 @@ function kindOf(file, stat) {
 function missingPart(folder, stat) {
   const kind = kindOf(folder, stat);
   if (kind === 'missing') return 'does not exist';
-  if (kind === 'file') return "is a file, not the folder that holds the program aim (a package's opt/AIM)";
+  if (kind === 'file') return "is a file, not the folder that holds the program aim (an unpacked app: linux-unpacked)";
   if (kind !== 'folder') return `cannot be read (${kind})`;
-  for (const [name, wanted, said] of [['aim', 'file', "holds no program aim (it is the folder that holds aim, a package's opt/AIM)"], ['chrome-sandbox', 'file', 'holds no chrome-sandbox beside the program aim'], ['resources/aim', 'folder', "holds no resources/aim folder (the app's server)"]]) {
+  for (const [name, wanted, said] of [['aim', 'file', "holds no program aim (it is the folder that holds aim, an unpacked app: linux-unpacked)"], ['chrome-sandbox', 'file', 'holds no chrome-sandbox beside the program aim'], ['resources/aim', 'folder', "holds no resources/aim folder (the app's server)"]]) {
     const found = kindOf(path.join(folder, ...name.split('/')), stat);
     if (found === wanted) continue;
     return found === 'missing' || found === 'file' || found === 'folder' ? said : `cannot be read (${found})`;
