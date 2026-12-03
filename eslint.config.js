@@ -42,6 +42,8 @@ export default tseslint.config(
       '**/results/**',
       '.claude/**',
       '.superpowers/**',
+      'docs/superpowers/**', // the sprint workflow's records and tools: untracked, never linted
+      'scripts/sdd/**',
       'vendor/**', // what `corepack pnpm tools:fetch` unpacks: other projects' files, never linted
     ],
   },

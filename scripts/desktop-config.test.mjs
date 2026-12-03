@@ -26,7 +26,7 @@ const fromBuilder = createRequire(path.join(builderDir, 'package.json'));
 const libDir = path.dirname(fromBuilder.resolve('app-builder-lib/package.json'));
 
 describe('the pins', () => {
-  it('Electron and the packager are the versions the finding and the lockfile pin, and the configuration names the installed Electron\'s version', () => {
+  it('Electron and the packager are the versions the lockfile pins, and the configuration names the installed Electron\'s version', () => {
     const desktop = json('apps', 'desktop', 'package.json');
     assert.equal(desktop.devDependencies.electron, '45.3.4');
     assert.equal(desktop.devDependencies['electron-builder'], '26.18.1');

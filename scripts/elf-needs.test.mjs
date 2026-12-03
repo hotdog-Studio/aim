@@ -108,7 +108,7 @@ describe('comparing versions and the floor', () => {
     assert.ok(compareVersions([3, 4, 30], [3, 4, 21]) > 0);
   });
 
-  it('is glibc 2.36 and GLIBCXX_3.4.30 (the finding: Debian 12\'s libexpat1 and GCC 12), with the libstdc++ ABI of the same GCC', () => {
+  it('is glibc 2.36 and GLIBCXX_3.4.30 (Debian 12\'s libexpat1 and GCC 12), with the libstdc++ ABI of the same GCC', () => {
     assert.deepEqual(FLOOR, { GLIBC: [2, 36], GLIBCXX: [3, 4, 30], CXXABI: [1, 3, 13] });
   });
 

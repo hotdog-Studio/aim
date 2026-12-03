@@ -192,7 +192,7 @@ describe('the Linux archive kinds of the tools manifest', () => {
   });
 });
 
-describe('the Linux entries of the real manifest (every value read from the desktop tools finding)', () => {
+describe('the Linux entries of the real manifest (every pinned value: versions, URLs, hashes and sizes)', () => {
   const real = loadManifest();
   const KEYS = ['linux-x64', 'linux-arm64'];
   const tools = (key) => real.platforms[key].tools;
@@ -272,7 +272,7 @@ describe('the Linux entries of the real manifest (every value read from the desk
     }
   });
 
-  it('gives the set its run settings (finding 6.3: three library directories and usr/bin on PATH), drops doc, man and locale and keeps each copyright file, and checks nona too', () => {
+  it('gives the set its run settings (three library directories and usr/bin on PATH), drops doc, man and locale and keeps each copyright file, and checks nona too', () => {
     for (const key of KEYS) {
       const { hugin } = tools(key);
       const multiarch = arch[key][3];
@@ -297,7 +297,7 @@ describe('the Linux entries of the real manifest (every value read from the desk
     for (const key of KEYS) {
       const { hugin } = tools(key);
       assert.deepEqual(hugin.sources, ['https://snapshot.debian.org/mr/binary/hugin-tools/2022.0.0%2Bdfsg-2/binfiles?fileinfo=1']);
-      assert.match(hugin.builtByNote, /sourceUrl .* are derived from the finding's URLs and Debian's own URL forms, not read from a page/);
+      assert.match(hugin.builtByNote, /sourceUrl .* are derived from the pinned URLs and Debian's own URL forms, not read from a page/);
       assert.match(hugin.builtByNote, /libgomp1 and libpython3.11 have no copyright file of their own.*THIRD-PARTY-NOTICES/);
       for (const name of ['rclone', 'restic', 'dnglab']) assert.match(tools(key)[name].builtByNote, /sourceUrl .* is derived from the version, not read from a page/, name);
       assert.match(real.platforms[key].node.builtByNote, /sourceUrl .* is derived from the version/);
