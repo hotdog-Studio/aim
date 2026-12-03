@@ -396,6 +396,21 @@ export const realFiles = {
   },
 };
 
+/**
+ * `files` with every temporary folder it makes also recorded in `folders`, so that the clean-up of a signal (which cannot reach the stage's own state) removes the folder, and the app's tar of hundreds of
+ * megabytes in it, as it removes the containers.
+ */
+export function trackingFiles(files, folders) {
+  return {
+    ...files,
+    makeFolder: () => {
+      const folder = files.makeFolder();
+      folders.push(folder);
+      return folder;
+    },
+  };
+}
+
 /** The most of a command's output kept in memory when only its tail is wanted: past this much, the oldest half goes. */
 const KEEP_LIMIT = 4_000_000;
 
@@ -499,15 +514,18 @@ function main() {
     return;
   }
   const { tree, id, app, label, allNames } = inputs;
+  const folders = [];
+  const files = trackingFiles(realFiles, folders);
   const removeAllSync = () => {
     for (const name of allNames) runSync('docker', dockerCommands.remove(name), { stdio: 'ignore' });
+    for (const folder of folders) realFiles.remove(folder);
   };
   removeOnSignal({ proc: process, remove: removeAllSync, exit: (code) => process.exit(code) });
   const log = (line) => console.log(line);
   // The smoke alone asks docker only whether the lane image is there: it builds nothing and pulls nothing.
   const stage = app === undefined
-    ? runLinuxAppStage({ exec: realExec({ start }), ensureImage: () => ensureLaneImage({ runner: { run, runSync }, tree }), tree, id, label, log, files: realFiles })
-    : runSmokeAlone({ exec: realExec({ start }), ensureImage: () => laneImageHere({ runner: { runSync }, tree }), tree, id, label, appFolder: app, log, files: realFiles });
+    ? runLinuxAppStage({ exec: realExec({ start }), ensureImage: () => ensureLaneImage({ runner: { run, runSync }, tree }), tree, id, label, log, files })
+    : runSmokeAlone({ exec: realExec({ start }), ensureImage: () => laneImageHere({ runner: { runSync }, tree }), tree, id, label, appFolder: app, log, files });
   void stage
     .catch((error) => {
       console.error(error instanceof Error ? error.message : String(error));

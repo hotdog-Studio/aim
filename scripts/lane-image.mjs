@@ -87,7 +87,7 @@ export const DESKTOP_PACKAGES = ['xvfb', 'xauth', 'x11-utils'];
 /**
  * The libraries and programs the Linux app loads or runs, as Debian 12 packages (the lane image is Debian 12): the libraries Electron loads (GTK 3, the notification and tray libraries, NSS, the
  * accessibility bus, the sound, print and graphics libraries, libsecret), `xdg-utils`, `perl` (exiftool's) and `udisks2` (drives). The list is the one the app smoke ran on while the app had a package,
- * unchanged: the image runs the app on what it has always had.
+ * unchanged: the image runs the app on what it has always had. The list was the Debian package's Depends (first alternatives), which went with the package; the AppImage of Sprint 20 revisits it.
  */
 export const APP_LIBRARIES = ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'perl', 'udisks2', 'libcups2', 'libasound2', 'libgbm1'];
 

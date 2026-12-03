@@ -100,7 +100,7 @@ function refuseUnbuilt({ target, arch }, from) {
     throw new UsageError("--arch=arm64 is not built for Windows: there is no Windows on Arm app (design 6.10); arm64 is the Linux app's: --target=linux --arch=arm64 --dir");
   }
   if (target === 'win' && from !== undefined) {
-    throw new UsageError('--from names a server folder made on another machine for the Linux app (an arm64 one); there is no such folder for Windows: drop --from, or build --target=linux');
+    throw new UsageError('--from names a server folder made on another machine for the Linux app (an arm64 one); there is no such folder for Windows: drop --from, or build --target=linux --dir');
   }
 }
 

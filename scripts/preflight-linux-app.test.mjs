@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { describe, it } from 'node:test';
-import { LIMITS, NOT_PROVEN, SKIPPED_EXIT, SMOKE_OPTIONS, SMOKE_SCRIPT, containerNames, dockerCommands, exitCodeOf, formatElapsed, labelArgs, parseArguments, peaksLine, realExec, realFiles, runLinuxAppStage, runSmokeAlone, smokeVerdict, stageInputs } from './preflight-linux-app.mjs';
+import { LIMITS, NOT_PROVEN, SKIPPED_EXIT, SMOKE_OPTIONS, SMOKE_SCRIPT, containerNames, dockerCommands, exitCodeOf, formatElapsed, labelArgs, parseArguments, peaksLine, realExec, realFiles, runLinuxAppStage, runSmokeAlone, smokeVerdict, stageInputs, trackingFiles } from './preflight-linux-app.mjs';
 import { ensureLaneImage } from './lane-image.mjs';
 import { runner } from './run.mjs';
 
@@ -579,6 +579,9 @@ describe('names, labels and commands', () => {
     assert.match(text, /removeOnSignal\(\{ proc: process, remove: removeAllSync, exit: \(code\) => process\.exit\(code\) \}\);/);
     assert.match(text, /for \(const name of allNames\) runSync\('docker', dockerCommands\.remove\(name\), \{ stdio: 'ignore' \}\);/);
     assert.match(text, /allNames: app === undefined \? \[names\.build, names\.smoke\] : \[names\.smoke\]/);
+    assert.match(text, /for \(const folder of folders\) realFiles\.remove\(folder\);/);
+    assert.match(text, /const files = trackingFiles\(realFiles, folders\);/);
+    assert.equal(text.includes('files: realFiles'), false, 'the stage is given the tracking files, not the plain ones');
     assert.match(text, /\.finally\(removeAllSync\)/);
     assert.ok(text.indexOf('removeOnSignal(') < text.indexOf('const stage = app === undefined'), 'the handlers are in place before the first container can exist');
     assert.match(text, /if \(process\.argv\[1\] && import\.meta\.url === pathToFileURL\(process\.argv\[1\]\)\.href\) main\(\);/);
@@ -715,6 +718,21 @@ describe('the stage\'s inputs, from the checkout itself', { skip: !existsSync(pa
 
 // The pieces of `main` that start programs, run for real on this machine without a container (a real git, a real temporary folder, node itself as the program).
 describe('the host side of the stage, run for real', () => {
+  it('records every temporary folder the stage makes, so that the clean-up of a signal removes it with the app\'s tar in it (the containers\' clean-up cannot reach it)', () => {
+    const folders = [];
+    const tracked = trackingFiles(realFiles, folders);
+    const folder = tracked.makeFolder();
+    try {
+      assert.deepEqual(folders, [folder]);
+      writeFileSync(path.join(folder, 'linux-unpacked.tar'), 'app bytes');
+      assert.equal(tracked.size(path.join(folder, 'linux-unpacked.tar')), 9, 'every other operation is the real one');
+      for (const each of folders) realFiles.remove(each);
+      assert.equal(existsSync(folder), false, 'what main does on a signal');
+    } finally {
+      realFiles.remove(folder);
+    }
+  });
+
   it('hashes, sizes and removes a file in a temporary folder of this machine (the folder and the hash work from a Windows path)', async () => {
     const folder = realFiles.makeFolder();
     try {
