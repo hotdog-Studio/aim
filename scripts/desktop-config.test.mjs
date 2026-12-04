@@ -216,14 +216,26 @@ describe('what the packager downloads', () => {
 });
 
 describe('a packaged AIM is no general-purpose runtime (the fuses)', () => {
-  it('turns Node mode, NODE_OPTIONS and --inspect off, and loads the app from the archive only, with its integrity checked', () => {
+  it('turns Node mode, NODE_OPTIONS, --inspect and the extra privileges of file: pages off, and loads the app from the archive only, with its integrity checked', () => {
     assert.deepEqual(sample.electronFuses, {
       runAsNode: false,
       enableNodeOptionsEnvironmentVariable: false,
       enableNodeCliInspectArguments: false,
       onlyLoadAppFromAsar: true,
       enableEmbeddedAsarIntegrityValidation: true,
+      grantFileProtocolExtraPrivileges: false,
     });
+  });
+
+  it("keeps the shell's two pages outside the archive, where the shell loads them from (the fuse off, a file: page is read from a plain folder)", () => {
+    assert.deepEqual(sample.asarUnpack, ['static/**']);
+    assert.ok(sample.files.includes('static/**/*'), 'the pages are still packed, and then unpacked');
+  });
+
+  it("is what the app smoke expects of the built program: every fuse as configured, none overridden there", () => {
+    const smoke = read('scripts/preflight-app.mjs');
+    assert.doesNotMatch(smoke, /grantFileProtocolExtraPrivileges:\s*true/, 'the smoke reads the configuration whole');
+    assert.match(smoke, /FuseV1Options, \{ \.\.\.FUSES \}\]/);
   });
 
   it('is a copy: changing one configuration never changes the next', () => {
@@ -262,7 +274,7 @@ describe('Electron\'s zip', () => {
   });
 
   it('are one set of fuses for every platform: the object has no platform in it', () => {
-    assert.equal(Object.keys(config.FUSES).length, 5);
+    assert.equal(Object.keys(config.FUSES).length, 6);
     assert.deepEqual(sample.electronFuses, config.FUSES);
   });
 });

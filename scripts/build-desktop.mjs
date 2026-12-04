@@ -32,10 +32,9 @@ import { loadManifest, platformKey } from './tools-manifest.mjs';
 const ROOT = path.join(import.meta.dirname, '..');
 const APP = path.join(ROOT, 'apps', 'desktop');
 
-/** The packager's configuration, the folder it writes to and the server folder it copies in (apps/desktop/electron-builder.config.mjs holds the same paths). */
+/** The packager's configuration and the folder it writes to (apps/desktop/electron-builder.config.mjs holds the same path, and the server folder it copies in: `dist/desktop-aim`, which `build` below makes). */
 export const CONFIG_FILE = path.join(APP, 'electron-builder.config.mjs');
 export const OUTPUT_DIR = path.join(ROOT, 'dist', 'desktop');
-export const SERVER_BUILD_DIR = path.join(ROOT, 'dist', 'desktop-aim');
 export const ICON_DIR = path.join(APP, 'build', 'icons');
 
 /** What is built when nothing says otherwise: the Windows app for x64. */
@@ -117,6 +116,8 @@ export const REQUIRED_FILES = [
   'LICENSE.electron.txt',
   'LICENSES.chromium.html',
   'resources/app.asar',
+  'resources/app.asar.unpacked/static/starting.html',
+  'resources/app.asar.unpacked/static/failed.html',
   'resources/THIRD-PARTY-NOTICES.md',
   'resources/LICENSE.txt',
   'resources/icons/icon.ico',
@@ -134,7 +135,7 @@ export const REQUIRED_FILES = [
   'resources/aim/web/apps/web/server.js',
 ];
 
-/** The files the shell's archive (`resources/app.asar`) must hold: its two bundles, its two static pages and its package.json. */
+/** The files the shell's archive (`resources/app.asar`) must hold: its two bundles, its two static pages and its package.json (the two pages are also unpacked, `asarUnpack`: the shell loads them from `resources/app.asar.unpacked/static`, so they are in the required files too). */
 export const REQUIRED_IN_ARCHIVE = ['package.json', 'dist/main.cjs', 'dist/preload.cjs', 'static/starting.html', 'static/failed.html'];
 
 /**

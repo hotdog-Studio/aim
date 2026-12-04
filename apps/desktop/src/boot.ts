@@ -113,7 +113,8 @@ export function planBoot(input: BootInput): BootPlan {
     paths,
     electronPaths: { userData: p.join(paths.dataDir, WINDOW_STORAGE_FOLDER) },
     preloadFile: p.join(input.moduleDir, 'preload.cjs'),
-    staticDir: p.join(input.moduleDir, '..', 'static'),
+    // Packaged, the two pages are in the unpacked folder beside the archive (`asarUnpack` in electron-builder.config.mjs): the file: protocol's extra privileges are off, and a page is then read from a plain folder.
+    staticDir: input.packaged ? p.join(input.resourcesPath, 'app.asar.unpacked', 'static') : p.join(input.moduleDir, '..', 'static'),
     iconsDir: input.packaged ? p.join(input.resourcesPath, 'icons') : p.join(input.appPath, 'build', 'icons'),
     packaged: input.packaged,
     devTools: !input.packaged,

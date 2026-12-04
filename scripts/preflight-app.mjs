@@ -1611,9 +1611,8 @@ export async function createWorld({ argv, env = process.env }) {
       const fromBuilder = createRequire(createRequire(here.resolve('electron-builder/package.json')).resolve('app-builder-lib/package.json'));
       const { getCurrentFuseWire, FuseV1Options } = fromBuilder('@electron/fuses');
       const { FUSES } = await import(pathToFileURL(path.join(ROOT, 'apps', 'desktop', 'electron-builder.config.mjs')).href);
-      // `file:` pages keep their extra privileges ON: with the fuse off the shell's own starting page showed no text at all (measured on this program: 3 starts of 3 empty, 0 of 3 with it on),
-      // so the smoke reads it as on and the page's text is a check of the same run.
-      return [await getCurrentFuseWire(run.exe), FuseV1Options, { ...FUSES, grantFileProtocolExtraPrivileges: true }];
+      // Every fuse of the configuration, `grantFileProtocolExtraPrivileges` (off) included: the shell's two pages are read from the unpacked folder, and the page's text is a check of the same run.
+      return [await getCurrentFuseWire(run.exe), FuseV1Options, { ...FUSES }];
     },
     roamingEntries: (run) => (existsSync(run.roaming) ? readdirSync(run.roaming) : []),
     async anonymousState(run) {

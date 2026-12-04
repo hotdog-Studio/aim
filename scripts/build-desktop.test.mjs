@@ -166,6 +166,15 @@ describe('the layout check of an unpacked app', () => {
     }
   });
 
+  it("needs the shell's two pages unpacked beside the archive: with the file: fuse off the shell loads them from there", () => {
+    for (const file of ['resources/app.asar.unpacked/static/starting.html', 'resources/app.asar.unpacked/static/failed.html']) {
+      const appDir = path.join(dir, file.replaceAll('/', '_'));
+      makeApp(appDir);
+      rmSync(path.join(appDir, ...file.split('/')));
+      assert.deepEqual(checkLayout(appDir, { version: VERSION }), [`${file} is missing`]);
+    }
+  });
+
   it('needs the program, its licences, the notice file and the icons', () => {
     for (const file of ['AIM.exe', 'LICENSE.electron.txt', 'LICENSES.chromium.html', 'resources/THIRD-PARTY-NOTICES.md', 'resources/LICENSE.txt', 'resources/icons/icon.ico', 'resources/icons/icon-unread.png']) {
       const appDir = path.join(dir, file.replaceAll('/', '_'));

@@ -41,7 +41,9 @@ export const OUTPUT_DIR = path.join(ROOT, 'dist', 'desktop');
  * - `enableNodeCliInspectArguments: false`: `--inspect` and its kin are ignored, and SIGUSR1 starts no inspector.
  * - `onlyLoadAppFromAsar: true`: the app code is `resources/app.asar` and nothing else (no loose `resources/app` folder takes its place).
  * - `enableEmbeddedAsarIntegrityValidation: true`: the archive's header hash, which the packager writes into the program, is checked when the archive loads (Electron 30 and later).
- * Whether the app starts with all five is shown by the app smoke (Task 232), not here.
+ * - `grantFileProtocolExtraPrivileges: false`: a page loaded from `file:` has no more than a page in a browser has (no `fetch` of other `file:` assets, no service worker, no access to every other `file:` frame).
+ *   The shell's only `file:` pages are its starting page and its failed page; they are in `asarUnpack` below, and the shell loads them from `app.asar.unpacked/static` (apps/desktop/src/boot.ts).
+ * Whether the app starts with all six, and the two pages show their text, is shown by the app smoke (Task 232), not here.
  * The server folder is outside the archive and is not covered: it is plain files, started by AIM's own Node as a child process, never by Electron.
  */
 export const FUSES = {
@@ -50,6 +52,7 @@ export const FUSES = {
   enableNodeCliInspectArguments: false,
   onlyLoadAppFromAsar: true,
   enableEmbeddedAsarIntegrityValidation: true,
+  grantFileProtocolExtraPrivileges: false,
 };
 
 /** Whether `version` has the release's form, MAJOR.MINOR.PATCH, the one form every packaging step accepts (a value that goes into a command is checked with this first). */
@@ -83,6 +86,8 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     // The shell's two bundles and its two static pages, and package.json (the packager adds it). The shell has no runtime dependency (design 6.1): nothing of node_modules goes in.
     files: ['dist/**/*', 'static/**/*'],
     asar: true,
+    // The shell's two pages stay outside the archive: with the fuse above off, a `file:` page is read from a plain folder (`app.asar.unpacked/static`, where boot.ts points the shell).
+    asarUnpack: ['static/**'],
     // The packager rebuilds native modules for Electron's ABI unless told not to. AIM's own (better-sqlite3, sharp, argon2) run under AIM's own Node in the server folder, and the shell
     // has none. `npmRebuild: false` alone would still make the packager list the app's dependencies through `pnpm list` (and fail where pnpm is not on PATH, as with `corepack pnpm`
     // here); a `beforeBuild` that answers false is the packager's own way to say "node_modules are handled outside": no rebuild, no collection, no pnpm.

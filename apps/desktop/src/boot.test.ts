@@ -58,7 +58,8 @@ describe('planBoot', () => {
   it('finds the preload and the pages beside the built main file, and the developer tools only unpackaged (the three things that decide whether the window works)', () => {
     const win = planBoot(WIN);
     expect(win.ok && win.preloadFile).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\app.asar\dist\preload.cjs`);
-    expect(win.ok && win.staticDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\app.asar\static`);
+    // Packaged, the pages are read from the unpacked folder (`asarUnpack`): with the file: protocol's extra privileges off, a page is not read from inside the archive.
+    expect(win.ok && win.staticDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\app.asar.unpacked\static`);
     expect(win.ok && win.devTools).toBe(false);
     const dev = planBoot({ ...WIN, packaged: false, appPath: String.raw`C:\repo\apps\desktop`, moduleDir: String.raw`C:\repo\apps\desktop\dist` });
     expect(dev.ok && dev.devTools).toBe(true);
