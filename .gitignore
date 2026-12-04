@@ -23,6 +23,9 @@ test/fixtures/cards/*/
 results/
 # What `ci-desktop.mjs stamp` records so `unstamp` can put the manifests back (the Windows lane; present only between the two)
 aim-stamp-record.json
+# What `ci-desktop.mjs collect` writes (the installers, about 680 MB, and their record): the lane's tree is built with `git add --all`
+aim-desktop/
+aim-desktop-record.json
 # Cypress failure screenshots (Jenkins archives them from here)
 apps/web/cypress/screenshots/
 apps/web/cypress/videos/
