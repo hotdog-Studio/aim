@@ -40,6 +40,12 @@ describe('createProgramsRunning', () => {
     expect(bound).toBe(INSTALL_LISTING_BOUND_MS);
   });
 
+  it('asks the default PowerShell, never a relative program, when SystemRoot is empty', async () => {
+    const run = vi.fn<RunTool>(() => Promise.resolve(listing(row(11, `${DIR}\\node\\node.exe`))));
+    await createProgramsRunning({ platform: 'win32', env: { SystemRoot: '' }, run, installDir: DIR })();
+    expect(run.mock.calls[0]?.[0]).toBe(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`);
+  });
+
   it('is false when none does', async () => {
     expect(await make(() => Promise.resolve(listing(row(10, String.raw`C:\Windows\System32\svchost.exe`))))()).toBe(false);
   });

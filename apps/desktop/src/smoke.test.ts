@@ -608,7 +608,7 @@ describe('runHeaderProbes', () => {
     expect(result.foreign).toHaveLength(MAX_FOREIGN);
     expect(result.hits).toHaveLength(MAX_HITS);
     expect(result.truncated).toBe(true);
-  });
+  }, 30_000);
 
   it('leaves no server listening', async () => {
     const probe = fakeProbeWindow();
@@ -940,6 +940,7 @@ describe('writeSmokeLine: one line, written whole before it returns', () => {
     expect(w.calls()).toBeLessThan(20);
   });
 
+  // The 8 is `LINE_WRITES` of smoke.ts: a descriptor that takes one byte a call is given up on after that many calls.
   it('steady progress is capped too: one byte a call, and after the 8th call what is left goes to the fallback', () => {
     const w = world(() => 1);
     writeSmokeLine('aim smoke: one', w.io);

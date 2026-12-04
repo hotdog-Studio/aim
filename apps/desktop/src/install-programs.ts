@@ -1,12 +1,12 @@
 // Whether any program still runs from this install's server folder (`<install>\resources\aim`: the supervisor's Node, the web, the door, the helper, the tools). The installer's
 // `AIM.exe --quit` waits for none (design 6.6): the single-instance lock and the config folder's lock go before the supervisor has ended the web and let go of the helper's job, and an
-// installer that overwrote files in that gap would meet files in use. Windows only (the Linux app is wave 4's). Plain logic: the system's program comes in as a parameter.
+// installer that overwrote files in that gap would meet files in use. Windows only: off Windows nothing is asked and no program counts as running. Plain logic: the system's program comes in as a parameter.
 //
 // The listing is Windows PowerShell's `Get-WmiObject Win32_Process` (the same the port module uses), started by absolute path, with an argument array, no console window and a bound,
 // never through a shell. A listing that fails, runs past its bound or lists nothing counts as "something runs": the wait goes on until its own bound, and then `--quit` answers 1.
 import path from 'node:path';
 import type { DesktopPlatform } from './paths.ts';
-import type { RunTool } from './port-holder.ts';
+import { systemTool, type RunTool } from './port-holder.ts';
 
 /** How long one listing may take (it takes about 1 s here, 3.4 s at the slowest measured; `LIST_TIMEOUT_MS` of the worker's sys.ts is 10 s for the same listing). */
 export const INSTALL_LISTING_BOUND_MS = 10_000;
@@ -60,7 +60,7 @@ export function createProgramsRunning(deps: ProgramsRunningDeps): () => Promise<
   return async () => {
     if (deps.platform !== 'win32') return false;
     try {
-      const powershell = path.win32.join(deps.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const powershell = systemTool(deps.env, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       const text = await deps.run(powershell, ['-NoProfile', '-NonInteractive', '-Command', listingScript()], INSTALL_LISTING_BOUND_MS);
       // A listing that lists nothing (not even PowerShell, which ran it) is not an answer.
       return listedPrograms(text).length === 0 || programsUnder(text, deps.installDir).length > 0;
