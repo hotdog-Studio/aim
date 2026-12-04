@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -120,6 +120,23 @@ describe('a tar (gz or xz) or a .deb: the named members only', () => {
     assert.equal(calls[0].file, '/usr/bin/dpkg-deb');
     assert.deepEqual(done.files.map((f) => f.to), ['dnglab']);
     assert.deepEqual(names(stage), ['dnglab']);
+  });
+
+  it('refuses a .deb member that is reached through a link in a folder above it (usr/bin a link to a folder outside), and moves nothing', async () => {
+    const outside = path.join(work, 'machine-usr-bin');
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(path.join(outside, 'dnglab'), 'THE MACHINES OWN');
+    const deb = fakeDeb({ 'usr/share/x': 'x' });
+    const fake = fakeUnpackRun();
+    // After dpkg-deb -x, usr/bin is a link to the folder outside ('junction' is a link a Windows account may make without a privilege; on Linux it is an ordinary symbolic link)
+    const run = async (file, args, options) => {
+      const answer = await fake.run(file, args, options);
+      symlinkSync(outside, path.join(args[2], 'usr', 'bin'), 'junction');
+      return answer;
+    };
+    await assert.rejects(unpackMembers({ kind: 'deb', buffer: deb, sha256: sha(deb), file: 'dnglab_1_amd64.deb', files: [{ from: 'usr/bin/dnglab', to: 'dnglab' }], limits: LIMITS, tmp, stage, tools: SYSTEM_TOOLS, run }), /usr\/bin\/dnglab is reached through a link: refused/);
+    assert.equal(readFileSync(path.join(outside, 'dnglab'), 'utf8'), 'THE MACHINES OWN', 'the file outside was not moved');
+    assert.equal(existsSync(path.join(stage, 'dnglab')), false);
   });
 
   it('refuses a kind it does not know', async () => {
