@@ -60,7 +60,7 @@ export interface TraySide {
   setActivity: (text: string) => void;
   /** Whether the page said AIM is doing something (an import runs). */
   activityShown: () => boolean;
-  /** The app is no longer running: what the activity text said is forgotten. */
+  /** The app is no longer running: what the page said (the activity text and the unread count) is forgotten. */
   forgetActivity: () => void;
   /** The page's `setUnread`: the tray's picture follows, and the menu is built again only when the picture changes. Only a running AIM takes it. */
   setUnread: (count: number) => void;
@@ -159,6 +159,7 @@ export function createTraySide(deps: TraySideDeps): TraySide {
     activityShown: () => activity !== '',
     forgetActivity: () => {
       activity = '';
+      unread = 0;
     },
     setUnread,
   };

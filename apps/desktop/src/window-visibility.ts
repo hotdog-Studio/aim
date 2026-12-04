@@ -87,6 +87,8 @@ export function createWindowVisibility(deps: WindowVisibilityDeps): WindowVisibi
    * settings file that cannot be read cannot say whether it was: the notice is shown all the same, once in this run, and nothing is written
    * (the next run decides again from the file); one that cannot be written has shown it, and it may show again another day. Neither stops the hide.
    */
+  const notifyHint = (): void => attempt(() => deps.notify({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, deps.tray()));
+
   async function showHint(): Promise<void> {
     if (hintDecided) return;
     hintDecided = true;
@@ -95,11 +97,11 @@ export function createWindowVisibility(deps: WindowVisibilityDeps): WindowVisibi
       shownBefore = (await deps.store.read()).trayHintShown;
     } catch (error) {
       deps.log(error);
-      attempt(() => deps.notify({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, deps.tray()));
+      notifyHint();
       return;
     }
     if (shownBefore) return;
-    attempt(() => deps.notify({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, deps.tray()));
+    notifyHint();
     await deps.store.update({ trayHintShown: true }).catch((error: unknown) => deps.log(error));
   }
 

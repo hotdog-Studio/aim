@@ -211,8 +211,10 @@ export function createShell(deps: ShellDeps): Shell {
   /** Moves to `next`: what the activity text said is forgotten once the app is no longer running, and the tray shows the new state. */
   function setState(next: ShellState): void {
     state = next;
-    if (next !== 'running') traySide.forgetActivity();
-    if (next !== 'running') trust.devices.forget();
+    if (next !== 'running') {
+      traySide.forgetActivity();
+      trust.devices.forget();
+    }
     if (next !== 'ended') traySide.refresh();
   }
 

@@ -1,0 +1,76 @@
+// The tray's side of the shell on its own: what it forgets when the app is no longer running, and the folder its "Open the log folder" opens.
+import { describe, expect, it, vi } from 'vitest';
+import { createTraySide } from './tray-side.ts';
+import type { TraySideDeps } from './tray-side.ts';
+import type { ShellState } from './shell-types.ts';
+import type { TrayHandle, TrayView } from './tray.ts';
+import type { SettingsStore } from './settings-store.ts';
+
+const PATHS = {
+  dataDir: String.raw`C:\Users\José\AppData\Local\AIM`,
+  configDir: String.raw`C:\Users\José\AppData\Local\AIM\config`,
+  logFile: String.raw`C:\Users\José\AppData\Local\AIM\logs\aim.log`,
+  settingsFile: String.raw`C:\Users\José\AppData\Local\AIM\desktop.json`,
+  importRoot: String.raw`C:\Users\José\Pictures\AIM`,
+};
+
+function world(over: Partial<TraySideDeps> = {}) {
+  let state: ShellState = 'running';
+  let view: (() => TrayView) | undefined;
+  let actions: Parameters<NonNullable<TraySideDeps['createTray']>>[0]['actions'] | undefined;
+  const handle: TrayHandle = { refresh: vi.fn(), balloon: vi.fn(), remove: vi.fn() };
+  const openPath = vi.fn((_folder: string) => Promise.resolve(''));
+  const side = createTraySide({
+    platform: 'win32',
+    paths: PATHS,
+    state: () => state,
+    failedHeading: () => 'AIM could not start',
+    distrusted: () => false,
+    store: { current: () => undefined } as unknown as SettingsStore,
+    createTray: (control) => {
+      view = control.view;
+      actions = control.actions;
+      return handle;
+    },
+    openPath,
+    log: vi.fn(),
+    ...over,
+  });
+  side.make({ open: vi.fn(), otherDevices: vi.fn(), quit: vi.fn() });
+  return {
+    side,
+    openPath,
+    view: () => (view ?? (() => { throw new Error('no tray'); }))(),
+    actions: () => actions ?? (() => { throw new Error('no tray'); })(),
+    setState: (next: ShellState) => {
+      state = next;
+    },
+  };
+}
+
+describe('forgetActivity', () => {
+  it('forgets the activity text', () => {
+    const w = world();
+    w.side.setActivity('Importing 3 of 9');
+    expect(w.view().status).toBe('Importing 3 of 9');
+    w.side.forgetActivity();
+    expect(w.view().status).not.toBe('Importing 3 of 9');
+    expect(w.side.activityShown()).toBe(false);
+  });
+
+  it('forgets the unread count too: a start again in the same run begins with none, not with the old count', () => {
+    const w = world();
+    w.side.setUnread(3);
+    expect(w.view().unread).toBe(true);
+    w.side.forgetActivity();
+    expect(w.view().unread).toBe(false);
+  });
+});
+
+describe('the log folder', () => {
+  it('is the folder of the log file the shell was given', async () => {
+    const w = world();
+    await w.actions().openLogFolder();
+    expect(w.openPath).toHaveBeenCalledWith(String.raw`C:\Users\José\AppData\Local\AIM\logs`);
+  });
+});
