@@ -451,7 +451,7 @@ function startedBeforeBoot(started: string | undefined, p: Probes): boolean {
 async function heldBy(holder: Holder, p: Probes): Promise<boolean> {
   if (holder.pid === p.pid || !p.isAlive(holder.pid)) return false;
   if (holder.proof === 'pipe' && holder.token !== undefined && p.proof !== undefined) {
-    // The token goes into a pipe name: one that is not the shape AIM makes is not looked for (a lock file anyone can write must not choose the name), and its holder counts as held.
+    // The token goes into a pipe name: one that is not the shape AIM makes is not looked for (a lock file that was edited or damaged must not choose the name), and its holder counts as held.
     if (!TOKEN_SHAPE.test(holder.token)) return true;
     return await p.proof.answers(holder.token);
   }

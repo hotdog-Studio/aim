@@ -20,7 +20,8 @@ const project = (name: string, dir: string, globalSetup: string[] = [], exclude:
 // tinyglobby's own escaping of the root (`escapePath`), which finds the files no test loaded: a character escaped by one and not
 // the other makes that search miss every such file, silently. So ( ) [ ] { } * ? | always, and ! + @ only before a "(".
 const COVERAGE_ROOT = fileURLToPath(new URL('.', import.meta.url)).replaceAll('\\', '/').replaceAll(/[()[\]{}*?|]|[!+@](?=\()/g, String.raw`\$&`);
-// The source files of a tree: .js .cjs .mjs .jsx .ts .cts .mts .tsx.
+// The source files of a tree: .js .cjs .mjs .jsx .ts .cts .mts .tsx. The file-type filter is exact only for files no test loaded (the search that finds them); for a file a test did load, vitest
+// matches the pattern as a prefix.
 const SOURCE_FILES = '**/*.?(c|m)[jt]s?(x)';
 
 export default defineConfig({
