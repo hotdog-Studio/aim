@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import process from 'node:process';
-import { CIM_UTC_TICKS, descendants, endChild, endTree, listWindowsProcesses, olderThan, parseWindowsListing, pidsToEnd, runTaskkill, systemTool, WINDOWS_LISTING as WINDOWS_LISTING_TEXT } from './start.mjs';
+import { CIM_UTC_TICKS, childKill, descendants, endChild, endTree, listWindowsProcesses, olderThan, parseWindowsListing, pidsToEnd, runTaskkill, systemTool, WINDOWS_LISTING as WINDOWS_LISTING_TEXT } from './start.mjs';
 import { parseWindowsListing as workerParse, provenDescendants } from '../apps/worker/src/sys.ts';
 import { goneWithin, knownAlive, stillOurs } from './test-processes.mjs';
 
@@ -399,5 +399,31 @@ describe('endTree for real', { skip: process.platform !== 'win32' && 'Windows on
     assert.ok(me, 'this process is in the listing');
     assert.equal(me.ppid, process.ppid);
     assert.match(me.started, /^\d+$/);
+  });
+});
+
+describe('childKill: the kill the supervisor gives a child', () => {
+  const running = () => ({ pid: 42, exitCode: null, signalCode: null, kill: () => undefined });
+  // A tree killer that says one of its warnings through the `warn` it is handed (the real one says "could not list the processes" when WMI is stopping).
+  const endWarning = async (pid, options) => {
+    options.warn(`start: could not list the processes (x); ending only pid ${pid}`);
+  };
+
+  for (const [link, platform] of [[true, 'win32'], [false, 'win32']]) {
+    it(`on ${platform}${link ? ' under the link' : ''} the tree killer's warnings go to the supervisor's log (the shell ignores the supervisor's standard error)`, async () => {
+      const lines = [];
+      const kill = childKill({ ending: running(), platform, link, waitExit: () => Promise.resolve(false), log: (line) => lines.push(line), end: endWarning });
+      await kill('SIGTERM');
+      assert.ok(lines.includes('start: could not list the processes (x); ending only pid 42'), lines.join('\n'));
+    });
+  }
+
+  it('off Windows the signal goes to the child itself and no tree is ended', () => {
+    const signals = [];
+    const child = { ...running(), kill: (signal) => signals.push(signal) };
+    const lines = [];
+    childKill({ ending: child, platform: 'linux', link: true, waitExit: () => Promise.resolve(false), log: (line) => lines.push(line), end: endWarning })('SIGTERM');
+    assert.deepEqual(signals, ['SIGTERM']);
+    assert.deepEqual(lines, []);
   });
 });

@@ -29,7 +29,6 @@ import {
   parseDoorReport,
   statusLine,
   watchParentLines,
-  watchStopLines,
   webHostnameOf,
   webPortOf,
 } from './start.mjs';
@@ -738,10 +737,10 @@ describe('the lines of the parent', () => {
     });
   });
 
-  it('watchStopLines still stops on `stop` only, and does not hold more than a line of it', () => {
+  it('watchParentLines with only a stop handler still stops on `stop` only, and does not hold more than a line of it', () => {
     const input = new PassThrough();
     const reasons = [];
-    watchStopLines(input, (reason) => reasons.push(reason));
+    watchParentLines(input, { onStop: (reason) => reasons.push(reason) });
     input.write(`${'x'.repeat(10_000)}\nlan on\nstop\n`);
     assert.deepEqual(reasons, ['the line "stop" on stdin']);
   });

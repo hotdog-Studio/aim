@@ -44,7 +44,7 @@ import {
   rotateLogFile,
   stopCodeOf,
   underParentLink,
-  watchStopLines,
+  watchParentLines,
 } from './start.mjs';
 import { ANNOUNCE_SOURCE, goneWithin, knownAlive, readyPid, readyPort, stillOurs } from './test-processes.mjs';
 
@@ -68,7 +68,7 @@ describe('the supervisor under a parent (both machines)', () => {
   it('the line "stop" is a stop, once, wherever the chunks split it; other lines are not', () => {
     const input = new PassThrough();
     const reasons = [];
-    watchStopLines(input, (reason) => reasons.push(reason));
+    watchParentLines(input, { onStop: (reason) => reasons.push(reason) });
     input.write('hello\nst');
     assert.deepEqual(reasons, []);
     input.write('op\r\nstop\n');
@@ -79,14 +79,14 @@ describe('the supervisor under a parent (both machines)', () => {
   it('stdin closing is a stop (the parent is gone), and so is a stdin that fails', async () => {
     const closed = new PassThrough();
     const reasons = [];
-    watchStopLines(closed, (reason) => reasons.push(reason));
+    watchParentLines(closed, { onStop: (reason) => reasons.push(reason) });
     closed.end('stopping soon\n');
     await new Promise((resolve) => closed.on('end', resolve));
     assert.deepEqual(reasons, ['stdin closed: the parent is gone']);
 
     const broken = new PassThrough();
     const said = [];
-    watchStopLines(broken, (reason) => said.push(reason));
+    watchParentLines(broken, { onStop: (reason) => said.push(reason) });
     broken.emit('error', new Error('EPIPE'));
     assert.deepEqual(said, ['stdin failed (EPIPE): the parent is gone']);
   });

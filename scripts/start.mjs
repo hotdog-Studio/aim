@@ -329,6 +329,18 @@ export async function endByHandleFirst(child, signal, { platform, waitExit, end 
 }
 
 /**
+ * The `kill` of a supervised child: under the parent link on Windows `endByHandleFirst`, else `endChild`. The tree killer's own sentences ("could not list the processes", "left running, because the creation time ... could not
+ * be read", taskkill's failure) go to `log`, the supervisor's log: the desktop shell starts the supervisor with its standard error ignored (`console.error`, the killer's default, would write nowhere), and a run with
+ * AIM_LOG_FILE keeps them with the rest. `end` is the tree killer (a test seam).
+ */
+export function childKill({ ending, platform, link, waitExit, log, end = endTree }) {
+  const endWithLog = (child, signal, onPlatform) => endChild(child, signal, onPlatform, end, { warn: log });
+  return link && platform === 'win32'
+    ? (signal) => endByHandleFirst(ending, signal, { platform, waitExit, end: endWithLog, log })
+    : (signal) => endChild(ending, signal, platform, end, { warn: log });
+}
+
+/**
  * The stdio of a supervised child. Standard input: with `watch` (off Windows, `parentWatch`) a pipe the supervisor never writes to, so the child sees it end
  * when the supervisor dies; else under the parent link nothing (`ignore`: the supervisor's own stdin is the parent's pipe, which only the supervisor may
  * read: a child that inherited it could read the `stop` line); else inherited, as always. Output and error: the log file `logFd` when there is one, else inherited; under the
@@ -729,11 +741,6 @@ export function watchParentLines(input, { onStop, onLine = () => undefined, onDr
   });
   input.on('end', () => fire('stdin closed: the parent is gone'));
   input.on('error', (error) => fire(`stdin failed (${error.message}): the parent is gone`));
-}
-
-/** Calls `onStop(reason)` once: when the line `stop` arrives on `input`, or when `input` ends or fails (the parent that holds its other end is gone). */
-export function watchStopLines(input, onStop) {
-  watchParentLines(input, { onStop });
 }
 
 /** The rule by which the web decides that its login is off (apps/web/src/server/env.ts, `authDisabled`; a script test holds the two texts together). */
@@ -1642,9 +1649,7 @@ async function supervise() {
         kill: signalChild,
       };
       // Under a parent on Windows a child is ended through its handle first (`endByHandleFirst`: no new process while the machine shuts down). Elsewhere the signal goes to the child itself.
-      child.kill = link && platform === 'win32'
-        ? (signal) => endByHandleFirst(ending, signal, { platform, waitExit: (bound) => exitedWithin(child, bound), log })
-        : (signal) => endChild(ending, signal, platform);
+      child.kill = childKill({ ending, platform, link, waitExit: (bound) => exitedWithin(child, bound), log });
       return child;
     },
     now: () => performance.now(),
