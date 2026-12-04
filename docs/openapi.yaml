@@ -1557,6 +1557,7 @@ components:
                     kind: {type: string, enum: [transform, exporter, source, core]}
                     typeId: {type: string, description: The plugin type id; for core, the part of AIM (`thumbnails`).}
                     enabled: {type: boolean, description: Whether an instance of it is on now; a core need always is.}
+        tools_error: {type: string, maxLength: 200, description: 'Present only while `tools_checked` is false because every tools report so far has failed: why, in a few words on one plain line (cleaned and cut to 200 characters). Absent otherwise. Set by the worker.'}
         tools_checked: {type: boolean, description: 'False until the worker has made its first tools report, when an empty `tools` means "not looked at yet"; true from the first report on. Set by the worker.'}
     StateSnapshot:
       type: object
