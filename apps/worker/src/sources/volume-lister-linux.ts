@@ -270,7 +270,8 @@ class LinuxLister implements Required<VolumeLister> {
       this.say(`${devPath}|unreadable`, `volumes: ${devPath} is mounted at ${facts.mounts.join(', ')}, which AIM cannot read, so it is not offered as a card`);
       return undefined;
     }
-    return { ...record, mount };
+    const others = facts.mounts.filter((other) => other !== mount);
+    return { ...record, mount, ...(others.length === 0 ? {} : { otherMounts: others }) };
   }
 
   /**

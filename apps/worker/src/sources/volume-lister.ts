@@ -20,6 +20,8 @@ import { windowsLister } from './volume-lister-win.ts';
 export interface VolumeInfo {
   /** The folder the volume is mounted at (its root, `E:\`); the empty string while it is present but not mounted (Linux only). */
   mount: string;
+  /** Every other mount point of the same node besides `mount` (Linux: a drive mounted in two places); absent when there is none. The source judges the folders AIM uses against all of them. */
+  otherMounts?: string[];
   /** The device node (`/dev/sdb1`): the card's key where the platform has one (Linux); absent on Windows, where `mount` is the key. */
   devPath?: string;
   /** The card's id when the lister forms it itself (Linux: the block source's `volumeIdFor` of the node's own fields); absent on Windows, where the source forms it from `serial`. */

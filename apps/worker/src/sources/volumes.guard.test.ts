@@ -16,8 +16,8 @@ const UDISKS_VERBS = ['mount', 'unmount'];
 /** Words that are `udisksctl` verbs or options AIM never uses, whether as a verb or as an argument. */
 const FORBIDDEN_UDISKS_WORDS = /'(?:power-off|loop-setup|loop-delete|lock|unlock|eject|smart-simulate|monitor|dump|info|status|set-autoclear|--force)'/;
 
-/** The one read-only call of `node:fs` each file may use: a `stat` of a drive root, and, for the Linux lister, opening a mount point for listing (`opendir`, then `close`). */
-const READ_ONLY_CALLS: Record<string, string[]> = { 'volume-lister-linux.ts': ['promises.opendir'] };
+/** The one read-only call of `node:fs` each file may use: a `stat` of a drive root, for the Linux lister, opening a mount point for listing (`opendir`, then `close`), and for the source itself a `realpath` of a folder of AIM's (a link onto a drive). */
+const READ_ONLY_CALLS: Record<string, string[]> = { 'volume-lister-linux.ts': ['promises.opendir'], 'volumes.ts': ['promises.realpath'] };
 const STAT = ['promises.stat'];
 
 /** The file's code without its comment lines (`//`, `/*`, ` *`) and trailing `//` comments: what the words below are looked for in. */

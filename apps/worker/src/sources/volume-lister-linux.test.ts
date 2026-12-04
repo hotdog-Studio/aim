@@ -170,6 +170,12 @@ describe('the Linux volume lister: what it offers', () => {
     expect((await listed('desktop-two-mounts.json', (dir) => dir !== '/media/bob/CARD')).map((v) => v.mount)).toEqual(['/media/alice/CARD']);
   });
 
+  it('a card mounted at two places carries the other one too, so a folder of AIM under it is found (absent for a card mounted once)', async () => {
+    expect((await listed('desktop-two-mounts.json', () => true)).map((v) => [v.mount, v.otherMounts])).toEqual([['/media/bob/CARD', ['/media/alice/CARD']]]);
+    expect((await listed('desktop-two-mounts.json', (dir) => dir !== '/media/bob/CARD')).map((v) => [v.mount, v.otherMounts])).toEqual([['/media/alice/CARD', ['/media/bob/CARD']]]);
+    expect((await listed('desktop-two-slot-reader.json')).every((v) => !('otherMounts' in v))).toBe(true);
+  });
+
   it('a card mounted only where the process cannot read is not offered, and the log says so once', async () => {
     const { list, log } = setup(fixture('desktop-unreadable-mount.json'), () => false);
     expect(await list()).toEqual([]);

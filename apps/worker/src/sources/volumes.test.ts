@@ -840,3 +840,66 @@ describe('a drive AIM mounted that holds a folder AIM writes to (a destination t
     expect(released).toHaveLength(1);
   });
 });
+
+describe('a drive that holds a folder AIM writes to, found beyond the first mount point and through a link (Linux)', () => {
+  const drive = (extra: Partial<VolumeInfo> = {}): VolumeInfo => ({
+    id: 'AAAA-0001',
+    devPath: '/dev/sdd1',
+    mount: '/media/alice/BACKUP',
+    label: 'BACKUP',
+    fstype: 'exfat',
+    size: 2_000_000_000_000,
+    removable: true,
+    bus: 'usb',
+    hasMedia: true,
+    ...extra,
+  });
+
+  /** `realpath` over links: a path under a linked folder is the target's; a folder AIM has not made yet (an own root's last name) is not there. */
+  const through = (links: Record<string, string>) => async (p: string): Promise<string> => {
+    if (roots.some((root) => root.path === p)) throw Object.assign(new Error(`ENOENT: no such file or directory, realpath '${p}'`), { code: 'ENOENT' });
+    const from = Object.keys(links).find((link) => p === link || p.startsWith(`${link}/`));
+    return from === undefined ? p : links[from]! + p.slice(from.length);
+  };
+
+  function sourceOf(volumes: VolumeInfo[], links: Record<string, string> = {}): VolumesSource {
+    const lister: VolumeLister = { list: async () => volumes, confirm: async () => 'same' };
+    return new VolumesSource({ lister, instance: 'volumes', ownRoots: () => roots, log: (line) => log.push(line), platform: 'linux', realpath: through(links) });
+  }
+
+  it('is not offered when the folder is under a mount point of the drive that is not the first', async () => {
+    roots = [{ path: '/mnt/library/photos', why: 'the destination of "Archive"' }];
+    expect(await sourceOf([drive({ otherMounts: ['/mnt/library'] })]).poll()).toEqual([]);
+    expect(log.some((line) => line.includes('holds the destination of "Archive"'))).toBe(true);
+    expect(await sourceOf([drive()]).poll()).toHaveLength(1);
+  });
+
+  it('is not offered when the folder is reached through a link that leads onto the drive', async () => {
+    roots = [{ path: '/home/alice/Pictures/AIM', why: "AIM's import folder" }];
+    const links = { '/home/alice/Pictures': '/media/alice/BACKUP/Pictures' };
+    expect(await sourceOf([drive()], links).poll()).toEqual([]);
+    expect(await sourceOf([drive()]).poll()).toHaveLength(1);
+  });
+
+  it('judges a card that was mounted at open by the same real paths', async () => {
+    roots = [{ path: '/home/alice/Pictures/AIM', why: "AIM's import folder" }];
+    const links = { '/home/alice/Pictures': '/media/alice/BACKUP/Pictures' };
+    const lister: VolumeLister = {
+      list: async () => [drive({ mount: '', mountable: true })],
+      confirm: async () => 'same',
+      mount: async () => '/media/alice/BACKUP',
+      release: async () => undefined,
+    };
+    const s = new VolumesSource({ lister, instance: 'volumes', ownRoots: () => roots, log: () => undefined, platform: 'linux', realpath: through(links) });
+    const [dev] = await s.poll();
+    await expect(s.open(dev!)).rejects.toThrow("holds AIM's import folder");
+  });
+
+  it('keeps no volume out for a link that leads elsewhere, nor when the real path cannot be read', async () => {
+    roots = [{ path: '/home/alice/Pictures/AIM', why: "AIM's import folder" }];
+    const lister: VolumeLister = { list: async () => [drive()], confirm: async () => 'same' };
+    const broken = new VolumesSource({ lister, instance: 'volumes', ownRoots: () => roots, log: () => undefined, platform: 'linux', realpath: async () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); } });
+    expect(await broken.poll()).toHaveLength(1);
+    expect(await sourceOf([drive()], { '/home/alice/Pictures': '/data/Pictures' }).poll()).toHaveLength(1);
+  });
+});

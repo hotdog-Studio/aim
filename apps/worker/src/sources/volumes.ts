@@ -3,6 +3,7 @@
 // this source NEVER writes: no write, rename, delete, `utimes` or `mkdir` under a volume's root, ever; the sessions' close is a no-op;
 // the one request that alters a volume is the lister's eject, asked only through `Source.eject`, which the device manager calls after
 // it has closed the session.
+import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { Platform } from '@aim/core/platform';
@@ -65,6 +66,8 @@ export interface VolumesSourceDeps {
   /** `%SystemDrive%`, such as `C:`: that drive is never a card. A Windows fact: absent, and ignored, off Windows. */
   systemDrive?: string;
   log: (line: string) => void;
+  /** The real path of a folder (`fs.promises.realpath`); a test passes its own. Used on Linux only, to find the drive a link to a folder of AIM's leads onto. */
+  realpath?: (p: string) => Promise<string>;
   /** The platform the lister is for: how roots are compared (`root-compare.ts`), whether the Windows system drive is an own root, and which words an eject uses. No default. */
   platform: Platform;
 }
@@ -105,15 +108,41 @@ export class VolumesSource implements Source {
     this.instance = deps.instance;
   }
 
-  /** The folder of AIM's that the volume mounted at `mount` holds, or undefined: the Windows system drive first, then the folders AIM uses (read again on every call). */
-  private ownRootHeldBy(mount: string): string | undefined {
+  /** The folders AIM uses and the Windows system drive, read again on every call; on Linux each folder also by its real path (a link such as `~/Pictures` onto an external drive). */
+  private async rootsNow(): Promise<OwnRoot[]> {
     const { platform, systemDrive } = this.deps;
     const system: OwnRoot[] = platform === 'win32' && systemDrive !== undefined ? [{ path: `${systemDrive}${path.win32.sep}`, why: 'the Windows system drive' }] : [];
-    return [...system, ...this.deps.ownRoots()].find((root) => isWithinRoot(root.path, mount, platform))?.why;
+    const own = this.deps.ownRoots();
+    if (platform !== 'linux') return [...system, ...own];
+    const real = await Promise.all(own.map(async (root) => ({ path: await this.realOf(root.path), why: root.why })));
+    return [...system, ...own, ...real.flatMap((root) => (root.path === undefined ? [] : [{ path: root.path, why: root.why }]))];
+  }
+
+  /** The real path of `p`, or of its nearest existing parent with the rest after it (a folder not made yet); undefined when nothing can be read or the answer is no absolute POSIX path. */
+  private async realOf(p: string): Promise<string | undefined> {
+    const realpath = this.deps.realpath ?? ((p: string) => fs.promises.realpath(p));
+    let rest = '';
+    for (let at = p; ; at = path.posix.dirname(at)) {
+      try {
+        const real = await realpath(at); // NOSONAR S9382 one folder up at a time, until one exists
+        return path.posix.isAbsolute(real) ? path.posix.join(real, rest) : undefined;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if ((code !== 'ENOENT' && code !== 'ENOTDIR') || path.posix.dirname(at) === at) return undefined;
+        rest = path.posix.join(path.posix.basename(at), rest);
+      }
+    }
+  }
+
+  /** The folder of AIM's that the volume holds at any of `mounts`, or undefined. */
+  private ownRootHeldBy(roots: readonly OwnRoot[], mounts: readonly string[]): string | undefined {
+    const { platform } = this.deps;
+    return roots.find((root) => mounts.some((mount) => isWithinRoot(root.path, mount, platform)))?.why;
   }
 
   async poll(): Promise<DeviceInfo[]> {
     const volumes = await this.deps.lister.list();
+    const roots = await this.rootsNow();
     const listed = new Map<string, Listed>();
     const devices: DeviceInfo[] = [];
     const seen = new Map<string, string>();
@@ -136,7 +165,7 @@ export class VolumesSource implements Source {
       // A drive AIM already mounted for one look and found to hold a folder of AIM's is not a card, and is not mounted again while it stays plugged in.
       if (this.notCards.get(key) === id) continue;
       // A card that is not mounted holds no folder of AIM's to judge it by; it is judged by the folder it is mounted at once it is (see `open`).
-      const why = unmounted ? undefined : this.ownRootHeldBy(mount);
+      const why = unmounted ? undefined : this.ownRootHeldBy(roots, [mount, ...(volume.otherMounts ?? [])]);
       if (why !== undefined) {
         this.say(`${mount}|${id}`, `volumes: ${mount} is not offered as a card: it holds ${why}`);
         continue;
@@ -171,7 +200,7 @@ export class VolumesSource implements Source {
     if (root === undefined) throw new Error(`Card ${dev.id} is no longer mounted`);
     // The drive was not mounted when it was listed, so it could not be judged by its folders: now it can. One that holds a folder AIM writes to is no card;
     // what the lister mounted is undone before this refuses, and the drive is not offered again while it stays plugged in.
-    const why = volume.mount === '' ? this.ownRootHeldBy(root) : undefined;
+    const why = volume.mount === '' ? this.ownRootHeldBy(await this.rootsNow(), [root]) : undefined;
     if (why !== undefined) {
       await this.deps.lister.release?.(volume);
       this.notCards.set(keyOf(volume), dev.id);
