@@ -203,7 +203,7 @@ export const readyPort = (file, ms, seams) => readReady(file, parseReadyPort, ms
  * reads its CONTENT goes through `readReady` (`readyPid`, `readyJson`, `readyPort`), which takes an empty or unparseable file for "not yet" and asks again; a
  * reader that only checks existence (`waitFor`, `waitUntil(existsSync …)`) uses the file as "the stand-in has started" and reads nothing from it. The one direct read is start.test.mjs's
  * poll that compares `web.ready` with the last line of `web.log`: it is inside `waitUntil`, so an empty file is a mismatch and it asks again. A part file is left
- * behind only if the direct write itself throws. The third parameter is the test seam for the move (the case is in test-processes.test.mjs).
+ * behind if the direct write itself throws, or if the stand-in is killed between the write and the move. The third parameter is the test seam for the move (the case is in test-processes.test.mjs).
  */
 export const ANNOUNCE_SOURCE = `
 import { renameSync as announceRename, rmSync as announceRemove, writeFileSync as announceWrite } from 'node:fs';
