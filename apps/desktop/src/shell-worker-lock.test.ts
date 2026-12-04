@@ -178,3 +178,36 @@ describe('an exit 3 of a supervisor of a window that is already running is never
     expect(h.window.showFailure.mock.calls.at(-1)?.[0]).toMatchObject({ heading: UNEXPECTED_EXIT_HEADING, reason: unexpectedExitText(7) });
   });
 });
+
+describe('a stop asked before the supervisor exists', () => {
+  it('while the lock\'s token is being read: no server is started, the app quits once, and the window does not say "Stopping AIM" for ever', async () => {
+    const gate = Promise.withResolvers<string | undefined>();
+    const h = harness({ lockToken: () => gate.promise });
+    void h.shell.start();
+    await flush();
+    expect(h.startServer).not.toHaveBeenCalled();
+    h.shell.requestStop();
+    expect(h.shell.state()).toBe('stopping');
+    gate.resolve('old');
+    await flush();
+    await flush();
+    expect(h.startServer).not.toHaveBeenCalled();
+    expect(h.quits()).toBe(1);
+    expect(h.shell.state()).toBe('ended');
+  });
+
+  it('while the settings are still being read: no server is started and the app quits once', async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = harness({ settingsGate: gate.promise });
+    void h.shell.start();
+    await flush();
+    h.shell.requestStop();
+    expect(h.shell.state()).toBe('stopping');
+    gate.resolve();
+    await flush();
+    await flush();
+    expect(h.startServer).not.toHaveBeenCalled();
+    expect(h.quits()).toBe(1);
+    expect(h.shell.state()).toBe('ended');
+  });
+});

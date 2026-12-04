@@ -376,6 +376,11 @@ export function createShell(deps: ShellDeps): Shell {
     startedPort = ports.webPort;
     // The lock's token as it is before this start's worker can take the folder: the start's worker holds it once the token is another one (`worker-lock.ts`).
     const lockBefore = await deps.lockToken?.().catch(() => undefined);
+    // A stop asked during that read found no server to stop and only moved the state: there is still nothing to wait for, so the app quits (as for the ports above).
+    if (state === 'stopping') {
+      finish();
+      return;
+    }
     const server = deps.startServer({ platform: deps.platform, aimDir: deps.aimDir, env, webPort: ports.webPort, spawn: deps.spawn, fetch: deps.fetch, clock: deps.clock, onStatus: trust.onStatus, log: deps.log, note: deps.note });
     handle = server;
     alive = true;
