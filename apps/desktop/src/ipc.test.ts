@@ -57,6 +57,7 @@ describe('isTrustedCall', () => {
   it.each([
     ['another window\'s contents', { sender: { id: 'other' }, senderFrame: good.senderFrame }],
     ['a frame that is gone', { sender: OWN, senderFrame: null }],
+    ['a frame that is not there at all', { sender: OWN, senderFrame: undefined as unknown as null }],
     ['a frame inside a page', { sender: OWN, senderFrame: { url: `${ORIGIN}/`, parent: {} } }],
     ['a frame object with no parent member (not a top frame: only a parent of null is)', { sender: OWN, senderFrame: { url: `${ORIGIN}/` } }],
     ['a frame whose parent is undefined', { sender: OWN, senderFrame: { url: `${ORIGIN}/`, parent: undefined } }],

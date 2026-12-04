@@ -188,7 +188,9 @@ const writing = new Map<string, Promise<void>>();
  * The queue a file belongs to: its resolved path, so a relative and an absolute spelling, or one with `..` in it, share a queue. A path
  * that is written the Windows way (a drive letter, or a UNC name) is also folded to lower case, because Windows tells `Desktop.json` and
  * `desktop.json` as one file; any other path keeps its case, because on Linux they are two. The module is given no platform, so the case
- * is read from the shape of the resolved path itself (`resolve` is the host's, and a test passes the Windows one).
+ * is read from the shape of the resolved path itself (`resolve` is the host's, and a test passes the Windows one). Two spellings that are one
+ * file but not one path (an extended-length `\\?\` name, a link, a junction, an 8.3 short name) get a queue each: the shell always passes
+ * one spelling, `plan.paths.settingsFile`, so this does not arise there.
  */
 export function queueKey(file: string, resolve: (target: string) => string = path.resolve): string {
   const resolved = resolve(file);

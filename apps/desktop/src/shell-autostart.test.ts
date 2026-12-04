@@ -319,6 +319,18 @@ describe('a change the system refuses', () => {
     expect(h.autostart.apply).toHaveBeenCalledTimes(1);
   });
 
+  it('a refused off whose read-back throws too stores back what the entry was last known to be: still on, as the start found it', async () => {
+    const h = await running({ tray: true, autostart: { entry: true, applyFails: refusal, readFails: new Error('cannot read it either') } });
+    expect(h.file().startAtSignIn).toBe(true);
+    await h.trayActions().setSwitch('startAtSignIn', false);
+    await flush();
+    expect(h.autostart.apply).toHaveBeenCalledTimes(1);
+    expect(h.autostart.read).toHaveBeenCalledTimes(1);
+    expect(h.log).toHaveBeenCalledWith(refusal);
+    expect(h.file().startAtSignIn).toBe(true);
+    expect(h.trayView().startAtSignIn).toBe(true);
+  });
+
   it('a write-back that fails is logged and ends there', async () => {
     const h = await running({ tray: true, autostart: { entry: false, applyFails: refusal } });
     h.holdWrites(false);
