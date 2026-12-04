@@ -33,7 +33,7 @@ import { workingTree } from './working-tree.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 
-/** The bounds of the stage, in seconds, in one table: each is a ceiling that kills what it bounds, none a measurement (the first real run replaces them). */
+/** The bounds of the stage, in seconds, in one table: each is a ceiling that kills what it bounds, none a measurement (the first real run, the Linux gate on ecfe8de0, was green after 23.7 minutes in all; each step's own time is in its line). */
 export const LIMITS = { build: 30 * 60, tree: 10 * 60, copy: 10 * 60, smoke: 20 * 60, quick: 120 };
 /** Where the build container keeps the fetched tools (the lane image's own architecture), and where the app is built. */
 const TOOLS_FOLDER = '/opt/aim-tools/linux-x64';
@@ -144,15 +144,20 @@ export async function runLinuxAppStage({ exec, ensureImage, tree, profile = PROF
   try {
     const tag = await ensureImage();
     const { value: arch, took: checked } = await timed(() => docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true }));
-    if (arch.output.trim() !== 'amd64') {
-      skipStage(say, arch.output.trim() || undefined);
+    const read = architectureOf(arch);
+    if (read.name === undefined) {
+      // A read that did not succeed says nothing about the image: skipping on it would let the gate pass with no Linux app built (the skip's exit code is returned as 0 by `preflight:linux`).
+      requirement("the lane image's architecture could be read", false, read.problem);
+    } else if (read.name === 'amd64') {
+      say(`preflight:linux-app: the lane image ${tag} is for amd64 (took ${checked})`);
+      say(`preflight:linux-app: the unpacked Linux app of this tree, built in ${tag}`);
+      state.temp = files.makeFolder();
+      const built = await buildAndHandOver({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, files, temp: state.temp });
+      if (built !== undefined) await smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, source: { file: built.file }, profile });
+    } else {
+      skipStage(say, read.name);
       return { ok: true, skipped: true, lines: printed };
     }
-    say(`preflight:linux-app: the lane image ${tag} is for amd64 (took ${checked})`);
-    say(`preflight:linux-app: the unpacked Linux app of this tree, built in ${tag}`);
-    state.temp = files.makeFolder();
-    const built = await buildAndHandOver({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, files, temp: state.temp });
-    if (built !== undefined) await smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, source: { file: built.file }, profile });
   } catch (error) {
     requirement('the stage ran to its end', false, error instanceof Error ? error.message : String(error));
   } finally {
@@ -177,7 +182,7 @@ function stageKit({ exec, id, log, files, limits, clock }) {
   const problems = [];
   const state = { temp: undefined };
   const docker = (args, options = {}) => exec({ argv: ['docker', ...args], ...options });
-  // A step and the time it took, for the end of its line (the first real run measures the bounds with these).
+  // A step and the time it took, for the end of its line (the gate's log holds the times of every run).
   const timed = async (step) => {
     const from = clock();
     const value = await step();
@@ -213,7 +218,7 @@ export async function runSmokeAlone({ exec, ensureImage, tree, profile = PROFILE
   try {
     const tag = await ensureImage();
     const { value: arch, took: checked } = await timed(() => docker(dockerCommands.inspectArchitecture(tag), { timeoutMs: limits.quick * 1000, quiet: true }));
-    say(`preflight:linux-app: the lane image ${tag} is for ${arch.output.trim() || 'an unknown architecture'} (took ${checked})`);
+    say(`preflight:linux-app: the lane image ${tag} is for ${architectureOf(arch).name ?? 'an unknown architecture'} (took ${checked})`);
     say(`preflight:linux-app: the app smoke alone, on ${appFolder}: no build and no network (the lane image ${tag} is on this machine)`);
     await smokeIn({ docker, say, requirement, timed, removeNow, names, made, tag, tree, label, limits, source: { argv: ['tar', '-cf', '-', '-C', appFolder, '.'] }, profile });
   } catch (error) {
@@ -223,6 +228,19 @@ export async function runSmokeAlone({ exec, ensureImage, tree, profile = PROFILE
   }
   for (const line of verdict(problems, appFolder)) say(line);
   return { ok: problems.length === 0, lines: printed };
+}
+
+/**
+ * The architecture the lane image's `docker image inspect` named: `{ name }` only when the read succeeded (exit 0, within its bound) and its LAST non-empty line is a well-formed name (docker's client can print a
+ * warning of its own before the answer; the stderr is in the same text); otherwise `{ problem }`, a phrase that says what the read was.
+ */
+export function architectureOf({ code, output, timedOut }) {
+  const said = output.trim();
+  if (timedOut) return { problem: `docker image inspect was ended by its bound: ${said || 'no output'}` };
+  if (code !== 0) return { problem: `docker image inspect ended with exit ${code}: ${said || 'no output'}` };
+  const last = said.split(/\r?\n/).map((line) => line.trim()).findLast((line) => line !== '');
+  if (last === undefined || !/^[a-z0-9_]+$/.test(last)) return { problem: `its answer is not an architecture name: ${said || 'no output'}` };
+  return { name: last };
 }
 
 /** The two lines of a stage that ran nothing because the lane image is not for x64. */
@@ -333,33 +351,35 @@ async function smokeIn({ docker, say, requirement, timed, removeNow, names, made
   made.push(name);
   if (started.code === 0) {
     say(`preflight:linux-app: app smoke container ${name} started with ${SMOKE_OPTIONS(profile).join(' ')} (its own end is ${seconds(sleep * 1000)} s away, whatever happens here)`);
-    await smokeSteps({ docker, say, requirement, timed, name, tree, limits, source });
-    const peaks = await docker(dockerCommands.smokePeaks(name), { timeoutMs: limits.quick * 1000, quiet: true });
-    say(peaksLine(peaks.output));
+    if (await smokeSteps({ docker, say, requirement, timed, name, tree, limits, source })) {
+      const peaks = await docker(dockerCommands.smokePeaks(name), { timeoutMs: limits.quick * 1000, quiet: true });
+      say(peaksLine(peaks.output));
+    }
   } else {
     requirement('the app smoke container started', false, `docker run ended with ${started.code}: ${started.output.trim()}`);
   }
   await removeNow(name);
 }
 
-/** The smoke container's work, in order: the tree in, the app in, the smoke. A step that fails is said as a requirement and ends it. */
+/** The smoke container's work, in order: the tree in, the app in, the smoke. A step that fails is said as a requirement and ends it. Resolves with whether the smoke itself ran (the peaks are read only then). */
 async function smokeSteps({ docker, say, requirement, timed, name, tree, limits, source }) {
   const { value: given, took: treeTook } = await timed(() => docker(dockerCommands.treeIn(name), { stdin: { argv: ['git', 'archive', '--format=tar', tree] }, timeoutMs: limits.tree * 1000 }));
   if (given.code !== 0 || given.sourceCode !== 0) {
     requirement('the tree went into the app smoke container as a tar stream', false, `docker exec ${given.code}, git archive ${given.sourceCode}: ${given.output.trim()}`);
-    return;
+    return false;
   }
   say(`preflight:linux-app: the tree went into ${name} as a tar stream (took ${treeTook})`);
   const { value: put, took: putTook } = await timed(() => docker(dockerCommands.putSmokeApp(name), { stdin: source, timeoutMs: limits.copy * 1000, quiet: true }));
   if (put.code !== 0 || put.sourceCode !== 0) {
     requirement('the unpacked app went into the app smoke container as a tar (no mount)', false, `docker exec ended with ${put.code}, the tar's source with ${put.sourceCode}: ${put.output.trim()}`);
-    return;
+    return false;
   }
   say(`preflight:linux-app: the unpacked app went into ${name} from ${source.file ?? source.argv.join(' ')} (took ${putTook})`);
   say(`preflight:linux-app: smoke: Xvfb :99, then node scripts/preflight-app.mjs --app=${SMOKE_APP}, as the user node (bound ${limits.smoke / 60} minutes; its own lines follow)`);
   const { value: ran, took } = await timed(() => docker(dockerCommands.runSmoke(name, limits.smoke), { timeoutMs: (limits.smoke + 120) * 1000 }));
   const judged = smokeVerdict(ran, limits);
   requirement(judged.ok ? `${SMOKE_REQUIREMENT}: ${judged.line}` : SMOKE_REQUIREMENT, judged.ok, judged.problem, took);
+  return true;
 }
 
 /** A requirement that failed, and the stage's way of saying that nothing can go on: undefined. */

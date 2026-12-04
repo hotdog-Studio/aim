@@ -373,6 +373,36 @@ describe('the stage, when something fails, still removes everything it made', ()
     assert.deepEqual([exitCodeOf({ ok: true }), exitCodeOf({ ok: false }), exitCodeOf(result)], [0, 1, SKIPPED_EXIT]);
     assert.equal(SKIPPED_EXIT, 77);
   });
+
+  // A read that did not succeed says nothing about the image: it is a failure of the stage (exit 1), never the skip (exit 77, which `preflight:linux` returns as 0).
+  for (const [title, answer, said] of [
+    ['exits non-zero', { code: 1, output: 'Error response from daemon: No such image\n', timedOut: false, sourceCode: 0 }, /docker image inspect ended with exit 1: Error response from daemon: No such image/],
+    ['is ended by its bound', { code: 1, output: '', timedOut: true, sourceCode: 0 }, /docker image inspect was ended by its bound: no output/],
+    ['answers nothing', ok(''), /its answer is not an architecture name: no output/],
+    ['answers a sentence', ok('Error: something went wrong\n'), /its answer is not an architecture name: Error: something went wrong/],
+  ]) {
+    it(`an architecture read that ${title} is a FAILURE of the stage, not a skip: nothing is built, the verdict is FAILED and the exit code is 1`, async () => {
+      const docker = fakeDocker({ architecture: () => answer });
+      const result = await run(docker);
+      assert.equal(result.ok, false);
+      assert.notEqual(result.skipped, true);
+      assert.deepEqual(docker.kinds(), ['architecture']);
+      assert.match(result.lines.join('\n'), new RegExp(String.raw`FAIL  the lane image's architecture could be read: ` + said.source));
+      assert.equal(result.lines.at(-1), "preflight:linux-app FAILED (1 requirement(s) not met: the lane image's architecture could be read)");
+      assert.ok(!result.lines.some((line) => line.includes('SKIPPED')));
+      assert.equal(exitCodeOf(result), 1);
+    });
+  }
+
+  it('a warning line of docker\'s own before the answer does not hide it: the last line is the architecture, and the stage goes on as amd64 (or skips as another one)', async () => {
+    const amd64 = await run(fakeDocker({ architecture: () => ok('WARNING: a plugin could not be loaded\namd64\n') }));
+    assert.equal(amd64.ok, true, amd64.lines.join('\n'));
+    assert.notEqual(amd64.skipped, true);
+    assert.ok(amd64.lines.some((line) => line.includes('is for amd64')));
+    const arm64 = await run(fakeDocker({ architecture: () => ok('WARNING: a plugin could not be loaded\narm64\n') }));
+    assert.equal(arm64.skipped, true);
+    assert.match(arm64.lines.at(-1), /^preflight:linux-app SKIPPED \(the lane image is arm64, not amd64/);
+  });
 });
 
 describe('the app smoke step, when it does not pass', () => {
@@ -414,6 +444,8 @@ describe('the app smoke step, when it does not pass', () => {
       assert.equal(result.ok, false, kind);
       assert.match(result.lines.join('\n'), expected, kind);
       assert.ok(!docker.kinds().includes('smoke'), kind);
+      assert.ok(!docker.kinds().includes('peaks'), `${kind}: a smoke that did not run has no peaks to read`);
+      assert.ok(!result.lines.some((line) => line.includes("the smoke container's peaks")), kind);
       assert.ok(removedNames(docker).includes(SMOKE), kind);
     }
     let trees = 0;
@@ -497,6 +529,11 @@ describe('--app: the app smoke alone, on an unpacked app that exists', () => {
     assert.ok(result.lines.some((line) => line.startsWith(`preflight:linux-app: the lane image ${TAG} is for arm64`)));
     const unknown = await runAlone(fakeDocker({ architecture: () => ok('\n') }));
     assert.ok(unknown.lines.some((line) => line.includes('is for an unknown architecture')));
+    const failedRead = await runAlone(fakeDocker({ architecture: () => ({ code: 1, output: 'Error response from daemon: boom\n', timedOut: false, sourceCode: 0 }) }));
+    assert.ok(failedRead.lines.some((line) => line.includes('is for an unknown architecture')), 'an error text is not printed as the architecture');
+    assert.ok(!failedRead.lines.some((line) => line.includes('is for Error')));
+    const warned = await runAlone(fakeDocker({ architecture: () => ok('WARNING: x\narm64\n') }));
+    assert.ok(warned.lines.some((line) => line.startsWith(`preflight:linux-app: the lane image ${TAG} is for arm64`)));
   });
 
   it('a red smoke is a failed verdict that says it is the smoke alone', async () => {
