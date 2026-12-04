@@ -102,8 +102,7 @@ async function takeOne({ from, spec, stage }) {
   if (!stats.isFile()) throw new Error(`${printable(spec.from)} is not a regular file in the archive (a link or a folder): refused`);
   // lstat follows no link on the member itself, but it does follow one in a folder ABOVE it (a .deb is unpacked whole): the file must really lie inside the unpacked folder.
   const [realSource, realFrom] = await Promise.all([realpath(source), realpath(from)]);
-  const inside = path.relative(realFrom, realSource);
-  if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) throw new Error(`${printable(spec.from)} is reached through a link: refused`);
+  if (!inside(realFrom, realSource)) throw new Error(`${printable(spec.from)} is reached through a link: refused`);
   const dest = path.join(stage, ...spec.to.split('/'));
   await mkdir(path.dirname(dest), { recursive: true });
   await rename(source, dest);

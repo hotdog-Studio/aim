@@ -139,6 +139,22 @@ describe('a tar (gz or xz) or a .deb: the named members only', () => {
     assert.equal(existsSync(path.join(stage, 'dnglab')), false);
   });
 
+  it('accepts a .deb member under a folder whose name only begins with two dots (..cache), and still refuses one that leaves the unpacked folder (../x)', async () => {
+    const deb = fakeDeb({ '..cache/dnglab': { data: 'DNGLAB', mode: 0o755 } });
+    const fake = fakeUnpackRun();
+    const run = async (file, args, options) => {
+      const answer = await fake.run(file, args, options);
+      writeFileSync(path.join(args[2], '..', 'x'), 'beside the unpacked folder');
+      return answer;
+    };
+    const attempt = (from, to) => unpackMembers({ kind: 'deb', buffer: deb, sha256: sha(deb), file: 'dnglab_1_amd64.deb', files: [{ from, to }], limits: LIMITS, tmp, stage, tools: SYSTEM_TOOLS, run });
+    const done = await attempt('..cache/dnglab', 'dnglab');
+    assert.deepEqual(done.files.map((f) => f.to), ['dnglab']);
+    fresh();
+    await assert.rejects(attempt('../x', 'x'), /is reached through a link: refused/);
+    assert.equal(existsSync(path.join(stage, 'x')), false);
+  });
+
   it('refuses a kind it does not know', async () => {
     await assert.rejects(unpackMembers({ ...members({ kind: 'rar' }), ...fakeUnpackRun() }), /cannot unpack a rar/);
   });
