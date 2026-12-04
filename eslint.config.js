@@ -23,6 +23,10 @@ const sonarRules = {
   'unicorn/prefer-code-point': 'error', // S7758 (String.fromCharCode)
   'sonarjs/single-char-in-character-classes': 'error', // S6397 (`[\w]`)
   'sonarjs/no-try-promise': 'error', // S4822 (a promise inside a `try` that is neither awaited nor given a `.catch`; `.then(a, b)` does not count)
+  'sonarjs/no-inverted-boolean-check': 'error', // S1940 (`!(a === b)`)
+  // S7718 (a `catch` parameter named `e` or `error`): eslint-plugin-sonarjs has no such rule; unicorn's is the nearest, and only an approximation of Sonar's (the names the tree
+  // uses today are allowed: `e`, `err`, anything ending in `Err` or `Error`, `thrown`, `refused`, and `win`, which is Cypress's `.then(options, (win) => ...)` and no catch at all). If it reports a `.catch()` handler's parameter, extend `ignore`, do not rename.
+  'unicorn/catch-error-name': ['error', { name: 'error', ignore: ['^e$', '^err$', 'Err$', 'Error$', '^thrown$', '^refused$', '^win$'] }],
 };
 
 // S2871: a `.sort()` / `.toSorted()` with no compare function sorts by UTF-16 code unit, not alphabetically. Sonar fires it in product code and scripts, so
@@ -30,7 +34,7 @@ const sonarRules = {
 // The test files (88 places at Sprint 17 Wave 4) sort lists to compare them, where any one order does.
 const NO_COMPARE_SORT = "CallExpression[callee.property.name=/^(sort|toSorted)$/][arguments.length=0]";
 
-const testFiles = ['**/*.test.{ts,tsx,mjs}', '**/*.cy.{ts,tsx}', 'apps/worker/test/**', 'apps/web/test/**', 'apps/web/cypress/**', 'test/**'];
+const testFiles = ['**/*.test.{ts,tsx,mjs}', '**/*.cy.{ts,tsx}', 'apps/worker/test/**', 'apps/desktop/test/**', 'apps/web/test/**', 'apps/web/cypress/**', 'test/**'];
 
 export default tseslint.config(
   {
@@ -53,7 +57,7 @@ export default tseslint.config(
   {
     // Type information, for the rules that read types (S4043 `.reverse()` on a value used elsewhere, S5852, S4782): the sources and tests
     // the packages' own tsconfigs cover. Files outside them (scripts, e2e, apps/worker/test) are linted without types.
-    files: ['packages/core/src/**/*.{ts,tsx}', 'apps/worker/src/**/*.ts', 'apps/desktop/src/**/*.ts', 'apps/web/src/**/*.{ts,tsx}', 'apps/web/cypress/**/*.ts'],
+    files: ['packages/core/src/**/*.{ts,tsx}', 'apps/worker/src/**/*.ts', 'apps/desktop/src/**/*.ts', 'apps/desktop/test/**/*.ts', 'apps/web/src/**/*.{ts,tsx}', 'apps/web/cypress/**/*.ts'],
     languageOptions: {
       parserOptions: {
         project: ['packages/core/tsconfig.test.json', 'apps/worker/tsconfig.test.json', 'apps/desktop/tsconfig.test.json', 'apps/web/tsconfig.test.json', 'apps/web/cypress/tsconfig.json'],
