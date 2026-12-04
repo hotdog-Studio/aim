@@ -51,7 +51,7 @@
 // (build:desktop) and collected with a record of what they are (scripts/ci-desktop.mjs), the version is put back (unstamp), the Windows tests run (test:scripts,
 // test:ci:lane, preflight:native, preflight:lane:native) and the two files are stashed last: the newest stages go first, so a failure in them is known in minutes. Each step is its own stage, with its own bound, inside one bound for the lane (10 minutes to START, D95).
 // The last thing the lane does, whatever happened, is leave the desktop as the next build expects it (the agent's README, rule 3): a process still running from the workspace is a failure of the
-// smoke, reported by name and pid and ended. Before the tag the controller unstashes the files and checks them against the record; the Release gate refuses a release whose lane did not
+// lane, reported by name and pid and ended. Before the tag the controller unstashes the files and checks them against the record; the Release gate refuses a release whose lane did not
 // deliver; after the tag the controller archives the two files with a SHA256SUMS file on the build page, and a release whose archive failed says RELEASE vN IS INCOMPLETE. The job keeps the artifacts
 // of its five newest builds. AIM_PLATFORM_IMAGES=off takes this lane away with the arm64 image (one switch for a build's platform work).
 //
@@ -356,7 +356,9 @@ node {
     //
     // The lane ends normally with its failure kept in `desktopFailure` (thrown after the join, as the arm64 lane's is: a controller stage that fails stops it through failFast, and its own
     // failure does not stop the controller's tests). The LAST thing it does, whatever happened, is the clean-up of the shared desktop (scripts/ci-desktop.mjs clean): what is still running from this
-    // workspace is reported by name and pid and ended, so the next build does not inherit it, and that is a failure of the smoke: the lane fails and the build description says so.
+    // workspace is reported by name and pid and ended, so the next build does not inherit it, and that is a failure of the lane: the lane fails and the build description says so.
+    // "Whatever happened" does not cover the lane's own expiry: when onAgent's bound (the sum of the stage bounds is below it, so this is rare) is what ended the lane, Jenkins gives the body about a minute more and then
+    // fails the block (a reading of the timeout step, not seen in a build), so a slow clean-up can be cut and the next build inherit the desktop.
     def desktopStages = {
         try {
             def commit = scmVars.GIT_COMMIT
@@ -447,7 +449,7 @@ node {
                             // the stash alone, LAST: several hundred megabytes go to the controller only when every stage before it passed, and not while the controller may still be in its SonarQube analysis (its memory is shared with that server). What the controller unstashes, checks before the tag and archives after it
                             // 45: the controller measured the link from this agent at 0.73 MB/s (a 100 MB stash took 136 s), so the 680 MB of the installer and the zip need about 15.5 minutes, and 15 ran out in build 37.
                             // The stage says what it hands over before the stash and how long it took and at what rate after it, so every platform build measures the link. The two lines are printed by scripts/ci-desktop.mjs
-                            // (the record's sizes; the sandbox refuses a JSON parser, and the Groovy here is a clock, a subtraction and one division), are information only, and a failure to print one never fails the hand-over:
+                            // (the record's sizes; the sandbox refuses a JSON parser, and the Groovy here is a clock and a subtraction), are information only, and a failure to print one never fails the hand-over:
                             // each command asks for its exit status (no catch: a catch would also swallow an abort, or the bound expiring during the command) and a non-zero one is only echoed. The stash itself is in no catch; when it runs out of its bound the finally says how long it had run
                             stageTimeout('Windows app: hand over', 45) {
                                 def sizeStatus = bat(returnStatus: true, script: 'node scripts/ci-desktop.mjs handover-size')
@@ -461,7 +463,7 @@ node {
                                     stashed = true
                                 } finally {
                                     if (!stashed) {
-                                        echo "hand over: the stash ran ${(System.currentTimeMillis() - stashStarted) / 1000} s and did not finish"
+                                        echo "hand over: the stash ran ${System.currentTimeMillis() - stashStarted} ms and did not finish"
                                     }
                                 }
                                 def rateStatus = bat(returnStatus: true, script: "node scripts/ci-desktop.mjs handover-rate ${System.currentTimeMillis() - stashStarted}")

@@ -473,7 +473,7 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     const start = handOver.indexOf('def stashed = false');
     assert.ok(start >= 0, 'the flag the finally reads');
     const around = handOver.slice(start, handOver.indexOf('handover-rate'));
-    assert.match(around, /^def stashed = false\s+try \{\s+stash name: 'aim-desktop', includes: 'aim-desktop\/\*,aim-desktop-record\.json'\s+stashed = true\s+\} finally \{\s+if \(!stashed\) \{\s+echo "hand over: the stash ran \$\{\(System\.currentTimeMillis\(\) - stashStarted\) \/ 1000\} s and did not finish"\s+\}\s+\}/);
+    assert.match(around, /^def stashed = false\s+try \{\s+stash name: 'aim-desktop', includes: 'aim-desktop\/\*,aim-desktop-record\.json'\s+stashed = true\s+\} finally \{\s+if \(!stashed\) \{\s+echo "hand over: the stash ran \$\{System\.currentTimeMillis\(\) - stashStarted\} ms and did not finish"\s+\}\s+\}/);
     assert.ok(!around.includes('catch'), 'a failed or expired stash fails the stage as it did');
   });
 
@@ -529,7 +529,7 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.match(desktopText, /stage\('Windows app failed'\) \{\s+catchError\(buildResult: 'SUCCESS', stageResult: 'FAILURE'\) \{\s+error "[^"]*"\s+\}\s+\}/);
   });
 
-  it('leaves the desktop clean in a finally whatever happened, and a leftover fails the lane (a failure of the smoke, said in the description)', () => {
+  it('leaves the desktop clean in a finally whatever happened, and a leftover fails the lane (a failure of the lane, said in the description)', () => {
     assert.match(desktopText, new RegExp(String.raw`\} finally \{\s+stage\('${CLEAN_STAGE}'\) \{`));
     const clean = stageText(CLEAN_STAGE);
     assert.ok(clean.includes(`stageTimeout('${CLEAN_STAGE}', ${CLEAN_MINUTES}) {`));
