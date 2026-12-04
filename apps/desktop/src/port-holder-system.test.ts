@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -125,7 +126,7 @@ describe('configLockHeld (the one reader of the config folder lock, over a real 
   });
 
   it('a stale lock whose pid is alive (this process stands for the stranger that took it) is free when the pipe it names does not exist, and held when it answers', async () => {
-    const token = `stale-${process.pid}-${Date.now()}`;
+    const token = randomUUID();
     const lock = JSON.stringify({ pid: process.pid, started: new Date().toISOString(), token, proof: 'pipe' });
     expect(await configLockHeld(await folderWith(lock))).toBe(false);
     const server = net.createServer((socket) => socket.destroy());

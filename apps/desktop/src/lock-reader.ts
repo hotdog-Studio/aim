@@ -3,7 +3,8 @@
 // this is its copy, as `rename-retry.ts` copies the worker's retry, and `lock-reader.test.ts` reads the worker's source so the two cannot drift):
 //   1. the pid must be alive, or the lock is stale;
 //   2. a lock that says `proof: "pipe"` and names a token: ask the pipe (`\\.\pipe\aim-lock-<token>`; a socket file in the temp folder elsewhere): an answer means held, and
-//      nobody listening means the holder is gone, whatever its pid says (a pid that any program may have taken since a crash, a power loss or a killed worker);
+//      nobody listening means the holder is gone, whatever its pid says (a pid that any program may have taken since a crash, a power loss or a killed worker). A token that is not
+//      the shape of a random UUID is never made into a pipe name: that lock counts as held without asking any pipe;
 //   3. another boot id than this machine's: stale (Linux);
 //   4. two known start times (`procStart` against the pid's now, Linux's /proc): equal means held, different means the pid was taken by another process;
 //   5. the same boot id: held (the wall clock is not asked);
@@ -19,6 +20,9 @@ export const BOOT_SLACK_MS = 10 * 60_000;
 
 /** How long a holder's pipe may take to answer before it counts as answering: a busy PC is not a dead holder (`PROOF_TIMEOUT_MS` of the worker's config-dir.ts). */
 export const PROOF_TIMEOUT_MS = 2000;
+
+/** The shape of a token as `randomUUID()` makes it: the only tokens the worker writes, and the only ones that are turned into a pipe's name here. */
+const TOKEN_SHAPE = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 
 /** The name a holder listens on for its lock's token: a named pipe on Windows, a socket file in the temp folder elsewhere (`lockPipeName` of the worker's config-dir.ts). */
 export const lockPipeName = (token: string, platform: NodeJS.Platform = process.platform): string =>
@@ -93,7 +97,10 @@ function startedBeforeBoot(started: string | undefined, e: LockEvidence): boolea
 /** Whether the lock's holder is a running AIM (`heldBy` of the worker, minus "other than us": the shell is never the holder). */
 async function heldBy(holder: Holder, e: LockEvidence): Promise<boolean> {
   if (!e.isAlive(holder.pid)) return false;
-  if (holder.proof === 'pipe' && holder.token !== undefined && e.pipeAnswers !== undefined) return await e.pipeAnswers(holder.token);
+  if (holder.proof === 'pipe' && holder.token !== undefined && e.pipeAnswers !== undefined) {
+    if (!TOKEN_SHAPE.test(holder.token)) return true;
+    return await e.pipeAnswers(holder.token);
+  }
   const bootId = e.bootId?.();
   if (holder.bootId !== undefined && bootId !== undefined && holder.bootId !== bootId) return false;
   const now = e.startTimeOf?.(holder.pid);

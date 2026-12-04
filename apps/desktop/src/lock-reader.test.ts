@@ -10,8 +10,10 @@ import type { LockEvidence } from './lock-reader.ts';
 
 const NOW = new Date('2026-11-21T12:00:00.000Z');
 const UPTIME_S = 3600;
+/** The token of a lock as the worker makes it (a random UUID). */
+const TOKEN = '0b9c1f64-3d7e-4a52-9c8e-6f1a2b3c4d5e';
 /** A lock as the worker writes it on Windows: its pid, start, a token and `proof: "pipe"`. */
-const lockOf = (over: Record<string, unknown> = {}): string => JSON.stringify({ pid: 4242, started: '2026-11-21T11:30:00.000Z', token: 'tok-1', proof: 'pipe', ...over });
+const lockOf = (over: Record<string, unknown> = {}): string => JSON.stringify({ pid: 4242, started: '2026-11-21T11:30:00.000Z', token: TOKEN, proof: 'pipe', ...over });
 
 function held(text: string | undefined, over: Partial<LockEvidence> = {}): Promise<boolean> {
   return lockIsHeld({ read: () => Promise.resolve(text), isAlive: () => true, now: () => NOW, uptimeS: () => UPTIME_S, ...over });
@@ -28,7 +30,7 @@ describe('lockIsHeld: the worker\'s evidence, in the worker\'s order', () => {
   it('a stale lock whose pid is ALIVE (a stranger took it) reads free when its pipe does not exist: whatever the pid says', async () => {
     const asked: string[] = [];
     expect(await held(lockOf(), { isAlive: () => true, pipeAnswers: (token) => (asked.push(token), Promise.resolve(false)) })).toBe(false);
-    expect(asked).toEqual(['tok-1']);
+    expect(asked).toEqual([TOKEN]);
   });
 
   it('a live holder whose pipe answers reads held, even when its start is before the boot', async () => {
@@ -41,6 +43,14 @@ describe('lockIsHeld: the worker\'s evidence, in the worker\'s order', () => {
     expect(await held(lockOf({ token: undefined }), { pipeAnswers: pipe })).toBe(true);
     expect(await held(lockOf())).toBe(true);
     expect(pipe).not.toHaveBeenCalled();
+  });
+
+  it('a pipe lock whose token is not the shape of a random UUID is held without asking any pipe (the token goes into the pipe\'s name)', async () => {
+    const pipe = vi.fn(() => Promise.resolve(false));
+    for (const token of ['tok-1', '', '..\\evil', `${TOKEN}\\x`, TOKEN.slice(1)]) expect(await held(lockOf({ token }), { pipeAnswers: pipe }), token).toBe(true);
+    expect(pipe).not.toHaveBeenCalled();
+    expect(await held(lockOf({ token: TOKEN.toUpperCase() }), { pipeAnswers: pipe })).toBe(false);
+    expect(pipe).toHaveBeenCalledTimes(1);
   });
 
   it('with no pipe proof, a lock that started before the machine booted (beyond the slack) reads free; one within the slack, or after the boot, reads held', async () => {
@@ -77,7 +87,7 @@ describe('lockIsHeld: the worker\'s evidence, in the worker\'s order', () => {
 
 describe('lockTokenOf', () => {
   it('is the token a lock names, and undefined for a lock that names none or is not one', () => {
-    expect(lockTokenOf(lockOf())).toBe('tok-1');
+    expect(lockTokenOf(lockOf())).toBe(TOKEN);
     expect(lockTokenOf(lockOf({ token: undefined }))).toBeUndefined();
     for (const text of ['', 'not json', 'null', '{}', JSON.stringify({ pid: 0, token: 'x' })]) expect(lockTokenOf(text), text).toBeUndefined();
   });
@@ -120,6 +130,7 @@ describe('the copy and the worker\'s rules cannot drift (the worker\'s source is
     const copyBody = squash(/async function heldBy\([^)]*\): Promise<boolean> \{([\s\S]*?)\n\}/.exec(copy)?.[1] ?? '');
     // The worker's rules, each pinned as the worker writes it; the copy keeps the same tests in the same order (its probes are optional, hence the optional calls).
     const worker5 = [
+      '!p.isAlive(holder.pid)) return false',
       "holder.proof === 'pipe' && holder.token !== undefined && p.proof !== undefined",
       'return await p.proof.answers(holder.token)',
       'holder.bootId !== undefined && p.bootId !== undefined && holder.bootId !== p.bootId',
@@ -135,6 +146,7 @@ describe('the copy and the worker\'s rules cannot drift (the worker\'s source is
       at = found;
     }
     const copy5 = [
+      'if (!e.isAlive(holder.pid)) return false',
       "holder.proof === 'pipe' && holder.token !== undefined && e.pipeAnswers !== undefined",
       'return await e.pipeAnswers(holder.token)',
       'holder.bootId !== undefined && bootId !== undefined && holder.bootId !== bootId',
@@ -149,6 +161,13 @@ describe('the copy and the worker\'s rules cannot drift (the worker\'s source is
       expect(found, `the copy's rule "${rule}" is in the worker's order`).toBeGreaterThan(at);
       at = found;
     }
+  });
+
+  it('reads the lock\'s pid the same way: a positive whole number, or the text is no lock', () => {
+    const pidTest = "typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0";
+    const copy = readFileSync(new URL('./lock-reader.ts', import.meta.url), 'utf8');
+    expect(squash(worker)).toContain(pidTest);
+    expect(squash(copy)).toContain(pidTest);
   });
 
   it('reads the lock\'s start the same way: a start that is missing or not a date is not "before the boot"', () => {
