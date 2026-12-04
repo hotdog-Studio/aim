@@ -185,12 +185,13 @@ describe('dev.mjs', () => {
     assert.ok(first.includes(`allowed roots ${join(dir, 'import')} `), first);
   });
 
-  it('ends with the worker, stopping the web app', { timeout: 20_000 }, async () => {
+  it('ends with the worker, stopping the web app', { timeout: 60_000 }, async () => {
     // The worker crashes once the web app is up: a crash that came first would race the stand-in's start, and a stop
     // that reached it before its handlers were in place would end it with no web.ready to read (about 1 run in 4 on Linux).
+    // The bounds (the test's 60 s, the stand-in's 30 s, the last wait's 45 s) only end a hang: on a loaded machine (three implementers, a build) the start can take long, and a bound proves nothing here.
     const crashOnceWebIsUp = `const fs = require('fs');
       const ready = ${JSON.stringify(join(dir, 'web.ready'))};
-      const deadline = Date.now() + 10000;
+      const deadline = Date.now() + 30000;
       setInterval(() => {
         if (fs.existsSync(ready)) process.exit(37);
         if (Date.now() > deadline) process.exit(98);
@@ -205,7 +206,7 @@ describe('dev.mjs', () => {
     // next process, so the pid alone cannot show it is gone (R1109).
     const { pid } = await readyOf('web');
     const web = knownAliveWhenWritten([pid], join(dir, 'web.ready'));
-    await waitUntil(async () => (await stillOurs(web)).length === 0, 15_000);
+    await waitUntil(async () => (await stillOurs(web)).length === 0, 45_000);
   });
 
   it('stops both on Ctrl-C (SIGINT) and exits 0', { skip: POSIX_ONLY, timeout: 15_000 }, async () => {
