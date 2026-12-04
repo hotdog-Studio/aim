@@ -25,7 +25,7 @@ describe('hasScheme and browseStart', () => {
 
   it('sees a scheme after leading white space', () => {
     expect(hasScheme(' rest:https://host:8000/repo')).toBe(true);
-    expect(browseStart('	 s3:bucket')).toBe('');
+    expect(browseStart('\t s3:bucket')).toBe('');
     expect(hasScheme(' /import')).toBe(false);
   });
 });

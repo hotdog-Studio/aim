@@ -67,9 +67,9 @@ describe('session', () => {
     });
   });
 
-  it('answers 404 to /_next/image signed out, before it validates or loads anything (the optimiser is off)', () => {
+  it('answers 404 to /_next/image signed out: with no parameters the optimiser would answer 400, so 404 shows it is off', () => {
     cy.clearCookies();
-    cy.request({ url: '/_next/image?url=%2Fx.png&w=64&q=75', failOnStatusCode: false }).its('status').should('eq', 404);
+    cy.request({ url: '/_next/image', failOnStatusCode: false }).its('status').should('eq', 404);
   });
 
   it("sends the open page to /login when its touch finds the session gone", () => {
