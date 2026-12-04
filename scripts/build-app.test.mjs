@@ -915,8 +915,19 @@ describe("AIM's own Node in the build folder (design 6.1, D106)", () => {
       ["--to=/it's\\", undefined],
       ['--to=/it\'s"', undefined],
     ]) {
-      assert.equal(pasteable(argument), wanted, argument);
+      assert.equal(pasteable(argument, 'linux'), wanted, argument);
+      assert.equal(pasteable(argument, 'win32'), wanted, argument);
     }
+    // On Windows the .cmd shims of corepack and pnpm are read by cmd.exe first: % is expanded and & ^ | < > split or redirect whatever the quotes, so there is no form; on Linux single quotes protect them.
+    for (const special of ['&', '%', '^', '|', '<', '>']) {
+      const argument = `--to=C:/a${special}b`;
+      assert.equal(pasteable(argument, 'win32'), undefined, special);
+      assert.equal(pasteable(`--to=C:/a ${special} b`, 'win32'), undefined, special);
+      assert.equal(pasteable(argument, 'linux'), `'${argument}'`, special);
+    }
+    const shown = findFetchedNode({ root, platform: 'win32', arch: 'x64', manifest, env: { AIM_BUNDLED_TOOLS_DIR: 'C:\\a&b\\tools' } });
+    assert.equal(shown.command, `${FETCH} --to=<folder>`);
+    assert.match(shown.reason, /holds a character \(one of & % \^ \| < >\) that the Windows command shims split or expand/);
   });
 
   it('is asked for by --with-node on the command line, and by nothing else', () => {

@@ -602,11 +602,14 @@ function nodeFolderProblem(folder, node, { key, platform }) {
 /**
  * `argument` as one word of a command line that PowerShell and Git Bash both read as that one argument, or undefined when no single form does. Itself when it holds
  * only letters, digits and `/ : . _ = -` (nothing either shell splits, expands or unescapes); else in SINGLE quotes, which neither shell expands inside (a space, `$`,
- * a backtick, `!`, `%`, a backslash all stay as they are); else, when it holds a single quote itself (which neither shell can escape the same way inside single
+ * a backtick, `!`, a backslash all stay as they are); else, when it holds a single quote itself (which neither shell can escape the same way inside single
  * quotes), in double quotes if it holds none of the characters that double quotes still expand or unescape (`"`, `$`, a backtick, `!`, a backslash); else undefined.
+ * On Windows (`platform`) the command runs through the `.cmd` shims of corepack and pnpm, which cmd.exe reads before any quote of PowerShell or Git Bash is undone: `%` is expanded there
+ * and `& ^ | < >` split or redirect the line whatever the quotes, so an argument that holds one has no form at all (undefined), and the caller says to write it yourself.
  * The caller writes paths with forward slashes, which Node and `tools:fetch` take on Windows, so no backslash reaches Git Bash. Used for the hints that tell a user what to paste.
  */
-export function pasteable(argument) {
+export function pasteable(argument, platform = process.platform) {
+  if (platform === 'win32' && /[&%^|<>]/.test(argument)) return undefined;
   if (/^[\w/:.=-]+$/.test(argument)) return argument;
   if (!argument.includes("'")) return `'${argument}'`;
   return /["$`!\\]/.test(argument) ? undefined : `"${argument}"`;
@@ -628,9 +631,11 @@ export function findFetchedNode({ root, platform, arch, manifest, env }) {
   if (problem === undefined) return { ok: true, key, node, folder };
   if (!env.AIM_BUNDLED_TOOLS_DIR) return { ok: false, key, node, reason: problem, command: NODE_FETCH_COMMAND };
   // Forward slashes (Node and tools:fetch take them on Windows) so that Git Bash has no backslash to eat, and a quoting that both shells read the same.
-  const to = pasteable('--to=' + (platform === 'win32' ? base.replaceAll('\\', '/') : base));
+  const to = pasteable('--to=' + (platform === 'win32' ? base.replaceAll('\\', '/') : base), platform);
   if (to !== undefined) return { ok: false, key, node, reason: problem, command: `${NODE_FETCH_COMMAND} ${to}` };
-  const why = `the folder ${base} holds a single quote together with a character the two shells read differently, so no one form of it pastes into both PowerShell and Git Bash: write --to= with that folder for your shell`;
+  const why = base.includes("'")
+    ? `the folder ${base} holds a single quote together with a character the two shells read differently, so no one form of it pastes into both PowerShell and Git Bash: write --to= with that folder for your shell`
+    : `the folder ${base} holds a character (one of & % ^ | < >) that the Windows command shims split or expand whatever the quotes, so no form of it pastes into PowerShell or Git Bash: write --to= with that folder for your shell`;
   return { ok: false, key, node, reason: `${problem} (${why})`, command: `${NODE_FETCH_COMMAND} --to=<folder>` };
 }
 
@@ -639,7 +644,7 @@ function missingWhere({ platform, key, base, env }) {
   if (env.AIM_BUNDLED_TOOLS_DIR === undefined) {
     return `this checkout's own ${path.join('vendor', 'tools', key)} (${base}); set AIM_BUNDLED_TOOLS_DIR to the folder that holds them (the ${key} folder of a checkout that fetched them), or fetch them here`;
   }
-  const to = pasteable('--to=' + (platform === 'win32' ? base.replaceAll('\\', '/') : base)) ?? '--to=<folder>';
+  const to = pasteable('--to=' + (platform === 'win32' ? base.replaceAll('\\', '/') : base), platform) ?? '--to=<folder>';
   return `${base}, which AIM_BUNDLED_TOOLS_DIR names (the checkout's own vendor/tools is not looked in); fetch them there with corepack pnpm tools:fetch ${to}`;
 }
 
