@@ -52,6 +52,14 @@ export function effectiveLogFile(env: NodeJS.ProcessEnv, defaultFile: string): s
 }
 
 /**
+ * Whether `value` names a place whatever the current folder and drive are. On Windows that is a drive and a slash, or a server name (a double slash, as in `\\server\share`); a path with no drive (a single slash) is
+ * rooted on the CURRENT drive only, and `C:x` is relative to the current folder of drive C.
+ */
+function isFullPath(value: string, platform: DesktopPlatform): boolean {
+  return platform === 'win32' ? /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(value) : pathOf(platform).isAbsolute(value);
+}
+
+/**
  * The sentence for the first variable of the five that is set to something that is not a full path of the platform, or undefined when there is none. The supervisor's working folder is
  * the install's own (`resources/aim`) and the shell's readers use the shell's: a relative name would be one folder for the worker and another for the shell, and the worker's would be
  * inside the install, where the next install or uninstall removes it. So the launch ends with this sentence instead (`planBoot`), and `serverEnv` never gives a relative one on.
@@ -59,9 +67,22 @@ export function effectiveLogFile(env: NodeJS.ProcessEnv, defaultFile: string): s
 export function overrideProblem(env: NodeJS.ProcessEnv, platform: DesktopPlatform): string | undefined {
   for (const name of OVERRIDABLE) {
     const value = named(env, name);
-    if (value !== undefined && !pathOf(platform).isAbsolute(value)) return `${name} must be a full path, and it is "${value}". Set it to the full name of the folder or file, or remove it.`;
+    if (value !== undefined && !isFullPath(value, platform)) return `${name} must be a full path, and it is "${value}". Set it to the full name of the folder or file, or remove it.`;
   }
   return undefined;
+}
+
+/**
+ * `env` without the overrides that are not full paths (a copy). A `--quit` launch is not refused for one: it looks for the running AIM at the defaults, which is where an AIM that
+ * could start (it would have refused the same variable) keeps its lock, so the installer can still stop it.
+ */
+export function withoutBadOverrides(env: NodeJS.ProcessEnv, platform: DesktopPlatform): NodeJS.ProcessEnv {
+  const kept: NodeJS.ProcessEnv = { ...env };
+  for (const name of OVERRIDABLE) {
+    const value = named(env, name);
+    if (value !== undefined && !isFullPath(value, platform)) delete kept[name];
+  }
+  return kept;
 }
 
 export interface ServerEnvOptions {

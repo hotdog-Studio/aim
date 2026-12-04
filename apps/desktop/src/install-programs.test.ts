@@ -58,7 +58,7 @@ describe('createProgramsRunning', () => {
     expect(await make(() => Promise.resolve(''))()).toBe(true);
   });
 
-  it('asks nothing off Windows and says no program runs (the Linux app is wave 4\'s)', async () => {
+  it('asks nothing off Windows and says no program runs (off Windows nothing is asked)', async () => {
     const run = vi.fn<RunTool>();
     expect(await make(run, 'linux')()).toBe(false);
     expect(run).not.toHaveBeenCalled();

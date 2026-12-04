@@ -27,7 +27,7 @@ import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
 import { SHELL_LOG_NAME, createShellLog, nodeShellLogIo } from './shell-log.ts';
 import { newSecret } from './secret.ts';
-import { serverNodePath, startServer } from './server.ts';
+import { serverNodePath, startServer, withoutBadOverrides } from './server.ts';
 import { atomicWrite, chooseOpener, pathFacts, startSmoke, writeSmokeLine } from './smoke.ts';
 import type { AppFacts } from './smoke.ts';
 import { readSettings, writeSettings } from './settings.ts';
@@ -257,7 +257,8 @@ enter({
     waitForOtherInstance({
       tryLock: () => app.requestSingleInstanceLock(),
       releaseLock: () => app.releaseSingleInstanceLock(),
-      configLockHeld: lockReadersFor(process.env, plan.paths.configDir).lockHeld,
+      // An override that is no full path was left out of the plan (planBoot): the lock is looked for where the running AIM keeps it.
+      configLockHeld: lockReadersFor(withoutBadOverrides(process.env, plan.platform), plan.paths.configDir).lockHeld,
       programsRunning: createProgramsRunning({ platform: plan.platform, env: process.env, run: runTool, installDir: plan.aimDir }),
       sleep: (ms) => sleep(ms),
       now: () => performance.now(),

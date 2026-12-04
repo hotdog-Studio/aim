@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { desktopPaths } from './paths.ts';
-import { ALREADY_RUNNING_EXIT, POLL_MS, effectiveConfigDir, effectiveLogFile, overrideProblem, READY_TIMEOUT_MS, REQUEST_TIMEOUT_MS, STOP_WAIT_MARGIN_MS, STOP_WAIT_MS, SUPERVISOR_STOP_BOUND_MS, ServerStartError, serverEnv, serverNodePath, startServer } from './server.ts';
+import { ALREADY_RUNNING_EXIT, POLL_MS, effectiveConfigDir, effectiveLogFile, overrideProblem, withoutBadOverrides, READY_TIMEOUT_MS, REQUEST_TIMEOUT_MS, STOP_WAIT_MARGIN_MS, STOP_WAIT_MS, SUPERVISOR_STOP_BOUND_MS, ServerStartError, serverEnv, serverNodePath, startServer } from './server.ts';
 import type { ServerChild, ServerDeps, SpawnFn } from './server.ts';
 import type { StatusLine } from './status-lines.ts';
 
@@ -16,14 +16,14 @@ const winPaths = desktopPaths('win32', WIN_ENV, WIN_KNOWN);
 const linuxPaths = desktopPaths('linux', { HOME: '/home/anna' }, { pictures: '/home/anna/Pictures', home: '/home/anna' });
 
 describe('effectiveConfigDir is the folder serverEnv gives the worker', () => {
-  it.each([[{ AIM_CONFIG_DIR: '/mine/config' }], [{ AIM_CONFIG_DIR: '' }], [{ AIM_CONFIG_DIR: '  ' }], [{}]])('for the environment %j', (env) => {
+  it.each([[{ AIM_CONFIG_DIR: 'D:/mine/config' }], [{ AIM_CONFIG_DIR: '' }], [{ AIM_CONFIG_DIR: '  ' }], [{}]])('for the environment %j', (env) => {
     const given = serverEnv({ platform: 'win32', arch: 'x64', aimDir: WIN_AIM, paths: winPaths, webPort: 8000, workerPort: 8001, secret: 'ab'.repeat(32), env });
     expect(effectiveConfigDir(env, winPaths.configDir)).toBe(given.AIM_CONFIG_DIR);
   });
 });
 
 describe('effectiveLogFile is the file serverEnv gives the worker', () => {
-  it.each([[{ AIM_LOG_FILE: '/mine/aim.log' }], [{ AIM_LOG_FILE: '' }], [{ AIM_LOG_FILE: '  ' }], [{}]])('for the environment %j', (env) => {
+  it.each([[{ AIM_LOG_FILE: 'D:/mine/aim.log' }], [{ AIM_LOG_FILE: '' }], [{ AIM_LOG_FILE: '  ' }], [{}]])('for the environment %j', (env) => {
     const given = serverEnv({ platform: 'win32', arch: 'x64', aimDir: WIN_AIM, paths: winPaths, webPort: 8000, workerPort: 8001, secret: 'ab'.repeat(32), env });
     expect(effectiveLogFile(env, winPaths.logFile)).toBe(given.AIM_LOG_FILE);
   });
@@ -40,6 +40,17 @@ describe('an override of a folder or a file must be a full path', () => {
     expect(overrideProblem({ [name]: '/mine' }, 'linux')).toBeUndefined();
     expect(overrideProblem({ [name]: '   ' }, 'linux')).toBeUndefined();
     expect(overrideProblem({}, 'win32')).toBeUndefined();
+  });
+
+  it('on Windows a path needs a drive or a server name: one without (rooted on the current drive only) is a problem too', () => {
+    for (const value of [String.raw`\testcfg`, '/testcfg', 'C:testcfg']) expect(overrideProblem({ AIM_CONFIG_DIR: value }, 'win32'), value).toContain('AIM_CONFIG_DIR must be a full path');
+    for (const value of [String.raw`C:\testcfg`, 'c:/testcfg', String.raw`\\server\share\testcfg`]) expect(overrideProblem({ AIM_CONFIG_DIR: value }, 'win32'), value).toBeUndefined();
+  });
+
+  it('withoutBadOverrides drops the ones that are not full paths and keeps every other variable, and changes nothing in the original', () => {
+    const env = { AIM_CONFIG_DIR: 'testcfg', AIM_LOG_FILE: String.raw`D:\aim.log`, AIM_IMPORT_ROOT: '  ', PATH: 'x' };
+    expect(withoutBadOverrides(env, 'win32')).toEqual({ AIM_LOG_FILE: String.raw`D:\aim.log`, AIM_IMPORT_ROOT: '  ', PATH: 'x' });
+    expect(env.AIM_CONFIG_DIR).toBe('testcfg');
   });
 
   it.each(NAMES)('serverEnv refuses a relative %s instead of giving it to a supervisor that would read it inside the install', (name) => {

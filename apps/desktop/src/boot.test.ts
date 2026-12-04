@@ -143,12 +143,21 @@ describe('planBoot: the folders and files the environment may name', () => {
 
   it.each(NAMES)('%s that is not a full path ends the launch with a sentence that names it, in either mode', (name) => {
     for (const base of [WIN, LINUX]) {
-      for (const argv of [base.argv, [...base.argv, '--quit']]) {
-        const plan = planBoot({ ...base, argv, env: { ...base.env, [name]: 'testcfg' } });
-        expect(plan.ok).toBe(false);
-        expect(!plan.ok && plan.message).toContain(`${name} must be a full path`);
-        expect(plan.mode).toBe(argv.includes('--quit') ? 'quit' : 'run');
-      }
+      const plan = planBoot({ ...base, env: { ...base.env, [name]: 'testcfg' } });
+      expect(plan.ok).toBe(false);
+      expect(!plan.ok && plan.message).toContain(`${name} must be a full path`);
+      expect(plan.mode).toBe('run');
+    }
+  });
+
+  it.each(NAMES)('a --quit launch with %s that is not a full path is not refused: it looks for the running AIM at the defaults, so the installer can still stop it', (name) => {
+    for (const base of [WIN, LINUX]) {
+      const quit = [...base.argv, '--quit'];
+      const plain = planBoot({ ...base, argv: quit });
+      const plan = planBoot({ ...base, argv: quit, env: { ...base.env, [name]: 'testcfg' } });
+      expect(plan.ok).toBe(true);
+      expect(plan.mode).toBe('quit');
+      expect(plan.ok && plain.ok ? plan.paths : undefined).toEqual(plain.ok ? plain.paths : 'no plan');
     }
   });
 

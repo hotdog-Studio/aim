@@ -4,7 +4,7 @@
 import { NO_HOME_MESSAGE, desktopPaths, isUnderOneDrive, pathOf } from './paths.ts';
 import type { DesktopPaths, DesktopPlatform, KnownFolders } from './paths.ts';
 import { isQuitRequest } from './quit-request.ts';
-import { effectiveLogFile, overrideProblem } from './server.ts';
+import { effectiveLogFile, overrideProblem, withoutBadOverrides } from './server.ts';
 import { IMPORT_FOLDER_NOTE } from './texts.ts';
 
 /** The folder inside the data folder that holds the window's own storage (Electron's user data) on Windows, beside `config`, the logs and the settings file. */
@@ -97,10 +97,12 @@ export function planBoot(input: BootInput): BootPlan {
   } catch (error) {
     return { ok: false, mode, message: error instanceof Error ? error.message : String(error) };
   }
+  // A normal launch ends with the sentence; a `--quit` one is not refused (the installer must still be able to stop AIM) and goes on without the overrides that are no full path.
   const problem = overrideProblem(input.env, platform);
-  if (problem !== undefined) return { ok: false, mode, message: problem };
+  if (problem !== undefined && mode === 'run') return { ok: false, mode, message: problem };
+  const env = problem === undefined ? input.env : withoutBadOverrides(input.env, platform);
   // The log the server writes is the one the environment names, when it names one: the failed page and the tray's log folder read the same.
-  paths = { ...paths, logFile: effectiveLogFile(input.env, paths.logFile) };
+  paths = { ...paths, logFile: effectiveLogFile(env, paths.logFile) };
   const pictures = input.known.pictures === '' ? p.join(input.known.home, 'Pictures') : input.known.pictures;
   return {
     ok: true,
