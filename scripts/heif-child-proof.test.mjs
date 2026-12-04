@@ -112,9 +112,9 @@ describe('the run of the image smoke of the proof', () => {
 describe('heifChildProblem on answers the script can give', () => {
   const good = { childFile: true, status: 0, size: 100, head: 'ffd8ff' };
   it('is silent on a good answer', () => assert.equal(heifChildProblem(good, CHILD_IN_IMAGE), undefined));
-  it('says a child that exited 0 with no usable size wrote no file: size missing, zero, NaN or a string', () => {
-    for (const answer of [{ childFile: true, status: 0, head: 'ffd8ff' }, { ...good, size: 0 }, { ...good, size: Number.NaN }, { ...good, size: 'lots' }]) {
-      assert.match(heifChildProblem(answer, CHILD_IN_IMAGE), /exited 0 but wrote no file/);
+  it('says a child that exited 0 with no usable size wrote no file: size missing, null, zero, negative, NaN or a string', () => {
+    for (const answer of [{ childFile: true, status: 0, head: 'ffd8ff' }, { ...good, size: null }, { ...good, size: 0 }, { ...good, size: -1 }, { ...good, size: Number.NaN }, { ...good, size: 'lots' }]) {
+      assert.match(heifChildProblem(answer, CHILD_IN_IMAGE), /exited 0 but wrote no file/, `the input: ${JSON.stringify(answer)}`);
     }
   });
   it('says a child killed by a signal was killed, and a missing answer is no answer', () => {
