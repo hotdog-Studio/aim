@@ -265,6 +265,8 @@ export interface WindowOptions {
     allowRunningInsecureContent: boolean;
     experimentalFeatures: boolean;
     safeDialogs: boolean;
+    /** Whether Electron checks the spelling of the page's text fields (off: on Linux the checker fetches its dictionaries from the network). */
+    spellcheck: boolean;
     devTools: boolean;
     /** Whether Chromium slows the page's timers and animations while the window is hidden or behind others. */
     backgroundThrottling: boolean;
