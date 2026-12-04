@@ -1552,7 +1552,7 @@ describe('a tool that borrows a runtime file from another: the last pass of tool
       const first = await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, { deps: { hooks: { stage: (name, stage) => (stage === 'unpacked' ? hostile(name) : undefined) } } });
       const shown = first.lines.join('\n');
       assert.match(shown, /failed\s+alpha: .*ENOTDIR: not a directory, mkdir 'top\/evil\\x0afetched {5}alpha: all in place\\x1b\[2K/);
-      assert.doesNotMatch(shown, /\u001b/);
+      assert.equal(shown.includes(String.fromCodePoint(0x1b)), false, 'no escape character reaches the console');
       assert.equal(first.lines.filter((l) => /^fetched\s+alpha:/.test(l)).length, 0, 'no forged line of its own');
       await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, OLD);
       const second = await runIt(manifestOf(), { only: ['gamma'] }, seams({ writeJson: (file) => (file.endsWith(MARKER) ? hostile(file) : writeJson(file, {})) }));
