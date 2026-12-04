@@ -169,6 +169,30 @@ describe('createSupervisor: a web that dies on its own', () => {
   });
 });
 
+// The worker that ends on its own with 0 (a clean end nobody asked for) is the one case where the two platforms answer differently: Windows counts the code of the worker alone
+// (0); elsewhere every child's own code counts, and a web that was stopped by the supervisor's SIGTERM is no clean end (no signal was forwarded to the supervisor), so the answer is the web's own code
+// (143 when it exits after its own clean-up, as the real Next server is read to do on SIGTERM: the real pair was not run for this) or 1 when it is killed by the signal or ends with 0.
+describe('createSupervisor: the worker ends on its own with 0, and the exit code of each platform', () => {
+  const endsWith = (platform, webEnds) => {
+    const w = started({ platform });
+    w.worker().emit('exit', 0, null);
+    assert.deepEqual(w.exits, [], 'the web has not ended yet');
+    w.lastWeb().emit('exit', ...webEnds);
+    return w.exits;
+  };
+
+  it('on Windows exits 0, whatever the stopped web says (only the code of the worker counts)', () => {
+    for (const webEnds of [[0, null], [1, null], [null, 'SIGTERM'], [143, null]]) assert.deepEqual(endsWith('win32', webEnds), [0], JSON.stringify(webEnds));
+  });
+
+  it('off Windows exits with the code of the web that was stopped: 143 when it exits after its own clean-up, and 1 when the signal killed it or it ended with 0', () => {
+    assert.deepEqual(endsWith('linux', [143, null]), [143]);
+    assert.deepEqual(endsWith('linux', [null, 'SIGTERM']), [1]);
+    assert.deepEqual(endsWith('linux', [0, null]), [1]);
+    assert.deepEqual(endsWith('linux', [1, null]), [1]);
+  });
+});
+
 describe('createSupervisor: the worker dies on its own', () => {
   it('stops the web, then exits with the worker code once the web is gone', () => {
     const w = started();
