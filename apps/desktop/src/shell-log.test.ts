@@ -19,8 +19,9 @@ function fakeIo(over: Partial<ShellLogIo> = {}) {
       size += text.length;
     },
     size: () => size,
-    move: (from, to) => {
-      calls.push(`move ${from} ${to}`);
+    copy: (from, to) => calls.push(`copy ${from} ${to}`),
+    empty: (file) => {
+      calls.push(`empty ${file}`);
       size = 0;
     },
     ...over,
@@ -58,16 +59,16 @@ describe('the shell\'s log', () => {
     expect(errorText('plain')).toBe('plain');
   });
 
-  it('moves the file aside when it has grown to the bound, and begins a new one', () => {
+  it('copies the file aside and empties it when it has grown to the bound, and goes on in it', () => {
     const w = fakeIo();
     const log = createShellLog(FILE, w.io, () => AT);
     log.line('first');
     w.setSize(SHELL_LOG_MAX_BYTES - 1);
     log.line('still the same file');
-    expect(w.calls.some((call) => call.startsWith('move'))).toBe(false);
+    expect(w.calls.some((call) => call.startsWith('copy'))).toBe(false);
     w.setSize(SHELL_LOG_MAX_BYTES);
     log.line('after the bound');
-    expect(w.calls.filter((call) => call.startsWith('move'))).toEqual([`move ${FILE} ${FILE}.old`]);
+    expect(w.calls.filter((call) => call.startsWith('copy') || call.startsWith('empty'))).toEqual([`copy ${FILE} ${FILE}.old`, `empty ${FILE}`]);
     expect(w.calls.at(-1)).toContain('after the bound');
   });
 
@@ -95,7 +96,7 @@ describe('the shell\'s log on a real folder', () => {
     await Promise.all(folders.splice(0).map((folder) => rm(folder, { recursive: true, force: true })));
   });
 
-  it('makes the folder and appends, and an old file is moved aside at the bound', async () => {
+  it('makes the folder and appends, and an old file is copied aside at the bound', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'aim-shell-log-'));
     folders.push(root);
     const file = path.join(root, 'logs', SHELL_LOG_NAME);
