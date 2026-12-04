@@ -141,7 +141,7 @@ describe('planBoot', () => {
 describe('planBoot: the folders and files the environment may name', () => {
   const NAMES = ['AIM_CONFIG_DIR', 'AIM_IMPORT_ROOT', 'AIM_LOG_FILE', 'AIM_BUNDLED_TOOLS_DIR', 'AIM_HELPER_PATH'] as const;
 
-  it.each(NAMES)('%s that is not a full path ends the launch with a sentence that names it, in either mode', (name) => {
+  it.each(NAMES)('%s that is not a full path ends a normal launch with a sentence that names it', (name) => {
     for (const base of [WIN, LINUX]) {
       const plan = planBoot({ ...base, env: { ...base.env, [name]: 'testcfg' } });
       expect(plan.ok).toBe(false);

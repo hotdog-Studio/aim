@@ -166,8 +166,8 @@ describe('the copy and the worker\'s rules cannot drift (the worker\'s source is
     }
   });
 
-  // Batch D's rule (the worker's `heldBy`). Until it is merged the worker's source has no such rule and this case is skipped; after that the two must be the same text.
-  it.skipIf(!worker.includes('TOKEN_SHAPE'))('has the same token rule: the same shape, lower case only, and held without asking a pipe, inside the pipe branch', () => {
+  // Batch D's rule (the worker's `heldBy`). It is not a skipped case: until batch D is merged into this branch the worker's source has no such rule and this case FAILS; after the merge a rename or removal of the rule fails it.
+  it('has the same token rule: the same shape, lower case only, and held without asking a pipe, inside the pipe branch', () => {
     const shape = 'const TOKEN_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;';
     const check = 'if (!TOKEN_SHAPE.test(holder.token)) return true;';
     const copy = readFileSync(new URL('./lock-reader.ts', import.meta.url), 'utf8');
