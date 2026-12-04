@@ -70,6 +70,9 @@ export async function startLoopback(handler) {
       });
       try {
         await Promise.race([Promise.all(closing), bound]);
+      } catch (error) {
+        server.close(); // not awaited (it would wait for the very connections that did not close): the listener takes no new connection, and the rejection still goes to the caller
+        throw error;
       } finally {
         clearTimeout(timer);
       }

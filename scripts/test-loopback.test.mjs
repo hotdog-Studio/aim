@@ -50,6 +50,24 @@ describe('startLoopback', () => {
     held.destroy();
   });
 
+  it('a close() that is rejected (a connection that will not close) still stops the listener: it listens no more, and the rejection names the open count', async () => {
+    let held;
+    const server = await startLoopback((req, res) => {
+      held = req.socket;
+      const destroy = held.destroy.bind(held);
+      held.destroy = () => held; // a connection that ignores the destroy, as a stuck one does
+      held.realDestroy = destroy;
+      res.writeHead(200, { 'content-length': '60000000' });
+      res.write(Buffer.alloc(1000));
+    });
+    const req = await openRequest(server.port);
+    await assert.rejects(server.close(150), /1 connection\(s\) destroyed, 1 still not closed after 150 ms/);
+    assert.equal(server.isListening(), false, 'the listener is closed although the close was rejected');
+    held.realDestroy();
+    req.destroy();
+    assert.equal(await server.settled(), true);
+  });
+
   it('close() of a listener with no connection resolves at once and counts none', async () => {
     const server = await startLoopback((_req, res) => res.end('ok'));
     await server.close();
