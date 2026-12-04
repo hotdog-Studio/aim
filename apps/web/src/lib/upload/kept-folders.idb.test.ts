@@ -194,6 +194,16 @@ describe('idbKeptFolders', () => {
     }
   });
 
+  it('lists the well-formed rows and leaves out a malformed one instead of failing the whole list', async () => {
+    const idb = fakeFactory();
+    const folders = idbKeptFolders({ factory: idb.factory, now: clockOf('2026-11-10T09:00:00.000Z') });
+    const kept = await folders.keep(bareHandle('Trip'));
+    idb.rows.set('bad', { id: 'bad', name: 'Broken' } as unknown as KeptFolder);
+    idb.rows.set('worse', { id: 'worse', name: 'Worse', handle: bareHandle('W'), keptAt: 7, lastSent: null } as unknown as KeptFolder);
+
+    expect(await folders.list()).toEqual([kept]);
+  });
+
   it('lists nothing from an empty store', async () => {
     const folders = idbKeptFolders({ factory: fakeFactory().factory });
 

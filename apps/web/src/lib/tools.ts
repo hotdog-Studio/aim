@@ -24,7 +24,7 @@ const HELPER_MISSING = 'missing from this AIM build';
 
 /**
  * The words for a tool the worker's system has no build of. They name Windows because the worker sets `unavailable` only for a Windows
- * worker today (`tool-needs.ts`, `platform === 'win32'`); a system the worker marks `unavailable` for another reason (macOS, Sprint 19) needs
+ * worker today (`tool-needs.ts`, `platform === 'win32'`); a system the worker marks `unavailable` for another reason would need
  * the worker to send the words, or these to say which system, before it is shown.
  */
 const UNAVAILABLE = 'Not available on Windows';

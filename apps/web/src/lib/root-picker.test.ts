@@ -22,6 +22,12 @@ describe('hasScheme and browseStart', () => {
       expect(browseStart(folder), folder).toBe(folder);
     }
   });
+
+  it('sees a scheme after leading white space', () => {
+    expect(hasScheme(' rest:https://host:8000/repo')).toBe(true);
+    expect(browseStart('	 s3:bucket')).toBe('');
+    expect(hasScheme(' /import')).toBe(false);
+  });
 });
 
 describe('parentOf', () => {

@@ -1,5 +1,5 @@
 // What the e2e suite shares about the stack (stack.ts) that a unit test can check. Vitest runs this
-// file in the web project (vitest.config.ts lifts the default exclude of cypress/ there).
+// file in the web project (vitest.config.ts does not exclude cypress/ for the web project).
 import { describe, expect, it } from 'vitest';
 import { CSRF_HEADER, csrfHeaders } from './stack.ts';
 

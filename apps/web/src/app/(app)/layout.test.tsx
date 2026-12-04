@@ -101,7 +101,7 @@ describe('the signed-in layout for the app window', () => {
     expect(find(tree, 'meta')[0]!.props.content).not.toBe(desktopCsrf());
   });
 
-  it('puts the secret nowhere in what the layout hands the page, for the window or a browser', async () => {
+  it("puts the secret nowhere in what the layout hands the window's page", async () => {
     vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
     jar.secret = SECRET;
     const forWindow = JSON.stringify(await AppLayout({ children: <p>page</p> }));

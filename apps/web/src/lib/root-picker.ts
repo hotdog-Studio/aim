@@ -19,9 +19,9 @@ export const notesMountpoint = (listing: Pick<DirListing, 'platform'>): boolean 
 /**
  * Whether `value` starts with a scheme (`rest:https://…`, `s3:bucket`, `b2:bucket:path`, `rclone:remote:path`): it names a place that is
  * not a folder of this computer. A drive letter (`C:\`) is one letter and is not a scheme. A field that also takes a URL (restic's
- * repository) can hold one; the folder list is never asked about it.
+ * repository) can hold one, also after a leading space (what a paste brings); the folder list is never asked about it.
  */
-export const hasScheme = (value: string): boolean => /^[A-Za-z][A-Za-z0-9+.-]+:/.test(value);
+export const hasScheme = (value: string): boolean => /^[A-Za-z][A-Za-z0-9+.-]+:/.test(value.trimStart());
 
 /** What the picker lists first for a field's text: the text's folder, or the allowed roots when it is empty or is not a folder (a URL). */
 export const browseStart = (text: string): string => (hasScheme(text) ? '' : text);

@@ -37,6 +37,20 @@ const recordOf = (handle: DirectoryHandle, now: Clock): KeptFolder => ({
   lastSent: null,
 });
 
+/** Whether an IndexedDB row has the shape of a kept folder (the store is the browser's, and a row from an older or a broken write must not fail the list). */
+const isKeptFolder = (row: unknown): row is KeptFolder => {
+  if (typeof row !== 'object' || row === null) return false;
+  const r = row as Record<string, unknown>;
+  return (
+    typeof r.id === 'string' &&
+    typeof r.name === 'string' &&
+    typeof r.handle === 'object' &&
+    r.handle !== null &&
+    typeof r.keptAt === 'string' &&
+    (r.lastSent === null || typeof r.lastSent === 'string')
+  );
+};
+
 /** The kept folder that is `handle` itself (`isSameEntry`, where the browser has it), if any. */
 async function sameFolder(kept: readonly KeptFolder[], handle: DirectoryHandle): Promise<KeptFolder | undefined> {
   for (const folder of kept) {
@@ -115,11 +129,11 @@ export function idbKeptFolders({ factory, now = () => new Date() }: IdbKeptFolde
     return opened;
   };
   const list = async (): Promise<KeptFolder[]> => {
-    const rows = await inStore<KeptFolder[]>(await database(), 'readonly', (store, ok) => {
+    const rows = await inStore<unknown[]>(await database(), 'readonly', (store, ok) => {
       const request = store.getAll();
-      request.onsuccess = () => ok(request.result as KeptFolder[]);
+      request.onsuccess = () => ok(request.result as unknown[]);
     }, []);
-    return rows.toSorted((a, b) => a.keptAt.localeCompare(b.keptAt));
+    return rows.filter(isKeptFolder).toSorted((a, b) => a.keptAt.localeCompare(b.keptAt));
   };
   return {
     list,

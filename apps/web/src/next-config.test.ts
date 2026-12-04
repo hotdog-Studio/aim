@@ -16,7 +16,7 @@ describe('next.config headers', () => {
   });
 });
 
-// Design 6.10 (Task 221): the installed app's folder is never written at run time, and a system-wide install is read-only. Next's response cache wrote
+// Design 6.10 (Task 221): the installed app's folder is never written at run time, and its folder may be read-only. Next's response cache wrote
 // `.next/server/route-cache` into the build folder at the first request (the 404 page and `icon.svg`); with this off it keeps them in memory.
 describe('next.config run-time writes', () => {
   it('does not flush the response cache to disk', () => {

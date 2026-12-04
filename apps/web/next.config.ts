@@ -7,8 +7,8 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: fileURLToPath(new URL('../..', import.meta.url)),
   serverExternalPackages: ['better-sqlite3', '@node-rs/argon2'],
   transpilePackages: ['@aim/core'],
-  // The server writes nothing into its own folder while it runs (design 6.10, Task 221): the installed app's folder is read-only (a system-wide install is
-  // root's) and a run from a read-only folder must serve every page. Left on, Next's response cache wrote `.next/server/route-cache` (the
+  // The server writes nothing into its own folder while it runs (design 6.10, Task 221): the installed app's folder may be read-only (a system-wide install, or a
+  // folder the user cannot write to) and a run from a read-only folder must serve every page. Left on, Next's response cache wrote `.next/server/route-cache` (the
   // pages and routes it renders at the first request, such as the 404 page and `icon.svg`); off, the same cache lives in memory only, and
   // what the build already prerendered is read from where it was put. The Docker image and a native run behave the same.
   experimental: { isrFlushToDisk: false },

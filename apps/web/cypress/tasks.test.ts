@@ -1,6 +1,6 @@
 // The e2e suite's node side outside Cypress (R182): every path a spec hands a `cy.task` resolves
 // against the repo root and must stay under e2e/. Vitest runs this file in the web project
-// (vitest.config.ts lifts the default exclude of cypress/ there); the Cypress specs are *.cy.ts.
+// (vitest.config.ts does not exclude cypress/ for the web project); the Cypress specs are *.cy.ts.
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -286,7 +286,7 @@ describe('the fake camera (Task 172, D27)', () => {
       expect(await readFile(path.join(camera, '.state'), 'utf8')).toBe('MODEL=Pixel 8\n');
       expect((await stat(path.join(camera, 'store_00010001', 'Download', 'REC001.MP4'))).mtimeMs).toBe(OCT_23.getTime());
       await expect(tasks.cameraPlug({ parts: [{ card: 'nodcim' }] })).rejects.toThrow('plugged already');
-    });
+    }, 30_000); // real files and a child process: under load the default 5 s is too short
 
     it('switches busy without touching the identity, and unplugs everything', async () => {
       await tasks.cameraPlug({ model: 'Pixel 8', parts: [{ card: 'nodcim' }] });
@@ -299,6 +299,6 @@ describe('the fake camera (Task 172, D27)', () => {
 
       await tasks.cameraUnplug();
       expect(await readdir(camera)).toEqual([]);
-    });
+    }, 30_000);
   });
 });

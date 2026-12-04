@@ -67,6 +67,11 @@ describe('session', () => {
     });
   });
 
+  it('answers 404 to /_next/image signed out, before it validates or loads anything (the optimiser is off)', () => {
+    cy.clearCookies();
+    cy.request({ url: '/_next/image?url=%2Fx.png&w=64&q=75', failOnStatusCode: false }).its('status').should('eq', 404);
+  });
+
   it("sends the open page to /login when its touch finds the session gone", () => {
     // Hold the page's touch until the session has ended elsewhere ("log out everywhere"), so the
     // page itself rendered signed in and only the touch's 401 can send it away.
