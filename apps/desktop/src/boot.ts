@@ -4,6 +4,7 @@
 import { NO_HOME_MESSAGE, desktopPaths, isUnderOneDrive, pathOf } from './paths.ts';
 import type { DesktopPaths, DesktopPlatform, KnownFolders } from './paths.ts';
 import { isQuitRequest } from './quit-request.ts';
+import { effectiveLogFile, overrideProblem } from './server.ts';
 import { IMPORT_FOLDER_NOTE } from './texts.ts';
 
 /** The folder inside the data folder that holds the window's own storage (Electron's user data) on Windows, beside `config`, the logs and the settings file. */
@@ -96,6 +97,10 @@ export function planBoot(input: BootInput): BootPlan {
   } catch (error) {
     return { ok: false, mode, message: error instanceof Error ? error.message : String(error) };
   }
+  const problem = overrideProblem(input.env, platform);
+  if (problem !== undefined) return { ok: false, mode, message: problem };
+  // The log the server writes is the one the environment names, when it names one: the failed page and the tray's log folder read the same.
+  paths = { ...paths, logFile: effectiveLogFile(input.env, paths.logFile) };
   const pictures = input.known.pictures === '' ? p.join(input.known.home, 'Pictures') : input.known.pictures;
   return {
     ok: true,

@@ -138,6 +138,40 @@ describe('planBoot', () => {
   });
 });
 
+describe('planBoot: the folders and files the environment may name', () => {
+  const NAMES = ['AIM_CONFIG_DIR', 'AIM_IMPORT_ROOT', 'AIM_LOG_FILE', 'AIM_BUNDLED_TOOLS_DIR', 'AIM_HELPER_PATH'] as const;
+
+  it.each(NAMES)('%s that is not a full path ends the launch with a sentence that names it, in either mode', (name) => {
+    for (const base of [WIN, LINUX]) {
+      for (const argv of [base.argv, [...base.argv, '--quit']]) {
+        const plan = planBoot({ ...base, argv, env: { ...base.env, [name]: 'testcfg' } });
+        expect(plan.ok).toBe(false);
+        expect(!plan.ok && plan.message).toContain(`${name} must be a full path`);
+        expect(plan.mode).toBe(argv.includes('--quit') ? 'quit' : 'run');
+      }
+    }
+  });
+
+  it.each(NAMES)('%s that is a full path of the platform, blank, or not set is no reason not to start', (name) => {
+    expect(planBoot({ ...WIN, env: { ...WIN.env, [name]: String.raw`D:\mine\x` } }).ok).toBe(true);
+    expect(planBoot({ ...LINUX, env: { ...LINUX.env, [name]: '/mine/x' } }).ok).toBe(true);
+    expect(planBoot({ ...WIN, env: { ...WIN.env, [name]: '  ' } }).ok).toBe(true);
+    expect(planBoot({ ...LINUX, env: { ...LINUX.env, [name]: '' } }).ok).toBe(true);
+  });
+
+  it('a Windows path is no full path on Linux, and a path without a drive is none on Windows when it is not rooted', () => {
+    expect(planBoot({ ...LINUX, env: { ...LINUX.env, AIM_CONFIG_DIR: String.raw`C:\mine` } }).ok).toBe(false);
+    expect(planBoot({ ...WIN, env: { ...WIN.env, AIM_CONFIG_DIR: 'mine/config' } }).ok).toBe(false);
+  });
+
+  it('the log file the plan carries is the one the environment names (the failed page and the tray read it, and the server writes it), else the default', () => {
+    const plan = planBoot({ ...LINUX, env: { ...LINUX.env, AIM_LOG_FILE: '/var/log/aim/x.log' } });
+    expect(plan.ok && plan.paths.logFile).toBe('/var/log/aim/x.log');
+    const usual = planBoot(LINUX);
+    expect(usual.ok && usual.paths.logFile).toBe('/home/anna/.local/share/aim/logs/aim.log');
+  });
+});
+
 /** Electron's `app.getPath` on a machine where the system cannot name a folder: it throws (its typings: "On failure, an `Error` is thrown."). */
 const electronPaths =
   (named: Record<string, string>) =>

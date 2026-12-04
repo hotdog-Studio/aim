@@ -43,6 +43,27 @@ export function effectiveConfigDir(env: NodeJS.ProcessEnv, defaultDir: string): 
   return named(env, 'AIM_CONFIG_DIR') ?? defaultDir;
 }
 
+/**
+ * The file the shell's own `AIM_LOG_FILE` names when it is not blank (`serverEnv` lets it win), else the plan's: the file the failed page reads the last lines of and the tray's log
+ * folder is the folder of, which must be the file the server really writes.
+ */
+export function effectiveLogFile(env: NodeJS.ProcessEnv, defaultFile: string): string {
+  return named(env, 'AIM_LOG_FILE') ?? defaultFile;
+}
+
+/**
+ * The sentence for the first variable of the five that is set to something that is not a full path of the platform, or undefined when there is none. The supervisor's working folder is
+ * the install's own (`resources/aim`) and the shell's readers use the shell's: a relative name would be one folder for the worker and another for the shell, and the worker's would be
+ * inside the install, where the next install or uninstall removes it. So the launch ends with this sentence instead (`planBoot`), and `serverEnv` never gives a relative one on.
+ */
+export function overrideProblem(env: NodeJS.ProcessEnv, platform: DesktopPlatform): string | undefined {
+  for (const name of OVERRIDABLE) {
+    const value = named(env, name);
+    if (value !== undefined && !pathOf(platform).isAbsolute(value)) return `${name} must be a full path, and it is "${value}". Set it to the full name of the folder or file, or remove it.`;
+  }
+  return undefined;
+}
+
 export interface ServerEnvOptions {
   platform: DesktopPlatform;
   /** The CPU architecture of this machine (`process.arch`), which names the folder of bundled tools: `tools/<platform>-<arch>`. */
@@ -76,9 +97,12 @@ function named(env: NodeJS.ProcessEnv, name: string): string | undefined {
  * shell's default and a non-blank value of their own variable in the shell's environment wins, so a run of the packed app can be pointed
  * at another folder (design 6.1). `AIM_HELPER_PATH` is the shell's on Windows only. Every other variable passes through unchanged;
  * `AIM_ALLOWED_ROOTS` is not set, because unset means any folder in desktop mode (D113, D122). Every variable whose name begins with
- * `AIM_START_` is dropped (the supervisor's test seams: a value planted in the user's environment must not replace its children's commands).
+ * `AIM_START_` is dropped (the supervisor's test seams: a value planted in the user's environment must not replace its children's commands). An override that is not a full path is
+ * an error (`overrideProblem`).
  */
 export function serverEnv(options: ServerEnvOptions): NodeJS.ProcessEnv {
+  const problem = overrideProblem(options.env, options.platform);
+  if (problem !== undefined) throw new Error(problem);
   const p = pathOf(options.platform);
   const defaults: Record<string, string | undefined> = {
     AIM_CONFIG_DIR: options.paths.configDir,
