@@ -681,9 +681,13 @@ describe('worker commands', { timeout: 20_000 }, () => {
           uploadSource: new UploadSource(worker.uploads),
         });
       await mkdir(path.join(roots, 'a'), { recursive: true });
-      for (const env of [{ AIM_ALLOWED_ROOTS: '*' }]) {
-        expect(await commandsFor(env, 'linux').listDirs(undefined)).toMatchObject({ path: '', roots: ['/'], dirs: [{ name: '/', path: '/' }] });
-        expect((await commandsFor(env).listDirs(roots)).dirs.map((d) => d.name)).toEqual(['a']);
+      const any = { AIM_ALLOWED_ROOTS: '*' };
+      expect(await commandsFor(any, 'linux').listDirs(undefined)).toMatchObject({ path: '', roots: ['/'], dirs: [{ name: '/', path: '/' }] });
+      expect((await commandsFor(any).listDirs(roots)).dirs.map((d) => d.name)).toEqual(['a']);
+      // An unset list is any folder in the desktop app, which is Windows-only.
+      if (process.platform === 'win32') {
+        const desktop = { AIM_DESKTOP: '1', HOME: roots, USERPROFILE: roots, LOCALAPPDATA: roots };
+        expect((await commandsFor(desktop).listDirs(roots)).dirs.map((d) => d.name)).toEqual(['a']);
       }
       await expect(commandsFor({ AIM_ALLOWED_ROOTS: path.join(roots, 'a') }).listDirs(roots)).rejects.toThrow('Path is outside the allowed roots');
     });

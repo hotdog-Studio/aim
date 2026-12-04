@@ -124,7 +124,8 @@ describe('configLockHeld (the one reader of the config folder lock, over a real 
     expect(await configLockHeld(await folderWith(JSON.stringify({ pid: 2_147_483_000 })))).toBe(false);
   });
 
-  it('a stale lock whose pid is alive (this process stands for the stranger that took it) is free when the pipe it names does not exist, and held when it answers', async () => {
+  // The product reads Windows pipes alone: off Windows this name would be a file in the working folder.
+  it.skipIf(process.platform !== 'win32')('a stale lock whose pid is alive (this process stands for the stranger that took it) is free when the pipe it names does not exist, and held when it answers', async () => {
     const token = randomUUID();
     const lock = JSON.stringify({ pid: process.pid, started: new Date().toISOString(), token, proof: 'pipe' });
     expect(await configLockHeld(await folderWith(lock))).toBe(false);

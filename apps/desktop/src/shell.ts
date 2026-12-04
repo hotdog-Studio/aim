@@ -258,7 +258,7 @@ export function createShell(deps: ShellDeps): Shell {
   function askStop(): void {
     if (handle === undefined || !alive || stopAsked) return;
     stopAsked = true;
-    // A stop ends the web at once while the worker takes its grace: the window trusts the port no more from here (design 6.7).
+    // From a stop on, the window trusts the port no more (design 6.7).
     trust.distrustWeb();
     const server = handle;
     // An off that could not be saved is written once more first, so the next start does not open the door again; the stop waits for it for `OFF_WRITE_WAIT_MS` at most.

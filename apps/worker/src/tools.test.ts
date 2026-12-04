@@ -696,8 +696,8 @@ describe.each<Platform>(['linux', 'win32'])('the programs that ship with AIM (th
   });
 });
 
-// The Linux app bundles no gphoto2 and uses the distribution's package, so the worker finds it on PATH, in /usr/bin, and starts it by that absolute path (D131).
-describe('gphoto2 in the Linux app: the distribution\'s own, found on PATH after the bundled folder, which has none', () => {
+// A Linux worker with a bundled tools folder carries no gphoto2 and uses the distribution's package, so the worker finds it on PATH, in /usr/bin, and starts it by that absolute path (D131).
+describe('gphoto2 on a Linux worker: the distribution\'s own, found on PATH after the bundled folder, which has none', () => {
   const linuxResolver = (pathDirs: string[]) =>
     createToolResolver({
       platform: 'linux',

@@ -371,7 +371,8 @@ describe('any folder allowed (D113)', () => {
       expect(underAllowedFolders(`${configDir}-backup`, env)).toBe(true);
       expect(underAllowedFolders(path.join(base, 'other'), env)).toBe(true);
       expect(underAllowedFolders(base, env)).toBe(true);
-      expect(underAllowedFolders(configDir, { ...env, AIM_ALLOWED_ROOTS: '', AIM_DESKTOP: '1' })).toBe(false);
+      // An unset list is any folder in the desktop app, which is Windows-only.
+      if (process.platform === 'win32') expect(underAllowedFolders(configDir, { ...env, AIM_ALLOWED_ROOTS: '', AIM_DESKTOP: '1' })).toBe(false);
     });
 
     it('underAllowedFolders refuses it through a link into it (a junction on Windows)', async (ctx) => {
