@@ -22,6 +22,12 @@ describe('printable', () => {
     assert.equal(shown, 'usr/lib/nothing\\x0a  hugin: fetched, all in place\\x1b[2K\\x85\\u2028end\\x7f');
   });
 
+  it('shows the bidirectional overrides and isolates (U+202A to U+202E, U+2066 to U+2069) and the byte order mark (U+FEFF) as escapes: they reorder or hide what a line shows', () => {
+    assert.equal(printable('evil\u202Egnp.exe\u202C'), String.raw`evil\u202egnp.exe\u202c`);
+    assert.equal(printable('a\u2066b\u2069c\uFEFFd'), String.raw`a\u2066b\u2069c\ufeffd`);
+    assert.doesNotMatch(printable('\u202A\u202B\u202D\u2067\u2068'), /[\u202A-\u202E\u2066-\u2069\uFEFF]/u);
+  });
+
   it('cuts a long name and says so, and prints what is not a string', () => {
     assert.equal(printable('a'.repeat(300)), `${'a'.repeat(200)}...`);
     assert.equal(printable('abcdef', 3), 'abc...');
