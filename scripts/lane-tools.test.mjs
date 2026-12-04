@@ -196,7 +196,7 @@ describe('the lane image', () => {
   it('is built from the tools, then the dependencies, and runs as the unprivileged node user', () => {
     const text = laneDockerfile('1.2');
     assert.ok(text.startsWith('FROM node:24-bookworm-slim\n'));
-    assert.ok(text.indexOf('apt-get install') < text.indexOf('USER node'));
+    assert.ok(text.indexOf('install -y -qq --no-install-recommends perl') < text.indexOf('USER node'));
     assert.ok(text.indexOf('USER node') < text.indexOf('pnpm install --frozen-lockfile'));
     assert.ok(text.includes('rm -rf /w/Dockerfile /w/scripts'), 'the files the tool steps read must not stay in /w');
     assert.ok(text.includes("Version: 1.2'"));
@@ -204,11 +204,21 @@ describe('the lane image', () => {
   });
 
   it("installs xz-utils and bzip2, the programs tools:fetch unpacks the Linux kinds with (tar, gzip and dpkg-deb are Debian's base), in the one apt step the image and preflight:linux share", () => {
-    const install = (text) => text.split('\n').flatMap((line) => line.split(' && ')).find((step) => step.includes('apt-get install'));
-    for (const step of [install(laneDockerfile('1.2')), toolSteps('1.2').find((s) => s.includes('apt-get install'))]) {
+    const install = (text) => text.split('\n').flatMap((line) => line.split(' && ')).find((step) => /apt-get .* install -y/.test(step));
+    for (const step of [install(laneDockerfile('1.2')), toolSteps('1.2').find((s) => /apt-get .* install -y/.test(s))]) {
       const packages = step.split(/\s+/);
       for (const wanted of ['xz-utils', 'bzip2']) assert.ok(packages.includes(wanted), `${wanted} is in ${step}`);
     }
+  });
+
+  it('bounds both apt steps of the tools layer, as the desktop layer does: three retries and a 30 second time-out for http and https, so that a stalled mirror ends the step', () => {
+    const apt = toolSteps('1.2').filter((step) => step.startsWith('apt-get ') || step.includes(' apt-get '));
+    assert.equal(apt.length, 2, 'the update and the install');
+    for (const step of apt) {
+      for (const bound of ['Acquire::Retries=3', 'Acquire::http::Timeout=30', 'Acquire::https::Timeout=30']) assert.ok(step.includes('-o ' + bound), `${bound} in ${step.slice(0, 80)}`);
+    }
+    assert.ok(apt[0].includes(' update '));
+    assert.ok(apt[1].includes(' install -y '));
   });
 
   it('is tagged by a hash of the lane Dockerfile and every file it is built from: any change is a new image, nothing else is', () => {
@@ -244,7 +254,7 @@ describe('the lane image', () => {
       ]);
       const argument = steps[3].split(' ').at(-1).replace('"$dir"', '/opt/aim-tools/linux-x64');
       assert.deepEqual(parseArgs([argument]), { options: { to: resolve('/opt/aim-tools/linux-x64') } }, 'the command line the step writes is one tools:fetch takes (--to=<folder>, with the equals sign)');
-      assert.ok(text.indexOf('apt-get install') < text.indexOf(fetchLine), 'after the tool steps (xz and bzip2 are installed by then)');
+      assert.ok(text.indexOf('install -y -qq --no-install-recommends perl') < text.indexOf(fetchLine), 'after the tool steps (xz and bzip2 are installed by then)');
       assert.ok(fetchLine.indexOf('tools-fetch.mjs') < fetchLine.indexOf('elf-needs.mjs'), 'the floor check runs on what was fetched');
       assert.ok(text.indexOf(fetchLine) < text.indexOf('USER node'), 'root writes /opt/aim-tools');
       assert.ok(!text.includes('ENV AIM_BUNDLED_TOOLS_DIR'), 'the image\'s own tools stay what the first pass finds on PATH: the second pass sets the folder');

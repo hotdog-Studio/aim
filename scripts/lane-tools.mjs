@@ -19,6 +19,9 @@ import { baseId, parseLockfile } from './third-party.mjs';
 // The two readers of the pins (`ascmhlVersion`, `dockerfilePin`) live in scripts/pin-readers.mjs and are exported from here as they always were.
 export { ascmhlVersion, dockerfilePin };
 
+/** The bounds of apt's connections (three retries, a 30 second stall time-out for http and https), as the desktop layer of the lane image has them: a stalled mirror ends the step instead of hanging the gate. */
+export const APT_BOUNDS = '-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30';
+
 /**
  * The shell steps that install every tool, in order, to be joined with ` && ` (the caller starts with `set -eu` and a cwd holding
  * the Dockerfile). Each step that checks a version fails the run when the tool is missing or is not the pinned release.
@@ -40,8 +43,8 @@ export { ascmhlVersion, dockerfilePin };
  */
 export function toolSteps(ascmhlPin) {
   return [
-    'apt-get update -qq >/dev/null',
-    'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv ffmpeg libheif-examples hugin-tools enfuse enblend bzip2 xz-utils make g++ >/dev/null',
+    `apt-get ${APT_BOUNDS} update -qq >/dev/null`,
+    `DEBIAN_FRONTEND=noninteractive apt-get ${APT_BOUNDS} install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv ffmpeg libheif-examples hugin-tools enfuse enblend bzip2 xz-utils make g++ >/dev/null`,
     'RCLONE_VERSION=$(sed -n "s/^ARG RCLONE_VERSION=//p" Dockerfile)',
     'test -n "$RCLONE_VERSION"',
     'curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v$RCLONE_VERSION/rclone-v$RCLONE_VERSION-linux-$(dpkg --print-architecture).zip"',
