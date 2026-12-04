@@ -82,7 +82,7 @@ function windowsState(login: LoginItems, program: string): EntryState {
 }
 
 /** Runs `read` and answers its result as a promise: what it throws is a rejection, as the calls of this module always were. */
-const settled = <T>(read: () => T): Promise<T> => new Promise<T>((resolve) => resolve(read()));
+const settled = <T>(read: () => T): Promise<T> => Promise.resolve().then(read);
 
 /** What the system holds for the start entry now. Rejects when it cannot be read (a call that fails). */
 export function readAutostart(deps: AutostartDeps): Promise<EntryState> {
