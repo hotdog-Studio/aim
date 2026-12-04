@@ -127,7 +127,9 @@ function countWords(rows) {
 function memberWords(last) {
   const after = last.listing && last.exited;
   if (last.members.length === 0) return after ? 'nothing else of the tree outlived it' : 'nothing else of the tree was listed at the last look';
-  const each = last.members.map((member) => `${member.name}(${member.pid}) (last seen ${last.at} ms after the kill)`).join(', ');
+  // A listing's time is when it answered (a second or two after it was asked for), so what it shows is said as seen then; a sample's own is the moment it answered, which is when it last saw it.
+  const seen = last.listing ? `listed when the listing answered, ${last.at} ms after the kill` : `last seen ${last.at} ms after the kill`;
+  const each = last.members.map((member) => `${member.name}(${member.pid}) (${seen})`).join(', ');
   return `${after ? 'outlived by' : 'still listed at the last look:'} ${each}`;
 }
 

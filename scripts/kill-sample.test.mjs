@@ -17,7 +17,7 @@ describe('the samples of the killed AIM.exe (kill-sample.mjs): the words of the 
 
   it('says that the CPU time advanced, by how much, and which processes of the tree outlived the exit and when each was last seen', () => {
     const result = { answered: [first, second], failed: [], pending: undefined, last: { at: 4100, members, listing: true, exited: true } };
-    assert.equal(sampleWords(110, 2000, result), `${HEAD}2 answered (the first at 20 ms and the last at 4020 ms after the kill); threads 40 then 12; handles 900 then 310; CPU time advanced by 120 ms between the first and the last sample (kernel 40 ms, user 80 ms); outlived by node.exe(112) (last seen 4100 ms after the kill), ffmpeg.exe(116) (last seen 4100 ms after the kill)`);
+    assert.equal(sampleWords(110, 2000, result), `${HEAD}2 answered (the first at 20 ms and the last at 4020 ms after the kill); threads 40 then 12; handles 900 then 310; CPU time advanced by 120 ms between the first and the last sample (kernel 40 ms, user 80 ms); outlived by node.exe(112) (listed when the listing answered, 4100 ms after the kill), ffmpeg.exe(116) (listed when the listing answered, 4100 ms after the kill)`);
   });
 
   it('says that the CPU time did not advance, and that nothing of the tree outlived the exit', () => {
@@ -37,7 +37,7 @@ describe('the samples of the killed AIM.exe (kill-sample.mjs): the words of the 
     const none = { answered: [first], failed: [], pending: undefined, last: { at: 20, members: [], listing: false, exited: false } };
     assert.match(sampleWords(110, 2000, none), /; nothing else of the tree was listed at the last look$/);
     const bound = { answered: [first, second], failed: [], pending: undefined, last: { at: 60_000, members, listing: true, exited: false } };
-    assert.match(sampleWords(110, 2000, bound), /; still listed at the last look: node\.exe\(112\) \(last seen 60000 ms after the kill\), ffmpeg\.exe\(116\) \(last seen 60000 ms after the kill\)$/);
+    assert.match(sampleWords(110, 2000, bound), /; still listed at the last look: node\.exe\(112\) \(listed when the listing answered, 60000 ms after the kill\), ffmpeg\.exe\(116\) \(listed when the listing answered, 60000 ms after the kill\)$/);
   });
 
   it('says one sample in the words of one, with its counts and no CPU comparison', () => {
@@ -58,7 +58,7 @@ describe('the samples of the killed AIM.exe (kill-sample.mjs): the words of the 
 
   it('says that no sample had answered when the exit was seen first, and that one was still waiting for its answer', () => {
     const result = { answered: [], failed: [], pending: { at: 0 }, last: { at: 0, members, listing: true, exited: true } };
-    assert.equal(sampleWords(110, 2000, result), `${HEAD}none answered before the wait ended; outlived by node.exe(112) (last seen 0 ms after the kill), ffmpeg.exe(116) (last seen 0 ms after the kill); 1 sample asked at 0 ms had not answered`);
+    assert.equal(sampleWords(110, 2000, result), `${HEAD}none answered before the wait ended; outlived by node.exe(112) (listed when the listing answered, 0 ms after the kill), ffmpeg.exe(116) (listed when the listing answered, 0 ms after the kill); 1 sample asked at 0 ms had not answered`);
   });
 
   it('asks Windows for the rows of the tree\'s own pids only, by pid and creation time in the same UTC ticks as the listing, and drops anything that is not a pid', () => {

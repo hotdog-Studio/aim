@@ -2223,7 +2223,7 @@ describe('runApp: the kill run samples the killed AIM.exe while it waits for its
     const [, answered, firstAt, lastAt, lastThreads, lastHandles, cpu] = /: (\d+) answered \(the first at (\d+) ms and the last at (\d+) ms after the kill\); threads 30 then (\d+); handles 800 then (\d+); CPU time advanced by (\d+) ms between the first and the last sample \(kernel \d+ ms, user \d+ ms\); /.exec(lines[0]) ?? [];
     assert.ok(Number(answered) >= 2 && Number(answered) <= sampled.length, lines[0]);
     assert.ok(Number(lastAt) > Number(firstAt) && Number(lastThreads) < 30 && Number(lastHandles) < 800 && Number(cpu) > 0, lines[0]);
-    assert.match(lines[0], /; outlived by node\.exe\(112\) \(last seen \d+ ms after the kill\), node\.exe\(113\) \(last seen \d+ ms after the kill\), node\.exe\(114\) \(last seen \d+ ms after the kill\), ffmpeg\.exe\(116\) \(last seen \d+ ms after the kill\)$/);
+    assert.match(lines[0], /; outlived by node\.exe\(112\) \(listed when the listing answered, \d+ ms after the kill\), node\.exe\(113\) \(listed when the listing answered, \d+ ms after the kill\), node\.exe\(114\) \(listed when the listing answered, \d+ ms after the kill\), ffmpeg\.exe\(116\) \(listed when the listing answered, \d+ ms after the kill\)$/);
     assert.ok(logLines.indexOf(lines[0]) > logLines.indexOf('preflight:app: start right after the kill: start'), 'the line comes after the restart began: it is made at once');
   });
 
@@ -2260,7 +2260,7 @@ describe('runApp: the kill run samples the killed AIM.exe while it waits for its
     };
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     const exitedAt = Number(/the killed AIM\.exe \(pid 110\) exited (\d+) ms after the kill/.exec(logLines.join('\n'))?.[1]);
-    const seenAt = Number(/outlived by node\.exe\(112\) \(last seen (\d+) ms after the kill\)/.exec(sampleLinesOf(logLines)[0])?.[1]);
+    const seenAt = Number(/outlived by node\.exe\(112\) \(listed when the listing answered, (\d+) ms after the kill\)/.exec(sampleLinesOf(logLines)[0])?.[1]);
     assert.ok(seenAt >= exitedAt + 1500, `seen at ${seenAt} ms, exit seen at ${exitedAt} ms, and the listing took 1500 ms`);
   });
 

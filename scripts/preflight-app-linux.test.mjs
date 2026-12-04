@@ -204,8 +204,7 @@ describe('what main does on each system', () => {
 
 const USERNS = { main: 'user:[1]', renderer: 'user:[2]' };
 
-/** The shell's file of a right start of `run` on Linux. */
-/** `over` replaces members of the file; `pageOver` replaces members of its `page`. */
+/** The shell's file of a right start of `run` on Linux. `over` replaces members of the file; `pageOver` replaces members of its `page`. */
 function shellFile(run, { pageOver = {}, ...over } = {}) {
   const data = `${run.configHome}/AIM`;
   const tools = ['ffmpeg', 'ffprobe', 'rclone'].map((name) => ({ name, found: true, path: path.posix.join(run.toolsDir, name, 'bin', name), bundled: true, unavailable: false }));
