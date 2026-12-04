@@ -103,7 +103,7 @@ describe('the run of the image smoke of the proof', () => {
   it('gives the docker run a bound above the own time-out of the child, so that a hung child is told by the proof ("ended by a timeout") and not by a client that was killed with the container still running', () => {
     const smoke = readFileSync(path.join(ROOT, 'scripts', 'smoke.mjs'), 'utf8');
     const body = smoke.slice(smoke.indexOf('async function checkHeifChild()'), smoke.indexOf("ok('image: the HEIC decoder child decodes a picture to a JPEG')"));
-    assert.ok(body.includes('CHILD_TIMEOUT_MS + 30_000'), 'the docker run of the proof is bounded by the time-out of the child plus 30 s');
+    assert.ok(body.includes('CHILD_TIMEOUT_MS + 60_000'), 'the docker run of the proof is bounded by the time-out of the child plus 60 s');
     assert.ok(!body.includes('TOOL_TIMEOUT_MS'), 'not by the 60 s bound of the other docker runs');
     assert.ok(smoke.includes("import { CHILD_TIMEOUT_MS, proveHeifChild } from './heif-child-proof.mjs';"));
   });

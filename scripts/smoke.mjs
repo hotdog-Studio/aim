@@ -187,7 +187,7 @@ async function checkHeifChild() {
   const heic = await readFile(path.join(ROOT, 'test', 'fixtures', 'heic', 'scene-320.heic'));
   const run = ([cmd, ...args]) =>
     // The bound is above the child's own time-out inside the container (CHILD_TIMEOUT_MS), so that a hung child is told by the proof and the container is not left running behind a killed client.
-    execBounded('docker', ['run', '--rm', '--pull', 'never', '--entrypoint', cmd, IMAGE, ...args], CHILD_TIMEOUT_MS + 30_000, `docker run ${IMAGE} ${cmd} did not finish`);
+    execBounded('docker', ['run', '--rm', '--pull', 'never', '--entrypoint', cmd, IMAGE, ...args], CHILD_TIMEOUT_MS + 60_000, `docker run ${IMAGE} ${cmd} did not finish`);
   const problem = await proveHeifChild({ run, child: HEIF_CHILD_IN_IMAGE, heic });
   if (problem !== undefined) {
     last = `docker run ${IMAGE} node -e <the HEIC decoder check> -> ${problem}`;

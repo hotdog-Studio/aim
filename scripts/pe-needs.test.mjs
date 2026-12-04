@@ -537,10 +537,9 @@ describe('the repository wiring', () => {
     assert.equal(scripts['tools:pe-needs'], 'node scripts/pe-needs.mjs');
   });
 
-  it('is run by preflight:lane:native, on the real file, before it asks the tools', () => {
+  it('is run by preflight:lane:native, on the real file (its order before the tools is pinned by behaviour in preflight-lane-native.test.mjs)', () => {
     const text = readFileSync(path.join(ROOT, 'scripts', 'preflight-lane-native.mjs'), 'utf8');
     assert.match(text, /checkNeeds: \(\) => runHere\(process\.execPath, \[path\.join\(ROOT, 'scripts', 'pe-needs\.mjs'\)\]\)/);
-    assert.ok(text.indexOf('await deps.checkNeeds()') < text.indexOf('await deps.checkTools()'));
   });
 
   it('is not part of tools:fetch, build or test: the fetch calls the guard itself, and no other script runs the command', () => {
