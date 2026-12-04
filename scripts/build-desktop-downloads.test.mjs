@@ -265,7 +265,8 @@ describe('the environment of the packager step', () => {
     assert.ok(cliUtil.includes('if (ci_info_1.isCI || process.env.NO_UPDATE_NOTIFIER != null) {'));
   });
 
-  it('has read every variable the packager reads (directly, through its helpers, and in @electron/get), and where a name is built at run time it pins the places that build it: an update that adds one fails here, to be read again', () => {
+  it('has read every variable the four packages read (the packager, its builder, its util and @electron/get: directly, through their helpers), and where a name is built at run time it pins the places that build it: an update that adds one fails here, to be read again', () => {
+    // Not read by this walk, because it reaches only those four packages: GLOBAL_AGENT_* and NO_PROXY (the proxy layer), env-paths' own variables, and debug's and ci-info's.
     const { libDir, builderDir, utilDir, getDir } = installed();
     const names = new Set();
     const dynamic = [];
@@ -543,7 +544,7 @@ describe('what a Linux build downloads: Electron\'s zip alone', () => {
     }
   });
 
-  it('removes from the packager every variable the packager numbers a build by, and the list is the packager\'s own: the first of these six that is set becomes a Linux package\'s iteration', () => {
+  it('removes from the packager every variable the packager numbers a build by, and the list is the packager\'s own: the first of these six that is set would become a Linux package\'s iteration (fpm\'s: no package is built today, and the removal keeps a Linux build\'s version the release\'s)', () => {
     const appInfo = source('appInfo.js');
     const chain = /const buildNumberEnvs = ([^;]+);/.exec(appInfo)?.[1] ?? '';
     const named = [...chain.matchAll(/process\.env\.([A-Z_]+)/g)].map((m) => m[1]);
@@ -613,17 +614,17 @@ describe('the check of the packager\'s cache for the unpacked Linux app', () => 
     assert.deepEqual(redirectingVariables({ CUSTOM_FPM_PATH: '/x', USE_SYSTEM_FPM: 'true' }), []);
   });
 
-  it('puts the target and the architecture into the command that fetches, and --from as it was given', () => {
+  it('puts the target and the architecture into the command that fetches', () => {
     const missing = [{ label: 'Electron 45.3.4 for Linux x64', file: '/c/electron.zip', why: 'is not there' }];
     assert.match(fetchAdvice(missing, { dirOnly: true, target: 'linux', arch: 'x64' }), /with: corepack pnpm build:desktop --target=linux --arch=x64 --dir --fetch \(/);
-    assert.match(fetchAdvice(missing, { dirOnly: true, target: 'linux', arch: 'arm64', from: '/srv/aim-arm64' }), /with: corepack pnpm build:desktop --target=linux --arch=arm64 --dir --from=\/srv\/aim-arm64 --fetch \(/);
+    assert.match(fetchAdvice(missing, { dirOnly: true, target: 'linux', arch: 'arm64' }), /with: corepack pnpm build:desktop --target=linux --arch=arm64 --dir --fetch \(/);
     assert.match(fetchAdvice(missing, { dirOnly: false }), /with: corepack pnpm build:desktop --fetch \(/, 'the Windows command is as it was');
   });
 });
 
 describe('the --fetch argument for Linux', () => {
-  it('is off by default and with --from carries it on: {dirOnly, target, arch, fetch, from}', () => {
+  it('is off by default and is carried on: {dirOnly, target, arch, fetch}', () => {
     assert.deepEqual(parseArgs(['--target=linux', '--fetch']), { dirOnly: false, target: 'linux', arch: 'x64', fetch: true });
-    assert.deepEqual(parseArgs(['--target=linux', '--arch=arm64', '--from=/f']), { dirOnly: false, target: 'linux', arch: 'arm64', fetch: false, from: path.resolve('/f') });
+    assert.deepEqual(parseArgs(['--target=linux', '--arch=arm64']), { dirOnly: false, target: 'linux', arch: 'arm64', fetch: false });
   });
 });

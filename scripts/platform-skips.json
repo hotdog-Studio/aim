@@ -477,18 +477,6 @@
       "cases": 5
     },
     {
-      "file": "scripts/build-desktop-from.test.mjs",
-      "title": "the check of a server folder made on another machine: links and real execute bits (Linux only)",
-      "group": "posix-fs",
-      "cases": 4
-    },
-    {
-      "file": "scripts/build-desktop-from.test.mjs",
-      "title": "keeps a relative link as the same relative link and a program's mode (Linux only: it needs real links and bits)",
-      "group": "posix-fs",
-      "cases": 1
-    },
-    {
       "file": "scripts/build-win-helper.test.mjs",
       "title": "off Windows prints one line and exits 0",
       "group": "posix-no-op",
@@ -683,18 +671,6 @@
     {
       "file": "scripts/build-desktop.test.mjs",
       "title": "finds a real 664 file, a 666 file and a 775 folder in a real Linux tree, and nothing in one that was cleared (the real walk)",
-      "group": "posix-fs",
-      "cases": 1
-    },
-    {
-      "file": "scripts/build-desktop-from.test.mjs",
-      "title": "refuses a real 664 file of a real folder, and accepts the same folder cleared (the real walk)",
-      "group": "posix-fs",
-      "cases": 1
-    },
-    {
-      "file": "scripts/build-desktop-from.test.mjs",
-      "title": "copies a server folder with the modes it has (an execute bit stays, a read-only file stays read-only, nothing is widened or cleared)",
       "group": "posix-fs",
       "cases": 1
     },

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // scripts/build-desktop.mjs — the desktop app, built (design 6.10, Task 221):
 //
-//   corepack pnpm build:desktop [--dir] [--fetch] [--target=win|linux] [--arch=x64|arm64] [--from=<folder>]
+//   corepack pnpm build:desktop [--dir] [--fetch] [--target=win|linux] [--arch=x64|arm64]
 //
 //   dist/desktop/win-unpacked/                     the unpacked Windows app: AIM.exe, resources/app.asar (the shell), resources/aim/ (the server folder)
 //   dist/desktop/AIM-<version>-win-x64-setup.exe   the per-user installer
@@ -9,11 +9,11 @@
 //   dist/desktop/linux-unpacked/                   the unpacked Linux app (linux-arm64-unpacked for arm64): aim, chrome-sandbox, resources/app.asar, resources/aim/
 //
 // `--dir` stops after the unpacked app. The defaults are the Windows x64 app. `--target=linux` builds the unpacked Linux app, on a Linux machine only, and only with `--dir` (there is no Linux package yet:
-// the Linux app will ship as an AppImage): on x64, `--arch=x64` builds the server folder from this tree, `--arch=arm64` only with `--from=<folder>`, a `build:app --with-node`
-// folder made on an arm64 machine, which is CHECKED before the packager sees it (and nothing in it is ever run); on an arm64 machine only `--dir --arch=arm64` is built (the app smoke's input).
-// There is no Windows on Arm and no `--from` for Windows.
+// the Linux app will ship as an AppImage): each architecture is built on a machine of its own (the server folder's programs and native modules are the host's): `--arch=x64` on an x64 machine, `--arch=arm64` on an
+// arm64 one, where only `--dir --arch=arm64` is built (the app smoke's input). There is no Windows on Arm. (A `--from=<folder>` that copied an arm64 server folder into an x64 machine's build is gone: it served
+// the arm64 .deb only, and nothing called it once the .deb was removed (D140).)
 // The steps, in order: the app's icons (scripts/app-icons.mjs), the shell's two bundles (`@aim/desktop build`), the server folder with AIM's own Node (`build:app --with-node` into
-// dist/desktop-aim: the packager copies it to resources/aim; with `--from` that folder is copied there), then electron-builder with the configuration of the target (apps/desktop/electron-builder.config.mjs for Windows, apps/desktop/electron-builder.linux.config.mjs for Linux). Then the
+// dist/desktop-aim: the packager copies it to resources/aim), then electron-builder with the configuration of the target (apps/desktop/electron-builder.config.mjs for Windows, apps/desktop/electron-builder.linux.config.mjs for Linux). Then the
 // unpacked app is checked (`checkLayout`) and the build fails when something is wrong.
 //
 // The packager downloads programs (Electron's own, and for a full Windows build 7-Zip and NSIS: Task 221's report lists each, with its hash) into its
@@ -21,10 +21,10 @@
 // naming what is missing and the command that fetches it; with `--fetch` the packager may download, once. The server
 // folder needs AIM's own Node (`corepack pnpm tools:fetch --only=node`) and every program the build ships (`corepack pnpm tools:fetch`, fetched already on the development PC);
 // both are looked for where `AIM_BUNDLED_TOOLS_DIR` names, else in the checkout's `vendor/tools/<platform>-<arch>`, and a build that cannot find them stops before it builds anything.
-// The packager turns Jenkins's BUILD_NUMBER (and five other CI build numbers) into a Linux package's version `<version>-<n>`: a Linux build removes all six from the packager's environment, so that
-// a Linux app's version is the release's exactly.
+// The packager would turn Jenkins's BUILD_NUMBER (and five other CI build numbers) into a Linux package's version `<version>-<n>` (fpm's iteration): no Linux package is built today, and a Linux build removes
+// all six from the packager's environment all the same, so that a Linux build's version is the release's exactly.
 import { createHash } from 'node:crypto';
-import { cpSync, createReadStream, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, lstatSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
@@ -32,11 +32,9 @@ import { pathToFileURL } from 'node:url';
 import { loadSharp, renderIcons } from './app-icons.mjs';
 import { LINUX_EXECUTABLE } from '../apps/desktop/electron-builder.config.mjs';
 import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName } from '../apps/desktop/packager-pins.mjs';
-import { assertSafeOut, buildApp, findFetchedNode, findFetchedTools, findForbiddenLinks, findGroupOtherWritable, findLinks, realRun, versionOf } from './build-app.mjs';
-import { fileSource, parseElf } from './elf-needs.mjs';
+import { buildApp, findFetchedNode, findFetchedTools, findForbiddenLinks, findGroupOtherWritable, findLinks, realRun, versionOf } from './build-app.mjs';
 import { modulesWord, nativeModuleProblems } from './native-modules.mjs';
-import { missingPrograms, unrunnablePrograms } from './tools-fetch.mjs';
-import { MARKER, loadManifest, nodeProgramOf, platformKey, programPlaces, toolsOf } from './tools-manifest.mjs';
+import { loadManifest, nodeProgramOf, platformKey } from './tools-manifest.mjs';
 
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -56,7 +54,7 @@ export const BUILT = { target: 'win', arch: 'x64' };
 /** The platform name of each target, as Node and the manifest's keys spell it (`<platform>-<arch>`). */
 const PLATFORM_OF = { win: 'win32', linux: 'linux' };
 
-const USAGE = 'usage: corepack pnpm build:desktop [--dir] [--fetch] [--target=win|linux] [--arch=x64|arm64] [--from=<folder>]';
+const USAGE = 'usage: corepack pnpm build:desktop [--dir] [--fetch] [--target=win|linux] [--arch=x64|arm64]';
 
 /** A command line the script refuses: the message says what and why, and is all that is printed. */
 export class UsageError extends Error {
@@ -67,29 +65,25 @@ export class UsageError extends Error {
 }
 
 /**
- * The options of a command line, `{ dirOnly, target, arch, fetch }` and `from` when it was given: the target is `win` and the arch `x64` unless named; `fetch` (default false) lets the packager download;
- * `from` is the absolute path of a server folder made elsewhere (the Linux app's, for an architecture this machine is not). Refuses, with a message, an unknown argument, target or arch, a second
- * `--from`, an empty one, `--from` for Windows, and `--arch=arm64` for Windows (no Windows on Arm; arm64 is the Linux app's).
+ * The options of a command line, `{ dirOnly, target, arch, fetch }`: the target is `win` and the arch `x64` unless named; `fetch` (default false) lets the packager download. Refuses, with a message,
+ * an unknown argument (`--from` is one), target or arch, and `--arch=arm64` for Windows (no Windows on Arm; arm64 is the Linux app's).
  */
 export function parseArgs(argv) {
   const options = { dirOnly: false, target: BUILT.target, arch: BUILT.arch, fetch: false };
-  let from;
   for (const arg of argv) {
     if (arg === '--dir') options.dirOnly = true;
     else if (arg === '--fetch') options.fetch = true;
     else if (arg === '--') continue; // `corepack pnpm build:desktop -- --dir`: some package-manager versions hand the separator on
     else if (arg.startsWith('--target=')) options.target = arg.slice('--target='.length);
     else if (arg.startsWith('--arch=')) options.arch = arg.slice('--arch='.length);
-    else if (arg.startsWith('--from=')) from = fromArgument(arg.slice('--from='.length), from);
     else throw new UsageError(`unknown argument '${arg}'; ${USAGE}`);
   }
-  refuseUnbuilt(options, from);
-  if (from !== undefined) options.from = from;
+  refuseUnbuilt(options);
   return options;
 }
 
 /** Refuses the targets, architectures and combinations there is no build for. */
-function refuseUnbuilt({ target, arch }, from) {
+function refuseUnbuilt({ target, arch }) {
   if (!['win', 'linux'].includes(target)) {
     throw new UsageError(`unknown target '${target}': the targets are win and linux (there is no Mac app, D101); ${USAGE}`);
   }
@@ -99,29 +93,14 @@ function refuseUnbuilt({ target, arch }, from) {
   if (target === 'win' && arch === 'arm64') {
     throw new UsageError("--arch=arm64 is not built for Windows: there is no Windows on Arm app (design 6.10); arm64 is the Linux app's: --target=linux --arch=arm64 --dir");
   }
-  if (target === 'win' && from !== undefined) {
-    throw new UsageError('--from names a server folder made on another machine for the Linux app (an arm64 one); there is no such folder for Windows: drop --from, or build --target=linux --dir');
-  }
 }
 
-/** The absolute path a `--from=` value names; an empty value and a second `--from` are refused. */
-function fromArgument(value, already) {
-  if (already !== undefined) throw new UsageError(`--from is given twice; ${USAGE}`);
-  if (value.trim() === '') throw new UsageError(`--from= names no folder; ${USAGE}`);
-  return path.resolve(value);
-}
-
-/** The Linux half of `hostProblem`: Linux only, and only the unpacked app (`--dir`: there is no Linux package until the AppImage); an x64 machine builds x64 from this tree and arm64 only from a given folder; an arm64 machine builds the unpacked arm64 app alone. */
-function linuxHostProblem({ arch, dirOnly, from }, platform, hostArch) {
+/** The Linux half of `hostProblem`: Linux only, and only the unpacked app (`--dir`: there is no Linux package until the AppImage); each architecture is built on a machine of its own (the fetched programs, Node and the native modules are the host's). */
+function linuxHostProblem({ arch, dirOnly }, platform, hostArch) {
   if (platform !== 'linux') return `the Linux app is built on Linux (the server folder's programs and native modules are the host's); this is ${platform}`;
   if (!dirOnly) return 'the Linux app is built unpacked only for now (the AppImage is not built yet): add --dir';
-  if (hostArch === 'x64') {
-    if (arch === 'arm64' && from === undefined) return '--arch=arm64 is built on an x64 machine only from a server folder made on an arm64 one (a `build:app --with-node` folder, checked before the packager sees it): give --from=<folder>';
-    return undefined;
-  }
-  if (hostArch !== 'arm64') return `the Linux app is built on an x64 or an arm64 machine; this is ${hostArch}`;
-  if (arch !== 'arm64') return 'the Linux x64 app is built on an x64 machine (the fetched programs, Node and the native modules are the host\'s); this is arm64';
-  if (from !== undefined) return '--from is for an x64 machine, which cannot make an arm64 server folder itself; an arm64 machine makes it from this tree';
+  if (hostArch !== 'x64' && hostArch !== 'arm64') return `the Linux app is built on an x64 or an arm64 machine; this is ${hostArch}`;
+  if (arch !== hostArch) return `the Linux ${arch} app is built on an ${arch} machine (the fetched programs, Node and the native modules are the host's); this is ${hostArch}`;
   return undefined;
 }
 
@@ -129,8 +108,8 @@ function linuxHostProblem({ arch, dirOnly, from }, platform, hostArch) {
  * Why this machine cannot build `options`, as a sentence; undefined when it can. The Windows app: Windows x64 (the helper is compiled with Windows' own C# compiler and the tools fetched are x64
  * ones). The Linux app: Linux, x64 or arm64 (see `linuxHostProblem`).
  */
-export function hostProblem({ target, arch, dirOnly = false, from }, platform = process.platform, hostArch = process.arch) {
-  if (target === 'linux') return linuxHostProblem({ arch, dirOnly, from }, platform, hostArch);
+export function hostProblem({ target, arch, dirOnly = false }, platform = process.platform, hostArch = process.arch) {
+  if (target === 'linux') return linuxHostProblem({ arch, dirOnly }, platform, hostArch);
   if (target !== 'win') return undefined;
   if (platform !== 'win32') return `the Windows app is built on Windows (AIM's helper is compiled with Windows' own C# compiler); this is ${platform}`;
   if (hostArch !== arch) return `the Windows ${arch} app is built on an x64 machine (the fetched programs and Node are x64 ones); this is ${hostArch}`;
@@ -427,9 +406,9 @@ export async function missingDownloads({ electron, builderCacheDir, archives = B
   return [...missing, ...checks.flat(), ...local.flatMap((l) => l.problems), ...unjudged];
 }
 
-/** The words of a command line that repeat a build's options (not `--fetch`): for Windows x64 just `--dir` when asked; for Linux the target and the architecture, and `--from` as it was given (quoted when it has a blank). */
-function commandWords({ dirOnly, target, arch, from }) {
-  const words = [...(target === 'linux' ? [`--target=${target}`, `--arch=${arch}`] : []), ...(dirOnly ? ['--dir'] : []), ...(from === undefined ? [] : [/\s/.test(from) ? `"--from=${from}"` : `--from=${from}`])];
+/** The words of a command line that repeat a build's options (not `--fetch`): for Windows x64 just `--dir` when asked; for Linux the target and the architecture. */
+function commandWords({ dirOnly, target, arch }) {
+  const words = [...(target === 'linux' ? [`--target=${target}`, `--arch=${arch}`] : []), ...(dirOnly ? ['--dir'] : [])];
   return words.map((word) => ` ${word}`).join('');
 }
 
@@ -437,9 +416,9 @@ function commandWords({ dirOnly, target, arch, from }) {
  * The text of a build that stops for want of downloads: each problem with where the packager looks. For what `--fetch` can mend (a file not in its cache) the command that fetches
  * it and that later builds need none; a variable the packager stops on (`fix`) is to be corrected first; one this check cannot judge (`unjudged`) is to be unset or the build run with `--fetch`.
  */
-export function fetchAdvice(missing, { dirOnly, target = BUILT.target, arch = BUILT.arch, from }) {
+export function fetchAdvice(missing, { dirOnly, target = BUILT.target, arch = BUILT.arch }) {
   const lines = missing.map((m) => (m.file === undefined ? `  - ${m.label}: ${m.why}` : `  - ${m.label}: ${m.file} ${m.why}`));
-  const command = `corepack pnpm build:desktop${commandWords({ dirOnly, target, arch, from })} --fetch`;
+  const command = `corepack pnpm build:desktop${commandWords({ dirOnly, target, arch })} --fetch`;
   const absent = missing.some((m) => m.kind === undefined);
   return [
     'the packager would have to download programs, or cannot be judged, and this build was not told it may download (no --fetch). Not settled:',
@@ -476,8 +455,8 @@ export async function packagerCaches({ app = APP, target = BUILT.target, arch = 
 // ── The build ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 /**
  * The variables the packager reads to number a build (`appInfo.js`: the first that is set; a test compares this list with the packager's own inventory of the variables it reads).
- * Jenkins sets BUILD_NUMBER, and the packager turns it into a Linux package's version `<version>-<n>`: a Linux build removes all six from the packager's environment, so that
- * a Linux app's version is the release's exactly. The Windows build leaves them as they are (BUILD_NUMBER there is the fourth part of the program's file version, which has always been so).
+ * Jenkins sets BUILD_NUMBER, and the packager would turn it into a Linux package's version `<version>-<n>` (fpm's iteration). No Linux package is built today; a Linux build removes all six from the
+ * packager's environment all the same, so that a Linux build's version is the release's exactly. The Windows build leaves them as they are (BUILD_NUMBER there is the fourth part of the program's file version, which has always been so).
  */
 export const BUILD_NUMBER_VARIABLES = ['BUILD_NUMBER', 'TRAVIS_BUILD_NUMBER', 'APPVEYOR_BUILD_NUMBER', 'CIRCLE_BUILD_NUM', 'BUILD_BUILDNUMBER', 'CI_PIPELINE_IID'];
 
@@ -506,105 +485,6 @@ export function serverInputProblems({ root = ROOT, manifest = loadManifest(), en
   return [...(node.ok ? [] : [node.reason + fetchNode]), ...(tools.ok ? [] : [tools.reason])];
 }
 
-/** Whether `child` is `parent` or inside it. */
-function within(parent, child) {
-  const relative = path.relative(parent, child);
-  return relative === '' || !(relative.startsWith('..') || path.isAbsolute(relative));
-}
-
-/** The machine an ELF file of each architecture names (`parseElf`'s own words). */
-const ELF_MACHINE = { x64: 'x86-64', arm64: 'AArch64' };
-
-/** The server folder's own parts besides Node and the tools (a `build:app --with-node` folder has them all; each is also one of REQUIRED_FILES_LINUX under `resources/aim/`): the start script and its two helpers, the worker and the web. */
-export const SERVER_PARTS = ['start.mjs', 'web-entry.mjs', 'lan-door.mjs', 'worker/dist/main.mjs', 'web/apps/web/server.js'];
-
-/** The problems of AIM's own Node in a server folder made elsewhere: a file at `node/bin/node` that is an ELF program of the architecture, with its execute bit. Nothing is run: the header is read. */
-function nodeProblems(folder, arch, where, access) {
-  const file = path.join(folder, 'node', ...nodeProgramOf(platformKey('linux', arch)).split('/'));
-  if (!statOf(file)?.isFile()) return [`${where}: node/bin/node is not there (or is not a plain file)`];
-  const source = fileSource(file);
-  let elf;
-  try {
-    elf = parseElf(source);
-  } finally {
-    source.close();
-  }
-  if (!elf.ok) return [`${where}: node/bin/node is not a program the check can read (${elf.reason})`];
-  if (elf.machine !== ELF_MACHINE[arch]) return [`${where}: node/bin/node is an ${elf.machine} program, not an ${ELF_MACHINE[arch]} one: the folder was made for another architecture`];
-  return runnableProblems(file, access) === undefined ? [] : [`${where}: node/bin/node has no execute bit`];
-}
-
-/** Why `file` would not be run by the system (no execute bit for the user running this build), or undefined. */
-function runnableProblems(file, access) {
-  return unrunnablePrograms(path.dirname(file), [path.basename(file)], 'linux', ['.'], access).length === 0 ? undefined : 'no execute bit';
-}
-
-/** The problems of one bundled tool of a server folder made elsewhere: its marker (the fetch's proof that it is complete), each program it provides, each with its execute bit. */
-function toolProblems(folder, key, [name, tool], where, access) {
-  const dir = path.join(folder, 'tools', key, name);
-  if (statOf(path.join(dir, MARKER)) === undefined) return [`${where}: tools/${key}/${name} has no ${MARKER}: it is not a fetched tool, or not a complete one`];
-  const places = programPlaces(tool);
-  const missing = missingPrograms(dir, tool.provides, 'linux', places);
-  const unrunnable = unrunnablePrograms(dir, tool.provides, 'linux', places, access);
-  return [...missing.map((program) => `${where}: tools/${key}/${name} has no ${program}`), ...unrunnable.map((program) => `${where}: ${program} of tools/${key}/${name} has no execute bit`)];
-}
-
-/** The links of a server folder made elsewhere that the build folder's rule refuses (`findForbiddenLinks`), as sentences. */
-function linkProblems(folder, key, where) {
-  const toolsFolder = path.join(folder, 'tools', key);
-  const placed = statOf(toolsFolder)?.isDirectory() ? readdirSync(toolsFolder) : [];
-  const { stray, broken } = findForbiddenLinks(folder, { platform: 'linux', key, tools: placed });
-  return [...stray.map((link) => `${where}: ${path.relative(folder, link)} is a symbolic link outside a bundled tool's folder`), ...broken.map((problem) => `${where}: ${problem}`)];
-}
-
-/** The problems of a server folder made elsewhere that come from its VERSION and its tools folder's key: it says the release's version, and holds tools for this architecture and no other. */
-function versionAndKeyProblems({ folder, version, key, where }) {
-  const said = statOf(path.join(folder, 'VERSION')) === undefined ? '' : readFileSync(path.join(folder, 'VERSION'), 'utf8').trim();
-  const keys = statOf(path.join(folder, 'tools'))?.isDirectory() ? readdirSync(path.join(folder, 'tools')) : [];
-  const others = keys.filter((name) => name !== key).map((name) => `tools/${name}`);
-  const problems = [];
-  if (said === '') problems.push(`${where}: it has no VERSION (the release being built is ${version})`);
-  else if (said !== version) problems.push(`${where}: its VERSION says ${said}, not ${version}, the release being built`);
-  const beside = others.length === 0 ? '' : ' and holds ' + others.join(', ') + ', made for another architecture';
-  if (!keys.includes(key)) problems.push(`${where}: it has no tools folder for ${key} (tools/${key})${beside}`);
-  else if (others.length > 0) problems.push(`${where}: ${others.join(', ')} stands beside tools/${key}: a folder is made for one architecture`);
-  return problems;
-}
-
-/**
- * The problems of a server folder made on another machine (`--from`), as sentences, none when it is right: the folder exists and is not the one the build empties; its VERSION is `version`;
- * its tools folder is for `linux-<arch>` and no other; its Node is an ELF program of the architecture; every bundled tool has its marker and its programs; the links pass the build folder's rule;
- * the programs kept their execute bits (`access`: the test seam for the bit). Nothing in the folder is run.
- */
-export function fromFolderProblems({ folder, version, arch, manifest = loadManifest(), out = SERVER_BUILD_DIR, access, writable = findGroupOtherWritable }) {
-  const where = `--from ${folder}`;
-  const stats = statOf(folder);
-  if (stats === undefined) return [`${where} does not exist`];
-  if (!stats.isDirectory()) return [`${where} is not a folder`];
-  if (within(folder, out) || within(out, folder)) return [`${where} is, holds or lies inside ${out}, which the build empties before it copies the folder there: name a folder of its own`];
-  const key = platformKey('linux', arch);
-  const shipped = Object.entries(toolsOf(manifest, key)).filter(([, tool]) => tool.ships === true);
-  return [
-    ...versionAndKeyProblems({ folder, version, key, where }),
-    ...SERVER_PARTS.filter((part) => !statOf(path.join(folder, ...part.split('/')))?.isFile()).map((part) => `${where}: ${part} is missing: it is not a build:app --with-node folder`),
-    ...nodeProblems(folder, arch, where, access),
-    ...shipped.flatMap((entry) => toolProblems(folder, key, entry, where, access)),
-    ...linkProblems(folder, key, where),
-    ...writableSentences(folder, writable(folder), (rel, mode) => `${where}: ${rel === '' ? 'the folder itself' : rel} is writable by its group or by others (mode ${mode})`, (count) => `${where}: and ${count} more entries are writable by their group or by others`),
-  ];
-}
-
-/**
- * Puts a server folder made elsewhere where the packager copies the server folder from (`out`, dist/desktop-aim), links as the same relative links and files with their modes (nothing is
- * resolved, dereferenced or run). `out` is emptied first under the rule of `build:app` (an earlier build folder, or nothing); the caller has checked the folder (`fromFolderProblems`).
- */
-export function copyServerFolder({ from, out, root = ROOT }) {
-  assertSafeOut(root, out);
-  rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
-  mkdirSync(path.dirname(out), { recursive: true });
-  cpSync(from, out, { recursive: true, verbatimSymlinks: true });
-}
-
 /**
  * The packager's command line: its program run by Node (no shell, no bare name), the configuration, the target (`--win` or `--linux`) and the architecture (`--x64` or `--arm64`; Windows x64 and
  * the unpacked Linux app are what the configuration has blocks for), nothing published; `--dir` stops at the unpacked app.
@@ -629,15 +509,13 @@ export function clearOutput(outDir, root = ROOT) {
 /** A size as megabytes for the summary. */
 const megabytes = (bytes) => `${(bytes / 1_048_576).toFixed(1)} MB`;
 
-/** The server folder of a build: made from this tree with AIM's own Node, or, with `--from`, a folder made elsewhere copied to `out`. */
+/** The server folder of a build: made from this tree with AIM's own Node. */
 function makeServerFolder({ root, out, options }) {
-  if (options.from !== undefined) return copyServerFolder({ from: options.from, out, root });
   return buildApp({ root, out, withNode: true, toolsFromFetchedDir: true, platform: PLATFORM_OF[options.target], arch: options.arch });
 }
 
-/** What the server folder needs, as the problems that stop the build: for `--from` the checks of that folder, otherwise Node and the tools fetched for this target. */
-function inputProblems({ root, options, version, serverDir }) {
-  if (options.from !== undefined) return fromFolderProblems({ folder: options.from, version, arch: options.arch, out: serverDir });
+/** What the server folder needs, as the problems that stop the build: Node and the tools fetched for this target. */
+function inputProblems({ root, options }) {
   return serverInputProblems({ root, platform: PLATFORM_OF[options.target], arch: options.arch });
 }
 
@@ -668,9 +546,9 @@ async function unpackedProblems({ unpacked, version, outDir, options, root, mode
 }
 
 /**
- * The whole build. `run(argv, { cwd, env })` resolves with an exit code, `makeIcons()` writes the icons, `makeServer({ out })` makes the server folder (with Node, from this tree, or by copying
- * `--from`). The packager is the one command that downloads programs, it runs only here, and without `options.fetch` only when `checkDownloads({ full })` finds nothing missing.
- * `checkInputs({ version })` answers what the server folder lacks; `modes` (undefined: the target's own rule) is `checkLayout`'s switch for
+ * The whole build. `run(argv, { cwd, env })` resolves with an exit code, `makeIcons()` writes the icons, `makeServer({ out })` makes the server folder (with Node, from this tree).
+ * The packager is the one command that downloads programs, it runs only here, and without `options.fetch` only when `checkDownloads({ full })` finds nothing missing.
+ * `checkInputs()` answers what the server folder lacks; `modes` (undefined: the target's own rule) is `checkLayout`'s switch for
  * the execute bits of a Linux app, which a test on a machine with no such bits turns off. Returns `{ version, unpacked, installer, zip }` for Windows (the installer and the zip undefined with `--dir`)
  * or `{ version, unpacked }` for Linux.
  */
@@ -685,7 +563,7 @@ export async function buildDesktop({
   outDir = path.join(root, 'dist', 'desktop'),
   serverDir = path.join(root, 'dist', 'desktop-aim'),
   checkDownloads = async ({ full }) => missingDownloads({ ...(await packagerCaches({ app, target: options.target, arch: options.arch })), full }),
-  checkInputs = ({ version }) => inputProblems({ root, options, version, serverDir }),
+  checkInputs = () => inputProblems({ root, options }),
   modes,
   checkModules,
   log = (line) => process.stdout.write(`${line}\n`),
@@ -704,14 +582,13 @@ export async function buildDesktop({
     const missing = await checkDownloads({ full: !options.dirOnly });
     if (missing.length > 0) throw new Error(fetchAdvice(missing, options));
   }
-  // Node and the tools the server folder carries are looked for next (a folder made elsewhere is checked instead), before any build step: a build that cannot succeed stops now, not after the web build.
-  const absent = checkInputs({ version });
+  // Node and the tools the server folder carries are looked for next, before any build step: a build that cannot succeed stops now, not after the web build.
+  const absent = checkInputs();
   if (absent.length > 0) throw new Error(`the server folder cannot be made, so nothing is built:\n  ${absent.join('\n  ')}`);
   log(`build-desktop: icons -> ${ICON_DIR}`);
   await makeIcons();
   await step('the shell (@aim/desktop build)', ['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'], root);
-  const how = options.from === undefined ? 'with Node' : `copied from ${options.from}`;
-  log(`build-desktop: the server folder ${how} -> ${serverDir}`);
+  log(`build-desktop: the server folder with Node -> ${serverDir}`);
   await makeServer({ out: serverDir });
   // The tools are checked here, before the packager and its slow compression, not only in the layout after them.
   const missing = toolsProblems(serverDir, platformKey(PLATFORM_OF[target], arch), serverDir);

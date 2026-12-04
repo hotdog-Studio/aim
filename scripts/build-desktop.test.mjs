@@ -102,11 +102,10 @@ describe('the arguments', () => {
     assert.throws(() => parseArgs(['--target=']), /unknown target ''/);
   });
 
-  it('accept --target=linux with either architecture, with --dir, --fetch and --from (an absolute path, and only when given)', () => {
+  it('accept --target=linux with either architecture, with --dir and --fetch', () => {
     assert.deepEqual(parseArgs(['--target=linux']), { dirOnly: false, target: 'linux', arch: 'x64', fetch: false });
     assert.deepEqual(parseArgs(['--target=linux', '--arch=arm64', '--dir']), { dirOnly: true, target: 'linux', arch: 'arm64', fetch: false });
-    assert.deepEqual(parseArgs(['--arch=arm64', '--target=linux', '--from=some/folder', '--fetch']), { dirOnly: false, target: 'linux', arch: 'arm64', fetch: true, from: path.resolve('some/folder') });
-    assert.equal('from' in parseArgs(['--target=linux']), false);
+    assert.deepEqual(parseArgs(['--arch=arm64', '--target=linux', '--fetch']), { dirOnly: false, target: 'linux', arch: 'arm64', fetch: true });
   });
 
   it('refuse --arch=arm64 for Windows: there is no Windows on Arm app, and arm64 is the Linux app\'s', () => {
@@ -114,16 +113,14 @@ describe('the arguments', () => {
     assert.throws(() => parseArgs(['--target=win', '--arch=arm64', '--dir']), UsageError);
   });
 
-  it('refuse --from for Windows (a usage error), an empty --from and a second one', () => {
-    assert.throws(() => parseArgs(['--from=/x']), (error) => error instanceof UsageError && /--from names a server folder made on another machine for the Linux app.*no such folder for Windows/.test(error.message));
-    assert.throws(() => parseArgs(['--target=win', '--from=/x']), UsageError);
-    assert.throws(() => parseArgs(['--target=linux', '--from=']), (error) => error instanceof UsageError && /--from= names no folder/.test(error.message));
-    assert.throws(() => parseArgs(['--target=linux', '--from=  ']), UsageError);
-    assert.throws(() => parseArgs(['--target=linux', '--from=/a', '--from=/b']), (error) => error instanceof UsageError && /--from is given twice/.test(error.message));
+  it('refuse --from, which has no caller since the .deb went: an unknown argument, in any spelling', () => {
+    for (const argv of [['--from=/x'], ['--target=linux', '--arch=arm64', '--from=/f'], ['--target=linux', '--from=']]) {
+      assert.throws(() => parseArgs(argv), (error) => error instanceof UsageError && /unknown argument '--from=/.test(error.message), argv.join(' '));
+    }
   });
 
-  it('say the usage with --from in it', () => {
-    assert.throws(() => parseArgs(['--fast']), /usage: corepack pnpm build:desktop \[--dir\] \[--fetch\] \[--target=win\|linux\] \[--arch=x64\|arm64\] \[--from=<folder>\]/);
+  it('say the usage, without --from', () => {
+    assert.throws(() => parseArgs(['--fast']), (error) => error.message.endsWith('usage: corepack pnpm build:desktop [--dir] [--fetch] [--target=win|linux] [--arch=x64|arm64]'));
   });
 });
 
@@ -145,22 +142,17 @@ describe('which machine builds', () => {
   });
 
   it('builds the Linux app unpacked only (--dir) for now: there is no Linux package, and the sentence says to add --dir, on every machine', () => {
-    for (const [arch, hostArch, from] of [['x64', 'x64'], ['arm64', 'x64', '/f'], ['arm64', 'arm64'], ['x64', 'x64', '/f']]) {
-      assert.match(hostProblem({ target: 'linux', arch, from }, 'linux', hostArch), /the Linux app is built unpacked only for now \(the AppImage is not built yet\): add --dir$/, `${arch} on ${hostArch}`);
+    for (const [arch, hostArch] of [['x64', 'x64'], ['arm64', 'x64'], ['arm64', 'arm64'], ['x64', 'arm64']]) {
+      assert.match(hostProblem({ target: 'linux', arch }, 'linux', hostArch), /the Linux app is built unpacked only for now \(the AppImage is not built yet\): add --dir$/, `${arch} on ${hostArch}`);
     }
     assert.match(hostProblem({ target: 'linux', arch: 'x64' }, 'win32', 'x64'), /built on Linux/, 'the platform is said first');
   });
 
-  it('builds arm64 on an x64 machine only from a server folder (--from)', () => {
-    assert.match(hostProblem({ target: 'linux', arch: 'arm64', dirOnly: true }, 'linux', 'x64'), /--arch=arm64 is built on an x64 machine only from a server folder made on an arm64 one.*give --from=<folder>/);
-    assert.equal(hostProblem({ target: 'linux', arch: 'arm64', from: '/f', dirOnly: true }, 'linux', 'x64'), undefined);
-    assert.equal(hostProblem({ target: 'linux', arch: 'x64', from: '/f', dirOnly: true }, 'linux', 'x64'), undefined);
-  });
-
-  it('builds only the unpacked arm64 app on an arm64 machine: x64 and --from are refused with a sentence', () => {
+  it('builds each architecture on a machine of its own: x64 on x64, arm64 on arm64, the other pairs are refused with a sentence', () => {
+    assert.equal(hostProblem({ target: 'linux', arch: 'x64', dirOnly: true }, 'linux', 'x64'), undefined);
     assert.equal(hostProblem({ target: 'linux', arch: 'arm64', dirOnly: true }, 'linux', 'arm64'), undefined);
+    assert.match(hostProblem({ target: 'linux', arch: 'arm64', dirOnly: true }, 'linux', 'x64'), /arm64 app is built on an arm64 machine.*this is x64/);
     assert.match(hostProblem({ target: 'linux', arch: 'x64', dirOnly: true }, 'linux', 'arm64'), /x64 app is built on an x64 machine.*this is arm64/);
-    assert.match(hostProblem({ target: 'linux', arch: 'arm64', dirOnly: true, from: '/f' }, 'linux', 'arm64'), /--from is for an x64 machine/);
   });
 });
 
@@ -866,13 +858,13 @@ describe('the Linux build, with fake steps', () => {
     await assert.rejects(buildDesktop({ ...wrong.input, run, options: { dirOnly: true, target: 'linux', arch: 'x64' } }), /the build is wrong \(1 problem\(s\)\):\n {2}chrome-sandbox is missing/);
   });
 
-  it('asks the downloads check for the full set for a full build and Electron alone for --dir, and its advice repeats the options (target, arch, --dir, --from)', async () => {
+  it('asks the downloads check for the full set for a full build and Electron alone for --dir, and its advice repeats the options (target, arch, --dir)', async () => {
     const checks = [];
     const { input } = linuxWorld();
     const request = { label: 'Electron 45.3.4 for Linux x64', file: '/cache/electron/electron.zip', why: 'is not there' };
     const attempt = (options) => buildDesktop({ ...input, checkDownloads: async (asked) => { checks.push(asked); return [request]; }, options });
     await assert.rejects(attempt({ dirOnly: false, target: 'win', arch: 'x64', fetch: false }), /corepack pnpm build:desktop --fetch \(/);
-    await assert.rejects(attempt({ dirOnly: true, target: 'linux', arch: 'arm64', fetch: false, from: '/arm 64/server' }), /corepack pnpm build:desktop --target=linux --arch=arm64 --dir "--from=\/arm 64\/server" --fetch \(/);
+    await assert.rejects(attempt({ dirOnly: true, target: 'linux', arch: 'arm64', fetch: false }), /corepack pnpm build:desktop --target=linux --arch=arm64 --dir --fetch \(/);
     assert.deepEqual(checks, [{ full: true }, { full: false }]);
   });
 
@@ -884,10 +876,9 @@ describe('the Linux build, with fake steps', () => {
 });
 
 describe('the server folder of a Linux build', () => {
-  it('is made by build:app with Node for the target\'s platform and arch, or copied from --from (the source holds both)', () => {
+  it('is made by build:app with Node for the target\'s platform and arch, and only so: no folder made elsewhere is copied in (the source holds both)', () => {
     const source = readFileSync(path.join(ROOT, 'scripts', 'build-desktop.mjs'), 'utf8');
-    assert.ok(source.includes('if (options.from !== undefined) return copyServerFolder({ from: options.from, out, root });'));
-    assert.ok(source.includes('if (options.from !== undefined) return fromFolderProblems({ folder: options.from, version, arch: options.arch, out: serverDir });'));
+    assert.ok(!/copyServerFolder|fromFolderProblems|options\.from/.test(source));
     assert.ok(source.includes('return serverInputProblems({ root, platform: PLATFORM_OF[options.target], arch: options.arch });'));
   });
 });
