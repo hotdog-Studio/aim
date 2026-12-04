@@ -49,7 +49,10 @@ describe('lockIsHeld: the worker\'s evidence, in the worker\'s order', () => {
     const pipe = vi.fn(() => Promise.resolve(false));
     for (const token of ['tok-1', '', '..\\evil', `${TOKEN}\\x`, TOKEN.slice(1)]) expect(await held(lockOf({ token }), { pipeAnswers: pipe }), token).toBe(true);
     expect(pipe).not.toHaveBeenCalled();
-    expect(await held(lockOf({ token: TOKEN.toUpperCase() }), { pipeAnswers: pipe })).toBe(false);
+    // Lower case only, as the worker's rule is: an upper-case spelling is not what randomUUID makes.
+    expect(await held(lockOf({ token: TOKEN.toUpperCase() }), { pipeAnswers: pipe })).toBe(true);
+    expect(pipe).not.toHaveBeenCalled();
+    expect(await held(lockOf({ token: TOKEN }), { pipeAnswers: pipe })).toBe(false);
     expect(pipe).toHaveBeenCalledTimes(1);
   });
 
@@ -160,6 +163,21 @@ describe('the copy and the worker\'s rules cannot drift (the worker\'s source is
       const found = copyBody.indexOf(rule, at + 1);
       expect(found, `the copy's rule "${rule}" is in the worker's order`).toBeGreaterThan(at);
       at = found;
+    }
+  });
+
+  // Batch D's rule (the worker's `heldBy`). Until it is merged the worker's source has no such rule and this case is skipped; after that the two must be the same text.
+  it.skipIf(!worker.includes('TOKEN_SHAPE'))('has the same token rule: the same shape, lower case only, and held without asking a pipe, inside the pipe branch', () => {
+    const shape = 'const TOKEN_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;';
+    const check = 'if (!TOKEN_SHAPE.test(holder.token)) return true;';
+    const copy = readFileSync(new URL('./lock-reader.ts', import.meta.url), 'utf8');
+    for (const [name, source] of [['the worker', worker], ['the copy', copy]] as const) {
+      const text = squash(source);
+      const at = text.indexOf(check);
+      expect(text, `${name} has the shape`).toContain(shape);
+      expect(at, `${name} has the check`).toBeGreaterThan(-1);
+      expect(at, `${name}'s check is inside the pipe branch`).toBeGreaterThan(text.indexOf("holder.proof === 'pipe' && holder.token !== undefined"));
+      expect(text.indexOf('return await', at), `${name}'s check comes before the pipe is asked`).toBeGreaterThan(at);
     }
   });
 

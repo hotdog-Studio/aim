@@ -22,7 +22,7 @@ export const BOOT_SLACK_MS = 10 * 60_000;
 export const PROOF_TIMEOUT_MS = 2000;
 
 /** The shape of a token as `randomUUID()` makes it: the only tokens the worker writes, and the only ones that are turned into a pipe's name here. */
-const TOKEN_SHAPE = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const TOKEN_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** The name a holder listens on for its lock's token: a named pipe on Windows, a socket file in the temp folder elsewhere (`lockPipeName` of the worker's config-dir.ts). */
 export const lockPipeName = (token: string, platform: NodeJS.Platform = process.platform): string =>
