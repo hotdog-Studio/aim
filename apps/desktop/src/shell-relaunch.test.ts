@@ -113,7 +113,8 @@ describe('a launch whose lock is held by an AIM that does not answer (one that i
     expect(gained?.kind === 'gained' ? gained.waitedMs : 0).toBeGreaterThanOrEqual(LAUNCH_ACK_WAIT_MS);
   });
 
-  it('waits for an AIM that is stopping in order (it wrote no ack), and starts as a first launch when that AIM has exited, long after the box was shown', async () => {
+  // A holder that wrote no ack is what a stopping AIM looks like from here, but this case does not make the shell tell the two apart: the running side's pin of that is the case 'writes no ack while it is stopping in order' below.
+  it('waits for a holder that wrote no ack, as a stopping AIM does, and starts as a first launch when that holder has exited, long after the box was shown', async () => {
     const { h, started } = await waiting({ launchWait: true });
     await waitLooks(h, 40);
     expect(h.deps.stillClosingBox).toHaveBeenCalledTimes(1);

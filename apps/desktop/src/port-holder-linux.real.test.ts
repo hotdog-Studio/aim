@@ -42,7 +42,7 @@ afterEach(() => {
 
 const uid = String(process.getuid?.());
 const noPrograms = (): Promise<string> => Promise.reject(new Error('no program is started'));
-const holdersOf = (serverNode: string) => createPortHolders({ platform: 'linux', env: process.env, run: noPrograms, serverNode, user: currentUid(process.getuid?.bind(process)), lockHeld: () => Promise.resolve(false), proc: procFs });
+const holdersOf = (serverNode: string) => createPortHolders({ platform: 'linux', env: process.env, run: noPrograms, serverNode, userSid: () => Promise.resolve(undefined), user: currentUid(process.getuid?.bind(process)), lockHeld: () => Promise.resolve(false), proc: procFs });
 
 /** The start time and state of a process by its pid, or undefined when /proc has none. */
 async function stateOf(pid: number): Promise<{ state: string; started: string } | undefined> {
@@ -173,7 +173,7 @@ describe.skipIf(process.platform !== 'linux' || process.getuid?.() !== 0)('the L
     const free = await freePort();
     const finder = [
       "Promise.all([import(process.argv[1]), import(process.argv[2])]).then(async ([holders, system]) => {",
-      "  const reader = holders.createPortHolders({ platform: 'linux', env: process.env, run: () => Promise.reject(new Error('no program')), serverNode: process.execPath, user: system.currentUid(process.getuid.bind(process)), lockHeld: () => Promise.resolve(false), proc: system.procFs });",
+      "  const reader = holders.createPortHolders({ platform: 'linux', env: process.env, run: () => Promise.reject(new Error('no program')), serverNode: process.execPath, userSid: () => Promise.resolve(undefined), user: system.currentUid(process.getuid.bind(process)), lockHeld: () => Promise.resolve(false), proc: system.procFs });",
       '  const answers = await Promise.all(process.argv.slice(3).map(async (port) => [port, (await reader.find(Number(port))) ?? "unnamed"]));',
       '  console.log(JSON.stringify(Object.fromEntries(answers)));',
       '});',

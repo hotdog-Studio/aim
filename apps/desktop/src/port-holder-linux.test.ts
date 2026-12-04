@@ -140,6 +140,7 @@ function holders(initial: FakeProcess[], tables: Parameters<typeof fakeProc>[1] 
     env: {},
     run: () => Promise.reject(new Error('no program is started on Linux')),
     serverNode: SERVER,
+    userSid: () => Promise.resolve(undefined),
     user: over.user === null ? undefined : (over.user ?? ME),
     lockHeld,
     proc: fake.proc,

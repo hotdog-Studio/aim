@@ -99,18 +99,23 @@ describe('a web healthy before its worker is refused the config folder, with the
       return sleep(ms, undefined, { signal });
     };
     void h.shell.start();
-    // The window must NOT be taken to running meanwhile.
-    expect(await until(() => pauses >= 3)).toBe(true);
-    expect(h.shell.state()).toBe('starting');
-    expect(h.window.secure).not.toHaveBeenCalled();
-    // The refusal arrives, and the shell is waiting for the previous run, on the starting page, with no failure shown.
-    await writeFile(path.join(dir, 'refuse'), '1');
-    expect(await until(() => (h.window.showStatus.mock.calls.at(-1) as unknown[] | undefined)?.[1] === PREVIOUS_RUN_DETAIL)).toBe(true);
-    await flush();
-    expect(h.window.showFailure).not.toHaveBeenCalled();
-    expect(h.window.showStatus).toHaveBeenLastCalledWith(STARTING_HEADING, PREVIOUS_RUN_DETAIL);
-    expect(h.shell.state()).toBe('starting');
-    h.shell.requestStop();
+    try {
+      // The window must NOT be taken to running meanwhile.
+      expect(await until(() => pauses >= 3)).toBe(true);
+      expect(h.shell.state()).toBe('starting');
+      expect(h.window.secure).not.toHaveBeenCalled();
+      // The refusal arrives, and the shell is waiting for the previous run, on the starting page, with no failure shown.
+      await writeFile(path.join(dir, 'refuse'), '1');
+      expect(await until(() => (h.window.showStatus.mock.calls.at(-1) as unknown[] | undefined)?.[1] === PREVIOUS_RUN_DETAIL)).toBe(true);
+      await flush();
+      expect(h.window.showFailure).not.toHaveBeenCalled();
+      expect(h.window.showStatus).toHaveBeenLastCalledWith(STARTING_HEADING, PREVIOUS_RUN_DETAIL);
+      expect(h.shell.state()).toBe('starting');
+    } finally {
+      // A failed assertion above must not leave the real supervisor and its two stand-ins running until the test process ends.
+      await writeFile(path.join(dir, 'refuse'), '1').catch(() => undefined);
+      h.shell.requestStop();
+    }
     await flush();
     expect(h.window.showStatus).not.toHaveBeenCalledWith(UNEXPECTED_EXIT_HEADING, expect.anything());
   }, 3 * STEP_MS);

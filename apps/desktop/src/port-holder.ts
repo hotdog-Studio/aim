@@ -67,9 +67,9 @@ export interface PortHolderDeps {
    * Windows: the SID of the account the shell's own token belongs to; undefined (or a rejection) when it cannot be read, and then nothing is ever "own". Asked once, by the first `find` or `end` on
    * Windows, and never again: the environment (`USERDOMAIN`, `USERNAME`) describes the session and is not the token.
    */
-  userSid?: () => Promise<string | undefined>;
+  userSid: () => Promise<string | undefined>;
   /** Linux: the account the shell runs as, its user id (`1000`); undefined when it is not known (then nothing is ever "own"). */
-  user?: string;
+  user: string | undefined;
   /** Whether a live AIM holds this config folder's lock (`lockIsHeld`). */
   lockHeld: () => Promise<boolean>;
   /** Linux only: /proc, the clock and the signal (`procFs` of `port-holder-system.ts`). Without it a Linux shell cannot name a holder. */
@@ -241,7 +241,7 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
   let ownSidRead: Promise<void> | undefined;
   const readOwnSid = (): Promise<void> => {
     ownSidRead ??= Promise.resolve()
-      .then(() => deps.userSid?.())
+      .then(() => deps.userSid())
       .then(
         (sid) => {
           ownSid = sid;

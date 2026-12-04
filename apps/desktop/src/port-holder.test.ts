@@ -67,6 +67,7 @@ function holders(answers: Record<string, string | Error>, over: { noUser?: boole
     run: fake.run,
     serverNode: NODE,
     userSid: sidReads,
+    user: undefined,
     lockHeld,
   });
   return { portHolders, ...fake, lockHeld, sidReads };
@@ -185,7 +186,7 @@ describe('find', () => {
 
   it('finds the system programs under the environment\'s SystemRoot, and under C:\\Windows when it has none', async () => {
     const fake = system({ 'netstat.exe:-ano -p TCP': '', 'netstat.exe:-ano -p TCPv6': '' });
-    const make = (env: NodeJS.ProcessEnv) => createPortHolders({ platform: 'win32', env, run: fake.run, serverNode: NODE, userSid: () => Promise.resolve(SID), lockHeld: () => Promise.resolve(false) });
+    const make = (env: NodeJS.ProcessEnv) => createPortHolders({ platform: 'win32', env, run: fake.run, serverNode: NODE, userSid: () => Promise.resolve(SID), user: undefined, lockHeld: () => Promise.resolve(false) });
     await make({ SystemRoot: String.raw`D:\WinNT` }).find(1);
     await make({}).find(1);
     // An empty SystemRoot is none: the program is never a relative path.
@@ -254,7 +255,7 @@ describe('looksOwn: a leftover is only what is this install\'s server Node, of t
 
   it('a read of the account that fails leaves nothing own, and the look still names the holders', async () => {
     const fake = system({ 'netstat.exe:-ano -p TCP': TCP, 'netstat.exe:-ano -p TCPv6': TCP6, 'ps:4321': described('node.exe', NODE), 'ps:888': described('x.exe', 'C:\\x.exe') });
-    const portHolders = createPortHolders({ platform: 'win32', env: {}, run: fake.run, serverNode: NODE, userSid: () => Promise.reject(new Error('whoami is missing')), lockHeld: () => Promise.resolve(false) });
+    const portHolders = createPortHolders({ platform: 'win32', env: {}, run: fake.run, serverNode: NODE, userSid: () => Promise.reject(new Error('whoami is missing')), user: undefined, lockHeld: () => Promise.resolve(false) });
     const found = await portHolders.find(8000);
     expect(found?.map((holder) => holder.pid)).toEqual([4321, 888]);
     expect(portHolders.looksOwn(found ?? [])).toBe(false);

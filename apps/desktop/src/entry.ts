@@ -90,10 +90,10 @@ export function enter(deps: EntryDeps): void {
           exitWith(code);
         },
         (error: unknown) => {
-        // The wait itself failed (the lock could not be asked): the answer is 1, and in smoke mode the reason comes first.
-        attempt(() => deps.smokeFailed?.(mode, `the wait for a running AIM failed: ${messageOf(error)}`));
-        exitWith(1);
-      },
+          // The wait itself failed (the lock could not be asked): the answer is 1, and in smoke mode the reason comes first.
+          attempt(() => deps.smokeFailed?.(mode, `the wait for a running AIM failed: ${messageOf(error)}`));
+          exitWith(1);
+        },
       );
     return;
   }
