@@ -102,7 +102,8 @@ describe('writeTags', { timeout: 30_000 }, () => {
     await expect(writeTags(to, twinSidecarArgs(gone))).rejects.toThrow(gone);
   });
 
-  it('gives each of 20 writes at once through the temp dir its own source, all of them into % folders', async () => {
+  // About 60 exiftool calls on a pool of four: a loaded machine (a whole CI run, Jenkins) needs far more than the describe's 30 s.
+  it('gives each of 20 writes at once through the temp dir its own source, all of them into % folders', { timeout: 120_000 }, async () => {
     const jobs = Array.from({ length: 20 }, (_, i) => ({ from: path.join(root, `in%d${i}`, 'src.jpg'), to: path.join(root, `50%work${i}`, 'to.jpg'), artist: `Artist ${i}` }));
     await Promise.all(
       jobs.map(async ({ from, to, artist }) => {
