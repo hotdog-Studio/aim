@@ -3,7 +3,7 @@
     "posix-modes": {
       "skippedOn": "windows",
       "titleNote": true,
-      "reason": "The case sets or reads POSIX mode bits (chmod 000 or 555, the execute bit) and expects the system to refuse; a Windows folder or file has no such bits and root ignores them (a case that needs an unprivileged user also skips where the account is the superuser, with that reason in its skip string: app-linux.test.mjs's real write bits, which the Jenkins controller's container, a root one, would fail). Where the product does the real operation (listing a folder, linking, walking, reading the token) the case has a Windows twin with a real ACL deny or a real access list; where the product asks access(W_OK), which on Windows cannot see an ACL, the case stays POSIX only."
+      "reason": "The case sets or reads POSIX mode bits (chmod 000 or 555, the execute bit) and expects the system to refuse; a Windows folder or file has no such bits and root ignores them. Where the product does the real operation (listing a folder, linking, walking, reading the token) the case has a Windows twin with a real ACL deny or a real access list; where the product asks access(W_OK), which on Windows cannot see an ACL, the case stays POSIX only."
     },
     "posix-processes": {
       "skippedOn": "windows",
@@ -471,12 +471,6 @@
       "cases": 14
     },
     {
-      "file": "scripts/build-desktop.test.mjs",
-      "title": "the layout check of an unpacked Linux app: links and execute bits (Task 231)",
-      "group": "posix-fs",
-      "cases": 5
-    },
-    {
       "file": "scripts/build-win-helper.test.mjs",
       "title": "off Windows prints one line and exits 0",
       "group": "posix-no-op",
@@ -669,12 +663,6 @@
       "cases": 1
     },
     {
-      "file": "scripts/build-desktop.test.mjs",
-      "title": "finds a real 664 file, a 666 file and a 775 folder in a real Linux tree, and nothing in one that was cleared (the real walk)",
-      "group": "posix-fs",
-      "cases": 1
-    },
-    {
       "file": "scripts/build-app.test.mjs",
       "title": "a link to a FOLDER is neither followed nor changed: the folder it points to (outside the tree) and what is in it keep their modes, and nothing under the link is listed or cleared",
       "group": "posix-fs",
@@ -683,48 +671,6 @@
     {
       "file": "scripts/build-app.test.mjs",
       "title": "a set-uid file, a set-gid file and a sticky folder keep those bits: only the two write bits go",
-      "group": "posix-fs",
-      "cases": 1
-    },
-    {
-      "file": "scripts/app-inspect-linux.test.mjs",
-      "title": "reads the environment, the program and the user namespace of a child of this test, keeps the secret out of the answer, and finds the child under its program's folder (Linux only)",
-      "group": "posix-processes",
-      "cases": 1
-    },
-    {
-      "file": "scripts/app-linux.test.mjs",
-      "title": "leaves a link alone and follows none (POSIX only: a link to a folder outside the tree is the case)",
-      "group": "posix-fs",
-      "cases": 1
-    },
-    {
-      "file": "scripts/app-linux.test.mjs",
-      "title": "stops a process of this user from making a file or a folder where the write bits are gone, and from nothing once they are back (Linux only: the real modes, as an unprivileged user)",
-      "group": "posix-modes",
-      "cases": 1
-    },
-    {
-      "file": "scripts/app-linux.test.mjs",
-      "title": "hears a signal, so a smoke can tell it was signalled: a SIGTERM is obeyed (the program ends, as a leftover AIM web does), any other is not (POSIX only: a Windows process has no catchable signal)",
-      "group": "posix-signals",
-      "cases": 1
-    },
-    {
-      "file": "scripts/app-linux.test.mjs",
-      "title": "opens a folder that has no read, write or search bit left, so that the tree can be listed and removed (Linux only: real modes of a real folder)",
-      "group": "posix-modes",
-      "cases": 1
-    },
-    {
-      "file": "scripts/app-linux.test.mjs",
-      "title": "follows a real link: a link to a folder inside the work folder is inside it (POSIX only: a file link needs a privilege on Windows)",
-      "group": "posix-fs",
-      "cases": 1
-    },
-    {
-      "file": "scripts/app-linux.test.mjs",
-      "title": "refuses a root that is a symbolic link, with a sentence, and leaves the folder it points to as it was (POSIX only: a folder link needs a privilege on Windows)",
       "group": "posix-fs",
       "cases": 1
     }

@@ -15,9 +15,6 @@
 // When that container has passed, the Docker lane runs after it (`corepack pnpm preflight:lane`, scripts/preflight-lane.mjs; Task 230d, design 6.10): the real-tool suites in the
 // cached lane image, twice, on the image's own tools and on the tools `tools:fetch` put into the image, so "the real-tool suites pass on the fetched Linux tools" is part of this
 // command. The lane runs on the tree the next commit would hold (`workingTree`), which is HEAD in a gate and in a clean checkout.
-//
-// When the lane has passed, the Linux app stage runs last (`corepack pnpm preflight:linux-app`, scripts/preflight-linux-app.mjs; Task 231, design 6.10): the unpacked Linux desktop app is built in the lane image and
-// its app started (Task 232: on a virtual display, in a container of its own), so the Linux app is part of this command too. The app has no package for now (the .deb is gone, and the AppImage is not built yet).
 import console from 'node:console';
 import path from 'node:path';
 import process from 'node:process';
@@ -27,14 +24,11 @@ import { runner } from './run.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 
-/** The exit code scripts/preflight-linux-app.mjs ends with when it ran nothing (`SKIPPED_EXIT` there: this file does not load that script). */
-const SKIPPED_APP_STAGE = 77;
-
 /**
- * What follows the container's own steps: when they failed (`code`), the verdict is theirs; when they passed, the Docker lane runs (`runLane()` resolves with its exit code); when the lane passed, the Linux app stage
- * runs last (`runApp()` resolves with its exit code) and the verdict is the one of whichever failed first. Logs the lines of the verdict (`log`) and resolves with the exit code of the whole command.
+ * What follows the container's own steps: when they failed (`code`), the verdict is theirs; when they passed, the Docker lane runs (`runLane()` resolves with its exit code) and the verdict is its own.
+ * Logs the lines of the verdict (`log`) and resolves with the exit code of the whole command.
  */
-export async function finishLinux({ code, image, runLane, runApp, log }) {
+export async function finishLinux({ code, image, runLane, log }) {
   if (code !== 0) {
     log(`preflight:linux FAILED with exit ${code} (${image})`);
     return code ?? 1;
@@ -45,14 +39,8 @@ export async function finishLinux({ code, image, runLane, runApp, log }) {
     log(`preflight:linux FAILED: the Docker lane (corepack pnpm preflight:lane) ended with exit ${lane}`);
     return lane;
   }
-  log("preflight:linux: the Docker lane's two passes passed; the Linux app stage (corepack pnpm preflight:linux-app) runs last");
-  const app = await runApp();
-  if (app === SKIPPED_APP_STAGE) {
-    log(`preflight:linux ended WITHOUT the Linux app stage: preflight:linux-app was SKIPPED (exit ${app}: this lane image is not for x64, so nothing was built or started); the container's own steps and the Docker lane's two passes did pass (${image})`);
-    return 0;
-  }
-  log(app === 0 ? `preflight:linux PASSED (${image}, the Docker lane's two passes, and the Linux app stage)` : `preflight:linux FAILED: the Linux app stage (corepack pnpm preflight:linux-app) ended with exit ${app}`);
-  return app;
+  log(`preflight:linux PASSED (${image} and the Docker lane's two passes)`);
+  return 0;
 }
 
 function main() {
@@ -111,8 +99,7 @@ function main() {
   docker.on('exit', (code) => {
     // The lane's own report and verdict follow the container's, in the same terminal: it is started here, after the container has ended.
     const runLane = async () => (await run(process.execPath, [path.join(ROOT, 'scripts', 'preflight-lane.mjs')])).code;
-    const runApp = async () => (await run(process.execPath, [path.join(ROOT, 'scripts', 'preflight-linux-app.mjs')])).code;
-    void finishLinux({ code, image, runLane, runApp, log: (line) => console.log(line) }).then((exit) => {
+    void finishLinux({ code, image, runLane, log: (line) => console.log(line) }).then((exit) => {
       process.exitCode = exit;
     });
   });

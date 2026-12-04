@@ -10,7 +10,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { BUILDER_ARCHIVES, BUILD_NUMBER_VARIABLES, CONFIG_FILE, buildDesktop, fetchAdvice, missingDownloads, packagerCaches, packagerEnv, parseArgs, redirectingVariables } from './build-desktop.mjs';
+import { BUILDER_ARCHIVES, CONFIG_FILE, buildDesktop, fetchAdvice, missingDownloads, packagerCaches, packagerEnv, parseArgs, redirectingVariables } from './build-desktop.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const APP = path.join(ROOT, 'apps', 'desktop');
@@ -294,10 +294,10 @@ describe('the environment of the packager step', () => {
     assert.deepEqual([...names].toSorted(), REVIEWED_VARIABLES);
     assert.deepEqual([...mirrorNames].toSorted(), ['customDir', 'customFilename', 'customVersion', 'mirror', 'nightlyMirror', 'nightly_mirror']);
     assert.deepEqual(dynamic.toSorted(), REVIEWED_DYNAMIC_READS);
-    // The ones that decide a download, each handled by the script: the update check and the cache mode are set for the packager's step, the builder-binaries ones that move a
+    // The ones that decide a download, each handled by the script or known to it: the update check and the cache mode are set for the packager's step, the builder-binaries ones that move a
     // download are refused without --fetch (redirectingVariables), the cache folder and the local copies are what the check itself reads, the mirror family is read by the same code in
     // the same environment as the check (ELECTRON_MIRROR and the npm_config forms of mirror, customDir, customFilename, customVersion change the URL and so the cache folder).
-    for (const handled of ['NO_UPDATE_NOTIFIER', 'ELECTRON_DOWNLOAD_CACHE_MODE', 'ELECTRON_BUILDER_CACHE', 'ELECTRON_BUILDER_BINARIES_ALLOW_HTTP', 'ELECTRON_BUILDER_BINARIES_CUSTOM_DIR', 'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL', 'ELECTRON_BUILDER_BINARIES_MIRROR', 'ELECTRON_BUILDER_7ZIP_PATH', 'ELECTRON_BUILDER_NSIS_DIR', 'ELECTRON_BUILDER_NSIS_RESOURCES_DIR', 'ELECTRON_BUILDER_ICONS_TOOLSET_DIR', 'ELECTRON_GET_USE_PROXY', 'LOCALAPPDATA', 'XDG_CACHE_HOME', 'HTTPS_PROXY', 'https_proxy', ...BUILD_NUMBER_VARIABLES]) assert.ok(names.has(handled), handled);
+    for (const handled of ['NO_UPDATE_NOTIFIER', 'ELECTRON_DOWNLOAD_CACHE_MODE', 'ELECTRON_BUILDER_CACHE', 'ELECTRON_BUILDER_BINARIES_ALLOW_HTTP', 'ELECTRON_BUILDER_BINARIES_CUSTOM_DIR', 'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL', 'ELECTRON_BUILDER_BINARIES_MIRROR', 'ELECTRON_BUILDER_7ZIP_PATH', 'ELECTRON_BUILDER_NSIS_DIR', 'ELECTRON_BUILDER_NSIS_RESOURCES_DIR', 'ELECTRON_BUILDER_ICONS_TOOLSET_DIR', 'ELECTRON_GET_USE_PROXY', 'LOCALAPPDATA', 'XDG_CACHE_HOME', 'HTTPS_PROXY', 'https_proxy', 'BUILD_NUMBER', 'TRAVIS_BUILD_NUMBER', 'APPVEYOR_BUILD_NUMBER', 'CIRCLE_BUILD_NUM', 'BUILD_BUILDNUMBER', 'CI_PIPELINE_IID']) assert.ok(names.has(handled), handled);
   });
 
   it('finds no electron-builder.env beside the configuration (the packager reads one from its folder at every start)', () => {
@@ -505,8 +505,8 @@ describe('the files and hashes it expects are the packager\'s and Electron\'s ow
   it('pins Electron\'s zips (Windows x64, Linux x64, Linux arm64) to the hashes in the installed Electron package, in the configuration the packager reads', () => {
     const published = JSON.parse(readFileSync(createRequire(path.join(APP, 'package.json')).resolve('electron/checksums.json'), 'utf8'));
     assert.equal(published['electron-v45.3.4-win32-x64.zip'], 'b177908b5c48dad990612d7861fc8f03f8c06be0ca3351383a83cc11dd8e9144');
-    const names = ['electron-v45.3.4-win32-x64.zip', 'electron-v45.3.4-linux-x64.zip', 'electron-v45.3.4-linux-arm64.zip'];
-    assert.deepEqual(config.ELECTRON_CHECKSUMS, Object.fromEntries(names.map((name) => [name, published[name]])));
+    assert.ok('electron-v45.3.4-win32-x64.zip' in config.ELECTRON_CHECKSUMS, 'the Windows x64 zip is pinned');
+    assert.deepEqual(config.ELECTRON_CHECKSUMS, Object.fromEntries(Object.keys(config.ELECTRON_CHECKSUMS).map((name) => [name, published[name]])));
     assert.deepEqual(config.createConfig({ version: '1.0.0' }).electronDownload, { checksums: config.ELECTRON_CHECKSUMS });
   });
 
@@ -532,99 +532,20 @@ describe('the files and hashes it expects are the packager\'s and Electron\'s ow
   });
 });
 
-// ── The unpacked Linux app (Task 231) ─────────────────────────────────────────────────────────────────────────────────────────────────
-
-describe('what a Linux build downloads: Electron\'s zip alone', () => {
-  const libDir = path.dirname(createRequire(createRequire(path.join(APP, 'package.json')).resolve('electron-builder/package.json')).resolve('app-builder-lib/package.json'));
-  const source = (...parts) => readFileSync(path.join(libDir, 'out', ...parts), 'utf8');
-
-  it('lists no builder archive for any host architecture: the unpacked app needs neither 7-Zip nor fpm', async () => {
-    for (const arch of ['x64', 'arm64']) {
-      assert.deepEqual((await packagerCaches({ app: APP, target: 'linux', arch })).archives, [], `the ${arch} app`);
-    }
-  });
-
-  it('removes from the packager every variable the packager numbers a build by, and the list is the packager\'s own: the first of these six that is set would become a Linux package\'s iteration (fpm\'s: no package is built today, and the removal keeps a Linux build\'s version the release\'s)', () => {
-    const appInfo = source('appInfo.js');
-    const chain = /const buildNumberEnvs = ([^;]+);/.exec(appInfo)?.[1] ?? '';
-    const named = [...chain.matchAll(/process\.env\.([A-Z_]+)/g)].map((m) => m[1]);
-    assert.deepEqual(BUILD_NUMBER_VARIABLES, named, 'the six, in the packager\'s own order');
-    assert.ok(source('targets', 'FpmTarget.js').includes('(0, builder_util_1.use)(appInfo.buildNumber, it => args.push("--iteration",'), 'which fpm turns into the iteration');
-    assert.deepEqual(
-      REVIEWED_VARIABLES.filter((name) => /BUILD_?NUM|BUILDNUMBER|PIPELINE_IID/.test(name)),
-      BUILD_NUMBER_VARIABLES.toSorted(),
-      'no other variable of the inventory numbers a build',
-    );
-  });
-});
-
-describe('where the packager looks for a Linux build', () => {
-  it('is Electron\'s zip for the TARGET (linux x64 or arm64) in @electron/get\'s cache, and no archive', async () => {
-    const x64 = await packagerCaches({ app: APP, target: 'linux', arch: 'x64' });
-    assert.equal(path.basename(x64.electron.file), 'electron-v45.3.4-linux-x64.zip');
-    assert.equal(x64.electron.label, 'Electron 45.3.4 for Linux x64');
-    assert.equal(x64.electron.sha256, config.ELECTRON_CHECKSUMS['electron-v45.3.4-linux-x64.zip']);
-    assert.deepEqual(x64.archives, []);
-    const arm64 = await packagerCaches({ app: APP, target: 'linux', arch: 'arm64' });
-    assert.equal(path.basename(arm64.electron.file), 'electron-v45.3.4-linux-arm64.zip');
-    assert.equal(arm64.electron.sha256, config.ELECTRON_CHECKSUMS['electron-v45.3.4-linux-arm64.zip']);
-    assert.deepEqual(arm64.archives, []);
-    assert.equal(path.dirname(arm64.electron.file), path.dirname(x64.electron.file), 'one download folder for every file of the release');
-    assert.equal(x64.builderCacheDir, (await packagerCaches({ app: APP })).builderCacheDir);
-  });
-
-  it('is Windows\' as it was when no target is named', async () => {
+describe('where the packager looks for the Windows build', () => {
+  it('is Electron\'s zip for Windows x64 in @electron/get\'s cache, and the builder archives', async () => {
     const win = await packagerCaches({ app: APP });
     assert.equal(path.basename(win.electron.file), 'electron-v45.3.4-win32-x64.zip');
+    assert.equal(win.electron.label, 'Electron 45.3.4 for Windows x64');
+    assert.equal(win.electron.sha256, config.ELECTRON_CHECKSUMS['electron-v45.3.4-win32-x64.zip']);
     assert.deepEqual(win.archives, BUILDER_ARCHIVES);
   });
 });
 
-describe('the check of the packager\'s cache for the unpacked Linux app', () => {
-  const electronLinux = { label: 'Electron 45.3.4 for Linux x64', sha256: sha('electron zip') };
-  /** A cache that has Electron's Linux zip and nothing else. */
-  function fillLinux() {
-    const electronFile = path.join(dir, 'electron-cache', 'abc123', 'electron-v45.3.4-linux-x64.zip');
-    put(electronFile, 'electron zip');
-    return { electron: { ...electronLinux, file: electronFile }, builderCacheDir: path.join(dir, 'builder-cache'), archives: [] };
-  }
-
-  it('finds nothing missing when Electron\'s zip is there, for the full set and for --dir alike (no archive is asked for)', async () => {
-    const caches = fillLinux();
-    assert.deepEqual(await missingDownloads({ ...caches, full: true, env: {} }), []);
-    assert.deepEqual(await missingDownloads({ ...caches, full: false, env: {} }), []);
-  });
-
-  it('names Electron\'s zip when it is missing, and when it is there but is not the one expected', async () => {
-    const caches = fillLinux();
-    writeFileSync(caches.electron.file, 'a truncated download');
-    const wrong = await missingDownloads({ ...caches, full: false, env: {} });
-    assert.match(wrong[0].why, /is not the file expected \(its SHA-256 differs\)/);
-    rmSync(caches.electron.file);
-    const gone = await missingDownloads({ ...caches, full: false, env: {} });
-    assert.deepEqual(gone.map((m) => [m.label, m.file, m.why]), [[electronLinux.label, caches.electron.file, 'is not there']]);
-  });
-
-  it('stops, as for Windows, on a variable that sends the packager\'s programs elsewhere (the message says to unset it or use --fetch), and no longer on the variables that replaced fpm', async () => {
-    const caches = fillLinux();
-    const missing = await missingDownloads({ ...caches, full: false, env: { ELECTRON_BUILDER_BINARIES_CUSTOM_DIR: 'x' } });
-    assert.equal(missing[0].kind, 'unjudged');
-    assert.match(missing[0].why, /ELECTRON_BUILDER_BINARIES_CUSTOM_DIR is set: .*cannot say what it would fetch; unset it, or use --fetch/);
-    assert.deepEqual(await missingDownloads({ ...caches, full: true, env: { CUSTOM_FPM_PATH: '/x', USE_SYSTEM_FPM: 'true' } }), [], 'no fpm runs: nothing to replace');
-    assert.deepEqual(redirectingVariables({ CUSTOM_FPM_PATH: '/x', USE_SYSTEM_FPM: 'true' }), []);
-  });
-
-  it('puts the target and the architecture into the command that fetches', () => {
-    const missing = [{ label: 'Electron 45.3.4 for Linux x64', file: '/c/electron.zip', why: 'is not there' }];
-    assert.match(fetchAdvice(missing, { dirOnly: true, target: 'linux', arch: 'x64' }), /with: corepack pnpm build:desktop --target=linux --arch=x64 --dir --fetch \(/);
-    assert.match(fetchAdvice(missing, { dirOnly: true, target: 'linux', arch: 'arm64' }), /with: corepack pnpm build:desktop --target=linux --arch=arm64 --dir --fetch \(/);
-    assert.match(fetchAdvice(missing, { dirOnly: false }), /with: corepack pnpm build:desktop --fetch \(/, 'the Windows command is as it was');
-  });
-});
-
-describe('the --fetch argument for Linux', () => {
-  it('is off by default and is carried on: {dirOnly, target, arch, fetch}', () => {
-    assert.deepEqual(parseArgs(['--target=linux', '--fetch']), { dirOnly: false, target: 'linux', arch: 'x64', fetch: true });
-    assert.deepEqual(parseArgs(['--target=linux', '--arch=arm64']), { dirOnly: false, target: 'linux', arch: 'arm64', fetch: false });
+describe('the command that fetches', () => {
+  it('repeats --dir when the build was asked for it, and is the plain command for a full build', () => {
+    const missing = [{ label: 'Electron 45.3.4 for Windows x64', file: '/c/electron.zip', why: 'is not there' }];
+    assert.match(fetchAdvice(missing, { dirOnly: true }), /with: corepack pnpm build:desktop --dir --fetch \(/);
+    assert.match(fetchAdvice(missing, { dirOnly: false }), /with: corepack pnpm build:desktop --fetch \(/);
   });
 });

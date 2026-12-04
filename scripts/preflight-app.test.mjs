@@ -92,11 +92,11 @@ describe('the small helpers', () => {
     assert.deepEqual(buildArgs(['--other']), ['--dir']);
   });
 
-  it('runs on Windows and on Linux, and says in one line that the app is not built on any other system', () => {
+  it('runs on Windows only, and says in one line that the app is not built on any other system, Linux included', () => {
     assert.equal(appSupported('win32'), true);
-    assert.equal(appSupported('linux'), true);
+    assert.equal(appSupported('linux'), false);
     assert.equal(appSupported('darwin'), false);
-    assert.equal(NOT_BUILT_LINE('darwin'), 'preflight:app: the desktop app is built for Windows and Linux only: nothing to do on darwin');
+    assert.equal(NOT_BUILT_LINE('darwin'), 'preflight:app: the desktop app is built for Windows only: nothing to do on darwin');
     assert.ok(!/wave|Sprint/.test(NOT_BUILT_LINE('darwin')), "a stage's output names no sprint wave");
   });
 
@@ -106,10 +106,11 @@ describe('the small helpers', () => {
     console.log = (line) => lines.push(line);
     try {
       assert.equal(await main([], 'darwin'), 0);
+      assert.equal(await main(['--app=/some/linux-unpacked'], 'linux'), 0);
     } finally {
       console.log = log;
     }
-    assert.deepEqual(lines, [NOT_BUILT_LINE('darwin')]);
+    assert.deepEqual(lines, [NOT_BUILT_LINE('darwin'), NOT_BUILT_LINE('linux')]);
   });
 
   it('names how a launch ended, what it printed, and what the shell\'s file said', () => {

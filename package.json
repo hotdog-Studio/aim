@@ -33,7 +33,6 @@
     "preflight:lane": "node scripts/preflight-lane.mjs",
     "preflight:lane:native": "node scripts/preflight-lane-native.mjs",
     "preflight:linux": "node scripts/preflight-linux.mjs",
-    "preflight:linux-app": "node scripts/preflight-linux-app.mjs",
     "preflight:image": "node scripts/preflight-image.mjs",
     "preflight:native": "node scripts/preflight-native.mjs",
     "preflight:app": "node scripts/preflight-app.mjs",
