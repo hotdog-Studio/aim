@@ -273,8 +273,14 @@ async function settleModule(ctx, mod) {
     }
   } catch (error) {
     // Only what THIS call placed is taken back (a file that was there before is never touched), so the module is as it was.
-    await Promise.all(placed.map((one) => rm(one.to, { force: true })));
-    throw error;
+    // Every removal is tried, and one that fails is said beside the error that ended the placing (it would otherwise replace it).
+    const outcomes = await Promise.allSettled(placed.map((one) => ctx.remove(one.to, { force: true })));
+    const nameOf = (file) => path.relative(ctx.appDir, file).split(path.sep).join('/');
+    const stuck = placed.flatMap((one, at) => (outcomes[at].status === 'rejected' ? [`${nameOf(one.to)} (${outcomes[at].reason?.code ?? outcomes[at].reason})`] : []));
+    if (stuck.length === 0) throw error;
+    // The sentence of the failed placing says the module is as it was: here it is not, and the sentence says so instead.
+    const said = error instanceof Error ? error.message : String(error);
+    throw new Error(`${said.replace('; what was placed beside it before is removed, so the module is as it was', '')}; and could not remove ${stuck.join(', ')} again, so the module is NOT as it was`, { cause: error });
   }
   return { lines: placedLines(ctx.label + mod.rel, placed), ...(await judge(ctx, mod, result)), delayed: result.delayed };
 }
@@ -283,9 +289,9 @@ async function settleModule(ctx, mod) {
  * Reads the native modules of the app folder `appDir` and, with `place` (the default), completes them. Resolves with `{ modules, lines, cannot, problems, notes }`:
  * `lines` say what was placed; `cannot` are sentences for modules that need Microsoft's runtime files that this build cannot place (the caller says them, and for the
  * desktop build they end it); `problems` are what no build step can mend (an import nothing carries, a module that is not a PE image); `notes`: delay-loaded DLLs that
- * are nowhere (not failures). `label` goes in front of each module's path in what is said (`resources/aim/` for the folder inside the installed app). `programNeeds` is the reader (`addonNeeds`; the tests' seam), `copyFile` the copier (the exclusive flag is always passed).
+ * are nowhere (not failures). `label` goes in front of each module's path in what is said (`resources/aim/` for the folder inside the installed app). `programNeeds` is the reader (`addonNeeds`; the tests' seam), `copyFile` the copier (the exclusive flag is always passed), `remove` the remover of what a failed placing takes back (`rm`; the tests' seam).
  */
-export async function nativeModules({ appDir, root, manifest, key, env = {}, place = true, label = '', programNeeds = addonNeeds, copyFile = realCopyFile }) {
+export async function nativeModules({ appDir, root, manifest, key, env = {}, place = true, label = '', programNeeds = addonNeeds, copyFile = realCopyFile, remove = rm }) {
   const ctx = {
     appDir,
     env,
@@ -293,6 +299,7 @@ export async function nativeModules({ appDir, root, manifest, key, env = {}, pla
     label,
     programNeeds,
     copyFile,
+    remove,
     base: fetchedToolsDir(root, key, env),
     lenders: runtimeFilesOf(manifest, key),
     supplies: new Map(),

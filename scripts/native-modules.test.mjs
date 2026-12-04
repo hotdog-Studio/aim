@@ -397,6 +397,25 @@ describe("the web's sharp has the module's file alone: it is completed from the 
     assert.deepEqual(readdirSync(webLib()).toSorted(), ['libvips-cpp-8.18.7.dll', path.basename(SHARP)], 'libvips-42.dll, placed in the first pass, is removed again');
   });
 
+  it('a take-back that cannot remove a file says so beside the error that ended the placing, and still tries the others', async () => {
+    workerSharp();
+    webSharp();
+    mkdirSync(path.join(webLib(), 'libvips-cpp-8.18.7.dll'));
+    const tried = [];
+    const remove = async (file, options) => {
+      tried.push(path.basename(file));
+      if (path.basename(file) === 'libvips-42.dll') throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      rmSync(file, options);
+    };
+    await assert.rejects(run({ remove }), (error) => {
+      assert.ok(error.message.startsWith('web/node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64-0.35.5.node: could not place libvips-cpp-8.18.7.dll beside it'), error.message);
+      assert.ok(error.message.endsWith('; and could not remove web/node_modules/@img/sharp-win32-x64/lib/libvips-42.dll (EBUSY) again, so the module is NOT as it was'), error.message);
+      assert.ok(error.cause.message.includes('could not place libvips-cpp-8.18.7.dll'));
+      return true;
+    });
+    assert.deepEqual(tried, ['libvips-42.dll']);
+  });
+
   it("the lockfile holds one version of sharp's Windows binding, so the web's copy and the worker's cannot differ", () => {
     const lock = lockedPackages(readFileSync(path.join(ROOT, 'pnpm-lock.yaml'), 'utf8'));
     for (const name of ['@img/sharp-win32-x64', 'sharp']) {
