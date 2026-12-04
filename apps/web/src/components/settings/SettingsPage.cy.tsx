@@ -780,6 +780,14 @@ describe('<SettingsPage>', () => {
       cy.get('section#tools li').should('not.exist');
     });
 
+    it('says the check failed, with the message of the worker, when every report so far failed; no "Checking…" and no row', () => {
+      cy.mount(<SettingsPage initial={withVideo} username="admin" envUser={false} tz="UTC" tools={[]} toolsChecked={false} toolsError="lookup failed" />);
+      cy.get('section#tools').should('contain.text', 'The worker could not check the tools: lookup failed').and('not.contain.text', 'Checking…');
+      cy.get('section#tools li').should('not.exist');
+      cy.mount(<SettingsPage initial={withVideo} username="admin" envUser={false} tz="UTC" tools={[]} toolsChecked={false} toolsError="" />);
+      cy.get('section#tools').should('contain.text', 'The worker could not check the tools.').and('not.contain.text', 'Checking…');
+    });
+
     it('says a bundled tool that is missing from an installed app came with AIM, and to install AIM again', () => {
       mountWithTools([{ name: 'rclone', found: false, shipped: true, neededBy: [need('exporter', 'rclone')] }]);
       cy.get('section#tools li:contains("rclone")')

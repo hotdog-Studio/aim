@@ -153,6 +153,17 @@ describe('settingsHealth (the Settings page: R117 deliveries, SW-A-01 repairs, o
     expect((await settingsHealth()).toolsChecked).toBe(true);
   });
 
+  it('carries why the tools report failed, only while none has been made and only as text', async () => {
+    const failed = await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [], tools_checked: false, tools_error: 'lookup failed' }) }) });
+    expect(await settingsHealth()).toMatchObject({ toolsChecked: false, toolsError: 'lookup failed' });
+    await failed.close();
+    const made = await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [], tools_checked: true, tools_error: 'stale' }) }) });
+    expect((await settingsHealth()).toolsError).toBeUndefined();
+    await made.close();
+    await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [], tools_checked: false, tools_error: 4 }) }) });
+    expect((await settingsHealth()).toolsError).toBeUndefined();
+  });
+
   it('keeps the shipped flag a worker sends, and leaves out a tool whose flag is not the true it sets', async () => {
     const tool = { name: 'rclone', found: false, neededBy: [{ kind: 'exporter', typeId: 'rclone', enabled: true }] };
     const shipped = { ...tool, shipped: true };

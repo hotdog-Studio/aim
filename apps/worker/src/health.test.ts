@@ -193,6 +193,25 @@ describe('HealthMonitor', () => {
       broken = false;
       await m.check();
       expect(m.view().tools_checked).toBe(true);
+      expect(m.view()).not.toHaveProperty('tools_error');
+    });
+
+    it('carries the reason while no report has been made, so the page says the check failed and not that it is still checking; it goes with the first report', async () => {
+      let broken = true;
+      const m = monitorWith([], { log: () => undefined, resolveTool: async (name) => { if (broken) throw new Error('lookup failed'); return { name, path: `/usr/bin/${name}`, via: 'path', runnable: true }; } });
+      expect(m.view()).not.toHaveProperty('tools_error');
+      await m.check();
+      expect(m.view()).toMatchObject({ tools_checked: false, tools_error: 'lookup failed' });
+      await m.check();
+      expect(m.view().tools_error).toBe('lookup failed');
+      broken = false;
+      await m.check();
+      expect(m.view()).toMatchObject({ tools_checked: true });
+      expect(m.view()).not.toHaveProperty('tools_error');
+      broken = true;
+      await m.check();
+      expect(m.view()).toMatchObject({ tools_checked: true });
+      expect(m.view()).not.toHaveProperty('tools_error');
     });
 
     it('marks a feature enabled from the stored instances', async () => {

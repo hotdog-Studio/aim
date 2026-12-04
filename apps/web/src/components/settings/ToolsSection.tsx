@@ -9,11 +9,16 @@ export interface ToolsSectionProps {
   tools: readonly ToolView[];
   /** Whether the worker has made its tools report (`health.tools_checked`); false reads "Checking…". Default true. */
   toolsChecked?: boolean;
+  /** Why every report so far failed (`health.tools_error`): with `toolsChecked` false, the section then says the check failed. */
+  toolsError?: string;
   plugins: readonly Pick<PluginDescription, 'kind' | 'typeId' | 'displayName'>[];
 }
 
-/** The section's body: "Checking…" until the worker has made its first report, then one row per tool, or a line when it sent none. */
-function toolRows(tools: readonly ToolView[], toolsChecked: boolean, plugins: ToolsSectionProps['plugins']): ReactElement {
+/** The section's body: "Checking…" until the worker has made its first report (or, when every report so far failed, a line that says so), then one row per tool, or a line when it sent none. */
+function toolRows(tools: readonly ToolView[], toolsChecked: boolean, toolsError: string | undefined, plugins: ToolsSectionProps['plugins']): ReactElement {
+  if (!toolsChecked && toolsError !== undefined) {
+    return <p className={WARNING}>{toolsError === '' ? 'The worker could not check the tools.' : `The worker could not check the tools: ${toolsError}`}</p>;
+  }
   if (!toolsChecked) return <p className={MUTED}>Checking…</p>;
   if (tools.length === 0) return <p className={MUTED}>The worker has not reported its tools yet.</p>;
   return (
@@ -32,8 +37,8 @@ function toolRows(tools: readonly ToolView[], toolsChecked: boolean, plugins: To
  * The outside programs AIM can start, each found (where) or not installed (and which features need it). Read-only, with no Save:
  * the strip's "N tools missing" links here (`#tools`). A tool that is missing turns off only the features that need it.
  */
-export function ToolsSection({ tools, toolsChecked = true, plugins }: Readonly<ToolsSectionProps>): ReactElement {
-  const rows = toolRows(tools, toolsChecked, plugins);
+export function ToolsSection({ tools, toolsChecked = true, toolsError, plugins }: Readonly<ToolsSectionProps>): ReactElement {
+  const rows = toolRows(tools, toolsChecked, toolsError, plugins);
   return (
     <section id={TOOLS_ANCHOR} aria-labelledby={`${TOOLS_ANCHOR}-heading`} className="space-y-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
       <h2 id={`${TOOLS_ANCHOR}-heading`} className="font-semibold">

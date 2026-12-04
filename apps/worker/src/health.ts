@@ -96,6 +96,8 @@ const FOLDER = 'folder';
 const MAX_SAID = 8;
 /** How many repair lines `/state` carries; the rest is counted (SW-A-01). */
 const MAX_REPAIRS = 10;
+/** How much of a failed tools report's message `/state` carries. */
+const TOOLS_ERROR_CHARS = 200;
 
 /** The first `MAX_REPAIRS` lines, then how many more there are. */
 function shownRepairs(lines: readonly string[]): string[] {
@@ -171,6 +173,8 @@ export class HealthMonitor {
   private readonly said = new Map<string, string[]>();
   /** Whether a tools report has been made (one that failed does not count). */
   private toolsMade = false;
+  /** Why the last tools report failed (the message, cut short), kept while none has been made: `view()` sends it so the page can say the check failed. */
+  private toolsError: string | undefined;
   private inFlight: Promise<void> | undefined;
   /** The one extra check queued behind `inFlight` (see `check()`). */
   private rerun: Promise<void> | undefined;
@@ -236,6 +240,7 @@ export class HealthMonitor {
       roots: this.last.roots,
       tools: this.last.tools,
       tools_checked: this.last.toolsChecked,
+      ...(!this.last.toolsChecked && this.toolsError !== undefined ? { tools_error: this.toolsError } : {}),
       notifiers: notify.lastResults(),
       settings_repairs: shownRepairs(this.deps.repairs?.() ?? []),
     };
@@ -326,9 +331,11 @@ export class HealthMonitor {
       const report = await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(this.deps.env ?? process.env, this.platform)))(), this.deps.toolFetch);
       this.said.delete('tools');
       this.toolsMade = true;
+      this.toolsError = undefined;
       return report;
     } catch (e) {
       this.fail('tools', 'health check: the tools report failed', e);
+      this.toolsError = messageOf(e).slice(0, TOOLS_ERROR_CHARS);
       return this.last.tools;
     }
   }

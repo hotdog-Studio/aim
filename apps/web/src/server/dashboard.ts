@@ -54,6 +54,8 @@ export interface SettingsHealth {
   tools: ToolView[];
   /** Whether the worker has made its first tools report (`health.tools_checked`): false means `tools` is empty because it has not looked yet. True when the worker cannot say. */
   toolsChecked: boolean;
+  /** Why the tools report failed (`health.tools_error`), while no report has been made; undefined otherwise. */
+  toolsError?: string;
 }
 
 /**
@@ -76,5 +78,6 @@ export async function settingsHealth(): Promise<SettingsHealth> {
     repairs: Array.isArray(repairs) ? repairs.filter((line): line is string => typeof line === 'string') : [],
     tools: Array.isArray(tools) ? tools.filter(isTool) : [],
     toolsChecked: health['tools_checked'] !== false,
+    ...(health['tools_checked'] === false && typeof health['tools_error'] === 'string' ? { toolsError: health['tools_error'] } : {}),
   };
 }
