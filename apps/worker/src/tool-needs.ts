@@ -142,6 +142,8 @@ export const installText = (name: string, platform: Platform): string | undefine
 export interface ToolFetch {
   arch: string;
   checkout: boolean;
+  /** Whether the worker has a bundled tools folder (`bundledDirOf`): an installed app that ships its tools does, and then a missing fetched tool is one that went missing from the install. Absent: no. */
+  bundled?: boolean;
 }
 
 /**
@@ -218,10 +220,12 @@ export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform
     const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform, usable, notUnpacked, desktop)) }));
     // Missing, and `corepack pnpm tools:fetch` gets it on this system: said so, so a user who never ran it is not told the program cannot exist here.
     const fetchable = fetchesOn(platform, fetch) && FETCHED_TOOLS.has(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
+    // Missing from an installed app that has a bundled folder: the tool came with AIM, so it was removed from the install (a scanner that quarantines `rclone.exe` is the real case); installing AIM again is the remedy, and nothing is fetched there.
+    const shipped = found === undefined && fetch?.checkout === false && fetch.bundled === true && BUNDLED_PLATFORM_KEYS.has(`${platform}-${fetch.arch}`) && FETCHED_TOOLS.has(name) && unavailable.unavailable !== true ? ({ shipped: true } as const) : {};
     // Missing, and a person can install it (Linux): said how. A tool that is found, bundled or not, never carries it.
     const installable = installText(name, platform);
     const install = installable === undefined ? {} : ({ install: installable } as const);
-    if (found === undefined) return { name, found: false, ...unavailable, ...fetchable, ...install, neededBy };
+    if (found === undefined) return { name, found: false, ...unavailable, ...fetchable, ...shipped, ...install, neededBy };
     if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, ...unavailable, ...fetchable, neededBy };
     // Shipped with AIM (the Immich CLI, a fetched program).
     const bundled = found.via === 'bundled' ? ({ bundled: true } as const) : {};

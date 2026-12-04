@@ -5,7 +5,7 @@ import { allowedRootsOf, configDirOf, currentPlatform } from '@aim/core/platform
 import { stopSignalsOf, workerPortOf } from './entry-config.ts';
 import { installStopHandlers, watchParentPipe } from './lifecycle.ts';
 import type { StopHandlers } from './lifecycle.ts';
-import { checkoutHasFetch, configureTools } from './tools.ts';
+import { bundledDirOf, checkoutHasFetch, configureTools } from './tools.ts';
 import { appDirOf, helperPathOf } from './win-helper.ts';
 
 const platform = currentPlatform();
@@ -27,7 +27,7 @@ try {
     env: process.env,
     platform,
     // Whether this worker runs from a checkout that has `scripts/tools-fetch.mjs`: only there does a missing tool say to run `corepack pnpm tools:fetch`.
-    toolFetch: { arch: process.arch, checkout: checkoutHasFetch() },
+    toolFetch: { arch: process.arch, checkout: checkoutHasFetch(), bundled: bundledDirOf(process.env, platform) !== undefined },
     // The port of AIM_WORKER_URL, the setting the web and the stop command reach the worker through (8001 when it names none).
     port: workerPortOf(process.env),
     // `<appDir>/helper/aim-helper.exe`, `appDir` being the folder that holds `worker/` in the build folder; AIM_HELPER_PATH wins.

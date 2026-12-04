@@ -432,6 +432,23 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
     expect(report.filter((t) => ['align_image_stack', 'enfuse'].includes(t.name)).every((t) => t.found && t.unavailable === undefined)).toBe(true);
   });
 
+  it('says a missing fetched tool came with AIM when the worker is an installed app with a bundled folder, and never offers the fetch there', async () => {
+    const APP = { arch: 'x64', checkout: false, bundled: true };
+    for (const platform of ['win32', 'linux'] as const) {
+      const report = await toolsReport(on, lookupOf({}), platform, new Set(), APP);
+      const ffmpeg = report.find((t) => t.name === 'ffmpeg');
+      expect(ffmpeg, platform).toMatchObject({ found: false, shipped: true });
+      expect(ffmpeg, platform).not.toHaveProperty('fetchable');
+      expect(report.find((t) => t.name === 'lsblk'), platform).not.toHaveProperty('shipped');
+    }
+    // A tool that is found, a checkout, an install with no bundled folder (the Docker image), and a system with no bundled place say nothing of it.
+    expect((await toolsReport(on, lookupOf({ ffmpeg: '/usr/bin/ffmpeg' }), 'linux', new Set(), APP)).find((t) => t.name === 'ffmpeg')).not.toHaveProperty('shipped');
+    expect((await toolsReport(on, lookupOf({}), 'linux', new Set(), { ...APP, checkout: true })).some((t) => 'shipped' in t)).toBe(false);
+    expect((await toolsReport(on, lookupOf({}), 'linux', new Set(), { ...APP, bundled: false })).some((t) => 'shipped' in t)).toBe(false);
+    expect((await toolsReport(on, lookupOf({}), 'linux', new Set())).some((t) => 'shipped' in t)).toBe(false);
+    expect((await toolsReport(on, lookupOf({}), 'darwin', new Set(), { arch: 'arm64', checkout: false, bundled: true })).some((t) => 'shipped' in t)).toBe(false);
+  });
+
   it('offers the fetch for the other fetched programs too (ffmpeg here), only on win32 and only while they are missing', async () => {
     const win = await toolsReport(on, lookupOf({}), 'win32', new Set(), CHECKOUT);
     expect(win.find((t) => t.name === 'ffmpeg')?.fetchable).toBe(true);
