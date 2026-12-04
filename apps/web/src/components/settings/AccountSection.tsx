@@ -14,8 +14,12 @@ import { ConfirmAction } from './ConfirmAction.tsx';
 const EMPTY: PasswordForm = { current: '', next: '', confirm: '' };
 const SUBHEAD = 'font-semibold';
 
-/** Change password: checked here first (8 characters, confirmed), then by `POST /api/auth/password`. */
-function ChangePassword(): ReactElement {
+/**
+ * Change password: checked here first (8 characters, confirmed), then by `POST /api/auth/password`. With `forBrowser` (the app
+ * window, which holds no user; D145) it changes the browser sign-in's password and asks for no current one: the server takes the
+ * window's request without it, and refuses a browser's.
+ */
+function ChangePassword({ forBrowser = false }: Readonly<{ forBrowser?: boolean }>): ReactElement {
   const [form, setForm] = useState(EMPTY);
   const [problems, setProblems] = useState<ReturnType<typeof passwordProblems>>({});
   const [error, setError] = useState<string>();
@@ -31,12 +35,15 @@ function ChangePassword(): ReactElement {
     e.preventDefault();
     setChanged(false);
     setError(undefined);
-    const found = passwordProblems(form);
+    const found = passwordProblems(form, !forBrowser);
     setProblems(found);
     if (Object.keys(found).length > 0) return;
     setBusy(true);
     try {
-      await api('/api/auth/password', { method: 'POST', json: { current: form.current, new: form.next } });
+      await api('/api/auth/password', {
+        method: 'POST',
+        json: forBrowser ? { new: form.next } : { current: form.current, new: form.next },
+      });
       setForm(EMPTY);
       setChanged(true);
     } catch (err) {
@@ -55,12 +62,15 @@ function ChangePassword(): ReactElement {
       onChange={(e) => set(key, e.target.value)}
     />
   );
+  const title = forBrowser ? 'Change browser password' : 'Change password';
   return (
     <form noValidate onSubmit={(e) => void submit(e)} className="max-w-sm space-y-2">
-      <h3 className={SUBHEAD}>Change password</h3>
-      <Field label="Current password" error={problems.current}>
-        {input('current', 'current-password')}
-      </Field>
+      <h3 className={SUBHEAD}>{title}</h3>
+      {!forBrowser && (
+        <Field label="Current password" error={problems.current}>
+          {input('current', 'current-password')}
+        </Field>
+      )}
       <Field label="New password" help="At least 8 characters." error={problems.next}>
         {input('next', 'new-password')}
       </Field>
@@ -69,7 +79,7 @@ function ChangePassword(): ReactElement {
       </Field>
       <div className="flex items-center gap-2">
         <Button type="submit" variant="primary" loading={busy}>
-          Change password
+          {title}
         </Button>
         {changed && <output className={MUTED}>Password changed</output>}
       </div>
@@ -86,9 +96,13 @@ function ChangePassword(): ReactElement {
  * "Browser sign-in", the app window's only account control (design 6.4, D104): the window is signed in with no user, so a
  * browser needs a user name and password made here. The form takes the setup page's fields, rules and messages and posts
  * to the setup route, which accepts the window for that. `onCreated` runs once the user exists (default: reload, so the
- * page is told who it is). A change of the browser password is not offered from the window.
+ * page is told who it is). Once it exists the window can set a new password for it with no old one, and sign every browser out (D145).
  */
-function BrowserSignIn({ username, onCreated }: Readonly<{ username: string | null; onCreated: () => void }>): ReactElement {
+function BrowserSignIn({
+  username,
+  envUser,
+  onCreated,
+}: Readonly<{ username: string | null; envUser: boolean; onCreated: () => void }>): ReactElement {
   const [form, setForm] = useState({ username: '', password: '', confirm: '' });
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -117,12 +131,22 @@ function BrowserSignIn({ username, onCreated }: Readonly<{ username: string | nu
 
   if (username !== null) {
     return (
-      <div className="max-w-sm space-y-1">
-        <h3 className={SUBHEAD}>Browser sign-in</h3>
-        <p>
-          Browser sign-in is set up for <span className="font-semibold">{username}</span>. This window needs no password.
-        </p>
-      </div>
+      <>
+        <div className="max-w-sm space-y-1">
+          <h3 className={SUBHEAD}>Browser sign-in</h3>
+          <p>
+            Browser sign-in is set up for <span className="font-semibold">{username}</span>. This window needs no password.
+          </p>
+          {envUser && (
+            <p className={WARNING}>
+              This account comes from <span className="font-mono">AIM_USERNAME</span>. A password changed here is reset at the
+              next restart.
+            </p>
+          )}
+        </div>
+        <ChangePassword forBrowser />
+        <SignOutBrowsers />
+      </>
     );
   }
   const input = (key: keyof typeof form, label: string, type: string, autoComplete: string, help?: string): ReactElement => (
@@ -156,6 +180,29 @@ function BrowserSignIn({ username, onCreated }: Readonly<{ username: string | nu
         Create browser sign-in
       </Button>
     </form>
+  );
+}
+
+/** The window's "Sign out all browsers" (D145): ends every browser session; the window itself has none and stays signed in. */
+function SignOutBrowsers(): ReactElement {
+  const [done, setDone] = useState(false);
+  return (
+    <div className="space-y-1">
+      <h3 className={SUBHEAD}>Browser sessions</h3>
+      <div className="flex flex-wrap items-center gap-2">
+        <ConfirmAction
+          label="Sign out all browsers"
+          prompt="Sign out every browser? This window stays signed in."
+          confirm="Yes, sign out all browsers"
+          onConfirm={async () => {
+            setDone(false);
+            await api('/api/auth/logout?all=1', { method: 'POST' });
+            setDone(true);
+          }}
+        />
+        {done && <output className={MUTED}>Every browser is signed out</output>}
+      </div>
+    </div>
   );
 }
 
@@ -223,8 +270,8 @@ const reloadPage = (): void => window.location.reload();
  * everywhere and clear thumbnails, each destructive one behind an inline confirm. `envUser`
  * says the account is the AIM_USERNAME one, whose password the env resets at every start.
  * `onLoggedOut` runs after the sessions are gone (default: go to /login). In the app window (design 6.4, D104; the page's
- * `WindowContext`) there is no user, so "Browser sign-in" stands in for all of that, and `onCreated` runs after its first
- * user is made (default: reload). Under `AIM_AUTH=off`
+ * `WindowContext`) there is no user, so "Browser sign-in" stands in for all of that (and, once the first user is made, offers
+ * to change its password and to sign every browser out), and `onCreated` runs after its first user is made (default: reload). Under `AIM_AUTH=off`
  * (`authDisabled`) there is no login: one line says so in place of the account and sessions.
  */
 export function AccountSection({
@@ -242,7 +289,9 @@ export function AccountSection({
 }>): ReactElement {
   const id = useId();
   const inWindow = useWindow();
-  const windowSignIn = inWindow ? <BrowserSignIn username={inWindow.browserUsername} onCreated={onCreated} /> : null;
+  const windowSignIn = inWindow ? (
+    <BrowserSignIn username={inWindow.browserUsername} envUser={envUser} onCreated={onCreated} />
+  ) : null;
   return (
     <section aria-labelledby={id} className="space-y-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
       <h2 id={id} className="font-semibold">

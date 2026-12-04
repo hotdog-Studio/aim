@@ -154,28 +154,147 @@ describe('POST /api/auth/setup with the variable unset', { timeout: 20_000 }, ()
   });
 });
 
-describe('logout and password from the window (no user to act on)', { timeout: 20_000 }, () => {
+describe('logout and password from the window (the browser user is the one it acts on)', { timeout: 20_000 }, () => {
   beforeEach(() => {
     vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
   });
 
-  it('logout is a no-op that sets no cookie, also with ?all=1, and still wants the CSRF token', async () => {
+  const browserHash = (): string => getDb().select().from(users).get()!.password_hash;
+
+  async function browserLogin(): Promise<string> {
+    const res = await post(login, 'login', { username: 'admin', password: 'correct horse' });
+    expect(res.status).toBe(200);
+    return /aim_session=([^;]+)/.exec(res.headers.get('set-cookie') ?? '')![1]!;
+  }
+
+  it('logout without all=1 is a no-op that sets no cookie and still wants the CSRF token', async () => {
     await seedUser();
-    for (const query of ['', '?all=1']) {
-      const res = await post(logout, 'logout', {}, { window: true, query });
-      expect(res.status).toBe(204);
-      expect(res.headers.get('set-cookie')).toBeNull();
-    }
+    await browserLogin();
+    const res = await post(logout, 'logout', {}, { window: true });
+    expect(res.status).toBe(204);
+    expect(res.headers.get('set-cookie')).toBeNull();
+    expect(sessionRows()).toBe(1);
     expect((await post(logout, 'logout', {}, { window: true, csrf: 'wrong' })).status).toBe(403);
   });
 
-  it('password change answers 400 and says to use a browser, after the CSRF check', async () => {
+  it('logout?all=1 from the window ends every browser session, sets no cookie, and wants the CSRF token', async () => {
     await seedUser();
-    const body = { current: 'correct horse', new: 'another horse' };
-    expect((await post(password, 'password', body, { window: true, csrf: 'wrong' })).status).toBe(403);
-    const res = await post(password, 'password', body, { window: true });
+    await browserLogin();
+    await browserLogin();
+    expect(sessionRows()).toBe(2);
+    expect((await post(logout, 'logout', {}, { window: true, csrf: 'wrong', query: '?all=1' })).status).toBe(403);
+    expect((await post(logout, 'logout', {}, { window: true, csrf: false, query: '?all=1' })).status).toBe(403);
+    expect(sessionRows()).toBe(2);
+    const res = await post(logout, 'logout', {}, { window: true, query: '?all=1' });
+    expect(res.status).toBe(204);
+    expect(res.headers.get('set-cookie')).toBeNull();
+    expect(sessionRows()).toBe(0);
+  });
+
+  it('logout?all=1 from the window with no browser user is still 204', async () => {
+    expect((await post(logout, 'logout', {}, { window: true, query: '?all=1' })).status).toBe(204);
+  });
+
+  it('a request with a wrong secret, or the door mark, is a browser: logout?all=1 ends nothing of the others', async () => {
+    await seedUser();
+    await browserLogin();
+    const wrong = await post(logout, 'logout', {}, { window: true, header: 'wrong', csrf: 'x', query: '?all=1' });
+    expect(wrong.status).toBe(204); // no session: nothing to end
+    expect(sessionRows()).toBe(1);
+    const door = await logout(
+      new Request('http://localhost/api/auth/logout?all=1', {
+        method: 'POST',
+        headers: { origin: 'http://localhost', [DESKTOP_HEADER]: SECRET, [DOOR_HEADER]: '1', [CSRF_HEADER]: desktopCsrf() },
+      }),
+      noParams,
+    );
+    expect(door.status).toBe(204);
+    expect(sessionRows()).toBe(1);
+  });
+
+  it('the window sets a new browser password with no old one; the browser signs in with it, not the old one', async () => {
+    await seedUser();
+    const before = browserHash();
+    const res = await post(password, 'password', { new: 'another horse' }, { window: true });
+    expect(res.status).toBe(204);
+    expect(res.headers.get('set-cookie')).toBeNull();
+    expect(browserHash()).not.toBe(before);
+    expect((await post(login, 'login', { username: 'admin', password: 'correct horse' })).status).toBe(401);
+    expect((await post(login, 'login', { username: 'admin', password: 'another horse' })).status).toBe(200);
+  });
+
+  it('the window ignores a `current` it is sent, and keeps the browser sessions', async () => {
+    await seedUser();
+    await browserLogin();
+    expect((await post(password, 'password', { current: 'whatever', new: 'another horse' }, { window: true })).status).toBe(204);
+    expect(sessionRows()).toBe(1);
+  });
+
+  it('refuses the window a short or missing new password, and a CSRF token that is missing or wrong, changing nothing', async () => {
+    await seedUser();
+    const before = browserHash();
+    expect((await post(password, 'password', { new: 'another horse' }, { window: true, csrf: 'wrong' })).status).toBe(403);
+    expect((await post(password, 'password', { new: 'another horse' }, { window: true, csrf: false })).status).toBe(403);
+    const short = await post(password, 'password', { new: 'short' }, { window: true });
+    expect(short.status).toBe(400);
+    expect(((await short.json()) as { error: string }).error).toMatch(/8 characters/);
+    expect((await post(password, 'password', {}, { window: true })).status).toBe(400);
+    expect(browserHash()).toBe(before);
+  });
+
+  it('refuses the window while no browser user exists', async () => {
+    const res = await post(password, 'password', { new: 'another horse' }, { window: true });
     expect(res.status).toBe(400);
-    expect(((await res.json()) as { error: string }).error).toMatch(/browser/);
+    expect(((await res.json()) as { error: string }).error).toMatch(/no browser sign-in/i);
+  });
+
+  it('a request with a wrong secret, or the door mark, cannot set a password without the old one', async () => {
+    await seedUser();
+    const before = browserHash();
+    expect((await post(password, 'password', { new: 'another horse' }, { window: true, header: 'wrong' })).status).toBe(401);
+    expect((await post(password, 'password', { new: 'another horse' })).status).toBe(401);
+    const door = await password(
+      new Request('http://localhost/api/auth/password', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost',
+          [DESKTOP_HEADER]: SECRET,
+          [DOOR_HEADER]: '1',
+          [CSRF_HEADER]: desktopCsrf(),
+        },
+        body: JSON.stringify({ new: 'another horse' }),
+      }),
+      noParams,
+    );
+    expect(door.status).toBe(401);
+    expect(browserHash()).toBe(before);
+  });
+
+  it('a signed-in browser still needs the old password: none given is 400, a wrong one is 400, and nothing changes', async () => {
+    await seedUser();
+    const token = await browserLogin();
+    const csrf = getDb().select().from(sessions).get()!.csrf;
+    const asBrowser = (body: unknown): Promise<Response> =>
+      password(
+        new Request('http://localhost/api/auth/password', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin: 'http://localhost',
+            cookie: `${SESSION_COOKIE}=${token}`,
+            [CSRF_HEADER]: csrf,
+          },
+          body: JSON.stringify(body),
+        }),
+        noParams,
+      );
+    const before = browserHash();
+    expect((await asBrowser({ new: 'another horse' })).status).toBe(400);
+    expect((await asBrowser({ current: 'wrong wrong', new: 'another horse' })).status).toBe(400);
+    expect(browserHash()).toBe(before);
+    expect((await asBrowser({ current: 'correct horse', new: 'another horse' })).status).toBe(204);
+    expect(browserHash()).not.toBe(before);
   });
 });
 
@@ -228,7 +347,7 @@ describe('the secret never leaves in an answer', { timeout: 20_000 }, () => {
       await post(logout, 'logout', {}, { window: true }),
       await post(password, 'password', { current: 'a', new: 'bbbbbbbb' }, { window: true }),
     ];
-    expect(answers.map((r) => r.status)).toEqual([403, 403, 400, 201, 409, 204, 400]);
+    expect(answers.map((r) => r.status)).toEqual([403, 403, 400, 201, 409, 204, 204]);
     for (const res of answers) {
       expect(JSON.stringify([...res.headers.entries()])).not.toContain(SECRET);
       expect(await res.text()).not.toContain(SECRET);

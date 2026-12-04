@@ -128,6 +128,7 @@ describe('<AccountSection> in the app window', () => {
     cy.contains('Signed in as').should('not.exist');
     cy.contains('Change password').should('not.exist');
     cy.contains('button', 'Log out everywhere').should('not.exist');
+    cy.contains('Sign out all browsers').should('not.exist');
     input('Username').should('have.attr', 'type', 'text');
     input('Password').should('have.attr', 'type', 'password');
     input('Confirm password').should('have.attr', 'type', 'password');
@@ -173,14 +174,89 @@ describe('<AccountSection> in the app window', () => {
     cy.contains('button', 'Create browser sign-in').should('be.enabled');
   });
 
-  it('says browser sign-in is set up, for which user, and offers no form or password change', () => {
+  it('says browser sign-in is set up, and for which user', () => {
     mountInWindow('admin');
     cy.contains('h3', 'Browser sign-in').should('be.visible');
     cy.contains('p', 'Browser sign-in is set up for').should('contain.text', 'admin');
     cy.contains('Create browser sign-in').should('not.exist');
-    cy.contains('Change password').should('not.exist');
+    cy.contains('AIM_USERNAME').should('not.exist');
+    cy.contains('h3', 'Change password').should('not.exist');
     cy.contains('button', 'Log out everywhere').should('not.exist');
-    cy.get('input[type=password]').should('not.exist');
+    cy.contains('Current password').should('not.exist');
+  });
+
+  it('warns that a password set for the AIM_USERNAME account is reset at the next start', () => {
+    cy.mount(
+      <WindowProvider browserUsername="admin">
+        <AccountSection username="" envUser />
+      </WindowProvider>,
+    );
+    cy.contains('This account comes from AIM_USERNAME. A password changed here is reset at the next restart.').should('be.visible');
+  });
+
+  it('changes the browser password with no current password: two fields, checked first, then one request with `new` alone', () => {
+    cy.intercept('POST', '/api/auth/password', { statusCode: 204 }).as('password');
+    mountInWindow('admin');
+    spyFetch();
+    cy.contains('h3', 'Change browser password').should('be.visible');
+    cy.contains('label', 'Current password').should('not.exist');
+    input('New password').should('have.attr', 'type', 'password');
+    input('Confirm new password').should('have.attr', 'type', 'password');
+    input('New password').type('short');
+    input('Confirm new password').type('short');
+    cy.contains('button', 'Change browser password').click();
+    cy.contains('label', 'New password').parent().should('contain.text', 'Use at least 8 characters');
+    input('New password').clear().type('long-enough-1');
+    cy.contains('button', 'Change browser password').click();
+    cy.contains('label', 'Confirm new password').parent().should('contain.text', 'The passwords do not match');
+    cy.get('@fetch').should('not.have.been.called');
+    input('Confirm new password').clear().type('long-enough-1');
+    cy.contains('button', 'Change browser password').click();
+    cy.wait('@password').its('request.body').should('deep.equal', { new: 'long-enough-1' });
+    cy.get('output').should('contain.text', 'Password changed');
+    input('New password').should('have.value', '');
+  });
+
+  it("shows the server's refusal of the browser password change, keeping what was typed", () => {
+    cy.intercept('POST', '/api/auth/password', { statusCode: 400, body: { error: 'No browser sign-in is set up yet' } });
+    mountInWindow('admin');
+    input('New password').type('long-enough-1');
+    input('Confirm new password').type('long-enough-1');
+    cy.contains('button', 'Change browser password').click();
+    cy.get('[role=alert]').should('contain.text', 'No browser sign-in is set up yet');
+    input('New password').should('have.value', 'long-enough-1');
+    cy.contains('Password changed').should('not.exist');
+  });
+
+  it('signs every browser out only after the inline confirm, with one request that is logout?all=1', () => {
+    cy.intercept({ method: 'POST', pathname: '/api/auth/logout', query: { all: '1' } }, { statusCode: 204 }).as('logout');
+    mountInWindow('admin');
+    spyFetch();
+    cy.contains('button', 'Sign out all browsers').should('have.class', 'text-red-700').click();
+    cy.contains('button', 'Cancel').click();
+    cy.get('@fetch').should('not.have.been.called');
+    cy.contains('button', 'Sign out all browsers').click();
+    cy.contains('Sign out every browser? This window stays signed in.').should('be.visible');
+    cy.contains('button', 'Yes, sign out all browsers').click();
+    cy.wait('@logout');
+    cy.get('output').should('contain.text', 'Every browser is signed out');
+  });
+
+  it('shows a failed sign-out inline and keeps the confirm', () => {
+    cy.intercept('POST', '/api/auth/logout*', { statusCode: 403, body: { error: 'CSRF token mismatch' } }).as('logout');
+    mountInWindow('admin');
+    cy.contains('button', 'Sign out all browsers').click();
+    cy.contains('button', 'Yes, sign out all browsers').click();
+    cy.wait('@logout');
+    cy.get('[role=alert]').should('contain.text', 'CSRF token mismatch');
+    cy.contains('button', 'Yes, sign out all browsers').should('be.visible');
+    cy.contains('Every browser is signed out').should('not.exist');
+  });
+
+  it('offers neither while no browser user exists', () => {
+    mountInWindow(null);
+    cy.contains('Change browser password').should('not.exist');
+    cy.contains('Sign out all browsers').should('not.exist');
   });
 
   it('is what it was in a browser, with no window context', () => {

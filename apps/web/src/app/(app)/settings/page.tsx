@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { connection } from 'next/server.js';
 import { AccountSection } from '../../../components/settings/AccountSection.tsx';
 import { SettingsPage } from '../../../components/settings/SettingsPage.tsx';
-import { envUserResets, signedInUser } from '../../../server/auth.ts';
+import { browserUsername, envUserResets, signedInUser } from '../../../server/auth.ts';
 import { settingsHealth } from '../../../server/dashboard.ts';
 import { getDb } from '../../../server/db.ts';
 import { authDisabled, timeZone } from '../../../server/env.ts';
@@ -23,7 +23,8 @@ export default async function SettingsRoute() {
   const session = await requireSessionRSC();
   // The app window (design 6.4) has no user: its Account section reads the browser sign-in from the page's window context.
   const username = signedInUser(session)?.username ?? '';
-  const envUser = envUserResets(username);
+  // In the window the account that matters is the browser sign-in's: a password set from the window is reset at the next start when the environment names it.
+  const envUser = envUserResets(session.desktop ? (browserUsername(getDb()) ?? '') : username);
   const noLogin = authDisabled();
   const [initial, { deliveries, repairs, tools }] = await Promise.all([settingsForPage(getDb()), settingsHealth()]);
   if (initial === null) {

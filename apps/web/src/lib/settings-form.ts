@@ -188,10 +188,10 @@ export interface PasswordForm {
   confirm: string;
 }
 
-/** What is wrong with a password change before it is sent, per field (8 characters, as the server's rule). */
-export function passwordProblems(form: PasswordForm): Partial<Record<keyof PasswordForm, string>> {
+/** What is wrong with a password change before it is sent, per field (8 characters, as the server's rule). The app window gives no current password (`needCurrent` false). */
+export function passwordProblems(form: PasswordForm, needCurrent = true): Partial<Record<keyof PasswordForm, string>> {
   const problems: Partial<Record<keyof PasswordForm, string>> = {};
-  if (form.current === '') problems.current = 'Enter your current password';
+  if (needCurrent && form.current === '') problems.current = 'Enter your current password';
   if (form.next.length < 8) problems.next = 'Use at least 8 characters';
   else if (form.confirm !== form.next) problems.confirm = 'The passwords do not match';
   return problems;

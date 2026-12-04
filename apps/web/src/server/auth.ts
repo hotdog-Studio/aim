@@ -325,9 +325,14 @@ export function envUserResets(username: string, env: Record<string, string | und
   return username !== '' && env.AIM_USERNAME === username && !!password && PasswordSchema.safeParse(password).success;
 }
 
-/** The name of the first user (the one browser sign-in made from the app window, design 6.4), or null while none exists. */
+/** The first user (the one browser sign-in made from the app window, design 6.4), or null while none exists. */
+export function browserUser(db: Db): { id: number; username: string } | null {
+  return db.select({ id: users.id, username: users.username }).from(users).orderBy(users.id).limit(1).get() ?? null;
+}
+
+/** The name of `browserUser`, or null while none exists. */
 export function browserUsername(db: Db): string | null {
-  return db.select({ username: users.username }).from(users).orderBy(users.id).limit(1).get()?.username ?? null;
+  return browserUser(db)?.username ?? null;
 }
 
 export function userCount(db: Db): Promise<number> {

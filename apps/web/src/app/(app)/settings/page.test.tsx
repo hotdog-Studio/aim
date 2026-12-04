@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { migrateDb } from '@aim/core/db';
+import { migrateDb, users } from '@aim/core/db';
 import { resetBootstrapForTests } from '../../../server/bootstrap.ts';
 import { getDb, resetDbForTests } from '../../../server/db.ts';
 
@@ -56,5 +56,23 @@ describe('the settings page for the app window', () => {
       (c): c is React.ReactElement<{ username: string; envUser: boolean }> => React.isValidElement(c) && c.type === AccountSection,
     );
     expect(account?.props).toMatchObject({ username: '', envUser: false });
+  });
+
+  it("tells the window the browser sign-in's account is the AIM_USERNAME one, which the environment resets at each start", async () => {
+    vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
+    vi.stubEnv('AIM_AUTH', undefined);
+    getDb().insert(users).values({ username: 'envuser', password_hash: 'x', created_at: new Date().toISOString() }).run();
+    const propsFor = async (): Promise<unknown> => {
+      const tree = (await SettingsRoute()) as React.ReactElement<{ children: React.ReactElement[] }>;
+      const account = React.Children.toArray(tree.props.children).find(
+        (c): c is React.ReactElement<{ username: string; envUser: boolean }> => React.isValidElement(c) && c.type === AccountSection,
+      );
+      return account?.props;
+    };
+    vi.stubEnv('AIM_USERNAME', 'envuser');
+    vi.stubEnv('AIM_PASSWORD', 'env password 1');
+    expect(await propsFor()).toMatchObject({ username: '', envUser: true });
+    vi.stubEnv('AIM_USERNAME', 'someone-else');
+    expect(await propsFor()).toMatchObject({ username: '', envUser: false });
   });
 });

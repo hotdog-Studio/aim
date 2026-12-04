@@ -406,6 +406,11 @@ describe('passwordProblems', () => {
       confirm: 'The passwords do not match',
     });
   });
+
+  it('asks for no current password from the app window, which sends none', () => {
+    expect(passwordProblems({ current: '', next: 'long-enough', confirm: 'long-enough' }, false)).toEqual({});
+    expect(passwordProblems({ current: '', next: 'short', confirm: 'other' }, false)).toEqual({ next: 'Use at least 8 characters' });
+  });
 });
 
 it('lists the tokens a notification template accepts', () => {
