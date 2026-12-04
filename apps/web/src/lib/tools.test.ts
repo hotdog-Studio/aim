@@ -213,6 +213,34 @@ describe('toolLine (a row of the Tools section)', () => {
   });
 });
 
+describe('a bundled tool that is missing from an installed app (shipped)', () => {
+  const names = (n: ToolView['neededBy'][number]): string => `${n.kind}:${n.typeId}`;
+  const rclone: ToolView = { ...missing('rclone', need('exporter', 'rclone'), need('source', 'rclone', false)), shipped: true };
+
+  it('is a row that says it came with AIM and to install AIM again, and what needs it', () => {
+    expect(toolLine(rclone, names)).toBe(
+      'Missing from this AIM install: it came with AIM, so install AIM again, or put the program in the tools folder — needed by exporter:rclone, source:rclone (off)',
+    );
+    expect(toolLine(rclone, names)).not.toMatch(/Not installed/);
+  });
+
+  it('is a note that says the same, apart from the tools that are not installed, and never the fetch command', () => {
+    expect(needsNotes([rclone], 'exporter', 'rclone')).toEqual([
+      'Needs rclone, which is missing from this AIM install (it came with AIM: install AIM again, or put the program in the tools folder)',
+    ]);
+    const mixed = [rclone, missing('pto_gen', need('exporter', 'rclone'))];
+    expect(needsNotes(mixed, 'exporter', 'rclone')).toEqual([
+      'Needs pto_gen, which is not installed',
+      'Needs rclone, which is missing from this AIM install (it came with AIM: install AIM again, or put the program in the tools folder)',
+    ]);
+  });
+
+  it('is still counted as missing, and a tool that is not shipped reads as before', () => {
+    expect(missingCount([rclone])).toBe(1);
+    expect(toolLine(missing('rclone', need('exporter', 'rclone')), names)).toBe('Not installed — needed by exporter:rclone');
+  });
+});
+
 describe('the Windows helper (aim-helper): part of the AIM build, not something a user installs', () => {
   const names = (n: ToolView['neededBy'][number]): string => `${n.kind}:${n.typeId}`;
   const helper = missing('aim-helper', need('source', 'volumes'), need('source', 'wpd'));

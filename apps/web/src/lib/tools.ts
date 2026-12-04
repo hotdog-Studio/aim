@@ -18,6 +18,10 @@ function installSentence(tools: readonly ToolView[]): string {
   return texts.length === 0 ? '' : `. To install: ${texts.join('; ')}`;
 }
 
+/** A bundled tool (`shipped`) that is missing from an installed app: it came with AIM, so the remedy is to install AIM again (a program put in the tools folder is found too). */
+const SHIPPED_MISSING = 'missing from this AIM install';
+const SHIPPED_REMEDY = 'install AIM again, or put the program in the tools folder';
+
 /** The Windows helper: built with AIM and found by its own path, never installed by the user, so a missing one is worded apart. */
 const HELPER = 'aim-helper';
 const HELPER_MISSING = 'missing from this AIM build';
@@ -53,10 +57,13 @@ export function needsNotes(tools: readonly ToolView[], kind: Need['kind'], typeI
   const on = tools.some((tool) => needsOf(tool).some((need) => need.enabled));
   const needed = tools.filter((tool) => !tool.found && needsOf(tool).some((need) => need.enabled || !on));
   const notes: string[] = [];
-  const absentTools = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.name !== HELPER);
+  const usable = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.name !== HELPER);
+  const shipped = usable.filter((tool) => tool.shipped === true);
+  const absentTools = usable.filter((tool) => tool.shipped !== true);
   const absent = absentTools.map((tool) => tool.name);
   const how = (absentTools.some((tool) => tool.fetchable === true) ? ` (${FETCH_HINT})` : '') + installSentence(absentTools);
   if (absent.length > 0) notes.push(`Needs ${listed(absent)}, which ${absent.length === 1 ? 'is' : 'are'} not installed${how}`);
+  for (const tool of shipped) notes.push(`Needs ${tool.name}, which is ${SHIPPED_MISSING} (it came with AIM: ${SHIPPED_REMEDY})${installSentence([tool])}`);
   if (needed.some((tool) => tool.name === HELPER && !shimmed(tool) && tool.unavailable !== true)) notes.push(`Needs ${HELPER}, which is ${HELPER_MISSING}`);
   for (const tool of needed.filter((t) => shimmed(t))) notes.push(`Needs ${tool.name}, which is a .cmd shim AIM cannot run`);
   if (needed.some((tool) => tool.unavailable === true)) notes.push(UNAVAILABLE);
@@ -105,6 +112,10 @@ function notInstalledLine(tool: ToolView, by: string): string {
   if (tool.name === HELPER) {
     const why = `Missing from this AIM build: the helper is built with AIM, not installed separately; build AIM again, or point AIM_HELPER_PATH at aim-helper.exe`;
     return by === '' ? why : `${why} — needed by ${by}`;
+  }
+  if (tool.shipped === true) {
+    const why = `Missing from this AIM install: it came with AIM, so ${SHIPPED_REMEDY}`;
+    return (by === '' ? why : `${why} — needed by ${by}`) + howToGet(undefined, tool.install === '' ? undefined : tool.install);
   }
   const install = tool.install === undefined || tool.install === '' ? undefined : tool.install;
   const fetched = tool.fetchable === true ? 'Run corepack pnpm tools:fetch to get it' : undefined;

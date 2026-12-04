@@ -26,7 +26,7 @@ export default async function SettingsRoute() {
   // In the window the account that matters is the browser sign-in's: a password set from the window is reset at the next start when the environment names it.
   const envUser = envUserResets(session.desktop ? (browserUsername(getDb()) ?? '') : username);
   const noLogin = authDisabled();
-  const [initial, { deliveries, repairs, tools }] = await Promise.all([settingsForPage(getDb()), settingsHealth()]);
+  const [initial, { deliveries, repairs, tools, toolsChecked }] = await Promise.all([settingsForPage(getDb()), settingsHealth()]);
   if (initial === null) {
     return (
       <div className="space-y-6">
@@ -47,6 +47,7 @@ export default async function SettingsRoute() {
       notifierHealth={deliveries}
       repairs={repairs}
       tools={tools}
+      toolsChecked={toolsChecked}
       tz={timeZone()}
     />
   );

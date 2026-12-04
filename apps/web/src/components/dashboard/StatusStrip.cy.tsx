@@ -157,6 +157,7 @@ describe('<StatusStrip>', () => {
       notifiers: { phone: { ok: false, error: 'HTTP 502', at: checked_at } },
       settings_repairs: [],
       tools: [],
+      tools_checked: true,
     };
     cy.mount(<StatusStrip health={reported} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
     cy.get('[data-tone]')

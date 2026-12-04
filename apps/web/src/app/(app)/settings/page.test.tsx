@@ -21,7 +21,7 @@ vi.mock('next/navigation.js', () => ({
 vi.mock('next/server.js', () => ({ connection: () => Promise.resolve() }));
 vi.mock('../../../server/settings.ts', () => ({ settingsForPage: () => Promise.resolve(null) }));
 vi.mock('../../../server/dashboard.ts', () => ({
-  settingsHealth: () => Promise.resolve({ deliveries: [], repairs: [], tools: [] }),
+  settingsHealth: () => Promise.resolve({ deliveries: [], repairs: [], tools: [], toolsChecked: true }),
 }));
 
 // The project's tsconfig keeps JSX for Next's compiler; vitest's classic transform wants React in scope.

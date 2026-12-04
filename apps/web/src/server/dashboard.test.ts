@@ -66,11 +66,11 @@ describe('settingsHealth (the Settings page: R117 deliveries, SW-A-01 repairs, o
   const desk = { ok: true, at: '2026-10-28T09:15:03.000Z' };
   const line = "Destination 'NAS' (folder) was not in use: Invalid input";
   const healthWith = (extra: Record<string, unknown>) => ({ ...emptyState, health: { ...emptyState.health, ...extra } });
-  const none = { deliveries: undefined, repairs: [], tools: [] };
+  const none = { deliveries: undefined, repairs: [], tools: [], toolsChecked: true };
 
   it("is the worker's last delivery per notifier and its repair lines, from a single /state request", async () => {
     const s = await start({ 'GET /state': () => ({ status: 200, body: healthWith({ notifiers: { phone, desk }, settings_repairs: [line, 'and 3 more'] }) }) });
-    expect(await settingsHealth()).toEqual({ deliveries: { phone, desk }, repairs: [line, 'and 3 more'], tools: [] });
+    expect(await settingsHealth()).toEqual({ deliveries: { phone, desk }, repairs: [line, 'and 3 more'], tools: [], toolsChecked: false });
     expect(s.calls.filter((c) => c.path === '/state')).toHaveLength(1);
   });
 
@@ -86,22 +86,22 @@ describe('settingsHealth (the Settings page: R117 deliveries, SW-A-01 repairs, o
 
   it('leaves out only what is malformed: notifiers that are not an object, or repairs that are not a list', async () => {
     await start({ 'GET /state': () => ({ status: 200, body: { health: { notifiers: [phone], settings_repairs: [line] } } }) });
-    expect(await settingsHealth()).toEqual({ deliveries: undefined, repairs: [line], tools: [] });
+    expect(await settingsHealth()).toEqual({ deliveries: undefined, repairs: [line], tools: [], toolsChecked: true });
     await stub?.close();
     stub = undefined;
     await start({ 'GET /state': () => ({ status: 200, body: { health: { notifiers: { phone }, settings_repairs: line } } }) });
-    expect(await settingsHealth()).toEqual({ deliveries: { phone }, repairs: [], tools: [] });
+    expect(await settingsHealth()).toEqual({ deliveries: { phone }, repairs: [], tools: [], toolsChecked: true });
   });
 
   it('reads a health without repairs (an older worker) as none repaired', async () => {
     await start({ 'GET /state': () => ({ status: 200, body: { health: { notifiers: { desk } } } }) });
-    expect(await settingsHealth()).toEqual({ deliveries: { desk }, repairs: [], tools: [] });
+    expect(await settingsHealth()).toEqual({ deliveries: { desk }, repairs: [], tools: [], toolsChecked: true });
   });
 
   it('keeps only the entries that are deliveries, and the lines that are text', async () => {
     const entries = { phone, odd: 'x', none: null, noFlag: { at: phone.at }, noTime: { ok: false }, badError: { ok: false, at: phone.at, error: 4 } };
     await start({ 'GET /state': () => ({ status: 200, body: healthWith({ notifiers: entries, settings_repairs: [line, 4, null, { x: 1 }] }) }) });
-    expect(await settingsHealth()).toEqual({ deliveries: { phone }, repairs: [line], tools: [] });
+    expect(await settingsHealth()).toEqual({ deliveries: { phone }, repairs: [line], tools: [], toolsChecked: false });
   });
 
   it('carries the tools report, and leaves out an entry that is not a tool (Task 190)', async () => {
@@ -140,6 +140,24 @@ describe('settingsHealth (the Settings page: R117 deliveries, SW-A-01 repairs, o
     const text = { ...tool, install: 'sudo apt install gphoto2' };
     await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [text, { ...tool, name: 'a', install: 4 }, { ...tool, name: 'b', install: null }] }) }) });
     expect((await settingsHealth()).tools).toEqual([text]);
+  });
+
+  it('reads tools_checked: false as a report not made yet; true, or no word of it, as made', async () => {
+    const s = await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [], tools_checked: false }) }) });
+    expect(await settingsHealth()).toMatchObject({ tools: [], toolsChecked: false });
+    await s.close();
+    const made = await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [], tools_checked: true }) }) });
+    expect((await settingsHealth()).toolsChecked).toBe(true);
+    await made.close();
+    await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [], tools_checked: 'no' }) }) });
+    expect((await settingsHealth()).toolsChecked).toBe(true);
+  });
+
+  it('keeps the shipped flag a worker sends, and leaves out a tool whose flag is not the true it sets', async () => {
+    const tool = { name: 'rclone', found: false, neededBy: [{ kind: 'exporter', typeId: 'rclone', enabled: true }] };
+    const shipped = { ...tool, shipped: true };
+    await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [shipped, { ...tool, name: 'a', shipped: false }, { ...tool, name: 'b', shipped: 'yes' }] }) }) });
+    expect((await settingsHealth()).tools).toEqual([shipped]);
   });
 
   it('has nothing to show when the worker is down or answers an error', async () => {

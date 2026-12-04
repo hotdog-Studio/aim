@@ -248,6 +248,8 @@ export interface SettingsPageProps {
   repairs?: readonly string[];
   /** The worker's tools report (`/state` `health.tools`, Task 190), as at page load; none when the worker could not say. */
   tools?: readonly ToolView[];
+  /** Whether that report has been made (`health.tools_checked`): false reads "Checking…" in the Tools section, not an empty list. Default true. */
+  toolsChecked?: boolean;
   /** The container's zone, in which a last delivery's time shows (R78). */
   tz: string;
 }
@@ -277,6 +279,7 @@ export function SettingsPage({
   notifierHealth = NO_DELIVERIES,
   repairs = NO_REPAIRS,
   tools = NO_TOOLS,
+  toolsChecked = true,
   tz,
 }: Readonly<SettingsPageProps>): ReactElement {
   const { plugins, plugin_errors } = initial;
@@ -551,7 +554,7 @@ export function SettingsPage({
         )}
         <AddInstance kind="notifier" plugins={plugins} onAdd={(p) => changeNotifiers([...notifiers, newNotifier(p)])} />
       </SettingsSection>
-      <ToolsSection tools={tools} plugins={plugins} />
+      <ToolsSection tools={tools} toolsChecked={toolsChecked} plugins={plugins} />
       <div id={ACCOUNT_ANCHOR}>
         <AccountSection username={username} envUser={envUser} authDisabled={authDisabled} />
       </div>

@@ -774,6 +774,19 @@ describe('<SettingsPage>', () => {
       cy.get('section#tools li').should('have.length', 1);
     });
 
+    it('reads "Checking…" while the worker has not made its first tools report, and no row says "Not installed"', () => {
+      cy.mount(<SettingsPage initial={withVideo} username="admin" envUser={false} tz="UTC" tools={[]} toolsChecked={false} />);
+      cy.get('section#tools').should('contain.text', 'Checking…').and('not.contain.text', 'Not installed').and('not.contain.text', 'has not reported');
+      cy.get('section#tools li').should('not.exist');
+    });
+
+    it('says a bundled tool that is missing from an installed app came with AIM, and to install AIM again', () => {
+      mountWithTools([{ name: 'rclone', found: false, shipped: true, neededBy: [need('exporter', 'rclone')] }]);
+      cy.get('section#tools li:contains("rclone")')
+        .should('contain.text', 'Missing from this AIM install: it came with AIM, so install AIM again')
+        .and('not.contain.text', 'Not installed');
+    });
+
     it('says the worker has not reported when it sent no tools', () => {
       mountWithTools([]);
       cy.get('section#tools').should('contain.text', 'The worker has not reported its tools yet.');

@@ -38,12 +38,13 @@ const isTool = (v: unknown): v is ToolView =>
   (v['unavailable'] === undefined || v['unavailable'] === true) &&
   (v['bundled'] === undefined || v['bundled'] === true) &&
   (v['fetchable'] === undefined || v['fetchable'] === true) &&
+  (v['shipped'] === undefined || v['shipped'] === true) &&
   (v['install'] === undefined || typeof v['install'] === 'string') &&
   (v['runs'] === undefined || typeof v['runs'] === 'string') &&
   Array.isArray(v['neededBy']) &&
   v['neededBy'].every((need) => isNeed(need));
 
-/** The three things the Settings page reads from the worker's health. */
+/** The things the Settings page reads from the worker's health. */
 export interface SettingsHealth {
   /** The worker's last delivery per notifier (R117); undefined when the worker cannot say. */
   deliveries: HealthView['notifiers'] | undefined;
@@ -51,6 +52,8 @@ export interface SettingsHealth {
   repairs: string[];
   /** The worker's tools report (Task 190); empty when it cannot say or is older than the report. */
   tools: ToolView[];
+  /** Whether the worker has made its first tools report (`health.tools_checked`): false means `tools` is empty because it has not looked yet. True when the worker cannot say. */
+  toolsChecked: boolean;
 }
 
 /**
@@ -62,7 +65,7 @@ export interface SettingsHealth {
 export async function settingsHealth(): Promise<SettingsHealth> {
   const { state, serviceOk } = await dashboardState();
   const health: unknown = isRecord(state) ? state['health'] : undefined;
-  if (!serviceOk || !isRecord(health)) return { deliveries: undefined, repairs: [], tools: [] };
+  if (!serviceOk || !isRecord(health)) return { deliveries: undefined, repairs: [], tools: [], toolsChecked: true };
   const notifiers: unknown = health['notifiers'];
   const repairs: unknown = health['settings_repairs'];
   const tools: unknown = health['tools'];
@@ -72,5 +75,6 @@ export async function settingsHealth(): Promise<SettingsHealth> {
       : undefined,
     repairs: Array.isArray(repairs) ? repairs.filter((line): line is string => typeof line === 'string') : [],
     tools: Array.isArray(tools) ? tools.filter(isTool) : [],
+    toolsChecked: health['tools_checked'] !== false,
   };
 }

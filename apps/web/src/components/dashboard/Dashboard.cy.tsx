@@ -161,6 +161,7 @@ const health: HealthView = {
   notifiers: { phone: { ok: true, at: '2026-10-29T09:58:00.000Z' } },
   settings_repairs: [],
   tools: [],
+  tools_checked: true,
 };
 
 describe('<Dashboard>', () => {
