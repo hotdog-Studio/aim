@@ -91,6 +91,30 @@ describe('writeTags', { timeout: 30_000 }, () => {
     expect(await artistOf(to)).toBe('Fallback Tester');
     expect(await readdir(outDir)).toEqual(['to.jpg']);
   });
+
+  // exiftool says "File '…' does not exist for -tagsFromFile option" on stderr, which exiftool-vendored drops (it holds neither
+  // "error" nor "warning"), and reports no file created, updated or unchanged: without a check the photo goes on without its tags.
+  it('fails, rather than writing nothing, when the source it copies from is not there', async () => {
+    const to = path.join(root, 'to.jpg');
+    await writeFile(to, TINY_JPEG);
+    const gone = path.join(root, 'gone.jpg');
+    await expect(writeTags(to, shareCopyArgs(gone, false))).rejects.toThrow(`exiftool wrote nothing to ${to}`);
+    await expect(writeTags(to, twinSidecarArgs(gone))).rejects.toThrow(gone);
+  });
+
+  it('gives each of 20 writes at once through the temp dir its own source, all of them into % folders', async () => {
+    const jobs = Array.from({ length: 20 }, (_, i) => ({ from: path.join(root, `in%d${i}`, 'src.jpg'), to: path.join(root, `50%work${i}`, 'to.jpg'), artist: `Artist ${i}` }));
+    await Promise.all(
+      jobs.map(async ({ from, to, artist }) => {
+        await jpegWithArtist(from, artist);
+        await mkdir(path.dirname(to));
+        await writeFile(to, TINY_JPEG);
+      }),
+    );
+    await Promise.all(jobs.map(({ from, to }) => writeTags(to, shareCopyArgs(from, false))));
+    expect(await Promise.all(jobs.map(({ to }) => artistOf(to)))).toEqual(jobs.map(({ artist }) => artist));
+    expect((await Promise.all(jobs.map(({ to }) => readdir(path.dirname(to))))).flat()).toEqual(jobs.map(() => 'to.jpg'));
+  });
 });
 
 describe('withFormatSafeOutput', { timeout: 30_000 }, () => {

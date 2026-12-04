@@ -62,12 +62,20 @@ async function withoutPercent<T>(src: string, target: string, run: (safe: string
 /**
  * The worker's exiftool writing `args` to `file`, the way every built-in transform does: a minor error (a tag the format cannot
  * hold) is a warning, a real one throws. A `-TagsFromFile` source whose path holds a `%` is read through a `%`-free alias.
+ *
+ * A write that touched no file throws too. exiftool answers a `-TagsFromFile` source that is not there (gone, or its alias removed)
+ * with "File '…' does not exist for -tagsFromFile option" on stderr and writes nothing; exiftool-vendored drops that line (it says
+ * neither "error" nor "warning") and resolves with no file created, updated or unchanged, so the photo would go on without its tags.
  */
 export async function writeTags(file: string, args: readonly string[]): Promise<void> {
   const at = args.indexOf('-TagsFromFile');
   const src = at < 0 ? undefined : args[at + 1];
   const write = async (list: readonly string[]): Promise<void> => {
-    await getExiftool().write(file, {}, { writeArgs: [...list], ignoreMinorErrors: true });
+    const { created, updated, unchanged } = await getExiftool().write(file, {}, { writeArgs: [...list], ignoreMinorErrors: true });
+    if (created + updated + unchanged === 0) {
+      const hint = src === undefined ? '' : ' (is the file it copies the tags from, ' + src + ', still there?)';
+      throw new Error(`exiftool wrote nothing to ${file}${hint}`);
+    }
   };
   if (src === undefined) return write(args);
   await withoutPercent(src, file, (safe) => write(args.with(at + 1, safe)));
