@@ -1,5 +1,5 @@
 import fs, { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -12,6 +12,7 @@ import {
   hasDirtyShutdown,
   markDirtyShutdown,
   sweepAliasFolders,
+  TEMP_ALIAS_STALE_MS,
   detectWorkDirCase,
   failUnfinished,
   installSignalHandlers,
@@ -441,11 +442,28 @@ describe('sweepAliasFolders (C4-05)', () => {
     await mkdir(path.join(dir, 'thumbs', '7', 'keep'));
     await mkdir(path.join(tmp, 'aim-other'));
     await Promise.all(kept.filter((f) => f.endsWith('.webp') || f.endsWith('.preview')).map((f) => writeFile(f, 'x')));
+    // The temp dir's leftover is a killed worker's: older than any write holds its alias.
+    const longAgo = new Date(Date.now() - TEMP_ALIAS_STALE_MS - 60_000);
+    await utimes(path.join(tmp, '.aim-tags-Old000'), longAgo, longAgo);
     const lines: string[] = [];
     expect(await sweepAliasFolders(dir, (line) => lines.push(line), tmp)).toBe(4);
     expect(stale.some((folder) => existsSync(folder))).toBe(false);
     expect(kept.every((entry) => existsSync(entry))).toBe(true);
     expect(lines).toEqual([]);
+  });
+
+  it("leaves a fresh alias folder in the temp dir: another worker's write that is using it right now (the temp dir is shared)", async () => {
+    const tmp = path.join(dir, 'tmp');
+    const live = path.join(tmp, '.aim-tags-Live01');
+    const stale = path.join(tmp, '.aim-out-Old001');
+    await mkdir(live, { recursive: true });
+    await writeFile(path.join(live, 'src.jpg'), 'x');
+    await mkdir(stale);
+    const longAgo = new Date(Date.now() - TEMP_ALIAS_STALE_MS - 60_000);
+    await utimes(stale, longAgo, longAgo);
+    expect(await sweepAliasFolders(dir, () => undefined, tmp)).toBe(1);
+    expect(existsSync(path.join(live, 'src.jpg'))).toBe(true);
+    expect(existsSync(stale)).toBe(false);
   });
 
   it('is fine without a thumbs dir or a temp dir', async () => {

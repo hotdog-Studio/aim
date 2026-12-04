@@ -170,25 +170,41 @@ export async function detectWorkDirCase(configDir: string, log: (line: string) =
 }
 
 /**
+ * How old an alias folder in the temp dir must be before a start removes it. The temp dir is the account's, not this worker's:
+ * another AIM worker of the same account (another config dir, a test run) may be writing through a fresh one right now, and
+ * removing it makes that write copy no tags. A write holds its alias for one exiftool call, seconds; an hour old is a killed one's.
+ */
+export const TEMP_ALIAS_STALE_MS = 60 * 60 * 1000;
+
+/**
  * Start-up recovery for the `%`-free alias folders of `exiftool-fmt.ts` (`.aim-tags-*`, `.aim-out-*`). Those made in a job's work dir
  * go with `cleanWorkDirs`; the preview extraction of the thumbnailer makes its own beside the thumb (`<configDir>/thumbs/<job>/`), and
- * the fallback is the temp dir, so a killed worker's leftovers are removed from the thumbs dir, its job folders and the temp dir.
+ * the fallback is the temp dir, so a killed worker's leftovers are removed from the thumbs dir, its job folders and the temp dir. Only
+ * this worker writes under its config dir; the temp dir is shared, so there only those older than `TEMP_ALIAS_STALE_MS` go.
  * Returns how many were removed; a folder that cannot be listed or removed is skipped.
  */
 export async function sweepAliasFolders(configDir: string, log: (line: string) => void, tmp: string = os.tmpdir()): Promise<number> {
   const thumbs = path.join(configDir, 'thumbs');
   const inThumbs = await fs.promises.readdir(thumbs, { withFileTypes: true }).catch(() => []);
-  const roots = [thumbs, tmp, ...inThumbs.filter((e) => e.isDirectory()).map((e) => path.join(thumbs, e.name))];
-  const removals = await Promise.all(roots.map((root) => sweepAliasesIn(root, log)));
+  const roots = [thumbs, ...inThumbs.filter((e) => e.isDirectory()).map((e) => path.join(thumbs, e.name))];
+  const removals = await Promise.all([...roots.map((root) => sweepAliasesIn(root, log)), sweepAliasesIn(tmp, log, Date.now() - TEMP_ALIAS_STALE_MS)]);
   return removals.reduce((sum, n) => sum + n, 0);
 }
 
 const isAliasFolder = (name: string): boolean => name.startsWith('.aim-tags-') || name.startsWith('.aim-out-');
 
-/** Removes the alias folders directly under `root`. */
-async function sweepAliasesIn(root: string, log: (line: string) => void): Promise<number> {
+/** Whether the folder at `dir` was last changed before `time` (a folder that cannot be read is left alone). */
+const changedBefore = async (dir: string, time: number): Promise<boolean> => {
+  const stat = await fs.promises.stat(dir).catch(() => undefined);
+  return stat !== undefined && stat.mtimeMs < time;
+};
+
+/** Removes the alias folders directly under `root`; with `olderThan`, only those last changed before it. */
+async function sweepAliasesIn(root: string, log: (line: string) => void, olderThan?: number): Promise<number> {
   const entries = await fs.promises.readdir(root, { withFileTypes: true }).catch(() => []);
-  const stale = entries.filter((e) => e.isDirectory() && isAliasFolder(e.name));
+  const aliases = entries.filter((e) => e.isDirectory() && isAliasFolder(e.name));
+  const old = olderThan === undefined ? aliases.map(() => true) : await Promise.all(aliases.map((e) => changedBefore(path.join(root, e.name), olderThan)));
+  const stale = aliases.filter((_, i) => old[i]);
   const done = await Promise.all(
     stale.map((e) =>
       fs.promises.rm(path.join(root, e.name), { recursive: true, force: true }).then(
