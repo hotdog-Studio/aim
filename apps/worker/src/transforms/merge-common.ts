@@ -1,4 +1,4 @@
-import { access, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { access, mkdir, open, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import type { ExportContext, MediaBracket, MediaFile, Transformer } from '@aim/core/plugins';
@@ -55,13 +55,33 @@ export interface Labels {
 export const firstAlignBoundMs = (megapixels: number, frames: number): number =>
   Math.min(ALIGN_TIMEOUT_MS, Math.max(FIRST_ALIGN_MIN_MS, Math.ceil(FIRST_ALIGN_FACTOR * ALIGN_RATE_MS_PER_MP * megapixels * frames)));
 
-/** The size of the picture at `image` in megapixels, from its header; undefined when sharp cannot read it. The bytes are handed to sharp (as `previews.ts` does): sharp opening a path that holds no picture crashed the test worker now and then on Windows. */
+/** How much of a picture's start is read to learn its size: a header (a JPEG's markers, a PNG's first chunk) is far inside it. */
+export const SIZE_HEADER_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The size of the picture at `image` in megapixels, from its header; undefined when sharp cannot read it in the first `SIZE_HEADER_BYTES` of it (which
+ * already means "the long bound"). Only that start is read, and its bytes are handed to sharp (as `previews.ts` does): a long focus stack of 16-bit
+ * TIFFs is not read whole once more, and sharp opening a path that holds no picture crashed the test worker now and then on Windows.
+ */
 export async function megapixelsOf(image: string): Promise<number | undefined> {
   try {
-    const { width, height } = await sharp(await readFile(image), { failOn: 'none' }).metadata();
+    const { width, height } = await sharp(await readStart(image, SIZE_HEADER_BYTES), { failOn: 'none' }).metadata();
     return width !== undefined && height !== undefined && width > 0 && height > 0 ? (width * height) / 1_000_000 : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** The first `bytes` of the file at `file` (all of it when it is shorter). */
+async function readStart(file: string, bytes: number): Promise<Buffer> {
+  const handle = await open(file, 'r');
+  try {
+    const length = Math.min(bytes, (await handle.stat()).size);
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
   }
 }
 
@@ -311,13 +331,14 @@ async function alignOnce(spec: FuseSpec, run: FuseRun, retry: boolean, timeoutMs
 /** A run's pictures and temporary files, gone: the second run must not be counted with what the first one left. */
 async function clearAligned(scratch: string): Promise<void> {
   const left = (await readdir(scratch)).filter((name) => name.startsWith('aligned-'));
-  await Promise.all(left.map((name) => rm(path.join(scratch, name), { recursive: true, force: true })));
+  // Retried: on Windows a scanner may hold a just-written picture for a moment (EBUSY, EPERM), and the alignment is about to run a second time.
+  await Promise.all(left.map((name) => rm(path.join(scratch, name), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })));
 }
 
 /**
  * The time the first alignment run of `shots` is given, from the size of their pictures (`firstAlignBoundMs`), with the picture size it
  * was scaled by; undefined, so the first run keeps the long bound, when the size of any picture cannot be read. The pictures are read one
- * at a time (each read holds the whole file) and the first one that cannot be read ends the reading: it already decides the long bound.
+ * at a time (each read holds the start of the file) and the first one that cannot be read ends the reading: it already decides the long bound.
  */
 async function firstAlignBound(deps: MergeDeps, shots: readonly Shot[]): Promise<{ ms: number; megapixels: number } | undefined> {
   let megapixels = 0;

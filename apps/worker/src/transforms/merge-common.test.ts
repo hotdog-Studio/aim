@@ -22,6 +22,7 @@ import {
   firstAlignBoundMs,
   incompleteBracket,
   megapixelsOf,
+  SIZE_HEADER_BYTES,
   mergeDeps,
   mergeInto,
   passThrough,
@@ -109,6 +110,18 @@ describe('the time the first alignment run is given', () => {
     expect(await megapixelsOf(png)).toBe(2);
     expect(await megapixelsOf(text)).toBeUndefined();
     expect(await megapixelsOf(path.join(dir, 'missing.jpg'))).toBeUndefined();
+  });
+
+  it('reads only the start of a picture: a size found there is read from a huge file, and one found beyond it is not looked for', async () => {
+    const jpeg = await sharp({ create: { width: 2000, height: 1000, channels: 3, background: '#888888' } }).jpeg().toBuffer();
+    const comment = Buffer.concat([Buffer.from([0xff, 0xfe, 0xff, 0xff]), Buffer.alloc(0xffff - 2, 0x61)]); // a COM segment of 64 KiB
+    const comments = (bytes: number): Buffer => Buffer.concat(Array.from({ length: Math.ceil(bytes / comment.length) }, () => comment));
+    const early = path.join(dir, 'early.jpg');
+    await writeFile(early, Buffer.concat([jpeg.subarray(0, 2), comments(1024 * 1024), jpeg.subarray(2), Buffer.alloc(SIZE_HEADER_BYTES)]));
+    const late = path.join(dir, 'late.jpg');
+    await writeFile(late, Buffer.concat([jpeg.subarray(0, 2), comments(SIZE_HEADER_BYTES + 1), jpeg.subarray(2)]));
+    expect(await megapixelsOf(early)).toBe(2);
+    expect(await megapixelsOf(late)).toBeUndefined();
   });
 });
 
