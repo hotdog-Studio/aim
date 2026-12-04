@@ -25,6 +25,7 @@ import { askProof, newNonce } from './proof.ts';
 import { exemptLoopback } from './proxy-env.ts';
 import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
+import { SHELL_LOG_NAME, createShellLog, nodeShellLogIo } from './shell-log.ts';
 import { newSecret } from './secret.ts';
 import { serverNodePath, startServer } from './server.ts';
 import { atomicWrite, chooseOpener, pathFacts, startSmoke, writeSmokeLine } from './smoke.ts';
@@ -75,7 +76,12 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   const settings = { read: () => readSettings(settingsFile), write: (next: Parameters<typeof writeSettings>[1]) => writeSettings(settingsFile, next) };
   const info = { version: app.getVersion(), platform: plan.platform, importFolderNote: plan.importFolderNote };
   smoke?.recordApp(smokeAppFacts());
-  const log = (error: unknown): void => console.error('aim: something failed and AIM went on:', error);
+  // What the shell did and why also goes to `shell.log` beside the server's log: an installed Windows program writes its standard error nowhere (shell-log.ts).
+  const shellLog = createShellLog(path.join(path.dirname(plan.paths.logFile), SHELL_LOG_NAME), nodeShellLogIo, () => new Date());
+  const log = (error: unknown): void => {
+    console.error('aim: something failed and AIM went on:', error);
+    shellLog.failure('aim: something failed and AIM went on', error);
+  };
   const notifier = createNotifier({
     platform: plan.platform,
     isSupported: () => Notification.isSupported(),
@@ -133,7 +139,10 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
         // The question Quit asks while an import runs (design 6.6), on the same window.
         questionDialog: { showMessageBox: (options) => dialog.showMessageBox(win, options) },
         platform: plan.platform,
-        log: (error) => console.error('aim: a settings or dialog call failed:', error),
+        log: (error) => {
+          console.error('aim: a settings or dialog call failed:', error);
+          shellLog.failure('aim: a settings or dialog call failed', error);
+        },
         handlers,
       });
     },
@@ -164,7 +173,10 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
       proc: procFs,
       lockHeld: locks.lockHeld,
     }),
-    note: (line) => console.error(line),
+    note: (line) => {
+      console.error(line);
+      shellLog.line(line);
+    },
     // The token of this config folder's lock: a start's web is not taken for AIM until its worker has taken the folder (worker-lock.ts).
     lockToken: locks.lockToken,
     openPath: (folder) => electronShell.openPath(folder),
@@ -191,7 +203,10 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
         home: plan.home,
         program: process.execPath,
       },
-      say: (line) => console.info(`aim: ${line}`),
+      say: (line) => {
+        console.info(`aim: ${line}`);
+        shellLog.line(`aim: ${line}`);
+      },
     }),
   });
 
