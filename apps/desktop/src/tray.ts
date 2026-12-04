@@ -4,8 +4,7 @@
 // The menu is built again from `view()` whenever the shell says something it shows has changed (`refresh`), because a native menu is a
 // snapshot: the status line and the two check marks are what `view()` said at the last refresh. Every click is guarded: a failing action is
 // logged and never thrown into Electron's event loop.
-import { pathOf } from './paths.ts';
-import type { DesktopPlatform } from './paths.ts';
+import path from 'node:path';
 import type { Notice } from './notify.ts';
 import { TRAY_LOG_FOLDER, TRAY_OPEN, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_QUIT, TRAY_START_AT_SIGN_IN, TRAY_TOOLTIP } from './texts.ts';
 
@@ -62,7 +61,6 @@ export interface IconImage {
 }
 
 export interface TrayDeps<Image extends IconImage, Menu> {
-  platform: DesktopPlatform;
   /** The folder of the icon files (`BootPlan.iconsDir`). */
   iconsDir: string;
   /** Electron's `nativeImage.createFromPath`. */
@@ -87,12 +85,12 @@ export interface TrayHandle {
 }
 
 /**
- * The icon file the tray uses: Windows' `.ico`, Linux's `.png`, in `iconsDir` (`resources/icons`, or `build/icons` in an unpackaged run); with
- * `unread`, the picture beside it that has the dot (`icon-unread.ico`, `icon-unread.png`).
+ * The icon file the tray uses, `icon.ico` in `iconsDir` (`resources/icons`, or `build/icons` in an unpackaged run); with
+ * `unread`, the picture beside it that has the dot (`icon-unread.ico`).
  */
-export function trayIconFile(platform: DesktopPlatform, iconsDir: string, unread = false): string {
+export function trayIconFile(iconsDir: string, unread = false): string {
   const name = unread ? 'icon-unread' : 'icon';
-  return pathOf(platform).join(iconsDir, `${name}.${platform === 'win32' ? 'ico' : 'png'}`);
+  return path.win32.join(iconsDir, `${name}.ico`);
 }
 
 /** A menu label that is shown as text: Electron's menus read `&` as a mark for a shortcut key, and `&&` is the character itself. */
@@ -103,7 +101,7 @@ const asLabel = (text: string): string => text.replaceAll('&', '&&');
  * tray, and the window's close behaves as it does without one.
  */
 export function createTray<Image extends IconImage, Menu>(deps: TrayDeps<Image, Menu>): TrayHandle {
-  const file = trayIconFile(deps.platform, deps.iconsDir);
+  const file = trayIconFile(deps.iconsDir);
   const image = deps.loadIcon(file);
   if (image.isEmpty()) throw new Error(`The tray icon could not be loaded from ${file}`);
   const tray = deps.makeTray(image);
@@ -149,7 +147,7 @@ export function createTray<Image extends IconImage, Menu>(deps: TrayDeps<Image, 
 
   function unreadPicture(): Image | null {
     if (unreadImage !== undefined) return unreadImage;
-    const file = trayIconFile(deps.platform, deps.iconsDir, true);
+    const file = trayIconFile(deps.iconsDir, true);
     try {
       const loaded = deps.loadIcon(file);
       if (loaded.isEmpty()) throw new Error(`The tray's unread icon could not be loaded from ${file}`);
@@ -186,15 +184,12 @@ export function createTray<Image extends IconImage, Menu>(deps: TrayDeps<Image, 
   }
 
   tray.setToolTip(TRAY_TOOLTIP);
-  // Only Windows reports a click on the icon itself; on Linux the icon has the menu and nothing else.
-  if (deps.platform === 'win32') {
-    tray.on('click', () => guarded(deps.actions.open));
-    tray.on('balloon-click', () => {
-      const act = balloonClick;
-      balloonClick = undefined;
-      if (act !== undefined) guarded(act);
-    });
-  }
+  tray.on('click', () => guarded(deps.actions.open));
+  tray.on('balloon-click', () => {
+    const act = balloonClick;
+    balloonClick = undefined;
+    if (act !== undefined) guarded(act);
+  });
   refresh();
 
   return {

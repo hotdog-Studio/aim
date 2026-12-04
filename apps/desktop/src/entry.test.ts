@@ -86,15 +86,10 @@ describe('a normal launch', () => {
     expect(t.deps.waitForQuit).not.toHaveBeenCalled();
   });
 
-  it('on Linux Electron\'s own folder stays: nothing is made, nothing is set, the shell runs', () => {
-    const t = setup({ input: { ...WIN, platform: 'linux', env: { HOME: '/home/anna' }, known: { pictures: '/home/anna/Pictures', home: '/home/anna' }, moduleDir: '/opt/AIM/dist', resourcesPath: '/opt/AIM/resources', appPath: '/opt/AIM/app', argv: ['/opt/AIM/aim'] } });
-    enter(t.deps);
-    expect(t.events).toEqual(['runShell']);
-  });
-
   it.each([
-    ['a plan that cannot be made (an unsupported system)', { ...WIN, platform: 'darwin' }, 'AIM\'s desktop app runs on Windows and Linux, not on darwin.'],
-    ['no home folder', { ...WIN, platform: 'linux', env: {}, known: { pictures: '', home: '' }, argv: ['/opt/AIM/aim'] }, 'home folder'],
+    ['a plan that cannot be made (an unsupported system)', { ...WIN, platform: 'darwin' }, 'the AIM desktop app runs on Windows only; on Linux, run the server image (docker)'],
+    ['a Linux start (the shell started on Linux refuses at once)', { ...WIN, platform: 'linux' }, 'the AIM desktop app runs on Windows only; on Linux, run the server image (docker)'],
+    ['no home folder', { ...WIN, env: {}, known: { pictures: '', home: '' } }, 'home folder'],
   ])('%s: a message box says why, and the app exits with 1; the shell never runs', (_name, input, text) => {
     const t = setup({ input });
     enter(t.deps);
@@ -198,7 +193,7 @@ describe('AIM.exe --quit: nothing is ever shown, and the process always ends wit
   });
 
   it('a plan that cannot be made (no home folder, an unsupported system) is exit 1 with no message box', () => {
-    for (const input of [{ ...WIN, platform: 'linux', env: {}, known: { pictures: '', home: '' }, argv: ['/opt/AIM/aim', '--quit'] }, { ...WIN, platform: 'darwin', argv: ['/Applications/AIM', '--quit'] }]) {
+    for (const input of [{ ...WIN, env: {}, known: { pictures: '', home: '' }, argv: ['AIM.exe', '--quit'] }, { ...WIN, platform: 'darwin', argv: ['/Applications/AIM', '--quit'] }, { ...WIN, platform: 'linux', argv: ['/opt/AIM/aim', '--quit'] }]) {
       const t = setup({ input });
       enter(t.deps);
       expect(t.events).toEqual(['exit:1']);
@@ -228,13 +223,6 @@ describe('where the system cannot name the Pictures folder (the launch goes on a
     expect(t.deps.showError).not.toHaveBeenCalled();
     const plan = noPictures(WIN)();
     expect(plan.ok && plan.paths.importRoot).toBe(String.raw`${WIN_HOME}\Pictures\AIM`);
-  });
-
-  it('the same on Linux: the shell runs', () => {
-    const linux: BootInput = { ...WIN, platform: 'linux', env: { HOME: '/home/anna' }, known: { pictures: '/home/anna/Pictures', home: '/home/anna' }, moduleDir: '/opt/AIM/dist', resourcesPath: '/opt/AIM/resources', appPath: '/opt/AIM/app', argv: ['/opt/AIM/aim'] };
-    const t = setup({ input: linux, plan: noPictures(linux) });
-    enter(t.deps);
-    expect(t.events).toEqual(['runShell']);
   });
 
   it('a --quit launch reaches its wait, answers 0 with nothing running, and shows nothing', async () => {
@@ -311,7 +299,7 @@ describe('smoke mode: a launch that cannot go on says why, once, before it ends'
     expect(throwing.events).toEqual(['smoke:quit:no folder', 'exit:1']);
     const mac = setup({ input: { ...WIN, platform: 'darwin' }, smoke: true });
     enter(mac.deps);
-    expect(mac.events[0]).toBe("smoke:run:AIM's desktop app runs on Windows and Linux, not on darwin.");
+    expect(mac.events[0]).toBe('smoke:run:the AIM desktop app runs on Windows only; on Linux, run the server image (docker)');
   });
 
   it('a smoke line that cannot be written never stops the box or the exit', () => {

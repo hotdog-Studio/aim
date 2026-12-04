@@ -468,14 +468,13 @@ describe('Open AIM, Other devices… and Open the log folder (design 6.6)', () =
     expect(h.window.loadApp.mock.calls).toHaveLength(loads);
   });
 
-  it.each(['win32', 'linux'] as const)('%s: Open the log folder opens the folder of the log file, and only that folder, with the file manager', async (platform) => {
-    const h = await running({ tray: true, platform });
+  it('Open the log folder opens the folder of the log file, and only that folder, with the file manager', async () => {
+    const h = await running({ tray: true });
     await h.trayActions().openLogFolder();
     const logFile = h.deps.paths.logFile;
-    const separator = platform === 'win32' ? '\\' : '/';
-    const folder = logFile.slice(0, logFile.lastIndexOf(separator));
+    const folder = logFile.slice(0, logFile.lastIndexOf('\\'));
     expect(h.openPath).toHaveBeenCalledExactlyOnceWith(folder);
-    expect(folder.endsWith(`${separator}logs`)).toBe(true);
+    expect(folder.endsWith('\\logs')).toBe(true);
   });
 
   it('logs the text the file manager answers when it could not open the folder', async () => {

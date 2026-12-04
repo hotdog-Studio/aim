@@ -15,50 +15,42 @@ function fakeDialog(answer: { canceled: boolean; filePaths: string[] }) {
 }
 
 describe('isLocalAbsolutePath', () => {
-  it('on Windows takes a drive letter and a separator, either slash, and nothing else', () => {
-    for (const path of [String.raw`C:\Users\José Müller\Pictures`, 'D:/Photos', String.raw`z:\x`, String.raw`C:\\`]) expect(isLocalAbsolutePath('win32', path), path).toBe(true);
+  it('takes a drive letter and a separator, either slash, and nothing else', () => {
+    for (const path of [String.raw`C:\Users\José Müller\Pictures`, 'D:/Photos', String.raw`z:\x`, String.raw`C:\\`]) expect(isLocalAbsolutePath(path), path).toBe(true);
     const refused = [
       String.raw`\\attacker\share\x`, '//attacker/share/x', String.raw`\\?\C:\x`, String.raw`\\.\pipe\x`, String.raw`\\?\UNC\host\share`,
       'C:', 'C:photos', String.raw`\Users\me`, '/home/me', 'photos', String.raw`relative\path`, 'rest:https://host:8000/repo', 's3:bucket/x', 'file:///C:/x', 'smb://host/share', '~', '',
     ];
-    for (const path of refused) expect(isLocalAbsolutePath('win32', path), path).toBe(false);
-  });
-
-  it('on Linux takes a path that starts with exactly one slash, and nothing else', () => {
-    for (const path of ['/', '/home/me/Pictures', '/mnt/my card', '/a//b']) expect(isLocalAbsolutePath('linux', path), path).toBe(true);
-    const refused = ['//attacker/share', '///x', String.raw`\\attacker\share`, String.raw`C:\Photos`, 'C:/Photos', 'photos', './x', '../x', '~/x', 'rest:https://host/', 'smb://host/share', 'file:///etc', ''];
-    for (const path of refused) expect(isLocalAbsolutePath('linux', path), path).toBe(false);
+    for (const path of refused) expect(isLocalAbsolutePath(path), path).toBe(false);
   });
 });
 
 describe('parseFolderRequest', () => {
   it('takes an object with a starting folder, or with none', () => {
-    expect(parseFolderRequest({ defaultPath: String.raw`C:\Users\José Müller\Pictures` }, 'win32')).toEqual({ defaultPath: String.raw`C:\Users\José Müller\Pictures` });
-    expect(parseFolderRequest({}, 'win32')).toEqual({});
-    expect(parseFolderRequest({ defaultPath: undefined }, 'linux')).toEqual({});
-    expect(parseFolderRequest(Object.assign(Object.create(null) as object, { defaultPath: '/photos' }), 'linux')).toEqual({ defaultPath: '/photos' });
+    expect(parseFolderRequest({ defaultPath: String.raw`C:\Users\José Müller\Pictures` })).toEqual({ defaultPath: String.raw`C:\Users\José Müller\Pictures` });
+    expect(parseFolderRequest({})).toEqual({});
+    expect(parseFolderRequest({ defaultPath: undefined })).toEqual({});
+    expect(parseFolderRequest(Object.assign(Object.create(null) as object, { defaultPath: String.raw`D:\photos` }))).toEqual({ defaultPath: String.raw`D:\photos` });
   });
 
   it('takes a starting folder that does not exist: it is only a hint', () => {
-    expect(parseFolderRequest({ defaultPath: '/no/such/folder' }, 'linux')).toEqual({ defaultPath: '/no/such/folder' });
-    expect(parseFolderRequest({ defaultPath: String.raw`Z:\no\such\folder` }, 'win32')).toEqual({ defaultPath: String.raw`Z:\no\such\folder` });
+    expect(parseFolderRequest({ defaultPath: String.raw`Z:\no\such\folder` })).toEqual({ defaultPath: String.raw`Z:\no\such\folder` });
   });
 
-  it('drops, and does not refuse, a hint that is not a plain local absolute path of the system: a network path, a device path, a URL, a relative path', () => {
+  it('drops, and does not refuse, a hint that is not a plain local absolute path: a network path, a device path, a URL, a relative path', () => {
     const win = [String.raw`\\attacker\share`, '//attacker/share', String.raw`\\?\C:\x`, 'rest:https://host:8000/repo', 's3:s3.example.com/bucket', String.raw`relative\path`, '~', '/home/me'];
-    for (const hint of win) expect(parseFolderRequest({ defaultPath: hint }, 'win32'), hint).toEqual({});
-    for (const hint of ['//attacker/share', String.raw`C:\x`, 'rest:https://host/', 'smb://host/share', 'relative/path', '~']) expect(parseFolderRequest({ defaultPath: hint }, 'linux'), hint).toEqual({});
-    expect(parseFileRequest({ kind: 'lut', defaultPath: String.raw`\\attacker\share\a.cube` }, 'win32')).toEqual({ kind: 'lut' });
+    for (const hint of win) expect(parseFolderRequest({ defaultPath: hint }), hint).toEqual({});
+    expect(parseFileRequest({ kind: 'lut', defaultPath: String.raw`\\attacker\share\a.cube` })).toEqual({ kind: 'lut' });
   });
 
   it('keeps an empty hint out: it means no starting folder', () => {
-    expect(parseFolderRequest({ defaultPath: '' }, 'win32')).toEqual({});
+    expect(parseFolderRequest({ defaultPath: '' })).toEqual({});
   });
 
   it('takes the longest hint and refuses one character more (a malformed call, not a dropped hint)', () => {
-    const longest = `/${'a'.repeat(MAX_START_LENGTH - 1)}`;
-    expect(parseFolderRequest({ defaultPath: longest }, 'linux')).toEqual({ defaultPath: longest });
-    expect(parseFolderRequest({ defaultPath: `${longest}a` }, 'linux')).toBeUndefined();
+    const longest = `D:\\${'a'.repeat(MAX_START_LENGTH - 3)}`;
+    expect(parseFolderRequest({ defaultPath: longest })).toEqual({ defaultPath: longest });
+    expect(parseFolderRequest({ defaultPath: `${longest}a` })).toBeUndefined();
   });
 
   it.each([
@@ -77,15 +69,15 @@ describe('parseFolderRequest', () => {
     ['a kind (folders have none)', { kind: 'lut' }],
     ['an own __proto__ key', JSON.parse('{"__proto__": {"defaultPath": "x"}}') as unknown],
   ])('refuses %s', (_name, payload) => {
-    expect(parseFolderRequest(payload, 'win32')).toBeUndefined();
+    expect(parseFolderRequest(payload)).toBeUndefined();
   });
 });
 
 describe('parseFileRequest', () => {
   it('takes a known kind, with a starting folder or without', () => {
-    expect(parseFileRequest({ kind: 'lut' }, 'linux')).toEqual({ kind: 'lut' });
-    expect(parseFileRequest({ kind: 'lut', defaultPath: '/luts/film.cube' }, 'linux')).toEqual({ kind: 'lut', defaultPath: '/luts/film.cube' });
-    expect(parseFileRequest({ kind: 'lut', defaultPath: '' }, 'linux')).toEqual({ kind: 'lut' });
+    expect(parseFileRequest({ kind: 'lut' })).toEqual({ kind: 'lut' });
+    expect(parseFileRequest({ kind: 'lut', defaultPath: String.raw`D:\luts\film.cube` })).toEqual({ kind: 'lut', defaultPath: String.raw`D:\luts\film.cube` });
+    expect(parseFileRequest({ kind: 'lut', defaultPath: '' })).toEqual({ kind: 'lut' });
   });
 
   it('has exactly one kind in the fixed list: LUT files', () => {
@@ -109,7 +101,7 @@ describe('parseFileRequest', () => {
     ['a string', 'lut'],
     ['an array', ['lut']],
   ])('refuses %s', (_name, payload) => {
-    expect(parseFileRequest(payload, 'win32')).toBeUndefined();
+    expect(parseFileRequest(payload)).toBeUndefined();
   });
 });
 

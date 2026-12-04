@@ -8,7 +8,6 @@ import { NO_PAGE_CALLS, parseActivity, parseNotice, parseUnread } from './page-c
 import type { PageCalls } from './page-calls.ts';
 import { parseFileRequest, parseFolderRequest, pickFile, pickFolder } from './pickers.ts';
 import type { PickerDialog } from './pickers.ts';
-import type { DesktopPlatform } from './paths.ts';
 import type { DesktopSettings } from './settings.ts';
 import { OTHER_DEVICES_FAILED } from './texts.ts';
 
@@ -104,7 +103,6 @@ export interface HandlerParts {
   rule: CallerRule;
   settings: SettingsAccess;
   dialog: PickerDialog;
-  platform: DesktopPlatform;
   /** Where a failure the page is not told about goes. Default: nowhere. */
   log?: (error: unknown) => void;
   /** The four calls that tell the shell what is going on. Default: a shell that has none. */
@@ -116,7 +114,7 @@ export interface HandlerParts {
 /**
  * The handlers of the bridge's calls. A call from anyone but `rule` allows is refused before its payload is read. A change is the settings' own `update`, which reads, merges and writes one change at a time. A picker opens the
  * system's dialog (`dialog`, on the app's window) for a payload `pickers.ts` accepts, one dialog at a time: a call while one is open
- * is refused, so a page cannot stack dialogs (the flag belongs to `dialog`, not to this call, so handlers made again for the same window still see it). A starting folder that is not a plain local absolute path of `platform` is dropped (`pickers.ts`). The pickers do not go through the settings.
+ * is refused, so a page cannot stack dialogs (the flag belongs to `dialog`, not to this call, so handlers made again for the same window still see it). A starting folder that is not a plain local absolute path is dropped (`pickers.ts`). The pickers do not go through the settings.
  *
  * The four calls that tell the shell what is going on (`calls`, design 6.6) are checked the same way and then do not answer: a refused or malformed
  * call is dropped (the page is told nothing, so it learns nothing either), and a shell that fails in one is logged.
@@ -125,7 +123,7 @@ export interface HandlerParts {
  * any other failure is logged and answered with a fixed one. `rule.distrusted` makes every handler refuse, the four fire-and-forget calls by dropping.
  */
 export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler> {
-  const { rule, settings, dialog, platform, log = () => undefined, calls = NO_PAGE_CALLS, otherDevices = NO_OTHER_DEVICES } = parts;
+  const { rule, settings, dialog, log = () => undefined, calls = NO_PAGE_CALLS, otherDevices = NO_OTHER_DEVICES } = parts;
   const slot = slotOf(dialog);
   /** Runs one of the four calls for a trusted caller and a payload that passed; whatever it does wrong is logged, and the page is told nothing. */
   const tell = (event: InvokeEventLike, act: () => void): Promise<undefined> => {
@@ -184,13 +182,13 @@ export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler
     },
     [CHANNELS.pickFolder]: async (event, payload) => {
       if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
-      const request = parseFolderRequest(payload, platform);
+      const request = parseFolderRequest(payload);
       if (request === undefined) throw new Error(REFUSED);
       return await exclusively(() => pickFolder(dialog, request));
     },
     [CHANNELS.pickFile]: async (event, payload) => {
       if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
-      const request = parseFileRequest(payload, platform);
+      const request = parseFileRequest(payload);
       if (request === undefined) throw new Error(REFUSED);
       return await exclusively(() => pickFile(dialog, request));
     },

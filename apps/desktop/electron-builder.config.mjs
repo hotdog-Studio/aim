@@ -1,17 +1,15 @@
 // The packager's configuration for the desktop app (design 6.10, Task 221): electron-builder 26.18.1, pinned. `corepack pnpm build:desktop` (scripts/build-desktop.mjs)
 // passes this file to it as `--config`; scripts/desktop-config.test.mjs pins every value below and checks the whole object against the packager's own schema.
 //
-// What it makes, in `dist/desktop/`: for Windows x64 the unpacked app, a per-user installer and a zip of the same folder; for Linux (x64 and arm64) the unpacked app alone (the .deb is gone; the Linux desktop app will ship as an AppImage):
+// What it makes, in `dist/desktop/`: for Windows x64 (the desktop app is Windows-only, D144) the unpacked app, a per-user installer and a zip of the same folder:
 //   dist/desktop/win-unpacked/           AIM.exe, resources/app.asar (the shell: dist/main.cjs, dist/preload.cjs, static/) and resources/aim/ (the server folder)
 //   dist/desktop/AIM-<version>-win-x64-setup.exe, dist/desktop/AIM-<version>-win-x64.zip
-//   dist/desktop/linux-unpacked/         (arm64: linux-arm64-unpacked) aim, chrome-sandbox, resources/app.asar and resources/aim/ (the server folder)
-// The packager takes the platform and the architecture from its command line (scripts/build-desktop.mjs): the `win` block is read for `--win`, the `linux` block for `--linux`.
+// The packager takes the platform and the architecture from its command line (scripts/build-desktop.mjs): the `win` block is read for `--win`.
 //
-// Everything that needs a program from the internet is named in the report of Task 221; the settings that keep it short are the icons (an .ico for
-// Windows, a folder of PNG files by size for Linux, so that the packager runs no icon tool) and the unsigned Windows build below.
+// Everything that needs a program from the internet is named in the report of Task 221; the settings that keep it short are the icon (an .ico, so that the packager
+// runs no icon tool) and the unsigned Windows build below.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { LINUX_ICON_FOLDER } from './linux-icons.mjs';
 import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName } from './packager-pins.mjs';
 
 const APP = import.meta.dirname;
@@ -19,7 +17,7 @@ const ROOT = path.join(APP, '..', '..');
 
 /** The application id: the GitHub organisation's own name (hyphenated), the project and the product. Windows keys the install, the uninstall entry and the shortcuts on it. */
 export const APP_ID = 'io.github.hotdog-studio.aim';
-/** The product's name: the program is `AIM.exe`, the install folder `AIM`, the Start menu entry `AIM`; on Linux it names Electron's own data folder. */
+/** The product's name: the program is `AIM.exe`, the install folder `AIM`, the Start menu entry `AIM`. */
 export const PRODUCT_NAME = 'AIM';
 /** The publisher: a person (the exe's company name and the uninstall entry's publisher come from the app's package.json `author`), no company. */
 export const PUBLISHER = 'Thomas Southcott';
@@ -29,15 +27,6 @@ export { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName };
 /** Electron's zip for Windows x64, and its SHA-256 in ELECTRON_CHECKSUMS. */
 export const ELECTRON_ZIP = electronZipName('win32', 'x64');
 
-// The Linux app's facts (design 6.10): exported so that what reads a built app back compares with these and not with a second copy.
-/** The program's name on Linux: set explicitly, so that it never depends on how the packager turns the package's name into one. */
-export const LINUX_EXECUTABLE = 'aim';
-/** The menu entry's file would be `aim.desktop`. No target makes a menu entry today (the `dir` target writes no desktop file; the entry, its categories and its icons are kept for the AppImage). The packaged package.json's `desktopName` is the same name, and that alone acts now: it is what Electron names the app's windows and notifications by (its default would be `AIM.desktop`, from the product name). */
-export const DESKTOP_NAME = `${LINUX_EXECUTABLE}.desktop`;
-/** The menu entry's categories: Graphics, and Photography within it (the packager adds the last semicolon). No target makes the entry today; kept for the AppImage. */
-export const DESKTOP_CATEGORIES = 'Graphics;Photography';
-/** The folder of PNG files by size the packager takes as the package's icons (`<size>x<size>.png`, scripts/app-icons.mjs renders it), below the build resources folder. */
-export { LINUX_ICON_FOLDER };
 /** The server folder's place inside `resources/`: `<resources>/aim` is where the shell looks (design 6.1). */
 export const SERVER_FOLDER = 'aim';
 /** Where the build puts the server folder before the packager copies it into the app (scripts/build-desktop.mjs makes it with `build:app --with-node`). */
@@ -52,7 +41,7 @@ export const OUTPUT_DIR = path.join(ROOT, 'dist', 'desktop');
  * - `enableNodeCliInspectArguments: false`: `--inspect` and its kin are ignored, and SIGUSR1 starts no inspector.
  * - `onlyLoadAppFromAsar: true`: the app code is `resources/app.asar` and nothing else (no loose `resources/app` folder takes its place).
  * - `enableEmbeddedAsarIntegrityValidation: true`: the archive's header hash, which the packager writes into the program, is checked when the archive loads (Electron 30 and later).
- * One set for every platform. Whether the Linux app starts with all five is shown by the app smoke (Task 232), not here.
+ * Whether the app starts with all five is shown by the app smoke (Task 232), not here.
  * The server folder is outside the archive and is not covered: it is plain files, started by AIM's own Node as a child process, never by Electron.
  */
 export const FUSES = {
@@ -75,10 +64,9 @@ export function releaseVersion(root = ROOT) {
 
 /**
  * The configuration for `version`. `serverDir` is the server folder to copy into `resources/aim/`, `outputDir` where the packager writes. Both default to the
- * build's own folders; a test hands others. `target` is `win` (the default export of this file: what the Windows packager reads) or `linux` (the default export of
- * electron-builder.linux.config.mjs): the two differ in the packaged package.json's metadata alone, which the Windows installer would otherwise show (below).
+ * build's own folders; a test hands others.
  */
-export function createConfig({ version = releaseVersion(), serverDir = SERVER_BUILD_DIR, outputDir = OUTPUT_DIR, target = 'win' } = {}) {
+export function createConfig({ version = releaseVersion(), serverDir = SERVER_BUILD_DIR, outputDir = OUTPUT_DIR } = {}) {
   return {
     appId: APP_ID,
     productName: PRODUCT_NAME,
@@ -90,9 +78,7 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     // The app's own version is the release's: the file names, `app.getVersion()` and the exe's version info all take it from here (package.json keeps the sprint's 1.N.0).
     // The name is the packaged package.json's only: a one-click per-user installer takes its install folder from the package's NAME, not the product name (`getWindowsInstallationDirName`
     // in the packager's targets/targetUtil.js, used for NSIS's APP_FILENAME), and the workspace's `@aim/desktop` would make `%LOCALAPPDATA%\Programs\@aimdesktop`. The workspace package keeps its name.
-    // The Linux app needs one more fact in the packaged package.json: Electron names the app's windows and notifications by `desktopName`, which must be the menu entry's file name. Only the Linux
-    // configuration has it, so the Windows metadata stays what it always was.
-    extraMetadata: { name: PRODUCT_NAME, version, ...(target === 'linux' ? { desktopName: DESKTOP_NAME } : {}) },
+    extraMetadata: { name: PRODUCT_NAME, version },
     directories: { output: outputDir, buildResources: 'build' },
     // The shell's two bundles and its two static pages, and package.json (the packager adds it). The shell has no runtime dependency (design 6.1): nothing of node_modules goes in.
     files: ['dist/**/*', 'static/**/*'],
@@ -121,7 +107,7 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       ],
       // A 256 pixel .ico, rendered by scripts/app-icons.mjs: given as an .ico the packager converts nothing, so it fetches no icon tool.
       icon: 'icons/icon.ico',
-      // The two .ico files of the program's own window and tray: Windows only (the Linux package carries none).
+      // The two .ico files of the program's own window and tray.
       extraResources: [
         { from: path.join(APP, 'build', 'icons', 'icon.ico'), to: 'icons/icon.ico' },
         { from: path.join(APP, 'build', 'icons', 'icon-unread.ico'), to: 'icons/icon-unread.ico' },
@@ -152,19 +138,6 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       include: 'installer.nsh',
       // `warningsAsErrors` is left at the packager's default (true), on purpose: it shows no compiler output unless DEBUG is set, so a warning in a script nobody has compiled would pass unseen
       // if this were off; on, the first build stops with the compiler's own message.
-    },
-    // The Linux app: the unpacked folder alone, for the architecture the command line names (`--x64` or `--arm64`), until the AppImage (Sprint 20): the `dir` target says so, where the packager's
-    // own default for Linux would be an AppImage. There is no package block.
-    linux: {
-      target: [{ target: 'dir' }],
-      executableName: LINUX_EXECUTABLE,
-      // A folder of PNG files named by size, which the packager installs into the icon theme as they are: given a single picture it would run an icon tool, which it downloads.
-      icon: LINUX_ICON_FOLDER,
-      category: DESKTOP_CATEGORIES,
-      // No target makes a menu entry today (the `dir` target writes no `aim.desktop`), so the category, the icons and `syncDesktopName` are kept for the AppImage. `desktopName` of the packaged
-      // package.json (extraMetadata above) acts already: Electron names the app's windows and notifications by it. What a real desktop does with it (grouping the windows under the entry's icon,
-      // showing a notification's source) is not shown by anything here.
-      syncDesktopName: true,
     },
   };
 }

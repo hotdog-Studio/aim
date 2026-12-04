@@ -36,11 +36,6 @@ describe('the judge both systems share', () => {
     }
   });
 
-  it('a holder that is not in the shell\'s own namespace is not own', () => {
-    expect(make().isOwn({ ...OWN, sameNamespace: false })).toBe(false);
-    expect(make().isOwn({ ...OWN, sameNamespace: true })).toBe(true);
-  });
-
   it('an orphan has no parent, or a parent that is not the server, or the server that began after it; a parent that cannot be read is not an orphan\'s', () => {
     const judge = make();
     expect(judge.isOrphan({ ...OWN, parent: { path: 'bash', started: '1' } })).toBe(true);
@@ -48,12 +43,6 @@ describe('the judge both systems share', () => {
     expect(judge.isOrphan({ ...OWN, parent: { path: 'server', started: '11' } })).toBe(true);
     expect(judge.isOrphan({ ...OWN, parent: { path: 'server' } })).toBe(false);
     expect(judge.isOrphan({ ...OWN, parent: {} })).toBe(false);
-  });
-
-  it('a parent may be recognised by its own rule (a replaced copy of the server is still the server)', () => {
-    const judge = make({ isServerParent: (program) => program === 'server' || program === 'server (replaced)' });
-    expect(judge.isOrphan({ ...OWN, parent: { path: 'server (replaced)', started: '5' } })).toBe(false);
-    expect(make().isOrphan({ ...OWN, parent: { path: 'server (replaced)', started: '5' } })).toBe(true);
   });
 
   it('names the holders that are programs of the install', () => {

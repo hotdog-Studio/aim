@@ -4,9 +4,9 @@
 //
 // It holds the two things only the tray shows: the text the page last said AIM is doing, and whether something is unread. The state itself is the
 // life cycle's, read through `state`.
+import path from 'node:path';
 import { attempt } from './attempt.ts';
-import { pathOf } from './paths.ts';
-import type { DesktopPaths, DesktopPlatform } from './paths.ts';
+import type { DesktopPaths } from './paths.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { ShellDeps, ShellState } from './shell-types.ts';
@@ -33,7 +33,6 @@ export function activityText(text: unknown): string {
 export type ShellTrayActions = Pick<TrayActions, 'open' | 'otherDevices' | 'quit'>;
 
 export interface TraySideDeps {
-  platform: DesktopPlatform;
   paths: DesktopPaths;
   state: () => ShellState;
   /** The heading the failed page has, which is also the status line in `failed`. */
@@ -110,7 +109,7 @@ export function createTraySide(deps: TraySideDeps): TraySide {
   }
 
   async function openLogFolder(): Promise<void> {
-    const failed = await deps.openPath(pathOf(deps.platform).dirname(deps.paths.logFile));
+    const failed = await deps.openPath(path.win32.dirname(deps.paths.logFile));
     if (failed !== '') deps.log(new Error(failed));
   }
 

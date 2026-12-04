@@ -21,7 +21,6 @@ function world(over: Partial<TraySideDeps> = {}) {
   const handle: TrayHandle = { refresh: vi.fn(), balloon: vi.fn(), remove: vi.fn() };
   const openPath = vi.fn<(folder: string) => Promise<string>>(() => Promise.resolve(''));
   const side = createTraySide({
-    platform: 'win32',
     paths: PATHS,
     state: () => state,
     failedHeading: () => 'AIM could not start',

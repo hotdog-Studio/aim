@@ -1,17 +1,21 @@
 // What the shell works out before Electron is ready (design 6.3, ruling on where things live): its folders, where the window keeps its own
 // storage, where the server folder is, and the import folder's note. Plain logic: the platform, the environment and what Electron knows come
-// in as parameters, so both systems' answers are tested on one machine, and nothing here loads Electron.
-import { NO_HOME_MESSAGE, desktopPaths, isUnderOneDrive, pathOf } from './paths.ts';
+// in as parameters, so the answers are tested on any machine, and nothing here loads Electron.
+import path from 'node:path';
+import { NO_HOME_MESSAGE, desktopPaths, isUnderOneDrive } from './paths.ts';
 import type { DesktopPaths, DesktopPlatform, KnownFolders } from './paths.ts';
 import { isQuitRequest } from './quit-request.ts';
 import { effectiveLogFile, overrideProblem, withoutBadOverrides } from './server.ts';
 import { IMPORT_FOLDER_NOTE } from './texts.ts';
 
-/** The folder inside the data folder that holds the window's own storage (Electron's user data) on Windows, beside `config`, the logs and the settings file. */
+/** The sentence for a start on any system but Windows: the desktop app is Windows-only (D144), and the same words end the worker's own start. */
+export const WINDOWS_ONLY_MESSAGE = 'the AIM desktop app runs on Windows only; on Linux, run the server image (docker)';
+
+/** The folder inside the data folder that holds the window's own storage (Electron's user data), beside `config`, the logs and the settings file. */
 export const WINDOW_STORAGE_FOLDER = 'window';
 
 export interface BootInput {
-  /** Node's `process.platform`. Only `win32` and `linux` have an app (D101: no Mac). */
+  /** Node's `process.platform`. Only `win32` has an app (D144). */
   platform: string;
   env: NodeJS.ProcessEnv;
   /** Electron's `app.getPath('pictures')` and `'home'`, read by `readKnownFolders`: a Pictures folder the system cannot name is `''`. */
@@ -37,8 +41,8 @@ export type BootPlan =
       mode: LaunchMode;
       platform: DesktopPlatform;
       paths: DesktopPaths;
-      /** The folders Electron is told before it is ready (`app.setPath`): the window's storage on Windows (`userData`), none on Linux, where Electron's own default stays. */
-      electronPaths: { userData?: string };
+      /** The folders Electron is told before it is ready (`app.setPath`): the window's storage (`userData`). */
+      electronPaths: { userData: string };
       /** The preload script the window loads. */
       preloadFile: string;
       /** The folder of `starting.html` and `failed.html`. */
@@ -49,8 +53,6 @@ export type BootPlan =
       packaged: boolean;
       /** The developer tools are allowed only in an unpackaged run. */
       devTools: boolean;
-      /** The user's home folder as the system named it (read once, in `readKnownFolders`, and known to be there): the start-at-sign-in code takes it from here. */
-      home: string;
       /** The server folder: `start.mjs`, `node/` and `tools/` are in it. */
       aimDir: string;
       /** The sentence for Settings when the import folder was kept out of OneDrive, else `null`. */
@@ -64,7 +66,7 @@ export type FolderGetter = (name: 'pictures' | 'home') => string;
 /**
  * What the system names, as the plan takes it. A Pictures folder the system cannot name (it was deleted, or it is registered on a drive or a profile that is not there, or a
  * profile that has no `Pictures` in it, which Windows then answers with nothing) is not a reason not to start: it is an empty answer, and the plan's rule for an empty answer
- * (`<home>/Pictures`, on both systems) applies. A home folder it cannot name is the end of this launch, in AIM's own sentence, with the system's words after it.
+ * (`<home>\Pictures`) applies. A home folder it cannot name is the end of this launch, in AIM's own sentence, with the system's words after it.
  */
 export function readKnownFolders(getPath: FolderGetter): KnownFolders {
   let home: string;
@@ -89,18 +91,18 @@ export function readKnownFolders(getPath: FolderGetter): KnownFolders {
 export function planBoot(input: BootInput): BootPlan {
   const { platform } = input;
   const mode: LaunchMode = isQuitRequest(input.argv) ? 'quit' : 'run';
-  if (platform !== 'win32' && platform !== 'linux') return { ok: false, mode, message: `AIM's desktop app runs on Windows and Linux, not on ${platform}.` };
-  const p = pathOf(platform);
+  if (platform !== 'win32') return { ok: false, mode, message: WINDOWS_ONLY_MESSAGE };
+  const p = path.win32;
   let paths: DesktopPaths;
   try {
-    paths = desktopPaths(platform, input.env, input.known);
+    paths = desktopPaths(input.env, input.known);
   } catch (error) {
     return { ok: false, mode, message: error instanceof Error ? error.message : String(error) };
   }
   // A normal launch ends with the sentence; a `--quit` one is not refused (the installer must still be able to stop AIM) and goes on without the overrides that are no full path.
-  const problem = overrideProblem(input.env, platform);
+  const problem = overrideProblem(input.env);
   if (problem !== undefined && mode === 'run') return { ok: false, mode, message: problem };
-  const env = problem === undefined ? input.env : withoutBadOverrides(input.env, platform);
+  const env = problem === undefined ? input.env : withoutBadOverrides(input.env);
   // The log the server writes is the one the environment names, when it names one: the failed page and the tray's log folder read the same.
   paths = { ...paths, logFile: effectiveLogFile(env, paths.logFile) };
   const pictures = input.known.pictures === '' ? p.join(input.known.home, 'Pictures') : input.known.pictures;
@@ -108,15 +110,14 @@ export function planBoot(input: BootInput): BootPlan {
     ok: true,
     mode,
     platform,
-    home: input.known.home,
     paths,
-    electronPaths: platform === 'win32' ? { userData: p.join(paths.dataDir, WINDOW_STORAGE_FOLDER) } : {},
+    electronPaths: { userData: p.join(paths.dataDir, WINDOW_STORAGE_FOLDER) },
     preloadFile: p.join(input.moduleDir, 'preload.cjs'),
     staticDir: p.join(input.moduleDir, '..', 'static'),
     iconsDir: input.packaged ? p.join(input.resourcesPath, 'icons') : p.join(input.appPath, 'build', 'icons'),
     packaged: input.packaged,
     devTools: !input.packaged,
     aimDir: input.packaged ? p.join(input.resourcesPath, 'aim') : p.join(input.appPath, '..', '..', 'dist', 'aim'),
-    importFolderNote: isUnderOneDrive(platform, input.env, pictures) ? IMPORT_FOLDER_NOTE : null,
+    importFolderNote: isUnderOneDrive(input.env, pictures) ? IMPORT_FOLDER_NOTE : null,
   };
 }

@@ -132,7 +132,6 @@ export function createShell(deps: ShellDeps): Shell {
 
   /** The tray's side: the tray itself, its menu's view, the activity text and the unread picture (`tray-side.ts`). */
   const traySide = createTraySide({
-    platform: deps.platform,
     paths: deps.paths,
     state: () => state,
     failedHeading: () => failedHeading,
@@ -259,7 +258,7 @@ export function createShell(deps: ShellDeps): Shell {
   function askStop(): void {
     if (handle === undefined || !alive || stopAsked) return;
     stopAsked = true;
-    // On Linux a stop ends the web at once while the worker takes its grace: the window trusts the port no more from here (design 6.7).
+    // A stop ends the web at once while the worker takes its grace: the window trusts the port no more from here (design 6.7).
     trust.distrustWeb();
     const server = handle;
     // An off that could not be saved is written once more first, so the next start does not open the door again; the stop waits for it for `OFF_WRITE_WAIT_MS` at most.
@@ -311,7 +310,7 @@ export function createShell(deps: ShellDeps): Shell {
       // Never "stopped unexpectedly (exit code 3)": a refusal of the folder is what the exit code says it is (the start waits for the lock first, so this is the last resort).
       failedHeading = FAILED_HEADING;
       setState('failed');
-      void present(FAILED_HEADING, failureText(supervisorEnded(), deps.platform));
+      void present(FAILED_HEADING, failureText(supervisorEnded()));
     } else if (state === 'running') {
       failedHeading = UNEXPECTED_EXIT_HEADING;
       setState('failed');
@@ -379,7 +378,6 @@ export function createShell(deps: ShellDeps): Shell {
     const secret = deps.newSecret();
     const origin = new URL(`http://127.0.0.1:${ports.webPort}`).origin;
     const env = serverEnv({
-      platform: deps.platform,
       arch: deps.arch,
       aimDir: deps.aimDir,
       paths: deps.paths,
@@ -397,7 +395,7 @@ export function createShell(deps: ShellDeps): Shell {
       finish();
       return;
     }
-    const server = deps.startServer({ platform: deps.platform, aimDir: deps.aimDir, env, webPort: ports.webPort, spawn: deps.spawn, fetch: deps.fetch, clock: deps.clock, onStatus: trust.onStatus, log: deps.log, note: deps.note });
+    const server = deps.startServer({ aimDir: deps.aimDir, env, webPort: ports.webPort, spawn: deps.spawn, fetch: deps.fetch, clock: deps.clock, onStatus: trust.onStatus, log: deps.log, note: deps.note });
     handle = server;
     alive = true;
     void server.exited.then((code) => {
@@ -480,7 +478,7 @@ export function createShell(deps: ShellDeps): Shell {
     // The web ended before AIM was ready and the line that says so was lost: the exit code says it. Or a program answered the health route and gave the wrong proof: the same
     // look at who holds the port (a leftover AIM of an earlier run answers like that, with its old secret). A web that merely gave no proof in time is not a stranger.
     if (webEndedStart(error) || (error instanceof ProofError && error.kind === 'wrong')) void lookIntoPort(id);
-    await present(FAILED_HEADING, failureText(error, deps.platform));
+    await present(FAILED_HEADING, failureText(error));
   }
 
   /** One holder as the shell's log says it ended it: its process and its path. */
@@ -773,7 +771,7 @@ export function createShell(deps: ShellDeps): Shell {
     // A stop or Cancel that landed in the same turn as the bound is the answer: no error box after it.
     if (outcome.kind === 'gave-up' && state === 'idle') {
       sayLaunchWait(outcome);
-      attempt(() => deps.showError(relaunchFailedText(deps.platform)));
+      attempt(() => deps.showError(relaunchFailedText()));
       finish(1);
     }
     return false;
@@ -810,8 +808,7 @@ export function createShell(deps: ShellDeps): Shell {
   async function start(): Promise<void> {
     if (state !== 'idle' || refusal !== undefined) return;
     // A second launch: the first one shows its window (`secondInstance`), and this one starts nothing, reads nothing and writes nothing. A refusal is also what an AIM that is still ending
-    // gives (killed or crashed: Windows ends a process asynchronously and keeps its files open last); the ack tells the two apart (`afterRefusal`). On Linux, as far as we know, Chromium's POSIX
-    // single-instance code clears a lock whose process is gone by itself, so this path is mostly Windows': nothing here depends on the platform, and no run of it on Linux exists yet.
+    // gives (killed or crashed: Windows ends a process asynchronously and keeps its files open last); the ack tells the two apart (`afterRefusal`).
     if (!deps.requestLock() && !(await afterRefusal())) return;
     setState('starting');
     try {

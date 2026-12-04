@@ -126,10 +126,10 @@ describe('a holder that is not AIM\'s own leftover is never ended', () => {
   });
 });
 
-describe('a second look that cannot name the holder ends nothing, on either system', () => {
-  it.each(['win32', 'linux'] as const)('on %s: the first look found a leftover of this install, the look after the supervisor ended answers "cannot name it": the page names the port only and nothing is ended', async (platform) => {
+describe('a second look that cannot name the holder ends nothing', () => {
+  it('the first look found a leftover of this install, the look after the supervisor ended answers "cannot name it": the page names the port only and nothing is ended', async () => {
     const holders = fakeHolders({ own: true, later: [undefined] });
-    const { h, finishFirst } = await webEndsDuringStart({ platform, portHolders: holders.holders });
+    const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
     await finishFirst();
     expect(holders.find).toHaveBeenCalledTimes(2);
     expect(holders.end).not.toHaveBeenCalled();
@@ -137,10 +137,10 @@ describe('a second look that cannot name the holder ends nothing, on either syst
     expect(reasons(h).at(-1)).toBe(portTakenText(8000, undefined));
   });
 
-  it.each(['win32', 'linux'] as const)('on %s: a second look that FAILS still keeps the first list (as before)', async (platform) => {
+  it('a second look that FAILS still keeps the first list (as before)', async () => {
     const holders = fakeHolders({ own: true });
     holders.find.mockResolvedValueOnce([LEFTOVER]).mockRejectedValueOnce(new Error('table unreadable'));
-    const { h, finishFirst } = await webEndsDuringStart({ platform, portHolders: holders.holders });
+    const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
     await finishFirst();
     expect(holders.end).toHaveBeenCalledTimes(1);
     expect(h.startServer).toHaveBeenCalledTimes(2);
@@ -274,10 +274,10 @@ describe('a leftover AIM of the user\'s own is ended, and the start goes on once
   });
 });
 
-describe('off Windows the port is named and nothing is ended', () => {
+describe('a holder that cannot be named: the port is named and nothing is ended', () => {
   it('a holder that cannot be named: the page names the port only when the port is taken', async () => {
     const holders = fakeHolders({ unnamed: true });
-    const { h, finishFirst } = await webEndsDuringStart({ platform: 'linux', portHolders: holders.holders }, (started) => vi.mocked(started.deps.isPortFree).mockResolvedValue(false));
+    const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders }, (started) => vi.mocked(started.deps.isPortFree).mockResolvedValue(false));
     await finishFirst();
     expect(reasons(h).at(-1)).toBe(portTakenText(8000, undefined));
     expect(holders.end).not.toHaveBeenCalled();
@@ -285,7 +285,7 @@ describe('off Windows the port is named and nothing is ended', () => {
 
   it('and the generic page stays when the port is free', async () => {
     const holders = fakeHolders({ unnamed: true });
-    const { h, finishFirst } = await webEndsDuringStart({ platform: 'linux', portHolders: holders.holders });
+    const { h, finishFirst } = await webEndsDuringStart({ portHolders: holders.holders });
     await finishFirst();
     expect(reasons(h).every((reason) => reason === WEB_ENDED_TEXT)).toBe(true);
   });
@@ -368,9 +368,9 @@ describe('a start that fails on the proof is looked into the same way (a holder 
     expect(reasons(bare).at(-1)).toBe(PROOF_FAILED_TEXT);
   });
 
-  it('off Windows only the port is named', async () => {
+  it('a holder that cannot be named: only the port is named', async () => {
     const holders = fakeHolders({ unnamed: true });
-    const h = harness({ platform: 'linux', proof: 'impostor', portHolders: holders.holders });
+    const h = harness({ proof: 'impostor', portHolders: holders.holders });
     const started = h.shell.start();
     await flush();
     vi.mocked(h.deps.isPortFree).mockResolvedValue(false);
@@ -653,13 +653,13 @@ describe('at the start, before the shell steps around a taken saved port (the we
     await started;
   });
 
-  it('a leftover while a live AIM holds the config lock, one whose end fails, an unreadable table and a platform that cannot name the holder are all stepped around', async () => {
+  it('a leftover while a live AIM holds the config lock, one whose end fails, an unreadable table and a holder that cannot be named are all stepped around', async () => {
     const cases: Array<[string, ReturnType<typeof fakeHolders>, Options]> = [
       ['the lock is held', fakeHolders({ own: true, lock: true }), {}],
       ['the end fails', fakeHolders({ own: true, ended: false }), {}],
       ['the table cannot be read', fakeHolders({ findFails: new Error('netstat failed') }), {}],
       ['nobody is found', fakeHolders({ found: [] }), {}],
-      ['the platform cannot name a holder', fakeHolders({ unnamed: true }), { platform: 'linux' }],
+      ['the holder cannot be named', fakeHolders({ unnamed: true }), {}],
     ];
     for (const [what, holders, options] of cases) {
       const h = startWithHeldPort(options, holders, { taken: true });

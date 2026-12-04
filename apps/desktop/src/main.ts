@@ -10,7 +10,7 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
-import { autostartFor, isHiddenStart, nodeFs } from './autostart.ts';
+import { autostartFor, isHiddenStart } from './autostart.ts';
 import { planBoot, readKnownFolders } from './boot.ts';
 import type { BootPlan } from './boot.ts';
 import { enter } from './entry.ts';
@@ -20,7 +20,7 @@ import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
 import { createProgramsRunning } from './install-programs.ts';
 import { createPortHolders } from './port-holder.ts';
-import { currentUid, lockReadersFor, procFs, runTool, tokenSid } from './port-holder-system.ts';
+import { lockReadersFor, runTool, tokenSid } from './port-holder-system.ts';
 import { askProof, newNonce } from './proof.ts';
 import { exemptLoopback } from './proxy-env.ts';
 import { waitForOtherInstance } from './quit-request.ts';
@@ -83,7 +83,6 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     shellLog.failure('aim: something failed and AIM went on', error);
   };
   const notifier = createNotifier({
-    platform: plan.platform,
     isSupported: () => Notification.isSupported(),
     makeNotification: (notice) => {
       const made = new Notification(notice);
@@ -94,7 +93,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     log,
   });
   // Windows finds the app's notifications and Start menu entry by this id: it is set before anything is shown.
-  applyAppUserModelId(plan.platform, (id) => app.setAppUserModelId(id));
+  applyAppUserModelId((id) => app.setAppUserModelId(id));
 
   // The lock the shell reads is the one the worker keeps in ITS config folder: the shell's AIM_CONFIG_DIR over the plan's.
   const locks = lockReadersFor(process.env, plan.paths.configDir);
@@ -103,7 +102,6 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   const acks = createAckFiles(path.join(app.getPath('userData'), ACK_FOLDER), nodeAckIo, () => Date.now());
 
   const aim = createShell({
-    platform: plan.platform,
     arch: process.arch,
     aimDir: plan.aimDir,
     paths: plan.paths,
@@ -138,7 +136,6 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
         dialog: { showOpenDialog: (options) => dialog.showOpenDialog(win, options) },
         // The question Quit asks while an import runs (design 6.6), on the same window.
         questionDialog: { showMessageBox: (options) => dialog.showMessageBox(win, options) },
-        platform: plan.platform,
         log: (error) => {
           console.error('aim: a settings or dialog call failed:', error);
           shellLog.failure('aim: a settings or dialog call failed', error);
@@ -163,14 +160,11 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     monotonic: () => performance.now(),
     // Who holds the web's port when the web could not bind it, and the end of a leftover AIM of this user's own (port-holder.ts): the lock is this config folder's.
     portHolders: createPortHolders({
-      platform: plan.platform,
       env: process.env,
       run: runTool,
-      serverNode: serverNodePath(plan.platform, plan.aimDir),
-      // Windows: the account of the shell's own token (whoami's SID), read once by the first look at the port. Linux: the user id, and /proc.
+      serverNode: serverNodePath(plan.aimDir),
+      // The account of the shell's own token (whoami's SID), read once by the first look at the port.
       userSid: () => tokenSid(process.env, runTool),
-      user: currentUid(process.getuid?.bind(process)),
-      proc: procFs,
       lockHeld: locks.lockHeld,
     }),
     note: (line) => {
@@ -182,7 +176,6 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     openPath: (folder) => electronShell.openPath(folder),
     createTray: (control) =>
       createTray({
-        platform: plan.platform,
         iconsDir: plan.iconsDir,
         loadIcon: (file) => nativeImage.createFromPath(file),
         makeTray: (image) => new Tray(image),
@@ -195,12 +188,8 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     // Start at sign-in (design 6.6). An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry.
     autostart: autostartFor({
       packaged: plan.packaged,
-      platform: plan.platform,
       deps: {
         login: { set: (change) => app.setLoginItemSettings(change), get: (options) => app.getLoginItemSettings(options) },
-        fs: nodeFs,
-        env: process.env,
-        home: plan.home,
         program: process.execPath,
       },
       say: (line) => {
@@ -222,7 +211,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   app.on('window-all-closed', () => aim.windowsClosed());
   // A page may name an https host as a subresource: no certificate of the user's is offered to it.
   app.on('select-client-certificate', (event, _contents, _url, _list, callback) => declineClientCertificate(event, callback));
-  // A sign-out or shut-down on Linux, or a Ctrl+C in a console, ends AIM in order, as the window's close does.
+  // A Ctrl+C in a console, or a console that closes, ends AIM in order, as the window's close does.
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => aim.requestStop());
   void app.whenReady().then(() => aim.start());
 }
@@ -258,9 +247,9 @@ enter({
       tryLock: () => app.requestSingleInstanceLock(),
       releaseLock: () => app.releaseSingleInstanceLock(),
       // An override that is no full path was left out of the plan (planBoot): the lock is looked for where the running AIM keeps it. The environment is copied only then (as planBoot does):
-      // on Windows its names are not case-sensitive, and a plain copy of it is.
-      configLockHeld: lockReadersFor(overrideProblem(process.env, plan.platform) === undefined ? process.env : withoutBadOverrides(process.env, plan.platform), plan.paths.configDir).lockHeld,
-      programsRunning: createProgramsRunning({ platform: plan.platform, env: process.env, run: runTool, installDir: plan.aimDir }),
+      // its names are not case-sensitive, and a plain copy of it is.
+      configLockHeld: lockReadersFor(overrideProblem(process.env) === undefined ? process.env : withoutBadOverrides(process.env), plan.paths.configDir).lockHeld,
+      programsRunning: createProgramsRunning({ env: process.env, run: runTool, installDir: plan.aimDir }),
       sleep: (ms) => sleep(ms),
       now: () => performance.now(),
     }),

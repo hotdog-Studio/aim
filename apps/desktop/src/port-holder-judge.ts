@@ -1,5 +1,5 @@
-// The four tests of "provably a leftover AIM of this user", written ONCE for both systems (design 6.7); what differs is how a program, an account and a start time are compared, and
-// those come in as `JudgeRules`. Windows compares the holder's owner SID with the SID of the shell's own token (read once, by the caller); Linux the holder's user id with the shell's. A rule changed here changes what the Windows and the Linux app end or spare, together.
+// The four tests of "provably a leftover AIM of this user" (design 6.7); how a program, an account and a start time are compared comes in as `JudgeRules`. Windows compares the
+// holder's owner SID with the SID of the shell's own token (read once, by the caller).
 //   (a) the holder's program is this install's server Node;
 //   (b) it runs as the current user;
 //   (d) it is an ORPHAN: its parent is gone, or is a live program that is not this install's Node, or is this install's Node that began AFTER it (a reused pid); a parent that is alive
@@ -13,8 +13,6 @@ import type { PortHolder } from './port-holder.ts';
 export interface JudgeRules {
   /** Whether a holder's program is this install's server Node. */
   isServer: (program: string) => boolean;
-  /** Whether a LIVE PARENT's program is this install's server Node; default `isServer`. (Linux: a copy that was replaced since it started still is.) */
-  isServerParent?: (program: string) => boolean;
   /** The part of a holder that names its account, which `sameUser` compares; default: its `owner`. Windows: its SID (`ownerSid`), and only when its `owner` was read too (the end by handle needs both). */
   accountOf?: (holder: PortHolder) => string | undefined;
   /** Whether the holder's account (`accountOf`) is the shell's own. */
@@ -33,14 +31,13 @@ export interface Judge {
 }
 
 export function createJudge(rules: JudgeRules): Judge {
-  const isServerParent = rules.isServerParent ?? rules.isServer;
   const accountOf = rules.accountOf ?? ((holder: PortHolder) => holder.owner);
 
   function isOrphan(holder: PortHolder): boolean {
     const parent = holder.parent;
     if (parent === undefined) return true;
     if (parent.path === undefined) return false;
-    if (!isServerParent(parent.path)) return true;
+    if (!rules.isServer(parent.path)) return true;
     const parentStart = rules.startOf(parent.started ?? '');
     const holderStart = rules.startOf(holder.started ?? '');
     return parentStart !== undefined && holderStart !== undefined && parentStart > holderStart;
@@ -52,7 +49,6 @@ export function createJudge(rules: JudgeRules): Judge {
     return (
       holder.path !== undefined &&
       rules.isServer(holder.path) &&
-      holder.sameNamespace !== false &&
       account !== undefined &&
       user !== undefined &&
       rules.sameUser(account, user) &&

@@ -1,13 +1,10 @@
 // The real programs behind `port-holder.ts`: the one place the shell starts a system program for the port's holder. Nothing here loads Electron.
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { readdir, readFile, readlink, realpath } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { setTimeout as sleepFor } from 'node:timers/promises';
 import { lockIsHeld, lockPipeName, lockTokenOf, somethingListensOn } from './lock-reader.ts';
 import { systemTool } from './port-holder.ts';
 import type { RunTool } from './port-holder.ts';
-import type { ProcFs } from './port-holder-linux.ts';
 import { effectiveConfigDir } from './server.ts';
 
 /** The most a system program may print (a netstat table of a busy machine is a few hundred KB). */
@@ -43,27 +40,6 @@ export async function tokenSid(env: NodeJS.ProcessEnv, run: RunTool): Promise<st
   }
 }
 
-/**
- * The account the shell runs as on Linux: its user id as text, which a holder's owner (the user id in /proc/<pid>/status) is compared with; undefined where the system has no user ids
- * (`getuid` is `process.getuid`) or will not say.
- */
-export function currentUid(getuid: (() => number) | undefined): string | undefined {
-  const uid = getuid?.();
-  return uid === undefined || uid < 0 ? undefined : String(uid);
-}
-
-/** The real /proc, the clock and the signal behind `port-holder-linux.ts`: the one place it reads the file system or signals a process. */
-export const procFs: ProcFs = {
-  readText: (file) => readFile(file, 'utf8'),
-  readLink: (file) => readlink(file),
-  list: (dir) => readdir(dir),
-  realPath: (file) => realpath(file),
-  signal: (pid, signal) => {
-    process.kill(pid, signal);
-  },
-  sleep: (ms) => sleepFor(ms),
-};
-
 /** The text of the file `file`, `undefined` when it is not there; any other failure rejects (a lock that cannot be read is not a lock that is not there). */
 export async function textOrUndefined(read: (file: string) => Promise<string>, file: string): Promise<string | undefined> {
   try {
@@ -84,30 +60,8 @@ export function processAlive(pid: number, kill: (pid: number, signal: 0) => unkn
   }
 }
 
-/** Field 22 of /proc/<pid>/stat, the start time on Linux (`startTimeFromStat` of the worker's config-dir.ts); undefined where there is no /proc. */
-export function processStartTime(pid: number): string | undefined {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const close = stat.lastIndexOf(')');
-    if (close < 0) return undefined;
-    const value = stat.slice(close + 1).trim().split(/\s+/)[19];
-    return value !== undefined && /^\d+$/.test(value) ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The kernel's boot id (Linux); undefined where there is none. */
-export function processBootId(): string | undefined {
-  try {
-    return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
- * Whether a live AIM holds the config folder `configDir`'s lock, by the worker's own evidence (`lock-reader.ts`: the lock's named pipe first, then the start times, then the pid):
+ * Whether a live AIM holds the config folder `configDir`'s lock, by the worker's own evidence (`lock-reader.ts`: the pid, the lock's named pipe, then the lock's start against the boot):
  * the shell's wait for a previous run, the installer's `--quit` and the port module's judgement of a leftover all ask it. A lock that cannot be read counts as held.
  */
 export function configLockHeld(configDir: string): Promise<boolean> {
@@ -115,8 +69,6 @@ export function configLockHeld(configDir: string): Promise<boolean> {
     read: () => textOrUndefined((file) => readFile(file, 'utf8'), path.join(configDir, 'aim.lock')),
     isAlive: (pid) => processAlive(pid, (target, signal) => process.kill(target, signal)),
     pipeAnswers: (token) => somethingListensOn(lockPipeName(token)),
-    startTimeOf: processStartTime,
-    bootId: processBootId,
   });
 }
 

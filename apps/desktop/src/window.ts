@@ -11,7 +11,6 @@ import type { AimDesktopInfo } from './bridge.ts';
 import { createHandlers, registerHandlers } from './ipc.ts';
 import type { IpcMainLike, SettingsAccess } from './ipc.ts';
 import { askAllowOtherDevices } from './network.ts';
-import type { DesktopPlatform } from './paths.ts';
 import type { PickerDialog } from './pickers.ts';
 import { askToQuit } from './quit-question.ts';
 import type { QuestionDialog } from './quit-question.ts';
@@ -269,7 +268,7 @@ export interface WindowOptions {
     allowRunningInsecureContent: boolean;
     experimentalFeatures: boolean;
     safeDialogs: boolean;
-    /** Whether Electron checks the spelling of the page's text fields (off: on Linux the checker fetches its dictionaries from the network). */
+    /** Whether Electron checks the spelling of the page's text fields (off: the checker fetches its dictionaries from the network). */
     spellcheck: boolean;
     devTools: boolean;
     /** Whether Chromium slows the page's timers and animations while the window is hidden or behind others. */
@@ -304,7 +303,7 @@ export function windowOptions(input: { preload: string; info: AimDesktopInfo; de
       allowRunningInsecureContent: false,
       experimentalFeatures: false,
       safeDialogs: true,
-      // The page talks to loopback only: Electron's checker, on Linux, would fetch its dictionaries from Google the first time a text field is checked.
+      // The page talks to loopback only: Electron's checker would fetch its dictionaries from Google the first time a text field is checked.
       spellcheck: false,
       devTools: input.devTools,
       // A hidden window's page is what receives AIM's events and passes the notifications, the unread count and a device being plugged in to the
@@ -376,8 +375,6 @@ export interface ShellWindowDeps {
   dialog: PickerDialog;
   /** The system's message box on this window (Electron's `dialog.showMessageBox` with the window bound): the question Quit asks while an import runs (design 6.6). */
   questionDialog: QuestionDialog;
-  /** The system the shell runs on: a starting folder for a dialog is a path of it (`pickers.ts`). */
-  platform: DesktopPlatform;
   /** Where the real error of a failed settings call or dialog goes (the main process's log); the page is told a fixed sentence. */
   log?: (error: unknown) => void;
   handlers: WindowHandlers;
@@ -443,7 +440,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       const rule = { origin, isOwnContents, distrusted: trust.distrusted };
       registerHandlers(
         deps.ipc,
-        createHandlers({ rule, settings: deps.settings, dialog: deps.dialog, platform: deps.platform, log: deps.log, calls: deps.handlers.page, otherDevices: deps.handlers.otherDevices }),
+        createHandlers({ rule, settings: deps.settings, dialog: deps.dialog, log: deps.log, calls: deps.handlers.page, otherDevices: deps.handlers.otherDevices }),
       );
     },
     loadApp: (origin, appPath = '/') => {

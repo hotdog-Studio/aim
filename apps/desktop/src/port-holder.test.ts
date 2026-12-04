@@ -57,17 +57,15 @@ function system(answers: Record<string, string | Error>) {
 const described = (name: string, file: string, started = STARTED, domain = 'ANNA-PC', user = 'José', parent: { pid?: string; path?: string; started?: string } = {}, sid = SID): string =>
   [name, file, started, domain, user, parent.pid ?? '', parent.path ?? '', parent.started ?? '', sid].join('\t');
 
-function holders(answers: Record<string, string | Error>, over: { noUser?: boolean; lock?: boolean; platform?: 'win32' | 'linux' } = {}) {
+function holders(answers: Record<string, string | Error>, over: { noUser?: boolean; lock?: boolean } = {}) {
   const fake = system(answers);
   const sidReads = vi.fn(() => Promise.resolve(over.noUser === true ? undefined : SID));
   const lockHeld = vi.fn(() => Promise.resolve(over.lock ?? false));
   const portHolders = createPortHolders({
-    platform: over.platform ?? 'win32',
     env: { SystemRoot: String.raw`C:\Windows` },
     run: fake.run,
     serverNode: NODE,
     userSid: sidReads,
-    user: undefined,
     lockHeld,
   });
   return { portHolders, ...fake, lockHeld, sidReads };
@@ -186,7 +184,7 @@ describe('find', () => {
 
   it('finds the system programs under the environment\'s SystemRoot, and under C:\\Windows when it has none', async () => {
     const fake = system({ 'netstat.exe:-ano -p TCP': '', 'netstat.exe:-ano -p TCPv6': '' });
-    const make = (env: NodeJS.ProcessEnv) => createPortHolders({ platform: 'win32', env, run: fake.run, serverNode: NODE, userSid: () => Promise.resolve(SID), user: undefined, lockHeld: () => Promise.resolve(false) });
+    const make = (env: NodeJS.ProcessEnv) => createPortHolders({ env, run: fake.run, serverNode: NODE, userSid: () => Promise.resolve(SID), lockHeld: () => Promise.resolve(false) });
     await make({ SystemRoot: String.raw`D:\WinNT` }).find(1);
     await make({}).find(1);
     // An empty SystemRoot is none: the program is never a relative path.
@@ -201,14 +199,6 @@ describe('find', () => {
     ]);
   });
 
-  it('cannot name a holder on Linux without a reader of /proc: undefined, and no program is started', async () => {
-    const h = holders({}, { platform: 'linux' });
-    expect(await h.portHolders.find(8000)).toBeUndefined();
-    expect(h.calls).toEqual([]);
-    expect(h.portHolders.looksOwn([OWN])).toBe(false);
-    expect(await h.portHolders.end([OWN])).toBe(false);
-    expect(h.calls).toEqual([]);
-  });
 });
 
 describe('looksOwn: a leftover is only what is this install\'s server Node, of the current user, with every part read', () => {
@@ -247,15 +237,11 @@ describe('looksOwn: a leftover is only what is this install\'s server Node, of t
     await h.portHolders.find(8000);
     await h.portHolders.end([OWN]);
     expect(h.sidReads).toHaveBeenCalledTimes(1);
-    const linux = holders({}, { platform: 'linux' });
-    await linux.portHolders.find(8000);
-    await linux.portHolders.end([OWN]);
-    expect(linux.sidReads).not.toHaveBeenCalled();
   });
 
   it('a read of the account that fails leaves nothing own, and the look still names the holders', async () => {
     const fake = system({ 'netstat.exe:-ano -p TCP': TCP, 'netstat.exe:-ano -p TCPv6': TCP6, 'ps:4321': described('node.exe', NODE), 'ps:888': described('x.exe', 'C:\\x.exe') });
-    const portHolders = createPortHolders({ platform: 'win32', env: {}, run: fake.run, serverNode: NODE, userSid: () => Promise.reject(new Error('whoami is missing')), user: undefined, lockHeld: () => Promise.resolve(false) });
+    const portHolders = createPortHolders({ env: {}, run: fake.run, serverNode: NODE, userSid: () => Promise.reject(new Error('whoami is missing')), lockHeld: () => Promise.resolve(false) });
     const found = await portHolders.find(8000);
     expect(found?.map((holder) => holder.pid)).toEqual([4321, 888]);
     expect(portHolders.looksOwn(found ?? [])).toBe(false);
@@ -408,12 +394,6 @@ describe('end: by HANDLE, in one PowerShell, never through taskkill and never wi
       expect(await h.portHolders.end([holder])).toBe(false);
       expect(h.calls).toEqual([]);
     }
-  });
-
-  it('ends nothing on Linux without a reader of /proc', async () => {
-    const h = holders({ 'kill:4321': 'ended' }, { platform: 'linux' });
-    expect(await h.portHolders.end([OWN])).toBe(false);
-    expect(h.calls).toEqual([]);
   });
 
   it('with two holders, each is judged by its own handle, and the answer is true only when both are ended or gone', async () => {

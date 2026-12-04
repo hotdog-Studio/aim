@@ -3,7 +3,6 @@
 import { vi } from 'vitest';
 import type { AutostartControl } from '../src/autostart.ts';
 import { desktopPaths } from '../src/paths.ts';
-import type { DesktopPlatform } from '../src/paths.ts';
 import { expectedProof } from '../src/proof.ts';
 import type { LaunchWaitEvent } from '../src/relaunch.ts';
 import type { ProofAnswer } from '../src/proof.ts';
@@ -19,8 +18,7 @@ import type { SettingsAccess } from '../src/ipc.ts';
 import type { TrayActions, TrayHandle, TrayView } from '../src/tray.ts';
 
 export const SECRET = 'cd'.repeat(32);
-const WIN_PATHS = desktopPaths('win32', { LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local` }, { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` });
-const LINUX_PATHS = desktopPaths('linux', { HOME: '/home/anna' }, { pictures: '/home/anna/Pictures', home: '/home/anna' });
+const WIN_PATHS = desktopPaths({ LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local` }, { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` });
 
 /** Lets every promise that is ready run, and the ones they make. */
 export const flush = async (): Promise<void> => {
@@ -64,7 +62,6 @@ export interface Options {
   launchWait?: boolean;
   /** The shell is given smoke mode's way of saying that the lock was refused (default: none, as without smoke mode); 'throws' makes it fail. */
   lockRefused?: true | 'throws';
-  platform?: DesktopPlatform;
   saved?: DesktopSettings;
   busy?: number[];
   log?: string[];
@@ -119,7 +116,6 @@ function lockRefusedDep(option: Options['lockRefused'], events: string[]): Pick<
 }
 
 export function harness(options: Options = {}) {
-  const platform = options.platform ?? 'win32';
   const server = fakeServer();
   const events: string[] = [];
   const showError = vi.fn((message: string) => {
@@ -248,10 +244,9 @@ export function harness(options: Options = {}) {
   const windowOptions: Array<{ hidden: boolean }> = [];
   const openPath = vi.fn<ShellDeps['openPath']>(() => Promise.resolve(options.openPathResult ?? ''));
   const deps: ShellDeps = {
-    platform,
     arch: 'x64',
-    aimDir: platform === 'win32' ? String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim` : '/opt/AIM/resources/aim',
-    paths: platform === 'win32' ? WIN_PATHS : LINUX_PATHS,
+    aimDir: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim`,
+    paths: WIN_PATHS,
     env: options.env ?? { PATH: 'x' },
     hostName: () => options.hostName ?? 'anna-pc',
     requestLock: vi.fn(() => lockNow),

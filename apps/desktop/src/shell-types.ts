@@ -5,7 +5,7 @@ import type { SettingsAccess } from './ipc.ts';
 import type { OtherDevicesAccess } from './network.ts';
 import type { Notice } from './notify.ts';
 import type { PageCalls } from './page-calls.ts';
-import type { DesktopPaths, DesktopPlatform } from './paths.ts';
+import type { DesktopPaths } from './paths.ts';
 import type { PortHolders } from './port-holder.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import type { ProofAnswer } from './proof.ts';
@@ -83,7 +83,6 @@ export interface ShellWindow {
 }
 
 export interface ShellDeps {
-  platform: DesktopPlatform;
   /** The CPU architecture (`process.arch`). */
   arch: string;
   /** The server folder. */

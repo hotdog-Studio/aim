@@ -132,7 +132,7 @@ describe('a start that finds the earlier run still stopping (D1)', () => {
     expect(h.window.showFailure).not.toHaveBeenCalled();
     await passPauses(h, 3);
     expect(h.window.showFailure).toHaveBeenCalledTimes(1);
-    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: failureText(alreadyRunning(), 'win32'), log: ['the last line'] });
+    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: failureText(alreadyRunning()), log: ['the last line'] });
     expect(h.shell.state()).toBe('failed');
     expect(h.startServer).toHaveBeenCalledTimes(1);
   });
@@ -255,7 +255,7 @@ describe('a start that finds the earlier run still stopping (D1)', () => {
       await flush();
       await passPauses(h, Math.ceil(PREVIOUS_RUN_WAIT_MS / PREVIOUS_RUN_POLL_MS) + 2);
       expect(h.shell.state()).toBe('failed');
-      expect(h.window.showFailure).toHaveBeenLastCalledWith({ heading: 'AIM could not start', reason: failureText(alreadyRunning(), 'win32'), log: ['the last line'] });
+      expect(h.window.showFailure).toHaveBeenLastCalledWith({ heading: 'AIM could not start', reason: failureText(alreadyRunning()), log: ['the last line'] });
     });
 
     it('any other exit code leaves the page of the proof as it was', async () => {

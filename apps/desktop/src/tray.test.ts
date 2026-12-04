@@ -1,14 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { DesktopPlatform } from './paths.ts';
 import { createTray, trayIconFile } from './tray.ts';
 import type { TrayActions, TrayMenuItem, TrayView } from './tray.ts';
 import { TRAY_LOG_FOLDER, TRAY_OPEN, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_QUIT, TRAY_START_AT_SIGN_IN, TRAY_TOOLTIP } from './texts.ts';
 
 const WIN_ICONS = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons`;
-const LINUX_ICONS = '/opt/AIM/resources/icons';
 
 interface Options {
-  platform?: DesktopPlatform;
   view?: Partial<TrayView>;
   emptyIcon?: boolean;
   /** The unread picture is missing (an empty image), or loading it throws. */
@@ -21,7 +18,6 @@ interface Options {
 
 /** A tray whose clicks the test makes: the menus it was given, the listeners it registered and every action asked. */
 function harness(options: Options = {}) {
-  const platform = options.platform ?? 'win32';
   const listeners = new Map<string, () => void>();
   const electronTray = {
     setToolTip: vi.fn(),
@@ -64,7 +60,7 @@ function harness(options: Options = {}) {
     menus.push(template);
     return { template };
   });
-  const handle = createTray({ platform, iconsDir: platform === 'win32' ? WIN_ICONS : LINUX_ICONS, loadIcon, makeTray, buildMenu, view: () => view, actions, log });
+  const handle = createTray({ iconsDir: WIN_ICONS, loadIcon, makeTray, buildMenu, view: () => view, actions, log });
   return { handle, electronTray, listeners, menus, view, actions, log, loadIcon, makeTray, buildMenu, lastMenu: () => menus.at(-1) as TrayMenuItem[] };
 }
 
@@ -79,27 +75,23 @@ const flush = async (): Promise<void> => {
   for (let round = 0; round < 3; round++) await new Promise<void>((resolve) => setImmediate(resolve));
 };
 
-describe('the icon files (design 6.6: Windows uses .ico, Linux .png)', () => {
-  it('is icon.ico in the icons folder on Windows and icon.png on Linux, each joined the system\'s own way', () => {
-    expect(trayIconFile('win32', WIN_ICONS)).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon.ico`);
-    expect(trayIconFile('linux', LINUX_ICONS)).toBe('/opt/AIM/resources/icons/icon.png');
+describe('the icon files (design 6.6: Windows uses .ico)', () => {
+  it('is icon.ico in the icons folder, joined the Windows way', () => {
+    expect(trayIconFile(WIN_ICONS)).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon.ico`);
   });
 });
 
 describe('the unread icon files (design 6.6: the picture the tab shows when anything is unread)', () => {
-  it('is icon-unread.ico on Windows and icon-unread.png on Linux, beside the plain ones', () => {
-    expect(trayIconFile('win32', WIN_ICONS, true)).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon-unread.ico`);
-    expect(trayIconFile('linux', LINUX_ICONS, true)).toBe('/opt/AIM/resources/icons/icon-unread.png');
-    expect(trayIconFile('linux', LINUX_ICONS, false)).toBe(trayIconFile('linux', LINUX_ICONS));
+  it('is icon-unread.ico, beside the plain one', () => {
+    expect(trayIconFile(WIN_ICONS, true)).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon-unread.ico`);
+    expect(trayIconFile(WIN_ICONS, false)).toBe(trayIconFile(WIN_ICONS));
   });
 });
 
 describe('making the tray', () => {
-  it.each([
-    ['win32', String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon.ico`],
-    ['linux', '/opt/AIM/resources/icons/icon.png'],
-  ] as const)('%s: loads its icon file, makes the tray from it, names it AIM and sets the menu', (platform, file) => {
-    const h = harness({ platform });
+  it('loads its icon file, makes the tray from it, names it AIM and sets the menu', () => {
+    const file = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon.ico`;
+    const h = harness();
     expect(h.loadIcon).toHaveBeenCalledExactlyOnceWith(file);
     expect(h.makeTray).toHaveBeenCalledTimes(1);
     expect(h.makeTray.mock.calls[0]?.[0]).toMatchObject({ file });
@@ -110,7 +102,7 @@ describe('making the tray', () => {
 
   it('throws when the icon file is missing (the empty picture a missing file gives), and makes no tray', () => {
     const made = vi.fn();
-    const deps = { platform: 'linux' as const, iconsDir: LINUX_ICONS, loadIcon: () => ({ isEmpty: () => true }), makeTray: made, buildMenu: vi.fn(), view: vi.fn(), actions: harness().actions, log: vi.fn() };
+    const deps = { iconsDir: WIN_ICONS, loadIcon: () => ({ isEmpty: () => true }), makeTray: made, buildMenu: vi.fn(), view: vi.fn(), actions: harness().actions, log: vi.fn() };
     expect(() => createTray(deps)).toThrow(/icon/i);
     expect(made).not.toHaveBeenCalled();
     expect(() => harness({ emptyIcon: true })).toThrow(/icon/i);
@@ -231,24 +223,18 @@ describe('a click that fails never reaches Electron', () => {
 });
 
 describe('a click on the icon itself', () => {
-  it('Windows: shows the window', () => {
-    const h = harness({ platform: 'win32' });
+  it('shows the window', () => {
+    const h = harness();
     h.listeners.get('click')?.();
     expect(h.actions.open).toHaveBeenCalledTimes(1);
-  });
-
-  it('Linux: the tray gives a menu only, so no click is listened for', () => {
-    const h = harness({ platform: 'linux' });
-    expect(h.listeners.has('click')).toBe(false);
   });
 });
 
 describe('the unread picture (design 6.6)', () => {
-  it.each([
-    ['win32', String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon-unread.ico`, String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon.ico`],
-    ['linux', '/opt/AIM/resources/icons/icon-unread.png', '/opt/AIM/resources/icons/icon.png'],
-  ] as const)('%s: a refresh while something is unread sets the unread picture, and the plain one again when nothing is', (platform, unreadFile, plainFile) => {
-    const h = harness({ platform });
+  it('a refresh while something is unread sets the unread picture, and the plain one again when nothing is', () => {
+    const unreadFile = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon-unread.ico`;
+    const plainFile = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon.ico`;
+    const h = harness();
     expect(h.electronTray.setImage).not.toHaveBeenCalled();
     h.view.unread = true;
     h.handle.refresh();
@@ -361,11 +347,6 @@ describe('the balloon (Windows, an app with no Start menu entry)', () => {
     expect(() => h.listeners.get('balloon-click')?.()).not.toThrow();
     await flush();
     expect(h.log).toHaveBeenCalledTimes(1);
-  });
-
-  it('Linux has no balloon to click: no listener is registered', () => {
-    const h = harness({ platform: 'linux' });
-    expect(h.listeners.has('balloon-click')).toBe(false);
   });
 });
 

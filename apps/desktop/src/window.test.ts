@@ -552,7 +552,6 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
     settings: { read: async () => ({ ...stored }), update: async (patch) => (stored = { ...stored, ...patch }) },
     dialog: { showOpenDialog },
     questionDialog: { showMessageBox },
-    platform: 'win32',
     handlers: full,
   });
   return { ...fake, shell, registered, openExternal, showOpenDialog, showMessageBox };

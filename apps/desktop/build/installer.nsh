@@ -42,8 +42,7 @@
 #
 # Only a real uninstall removes it. An install over an existing version runs the old version's uninstaller first, with the packager's --updated
 # argument, and the person's choice (on, off, or switched off in Task Manager) must survive that: ${isUpdated} is true then, and the guard below skips
-# the removal, as the packager's own templates do for what must outlast an update. The Linux file lives in a user's home, which a package's removal
-# does not touch: its TryExec line makes the leftover harmless.
+# the removal, as the packager's own templates do for what must outlast an update.
 !ifndef AIM_START_ENTRY
   !define AIM_START_ENTRY "io.github.hotdog-studio.aim"
 !endif

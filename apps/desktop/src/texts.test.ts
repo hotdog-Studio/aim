@@ -1,65 +1,55 @@
 import { describe, expect, it } from 'vitest';
 import { READY_TIMEOUT_MS, ServerStartError } from './server.ts';
 import { ProofError } from './proof.ts';
-import { CLEAR_FAILED_TEXT, CLEAR_FAILED_TEXT_LINUX, ClearStateError, IMPORT_FOLDER_NOTE, PROOF_FAILED_TEXT, PROOF_NO_ANSWER_TEXT, RELAUNCH_FAILED_TEXT, STARTING_HEADING, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, relaunchFailedText, unexpectedExitText } from './texts.ts';
+import { CLEAR_FAILED_TEXT, ClearStateError, IMPORT_FOLDER_NOTE, PROOF_FAILED_TEXT, PROOF_NO_ANSWER_TEXT, RELAUNCH_FAILED_TEXT, STARTING_HEADING, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, relaunchFailedText, unexpectedExitText } from './texts.ts';
 
 describe('failureText', () => {
   it('names the config folder when another AIM holds it (exit code 3)', () => {
-    const text = failureText(new ServerStartError('already-running', 'AIM is already running on this config folder', 3), 'win32');
+    const text = failureText(new ServerStartError('already-running', 'AIM is already running on this config folder', 3));
     expect(text).toMatch(/^AIM is already running on this config folder\./);
     expect(text).toContain('Close that one');
   });
 
   it('gives the exit code of a supervisor that ended before the web answered', () => {
-    expect(failureText(new ServerStartError('exited', 'x', 1), 'win32')).toBe('AIM stopped while it was starting (exit code 1).');
-    expect(failureText(new ServerStartError('exited', 'x', -1), 'win32')).toBe('AIM stopped while it was starting.');
-    expect(failureText(new ServerStartError('exited', 'x'), 'win32')).toBe('AIM stopped while it was starting.');
+    expect(failureText(new ServerStartError('exited', 'x', 1))).toBe('AIM stopped while it was starting (exit code 1).');
+    expect(failureText(new ServerStartError('exited', 'x', -1))).toBe('AIM stopped while it was starting.');
+    expect(failureText(new ServerStartError('exited', 'x'))).toBe('AIM stopped while it was starting.');
   });
 
   it('says that a start that did not answer is being stopped, with the wait in seconds', () => {
-    const text = failureText(new ServerStartError('timeout', 'x'), 'win32');
+    const text = failureText(new ServerStartError('timeout', 'x'));
     expect(text).toContain(`${READY_TIMEOUT_MS / 1000} seconds`);
     expect(text).toContain('being stopped');
   });
 
   it('says that another program is answering on the port, when the web could not prove it is AIM\'s', () => {
-    expect(failureText(new ProofError('wrong'), 'win32')).toBe(PROOF_FAILED_TEXT);
+    expect(failureText(new ProofError('wrong'))).toBe(PROOF_FAILED_TEXT);
     expect(PROOF_FAILED_TEXT).toContain('Another program is answering on AIM\'s port');
   });
 
   it('says that the web gave no proof in time, in words of its own that do not accuse another program', () => {
-    expect(failureText(new ProofError('none'), 'win32')).toBe(PROOF_NO_ANSWER_TEXT);
+    expect(failureText(new ProofError('none'))).toBe(PROOF_NO_ANSWER_TEXT);
     expect(PROOF_NO_ANSWER_TEXT).not.toContain('Another program');
   });
 
   it('says what could not be cleared from the window before its page was opened', () => {
-    expect(failureText(new ClearStateError(), 'win32')).toBe(CLEAR_FAILED_TEXT);
+    expect(failureText(new ClearStateError())).toBe(CLEAR_FAILED_TEXT);
     expect(CLEAR_FAILED_TEXT).toContain('delete the window folder');
   });
 
-  it('says it without a folder off Windows: on Linux the storage of the window is in the folder of Electron itself, and AIM has no window folder there to delete', () => {
-    const text = failureText(new ClearStateError(), 'linux');
-    expect(text).toBe(CLEAR_FAILED_TEXT_LINUX);
-    expect(text).not.toContain('folder');
-    expect(text).toContain('Start AIM again');
-  });
-
   it('gives the reason a program could not be started, and any other error as it is said', () => {
-    expect(failureText(new ServerStartError('spawn-failed', 'AIM could not be started: spawn ENOENT', -1), 'win32')).toBe('AIM could not be started: spawn ENOENT');
-    expect(failureText(new ServerStartError('stopped', 'x'), 'win32')).toBe('AIM was stopped while it started.');
-    expect(failureText(new Error('No free pair of ports between 8000 and 8099: another program holds them.'), 'win32')).toBe('AIM could not start: No free pair of ports between 8000 and 8099: another program holds them.');
-    expect(failureText('plain string', 'win32')).toBe('AIM could not start: plain string');
+    expect(failureText(new ServerStartError('spawn-failed', 'AIM could not be started: spawn ENOENT', -1))).toBe('AIM could not be started: spawn ENOENT');
+    expect(failureText(new ServerStartError('stopped', 'x'))).toBe('AIM was stopped while it started.');
+    expect(failureText(new Error('No free pair of ports between 8000 and 8099: another program holds them.'))).toBe('AIM could not start: No free pair of ports between 8000 and 8099: another program holds them.');
+    expect(failureText('plain string')).toBe('AIM could not start: plain string');
   });
 });
 
 describe('relaunchFailedText (the error box of a launch that waited 90 seconds for an AIM that did not end)', () => {
-  it('says the wait and what to do, and for a window that does not respond the way to end AIM on each system', () => {
-    const windows = relaunchFailedText('win32');
-    const linux = relaunchFailedText('linux');
+  it('says the wait and what to do, and for a window that does not respond the way to end AIM', () => {
+    const windows = relaunchFailedText();
     expect(windows).toBe(`${RELAUNCH_FAILED_TEXT} If AIM's window does not respond, end AIM in Task Manager.`);
-    expect(linux).toBe(`${RELAUNCH_FAILED_TEXT} If AIM's window does not respond, end the program aim in your system monitor.`);
     expect(windows).toContain('90 seconds');
-    expect(linux).not.toContain('Task Manager');
     expect(windows).not.toContain('system monitor');
   });
 });

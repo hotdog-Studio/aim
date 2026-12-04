@@ -1,6 +1,5 @@
 // The words the shell says to the user: the headings of its own pages, why a start did not work, and the sentence about the import folder.
 // Plain logic. Everything here is shown as TEXT (the pages set `textContent`), never as markup.
-import type { DesktopPlatform } from './paths.ts';
 import { ProofError } from './proof.ts';
 import { READY_TIMEOUT_MS, ServerStartError } from './server.ts';
 import { SettingsReadError } from './settings.ts';
@@ -30,13 +29,12 @@ export const STILL_CLOSING_MESSAGE = 'AIM is still closing';
 export const STILL_CLOSING_DETAIL = 'A previous AIM is still ending. This one starts as soon as it has.';
 export const STILL_CLOSING_CANCEL = 'Cancel';
 export const RELAUNCH_FAILED_TEXT = 'AIM could not start: a previous AIM did not finish closing within 90 seconds. Wait a moment, then start AIM again.';
-/** What to do when the AIM that did not end is hung, as the system names it (the error box adds it after `RELAUNCH_FAILED_TEXT`). */
+/** What to do when the AIM that did not end is hung (the error box adds it after `RELAUNCH_FAILED_TEXT`). */
 export const RELAUNCH_UNRESPONSIVE_WINDOWS = "If AIM's window does not respond, end AIM in Task Manager.";
-export const RELAUNCH_UNRESPONSIVE_LINUX = "If AIM's window does not respond, end the program aim in your system monitor.";
 
-/** The error box of a launch that waited the 90 seconds for an AIM that did not end, with the sentence for a window that does not respond on `platform`. */
-export function relaunchFailedText(platform: DesktopPlatform): string {
-  return `${RELAUNCH_FAILED_TEXT} ${platform === 'win32' ? RELAUNCH_UNRESPONSIVE_WINDOWS : RELAUNCH_UNRESPONSIVE_LINUX}`;
+/** The error box of a launch that waited the 90 seconds for an AIM that did not end, with the sentence for a window that does not respond. */
+export function relaunchFailedText(): string {
+  return `${RELAUNCH_FAILED_TEXT} ${RELAUNCH_UNRESPONSIVE_WINDOWS}`;
 }
 
 /** The sentence for Settings when the default import folder was kept out of OneDrive (D119). It is plain on purpose: the docs task quotes it. */
@@ -51,13 +49,9 @@ export const PROOF_FAILED_TEXT =
 export const PROOF_NO_ANSWER_TEXT =
   "AIM's web did not give its proof in time, so AIM did not open its page and sent it nothing. Start AIM again. If this keeps happening, another program may be using AIM's port.";
 
-/** What the failed page says when the window's old service workers and caches could not be cleared before its page was opened (design 6.4); on Windows the window's storage has a folder of its own in AIM's data folder. */
+/** What the failed page says when the window's old service workers and caches could not be cleared before its page was opened (design 6.4); the window's storage has a folder of its own in AIM's data folder. */
 export const CLEAR_FAILED_TEXT =
   'AIM could not clear what an earlier visit left in its window, so it did not open its page. Start AIM again. If this keeps happening, close AIM and delete the window folder in its data folder.';
-
-/** The same, off Windows: there Electron's own folder holds the window's storage and AIM's data folder has none of it, so the sentence names no folder. */
-export const CLEAR_FAILED_TEXT_LINUX =
-  'AIM could not clear what an earlier visit left in its window, so it did not open its page. Start AIM again. If this keeps happening, close AIM, then restart the computer and start AIM again.';
 
 /** What the failed page says when the settings file could not be read: no path and no system message (those are in the log). */
 export const SETTINGS_UNREADABLE_TEXT =
@@ -72,9 +66,9 @@ export class ClearStateError extends Error {
 }
 
 /** Why a start did not end in a server that answers, as the failed page says it. */
-export function failureText(error: unknown, platform: DesktopPlatform): string {
+export function failureText(error: unknown): string {
   if (error instanceof ProofError) return error.kind === 'wrong' ? PROOF_FAILED_TEXT : PROOF_NO_ANSWER_TEXT;
-  if (error instanceof ClearStateError) return platform === 'win32' ? CLEAR_FAILED_TEXT : CLEAR_FAILED_TEXT_LINUX;
+  if (error instanceof ClearStateError) return CLEAR_FAILED_TEXT;
   if (error instanceof SettingsReadError) return SETTINGS_UNREADABLE_TEXT;
   if (error instanceof ServerStartError) {
     switch (error.reason) {

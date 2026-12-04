@@ -161,7 +161,7 @@ describe('an exit 3 of a supervisor of a window that is already running is never
     expect(h.shell.state()).toBe('failed');
     const shown = h.window.showFailure.mock.calls.at(-1)?.[0];
     expect(shown?.heading).toBe(FAILED_HEADING);
-    expect(shown?.reason).toBe(failureText(alreadyRunning(), 'win32'));
+    expect(shown?.reason).toBe(failureText(alreadyRunning()));
     expect(shown?.reason).not.toBe(unexpectedExitText(3));
     expect(shown?.heading).not.toBe(UNEXPECTED_EXIT_HEADING);
   });

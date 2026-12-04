@@ -28,7 +28,7 @@ describe('programsUnder', () => {
 });
 
 describe('createProgramsRunning', () => {
-  const make = (run: RunTool, platform: 'win32' | 'linux' = 'win32') => createProgramsRunning({ platform, env: { SystemRoot: String.raw`D:\Win` }, run, installDir: DIR });
+  const make = (run: RunTool) => createProgramsRunning({ env: { SystemRoot: String.raw`D:\Win` }, run, installDir: DIR });
 
   it('is true when a program of the folder runs, asking PowerShell by its absolute path with an argument array and a bound', async () => {
     const run = vi.fn<RunTool>(() => Promise.resolve(listing(row(11, `${DIR}\\node\\node.exe`))));
@@ -42,7 +42,7 @@ describe('createProgramsRunning', () => {
 
   it('asks the default PowerShell, never a relative program, when SystemRoot is empty', async () => {
     const run = vi.fn<RunTool>(() => Promise.resolve(listing(row(11, `${DIR}\\node\\node.exe`))));
-    await createProgramsRunning({ platform: 'win32', env: { SystemRoot: '' }, run, installDir: DIR })();
+    await createProgramsRunning({ env: { SystemRoot: '' }, run, installDir: DIR })();
     expect(run.mock.calls[0]?.[0]).toBe(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`);
   });
 
@@ -56,12 +56,6 @@ describe('createProgramsRunning', () => {
 
   it('is true for a listing that is empty (a listing that lists nothing, not even PowerShell, is not an answer)', async () => {
     expect(await make(() => Promise.resolve(''))()).toBe(true);
-  });
-
-  it('asks nothing off Windows and says no program runs (off Windows nothing is asked)', async () => {
-    const run = vi.fn<RunTool>();
-    expect(await make(run, 'linux')()).toBe(false);
-    expect(run).not.toHaveBeenCalled();
   });
 
   it('the listing script is UTF-8 without a mark and prints a pid and a path, tab-separated, for each process that has a path', () => {

@@ -1,7 +1,7 @@
 // AIM's server as the shell sees it (design 6.1, 6.2): the environment the shell gives it, and its life as a child process. Plain logic:
 // the process, the web request and the clock come in as parameters, so the tests run it on fakes, and nothing here loads Electron.
-import { pathOf } from './paths.ts';
-import type { DesktopPaths, DesktopPlatform } from './paths.ts';
+import path from 'node:path';
+import type { DesktopPaths } from './paths.ts';
 import { createStatusReader } from './status-lines.ts';
 import type { StatusLine } from './status-lines.ts';
 
@@ -52,22 +52,22 @@ export function effectiveLogFile(env: NodeJS.ProcessEnv, defaultFile: string): s
 }
 
 /**
- * Whether `value` names a place whatever the current folder and drive are. On Windows that is a drive and a slash, or a server name (a double slash, as in `\\server\share`); a path with no drive (a single slash) is
+ * Whether `value` names a place whatever the current folder and drive are: a drive and a slash, or a server name (a double slash, as in `\\server\share`); a path with no drive (a single slash) is
  * rooted on the CURRENT drive only, and `C:x` is relative to the current folder of drive C.
  */
-function isFullPath(value: string, platform: DesktopPlatform): boolean {
-  return platform === 'win32' ? /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(value) : pathOf(platform).isAbsolute(value);
+function isFullPath(value: string): boolean {
+  return /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(value);
 }
 
 /**
- * The sentence for the first variable of the five that is set to something that is not a full path of the platform, or undefined when there is none. The supervisor's working folder is
+ * The sentence for the first variable of the five that is set to something that is not a full path, or undefined when there is none. The supervisor's working folder is
  * the install's own (`resources/aim`) and the shell's readers use the shell's: a relative name would be one folder for the worker and another for the shell, and the worker's would be
  * inside the install, where the next install or uninstall removes it. So the launch ends with this sentence instead (`planBoot`), and `serverEnv` never gives a relative one on.
  */
-export function overrideProblem(env: NodeJS.ProcessEnv, platform: DesktopPlatform): string | undefined {
+export function overrideProblem(env: NodeJS.ProcessEnv): string | undefined {
   for (const name of OVERRIDABLE) {
     const value = named(env, name);
-    if (value !== undefined && !isFullPath(value, platform)) return `${name} must be a full path, and it is "${value}". Set it to the full name of the folder or file, or remove it.`;
+    if (value !== undefined && !isFullPath(value)) return `${name} must be a full path, and it is "${value}". Set it to the full name of the folder or file, or remove it.`;
   }
   return undefined;
 }
@@ -76,18 +76,17 @@ export function overrideProblem(env: NodeJS.ProcessEnv, platform: DesktopPlatfor
  * `env` without the overrides that are not full paths (a copy). A `--quit` launch is not refused for one: it looks for the running AIM at the defaults, which is where an AIM that
  * could start (it would have refused the same variable) keeps its lock, so the installer can still stop it.
  */
-export function withoutBadOverrides(env: NodeJS.ProcessEnv, platform: DesktopPlatform): NodeJS.ProcessEnv {
+export function withoutBadOverrides(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const kept: NodeJS.ProcessEnv = { ...env };
   for (const name of OVERRIDABLE) {
     const value = named(env, name);
-    if (value !== undefined && !isFullPath(value, platform)) delete kept[name];
+    if (value !== undefined && !isFullPath(value)) delete kept[name];
   }
   return kept;
 }
 
 export interface ServerEnvOptions {
-  platform: DesktopPlatform;
-  /** The CPU architecture of this machine (`process.arch`), which names the folder of bundled tools: `tools/<platform>-<arch>`. */
+  /** The CPU architecture of this machine (`process.arch`), which names the folder of bundled tools: `tools/win32-<arch>`. */
   arch: string;
   /** The server folder: the build's output with `node/` beside `start.mjs`. */
   aimDir: string;
@@ -116,21 +115,21 @@ function named(env: NodeJS.ProcessEnv, name: string): string | undefined {
  * The environment of the supervisor. The shell's contract with the server is always the shell's: `AIM_DESKTOP=1`, the parent link on
  * standard input, the window's secret, the web's port and loopback address, and the worker's address. The folders and paths are the
  * shell's default and a non-blank value of their own variable in the shell's environment wins, so a run of the packed app can be pointed
- * at another folder (design 6.1). `AIM_HELPER_PATH` is the shell's on Windows only. Every other variable passes through unchanged;
+ * at another folder (design 6.1). `AIM_HELPER_PATH` is the shell's. Every other variable passes through unchanged;
  * `AIM_ALLOWED_ROOTS` is not set, because unset means any folder in desktop mode (D113, D122). Every variable whose name begins with
  * `AIM_START_` is dropped (the supervisor's test seams: a value planted in the user's environment must not replace its children's commands). An override that is not a full path is
  * an error (`overrideProblem`).
  */
 export function serverEnv(options: ServerEnvOptions): NodeJS.ProcessEnv {
-  const problem = overrideProblem(options.env, options.platform);
+  const problem = overrideProblem(options.env);
   if (problem !== undefined) throw new Error(problem);
-  const p = pathOf(options.platform);
+  const p = path.win32;
   const defaults: Record<string, string | undefined> = {
     AIM_CONFIG_DIR: options.paths.configDir,
     AIM_IMPORT_ROOT: options.paths.importRoot,
     AIM_LOG_FILE: options.paths.logFile,
-    AIM_BUNDLED_TOOLS_DIR: p.join(options.aimDir, 'tools', `${options.platform}-${options.arch}`),
-    AIM_HELPER_PATH: options.platform === 'win32' ? p.join(options.aimDir, 'helper', 'aim-helper.exe') : undefined,
+    AIM_BUNDLED_TOOLS_DIR: p.join(options.aimDir, 'tools', `win32-${options.arch}`),
+    AIM_HELPER_PATH: p.join(options.aimDir, 'helper', 'aim-helper.exe'),
   };
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(options.env).filter(([name]) => !name.toUpperCase().startsWith(SUPERVISOR_SEAMS)));
   for (const name of OVERRIDABLE) {
@@ -199,18 +198,17 @@ export interface SpawnOptions {
   stdio: ['pipe', 'pipe', 'ignore'];
   windowsHide: true;
   /**
-   * Windows: true. Node starts a child that is not detached inside a job object that is closed with its parent, so a shell that is killed outright would end the supervisor at
+   * True. Node starts a child that is not detached inside a job object that is closed with its parent, so a shell that is killed outright would end the supervisor at
    * once, in the middle of its orderly stop (the app smoke's first real run showed it). A detached supervisor sees its standard input end and stops in order; what ends a
-   * supervisor that does not is its own bound (`scripts/start.mjs`). Elsewhere false: the children watch the pipe.
+   * supervisor that does not is its own bound (`scripts/start.mjs`).
    */
-  detached: boolean;
+  detached: true;
 }
 
 export type SpawnFn = (file: string, args: string[], options: SpawnOptions) => ServerChild;
 
 export interface ServerDeps {
-  platform: DesktopPlatform;
-  /** The server folder: `node/bin/node` (`node/node.exe` on Windows) and `start.mjs` are in it. */
+  /** The server folder: `node/node.exe` and `start.mjs` are in it. */
   aimDir: string;
   /** The supervisor's environment, from `serverEnv`. */
   env: NodeJS.ProcessEnv;
@@ -254,13 +252,9 @@ export interface ServerHandle {
   lan: (command: 'on' | 'off') => void;
 }
 
-/**
- * AIM's own Node in the server folder: node.exe in the folder `node` of the server folder on Windows, and `<aimDir>/node/bin/node` everywhere else (the fetched Node's archive keeps its
- * program in bin/, and the build folder copies what the manifest keeps at the same place: scripts/tools-manifest.mjs `nodeProgramOf`, design 6.1).
- */
-export function serverNodePath(platform: DesktopPlatform, aimDir: string): string {
-  const p = pathOf(platform);
-  return platform === 'win32' ? p.join(aimDir, 'node', 'node.exe') : p.join(aimDir, 'node', 'bin', 'node');
+/** AIM's own Node in the server folder: node.exe in the folder `node` of the server folder (scripts/tools-manifest.mjs `nodeProgramOf`, design 6.1). */
+export function serverNodePath(aimDir: string): string {
+  return path.win32.join(aimDir, 'node', 'node.exe');
 }
 
 /** The result of one arm of the race that ends the wait for the web. */
@@ -273,12 +267,12 @@ const ignore = (): void => undefined;
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
- * Starts AIM's server: `<aimDir>/node/node.exe <aimDir>/start.mjs` (`<aimDir>/node/bin/node` off Windows: where the fetched Node's archive keeps it) with `deps.env` (design 6.1: nothing else is started). The supervisor
+ * Starts AIM's server: `<aimDir>/node/node.exe <aimDir>/start.mjs` with `deps.env` (design 6.1: nothing else is started). The supervisor
  * reads the parent link on its standard input: the line `stop` stops AIM in order, and so does this process ending, however it ends.
  * `ready` waits for the web's health route, which is 503 until the database is migrated.
  */
 export function startServer(deps: ServerDeps): ServerHandle {
-  const p = pathOf(deps.platform);
+  const p = path.win32;
   const life = new AbortController();
   const exit = Promise.withResolvers<number>();
   const stopAsked = Promise.withResolvers<void>();
@@ -294,12 +288,12 @@ export function startServer(deps: ServerDeps): ServerHandle {
 
   let child: ServerChild | undefined;
   try {
-    child = deps.spawn(serverNodePath(deps.platform, deps.aimDir), [p.join(deps.aimDir, 'start.mjs')], {
+    child = deps.spawn(serverNodePath(deps.aimDir), [p.join(deps.aimDir, 'start.mjs')], {
       cwd: deps.aimDir,
       env: deps.env,
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
-      detached: deps.platform === 'win32',
+      detached: true,
     });
   } catch (error) {
     spawnError = error instanceof Error ? error : new Error(String(error));

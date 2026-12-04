@@ -2,18 +2,15 @@
 // of a leftover all ask it. It decides with the WORKER's own evidence, in the worker's own order (`heldBy` in apps/worker/src/config-dir.ts, which the shell cannot import;
 // this is its copy, as `rename-retry.ts` copies the worker's retry, and `lock-reader.test.ts` reads the worker's source so the two cannot drift):
 //   1. the pid must be alive, or the lock is stale;
-//   2. a lock that says `proof: "pipe"` and names a token: ask the pipe (`\\.\pipe\aim-lock-<token>`; a socket file in the temp folder elsewhere): an answer means held, and
+//   2. a lock that says `proof: "pipe"` and names a token: ask the pipe (`\\.\pipe\aim-lock-<token>`): an answer means held, and
 //      nobody listening means the holder is gone, whatever its pid says (a pid that any program may have taken since a crash, a power loss or a killed worker). A token that is not
 //      the shape of a random UUID is never made into a pipe name: that lock counts as held without asking any pipe;
-//   3. another boot id than this machine's: stale (Linux);
-//   4. two known start times (`procStart` against the pid's now, Linux's /proc): equal means held, different means the pid was taken by another process;
-//   5. the same boot id: held (the wall clock is not asked);
-//   6. only then the lock's `started` against the machine's boot, with the worker's slack: before it means stale.
+//   3. only then the lock's `started` against the machine's boot, with the worker's slack: before it means stale.
+// The worker's other rules (the boot id and the two start times of /proc) read what only a Linux worker writes, and the desktop app is Windows-only: the copy leaves them out.
 // What the worker does with a lock it cannot read (it waits for a young one and takes an old one over) the shell does not: an unreadable or garbled lock counts as HELD, so
 // the shell never starts beside, and the installer never overwrites under, an AIM it could not rule out. The probes come in as parameters; a probe that is missing is "no evidence".
 import net from 'node:net';
 import os from 'node:os';
-import path from 'node:path';
 
 /** A lock whose `started` is earlier than the machine's boot by more than this is no running AIM's (`BOOT_SLACK_MS` of the worker's config-dir.ts). */
 export const BOOT_SLACK_MS = 10 * 60_000;
@@ -24,9 +21,8 @@ export const PROOF_TIMEOUT_MS = 2000;
 /** The shape of a token as `randomUUID()` makes it: the only tokens the worker writes, and the only ones that are turned into a pipe's name here. */
 const TOKEN_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** The name a holder listens on for its lock's token: a named pipe on Windows, a socket file in the temp folder elsewhere (`lockPipeName` of the worker's config-dir.ts). */
-export const lockPipeName = (token: string, platform: NodeJS.Platform = process.platform): string =>
-  platform === 'win32' ? String.raw`\\.\pipe\aim-lock-` + token : path.join(os.tmpdir(), `aim-lock-${token}.sock`);
+/** The name a holder listens on for its lock's token: a named pipe (`lockPipeName` of the worker's config-dir.ts, which names a socket file in the temp folder off Windows). */
+export const lockPipeName = (token: string): string => String.raw`\\.\pipe\aim-lock-` + token;
 
 /** Whether something listens on `name`: false only when nothing does (ENOENT); an access error, a busy pipe and silence are answers (`somethingListensOn` of the worker). */
 export function somethingListensOn(name: string): Promise<boolean> {
@@ -47,8 +43,6 @@ export function somethingListensOn(name: string): Promise<boolean> {
 interface Holder {
   pid: number;
   started?: string;
-  procStart?: string;
-  bootId?: string;
   token?: string;
   proof?: string;
 }
@@ -60,7 +54,7 @@ function holderOf(text: string): Holder | undefined {
     const pid = raw?.pid;
     if (raw === null || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return undefined;
     const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
-    return { pid, started: str(raw.started), procStart: str(raw.procStart), bootId: str(raw.bootId), token: str(raw.token), proof: str(raw.proof) };
+    return { pid, started: str(raw.started), token: str(raw.token), proof: str(raw.proof) };
   } catch {
     return undefined;
   }
@@ -76,10 +70,6 @@ export interface LockEvidence {
   isAlive: (pid: number) => boolean;
   /** Whether a holder answers under the lock's token (the named pipe); absent where there is no such proof. */
   pipeAnswers?: (token: string) => Promise<boolean>;
-  /** When the process with this id started, as the system reports it (Linux's /proc); undefined when none. */
-  startTimeOf?: (pid: number) => string | undefined;
-  /** The system's boot id (Linux); undefined where there is none. */
-  bootId?: () => string | undefined;
   /** Seconds since the system booted. */
   uptimeS?: () => number;
   /** The clock. */
@@ -101,11 +91,6 @@ async function heldBy(holder: Holder, e: LockEvidence): Promise<boolean> {
     if (!TOKEN_SHAPE.test(holder.token)) return true;
     return await e.pipeAnswers(holder.token);
   }
-  const bootId = e.bootId?.();
-  if (holder.bootId !== undefined && bootId !== undefined && holder.bootId !== bootId) return false;
-  const now = e.startTimeOf?.(holder.pid);
-  if (holder.procStart !== undefined && now !== undefined) return now === holder.procStart;
-  if (holder.bootId !== undefined && holder.bootId === bootId) return true;
   return !startedBeforeBoot(holder.started, e);
 }
 

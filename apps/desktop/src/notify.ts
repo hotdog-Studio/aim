@@ -1,11 +1,10 @@
 // The notification seam (design 6.6): one notice, shown the way this system and this install can show it. Plain logic: Electron's
 // `Notification`, the tray and the file system come in as parameters, and nothing here loads Electron.
 //
-// Linux shows a system notification. Windows shows a toast only for an app that has a Start menu entry (the installer writes one; the
+// Windows shows a toast only for an app that has a Start menu entry (the installer writes one; the
 // portable zip has none), so without one the tray icon's own balloon is used. A click on either runs what the notice asked for. WHEN a notice is
 // shown (not while the window is in front, once per id, at most a few a minute) is `page-notices.ts`'s; this module only chooses HOW.
 import path from 'node:path';
-import type { DesktopPlatform } from './paths.ts';
 
 /**
  * The Windows application user model id: Windows groups an app's notifications and finds its Start menu entry by it. It is the packager's
@@ -22,14 +21,14 @@ export interface Notice {
   body: string;
 }
 
-/** The part of the tray that can show a notice itself (Windows' balloon); `onClick` runs when the balloon is clicked. */
+/** The part of the tray that can show a notice itself (its balloon); `onClick` runs when the balloon is clicked. */
 export interface BalloonTarget {
   balloon: (notice: Notice, onClick?: () => void) => void;
 }
 
-/** Tells Windows the application id before anything is shown; Linux has none. `set` is Electron's `app.setAppUserModelId`. */
-export function applyAppUserModelId(platform: DesktopPlatform, set: (id: string) => void): void {
-  if (platform === 'win32') set(APP_USER_MODEL_ID);
+/** Tells Windows the application id before anything is shown. `set` is Electron's `app.setAppUserModelId`. */
+export function applyAppUserModelId(set: (id: string) => void): void {
+  set(APP_USER_MODEL_ID);
 }
 
 /** The per-user shortcut file the installer writes into the Start menu, or `undefined` when the environment has no `APPDATA`. */
@@ -55,7 +54,6 @@ export interface SystemNotification {
 export const MAX_HELD_NOTIFICATIONS = 20;
 
 export interface NotifierDeps {
-  platform: DesktopPlatform;
   /** Electron's `Notification.isSupported()`. */
   isSupported: () => boolean;
   /** Makes a system notification (Electron's `new Notification({ title, body })`); it is shown by `show()` after its listeners are on. */
@@ -67,7 +65,7 @@ export interface NotifierDeps {
 
 export interface Notifier {
   /**
-   * Shows `notice`; `tray` is where Windows shows it when the app has no Start menu entry. `onClick` runs when the user clicks it, the
+   * Shows `notice`; `tray` is where it is shown when the app has no Start menu entry. `onClick` runs when the user clicks it, the
    * system notification or the balloon alike (a throw is logged). Never throws.
    */
   notify: (notice: Notice, tray?: BalloonTarget, onClick?: () => void) => void;
@@ -110,7 +108,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
   return {
     notify: (notice, tray, onClick) => {
       try {
-        if (deps.platform === 'win32' && tray !== undefined && !deps.startMenuEntry()) tray.balloon(notice, onClick);
+        if (tray !== undefined && !deps.startMenuEntry()) tray.balloon(notice, onClick);
         else system(notice, onClick);
       } catch (error) {
         deps.log(error);
