@@ -43,7 +43,7 @@
     "windows-real-os": {
       "skippedOn": "linux",
       "titleNote": true,
-      "reason": "A real Windows facility is used (icacls and a real access list, PATHEXT, taskkill and real process trees, console events, the kill-on-close job, an ACL deny standing in for a mode bit); on Linux the same behaviour is covered through the injected platform and runner, which run on both machines."
+      "reason": "A real Windows facility is used (icacls and a real access list, PATHEXT, taskkill and real process trees, console events, the kill-on-close job, a real named pipe that the product reads only on Windows, an ACL deny standing in for a mode bit); on Linux the same behaviour is covered through the injected platform and runner, which run on both machines."
     },
     "windows-real-helper": {
       "skippedOn": "linux",
@@ -72,6 +72,12 @@
     }
   },
   "skips": [
+    {
+      "file": "apps/desktop/src/port-holder-system.test.ts",
+      "title": "a stale lock whose pid is alive (this process stands for the stranger that took it) is free when the pipe it names does not exist, and held when it answers (Windows only: a real named pipe; the product reads pipes only on Windows)",
+      "group": "windows-real-os",
+      "cases": 1
+    },
     {
       "file": "apps/web/cypress/tasks.test.ts",
       "title": "asks the stack to remove what the worker wrote there and the runner may not (the done folder) (POSIX only: a read-only folder and not root)",
