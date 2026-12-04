@@ -688,7 +688,75 @@ describe('a Linux card that is present and not mounted (Task 236)', () => {
     await s.poll();
     expect(await s.eject('6A4B-1F2E')).toEqual({ ejected: true });
     expect(asked[0]?.[1]?.devPath).toBe('/dev/sdb1');
-    expect(await s.poll()).toHaveLength(1);
+  });
+
+  describe('a card AIM ejected that stays in the listing (the node is still plugged in)', () => {
+    /** A source whose lister ejects (or refuses to) and lists whatever `present()` holds; `mounts` counts the mounts it was asked for. */
+    function ejecting(present: () => VolumeInfo[], answer: EjectResult = { ejected: true }): { s: VolumesSource; mounts: string[] } {
+      const mounts: string[] = [];
+      const lister: VolumeLister = {
+        list: async () => present(),
+        confirm: async () => 'same',
+        mount: async (v) => {
+          mounts.push(v.devPath ?? '');
+          return '/x';
+        },
+        eject: async () => answer,
+      };
+      return { s: new VolumesSource({ lister, instance: 'volumes', ownRoots: () => [], log: () => {}, platform: 'linux' }), mounts };
+    }
+
+    it('is not offered at the next poll, and so not mounted again as a new plug', async () => {
+      const { s, mounts } = ejecting(() => [unmounted()]);
+      await s.poll();
+      expect(await s.eject('6A4B-1F2E')).toEqual({ ejected: true });
+      expect(await s.poll()).toEqual([]);
+      expect(await s.poll()).toEqual([]);
+      expect(mounts).toEqual([]);
+    });
+
+    it('is offered again once the node has left the listing for a poll and come back (a new plug)', async () => {
+      let present = [unmounted()];
+      const { s } = ejecting(() => present);
+      await s.poll();
+      await s.eject('6A4B-1F2E');
+      expect(await s.poll()).toEqual([]);
+      present = [];
+      expect(await s.poll()).toEqual([]);
+      present = [unmounted()];
+      expect(await s.poll()).toHaveLength(1);
+    });
+
+    it('is offered again when another card takes the node (another id)', async () => {
+      let present = [unmounted()];
+      const { s } = ejecting(() => present);
+      await s.poll();
+      await s.eject('6A4B-1F2E');
+      present = [unmounted({ id: '2C9D-7E41' })];
+      expect((await s.poll()).map((d) => d.id)).toEqual(['2C9D-7E41']);
+      // The memory went with it: the first card back in the node is a new plug as well.
+      present = [unmounted()];
+      expect((await s.poll()).map((d) => d.id)).toEqual(['6A4B-1F2E']);
+    });
+
+    it('is offered again when the desktop has mounted it again (the user opened it in the file manager), and stays so once unmounted', async () => {
+      let present = [unmounted()];
+      const { s } = ejecting(() => present);
+      await s.poll();
+      await s.eject('6A4B-1F2E');
+      expect(await s.poll()).toEqual([]);
+      present = [unmounted({ mount: '/media/alice/CARD', mountable: undefined })];
+      expect(await s.poll()).toHaveLength(1);
+      present = [unmounted()];
+      expect(await s.poll()).toHaveLength(1);
+    });
+
+    it('is offered at the next poll when the eject did not happen', async () => {
+      const { s } = ejecting(() => [unmounted()], { ejected: false, reason: 'in_use', message: 'busy' });
+      await s.poll();
+      expect(await s.eject('6A4B-1F2E')).toMatchObject({ ejected: false });
+      expect(await s.poll()).toHaveLength(1);
+    });
   });
 });
 

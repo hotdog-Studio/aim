@@ -249,6 +249,22 @@ describe('a poll whose listing was taken before the eject answered (Important 1)
     expect(removed()).toEqual([ID]);
   });
 
+  it('polls after the eject that no longer list the card (the source keeps an ejected card out of its listing) leave the row ejected, and open nothing', async () => {
+    const dm = await plugged();
+    const { done: pending } = await unmounting(dm);
+    ejects[0]!.resolve({ ejected: true });
+    await pending;
+    for (const n of [1, 2, 3]) {
+      const ticking = dm.tick();
+      await answerPoll(n, []);
+      await ticking;
+      expect(stateOf(dm)).toBe('ejected');
+    }
+    expect(removed()).toEqual([]);
+    expect(opened).toBe(1);
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+  });
+
   it('a stale listing after the 24 hours still lets the row expire', async () => {
     const dm = await plugged();
     const { done: pending } = await unmounting(dm);

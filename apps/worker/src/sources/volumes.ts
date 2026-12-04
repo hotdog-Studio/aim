@@ -92,6 +92,12 @@ export class VolumesSource implements Source {
    * the entry goes.
    */
   private readonly notCards = new Map<string, string>();
+  /**
+   * The cards AIM ejected, by key, with the id they had. An eject only unmounts: the node stays plugged in and stays in the listing, and would be
+   * offered again at the next poll as a new plug (mounted, imported, ejected, over and over). So it is not offered while it stays listed, unmounted,
+   * with that id; the entry goes when the key leaves the listing, shows another id, or is seen mounted again (the user opened it in the file manager).
+   */
+  private readonly ejected = new Map<string, string>();
   private readonly deps: VolumesSourceDeps;
 
   constructor(deps: VolumesSourceDeps) {
@@ -123,6 +129,10 @@ export class VolumesSource implements Source {
         continue;
       }
       seen.set(key, id);
+      if (this.ejected.get(key) === id) {
+        if (unmounted) continue;
+        this.ejected.delete(key);
+      }
       // A drive AIM already mounted for one look and found to hold a folder of AIM's is not a card, and is not mounted again while it stays plugged in.
       if (this.notCards.get(key) === id) continue;
       // A card that is not mounted holds no folder of AIM's to judge it by; it is judged by the folder it is mounted at once it is (see `open`).
@@ -143,7 +153,7 @@ export class VolumesSource implements Source {
         size: volume.size,
       });
     }
-    for (const [key, id] of this.notCards) if (seen.get(key) !== id) this.notCards.delete(key);
+    for (const memory of [this.notCards, this.ejected]) for (const [key, id] of memory) if (seen.get(key) !== id) memory.delete(key);
     this.listed = listed;
     return devices;
   }
@@ -181,7 +191,10 @@ export class VolumesSource implements Source {
     const { volume } = matches[0]!;
     if (this.deps.lister.eject === undefined) return refused(this.deps.platform === 'linux' ? EJECT_NOT_POSSIBLE_MESSAGE_LINUX : EJECT_NO_HELPER_MESSAGE);
     const result = await this.deps.lister.eject(volume.mount, volume);
-    if (result.ejected) this.listed.delete(keyOf(volume));
+    if (result.ejected) {
+      this.listed.delete(keyOf(volume));
+      this.ejected.set(keyOf(volume), id);
+    }
     return result;
   }
 
