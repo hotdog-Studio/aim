@@ -25,50 +25,57 @@ export interface QuitFlow {
 }
 
 export function createQuitFlow(deps: QuitFlowDeps): QuitFlow {
-  /** The quit question is open: a second Quit asks nothing more. */
-  let asking = false;
+  /** A question is open, the quit question or the one for other devices: a second Quit asks nothing more, and a second question for other devices is refused. */
+  let open = false;
   /** A question that could not be shown was answered with Cancel: the next Quit of the run asks nothing, so a person can always quit. */
   let quitUnasked = false;
 
   /**
    * Shows the window for a question, asks it, and puts the window back when the answer changed nothing (a refusal) or the dialog failed. `whenFailed`
-   * says what a dialog that fails means: it runs first, then the window is put back; it returns the answer, or throws.
+   * says what a dialog that fails means: it runs first, then the window is put back; it returns the answer, or throws. Only one question is open at a time: another
+   * rejects, with nothing shown.
    */
   async function askOnShownWindow(ask: () => Promise<boolean>, whenFailed: (error: unknown) => boolean): Promise<boolean> {
-    const putBack = deps.visibility.showForQuestion();
+    if (open) throw new Error('a question is already open');
+    open = true;
     try {
-      const answer = await ask();
-      if (!answer) putBack();
-      return answer;
-    } catch (error) {
+      const putBack = deps.visibility.showForQuestion();
       try {
-        return whenFailed(error);
-      } finally {
-        putBack();
+        const answer = await ask();
+        if (!answer) putBack();
+        return answer;
+      } catch (error) {
+        try {
+          return whenFailed(error);
+        } finally {
+          putBack();
+        }
       }
+    } finally {
+      open = false;
     }
   }
 
   /** The question, on the window (shown for it). True when the user chose Quit AIM. Cancel, and a dialog that fails, change nothing. */
-  async function confirmQuit(question: ShellWindow): Promise<boolean> {
-    asking = true;
-    try {
-      return await askOnShownWindow(
-        () => question.askToQuit(),
-        (error) => {
-          deps.log(error);
-          // The question could not be shown: nothing changes now, and the next Quit asks nothing, so that a person can always quit.
-          quitUnasked = true;
-          return false;
-        },
-      );
-    } finally {
-      asking = false;
-    }
+  function confirmQuit(question: ShellWindow): Promise<boolean> {
+    return askOnShownWindow(
+      () => question.askToQuit(),
+      (error) => {
+        deps.log(error);
+        // The question could not be shown: nothing changes now, and the next Quit asks nothing, so that a person can always quit.
+        quitUnasked = true;
+        return false;
+      },
+    );
   }
 
   async function quitFromTray(): Promise<void> {
-    if (deps.state() === 'ended' || asking) return;
+    if (deps.state() === 'ended') return;
+    // A question is open already: the window is brought forward to it, and nothing more is asked.
+    if (open) {
+      deps.visibility.reveal();
+      return;
+    }
     const window = deps.window();
     if (deps.state() === 'running' && deps.activityShown() && window !== undefined) {
       if (quitUnasked) quitUnasked = false;

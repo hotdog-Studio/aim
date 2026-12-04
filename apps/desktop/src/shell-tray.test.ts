@@ -553,6 +553,53 @@ describe('Quit AIM (design 6.6)', () => {
     expect(h.trayView().status).toBe('Importing 41 of 120');
   });
 
+  it('a Quit while the question for other devices is open brings the window forward and asks nothing more, and stops nothing', async () => {
+    const h = await running({ tray: true });
+    h.shell.setActivity('Importing 41 of 120');
+    const asking = h.handlers().otherDevices.set(true);
+    asking.catch(() => undefined);
+    await flush();
+    expect(h.openDeviceQuestions()).toBe(1);
+    const revealed = h.window.reveal.mock.calls.length;
+    await h.trayActions().quit();
+    expect(h.openQuestions()).toBe(0);
+    expect(h.window.askToQuit).not.toHaveBeenCalled();
+    expect(h.window.reveal.mock.calls.length).toBe(revealed + 1);
+    expect(h.server.stop).not.toHaveBeenCalled();
+    expect(h.shell.state()).toBe('running');
+    h.answerDevices(false);
+    await asking.catch(() => undefined);
+  });
+
+  it('the question for other devices while the quit question is open is refused with nothing shown (it counts as Keep off and is logged), and the quit question is still the one open', async () => {
+    const h = await running({ tray: true });
+    h.shell.setActivity('Importing 41 of 120');
+    const quitting = h.trayActions().quit();
+    await flush();
+    expect(h.openQuestions()).toBe(1);
+    await expect(h.handlers().otherDevices.set(true)).resolves.toMatchObject({ on: false });
+    expect(h.log).toHaveBeenCalledWith(expect.objectContaining({ message: 'a question is already open' }));
+    expect(h.openDeviceQuestions()).toBe(0);
+    expect(h.openQuestions()).toBe(1);
+    h.answer(false);
+    await quitting;
+    expect(h.shell.state()).toBe('running');
+  });
+
+  it('a second Quit while the quit question is open asks no second question and brings the window forward', async () => {
+    const h = await running({ tray: true });
+    h.shell.setActivity('Importing 41 of 120');
+    const first = h.trayActions().quit();
+    await flush();
+    const revealed = h.window.reveal.mock.calls.length;
+    await h.trayActions().quit();
+    expect(h.openQuestions()).toBe(1);
+    expect(h.window.reveal.mock.calls.length).toBe(revealed + 1);
+    h.answer(false);
+    await first;
+    expect(h.server.stop).not.toHaveBeenCalled();
+  });
+
   it('a cancelled question leaves a window that was showing showing', async () => {
     const h = await running({ tray: true });
     h.shell.setActivity('Importing');
