@@ -696,7 +696,8 @@ export async function runCommand(argv, env, deps = {}) {
     return 0;
   } catch (error) {
     log(`ci-desktop: ${command} failed: ${error.message}`);
-    return 1;
+    // `clean` and `baseline` answer 3 when they could not tell (the Jenkinsfile words 1 as a leftover): a throw is that, not a leftover. The others, `unstamp` among them, keep 1.
+    return command === 'clean' || command === 'baseline' ? 3 : 1;
   }
 }
 

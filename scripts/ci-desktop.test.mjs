@@ -788,6 +788,23 @@ describe('clean: the lane leaves the desktop as the next build expects it', () =
     assert.match(text, /pid 32/);
   });
 
+  it('a throw elsewhere in clean is exit 3, "could not tell", not exit 1, which says something was left: the Jenkinsfile words 1 as a leftover and the rest as an unknown', async () => {
+    const { code, text } = await run(['clean'], {}, { ...asWindows, list: async () => [null] });
+    assert.equal(code, 3, text);
+    assert.match(text, /ci-desktop: clean failed: /);
+  });
+
+  it('a throw in baseline (here: the folder it writes to is not there) is exit 3 as well, and a throw in the undo of the stamp stays exit 1', async () => {
+    const lost = path.join(root, 'no-such-folder');
+    const baselined = await run(['baseline'], {}, { ...asWindows, root: lost, list: async () => [] });
+    assert.equal(baselined.code, 3, baselined.text);
+    assert.match(baselined.text, /ci-desktop: baseline failed: /);
+    await writeFile(path.join(root, STAMP_RECORD_FILE), 'this is not a record');
+    const undone = await run(['unstamp'], { VERSION: '' });
+    assert.equal(undone.code, 1, undone.text);
+    assert.match(undone.text, /ci-desktop: unstamp failed: /);
+  });
+
   it('is for the Windows agent: elsewhere it refuses instead of claiming a clean desktop', async () => {
     const { code, text } = await run(['clean'], {}, { ...asWindows, platform: 'linux', ...machine([]) });
     assert.equal(code, 2);
