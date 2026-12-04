@@ -32,9 +32,9 @@ export const ELECTRON_ZIP = electronZipName('win32', 'x64');
 // The Linux app's facts (design 6.10): exported so that what reads a built app back compares with these and not with a second copy.
 /** The program's name on Linux: set explicitly, so that it never depends on how the packager turns the package's name into one. */
 export const LINUX_EXECUTABLE = 'aim';
-/** The menu entry's file is `aim.desktop`; the packaged package.json's `desktopName` is the same name, which is what Electron names the app's windows and notifications by (its default would be `AIM.desktop`, from the product name). */
+/** The menu entry's file would be `aim.desktop`. No target makes a menu entry today (the `dir` target writes no desktop file; the entry, its categories and its icons are kept for the AppImage). The packaged package.json's `desktopName` is the same name, and that alone acts now: it is what Electron names the app's windows and notifications by (its default would be `AIM.desktop`, from the product name). */
 export const DESKTOP_NAME = `${LINUX_EXECUTABLE}.desktop`;
-/** The menu entry's categories: Graphics, and Photography within it (the packager adds the last semicolon). */
+/** The menu entry's categories: Graphics, and Photography within it (the packager adds the last semicolon). No target makes the entry today; kept for the AppImage. */
 export const DESKTOP_CATEGORIES = 'Graphics;Photography';
 /** The folder of PNG files by size the packager takes as the package's icons (`<size>x<size>.png`, scripts/app-icons.mjs renders it), below the build resources folder. */
 export { LINUX_ICON_FOLDER };
@@ -143,7 +143,7 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       createStartMenuShortcut: true,
       createDesktopShortcut: false,
       runAfterFinish: true,
-      // Uninstalling removes the app and leaves the user's data (the settings, the database, the log): nothing here is deleted unless the user passes --delete-app-data.
+      // Uninstalling removes the app and leaves the user's data (the settings, the database, the log in %LOCALAPPDATA%\AIM). With --delete-app-data the packager's uninstaller also removes %APPDATA%\AIM (Roaming), where AIM keeps nothing; AIM's own data stays either way.
       deleteAppDataOnUninstall: false,
       // No auto-update in this release: no blockmap, no differential package, and no elevation helper beside the program (it exists for per-machine installs).
       differentialPackage: false,
@@ -161,8 +161,9 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       // A folder of PNG files named by size, which the packager installs into the icon theme as they are: given a single picture it would run an icon tool, which it downloads.
       icon: LINUX_ICON_FOLDER,
       category: DESKTOP_CATEGORIES,
-      // The menu entry is named by the packaged package.json's `desktopName` (extraMetadata above) and carries it as StartupWMClass, so that the windows belong to it. What a real desktop does with that
-      // (grouping the windows under the entry's icon, showing a notification's source) is not shown by anything here.
+      // No target makes a menu entry today (the `dir` target writes no `aim.desktop`), so the category, the icons and `syncDesktopName` are kept for the AppImage. `desktopName` of the packaged
+      // package.json (extraMetadata above) acts already: Electron names the app's windows and notifications by it. What a real desktop does with it (grouping the windows under the entry's icon,
+      // showing a notification's source) is not shown by anything here.
       syncDesktopName: true,
     },
   };
