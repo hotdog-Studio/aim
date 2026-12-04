@@ -84,5 +84,7 @@ describe('resolveCommand', () => {
       args: ['/d', '/s', '/c', 'corepack', 'pnpm', 'preflight'],
     });
     assert.deepEqual(resolveCommand([process.execPath, 'x.mjs'], 'win32'), { file: process.execPath, args: ['x.mjs'] });
+    assert.equal(resolveCommand(['corepack', 'pnpm'], 'win32', { ComSpec: '' }).file, 'cmd.exe', 'an empty ComSpec is the same as an unset one');
+    assert.equal(resolveCommand(['corepack', 'pnpm'], 'win32', {}).file, 'cmd.exe');
   });
 });

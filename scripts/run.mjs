@@ -56,6 +56,6 @@ const WINDOWS_SHIMS = new Set(['corepack', 'pnpm', 'npm', 'npx']);
  */
 export function resolveCommand(argv, platform = process.platform, env = process.env) {
   const [first, ...rest] = argv;
-  if (platform === 'win32' && WINDOWS_SHIMS.has(first)) return { file: env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', first, ...rest] };
+  if (platform === 'win32' && WINDOWS_SHIMS.has(first)) return { file: env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', first, ...rest] };
   return { file: first, args: rest };
 }
