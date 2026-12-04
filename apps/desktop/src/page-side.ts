@@ -29,9 +29,7 @@ export interface PageSideDeps {
   /** The tray's calls: the unread picture, and the second line. */
   setUnread: (count: number) => void;
   setActivity: (text: string) => void;
-  /** The clock, in milliseconds, that the page's notifications and the card's gap are measured on. */
-  now: () => number;
-  /** A clock that cannot go backwards: the question for other devices is refused on it after a page call showed the window. */
+  /** A clock in milliseconds that cannot go backwards: the notifications' rate, the card's gap and the question for other devices (refused after a page call showed the window) are measured on it. */
   monotonic: () => number;
   log: (error: unknown) => void;
 }
@@ -62,7 +60,7 @@ export function createPageSide(deps: PageSideDeps): PageSide {
     open: (href) => {
       if (deps.state() !== 'ended') deps.openApp(href);
     },
-    now: deps.now,
+    now: deps.monotonic,
     log: deps.log,
   });
 
@@ -72,7 +70,7 @@ export function createPageSide(deps: PageSideDeps): PageSide {
    */
   function deviceAttached(): void {
     if (deps.state() !== 'running' || !deps.openOnCard()) return;
-    const time = deps.now();
+    const time = deps.monotonic();
     if (openedOnCardAt !== undefined && time - openedOnCardAt < OPEN_ON_CARD_GAP_MS) return;
     openedOnCardAt = time;
     // A window that comes forward because the page said so is not one the user chose to look at: the question for other devices waits (design 6.7).

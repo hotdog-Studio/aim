@@ -144,8 +144,6 @@ export interface ShellDeps {
   createTray?: (control: { view: () => TrayView; actions: TrayActions }) => TrayHandle;
   /** Shows a notice (`notify.ts`); `tray` is where Windows' balloon goes; `onClick` runs when the user clicks it. */
   notify?: (notice: Notice, tray?: TrayHandle, onClick?: () => void) => void;
-  /** The clock, in milliseconds, that the page's notifications are rate-limited by. Default: `Date.now`. */
-  now?: () => number;
   /** This launch is the start entry's (`--hidden`, `isHiddenStart`): the window is made and not shown. Absent: it is shown. */
   startHidden?: boolean;
   /**

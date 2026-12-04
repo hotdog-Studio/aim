@@ -69,7 +69,7 @@ describe('a notification while the user cannot see the page (design 6.6)', () =>
     for (let id = 1; id <= MAX_SHOWN; id++) h.handlers().page.notify(notice(id));
     h.handlers().page.notify(notice(MAX_SHOWN + 1));
     expect(h.notify).toHaveBeenCalledTimes(MAX_SHOWN);
-    h.advance(SHOWN_WINDOW_MS);
+    h.advanceMonotonic(SHOWN_WINDOW_MS);
     h.handlers().page.notify(notice(MAX_SHOWN + 2));
     expect(h.notify).toHaveBeenCalledTimes(MAX_SHOWN + 1);
     expect(shown(h).at(-1)?.[0].title).toBe(`Card ${MAX_SHOWN + 2} imported`);
@@ -242,11 +242,11 @@ describe('opening the window when a card is plugged in (design 6.6)', () => {
     const h = await started();
     h.window.reveal.mockClear();
     h.handlers().page.deviceAttached();
-    h.advance(OPEN_ON_CARD_GAP_MS - 1);
+    h.advanceMonotonic(OPEN_ON_CARD_GAP_MS - 1);
     h.handlers().page.deviceAttached();
     h.handlers().page.deviceAttached();
     expect(h.window.reveal).toHaveBeenCalledTimes(1);
-    h.advance(1);
+    h.advanceMonotonic(1);
     h.handlers().page.deviceAttached();
     expect(h.window.reveal).toHaveBeenCalledTimes(2);
     expect(OPEN_ON_CARD_GAP_MS).toBe(5000);

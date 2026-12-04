@@ -176,7 +176,6 @@ export function createShell(deps: ShellDeps): Shell {
     openApp: (path) => openApp(path),
     setUnread: traySide.setUnread,
     setActivity: traySide.setActivity,
-    now: deps.now ?? Date.now,
     monotonic: deps.monotonic,
     log: deps.log,
   });

@@ -126,10 +126,9 @@ export function harness(options: Options = {}) {
     events.push(`error:${message}`);
     if (options.showErrorThrows === true) throw new Error('no message box');
   });
-  /** Whether the user can see the page now, and the clock the page's notices are rate-limited by. */
+  /** Whether the user can see the page now. */
   let front = options.front === true;
-  let clockNow = 1_000_000;
-  /** The clock that cannot go backwards (`performance.now()`), which the switch's bounds are measured on: it moves only when the test moves it. */
+  /** The clock that cannot go backwards (`performance.now()`), which the notices' rate, the card's gap and the switch's bounds are measured on: it moves only when the test moves it. */
   let monotonicNow = 5_000;
   /** The quit question, as the window's dialog: each one waits until the test answers it. */
   const questions: Array<PromiseWithResolvers<boolean>> = [];
@@ -323,7 +322,6 @@ export function harness(options: Options = {}) {
     log,
     openPath,
     settingsSaved,
-    now: () => clockNow,
     monotonic: () => monotonicNow,
     note,
     ...(options.portHolders === undefined ? {} : { portHolders: options.portHolders }),
@@ -360,10 +358,7 @@ export function harness(options: Options = {}) {
     setFront: (value: boolean) => {
       front = value;
     },
-    advance: (ms: number) => {
-      clockNow += ms;
-    },
-    /** Moves the clock that cannot go backwards (the switch's refusals are measured on it, not on the wall clock `advance` moves). */
+    /** Moves the clock that cannot go backwards. */
     advanceMonotonic: (ms: number) => {
       monotonicNow += ms;
     },

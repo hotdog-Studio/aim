@@ -116,8 +116,7 @@ describe('turning it on', () => {
     expect(h.openDeviceQuestions()).toBe(1);
     h.answerDevices(false);
     await first;
-    // The wall clock does not end it, and the clock that cannot go backwards does.
-    h.advance(10 * 60_000);
+    // Only the clock that cannot go backwards ends it.
     h.advanceMonotonic(59_999);
     await expect(devices(h).set(true)).rejects.toThrow(declinedSentence(1));
     h.advanceMonotonic(1);
@@ -190,8 +189,7 @@ describe('turning it on', () => {
     behind.handlers().mayClose();
     await flush();
     behind.handlers().page.deviceAttached();
-    // The wall clock moves, the clock that cannot go backwards does not.
-    behind.advance(60 * 60_000);
+    // The clock that cannot go backwards has not moved.
     await expect(devices(behind).set(true)).rejects.toThrow(OTHER_DEVICES_HIDDEN);
   });
 
