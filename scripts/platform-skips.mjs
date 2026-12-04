@@ -20,7 +20,9 @@
 // second constant, an alias (`const p = process; p.platform`) or a function in another module (`skip` read from an import); a skip decided inside a test body by anything
 // but the one-line early-return form (`if (...) { expect(...) }` around an assertion, as `start.test.mjs` does for the signal case, and a
 // multi-line `if (...) {` followed by `return` are not seen); a platform that is named by none of the words (a bare `isCI`, `navigator.platform`); a `{ skip: }` whose call is split over lines before its title; a title built by a template with a placeholder (it is read as written); the number of
-// cases an `it.each` expands to (the list says it). Tool-missing skips (`!HAS_RCLONE`, `!referenceTool`) and the loop suite are not platform
+// cases an `it.each` expands to (the list says it); the tests a loop makes when its `it(` is more than one line below its `for (`; tests made by a helper function (`const check = (...) => it(...)`, called
+// from a loop or a list); and a `describe` whose header ends on a line that starts with `}` at the describe's own indent (the count of the cases below it stops there). A count that is wrong for one of these fails the
+// pin against the list, which is noise to be settled by hand: it cannot pass silently. Tool-missing skips (`!HAS_RCLONE`, `!referenceTool`) and the loop suite are not platform
 // skips and are not listed; the real-tool lane owns them (scripts/lane-suites.mjs, junit-skips.mjs).
 import console from 'node:console';
 import { readFileSync } from 'node:fs';
