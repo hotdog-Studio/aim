@@ -17,6 +17,10 @@ export const STOPPING_DETAIL = 'AIM is finishing what it is doing. An import tha
 export const FAILED_HEADING = 'AIM could not start';
 export const UNEXPECTED_EXIT_HEADING = 'AIM has stopped';
 
+/** The heading, and what the failed page says, for a window whose page died or did not load again and again while AIM itself still runs (`page-loss.ts`). */
+export const PAGE_LOST_HEADING = "AIM's window stopped working";
+export const PAGE_LOST_TEXT = "AIM's window stopped working. Close this window to quit AIM, then start it again; an import that is running goes on until you do.";
+
 /**
  * A launch that was refused the single-instance lock and got no word from a running AIM: the holder is an AIM that is still ending. The box says so and offers one button;
  * the launch starts by itself when the lock is free. After 90 seconds it says `relaunchFailedText` (a message box) and ends with exit 1.

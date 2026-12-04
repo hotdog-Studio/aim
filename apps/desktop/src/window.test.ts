@@ -252,10 +252,13 @@ type Listener = (details: NavigationDetails) => void;
 
 function fakeContents() {
   const listeners = new Map<string, Listener>();
+  /** The same listeners as `on` was given them, for the events whose arguments are not a navigation's. */
+  const raw = new Map<string, (...args: unknown[]) => void>();
   let openHandler: ((details: { url: string }) => { action: 'deny' }) | undefined;
   const contents: ContentsLike = {
-    on: (event: string, listener: Listener) => {
-      listeners.set(event, listener);
+    on: (event: string, listener: (...args: never[]) => void) => {
+      listeners.set(event, listener as Listener);
+      raw.set(event, listener as (...args: unknown[]) => void);
     },
     setWindowOpenHandler: (handler) => {
       openHandler = handler;
@@ -267,7 +270,7 @@ function fakeContents() {
     listeners.get(event)?.({ url, isMainFrame: true, preventDefault, ...extra });
     return preventDefault.mock.calls.length > 0;
   };
-  return { contents, fire, open: (url: string) => openHandler?.({ url }), listeners };
+  return { contents, fire, open: (url: string) => openHandler?.({ url }), listeners, emit: (event: string, ...args: unknown[]) => raw.get(event)?.(...args) };
 }
 
 describe('guardNavigation (design 6.4: the window stays inside its own origin)', () => {
@@ -540,7 +543,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
   const showMessageBox = vi.fn<QuestionDialog['showMessageBox']>(async () => ({ response: 0 }));
   const openExternal = vi.fn();
   let stored = { ...DEFAULT_SETTINGS };
-  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, ...handlers };
+  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, pageLost: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, ...handlers };
   const shell = createShellWindow({
     win: fake.win,
     staticDir: process.platform === 'win32' ? String.raw`C:\app\static` : '/app/static',
@@ -554,6 +557,62 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
   });
   return { ...fake, shell, registered, openExternal, showOpenDialog, showMessageBox };
 }
+
+describe('a page that dies or does not load', () => {
+  const ERR_ABORTED = -3;
+  const ERR_CONNECTION_REFUSED = -102;
+  const failLoad = (w: ReturnType<typeof shellWindow>, url: string, code = ERR_CONNECTION_REFUSED, mainFrame = true): void => {
+    w.nav.emit('did-fail-load', {}, code, 'ERR', url, mainFrame);
+  };
+
+  it('tells the shell when the renderer is gone, for any reason but a clean exit', () => {
+    const pageLost = vi.fn();
+    const w = shellWindow({ pageLost });
+    for (const reason of ['crashed', 'oom', 'killed', 'abnormal-exit', 'launch-failed', 'integrity-failure']) w.nav.emit('render-process-gone', {}, { reason });
+    expect(pageLost).toHaveBeenCalledTimes(6);
+    pageLost.mockClear();
+    w.nav.emit('render-process-gone', {}, { reason: 'clean-exit' });
+    expect(pageLost).not.toHaveBeenCalled();
+  });
+
+  it('tells the shell when the main frame of the origin of the app fails to load', () => {
+    const pageLost = vi.fn();
+    const w = shellWindow({ pageLost });
+    w.shell.secure(ORIGIN, SECRET);
+    failLoad(w, `${ORIGIN}/jobs/4`);
+    expect(pageLost).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a load the next load cut (ERR_ABORTED)', `${ORIGIN}/`, ERR_ABORTED, true],
+    ['a frame inside the page', `${ORIGIN}/frame`, ERR_CONNECTION_REFUSED, false],
+    ['another origin', 'https://example.com/', ERR_CONNECTION_REFUSED, true],
+    ['a page of the shell itself', 'file:///C:/app/static/failed.html', ERR_CONNECTION_REFUSED, true],
+    ['an address that is not one', 'not a url', ERR_CONNECTION_REFUSED, true],
+  ])('says nothing for %s', (_name, url, code, mainFrame) => {
+    const pageLost = vi.fn();
+    const w = shellWindow({ pageLost });
+    w.shell.secure(ORIGIN, SECRET);
+    failLoad(w, url, code, mainFrame);
+    expect(pageLost).not.toHaveBeenCalled();
+  });
+
+  it('says nothing for a failed load before the window is secured for an origin', () => {
+    const pageLost = vi.fn();
+    const w = shellWindow({ pageLost });
+    failLoad(w, `${ORIGIN}/`);
+    expect(pageLost).not.toHaveBeenCalled();
+  });
+
+  it('a handler that throws does not throw out of the event', () => {
+    const w = shellWindow({
+      pageLost: () => {
+        throw new Error('boom');
+      },
+    });
+    expect(() => w.nav.emit('render-process-gone', {}, { reason: 'crashed' })).not.toThrow();
+  });
+});
 
 describe('createShellWindow', () => {
   it('shows the starting and stopping pages by loading the shell\'s own file with the heading in the query', () => {

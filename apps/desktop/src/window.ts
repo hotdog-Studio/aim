@@ -180,6 +180,10 @@ export interface ContentsLike {
   on(event: 'will-navigate', listener: (details: NavigationDetails) => void): unknown;
   on(event: 'will-frame-navigate', listener: (details: NavigationDetails) => void): unknown;
   on(event: 'will-redirect', listener: (details: NavigationDetails) => void): unknown;
+  /** The page's renderer process ended: `details.reason` is `clean-exit`, `crashed`, `oom`, `killed` and so on. */
+  on(event: 'render-process-gone', listener: (event: unknown, details: { reason: string }) => void): unknown;
+  /** A load failed: `errorCode` is Chromium's (-3 is a load that the next one cut off), `validatedURL` the address, `isMainFrame` false for a frame inside the page. */
+  on(event: 'did-fail-load', listener: (event: unknown, errorCode: number, errorDescription: string, validatedURL: string, isMainFrame: boolean) => void): unknown;
   setWindowOpenHandler: (handler: (details: { url: string }) => { action: 'deny' }) => void;
 }
 
@@ -336,6 +340,9 @@ export function pageUrl(staticDir: string, page: Page): string {
   return url.href;
 }
 
+/** Chromium's code for a load that the next load cut off (`ERR_ABORTED`): the shell's own next page does that, and it is no failure. */
+const ERR_ABORTED = -3;
+
 /** The part of Electron's `BrowserWindow` that the shell uses. */
 export interface WindowLike {
   webContents: ContentsLike & {
@@ -383,6 +390,8 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
   const trust = createDistrust();
   /** `secure` was called: the window has trusted an origin, and the distrust can no longer be taken back. */
   let secured = false;
+  /** The origin `secure` was given: only a failed load of the app itself is the shell's business. */
+  let appOrigin: string | undefined;
   // A load that fails, or is cut by the next one (ERR_ABORTED), is not an error of the shell: the next page replaces it.
   const load = (url: string): void => {
     if (win.isDestroyed()) return;
@@ -397,6 +406,21 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
     if (deps.handlers.holdSessionEnd(event.reasons ?? [])) event.preventDefault();
   });
   win.on('session-end', () => deps.handlers.sessionEnded());
+  // A page that is gone or never loaded is not reloaded by Electron, and the window has no menu to reload it from: the shell is told, and decides (a bounded reload, then a page of its own).
+  const pageLost = (): void => {
+    try {
+      deps.handlers.pageLost();
+    } catch (error) {
+      deps.log?.(error);
+    }
+  };
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason !== 'clean-exit') pageLost();
+  });
+  win.webContents.on('did-fail-load', (_event, errorCode, _description, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === ERR_ABORTED || appOrigin === undefined) return;
+    if (originOf(validatedURL) === appOrigin) pageLost();
+  });
 
   return {
     showStatus: (heading, detail) => load(pageUrl(deps.staticDir, { kind: 'status', heading, detail })),
@@ -409,6 +433,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
     showFailure: ({ heading, reason, log }) => load(pageUrl(deps.staticDir, { kind: 'failed', heading, reason, log })),
     secure: (origin, secret) => {
       secured = true;
+      appOrigin = origin;
       const { session } = win.webContents;
       attachSecret(session, origin, secret, trust);
       refuseAfterDistrust(session, origin, trust);

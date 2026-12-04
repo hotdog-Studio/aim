@@ -32,6 +32,11 @@ export interface WindowHandlers {
   holdSessionEnd: (reasons: readonly string[]) => boolean;
   /** The session has ended (final): the stop is sent if it was not yet. */
   sessionEnded: () => void;
+  /**
+   * The app's page is gone: its renderer ended (a crash, no memory) or its main frame did not load. Electron reloads neither and the window has no menu, so the shell decides:
+   * a bounded reload while it runs, then a page of its own.
+   */
+  pageLost: () => void;
   /** The four calls by which the window's page tells the shell what is going on (design 6.6); the window's handlers pass them on. */
   page: PageCalls;
   /** The two calls of the switch for other devices (design 6.7); the window's handlers pass them on. */

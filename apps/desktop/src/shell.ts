@@ -30,6 +30,7 @@ import { attempt } from './attempt.ts';
 import { isHiddenStart } from './autostart.ts';
 import { createAutostartFollow } from './autostart-follow.ts';
 import { launchIdOf } from './launch-ack.ts';
+import { createPageLoss } from './page-loss.ts';
 import { createPageSide } from './page-side.ts';
 import type { PortHolder, PortHolders } from './port-holder.ts';
 import { choosePorts } from './ports.ts';
@@ -45,7 +46,7 @@ import { createSeenLaunches } from './seen-launches.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
-import { ClearStateError, FAILED_HEADING, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, portTakenText, relaunchFailedText, unexpectedExitText } from './texts.ts';
+import { ClearStateError, FAILED_HEADING, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, PAGE_LOST_HEADING, PAGE_LOST_TEXT, failureText, portTakenText, relaunchFailedText, unexpectedExitText } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
 import { createWebTrust } from './web-trust.ts';
 import { waitForWorkerLock } from './worker-lock.ts';
@@ -201,6 +202,21 @@ export function createShell(deps: ShellDeps): Shell {
     webEndedWhileStarting: () => void lookIntoPort(attemptId),
     refreshTray: traySide.refresh,
     log: deps.log,
+  });
+
+  /** A page that died or did not load while AIM runs: loaded again a few times, then a page of the shell's own (`page-loss.ts`). */
+  const pageLoss = createPageLoss({
+    active: () => state === 'running' && !trust.distrusted() && trust.origin() !== undefined,
+    monotonic: deps.monotonic,
+    reload: () => {
+      const origin = trust.origin();
+      if (origin !== undefined) attempt(() => window?.loadApp(origin));
+    },
+    giveUp: () => {
+      failedHeading = PAGE_LOST_HEADING;
+      setState('failed');
+      void present(PAGE_LOST_HEADING, PAGE_LOST_TEXT);
+    },
   });
 
   const autostart = createAutostartFollow({ autostart: deps.autostart, store, log: deps.log });
@@ -800,7 +816,7 @@ export function createShell(deps: ShellDeps): Shell {
     setState('starting');
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, page: page.calls, otherDevices: trust.access }, { read: store.read, update: store.update }, { hidden: startHidden });
+      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access }, { read: store.read, update: store.update }, { hidden: startHidden });
       const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {
