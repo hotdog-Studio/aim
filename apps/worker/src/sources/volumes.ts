@@ -3,7 +3,6 @@
 // this source NEVER writes: no write, rename, delete, `utimes` or `mkdir` under a volume's root, ever; the sessions' close is a no-op;
 // the one request that alters a volume is the lister's eject, asked only through `Source.eject`, which the device manager calls after
 // it has closed the session.
-import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { Platform } from '@aim/core/platform';
@@ -11,7 +10,6 @@ import type { DeviceInfo, EjectResult, Source, SourceCapabilities, SourceSession
 import { volumeIdFor } from '../lsblk.ts';
 import { isWithinRoot } from '../root-compare.ts';
 import { DirSession } from './dir-session.ts';
-import { EJECT_NOT_POSSIBLE_MESSAGE_LINUX, EJECT_UNKNOWN_CARD_MESSAGE_LINUX } from './udisks.ts';
 import { EJECT_NO_HELPER_MESSAGE, EJECT_UNKNOWN_CARD_MESSAGE } from './volume-lister-win.ts';
 import { listerFor } from './volume-lister.ts';
 import type { VolumeInfo, VolumeLister, VolumeListerDeps } from './volume-lister.ts';
@@ -36,16 +34,14 @@ export function isCardVolume(volume: VolumeInfo): boolean {
   return volume.hasMedia && (volume.removable || (volume.bus !== undefined && CARD_BUSES.has(volume.bus)));
 }
 
-/** A serial written as Linux writes a filesystem UUID: `XXXX-XXXX` for 8 digits (FAT, exFAT), the 16 digits as they are (NTFS). */
+/** A serial written as Linux writes a filesystem UUID: `XXXX-XXXX` for 8 digits (FAT, exFAT), the 16 digits as they are (NTFS), so the id matches the one the Linux `block` source forms. */
 const linuxUuid = (serial: string | undefined): string | undefined => (serial?.length !== 8 ? serial : `${serial.slice(0, 4)}-${serial.slice(4)}`);
 
 /**
- * The card's id, formed by the same function as the Linux `block` source's, so a card has one id and one history on both systems: the one
- * the lister formed itself (Linux gives `block`'s own), else its serial in Linux's spelling, else `<label|nolabel>-<size>`. Undefined
- * (not a card) when it has neither an id, a serial nor a size.
+ * The card's id, formed by the same function as the Linux `block` source's, so a card has one id and one history on both systems: its
+ * serial in Linux's spelling, else `<label|nolabel>-<size>`. Undefined (not a card) when it has neither a serial nor a size.
  */
 export function volumeIdOf(volume: VolumeInfo): string | undefined {
-  if (volume.id !== undefined) return volume.id;
   const uuid = linuxUuid(volume.serial);
   if (uuid === undefined && volume.size === undefined) return undefined;
   return volumeIdFor({ uuid, label: volume.label, size: volume.size ?? 0 });
@@ -66,9 +62,7 @@ export interface VolumesSourceDeps {
   /** `%SystemDrive%`, such as `C:`: that drive is never a card. A Windows fact: absent, and ignored, off Windows. */
   systemDrive?: string;
   log: (line: string) => void;
-  /** The real path of a folder (`fs.promises.realpath`); a test passes its own. Used on Linux only, to find the drive a link to a folder of AIM's leads onto. */
-  realpath?: (p: string) => Promise<string>;
-  /** The platform the lister is for: how roots are compared (`root-compare.ts`), whether the Windows system drive is an own root, and which words an eject uses. No default. */
+  /** The platform the lister is for: how roots are compared (`root-compare.ts`) and whether the Windows system drive is an own root. No default. */
   platform: Platform;
 }
 
@@ -78,8 +72,8 @@ interface Listed {
   volume: VolumeInfo;
 }
 
-/** The key a card keeps while it is there: its device node where the lister has one (Linux), else its mount root (a Windows drive letter). */
-const keyOf = (volume: VolumeInfo): string => volume.devPath ?? volume.mount;
+/** The key a card keeps while it is there: its mount root (a Windows drive letter). */
+const keyOf = (volume: VolumeInfo): string => volume.mount;
 
 const refused = (message: string): EjectResult => ({ ejected: false, reason: 'in_use', message });
 
@@ -89,18 +83,6 @@ export class VolumesSource implements Source {
   private listed = new Map<string, Listed>();
   /** The skips already logged, so a poll every few seconds says each once per card. */
   private readonly said = new Set<string>();
-  /**
-   * The drives AIM mounted for one look and found to hold a folder AIM writes to (a destination that was plugged in and not mounted), by key, with the
-   * id they had. They are not offered, and so not mounted again, for as long as they stay listed with that id: unplugged, or another drive in the node, and
-   * the entry goes.
-   */
-  private readonly notCards = new Map<string, string>();
-  /**
-   * The cards AIM ejected, by key, with the id they had. An eject only unmounts: the node stays plugged in and stays in the listing, and would be
-   * offered again at the next poll as a new plug (mounted, imported, ejected, over and over). So it is not offered while it stays listed, unmounted,
-   * with that id; the entry goes when the key leaves the listing, shows another id, or is seen mounted again (the user opened it in the file manager).
-   */
-  private readonly ejected = new Map<string, string>();
   private readonly deps: VolumesSourceDeps;
 
   constructor(deps: VolumesSourceDeps) {
@@ -108,50 +90,23 @@ export class VolumesSource implements Source {
     this.instance = deps.instance;
   }
 
-  /** The folders AIM uses and the Windows system drive, read again on every call; on Linux each folder also by its real path (a link such as `~/Pictures` onto an external drive). */
-  private async rootsNow(): Promise<OwnRoot[]> {
+  /** The folders AIM uses and the Windows system drive, read again on every call. */
+  private rootsNow(): OwnRoot[] {
     const { platform, systemDrive } = this.deps;
     const system: OwnRoot[] = platform === 'win32' && systemDrive !== undefined ? [{ path: `${systemDrive}${path.win32.sep}`, why: 'the Windows system drive' }] : [];
-    const own = this.deps.ownRoots();
-    if (platform !== 'linux') return [...system, ...own];
-    const real = await Promise.all(own.map(async (root) => ({ path: await this.realOf(root.path), why: root.why })));
-    return [...system, ...own, ...real.flatMap((root) => (root.path === undefined ? [] : [{ path: root.path, why: root.why }]))];
+    return [...system, ...this.deps.ownRoots()];
   }
 
-  /** The real path of `p`, or of its nearest existing parent with the rest after it (a folder not made yet); undefined when nothing can be read or the answer is no absolute POSIX path. */
-  private async realOf(p: string): Promise<string | undefined> {
-    const realpath = this.deps.realpath ?? ((p: string) => fs.promises.realpath(p));
-    let rest = '';
-    for (let at = p; ; at = path.posix.dirname(at)) {
-      try {
-        const real = await realpath(at); // NOSONAR S9382 one folder up at a time, until one exists
-        return path.posix.isAbsolute(real) ? path.posix.join(real, rest) : undefined;
-      } catch (e) {
-        const code = (e as NodeJS.ErrnoException).code;
-        if ((code !== 'ENOENT' && code !== 'ENOTDIR') || path.posix.dirname(at) === at) return undefined;
-        rest = path.posix.join(path.posix.basename(at), rest);
-      }
-    }
-  }
-
-  /** The folder of AIM's that the volume holds at any of `mounts`, or undefined. */
-  private ownRootHeldBy(roots: readonly OwnRoot[], mounts: readonly string[]): string | undefined {
+  /** The folder of AIM's that the volume holds, or undefined. */
+  private ownRootHeldBy(roots: readonly OwnRoot[], mount: string): string | undefined {
     const { platform } = this.deps;
-    return roots.find((root) => mounts.some((mount) => isWithinRoot(root.path, mount, platform)))?.why;
+    return roots.find((root) => isWithinRoot(root.path, mount, platform))?.why;
   }
 
-  /** Whether the listed volume is not offered: AIM ejected it and its node is still plugged in, AIM found it to hold a folder of its own when it mounted it, or it holds one now. */
-  private keptOut(volume: VolumeInfo, key: string, id: string, roots: readonly OwnRoot[]): boolean {
+  /** Whether the listed volume is not offered: it holds a folder of AIM's. */
+  private keptOut(volume: VolumeInfo, id: string, roots: readonly OwnRoot[]): boolean {
     const { mount } = volume;
-    const unmounted = mount === '';
-    if (this.ejected.get(key) === id) {
-      if (unmounted) return true;
-      this.ejected.delete(key);
-    }
-    // A drive AIM already mounted for one look and found to hold a folder of AIM's is not a card, and is not mounted again while it stays plugged in.
-    if (this.notCards.get(key) === id) return true;
-    // A card that is not mounted holds no folder of AIM's to judge it by; it is judged by the folder it is mounted at once it is (see `open`).
-    const why = unmounted ? undefined : this.ownRootHeldBy(roots, [mount, ...(volume.otherMounts ?? [])]);
+    const why = this.ownRootHeldBy(roots, mount);
     if (why === undefined) return false;
     this.say(`${mount}|${id}`, `volumes: ${mount} is not offered as a card: it holds ${why}`);
     return true;
@@ -163,27 +118,21 @@ export class VolumesSource implements Source {
 
   async poll(): Promise<DeviceInfo[]> {
     const volumes = await this.deps.lister.list();
-    const roots = await this.rootsNow();
+    const roots = this.rootsNow();
     const listed = new Map<string, Listed>();
     const devices: DeviceInfo[] = [];
-    const seen = new Map<string, string>();
     for (const volume of volumes) {
-      const { mount } = volume;
-      // Present and not mounted: a Linux card AIM can mount at `open` is offered; any other (a filesystem it does not mount) is not, and is not said.
-      const unmounted = mount === '';
-      if ((unmounted && volume.mountable !== true) || !isCardVolume(volume)) continue;
+      if (!isCardVolume(volume)) continue;
       const key = keyOf(volume);
       const id = volumeIdOf(volume);
       if (id === undefined) {
         this.say(`${key}|noid`, `volumes: ${key} has neither a serial nor a size; it is not offered as a card`);
         continue;
       }
-      seen.set(key, id);
-      if (this.keptOut(volume, key, id, roots)) continue;
+      if (this.keptOut(volume, id, roots)) continue;
       listed.set(key, { id, volume });
       devices.push(this.deviceOf(volume, key, id));
     }
-    for (const memory of [this.notCards, this.ejected]) for (const [key, id] of memory) if (seen.get(key) !== id) memory.delete(key);
     this.listed = listed;
     return devices;
   }
@@ -196,35 +145,18 @@ export class VolumesSource implements Source {
     if ((await this.deps.lister.confirm?.(volume.mount, volume)) === 'changed') {
       throw new Error(`The card in ${keyOf(volume)} has changed since it was listed`);
     }
-    // A card nobody has mounted is mounted now, read-only, by the lister; it rejects with plain words when it cannot, and then there is no session.
-    const root = volume.mount === '' ? await this.deps.lister.mount?.(volume) : volume.mount;
-    if (root === undefined) throw new Error(`Card ${dev.id} is no longer mounted`);
-    // The drive was not mounted when it was listed, so it could not be judged by its folders: now it can. One that holds a folder AIM writes to is no card;
-    // what the lister mounted is undone before this refuses, and the drive is not offered again while it stays plugged in.
-    const why = volume.mount === '' ? this.ownRootHeldBy(await this.rootsNow(), [root]) : undefined;
-    if (why !== undefined) {
-      await this.deps.lister.release?.(volume);
-      this.notCards.set(keyOf(volume), dev.id);
-      this.say(`${keyOf(volume)}|${dev.id}|holds`, `volumes: ${keyOf(volume)} is not offered as a card: it holds ${why}`);
-      throw new Error(`This drive holds ${why}, which AIM writes to, so AIM does not read it as a card.`);
-    }
-    // Closing undoes what the lister did for this card, and only that: a mount the desktop made stays.
-    return new DirSession(dev.id, root, async () => {
-      await this.deps.lister.release?.(volume);
-    });
+    // The card is already mounted by the system and the session only reads it: closing it undoes nothing.
+    return new DirSession(dev.id, volume.mount, () => Promise.resolve());
   }
 
   async eject(id: string): Promise<EjectResult> {
     const matches = [...this.listed.values()].filter((entry) => entry.id === id);
     // Two volumes with one id are held as duplicates by the device manager; which one to eject cannot be told, so neither is.
-    if (matches.length !== 1) return refused(this.deps.platform === 'linux' ? EJECT_UNKNOWN_CARD_MESSAGE_LINUX : EJECT_UNKNOWN_CARD_MESSAGE);
+    if (matches.length !== 1) return refused(EJECT_UNKNOWN_CARD_MESSAGE);
     const { volume } = matches[0]!;
-    if (this.deps.lister.eject === undefined) return refused(this.deps.platform === 'linux' ? EJECT_NOT_POSSIBLE_MESSAGE_LINUX : EJECT_NO_HELPER_MESSAGE);
+    if (this.deps.lister.eject === undefined) return refused(EJECT_NO_HELPER_MESSAGE);
     const result = await this.deps.lister.eject(volume.mount, volume);
-    if (result.ejected) {
-      this.listed.delete(keyOf(volume));
-      this.ejected.set(keyOf(volume), id);
-    }
+    if (result.ejected) this.listed.delete(keyOf(volume));
     return result;
   }
 

@@ -44,10 +44,10 @@ export function normalizeBool(v: unknown): boolean {
   return v === true || v === 1 || v === '1' || v === 'true';
 }
 
-export type Raw = Record<string, unknown>;
+type Raw = Record<string, unknown>;
 
 /** The device node of an lsblk node: its `path` column, else `/dev/<name>`. */
-export function devPathOf(node: Raw): string {
+function devPathOf(node: Raw): string {
   if (typeof node.path === 'string' && node.path !== '') return node.path;
   return `/dev/${typeof node.name === 'string' ? node.name : ''}`;
 }
@@ -108,7 +108,7 @@ function isUnder(mountpoint: string, root: string): boolean {
 }
 
 /** The mount points lsblk lists for one node: `mountpoints` (util-linux 2.37+, null for none) or the older single `mountpoint`. */
-export function mountsOf(node: Raw): string[] {
+function mountsOf(node: Raw): string[] {
   const listed = Array.isArray(node.mountpoints) ? node.mountpoints : [node.mountpoint];
   return listed.filter((m): m is string => typeof m === 'string' && m !== '');
 }
@@ -141,7 +141,7 @@ export interface ParseLsblkOptions {
 }
 
 /** Whether any node of the tree carries a mount point field (`mountpoints`, or the older `mountpoint`), null or not. */
-export function hasMountField(nodes: unknown[]): boolean {
+function hasMountField(nodes: unknown[]): boolean {
   return nodes.some((n) => isRecord(n) && ('mountpoints' in n || 'mountpoint' in n || (Array.isArray(n.children) && hasMountField(n.children))));
 }
 

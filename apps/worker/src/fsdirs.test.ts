@@ -145,8 +145,11 @@ describe('any folder allowed (D113)', () => {
     const file = path.join(outside, 'b.cube');
     expect(underAllowedFolders(file, ANY)).toBe(true);
     expect(underAllowedFolders(file, { AIM_ALLOWED_ROOTS: ' * ' })).toBe(true);
-    expect(underAllowedFolders(file, { AIM_DESKTOP: '1', ...homeOf(base) })).toBe(true);
-    expect(underAllowedFolders(file, { AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: '', ...homeOf(base) })).toBe(true);
+    // An unset list is any folder in the desktop app, which is Windows-only.
+    if (process.platform === 'win32') {
+      expect(underAllowedFolders(file, { AIM_DESKTOP: '1', ...homeOf(base) })).toBe(true);
+      expect(underAllowedFolders(file, { AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: '', ...homeOf(base) })).toBe(true);
+    }
     expect(underAllowedFolders(file, { AIM_ALLOWED_ROOTS: root })).toBe(false);
     expect(underAllowedFolders(path.join(root, 'luts', 'a.cube'), { AIM_ALLOWED_ROOTS: root })).toBe(true);
     expect(underAllowedFolders(file, { AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: root })).toBe(false);
@@ -169,7 +172,6 @@ describe('any folder allowed (D113)', () => {
 
   it('pickerRoots: "/" on POSIX, the drives that answer on Windows, the allowed roots otherwise', async () => {
     expect(await pickerRoots(ANY, 'linux')).toEqual(['/']);
-    expect(await pickerRoots({ AIM_DESKTOP: '1' }, 'linux')).toEqual(['/']);
     const drives = new Set(['C:\\', 'E:\\']);
     const answers = (r: string): Promise<unknown> => (drives.has(r) ? Promise.resolve({}) : Promise.reject(new Error('ENOENT')));
     expect(await pickerRoots(ANY, 'win32', { stat: answers })).toEqual(['C:\\', 'E:\\']);

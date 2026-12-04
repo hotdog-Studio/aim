@@ -34,6 +34,12 @@ import {
 } from './restic.ts';
 import type { ResticConfig } from './restic.ts';
 
+/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app, D144), an unset list in desktop mode. */
+const ANY_FOLDER_STUBS = [
+  () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
+  ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
+];
+
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 const SNAPSHOT = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const PASSWORD = 'correct horse battery staple';
@@ -940,7 +946,7 @@ describe('restic validate() and test()', () => {
     const configDir = path.join(dir, 'cfg');
     await mkdir(configDir, { recursive: true });
     vi.stubEnv('AIM_CONFIG_DIR', configDir);
-    for (const stub of [() => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'), () => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]) {
+    for (const stub of ANY_FOLDER_STUBS) {
       stub();
       expect(locationProblem(configDir)).toBe('A local repository must be under AIM_ALLOWED_ROOTS');
       expect(locationProblem(path.join(configDir, 'repo'))).toBe('A local repository must be under AIM_ALLOWED_ROOTS');
@@ -952,10 +958,13 @@ describe('restic validate() and test()', () => {
     const elsewhere = path.join(dir, 'elsewhere', 'repo');
     vi.stubEnv('AIM_ALLOWED_ROOTS', '*');
     expect(locationProblem(elsewhere)).toBeUndefined();
-    vi.stubEnv('AIM_ALLOWED_ROOTS', '');
-    vi.stubEnv('AIM_DESKTOP', '1');
-    expect(locationProblem(elsewhere)).toBeUndefined();
-    vi.stubEnv('AIM_DESKTOP', undefined);
+    // An unset list is any folder in the desktop app, which is Windows-only.
+    if (process.platform === 'win32') {
+      vi.stubEnv('AIM_ALLOWED_ROOTS', '');
+      vi.stubEnv('AIM_DESKTOP', '1');
+      expect(locationProblem(elsewhere)).toBeUndefined();
+      vi.stubEnv('AIM_DESKTOP', undefined);
+    }
     vi.stubEnv('AIM_ALLOWED_ROOTS', `*${path.delimiter}${path.join(dir, 'allowed')}`);
     expect(locationProblem(elsewhere)).toBe('A local repository must be under AIM_ALLOWED_ROOTS');
     expect(locationProblem(path.join(dir, 'allowed', 'repo'))).toBeUndefined();

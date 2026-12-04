@@ -463,51 +463,9 @@ describe('the seed by platform (Task 192, design 6.6)', () => {
   });
 });
 
-describe('the seed on a Linux desktop (Task 235)', () => {
-  it('a linux seed with AIM_DESKTOP=1 has the volumes card reader and the camera, and Unmount when done off', () => {
-    const seeded = new SettingsStore(db, { AIM_DESKTOP: '1' }, { log, platform: 'linux' }).load();
-    expect(seeded.sources).toEqual([
-      { id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} },
-      { id: 'ptp', type: 'ptp', name: 'Camera', enabled: true, config: {} },
-    ]);
-    expect(seeded.general.unmount_when_done).toBe(false);
-    expect(JSON.parse(rowText()!).sources.map((s: { type: string }) => s.type)).toEqual(['volumes', 'ptp']);
-  });
-
-  it('a linux desktop seed turns Unmount when done off, and an AIM_UNMOUNT_WHEN_DONE in the environment still wins', () => {
-    expect(new SettingsStore(db, { AIM_DESKTOP: '1' }, { log, platform: 'linux' }).load().general.unmount_when_done).toBe(false);
-    expect(JSON.parse(rowText()!).general.unmount_when_done).toBe(false);
-    db.delete(settings).run();
-    expect(new SettingsStore(db, { AIM_DESKTOP: '1', AIM_UNMOUNT_WHEN_DONE: 'true' }, { log, platform: 'linux' }).load().general.unmount_when_done).toBe(true);
-  });
-
-  it('without desktop mode a linux seed leaves Unmount when done on, and a stored setting is never rewritten by desktop mode', () => {
-    expect(new SettingsStore(db, {}, { log, platform: 'linux' }).load().general.unmount_when_done).toBe(true);
-    writeRow({ version: 1, general: { unmount_when_done: true } });
-    const before = rowText();
-    expect(new SettingsStore(db, { AIM_DESKTOP: '1' }, { log, platform: 'linux' }).load().general.unmount_when_done).toBe(true);
-    expect(rowText()).toBe(before);
-  });
-
-  it('only exactly 1 is desktop mode: 0, true and an empty value seed block as before', () => {
-    for (const value of ['0', 'true', '', ' 1']) {
-      db.delete(settings).run();
-      const seeded = new SettingsStore(db, { AIM_DESKTOP: value }, { log, platform: 'linux' }).load();
-      expect(seeded.sources.map((s) => s.type), JSON.stringify(value)).toEqual(['block', 'ptp']);
-      expect(seeded.general.unmount_when_done, JSON.stringify(value)).toBe(true);
-    }
-  });
-
+describe('the seed with AIM_DESKTOP=1', () => {
   it('desktop mode seeds Windows as it always did', () => {
     const seeded = new SettingsStore(db, { AIM_DESKTOP: '1' }, { log, platform: 'win32' }).load();
     expect(seeded.sources.map((s) => s.type)).toEqual(['volumes', 'wpd']);
-  });
-
-  it('a stored block instance is not migrated or rewritten by desktop mode', () => {
-    writeRow({ version: 1, sources: [{ id: 'block', type: 'block', name: 'Card reader' }, { id: 'ptp', type: 'ptp', name: 'Camera' }] });
-    const before = rowText();
-    const loaded = new SettingsStore(db, { AIM_DESKTOP: '1' }, { log, platform: 'linux' }).load();
-    expect(loaded.sources.map((s) => s.type)).toEqual(['block', 'ptp']);
-    expect(rowText()).toBe(before);
   });
 });

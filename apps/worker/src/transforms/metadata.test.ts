@@ -15,6 +15,12 @@ import { MetadataConfigSchema, createMetadataTransformer, locate, metadataTransf
 import type { MetadataConfig, TrackPoint } from './metadata.ts';
 import { derivedPath } from './paths.ts';
 
+/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app, D144), an unset list in desktop mode. */
+const ANY_FOLDER_STUBS = [
+  () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
+  ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
+];
+
 afterAll(async () => {
   await endExiftool();
 });
@@ -970,7 +976,7 @@ describe('validate and create (R533)', () => {
     const configDir = path.join(dir, 'cfg');
     await mkdir(path.join(configDir, 'tracks'), { recursive: true });
     vi.stubEnv('AIM_CONFIG_DIR', configDir);
-    for (const stub of [() => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'), () => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]) {
+    for (const stub of ANY_FOLDER_STUBS) {
       stub();
       const refused = [{ path: 'gpx_dir', message: 'Must be under AIM_ALLOWED_ROOTS' }];
       expect(await problems({ gpx_dir: configDir })).toEqual(refused);
@@ -984,10 +990,13 @@ describe('validate and create (R533)', () => {
     vi.stubEnv('AIM_ALLOWED_ROOTS', '*');
     expect(await problems({ gpx_dir: outside })).toEqual([]);
     expect(await problems({ gpx_dir: 'tracks' })).toEqual([{ path: 'gpx_dir', message: 'Must be an absolute path' }]);
-    vi.stubEnv('AIM_ALLOWED_ROOTS', '');
-    vi.stubEnv('AIM_DESKTOP', '1');
-    expect(() => metadataTransformer.create('x', MetadataConfigSchema.parse({ gpx_dir: outside }))).not.toThrow();
-    vi.stubEnv('AIM_DESKTOP', undefined);
+    // An unset list is any folder in the desktop app, which is Windows-only.
+    if (process.platform === 'win32') {
+      vi.stubEnv('AIM_ALLOWED_ROOTS', '');
+      vi.stubEnv('AIM_DESKTOP', '1');
+      expect(() => metadataTransformer.create('x', MetadataConfigSchema.parse({ gpx_dir: outside }))).not.toThrow();
+      vi.stubEnv('AIM_DESKTOP', undefined);
+    }
     vi.stubEnv('AIM_ALLOWED_ROOTS', `*${path.delimiter}${path.join(dir, 'roots')}`);
     expect(await problems({ gpx_dir: outside })).toEqual([{ path: 'gpx_dir', message: 'Must be under AIM_ALLOWED_ROOTS' }]);
   });

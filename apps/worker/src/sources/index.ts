@@ -49,11 +49,6 @@ export interface BuiltinSourceContext {
   /** What the "Network camera" type (`ptpip`, every platform) reads of the worker: where it keeps its initiator GUID; the rest is for tests. */
   ptpip?: PtpIpContext;
   /**
-   * Desktop mode (`isDesktop(env)`, `AIM_DESKTOP=1`): on Linux the card source is `volumes`, the volumes the desktop mounted, and `block`, which
-   * needs root, is not registered. `ptp` is registered either way. No effect on any other platform.
-   */
-  desktop?: boolean;
-  /**
    * The operating system the worker runs on (`main.ts` passes the real one). `block` and `ptp` are registered on `linux` only. Default
    * `linux`, as `prepareConfigDir`'s: a test or caller that names no platform gets the Linux types it always had.
    */
@@ -179,17 +174,17 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
 });
 
 /**
- * The source types AIM ships on `ctx.platform`: the card reader (`block`, except in Linux desktop mode, `ctx.desktop`) and the gphoto2 camera (`ptp`) on Linux only, the `volumes` card
- * reader where `ctx.volumes` gives a type for the platform (Windows; Linux in desktop mode), the `wpd` USB camera where `ctx.wpd` does, and everywhere the network camera (`ptpip`), the drop folder and an rclone remote. `fake` and `upload` are
+ * The source types AIM ships on `ctx.platform`: the card reader (`block`) and the gphoto2 camera (`ptp`) on Linux only, the `volumes` card
+ * reader where `ctx.volumes` gives a type for the platform (Windows), the `wpd` USB camera where `ctx.wpd` does, and everywhere the network camera (`ptpip`), the drop folder and an rclone remote. `fake` and `upload` are
  * internal sources, not types. A stored instance whose type is not registered here reads "Unknown source type", as it does today.
  */
 export function builtinSourceTypes(ctx: BuiltinSourceContext = {}): SourceType[] {
   const platform = ctx.platform ?? 'linux';
   const types: SourceType[] = [];
   const linux = platform === 'linux';
-  // The card reader: `block` on a Linux run, and, where a lister gives the `volumes` type (Windows; Linux in desktop mode), that type
-  // in the same place, so no run has both. The camera of Linux comes after it in both.
-  if (linux && ctx.desktop !== true) types.push(blockType(ctx) as SourceType);
+  // The card reader: `block` on a Linux run, and, where a lister gives the `volumes` type (Windows), that type in the same place, so no
+  // run has both. The camera of Linux comes after it.
+  if (linux) types.push(blockType(ctx) as SourceType);
   const volumes = ctx.volumes?.(platform);
   if (volumes !== undefined) types.push(volumes);
   if (linux) types.push(ptpType(ctx) as SourceType);

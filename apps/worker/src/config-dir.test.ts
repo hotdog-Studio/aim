@@ -12,6 +12,7 @@ import {
   ALREADY_RUNNING_EXIT,
   AlreadyRunning,
   ConfigDirNotPrivate,
+  DesktopWindowsOnly,
   LOCK_FILE,
   acquireInstanceLock,
   icaclsGrantArgs,
@@ -1170,14 +1171,12 @@ describe('prepareConfigDir makes the import folder when AIM_ALLOWED_ROOTS is uns
     expect(await madeFor('win32', { ...env, AIM_IMPORT_ROOT: 'F:\\Pics' }, config)).toEqual([config, 'F:\\Pics']);
   });
 
-  it('Linux, desktop mode: ~/Pictures/AIM when AIM_ALLOWED_ROOTS is unset or "*"; AIM_IMPORT_ROOT when set', async () => {
-    const config = '/home/jose/.local/share/aim/config';
-    const env = { ...USER, AIM_DESKTOP: '1' };
-    expect(await madeFor('linux', env, config)).toEqual([config, '/home/jose/Pictures/AIM']);
-    expect(await madeFor('linux', { ...env, AIM_ALLOWED_ROOTS: '*' }, config)).toEqual([config, '/home/jose/Pictures/AIM']);
-    expect(await madeFor('linux', { ...env, AIM_IMPORT_ROOT: '/pics' }, config)).toEqual([config, '/pics']);
-    expect(await madeFor('linux', { ...env, AIM_ALLOWED_ROOTS: '/mnt/a:/mnt/b' }, config)).toEqual([config]);
-    expect(await madeFor('linux', { ...env, AIM_ALLOWED_ROOTS: '*:/mnt/b' }, config)).toEqual([config]);
+  it('Linux makes no import folder, and AIM_DESKTOP=1 refuses the start before any folder is made', async () => {
+    const made: string[] = [];
+    const mkdir = (d: string): Promise<string | undefined> => Promise.resolve(void made.push(d));
+    await expect(prepareConfigDir('/cfg', 'linux', { run: fakeRun().run, log: () => {}, env: { ...USER, AIM_DESKTOP: '1' }, mkdir })).rejects.toBeInstanceOf(DesktopWindowsOnly);
+    await expect(prepareConfigDir('/cfg', 'darwin', { run: fakeRun().run, log: () => {}, env: { ...USER, AIM_DESKTOP: '1' }, mkdir })).rejects.toBeInstanceOf(DesktopWindowsOnly);
+    expect(made).toEqual([]);
   });
 
   it('Linux, not desktop: the config folder alone, whatever AIM_ALLOWED_ROOTS says (a container\'s /import is a volume)', async () => {
@@ -1186,15 +1185,11 @@ describe('prepareConfigDir makes the import folder when AIM_ALLOWED_ROOTS is uns
     expect(await madeFor('linux', { ...USER, AIM_DESKTOP: '0' }, '/config')).toEqual(['/config']);
   });
 
-  it('logs and goes on when the folder cannot be made, or cannot be named (no home)', async () => {
+  it('logs and goes on when the Windows import folder cannot be made', async () => {
     const lines: string[] = [];
-    const mkdir = (d: string): Promise<string | undefined> => (d === '/pics' ? Promise.reject(new Error('read-only')) : Promise.resolve(d));
-    await prepareConfigDir('/cfg', 'linux', { run: fakeRun().run, log: (l) => lines.push(l), env: { AIM_DESKTOP: '1', AIM_IMPORT_ROOT: '/pics' }, mkdir });
-    expect(lines).toEqual(['Could not create the import folder /pics: read-only']);
-    lines.length = 0;
-    await prepareConfigDir('/cfg', 'linux', { run: fakeRun().run, log: (l) => lines.push(l), env: { AIM_DESKTOP: '1' }, mkdir });
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('Could not create the import folder');
+    const mkdir = (d: string): Promise<string | undefined> => (d === 'F:\\Pics' ? Promise.reject(new Error('read-only')) : Promise.resolve(d));
+    await prepareConfigDir('C:\\ProgramData\\AIM', 'win32', { run: fakeRun().run, log: (l) => lines.push(l), env: { ...WIN_ENV, AIM_IMPORT_ROOT: 'F:\\Pics' }, mkdir, ...aclFiles().deps });
+    expect(lines).toEqual(['Could not create the import folder F:\\Pics: read-only']);
   });
 });
 
@@ -1203,5 +1198,9 @@ describe('startFailure', () => {
     expect(startFailure(new Error('boom'))).toBeUndefined();
     expect(startFailure('text')).toBeUndefined();
     expect(startFailure(new AlreadyRunning(9))?.code).toBe(3);
+  });
+
+  it('refuses AIM_DESKTOP=1 off Windows with one plain sentence and the exit code of the other start refusals (1)', () => {
+    expect(startFailure(new DesktopWindowsOnly())).toEqual({ code: 1, message: 'the AIM desktop app runs on Windows only; on Linux, run the server image (docker)' });
   });
 });

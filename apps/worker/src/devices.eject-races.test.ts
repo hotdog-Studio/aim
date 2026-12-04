@@ -7,10 +7,9 @@ import { EJECT_IN_USE_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, EjectResult, Source, SourceSession } from '@aim/core/plugins';
 import { defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
-import type { Platform } from '@aim/core/platform';
 import { declared } from '../test/helpers/entries.ts';
 import { Bus } from './bus.ts';
-import { CLOSE_TIMEOUT_MESSAGE, ConflictError, DeviceManager, EJECT_DEADLINE_MS, EJECT_STALL_HOLD_MS, EJECT_STALLED_MESSAGE, EJECT_TIMEOUT_MESSAGE, EJECT_TIMEOUT_MESSAGE_LINUX, EJECT_FAILED_MESSAGE_LINUX } from './devices.ts';
+import { CLOSE_TIMEOUT_MESSAGE, ConflictError, DeviceManager, EJECT_DEADLINE_MS, EJECT_STALL_HOLD_MS, EJECT_STALLED_MESSAGE, EJECT_TIMEOUT_MESSAGE } from './devices.ts';
 import type { PollTimer } from './devices.ts';
 
 /**
@@ -100,7 +99,7 @@ const source: Source = {
 
 const CAPS = { mounts: false, camera: false, cameraFolders: false, removable: true };
 
-function make(platform?: Platform): DeviceManager {
+function make(): DeviceManager {
   const bus = new Bus();
   bus.on((e) => events.push(e));
   return new DeviceManager({
@@ -115,7 +114,6 @@ function make(platform?: Platform): DeviceManager {
     log: (_level, line) => log.push(line),
     timer,
     droppedDestinations: () => [],
-    platform,
   });
 }
 
@@ -151,8 +149,8 @@ async function answerPoll(n: number, list: DeviceInfo[]): Promise<void> {
 }
 
 /** A tick, answered with the card, and the card admitted: waiting, its session open. */
-async function plugged(platform?: Platform): Promise<DeviceManager> {
-  const dm = make(platform);
+async function plugged(): Promise<DeviceManager> {
+  const dm = make();
   const ticking = dm.tick();
   await answerPoll(0, [info()]);
   await ticking;
@@ -404,25 +402,6 @@ describe('an eject that never answers (the deadline)', () => {
     ejects[0]!.resolve({ ejected: true });
     await first;
     expect(scheduled.find((s) => s.what === label)?.live).toBe(false);
-  });
-
-  it('on a Linux worker the time-out reads in Linux words and names no Windows; the Windows sentence is unchanged', async () => {
-    const dm = await plugged('linux');
-    const { done: first } = await unmounting(dm);
-    fire();
-    await first;
-    expect(dm.get(ID)).toMatchObject({ message: EJECT_TIMEOUT_MESSAGE_LINUX });
-    expect(EJECT_TIMEOUT_MESSAGE_LINUX).not.toMatch(/windows/i);
-    expect(EJECT_TIMEOUT_MESSAGE).toBe('Windows did not finish ejecting this card in time. Try again in a moment.');
-  });
-
-  it('on a Linux worker a source that throws reads in Linux words too (the Windows sentence is pinned by the throwing case above)', async () => {
-    const dm = await plugged('linux');
-    const { done } = await unmounting(dm);
-    ejects[0]!.reject(new Error('disk service died'));
-    await done;
-    expect(dm.get(ID)).toMatchObject({ message: EJECT_FAILED_MESSAGE_LINUX });
-    expect(EJECT_FAILED_MESSAGE_LINUX).not.toMatch(/windows/i);
   });
 
   it('reads as a refused eject with its own words, not "in use": the card keeps its state, is not ejecting any more, and is not unmounted again over the stalled eject', async () => {

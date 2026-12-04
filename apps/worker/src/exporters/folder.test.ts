@@ -18,6 +18,12 @@ import { AppSettingsSchema } from '@aim/core/settings';
 import { configDirOf, defaultImportRoot } from '@aim/core/platform';
 import { CONFIG_DIR_REFUSED, FolderConfigSchema, SKIP_COLLISION_ERROR, cardRootOf, folderExporter, folderRoots, withSuffix } from './folder.ts';
 
+/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app, D144), an unset list in desktop mode. */
+const ANY_FOLDER_STUBS = [
+  () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
+  ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
+];
+
 // Pass-through spies: the serialisation test holds one generation write, and learns when a second job has hashed its file.
 vi.mock('./ascmhl.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./ascmhl.ts')>();
@@ -1719,7 +1725,7 @@ describe('roots under the config folder (D12, C3-08)', () => {
 
   it('still refuses the config folder and anything inside it when any folder is allowed ("*", or unset in desktop mode), and takes a root outside it', async () => {
     const inside = path.join(configDir, 'scripts');
-    for (const stub of [() => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'), () => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]) {
+    for (const stub of ANY_FOLDER_STUBS) {
       stub();
       expect(await problems({ root: configDir })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);
       expect(await problems({ root: inside })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);

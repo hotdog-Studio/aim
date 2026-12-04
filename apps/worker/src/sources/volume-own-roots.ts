@@ -1,5 +1,5 @@
-// The folders AIM itself keeps on a machine whose cards are mounted volumes (Windows, and Linux in desktop mode), for the `volumes` source: the volume that holds any of them is never offered as a
-// card, so a library on a removable disk, or the config folder on a USB stick, is not imported from (Task 193, design 6.1; Task 235 for Linux).
+// The folders AIM itself keeps on a machine whose cards are mounted volumes (Windows), for the `volumes` source: the volume that holds any of them is never offered as a
+// card, so a library on a removable disk, or the config folder on a USB stick, is not imported from (Task 193, design 6.1).
 import { anyRootAllowed } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import type { AppSettings } from '@aim/core/settings';
@@ -9,15 +9,14 @@ import type { OwnRoot } from './volumes.ts';
 /** A drive-letter path: `E:\...` or `e:/...` (`\\host\share` and relative paths hold no drive letter). */
 const DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 
-/** Whether `text` is a path that can lie on a removable volume of `platform`: a drive-letter path on Windows, an absolute POSIX path on Linux (a URL, a remote name and a relative path are neither). */
+/** Whether `text` is a path that can lie on a removable volume of `platform`: a drive-letter path on Windows, the one platform with a `volumes` source (a URL, a remote name and a relative path are not). */
 function isVolumePath(text: string, platform: Platform): boolean {
-  if (platform === 'win32') return DRIVE_PATH.test(text);
-  return platform === 'linux' && text.startsWith('/');
+  return platform === 'win32' && DRIVE_PATH.test(text);
 }
 
 /**
- * Every string anywhere in `value` that is a path on a volume of `platform` (Windows, the default: a drive-letter path; Linux: an absolute
- * POSIX path): a folder exporter's roots, a manifest's folder, a drop folder's `dir`.
+ * Every string anywhere in `value` that is a path on a volume of `platform` (Windows, the default: a drive-letter path; no
+ * other platform has any): a folder exporter's roots, a manifest's folder, a drop folder's `dir`.
  */
 export function drivePathsIn(value: unknown, platform: Platform = 'win32'): string[] {
   if (typeof value === 'string') return isVolumePath(value, platform) ? [value] : [];

@@ -61,10 +61,18 @@ export class AlreadyRunning extends Error {
   }
 }
 
+/** `AIM_DESKTOP=1` on a system other than Windows: the desktop app runs on Windows only (D144), so a Linux or macOS worker does not start with it. */
+export class DesktopWindowsOnly extends Error {
+  constructor() {
+    super('the AIM desktop app runs on Windows only; on Linux, run the server image (docker)');
+    this.name = 'DesktopWindowsOnly';
+  }
+}
+
 /** What `main.ts` prints and exits with for a start that one of the errors above stopped; undefined for any other error. */
 export function startFailure(error: unknown): { code: number; message: string } | undefined {
   if (error instanceof AlreadyRunning) return { code: ALREADY_RUNNING_EXIT, message: error.message };
-  if (error instanceof ConfigDirNotPrivate) return { code: 1, message: error.message };
+  if (error instanceof ConfigDirNotPrivate || error instanceof DesktopWindowsOnly) return { code: 1, message: error.message };
   return undefined;
 }
 
@@ -135,18 +143,17 @@ export function strangersOf(trustees: readonly string[], ownSid: string): string
  * and Administrators with the parent's entries removed (`%ProgramData%` is readable by every account, and the folder holds the
  * worker token and the database); a refused `icacls` stops the start with a message when this is the default folder, and is
  * reported when the owner chose the folder. At every start the list is read back (as an SDDL, so in any language of Windows), and
- * one `system.error` names any other principal that is allowed in. An existing folder's list is never rewritten, since the owner may have set it on purpose. On Windows (and, in desktop mode, on Linux)
+ * one `system.error` names any other principal that is allowed in. An existing folder's list is never rewritten, since the owner may have set it on purpose. On Windows
  * the import root (`AIM_IMPORT_ROOT`, else the default) is created when `AIM_ALLOWED_ROOTS` is unset or `*` and it is missing, with no list change.
+ * Off Windows nothing is made but the config folder, and `AIM_DESKTOP=1` refuses the start (`DesktopWindowsOnly`) before that: the desktop app is Windows-only.
  */
 export async function prepareConfigDir(dir: string, platform: Platform, deps: ConfigDirDeps): Promise<void> {
   const env = deps.env ?? process.env;
+  if (platform !== 'win32' && isDesktop(env)) throw new DesktopWindowsOnly();
   const mkdir = deps.mkdir ?? fsMkdir;
   const created = (await mkdir(dir, { recursive: true })) !== undefined;
-  if (platform !== 'win32') {
-    // Only a desktop install makes its own import folder off Windows: a container's `/import` is the volume the owner mounted.
-    if (isDesktop(env) && importRootInUse(env, platform)) await ensureImportRoot(env, platform, mkdir, deps.log);
-    return;
-  }
+  // A container's `/import` is the volume the owner mounted: only Windows makes its own import folder.
+  if (platform !== 'win32') return;
   const icacls = icaclsPath(env);
   // The account is the token's, read once and before the grant, so the grant and the read-back name the same one.
   const own = await readOwnSid(env, deps);

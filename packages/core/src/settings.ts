@@ -105,15 +105,14 @@ type SourceInstanceValue = z.infer<typeof SourceInstanceSchema>;
 /**
  * The instances a NEW install starts with, by platform (Task 192, design 6.6). Linux: the card reader and the camera, so an install
  * that predates sources as a plugin kind polls what it always did (the camera is on, but the worker polls it only when gphoto2 is
- * installed, or `AIM_PTP=1`). Linux in desktop mode (`AIM_DESKTOP=1`, Task 235): the card reader is of the `volumes` type, the volumes the desktop mounted, and not
- * `block`, which a desktop user cannot run; the camera as above. Windows: the card reader of the `volumes` type and the USB camera of the `wpd` type (Task 205; an install made before it
+ * installed, or `AIM_PTP=1`). Windows: the card reader of the `volumes` type and the USB camera of the `wpd` type (Task 205; an install made before it
  * has no camera source until the user adds one in Settings, as this function is read only when a new install is seeded). macOS: none, the owner adds sources.
  *
  * Only the worker's `SettingsStore.seed` calls this with a platform; a parse of a stored document (the worker's, the web server's, the
  * browser's) never does, so a document with no `sources` reads as the Linux pair everywhere and a stored list is never changed by the
  * platform. A function, so no two documents share the array.
  */
-export function defaultSourceInstances(platform: Platform = 'linux', desktop = false): SourceInstanceValue[] {
+export function defaultSourceInstances(platform: Platform = 'linux'): SourceInstanceValue[] {
   if (platform === 'win32') {
     return [
       { id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} },
@@ -122,19 +121,18 @@ export function defaultSourceInstances(platform: Platform = 'linux', desktop = f
   }
   if (platform === 'darwin') return [];
   return [
-    desktop ? { id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} } : { id: 'block', type: 'block', name: 'Card reader', enabled: true, config: {} },
+    { id: 'block', type: 'block', name: 'Card reader', enabled: true, config: {} },
     { id: 'ptp', type: 'ptp', name: 'Camera', enabled: true, config: {} },
   ];
 }
 
 /**
  * The general settings a NEW install starts with where the platform decides (Task 192, D71): on Windows nothing ejects a card by
- * itself, so "Unmount when done" is off; so it is off on a Linux desktop (`AIM_DESKTOP=1`, Task 236): the desktop mounted the card and the user may be looking at
- * it. Linux without desktop mode and macOS change nothing (an empty object), so a Linux seed is the document it always was.
+ * itself, so "Unmount when done" is off. Linux and macOS change nothing (an empty object), so a Linux seed is the document it always was.
  * Applied under the env seed (an `AIM_UNMOUNT_WHEN_DONE` still wins) by `SettingsStore.seed` only.
  */
-export function defaultGeneral(platform: Platform = 'linux', desktop = false): Partial<GeneralSettings> {
-  return platform === 'win32' || (platform === 'linux' && desktop) ? { unmount_when_done: false } : {};
+export function defaultGeneral(platform: Platform = 'linux'): Partial<GeneralSettings> {
+  return platform === 'win32' ? { unmount_when_done: false } : {};
 }
 
 export const AppSettingsSchema = z.object({

@@ -12,6 +12,12 @@ import { buildManifest } from './manifest-data.ts';
 import type { JobManifest } from './manifest-data.ts';
 import { manifestExporter } from './manifest.ts';
 
+/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app, D144), an unset list in desktop mode. */
+const ANY_FOLDER_STUBS = [
+  () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
+  ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
+];
+
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 
 const fileOf = (n: number, more: Partial<MediaFile> = {}): MediaFile => ({
@@ -326,7 +332,7 @@ describe('the manifest exporter: the root', () => {
     const configDir = path.join(root, 'cfg');
     await mkdir(path.join(configDir, 'scripts'), { recursive: true });
     vi.stubEnv('AIM_CONFIG_DIR', configDir);
-    for (const stub of [() => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'), () => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]) {
+    for (const stub of ANY_FOLDER_STUBS) {
       stub();
       expect(await instance({ root: configDir }).validate()).toEqual(['Must be under AIM_ALLOWED_ROOTS']);
       expect(await instance({ root: path.join(configDir, 'scripts') }).validate()).toEqual(['Must be under AIM_ALLOWED_ROOTS']);
@@ -339,7 +345,7 @@ describe('the manifest exporter: the root', () => {
   it('takes a root anywhere when any folder is allowed ("*", or unset in desktop mode), a relative one still refused', async () => {
     const outside = await mkdtemp(path.join(tmpdir(), 'aim-outside-'));
     try {
-      for (const stub of [() => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'), () => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]) {
+      for (const stub of ANY_FOLDER_STUBS) {
         stub();
         expect(await instance({ root: outside }).validate()).toEqual([]);
         expect((await run({ root: outside })).map((r) => r.status)).not.toContain('failed');

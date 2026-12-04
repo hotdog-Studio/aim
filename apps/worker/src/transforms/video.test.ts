@@ -13,6 +13,12 @@ import { canCopyVideo, ffmpegArgs, filterPathOf, HDR_CHAIN, HDR_FALLBACK_CHAIN, 
 import type { ArgsInput, VideoInfo } from './video-args.ts';
 import { derivedPath } from './paths.ts';
 
+/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app, D144), an unset list in desktop mode. */
+const ANY_FOLDER_STUBS = [
+  () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
+  ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
+];
+
 /** One ffprobe answer: an H.264 1080p30 clip with stereo AAC, changed by `over`. */
 function probeJson(over: { video?: Record<string, unknown>; audio?: Record<string, unknown> | null; format?: Record<string, unknown>; extra?: unknown[] } = {}): string {
   const video = { codec_type: 'video', codec_name: 'h264', codec_tag_string: 'avc1', height: 1080, pix_fmt: 'yuv420p', r_frame_rate: '30/1', avg_frame_rate: '30/1', ...over.video };
@@ -596,7 +602,7 @@ describe('video transformer: the config checks (R533)', () => {
     const lut = path.join(configDir, 'in-config.cube');
     await writeFile(lut, 'LUT_3D_SIZE 2');
     vi.stubEnv('AIM_CONFIG_DIR', configDir);
-    for (const stub of [() => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'), () => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]) {
+    for (const stub of ANY_FOLDER_STUBS) {
       stub();
       expect(await problems({ lut })).toEqual([{ path: 'lut', message: 'Must be under AIM_ALLOWED_ROOTS' }]);
       expect(() => make({ lut })).toThrow('lut: Must be under AIM_ALLOWED_ROOTS');
@@ -609,10 +615,13 @@ describe('video transformer: the config checks (R533)', () => {
     vi.stubEnv('AIM_ALLOWED_ROOTS', '*');
     expect(await problems({ lut })).toEqual([]);
     expect(await problems({ lut: 'luts/a.cube' })).toEqual([{ path: 'lut', message: 'Must be an absolute path' }]);
-    vi.stubEnv('AIM_ALLOWED_ROOTS', '');
-    vi.stubEnv('AIM_DESKTOP', '1');
-    expect(() => make({ lut })).not.toThrow();
-    vi.stubEnv('AIM_DESKTOP', undefined);
+    // An unset list is any folder in the desktop app, which is Windows-only.
+    if (process.platform === 'win32') {
+      vi.stubEnv('AIM_ALLOWED_ROOTS', '');
+      vi.stubEnv('AIM_DESKTOP', '1');
+      expect(() => make({ lut })).not.toThrow();
+      vi.stubEnv('AIM_DESKTOP', undefined);
+    }
     vi.stubEnv('AIM_ALLOWED_ROOTS', `*${path.delimiter}${roots}`);
     expect(await problems({ lut })).toEqual([{ path: 'lut', message: 'Must be under AIM_ALLOWED_ROOTS' }]);
   });

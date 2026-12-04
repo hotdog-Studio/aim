@@ -617,7 +617,7 @@ async function taskkillPids(file: string, pids: readonly number[], opts: EndTree
  * found. A pid in `known` whose process exits during the 2 s grace could be handed to an unrelated process before the SIGKILL reaches
  * it; the SIGKILL therefore signals an old pid only while it is still the same process. With `/proc` a process is its pid AND its start time
  * (field 22 of its `stat`, recorded with the snapshot): a pid is signalled again exactly when a fresh read gives the same start time, whoever
- * its parent is now, so an orphan adopted by a subreaper that is not pid 1 (a Linux user's `systemd --user`, where the desktop app runs) is ended
+ * its parent is now, so an orphan adopted by a subreaper that is not pid 1 (a Linux user's `systemd --user`) is ended
  * and a stranger that reused the pid, or a process that is gone, is not signalled (design §6.2).
  * Limit, where there is no `/proc` (the `ps` fallback): a process is identified by its parent alone, so an orphan adopted by anything but pid 1
  * is not signalled at the SIGKILL.

@@ -2,22 +2,13 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 /**
- * Card safety, as a source guard (Task 193, 235): the files of the `volumes` source reach the file system through exactly the read-only calls
+ * Card safety, as a source guard (Task 193): the files of the `volumes` source reach the file system through exactly the read-only calls
  * named below, and import no write API. A card is read in place by `DirSession` (which only reads); the only thing that ever alters a volume
- * is the Windows helper's `volume.eject`, sent by the Windows lister's `eject` alone. The Linux lister starts `lsblk` and opens a mount point for
- * listing only; its disk-service requests (udisks.ts) start `udisksctl` and nothing else, with two verbs, `mount` (read-only) and `unmount`, and never
- * a dialog, a power-off, a lock or a loop device.
+ * is the Windows helper's `volume.eject`, sent by the Windows lister's `eject` alone. No file of it starts a program.
  */
-const FILES = ['volumes.ts', 'volume-lister.ts', 'volume-lister-win.ts', 'volume-lister-linux.ts', 'udisks.ts', 'volume-own-roots.ts'];
-/** The Linux files that start a program, and the one each may start. */
-const PROGRAM_OF: Record<string, string> = { 'volume-lister-linux.ts': 'lsblk', 'udisks.ts': 'udisksctl' };
-/** The only `udisksctl` verbs AIM ever issues. */
-const UDISKS_VERBS = ['mount', 'unmount'];
-/** Words that are `udisksctl` verbs or options AIM never uses, whether as a verb or as an argument. */
-const FORBIDDEN_UDISKS_WORDS = /'(?:power-off|loop-setup|loop-delete|lock|unlock|eject|smart-simulate|monitor|dump|info|status|set-autoclear|--force)'/;
+const FILES = ['volumes.ts', 'volume-lister.ts', 'volume-lister-win.ts', 'volume-own-roots.ts'];
 
-/** The one read-only call of `node:fs` each file may use: a `stat` of a drive root, for the Linux lister, opening a mount point for listing (`opendir`, then `close`), and for the source itself a `realpath` of a folder of AIM's (a link onto a drive). */
-const READ_ONLY_CALLS: Record<string, string[]> = { 'volume-lister-linux.ts': ['promises.opendir'], 'volumes.ts': ['promises.realpath'] };
+/** The one read-only call of `node:fs` a file may use: a `stat` of a drive root. */
 const STAT = ['promises.stat'];
 
 /** The file's code without its comment lines (`//`, `/*`, ` *`) and trailing `//` comments: what the words below are looked for in. */
@@ -38,19 +29,13 @@ const writeWords = (text: string): string[] =>
   text.match(/\b(writeFile|writeFileSync|appendFile|copyFile|rename|renameRetry|unlink|rmdir|rmSync|mkdir|mkdtemp|utimes|futimes|lutimes|truncate|ftruncate|symlink|chmod|chown|createWriteStream|writeSync|openSync|fsync)\b/g) ?? [];
 /** The programs the code asks a runner to start: the first string of each `run(` call. */
 const programsRun = (text: string): string[] => [...text.matchAll(/\brun\(\s*'([^']+)'/g)].map((m) => m[1]!);
-/** The `udisksctl` verbs the code builds an argument list for: a quoted word that is followed by `--block-device`. */
-const udisksVerbs = (text: string): string[] => [...text.matchAll(/\[\s*'([a-z-]+)',\s*'--block-device'/g)].map((m) => m[1]!);
-/** The argument lists of those requests that do not carry the no-dialog flag. */
-const withoutNoDialog = (text: string): string[] =>
-  [...text.matchAll(/\[\s*'[a-z-]+',\s*'--block-device'[^\]]*\]/g)].map((m) => m[0]).filter((list) => !list.includes('NO_DIALOG') && !list.includes("'--no-user-interaction'"));
 
 describe('the volumes source never writes to a card (source guard)', () => {
   it.each(FILES)('%s uses no file-system module but the read-only call it needs', (file) => {
     const text = code(file);
     // Whatever is taken from node:fs, node:fs/promises or fs-extra style modules must be nothing, or `fs` for the named read-only calls alone.
     for (const line of fsImports(text)) expect(line, `${file}: ${line}`).toMatch(/^from\s+'node:fs'$/);
-    const allowed = READ_ONLY_CALLS[file] ?? STAT;
-    for (const member of fsMembers(text)) expect(allowed, `${file}: fs.${member}`).toContain(member);
+    for (const member of fsMembers(text)) expect(STAT, `${file}: fs.${member}`).toContain(member);
   });
 
   it.each(FILES)('%s names no write, rename, delete, time-change or create call', (file) => {
@@ -73,32 +58,8 @@ describe('the volumes source never writes to a card (source guard)', () => {
     expect(code(file)).not.toMatch(/reason:\s*'unsupported'/);
   });
 
-  it('the Linux lister starts lsblk and no other program itself, and never mounts, unmounts or signals anything but through udisks.ts', () => {
-    const text = code('volume-lister-linux.ts');
-    expect(programsRun(text)).toEqual(['lsblk']);
-    expect(text).not.toMatch(/'(?:mount|umount|unmount|blkid|blockdev|udisksctl|kill|sudo|eject)'/);
-    expect(text).not.toMatch(/\b(?:spawn|execFile|exec|fork|kill)\w*\(/);
-    // The one way it opens a mount point is for listing: a folder name alone, no flags, no write mode.
-    const opens = [...text.matchAll(/\bopendir\(([^)]*)\)/g)].map((m) => m[1]!);
-    expect(opens.length).toBeGreaterThan(0);
-    for (const args of opens) expect(args).toMatch(/^\w+$/);
-  });
-
-  it.each(Object.keys(PROGRAM_OF))('%s starts exactly its one program, through the runner', (file) => {
-    expect([...new Set(programsRun(code(file)))]).toEqual([PROGRAM_OF[file]]);
-  });
-
-  it('every other file of the volumes source starts no program at all', () => {
-    for (const file of FILES.filter((name) => PROGRAM_OF[name] === undefined)) expect(programsRun(code(file)), file).toEqual([]);
-  });
-
-  it('the disk service is asked to mount and to unmount, and nothing else, and every request carries the no-dialog flag', () => {
-    const text = code('udisks.ts');
-    expect(udisksVerbs(text).toSorted()).toEqual(UDISKS_VERBS);
-    expect(withoutNoDialog(text)).toEqual([]);
-    expect(text).not.toMatch(FORBIDDEN_UDISKS_WORDS);
-    expect(text.match(/'--options',\s*'ro'/g)).toHaveLength(1);
-    for (const file of FILES.filter((name) => name !== 'udisks.ts')) expect(udisksVerbs(code(file)), file).toEqual([]);
+  it('no file of the volumes source starts a program at all', () => {
+    for (const file of FILES) expect(programsRun(code(file)), file).toEqual([]);
   });
 
   it('no file of the volumes source imports the module that makes a probe file (write-test.ts)', () => {
@@ -118,7 +79,7 @@ describe('what the guard refuses (planted code)', () => {
 
   it.each(planted)('%s is found by the write words or the fs members', (_name, text) => {
     const code = codeOf(text);
-    const caught = writeWords(code).length > 0 || fsMembers(code).some((member) => !(READ_ONLY_CALLS['volume-lister-linux.ts'] ?? []).includes(member));
+    const caught = writeWords(code).length > 0 || fsMembers(code).some((member) => !STAT.includes(member));
     expect(caught).toBe(true);
   });
 
@@ -127,21 +88,8 @@ describe('what the guard refuses (planted code)', () => {
     expect(fsImports("import fs from 'node:fs';")).toEqual(["from 'node:fs'"]);
   });
 
-  it('a second program, or a signal, in the lister is found', () => {
+  it('a program started by a file of the source is found', () => {
     expect(programsRun("await this.deps.run('lsblk', a); await this.deps.run('mount', b);")).toEqual(['lsblk', 'mount']);
-    expect("run('udisksctl', ['unmount'])").toMatch(/'(?:mount|umount|blkid|blockdev|udisksctl|kill|sudo|eject)'/);
-  });
-
-  it('a power-off, a lock, a loop device or a request without the no-dialog flag in udisks.ts is found', () => {
-    const planted = "const off = (node: string): string[] => ['power-off', '--block-device', node, NO_DIALOG];";
-    expect(udisksVerbs(planted)).toEqual(['power-off']);
-    expect(UDISKS_VERBS).not.toContain('power-off');
-    expect(FORBIDDEN_UDISKS_WORDS.test(planted)).toBe(true);
-    expect(FORBIDDEN_UDISKS_WORDS.test("run('udisksctl', ['loop-setup', '--file', f])")).toBe(true);
-    expect(FORBIDDEN_UDISKS_WORDS.test("['lock', '--block-device', node]")).toBe(true);
-    expect(withoutNoDialog("const m = ['mount', '--block-device', node, '--options', 'ro'];")).toHaveLength(1);
-    expect(withoutNoDialog("const m = ['mount', '--block-device', node, NO_DIALOG];")).toEqual([]);
-    expect(programsRun("await run('udisksctl', a); await run('sudo', b);")).toEqual(['udisksctl', 'sudo']);
   });
 
   it('comments are not code: a write word in a comment is no violation', () => {

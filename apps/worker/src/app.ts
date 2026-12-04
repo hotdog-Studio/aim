@@ -8,7 +8,6 @@ import type { Db } from '@aim/core/db';
 import type { JobStatus, StateSnapshot } from '@aim/core/events';
 import { extOf } from '@aim/core/media';
 import { IGNORED_PUBLIC_URL_WARNING, parsePublicUrl, publicBase } from '@aim/core/notifications';
-import { isDesktop } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import type { SourceRunner } from '@aim/core/plugins';
 import { resolveSettings } from '@aim/core/rules';
@@ -459,18 +458,13 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     // The source types come first: the instances in the settings are built from them, drop-ins included.
     const plugins = builtinRegistry({
       platform,
-      // Desktop mode (AIM_DESKTOP=1): on Linux the card reader is `volumes`, not `block`.
-      desktop: isDesktop(env),
-      // The card reader of a platform that has a lister (Windows: the device helper lists the volumes; Linux in desktop mode: lsblk lists what
-      // the desktop mounted): the folders AIM uses keep their drives out.
+      // The card reader of a platform that has a lister (Windows: the device helper lists the volumes): the folders AIM uses keep their drives out.
       volumes: (platform) =>
         volumesTypeFor(platform, {
           helper: () => deviceHelper,
           log,
           ownRoots: () => ownRootsOf({ configDir: opts.configDir, env, platform, settings: () => settings.get() }),
           systemDrive: env.SystemDrive || 'C:',
-          desktop: isDesktop(env),
-          run,
         }),
       // The USB camera of Windows (Task 205): registered on every win32 worker, as the card reader is.
       wpd: (platform) => wpdTypeFor(platform, { helper: () => deviceHelper, log, tz: env.TZ }),
@@ -562,7 +556,6 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       onChange: pushState,
     });
     const devices = new DeviceManager({
-      platform,
       // Asked at every poll, so an instance saved in Settings is polled from the next one.
       sources: () => sourceSet.entries(),
       db,

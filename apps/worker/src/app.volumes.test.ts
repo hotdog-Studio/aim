@@ -6,6 +6,7 @@ import { notifications } from '@aim/core/db';
 import type { Platform } from '@aim/core/platform';
 import { createWorker } from './app.ts';
 import type { WorkerHandle, WorkerOptions } from './app.ts';
+import { startFailure } from './config-dir.ts';
 import { spawnHelper } from './win-helper.ts';
 import type { HelperChild } from './win-helper.ts';
 
@@ -185,33 +186,21 @@ describe('the volumes source type in the worker', { timeout: 20_000 }, () => {
   });
 });
 
-describe('the volumes source type on a Linux desktop (Task 235)', { timeout: 20_000 }, () => {
-  const desktop = (extra: Partial<WorkerOptions> = {}): WorkerOptions => {
-    const base = options({ platform: 'linux', ...extra });
-    return { ...base, env: { ...base.env, AIM_DESKTOP: '1' } };
-  };
-
-  it('registers volumes and ptp and not block, seeds the Card reader, and builds it: no unknown source type', async () => {
-    worker = await createWorker(desktop());
-    expect(worker.plugins.get('source', 'volumes')).toMatchObject({ typeId: 'volumes', displayName: 'Card reader' });
-    expect(worker.plugins.get('source', 'block')).toBeUndefined();
-    expect(worker.plugins.get('source', 'ptp')).toBeDefined();
-    expect(worker.settings.get().sources.map((s) => s.type)).toEqual(['volumes', 'ptp']);
-    expect(worker.sources.entries().map((e) => e.source.kind)).toContain('volumes');
-    expect(systemErrors(worker).filter((m) => m.includes('unknown source type'))).toEqual([]);
-  });
-
-  it('without AIM_DESKTOP a Linux run registers block and ptp and no volumes, as before', async () => {
+describe('a worker off Windows (the desktop app is Windows-only)', { timeout: 20_000 }, () => {
+  it('a Linux run registers block and ptp and no volumes', async () => {
     worker = await createWorker(options({ platform: 'linux' }));
     expect(worker.plugins.get('source', 'block')).toBeDefined();
+    expect(worker.plugins.get('source', 'ptp')).toBeDefined();
     expect(worker.plugins.get('source', 'volumes')).toBeUndefined();
   });
 
-  it('an install that stored block before desktop mode shows it as an unknown source type, once, and keeps the row', async () => {
-    worker = await createWorker(options({ platform: 'linux' }));
-    await worker.stop(1000);
-    worker = await createWorker(desktop());
-    expect(worker.settings.get().sources.map((s) => s.type)).toEqual(['block', 'ptp']);
-    expect(systemErrors(worker).filter((m) => m.includes('unknown source type'))).toEqual(['Source "Card reader" (block): unknown source type "block"']);
+  it.each(['linux', 'darwin'] satisfies Platform[])('AIM_DESKTOP=1 refuses the start on %s with one plain sentence, and nothing is made', async (platform) => {
+    const base = options({ platform });
+    const failure = await createWorker({ ...base, env: { ...base.env, AIM_DESKTOP: '1' } }).then(
+      () => undefined,
+      (e: unknown) => startFailure(e),
+    );
+    expect(failure).toEqual({ code: 1, message: 'the AIM desktop app runs on Windows only; on Linux, run the server image (docker)' });
+    await expect(readFile(path.join(configDir, 'aim.lock'), 'utf8')).rejects.toThrow();
   });
 });

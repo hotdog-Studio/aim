@@ -7,7 +7,6 @@ import { schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { AimEvent, ImportCommand, LayoutPreviewBody, PluginTestBody, StateSnapshot } from '@aim/core/events';
 import { LayoutError } from '@aim/core/layout';
-import { isDesktop } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import type { VolumePatch } from '@aim/core/rules';
 import { AppSettingsSchema } from '@aim/core/settings';
@@ -361,7 +360,7 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   app.post('/settings/tool-warnings', async (request) => {
     const parsed = AppSettingsSchema.safeParse(request.body);
     const platform = deps.platform ?? toolsPlatform();
-    return { warnings: parsed.success ? await missingToolWarnings(parsed.data, deps.toolLookup ?? resolveTool, platform, notUnpackedTools(deps.env ?? process.env, platform), isDesktop(deps.env ?? process.env)) : [] };
+    return { warnings: parsed.success ? await missingToolWarnings(parsed.data, deps.toolLookup ?? resolveTool, platform, notUnpackedTools(deps.env ?? process.env, platform)) : [] };
   });
 
   app.get('/plugins', () => ({ plugins: deps.plugins(), errors: deps.pluginErrors() }));
