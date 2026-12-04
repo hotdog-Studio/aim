@@ -165,6 +165,15 @@ describe('the drop folder source type: after import (Task 137)', () => {
     expect(asked).toEqual([dir, dir]);
   });
 
+  it('makes no write test where the save already says no: a folder inside an exporter root, or one that is not absolute', async () => {
+    const type = dropType();
+    const inside = { exporters: [{ id: 'f1', type: 'folder', name: 'Library', enabled: true, order: 0, config: { root: dir } }] } as never;
+    const config = type.config.parse({ dir: path.join(dir, 'drop'), after_import: 'move' });
+    expect(await type.validate?.(config, inside)).toEqual([expect.objectContaining({ path: 'dir' })]);
+    expect(await type.validate?.(type.config.parse({ dir: 'relative/drop', after_import: 'delete' }), ctx)).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
   describe('a folder made read-only, with the real write test', () => {
     const saveOf = async (after_import: string): Promise<unknown> => {
       const type = dropType(false);

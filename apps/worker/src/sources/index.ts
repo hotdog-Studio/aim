@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { z } from 'zod';
 import { AFTER_IMPORT } from '@aim/core/drop';
 import type { DropState } from '@aim/core/drop';
@@ -150,7 +151,8 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
   validate: async (config, settings) => {
     const problems = dropRootProblems(settings, config.dir).map((problem) => ({ path: 'dir', message: dropRootMessage(problem, config.dir) }));
     // A folder that cannot be written to cannot be moved from or deleted in: refused where it is saved, not at the first job's end. A source that only reads is never tested.
-    if (config.after_import !== 'keep') {
+    // Nor is a folder the save already refuses (a probe file would be made in the library), or one that is not absolute (it would be made in the worker's own folder).
+    if (config.after_import !== 'keep' && problems.length === 0 && path.isAbsolute(config.dir)) {
       const check = await (ctx.drop?.canWrite ?? canWrite)(config.dir);
       if (!check.ok) problems.push({ path: 'after_import', message: cannotWriteText(config.dir, check.reason) });
     }
