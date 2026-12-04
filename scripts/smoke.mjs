@@ -31,7 +31,7 @@ import { URL } from 'node:url';
 import { promisify } from 'node:util';
 import { byCodePoint } from '../apps/web/cypress/support/code-point.ts';
 import { SMOKE_BOUNDS, boundError, execBounded, timedOutRequest, until } from './bounds.mjs';
-import { proveHeifChild } from './heif-child-proof.mjs';
+import { CHILD_TIMEOUT_MS, proveHeifChild } from './heif-child-proof.mjs';
 import { HEAD_SCRIPT } from '../apps/web/src/lib/theme.ts';
 import { helperProblem, missingToolsMessage, NATIVE_TOOLS, shownPath, smokeOptions, toolFound } from './smoke-options.mjs';
 import { themeScriptProblem } from './theme-script.mjs';
@@ -186,7 +186,8 @@ async function checkTools() {
 async function checkHeifChild() {
   const heic = await readFile(path.join(ROOT, 'test', 'fixtures', 'heic', 'scene-320.heic'));
   const run = ([cmd, ...args]) =>
-    execBounded('docker', ['run', '--rm', '--pull', 'never', '--entrypoint', cmd, IMAGE, ...args], TOOL_TIMEOUT_MS, `docker run ${IMAGE} ${cmd} did not finish`);
+    // The bound is above the child's own time-out inside the container (CHILD_TIMEOUT_MS), so that a hung child is told by the proof and the container is not left running behind a killed client.
+    execBounded('docker', ['run', '--rm', '--pull', 'never', '--entrypoint', cmd, IMAGE, ...args], CHILD_TIMEOUT_MS + 30_000, `docker run ${IMAGE} ${cmd} did not finish`);
   const problem = await proveHeifChild({ run, child: HEIF_CHILD_IN_IMAGE, heic });
   if (problem !== undefined) {
     last = `docker run ${IMAGE} node -e <the HEIC decoder check> -> ${problem}`;
