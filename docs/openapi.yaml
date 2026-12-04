@@ -173,7 +173,7 @@ paths:
         valid session the `X-AIM-CSRF` header is required (403 otherwise). Signing out without a valid
         session is not an error and needs no CSRF token: 204, the cookie cleared. The desktop app's
         window (a request that carries the shell's secret) has no session of its own to end: it sets no
-        cookie, and with `all=1` it ends every browser session, whichever user it belongs to.
+        cookie, and with `all=1` it ends every browser session, whoever's (the window has no session row, so every row is a browser's).
       security: [{}, {session: [], csrf: []}]
       parameters:
         - name: all
@@ -1489,7 +1489,7 @@ components:
             gives_up_at: {type: string, format: date-time}
     HealthView:
       type: object
-      required: [worker_version, schema, immich, roots, notifiers, settings_repairs, tools]
+      required: [worker_version, schema, immich, roots, notifiers, settings_repairs, tools, tools_checked]
       properties:
         worker_version: {type: string}
         schema: {type: integer}
@@ -1532,7 +1532,8 @@ components:
           type: array
           description: |
             Every external tool AIM can use, found or not, with the features that need it. Refreshed with the
-            health check and on a settings reload. `found` is true only for a tool AIM can start.
+            health check and on a settings reload. `found` is true only for a tool AIM can start. An empty list with
+            `tools_checked` false means the worker has not made its first report, not that there are no tools.
           items:
             type: object
             required: [name, found, neededBy]
@@ -1545,6 +1546,7 @@ components:
               unavailable: {type: boolean, enum: [true], description: 'Present (true) when the worker''s system has no build of this tool for the features that need it (the Linux device tools on Windows): never counted as missing. Set by the worker.'}
               bundled: {type: boolean, enum: [true], description: 'Present (true) with found: true for what ships with AIM: the Immich CLI package (path is its JavaScript entry, started with AIM''s own Node) and a program from the folder `corepack pnpm tools:fetch` filled (path is the program). Absent for one in the tools folder or on PATH.'}
               fetchable: {type: boolean, enum: [true], description: 'Present (true) on a missing tool that `corepack pnpm tools:fetch` fetches on the worker''s system (Windows, and Linux on x64 or arm64), and only when the worker runs from a checkout that has the command (an installed app or the Docker image has none, on any system): the browser says to run it. Set by the worker.'}
+              shipped: {type: boolean, enum: [true], description: 'Present (true) on a missing tool (found: false) that AIM ships and fetches (the ones `fetchable` names) when the worker is an installed app with a bundled tools folder: the program came with AIM, so it went missing from the install, and installing AIM again brings it back. Never present with `fetchable`. Set by the worker; the words are the browser''s.'}
               install: {type: string, description: 'Present on a missing tool (found: false) that a person can install on the worker''s system, on Linux only: a short text that reads after "To install: " (a command such as `sudo apt install gphoto2`, or a noun phrase naming where the project''s own release is, with no full stop), written by the worker and shown by the browser as it is. Absent for a tool that is found, one with no text (the Immich CLI ships with AIM) and on every system but Linux.'}
               neededBy:
                 type: array
@@ -1555,6 +1557,7 @@ components:
                     kind: {type: string, enum: [transform, exporter, source, core]}
                     typeId: {type: string, description: The plugin type id; for core, the part of AIM (`thumbnails`).}
                     enabled: {type: boolean, description: Whether an instance of it is on now; a core need always is.}
+        tools_checked: {type: boolean, description: 'False until the worker has made its first tools report, when an empty `tools` means "not looked at yet"; true from the first report on. Set by the worker.'}
     StateSnapshot:
       type: object
       required: [devices, jobs, queue, paused, health, unread_notifications]
