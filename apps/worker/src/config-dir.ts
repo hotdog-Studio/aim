@@ -424,6 +424,9 @@ interface Probes {
   proof: LockProof | undefined;
 }
 
+/** What a lock's token looks like when AIM made it: `randomUUID`'s text. */
+const TOKEN_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /** True when the lock says it started before this boot (beyond the slack): the process it names did not survive a reboot. */
 function startedBeforeBoot(started: string | undefined, p: Probes): boolean {
   const at = started === undefined ? Number.NaN : Date.parse(started);
@@ -440,7 +443,11 @@ function startedBeforeBoot(started: string | undefined, p: Probes): boolean {
  */
 async function heldBy(holder: Holder, p: Probes): Promise<boolean> {
   if (holder.pid === p.pid || !p.isAlive(holder.pid)) return false;
-  if (holder.proof === 'pipe' && holder.token !== undefined && p.proof !== undefined) return await p.proof.answers(holder.token);
+  if (holder.proof === 'pipe' && holder.token !== undefined && p.proof !== undefined) {
+    // The token goes into a pipe name: one that is not the shape AIM makes is not looked for (a lock file anyone can write must not choose the name), and its holder counts as held.
+    if (!TOKEN_SHAPE.test(holder.token)) return true;
+    return await p.proof.answers(holder.token);
+  }
   if (holder.bootId !== undefined && p.bootId !== undefined && holder.bootId !== p.bootId) return false;
   const now = p.startTimeOf(holder.pid);
   if (holder.procStart !== undefined && now !== undefined) return now === holder.procStart;

@@ -795,6 +795,8 @@ describe('acquireInstanceLock', () => {
 
   describe('a holder that answers is told alive, and one that does not is gone whatever its pid says (Windows: final review I1)', () => {
     const none = { startTimeOf: () => undefined, bootIdOf: () => undefined };
+    /** The shape of a token AIM makes (a random UUID): only such a token is put into a pipe name. */
+    const TOKEN_100 = '5d1c4f0e-3a52-4c7e-9b1a-0b6f2d8e7a10';
     /** A proof of fakes: the tokens that answer, the ones listened for, and the ones stopped. */
     const fakeProof = (answering: string[] = [], listens = true) => {
       const listened: string[] = [];
@@ -819,13 +821,13 @@ describe('acquireInstanceLock', () => {
 
     it('writes `proof: pipe` into a lock whose holder listens, and stops listening after it removed the file; a listener that could not start leaves the field out', async () => {
       const a = fakeProof();
-      const release = await acquireInstanceLock(base, { pid: 100, proof: a.proof, token: () => 'tok-100', ...none });
-      expect(await read()).toMatchObject({ pid: 100, token: 'tok-100', proof: 'pipe' });
-      expect(a.listened).toEqual(['tok-100']);
+      const release = await acquireInstanceLock(base, { pid: 100, proof: a.proof, token: () => TOKEN_100, ...none });
+      expect(await read()).toMatchObject({ pid: 100, token: TOKEN_100, proof: 'pipe' });
+      expect(a.listened).toEqual([TOKEN_100]);
       expect(a.stopped).toEqual([]);
       await release();
       expect(existsSync(lockFile())).toBe(false);
-      expect(a.stopped).toEqual(['tok-100']);
+      expect(a.stopped).toEqual([TOKEN_100]);
 
       const b = fakeProof([], false);
       await acquireInstanceLock(base, { pid: 101, proof: b.proof, ...none });
@@ -834,11 +836,11 @@ describe('acquireInstanceLock', () => {
 
     it('takes over a lock whose pid is alive and whose lock is from this boot when its holder does not answer: Fast Startup kept the uptime and a stranger has the pid', async () => {
       const first = fakeProof();
-      await acquireInstanceLock(base, { pid: 100, proof: first.proof, token: () => 'tok-100', ...none });
+      await acquireInstanceLock(base, { pid: 100, proof: first.proof, token: () => TOKEN_100, ...none });
       // The shutdown ended pid 100 and its pipe; the PC's uptime goes on across a Fast Startup, and now pid 100 is some other program.
       const second = fakeProof([]);
       const release = await acquireInstanceLock(base, { pid: 7, isAlive: () => true, proof: second.proof, ...none });
-      expect(second.asked).toEqual(['tok-100']);
+      expect(second.asked).toEqual([TOKEN_100]);
       expect((await read()).pid).toBe(7);
       await release();
     });
@@ -862,15 +864,22 @@ describe('acquireInstanceLock', () => {
     });
 
     it('refuses while the holder answers, and stops its own listener', async () => {
-      await acquireInstanceLock(base, { pid: 100, proof: fakeProof().proof, token: () => 'tok-100', ...none });
-      const second = fakeProof(['tok-100']);
+      await acquireInstanceLock(base, { pid: 100, proof: fakeProof().proof, token: () => TOKEN_100, ...none });
+      const second = fakeProof([TOKEN_100]);
       await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, proof: second.proof, ...none })).rejects.toBeInstanceOf(AlreadyRunning);
       expect(second.stopped).toEqual(second.listened);
       expect((await read()).pid).toBe(100);
     });
 
+    it.each(['..\..\evil', 'tok-100', 'x/../../y', '5d1c4f0e-3a52-4c7e-9b1a-0b6f2d8e7a1', ''])('counts a holder whose token (%j) is not the shape AIM makes as held, and puts it into no pipe name', async (token) => {
+      await writeFile(lockFile(), JSON.stringify({ pid: 100, started: new Date().toISOString(), token, proof: 'pipe' }));
+      const second = fakeProof([]);
+      await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, proof: second.proof, ...none })).rejects.toBeInstanceOf(AlreadyRunning);
+      expect(second.asked).toEqual([]);
+    });
+
     it('does not ask for a lock that carries no proof (an older AIM, or a holder whose listener did not start), nor when a pid is gone or ours', async () => {
-      await acquireInstanceLock(base, { pid: 100, token: () => 'tok-100', ...none });
+      await acquireInstanceLock(base, { pid: 100, token: () => TOKEN_100, ...none });
       const second = fakeProof([]);
       await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, proof: second.proof, ...none })).rejects.toBeInstanceOf(AlreadyRunning);
       expect(second.asked).toEqual([]);
