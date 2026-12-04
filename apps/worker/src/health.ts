@@ -98,6 +98,8 @@ const MAX_SAID = 8;
 const MAX_REPAIRS = 10;
 /** How much of a failed tools report's message `/state` carries. */
 const TOOLS_ERROR_CHARS = 200;
+/** A message as one plain line for the page: each run of control characters (a newline, an escape), format characters (a bidi override), line and paragraph separators and white space becomes one space. */
+const oneLine = (text: string): string => text.replaceAll(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim();
 
 /** The first `MAX_REPAIRS` lines, then how many more there are. */
 function shownRepairs(lines: readonly string[]): string[] {
@@ -335,7 +337,7 @@ export class HealthMonitor {
       return report;
     } catch (e) {
       this.fail('tools', 'health check: the tools report failed', e);
-      this.toolsError = messageOf(e).slice(0, TOOLS_ERROR_CHARS);
+      this.toolsError = oneLine(messageOf(e)).slice(0, TOOLS_ERROR_CHARS);
       return this.last.tools;
     }
   }

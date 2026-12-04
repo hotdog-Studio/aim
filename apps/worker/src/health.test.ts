@@ -214,6 +214,16 @@ describe('HealthMonitor', () => {
       expect(m.view()).not.toHaveProperty('tools_error');
     });
 
+    it('sends the failure reason as one plain line: control characters, an escape and a bidi override become spaces, then it is cut', async () => {
+      const message = 'first\nsecond \u001b[31mred\u001b[0m \u202Eevil\u2028end';
+      const m = monitorWith([], { log: () => undefined, resolveTool: async () => { throw new Error(message); } });
+      await m.check();
+      expect(m.view().tools_error).toBe('first second [31mred [0m evil end');
+      const long = monitorWith([], { log: () => undefined, resolveTool: async () => { throw new Error('x'.repeat(500)); } });
+      await long.check();
+      expect(long.view().tools_error).toBe('x'.repeat(200));
+    });
+
     it('marks a feature enabled from the stored instances', async () => {
       const m = withTransforms([dnglabTransform()]);
       await m.check();
