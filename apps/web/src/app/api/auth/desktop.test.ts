@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { migrateDb, sessions, users } from '@aim/core/db';
-import { count } from 'drizzle-orm';
+import { count, eq } from 'drizzle-orm';
 import { CSRF_HEADER, SESSION_COOKIE, hashPassword, requireSession } from '../../../server/auth.ts';
 import { resetBootstrapForTests } from '../../../server/bootstrap.ts';
 import { DESKTOP_HEADER, DOOR_HEADER, SETUP_CLOSED_MESSAGE, desktopCsrf } from '../../../server/desktop.ts';
@@ -191,6 +191,44 @@ describe('logout and password from the window (the browser user is the one it ac
     expect(sessionRows()).toBe(0);
   });
 
+  it('logout?all=1 from the window ends the sessions of every user, not only the first (AIM_USERNAME may name another)', async () => {
+    await seedUser();
+    getDb().insert(users).values({ username: 'other', password_hash: await hashPassword('second horse'), created_at: new Date().toISOString() }).run();
+    await browserLogin();
+    expect((await post(login, 'login', { username: 'other', password: 'second horse' })).status).toBe(200);
+    expect(sessionRows()).toBe(2);
+    expect((await post(logout, 'logout', {}, { window: true, query: '?all=1' })).status).toBe(204);
+    expect(sessionRows()).toBe(0);
+  });
+
+  it('a browser session with a wrong x-aim-desktop is a browser: it needs the old password, and its logout?all=1 ends only its own user', async () => {
+    await seedUser();
+    getDb().insert(users).values({ username: 'other', password_hash: await hashPassword('second horse'), created_at: new Date().toISOString() }).run();
+    const token = await browserLogin();
+    expect((await post(login, 'login', { username: 'other', password: 'second horse' })).status).toBe(200);
+    const csrf = getDb().select().from(sessions).where(eq(sessions.user_id, 1)).get()!.csrf;
+    const asBrowser = (route: typeof login, name: string, body: unknown, query = ''): Promise<Response> =>
+      route(
+        new Request(`http://localhost/api/auth/${name}${query}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin: 'http://localhost',
+            cookie: `${SESSION_COOKIE}=${token}`,
+            [DESKTOP_HEADER]: 'not the secret',
+            [CSRF_HEADER]: csrf,
+          },
+          body: JSON.stringify(body),
+        }),
+        noParams,
+      );
+    const before = browserHash();
+    expect((await asBrowser(password, 'password', { new: 'another horse' })).status).toBe(400);
+    expect(browserHash()).toBe(before);
+    expect((await asBrowser(logout, 'logout', {}, '?all=1')).status).toBe(204);
+    expect(getDb().select().from(sessions).all().map((row) => row.user_id)).toEqual([2]);
+  });
+
   it('logout?all=1 from the window with no browser user is still 204', async () => {
     expect((await post(logout, 'logout', {}, { window: true, query: '?all=1' })).status).toBe(204);
   });
@@ -315,6 +353,17 @@ describe('POST /api/auth/setup from the window under AIM_AUTH=off', { timeout: 2
     expect(await res.json()).toEqual({ username: 'admin' });
     expect(userRows()).toBe(1);
     expect(sessionRows()).toBe(0);
+  });
+
+  it('refuses the window a password change under AIM_AUTH=off: there is no login to change, whatever the token', async () => {
+    await seedUser();
+    const before = getDb().select().from(users).get()!.password_hash;
+    // The window's own token is not the login-off session's `off`: 403 first (as for the setup route); with `off` the answer is the route's own 400.
+    expect((await post(password, 'password', { new: 'another horse' }, { window: true })).status).toBe(403);
+    const res = await post(password, 'password', { new: 'another horse' }, { window: true, csrf: 'off' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Login is disabled' });
+    expect(getDb().select().from(users).get()!.password_hash).toBe(before);
   });
 
   it('still closes the setup to a request without the header, and keeps the Origin rule for the window', async () => {

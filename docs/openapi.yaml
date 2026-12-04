@@ -173,7 +173,7 @@ paths:
         valid session the `X-AIM-CSRF` header is required (403 otherwise). Signing out without a valid
         session is not an error and needs no CSRF token: 204, the cookie cleared. The desktop app's
         window (a request that carries the shell's secret) has no session of its own to end: it sets no
-        cookie, and with `all=1` it ends every session of the browser sign-in user (the first user).
+        cookie, and with `all=1` it ends every browser session, whichever user it belongs to.
       security: [{}, {session: [], csrf: []}]
       parameters:
         - name: all

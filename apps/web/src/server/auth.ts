@@ -296,6 +296,11 @@ export function deleteAllSessions(db: Db, userId: number): Promise<number> {
   return promised(() => db.delete(sessions).where(eq(sessions.user_id, userId)).run().changes);
 }
 
+/** Every session row, of every user: the app window's "Sign out all browsers" (the window has no row, so each one is a browser's). Returns how many were ended. */
+export function deleteEverySession(db: Db): Promise<number> {
+  return promised(() => db.delete(sessions).run().changes);
+}
+
 /** Creates the AIM_USERNAME user or overwrites its password hash; never deletes (sessions reference it). */
 export async function ensureEnvUser(db: Db, env: Record<string, string | undefined>): Promise<void> {
   const username = env.AIM_USERNAME;
