@@ -454,7 +454,7 @@ describe('the command line', () => {
     const log = () => undefined;
     const usage = [];
     assert.equal(await runCommand(['frobnicate', 'arm64'], env, { log: (l) => usage.push(l), run: fakeDocker().run }), 2);
-    assert.match(usage[0], /\(stamp, mode and gate take no platform\)$/, 'the usage line names every command that takes no platform');
+    assert.match(usage[0], /\(mode and gate take no platform\)$/, 'the usage line names every command that takes no platform');
     assert.ok(!/\bbase\b|\bchosen\b/.test(usage[0]), 'the Windows image\'s base commands are gone');
     assert.equal(await runCommand(['push', 'arm64'], { ...env, TARGET: '' }, { log, run: fakeDocker().run }), 2);
     assert.equal(await runCommand(['engine', 'arm64'], env, { log, run: fakeDocker({ version: 'linux/amd64' }).run }), 1);
@@ -481,14 +481,14 @@ describe('the command line', () => {
     assert.ok(!d.lines().some((l) => l.startsWith('push ')));
   });
 
-  it('tags prints the tags; stamp writes the version into the package file', async () => {
+  it('tags prints the tags; stamp is no command of this script any more (ci-desktop.mjs stamps), and writes nothing', async () => {
     const out = [];
     assert.equal(await runCommand(['tags', 'arm64'], env, { log: (l) => out.push(l), run: fakeDocker().run }), 0);
     assert.deepEqual(out, ['1.18.1-arm64', 'latest-arm64']);
     let written;
     const deps = { log: () => undefined, packageFile: 'p.json', readFile: () => '{\n  "version": "1.18.0"\n}\n', writeFile: (f, t) => (written = [f, t]) };
-    assert.equal(await runCommand(['stamp'], { VERSION: '1.18.4' }, deps), 0);
-    assert.deepEqual(written, ['p.json', '{\n  "version": "1.18.4"\n}\n']);
+    assert.equal(await runCommand(['stamp'], { VERSION: '1.18.4' }, deps), 2);
+    assert.equal(written, undefined);
   });
 
   it('a branch that does not release gets no tags, no push and no clean list', async () => {

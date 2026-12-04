@@ -1,7 +1,6 @@
 // scripts/ci-images.mjs — the Jenkins build agent's side of a release: the arm64 image of the same commit and version (the Windows container image is gone, design §6.11).
 //
 //   node scripts/ci-images.mjs engine <arm64>   the Docker engine here must answer as linux/arm64, else exit 1
-//   node scripts/ci-images.mjs stamp            put VERSION into the root package.json, so a build (and the web bundle) carries the exact build
 //   node scripts/ci-images.mjs build <arm64>    build the image from the repo's Dockerfile
 //   node scripts/ci-images.mjs check <arm64>    run the image once, wait for GET /api/health, require a clean `docker stop -t 90` (STOP_TIMEOUT_S), remove the container (by its id, always)
 //   node scripts/ci-images.mjs ready <arm64>    right before the release's tag: the engine answers as this platform and the image this build made is still here, else exit 1 (no version is consumed); the registry's answer is printed, never a reason to refuse
@@ -14,7 +13,7 @@
 //   node scripts/ci-images.mjs mode             print on or off from AIM_PLATFORM_IMAGES (unset = on), or fail for any other value
 //
 // Inputs, from the environment the Jenkinsfile sets: BRANCH_NAME, VERSION (what scripts/ci-version.sh printed), SHA (the first 8 characters of
-// the built commit), COMMIT (all 40) and TARGET (the registry path, <registry>/hotdogstudio/aim); `engine` and `stamp` need only what they name.
+// the built commit), COMMIT (all 40) and TARGET (the registry path, <registry>/hotdogstudio/aim); `engine` needs only what it names.
 //
 // The tags (the controller's own linux/amd64 image owns the bare ones: :<version>, :<sha8> and, on main, :latest; the agent never pushes those, and
 // pushes no :<sha8> tag of its own: the owner dropped them, so a release is three tags in the registry on a sprint branch (the controller's :<sha8> and :<version>, the agent's one) and five on main (the controller's three, the agent's two)):
@@ -24,7 +23,7 @@
 // recorded fakes; `main` wires the real ones. No shell string is built: docker gets an argument array.
 import { execFileSync, spawnSync } from 'node:child_process';
 import console from 'node:console';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
@@ -288,7 +287,7 @@ function sayRunFailure({ error, log }) {
 const tellsTheStop = (line) => line.startsWith('start: ') || line.includes(' received; shutting down') || line.startsWith('shutdown failed');
 
 /**
- * The `-t` of the start check's `docker stop`, and what the docs tell users to pass. The Linux image stops in at most the supervisor's 38 s kill delay,
+ * The `-t` of the start check's `docker stop`. The Linux image stops in at most the supervisor's 38 s kill delay,
  * so 90 s leaves room for the engine's own answer.
  */
 export const STOP_TIMEOUT_S = 90;
@@ -529,7 +528,6 @@ export function desktopAppMode(value) {
 
 const VARS = {
   engine: [],
-  stamp: ['VERSION'],
   build: ['VERSION', 'SHA', 'COMMIT'],
   check: ['VERSION', 'SHA'],
   ready: ['SHA', 'TARGET'],
@@ -573,7 +571,7 @@ export async function runCommand(argv, env, deps = {}) {
   const run = deps.run ?? realDocker;
   const [command, name] = argv;
   if (!Object.hasOwn(VARS, command ?? '')) {
-    log(`usage: ci-images.mjs ${Object.keys(VARS).join('|')} [<arm64>] (stamp, mode and gate take no platform)`);
+    log(`usage: ci-images.mjs ${Object.keys(VARS).join('|')} [<arm64>] (mode and gate take no platform)`);
     return 2;
   }
   const missing = VARS[command].filter((key) => !env[key]);
@@ -582,7 +580,7 @@ export async function runCommand(argv, env, deps = {}) {
     return 2;
   }
   try {
-    const platform = ['stamp', 'mode', 'gate'].includes(command) ? undefined : name;
+    const platform = ['mode', 'gate'].includes(command) ? undefined : name;
     if (platform !== undefined) platformOf(platform);
     const input = { branch: env.BRANCH_NAME, version: env.VERSION, sha: env.SHA, commit: env.COMMIT, target: env.TARGET, platform };
     await dispatch(command, input, { run, log, ...deps });
@@ -601,13 +599,6 @@ async function dispatch(command, input, deps) {
     case 'engine':
       log(`docker engine: ${checkEngine({ platform, run })}`);
       break;
-    case 'stamp': {
-      const file = deps.packageFile ?? path.join(ROOT, 'package.json');
-      const write = deps.writeFile ?? writeFileSync;
-      write(file, stampVersion((deps.readFile ?? readFileSync)(file, 'utf8'), input.version));
-      log(`package.json version is now ${input.version}`);
-      break;
-    }
     case 'build': {
       run(buildArgs(input), { show: true });
       const os = checkImagePlatform({ platform, ref: localRef(platform, input.sha), run });
