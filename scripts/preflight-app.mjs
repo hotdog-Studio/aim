@@ -83,8 +83,8 @@ export const USER_FOLDER = 'Jos\u00e9 M\u00fcller';
 
 /**
  * Every bound of the run, in one place: a wait is a bound with its number, and no bare sleep proves anything. A bound is a limit, not an expectation: each one that waits for work that scales
- * with the machine leaves at least ten times the slowest time it took on the PC that timed it (task w3clip, two stamped runs); the two that guard a product limit (`quitEarlyExtraMs`, which is added to what the same run measured, and `killGoneMs`)
- * stay below what they guard.
+ * with the machine leaves at least ten times the slowest time it took on the PC that timed it (task w3clip, two stamped runs); `quitEarlyExtraMs` guards a product limit and is added to what the same run measured, and `killGoneMs` is a ceiling a little above the supervisor's own bound
+ * (43 s).
  */
 export const LIMITS = {
   /**
@@ -265,7 +265,7 @@ export const HOSTILE_ENVIRONMENT = { ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '-
  * nor a program cut after its bound: nothing of the program's own ran, as far as anyone can tell.
  */
 export function startFailureOf(error, afterMs, program) {
-  const failure = { code: error.code ?? 'no code', message: error.message, syscall: error.syscall ?? 'no system call', afterMs };
+  const failure = { code: error?.code ?? 'no code', message: String(error?.message ?? error), syscall: error?.syscall ?? 'no system call', afterMs };
   return program === undefined ? failure : { ...failure, program };
 }
 
@@ -337,7 +337,7 @@ export const programLines = (programs) => programs.map((program) => `${program.n
 
 /** Whether this machine is one the app is built for (Windows, and Linux, where the smoke is given the app): the one line the stage prints elsewhere is `NOT_BUILT_LINE`. */
 export const appSupported = (platform) => platform === 'win32' || platform === 'linux';
-export const NOT_BUILT_LINE = (platform) => `preflight:app: the desktop app is not built on ${platform} yet (the Linux app is wave 4 of Sprint 19): nothing to do`;
+export const NOT_BUILT_LINE = (platform) => `preflight:app: the desktop app is built for Windows and Linux only: nothing to do on ${platform}`;
 
 /** What the stage prints on Linux when it is given no app: a skip, which reads as one and is never "passed". */
 export const SKIPPED_LINE = 'preflight:app SKIPPED (no app was given: on Linux it runs against an unpacked app; the Linux app stage gives it one, or pass --app=<folder>)';
@@ -472,8 +472,12 @@ export async function runApp(deps) {
     }, limitMs);
     return left;
   }
-  async function endedWithin(proc, limitMs) {
-    await poll(() => Promise.resolve(proc.result !== undefined), limitMs);
+  /** The wait for `proc`'s exit; `look` (optional) is asked at every round, before the exit is judged: the wait may last a minute, and what a look is for must not wait for its end. */
+  async function endedWithin(proc, limitMs, look) {
+    await poll(async () => {
+      await look?.();
+      return proc.result !== undefined;
+    }, limitMs);
     return proc.result;
   }
   const seconds = (ms) => `${ms / 1000} s`;
@@ -699,7 +703,8 @@ export async function runApp(deps) {
     const serversListedBesideStart = async () => survivors(serversOf(tree), await listed()).length > 0;
     const aliveBesideStart = serversListedBesideStart();
     aliveBesideStart.catch(() => undefined);
-    // For a launch that waited for the lock it is one listing, taken when its lock-taken line is first seen: the shell looks at the config folder after that, not at the killed AIM.exe's exit.
+    // For a launch that waited for the lock it is one listing, taken when its lock-taken line is first seen: the shell looks at the config folder after that, not at the killed AIM.exe's exit. The wait for the exit asks for it
+    // at every round too: the exit can be seen a minute after the lock was taken, and a listing taken only once the wait is over would say the old servers were gone when the restart looked.
     const taken = { listed: false, alive: undefined };
     const lookForLockTaken = async () => {
       if (taken.listed) return;
@@ -708,7 +713,7 @@ export async function runApp(deps) {
       taken.listed = true;
       taken.alive = await serversListedWhenTaken(tree);
     };
-    await waitForKilledShell(proc, tree, killedAt);
+    await waitForKilledShell(proc, tree, killedAt, lookForLockTaken);
     const next = await finishStart(restart, 'start right after the kill', began, checkedOrFailed, LIMITS.afterKillStartMs, relaunchWords('its own output', false), lookForLockTaken);
     const gone = await oldGone;
     const took = ((gone.at - killedAt) / 1000).toFixed(1);
@@ -743,13 +748,13 @@ export async function runApp(deps) {
    * and printed as information. The wait is the same run on Linux: the shell's `proc.result` comes from the same `child.on('exit')`, and the lock a restart needs is the one the killed shell holds; the cause
    * in the failure's sentence is Windows' alone, because nothing of the kind has been measured on Linux. The rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
    */
-  async function waitForKilledShell(proc, tree, killedAt) {
+  async function waitForKilledShell(proc, tree, killedAt, look) {
     // The shell is the root of the tree seen before the kill (the check on the ffmpeg of that tree has found it there); listed by pid AND start time, since a pid can be reused.
     const main = tree.find((p) => p.pid === proc.pid);
     // The samples run beside the wait for the exit and are never waited for: what they showed is read the moment the exit is seen (or the bound has run out).
     const sampler = samplerOf(main, tree, killedAt);
     try {
-      const exit = await endedWithin(proc, LIMITS.killGoneMs);
+      const exit = await endedWithin(proc, LIMITS.killGoneMs, look);
       // The time is taken before the listing, which is a call of its own that takes a second or two on Windows.
       const exitedAfter = d.now() - killedAt;
       const listing = await listingOf(main);
@@ -1002,6 +1007,8 @@ export async function runApp(deps) {
    */
   async function askedOnceMore(run, extraEnv) {
     const note = await waitedForFirstLaunch();
+    // A run that was told to stop does not make a launch that takes up to a minute more.
+    if (d.interrupted?.()) return 'not asked once more: the run was interrupted';
     try {
       const again = await d.launch(run, ['--quit'], LIMITS.quitWarmMs, extraEnv);
       return `asked once more${note}: ${endOf(again)} after ${again.ms} ms${printedOf(again)}, smoke mode's own line from it: ${smokeSaid(again)}`;
