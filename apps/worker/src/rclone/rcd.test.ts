@@ -1000,6 +1000,8 @@ describe('Rcd.stop', () => {
     await stopping;
     expect(err).toBeInstanceOf(SysError);
     expect((err as Error).message).toMatch(/^rclone rcd was stopped before it answered/);
+    // The pid that answered was the child's own: no other process holds the port.
+    expect((err as Error).message).not.toContain('another process');
     expect(h.children[0].signals).toEqual(['SIGTERM']);
   });
 
@@ -1316,7 +1318,6 @@ describe('Rcd credentials: a password made for each child (w3rcd)', () => {
   const userOf = (h: Harness, call: number): string => rcEnvOf(h, call).RCLONE_RC_USER ?? '';
   const passOf = (h: Harness, call: number): string => rcEnvOf(h, call).RCLONE_RC_PASS ?? '';
   const basic = (user: string, pass: string): string => basicOf(user, pass);
-  const passOf2 = (h: Harness, call: number): string => h.spawnMock.mock.calls[call]![2].env?.RCLONE_RC_PASS ?? '';
   const headerOf = (h: Harness, call: number): string | null => new Headers(h.fetchMock.mock.calls[call]![1]?.headers).get('authorization');
   const urlOf = (h: Harness, call: number): string => String(h.fetchMock.mock.calls[call]![0]);
   /** A child that dies at once with rclone's bind error and never says it listens. */
@@ -1692,7 +1693,7 @@ describe('Rcd credentials: a password made for each child (w3rcd)', () => {
       await vi.advanceTimersByTimeAsync(200);
       await restarting;
       expect(stuckOpen.spawnMock).toHaveBeenCalledTimes(2);
-      expect(passOf2(stuckOpen, 1)).not.toBe(passOf2(stuckOpen, 0));
+      expect(passOf(stuckOpen, 1)).not.toBe(passOf(stuckOpen, 0));
       expect(await stuckOpen.rcd.listRemotes()).toEqual([]);
     });
 

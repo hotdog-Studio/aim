@@ -16,7 +16,8 @@ export interface RcdOptions {
   /** `<configDir>/rclone/rclone.conf`, passed as `--config`. */
   configPath: string;
   /**
-   * The rc API's loopback `host:port`. A string is used as it is. A function is asked at each start (not at
+   * The rc API's loopback `host:port`: only a literal `127.0.0.1:<port>` can open the start's gate (rclone's own line names the address as an IP, and the
+   * line is compared whole); a host name or an IPv6 address would never be announced, and the start would end at its time limit. A string is used as it is. A function is asked at each start (not at
    * construction), and when that start fails because the port was taken it is asked once more for a fresh one (R735):
    * a caller that picks a free port closes its probe before rclone binds, so the port can go in between.
    * When omitted (production): `127.0.0.1:5572` at every start, and when that port is taken one free loopback port,
@@ -662,7 +663,8 @@ export class Rcd {
    * succeeded) and the operating system refusing a second bind of the address. The pid check of the probe proves NOTHING about who answers:
    * pids are public, and Basic auth proves the client to the server, never the server to the client. A holder that binds the same address
    * beside the child is not retried on a free port either: tried on Windows, a same-account SO_REUSEADDR bind of rclone's address was refused
-   * (WSAEACCES) and Linux refuses it too, so the case cannot arise; were it to, a retry would only hide it, and the start fails naming the holder.
+   * (WSAEACCES). On Linux it is the kernel's rule that a second bind of a listening address needs SO_REUSEPORT on both sockets, which rclone does not set;
+   * that was not tried here. Were the case to arise, a retry would only hide it, and the start fails naming the holder.
    */
   private async waitServing(proc: RcdChild, deadline: number, args: string[]): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
@@ -697,7 +699,8 @@ export class Rcd {
     // Not for a child that has exited since it was asked: its pid is no one's to vouch for, and its address may be another program's.
     if (answer?.pid !== undefined && answer.pid === proc.child.pid && this.proc === proc && !proc.exited) return;
     await sleep(Math.min(POLL_MS, left));
-    const other = answer?.pid === undefined ? undefined : `pid ${answer.pid}`;
+    // The child's own pid is no other process: it answers while the start has gone stale (stopped, or exited since the probe), and the port is its own.
+    const other = answer?.pid === undefined || answer.pid === proc.child.pid ? undefined : `pid ${answer.pid}`;
     return this.waitReady(proc, deadline, args, other ?? (answer?.refused ? 'it refused the password' : foreign));
   }
 
