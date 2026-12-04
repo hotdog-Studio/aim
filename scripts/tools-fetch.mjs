@@ -156,14 +156,14 @@ export async function measureTree(dir, limits) {
   return { entries, bytes };
 }
 
-/** Writes `value` as JSON to `file` through a temporary name, so a reader never sees half of it. */
-export async function writeJson(file, value) {
+/** Writes `value` as JSON to `file` through a temporary name, so a reader never sees half of it. `write` is the test seam for the file write. */
+export async function writeJson(file, value, write = writeFile) {
   const part = `${file}.${randomBytes(4).toString('hex')}.part`;
-  await writeFile(part, `${JSON.stringify(value, null, 2)}\n`);
   try {
+    await write(part, `${JSON.stringify(value, null, 2)}\n`);
     await rename(part, file);
   } catch (e) {
-    await rm(part, { force: true }); // the rename failed (a file that is read only or held by a scan): no half-written file stays beside it
+    await rm(part, { force: true }); // the write failed half way (a full disk) or the rename failed (a file that is read only or held by a scan): no half-written file stays beside it
     throw e;
   }
 }
@@ -239,7 +239,7 @@ export async function cleanLeftovers(platformDir, now, remove = (dir) => rm(dir,
         await remove(dir); // NOSONAR S9382: see above
         lines.push(`removed ${dir} (left by a run that did not finish)`);
       } else {
-        lines.push(`${dir} is left from a run that did not finish (less than an hour old, so it may be running now): delete it yourself when it is not`);
+        lines.push(`${dir} was left by a run that ended less than an hour ago; it goes on a later run (delete it yourself to free the space now)`);
       }
     } catch (e) {
       lines.push(`could not look at ${dir}: ${e instanceof Error ? e.message : String(e)}`);
@@ -702,7 +702,8 @@ async function fetchOne(ctx) {
   try {
     return tool.kind === 'pip-venv' ? await fetchPipVenv(ctx) : await fetchArchive(ctx);
   } catch (e) {
-    return result(name, 'failed', `${tool.version}: ${e instanceof Error ? e.message : String(e)}`);
+    // a raw file-system error carries a name taken from the archive (ENOTDIR, EEXIST): it is printed as one line, once, here
+    return result(name, 'failed', `${tool.version}: ${printable(e instanceof Error ? e.message : String(e), 4000)}`);
   }
 }
 

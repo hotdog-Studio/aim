@@ -16,6 +16,7 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fixSentence, machineOf, toolNeeds, toolNeedsMessage, withFileSource } from './pe-needs.mjs';
+import { printable } from './printable.mjs';
 import { hashFile } from './tools-download.mjs';
 import { MARKER } from './tools-manifest.mjs';
 import { firstLink } from './tools-runtime.mjs';
@@ -190,7 +191,7 @@ export async function borrowPass(ctx) {
       if (done !== undefined) results.push(done);
     } catch (e) {
       // As every other step does: a tool's exception is its result, never the end of the command (the summary and the other tools' results stay).
-      results.push({ name, status: 'failed', message: `the last pass failed: ${e instanceof Error ? e.message : String(e)}` });
+      results.push({ name, status: 'failed', message: `the last pass failed: ${printable(e instanceof Error ? e.message : String(e), 4000)}` });
     }
   }
   return results;

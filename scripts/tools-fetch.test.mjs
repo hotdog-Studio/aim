@@ -450,7 +450,7 @@ describe('a killed run, a second run, and a tool that is already there', () => {
     clock = madeAt + 5000;
     const second = await runFetch(manifest, { only: ['alpha'] });
     assert.equal(second.exitCode, 0);
-    assert.ok(second.progress.some((l) => l.includes(left[0]) && /less than an hour old/.test(l)));
+    assert.ok(second.progress.some((l) => l.includes(left[0]) && /left by a run that ended less than an hour ago; it goes on a later run/.test(l)));
     assert.ok(existsSync(path.join(dir, left[0])));
     // An hour on, the leftover (which carries the sentinel and is a real folder) is removed.
     clock = madeAt + STALE_MS + 1000;
@@ -1547,6 +1547,19 @@ describe('a tool that borrows a runtime file from another: the last pass of tool
       assert.deepEqual(listing(alphaDir()), before, 'the DLL it copied is gone again');
     });
 
+    it('a raw file-system error that holds a name from an archive is printed on one line, with no control character in it (a fetched tool and the last pass alike)', async () => {
+      const hostile = (file) => Promise.reject(Object.assign(new Error(`ENOTDIR: not a directory, mkdir 'top/evil\nfetched     alpha: all in place\u001b[2K${path.basename(file)}'`), { code: 'ENOTDIR' }));
+      const first = await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, { deps: { hooks: { stage: (name, stage) => (stage === 'unpacked' ? hostile(name) : undefined) } } });
+      const shown = first.lines.join('\n');
+      assert.match(shown, /failed\s+alpha: .*ENOTDIR: not a directory, mkdir 'top\/evil\\x0afetched {5}alpha: all in place\\x1b\[2K/);
+      assert.doesNotMatch(shown, /\u001b/);
+      assert.equal(first.lines.filter((l) => /^fetched\s+alpha:/.test(l)).length, 0, 'no forged line of its own');
+      await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, OLD);
+      const second = await runIt(manifestOf(), { only: ['gamma'] }, seams({ writeJson: (file) => (file.endsWith(MARKER) ? hostile(file) : writeJson(file, {})) }));
+      assert.match(alphaLine(second.lines).join('\n'), /failed\s+alpha: the last pass failed: ENOTDIR.*top\/evil\\x0afetched/);
+      assert.equal(second.lines.filter((l) => /^fetched\s+alpha:/.test(l)).length, 0);
+    });
+
     it('a file that was there before is never removed by that clean-up (the pass only undoes what it copied in this run)', async () => {
       await runIt(manifestOf(), { only: ['alpha', 'gamma'] });
       const marker = markerOf('alpha');
@@ -1579,6 +1592,17 @@ describe("the last pass is for Windows (the files it moves are Windows programs'
 });
 
 describe('writeJson leaves no half-written file behind', () => {
+  it('removes its .part when the WRITE fails half way (a full disk), and says why it failed', async () => {
+    const target = path.join(root, 'full.json');
+    const halfWritten = (part) => {
+      writeFileSync(part, '{"a"');
+      return Promise.reject(Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }));
+    };
+    await assert.rejects(writeJson(target, { a: 1 }, halfWritten), /ENOSPC/);
+    assert.deepEqual(readdirSync(root).filter((n) => n.endsWith('.part')), []);
+    assert.equal(existsSync(target), false);
+  });
+
   it('removes its .part when the rename fails (the target is a folder that is not empty), for every caller, and says why it failed', async () => {
     const target = path.join(root, 'target.json');
     mkdirSync(target);
