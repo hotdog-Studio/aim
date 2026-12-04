@@ -574,11 +574,11 @@ async function contained(where: Where, dir: string, realRoot: string): Promise<b
 /** Forgets what the step kept about `dir`, a folder found changed, and about the folders above and below it (their containment and write answers). */
 function forgetFolders(where: Where, dir: string): void {
   const related = (other: string): boolean => within(dir, other) || within(other, dir);
-  for (const key of [...where.checked.keys()]) {
+  for (const key of where.checked.keys()) {
     const root = [where.realDrop, where.realFolder].find((r) => key.startsWith(`${r}|`));
     if (root !== undefined && related(key.slice(root.length + 1))) where.checked.delete(key);
   }
-  for (const folder of [...where.writes.keys()]) if (related(folder)) where.writes.delete(folder);
+  for (const folder of where.writes.keys()) if (related(folder)) where.writes.delete(folder);
 }
 
 /** What the step has done so far for a card: the counts, and what it took out of the card folder as the fingerprint counts it. */

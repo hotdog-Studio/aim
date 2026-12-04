@@ -871,7 +871,7 @@ describe('acquireInstanceLock', () => {
       expect((await read()).pid).toBe(100);
     });
 
-    it.each(['..\..\evil', 'tok-100', 'x/../../y', '5d1c4f0e-3a52-4c7e-9b1a-0b6f2d8e7a1', ''])('counts a holder whose token (%j) is not the shape AIM makes as held, and puts it into no pipe name', async (token) => {
+    it.each([String.raw`..\..\evil`, 'tok-100', 'x/../../y', '5d1c4f0e-3a52-4c7e-9b1a-0b6f2d8e7a1', ''])('counts a holder whose token (%j) is not the shape AIM makes as held, and puts it into no pipe name', async (token) => {
       await writeFile(lockFile(), JSON.stringify({ pid: 100, started: new Date().toISOString(), token, proof: 'pipe' }));
       const second = fakeProof([]);
       await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, proof: second.proof, ...none })).rejects.toBeInstanceOf(AlreadyRunning);

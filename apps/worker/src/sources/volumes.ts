@@ -140,6 +140,27 @@ export class VolumesSource implements Source {
     return roots.find((root) => mounts.some((mount) => isWithinRoot(root.path, mount, platform)))?.why;
   }
 
+  /** Whether the listed volume is not offered: AIM ejected it and its node is still plugged in, AIM found it to hold a folder of its own when it mounted it, or it holds one now. */
+  private keptOut(volume: VolumeInfo, key: string, id: string, roots: readonly OwnRoot[]): boolean {
+    const { mount } = volume;
+    const unmounted = mount === '';
+    if (this.ejected.get(key) === id) {
+      if (unmounted) return true;
+      this.ejected.delete(key);
+    }
+    // A drive AIM already mounted for one look and found to hold a folder of AIM's is not a card, and is not mounted again while it stays plugged in.
+    if (this.notCards.get(key) === id) return true;
+    // A card that is not mounted holds no folder of AIM's to judge it by; it is judged by the folder it is mounted at once it is (see `open`).
+    const why = unmounted ? undefined : this.ownRootHeldBy(roots, [mount, ...(volume.otherMounts ?? [])]);
+    if (why === undefined) return false;
+    this.say(`${mount}|${id}`, `volumes: ${mount} is not offered as a card: it holds ${why}`);
+    return true;
+  }
+
+  private deviceOf(volume: VolumeInfo, key: string, id: string): DeviceInfo {
+    return { id, sourceKind: 'volumes', sourceInstance: this.instance, devPath: key, label: volume.label, model: modelOf(volume), fstype: volume.fstype, size: volume.size };
+  }
+
   async poll(): Promise<DeviceInfo[]> {
     const volumes = await this.deps.lister.list();
     const roots = await this.rootsNow();
@@ -158,29 +179,9 @@ export class VolumesSource implements Source {
         continue;
       }
       seen.set(key, id);
-      if (this.ejected.get(key) === id) {
-        if (unmounted) continue;
-        this.ejected.delete(key);
-      }
-      // A drive AIM already mounted for one look and found to hold a folder of AIM's is not a card, and is not mounted again while it stays plugged in.
-      if (this.notCards.get(key) === id) continue;
-      // A card that is not mounted holds no folder of AIM's to judge it by; it is judged by the folder it is mounted at once it is (see `open`).
-      const why = unmounted ? undefined : this.ownRootHeldBy(roots, [mount, ...(volume.otherMounts ?? [])]);
-      if (why !== undefined) {
-        this.say(`${mount}|${id}`, `volumes: ${mount} is not offered as a card: it holds ${why}`);
-        continue;
-      }
+      if (this.keptOut(volume, key, id, roots)) continue;
       listed.set(key, { id, volume });
-      devices.push({
-        id,
-        sourceKind: 'volumes',
-        sourceInstance: this.instance,
-        devPath: key,
-        label: volume.label,
-        model: modelOf(volume),
-        fstype: volume.fstype,
-        size: volume.size,
-      });
+      devices.push(this.deviceOf(volume, key, id));
     }
     for (const memory of [this.notCards, this.ejected]) for (const [key, id] of memory) if (seen.get(key) !== id) memory.delete(key);
     this.listed = listed;
