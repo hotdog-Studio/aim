@@ -58,7 +58,7 @@ Keep the login on for anything reachable from beyond your own machine.
 
 ### The desktop app's window
 
-Only a server that the Windows desktop app started has this (it sets `AIM_DESKTOP_SECRET`, a random value made at each start; a server started any other way, the image included, has no such variable and
+Only a server that the desktop app started has this (it sets `AIM_DESKTOP_SECRET`, a random value made at each start; a server started any other way, the image included, has no such variable and
 behaves as everything above says). The app's window sends that value in the request header `x-aim-desktop` on every request it makes to its own address, and nothing else sends it. The server compares the header with the
 variable in constant time. A request that carries the right value is signed in with no user and no cookie: the pages need no `/login`, and the CSRF token is not the `off` of a login-off run but a random
 value the server makes once per start and puts in the page (the window sends it as `X-AIM-CSRF`, and a mutation without it is 403). While the variable is set:

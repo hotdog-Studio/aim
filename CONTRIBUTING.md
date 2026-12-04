@@ -156,8 +156,10 @@ a nested conditional or template literal, a mutating `.sort()` or `.reverse()` o
 command name in a process call, an `await` in a loop (a same-line `// NOSONAR` with the reason when the sequence is intended), a test with no
 direct `expect`. The list is in [docs/testing.md](docs/testing.md#lint-and-the-checks-in-testscripts).
 
-**Rulings.** Some design choices made along the way are cited in code comments as `R<n>`. The register that numbers them is kept outside the
-repository, so no check reads those citations. A choice of your own does not need a number; say it in the pull request.
+**Rulings.** Some design choices made along the way are cited in code comments, and in the documents, as `R<n>` (a ruling), `D<n>` (a decision of the
+owner) or "design §" (a section of the design). The register, the decisions file, the design and the plan that number them are kept outside the
+repository, so a clone does not hold them and no check reads those citations; the sentence around a citation says what was decided. A choice of your
+own does not need a number; say it in the pull request.
 
 ### What the code must keep true
 
