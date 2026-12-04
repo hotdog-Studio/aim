@@ -5,8 +5,8 @@
 // shell's package. `apps/desktop/src/web-mirror.test.ts` compiles both and fails when they differ, so a change to one side without the
 // other is caught by the desktop tests. Only what the shell offers today is declared; each wave adds its calls on both sides.
 
-/** The operating systems the app runs on. */
-export type DesktopPlatform = 'win32' | 'linux';
+/** The operating system the app runs on: Windows only (D144). */
+export type DesktopPlatform = 'win32';
 
 /** The shell's settings, `desktop.json` in its data folder. */
 export interface DesktopSettings {
@@ -116,7 +116,7 @@ function isAimDesktop(value: unknown): value is AimDesktop {
   const note = bridge['importFolderNote'];
   return (
     typeof bridge['version'] === 'string' &&
-    (bridge['platform'] === 'win32' || bridge['platform'] === 'linux') &&
+    bridge['platform'] === 'win32' &&
     (note === null || typeof note === 'string') &&
     ['getSettings', 'setSettings', 'pickFolder', 'pickFile', 'notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices'].every((name) => isCallable(bridge[name]))
   );

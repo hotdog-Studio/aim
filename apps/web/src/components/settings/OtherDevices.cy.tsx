@@ -58,14 +58,6 @@ describe('<OtherDevices> in the app window (design 6.7)', () => {
     cy.contains(NEEDS_SIGN_IN).should('not.exist');
   });
 
-  it('on Linux says nothing about a firewall prompt', () => {
-    installBridge({ platform: 'linux' });
-    mount();
-    cy.contains('p', NOT_ENCRYPTED).should('be.visible');
-    cy.contains('Windows may ask').should('not.exist');
-    cy.contains('firewall').should('not.exist');
-  });
-
   it('cannot be turned on while no browser sign-in exists: the switch is off and disabled, the sentence says why and links to the Account section', () => {
     installBridge();
     mount(null);
