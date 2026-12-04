@@ -222,6 +222,7 @@ describe('health and state', () => {
       settings_repairs: [],
       // Filled by the check start() runs (a list of every tool, found or not); which are found depends on the machine.
       tools: expect.any(Array),
+      tools_checked: true,
     });
   });
 

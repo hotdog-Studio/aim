@@ -120,6 +120,7 @@ describe('HealthMonitor', () => {
       immich: {},
       roots: {},
       tools: [],
+      tools_checked: false,
       notifiers: { phone: { ok: true, at: iso(T0) } },
       settings_repairs: [],
     });
@@ -170,7 +171,9 @@ describe('HealthMonitor', () => {
       foundTools = { ffmpeg: '/usr/bin/ffmpeg' };
       const m = monitorWith([], { platform: 'linux' });
       expect(m.view().tools).toEqual([]);
+      expect(m.view().tools_checked).toBe(false);
       await m.check();
+      expect(m.view().tools_checked).toBe(true);
       const { tools } = m.view();
       expect(tools.find((t) => t.name === 'ffmpeg')).toEqual({
         name: 'ffmpeg',
@@ -180,6 +183,16 @@ describe('HealthMonitor', () => {
       });
       // A missing tool on Linux carries what to install; this monitor was given no word that the fetch command exists, so nothing says to fetch.
       expect(tools.find((t) => t.name === 'dnglab')).toEqual({ name: 'dnglab', found: false, install: INSTALL_ON_LINUX.dnglab, neededBy: [{ kind: 'transform', typeId: 'dng', enabled: false }] });
+    });
+
+    it('says the report was not made, rather than that there are no tools, when the first report fails; a later one that works says it was', async () => {
+      let broken = true;
+      const m = monitorWith([], { log: () => undefined, resolveTool: async (name) => { if (broken) throw new Error('lookup failed'); return { name, path: `/usr/bin/${name}`, via: 'path', runnable: true }; } });
+      await m.check();
+      expect(m.view()).toMatchObject({ tools: [], tools_checked: false });
+      broken = false;
+      await m.check();
+      expect(m.view().tools_checked).toBe(true);
     });
 
     it('marks a feature enabled from the stored instances', async () => {

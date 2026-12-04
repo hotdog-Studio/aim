@@ -81,6 +81,8 @@ interface Checked {
   readonly immich: HealthView['immich'];
   readonly roots: HealthView['roots'];
   readonly tools: HealthView['tools'];
+  /** Whether a tools report has been made yet: before it, an empty list means "not looked at", not "no tools". */
+  readonly toolsChecked: boolean;
 }
 
 const DEFAULT_INTERVAL_MS = 60_000;
@@ -163,10 +165,12 @@ export class HealthMonitor {
   private readonly unmountedAlerted = new Map<string, Map<string, number>>();
   /** When `daily` last ran, or the time of the first check after `start()` (epoch ms). */
   private dailyAt: number | undefined;
-  private last: Checked = { immich: {}, roots: {}, tools: [] };
+  private last: Checked = { immich: {}, roots: {}, tools: [], toolsChecked: false };
   private shown: string;
   /** What each part of a check failed with and said so (part → its last `MAX_SAID` distinct messages): a message in the list is not said again; a success of the part clears it. */
   private readonly said = new Map<string, string[]>();
+  /** Whether a tools report has been made (one that failed does not count). */
+  private toolsMade = false;
   private inFlight: Promise<void> | undefined;
   /** The one extra check queued behind `inFlight` (see `check()`). */
   private rerun: Promise<void> | undefined;
@@ -231,6 +235,7 @@ export class HealthMonitor {
       immich: this.last.immich,
       roots: this.last.roots,
       tools: this.last.tools,
+      tools_checked: this.last.toolsChecked,
       notifiers: notify.lastResults(),
       settings_repairs: shownRepairs(this.deps.repairs?.() ?? []),
     };
@@ -263,14 +268,14 @@ export class HealthMonitor {
       // The tools report is file-system lookups only, so it is taken at once and is in `view()` as soon as it is ready, not after an
       // Immich test that may take 15 s; the state frame still goes out once, when the check ends.
       const tools = this.checkTools().then((report) => {
-        this.last = { ...this.last, tools: report };
+        this.last = { ...this.last, tools: report, toolsChecked: this.toolsMade };
         return report;
       });
       const [immich, roots] = await Promise.all([
         Promise.all(ofType(IMMICH).map(async (e) => [e.id, await this.checkImmich(e)] as const)),
         Promise.all(ofType(FOLDER).map(async (e) => [e.id, await this.checkRoot(e)] as const)),
       ]);
-      this.last = { immich: byId(immich), roots: byId(roots), tools: await tools };
+      this.last = { immich: byId(immich), roots: byId(roots), tools: await tools, toolsChecked: this.toolsMade };
       this.forgetAlerts();
       this.said.delete('check');
     } catch (e) {
@@ -320,6 +325,7 @@ export class HealthMonitor {
     try {
       const report = await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(this.deps.env ?? process.env, this.platform)))(), this.deps.toolFetch, isDesktop(this.deps.env ?? process.env));
       this.said.delete('tools');
+      this.toolsMade = true;
       return report;
     } catch (e) {
       this.fail('tools', 'health check: the tools report failed', e);
