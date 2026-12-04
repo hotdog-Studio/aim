@@ -472,6 +472,18 @@ describe('a failure of the local file is not the network\'s (M1)', () => {
     assert.match(error.message, /could not write the download to .*EEXIST/);
     assert.equal(isTransient(Object.assign(new Error('no space'), { code: 'ENOSPC' })), false, 'a full disk is not the network either');
   });
+
+  it('leaves a file it did not make alone: one that was there when the exclusive open failed, and one there when the URL or the status was refused', async () => {
+    writeFileSync(dest(), 'the user’s file');
+    handler = (_req, res) => res.end(BODY);
+    await assert.rejects(downloadFile({ ...OPTIONS(), url: url('/a'), dest: dest() }), /EEXIST/);
+    assert.equal(readFileSync(dest(), 'utf8'), 'the user’s file', 'EEXIST: the file is somebody else’s');
+    handler = (_req, res) => res.writeHead(404).end('no');
+    await assert.rejects(downloadFile({ ...OPTIONS(), url: url('/a'), dest: dest() }), /HTTP 404/);
+    assert.equal(readFileSync(dest(), 'utf8'), 'the user’s file', 'a status refusal made no file');
+    await assert.rejects(downloadFile({ ...OPTIONS(), url: 'http://127.0.0.1/a', dest: dest() }), /https/);
+    assert.equal(readFileSync(dest(), 'utf8'), 'the user’s file', 'a refused URL made no file');
+  });
 });
 
 describe('Retry-After (M2)', () => {

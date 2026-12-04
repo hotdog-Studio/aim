@@ -7,7 +7,7 @@
 //     the command with --from=<folder>. Either way the hash check below decides, not the route;
 //   - a size cap (the declared length is checked before the body is read, the running count while it is) and a manifest size that must match;
 //   - a stall limit (no data for `idleMs`) and a total limit (`totalMs`), both on an injectable clock;
-//   - the file is created exclusively and removed again on any failure, so a broken download is never left to be mistaken for a good one;
+//   - the file is created exclusively and removed again on any failure of the call that made it (a file already there is never removed), so a broken download is never left to be mistaken for a good one;
 //   - a failure that may pass (a network error, the downloader's own time-outs, an HTTP 5xx or 429) is marked, and `downloadWithRetry` tries such a
 //     download up to three times (design 6.8); a failure that is a fact about the file or the host (another 4xx, a refusal, a cap, a size) is not.
 // `verifyFile` is the SHA-256 check that runs BEFORE anything is unpacked: a mismatch deletes the file and says both hashes.
@@ -130,7 +130,7 @@ function nextHop(response, current, redirectHosts) {
 }
 
 /** Streams the 200 response body of `response` into a new file `dest`, within `maxBytes` and (when given) exactly `expectedSize`. */
-async function saveBody(response, { dest, maxBytes, expectedSize, signal, onData }) {
+async function saveBody(response, { dest, maxBytes, expectedSize, signal, onData, made }) {
   const declared = Number(response.headers['content-length']);
   if (Number.isFinite(declared) && declared > maxBytes) {
     closeBody(response);
@@ -139,7 +139,13 @@ async function saveBody(response, { dest, maxBytes, expectedSize, signal, onData
   const { stream, state } = capped(maxBytes);
   response.body.on('data', onData);
   try {
-    await pipeline(response.body, stream, createWriteStream(dest, { flags: 'wx' }), { signal });
+    const out = createWriteStream(dest, { flags: 'wx' });
+    // From here the file is this call's to remove; when the exclusive open finds a file already there, that file is somebody else's.
+    made.file = true;
+    out.once('error', (e) => {
+      if (e?.code === 'EEXIST') made.file = false;
+    });
+    await pipeline(response.body, stream, out, { signal });
   } catch (e) {
     if (e?.refused === true || signal.aborted) throw e;
     if (LOCAL_CODES.has(e?.code)) throw refused(`could not write the download to ${dest} (${e.message}): a fact about this machine, not the network`);
@@ -153,10 +159,11 @@ async function saveBody(response, { dest, maxBytes, expectedSize, signal, onData
 /**
  * Downloads `url` to the new file `dest`. `allowedHosts` and `redirectHosts` are host suffixes; `maxBytes` the size cap, `expectedSize` the
  * manifest's size when it has one. `request(url, { signal, headers })` and `timers` are the test seams. Resolves with `{ bytes, finalUrl }`;
- * on any failure the file is removed and the error says what happened.
+ * on any failure the file this call made is removed (a file that was already there is left alone) and the error says what happened.
  */
 export async function downloadFile({ url, dest, allowedHosts, redirectHosts, maxBytes, expectedSize, request = defaultRequest, timers = defaultTimers, idleMs = IDLE_MS, totalMs = TOTAL_MS }) {
   const controller = new AbortController();
+  const made = { file: false };
   let idle;
   const rearm = () => {
     timers.clear(idle);
@@ -181,11 +188,11 @@ export async function downloadFile({ url, dest, allowedHosts, redirectHosts, max
         closeBody(response);
         throw statusFailure(response, current);
       }
-      const bytes = await saveBody(response, { dest, maxBytes, expectedSize, signal: controller.signal, onData: rearm }); // NOSONAR S9382: the last hop
+      const bytes = await saveBody(response, { dest, maxBytes, expectedSize, signal: controller.signal, onData: rearm, made }); // NOSONAR S9382: the last hop
       return { bytes, finalUrl: current.href };
     }
   } catch (e) {
-    await rm(dest, { force: true });
+    if (made.file) await rm(dest, { force: true });
     if (controller.signal.aborted && controller.signal.reason instanceof Error) throw controller.signal.reason;
     throw e;
   } finally {
