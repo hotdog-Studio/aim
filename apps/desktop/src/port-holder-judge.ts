@@ -5,6 +5,9 @@
 //   (d) it is an ORPHAN: its parent is gone, or is a live program that is not this install's Node, or is this install's Node that began AFTER it (a reused pid); a parent that is alive
 //       and whose program cannot be read is NOT an orphan's (nothing proves it is not a supervisor of this install: fail closed);
 //   and every part must have been read. Part (c), that no live AIM holds the config folder's lock, is the caller's own check.
+// What this does NOT tell (accepted): a program the user started themselves with this install's own Node (from a terminal, on the saved web port, with no AIM running) has the same
+// program, the same account, a live parent that is not this install's Node and no lock held, so the next start of AIM ends it as a leftover. Nothing but that program is lost, the
+// command line is not read to tell it from AIM's web, and a case that needs the install's private Node run by hand on AIM's own port is not worth a second read of every holder.
 import type { PortHolder } from './port-holder.ts';
 
 export interface JudgeRules {

@@ -22,6 +22,7 @@ import { createProgramsRunning } from './install-programs.ts';
 import { createPortHolders } from './port-holder.ts';
 import { currentUid, lockReadersFor, procFs, runTool, tokenSid } from './port-holder-system.ts';
 import { askProof, newNonce } from './proof.ts';
+import { exemptLoopback } from './proxy-env.ts';
 import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
 import { newSecret } from './secret.ts';
@@ -210,6 +211,9 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => aim.requestStop());
   void app.whenReady().then(() => aim.start());
 }
+
+// The shell's own requests go to loopback: a proxy the environment switches on for Node's fetch must not get them (proxy-env.ts).
+exemptLoopback(process.env);
 
 enter({
   argv: process.argv,
