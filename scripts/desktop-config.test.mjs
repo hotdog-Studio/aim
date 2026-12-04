@@ -65,7 +65,7 @@ describe('the identity', () => {
   });
 
   it('names no company anywhere (the organisation is a GitHub name, never a holder)', () => {
-    const texts = [JSON.stringify(sample), read('apps', 'desktop', 'package.json'), read('apps', 'desktop', 'build', 'installer.nsh'), read('apps', 'desktop', 'electron-builder.config.mjs'), read('apps', 'desktop', 'electron-builder.linux.config.mjs')];
+    const texts = [JSON.stringify(sample), read('apps', 'desktop', 'package.json'), read('apps', 'desktop', 'build', 'installer.nsh'), read('apps', 'desktop', 'electron-builder.config.mjs')];
     // The one name that holds the organisation's GitHub name is the application id: it names no holder.
     for (const text of texts) assert.doesNotMatch(text.replaceAll('io.github.hotdog-studio.aim', ''), /hotdog[ .-]?studio|\bInc\b|\bLtd\b|\bLLC\b|\bGmbH\b/i);
   });
@@ -76,7 +76,7 @@ describe('the identity', () => {
     assert.equal(sample.asar, true);
     assert.deepEqual(sample.files, ['dist/**/*', 'static/**/*']);
     assert.equal(json('apps', 'desktop', 'package.json').main, 'dist/main.cjs');
-    // The two PNG icons go into every build; the .ico files are Windows only (the Linux app carries none).
+    // The two PNG icons go into every build, and the .ico files are the Windows block's.
     assert.deepEqual(
       sample.extraResources.slice(1).map((r) => r.to),
       ['THIRD-PARTY-NOTICES.md', 'LICENSE.txt', 'icons/icon.png', 'icons/icon-unread.png'],
@@ -85,7 +85,7 @@ describe('the identity', () => {
       sample.win.extraResources.map((r) => r.to),
       ['icons/icon.ico', 'icons/icon-unread.ico'],
     );
-    assert.equal(sample.linux.extraResources, undefined);
+    assert.equal(sample.linux, undefined, 'no Linux block: the desktop app is built for Windows only');
   });
 });
 
@@ -249,15 +249,13 @@ describe('the configuration: the Windows packager\'s metadata', () => {
   });
 });
 
-describe('Electron\'s three zips', () => {
-  it('are pinned to the hashes of the installed Electron package: Windows x64, Linux x64 and Linux arm64', () => {
+describe('Electron\'s zip', () => {
+  it('is pinned to the hash of the installed Electron package: Windows x64 alone', () => {
     const published = JSON.parse(readFileSync(fromDesktop.resolve('electron/checksums.json'), 'utf8'));
-    const names = ['electron-v45.3.4-win32-x64.zip', 'electron-v45.3.4-linux-x64.zip', 'electron-v45.3.4-linux-arm64.zip'];
+    const names = ['electron-v45.3.4-win32-x64.zip'];
     assert.deepEqual(Object.keys(config.ELECTRON_CHECKSUMS).toSorted(), names.toSorted());
     for (const name of names) assert.equal(config.ELECTRON_CHECKSUMS[name], published[name], name);
     assert.deepEqual(config.electronZipName('win32', 'x64'), names[0]);
-    assert.deepEqual(config.electronZipName('linux', 'x64'), names[1]);
-    assert.deepEqual(config.electronZipName('linux', 'arm64'), names[2]);
     assert.equal(config.ELECTRON_ZIP, names[0], 'the Windows name keeps its old constant');
     assert.deepEqual(sample.electronDownload, { checksums: config.ELECTRON_CHECKSUMS });
     assert.notEqual(sample.electronDownload.checksums, config.ELECTRON_CHECKSUMS, 'a copy');

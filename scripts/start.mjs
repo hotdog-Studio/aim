@@ -379,33 +379,24 @@ export const parentWatchOf = (platform) => platform !== 'win32';
 
 /**
  * The config folder when nothing else says: `AIM_CONFIG_DIR`, else Linux `/config`, Windows `<ProgramData>\AIM` (`C:\ProgramData`
- * when the variable is missing); macOS has none and throws. In desktop mode (`AIM_DESKTOP=1`, and nothing else) the per-user folder:
- * Windows `<LOCALAPPDATA>\AIM\config` (`<USERPROFILE>\AppData\Local` when that is missing), Linux `<XDG_DATA_HOME>/aim/config` when
- * that is an absolute path, else `<HOME>/.local/share/aim/config`; with no home to build from it throws as macOS does. This file is
+ * when the variable is missing); macOS has none and throws. In the Windows desktop app (`AIM_DESKTOP=1`, and nothing else; the desktop app is Windows-only) the per-user folder:
+ * `<LOCALAPPDATA>\AIM\config` (`<USERPROFILE>\AppData\Local` when that is missing); with no profile to build from it throws as macOS does. This file is
  * copied alone into the image and the build folder and cannot import packages/core/src/platform.ts, so it holds its own copy;
  * scripts/start-stop.test.mjs pins the two to the same answers.
  */
 export function defaultConfigDir(platform, env) {
   if (env.AIM_CONFIG_DIR !== undefined) return env.AIM_CONFIG_DIR;
   if (platform === 'darwin') throw new Error('Set AIM_CONFIG_DIR: AIM has no default folders on this system');
-  if (env.AIM_DESKTOP === '1') return desktopConfigDir(platform, env);
+  if (platform === 'win32' && env.AIM_DESKTOP === '1') return desktopConfigDir(env);
   if (platform !== 'win32') return '/config';
   return win32.join(env.ProgramData || String.raw`C:\ProgramData`, 'AIM');
 }
 
-/** The per-user config folder of a desktop install (the twin of `desktopConfigDir` in packages/core/src/platform.ts); a missing home throws. */
-function desktopConfigDir(platform, env) {
-  const noHome = () => new Error('Set AIM_CONFIG_DIR: AIM has no default folders on this system');
-  if (platform === 'win32') {
-    const local = env.LOCALAPPDATA || (env.USERPROFILE ? win32.join(env.USERPROFILE, 'AppData', 'Local') : undefined);
-    if (local === undefined) throw noHome();
-    return win32.join(local, 'AIM', 'config');
-  }
-  const xdg = env.XDG_DATA_HOME;
-  const fromHome = env.HOME ? posix.join(env.HOME, '.local', 'share') : undefined;
-  const data = xdg && posix.isAbsolute(xdg) ? xdg : fromHome;
-  if (data === undefined) throw noHome();
-  return posix.join(data, 'aim', 'config');
+/** The per-user config folder of the Windows desktop app (the twin of `desktopConfigDir` in packages/core/src/platform.ts); a missing profile throws. */
+function desktopConfigDir(env) {
+  const local = env.LOCALAPPDATA || (env.USERPROFILE ? win32.join(env.USERPROFILE, 'AppData', 'Local') : undefined);
+  if (local === undefined) throw new Error('Set AIM_CONFIG_DIR: AIM has no default folders on this system');
+  return win32.join(local, 'AIM', 'config');
 }
 
 /** Where the worker is reached: `AIM_WORKER_URL`, the setting the web uses too, without trailing slashes; else the loopback default. */

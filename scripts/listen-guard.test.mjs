@@ -126,7 +126,6 @@ const EXCEPTIONS = [
   { file: 'apps/desktop/src/lock-reader.test.ts', key: 'name, resolve', reason: PIPE },
   { file: 'apps/desktop/src/port-holder-system.test.ts', key: 'lockPipeName(token), resolve', reason: PIPE },
   { file: 'apps/desktop/src/port-holder.test.ts', key: 'dgram', reason: "a string in the list of modules that port-holder.ts must never import ('node:dgram'): text, not a UDP socket" },
-  { file: 'apps/desktop/src/port-holder-linux.test.ts', key: 'dgram', reason: "a string in the list of modules that port-holder-linux.ts must never import ('node:dgram'): text, not a UDP socket" },
   { file: 'apps/worker/src/app.ts', key: '{ port: opts.port ?? 8001, host: opts.host ?? __LOOPBACK_LITERAL__ }', reason: "the worker's API: its host defaults to 127.0.0.1 and nothing passes another (the supervisor, the shell and every test give none)" },
   { file: 'apps/worker/src/config-dir.ts', key: 'name, () => { listening = true; server.unref(); resolve(stop); }', reason: PIPE },
   { file: 'apps/worker/src/config-dir.ts', key: 'token, (error) => ops.log("")', reason: "not a socket: the `listen` of the lock's named-pipe proof (config-dir.ts), which listens on a pipe" },
