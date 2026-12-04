@@ -19,7 +19,7 @@ function world(over: Partial<TraySideDeps> = {}) {
   let view: (() => TrayView) | undefined;
   let actions: Parameters<NonNullable<TraySideDeps['createTray']>>[0]['actions'] | undefined;
   const handle: TrayHandle = { refresh: vi.fn(), balloon: vi.fn(), remove: vi.fn() };
-  const openPath = vi.fn((_folder: string) => Promise.resolve(''));
+  const openPath = vi.fn<(folder: string) => Promise<string>>(() => Promise.resolve(''));
   const side = createTraySide({
     platform: 'win32',
     paths: PATHS,

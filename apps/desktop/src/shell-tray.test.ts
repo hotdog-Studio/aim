@@ -564,7 +564,7 @@ describe('Quit AIM (design 6.6)', () => {
     await h.trayActions().quit();
     expect(h.openQuestions()).toBe(0);
     expect(h.window.askToQuit).not.toHaveBeenCalled();
-    expect(h.window.reveal.mock.calls.length).toBe(revealed + 1);
+    expect(h.window.reveal.mock.calls).toHaveLength(revealed + 1);
     expect(h.server.stop).not.toHaveBeenCalled();
     expect(h.shell.state()).toBe('running');
     h.answerDevices(false);
@@ -594,7 +594,7 @@ describe('Quit AIM (design 6.6)', () => {
     const revealed = h.window.reveal.mock.calls.length;
     await h.trayActions().quit();
     expect(h.openQuestions()).toBe(1);
-    expect(h.window.reveal.mock.calls.length).toBe(revealed + 1);
+    expect(h.window.reveal.mock.calls).toHaveLength(revealed + 1);
     h.answer(false);
     await first;
     expect(h.server.stop).not.toHaveBeenCalled();

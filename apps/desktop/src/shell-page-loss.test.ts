@@ -59,7 +59,7 @@ describe('a page that is lost while AIM runs', () => {
     expect(h.shell.windowHidden()).toBe(true);
     const revealed = h.window.reveal.mock.calls.length;
     await lose(h, PAGE_RELOAD_MAX + 1);
-    expect(h.window.reveal.mock.calls.length).toBe(revealed + 1);
+    expect(h.window.reveal.mock.calls).toHaveLength(revealed + 1);
     expect(h.shell.windowHidden()).toBe(false);
   });
 
@@ -92,7 +92,7 @@ describe('a page that is lost while AIM runs', () => {
     const shown = h.window.showFailure.mock.calls.length;
     await lose(h, PAGE_RELOAD_MAX + 1);
     expect(loads(h)).toBe(before);
-    expect(h.window.showFailure.mock.calls.length).toBe(shown);
+    expect(h.window.showFailure.mock.calls).toHaveLength(shown);
   });
 
   it('does nothing when the web is no longer trusted (a stop nobody asked for has begun)', async () => {
