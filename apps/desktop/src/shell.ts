@@ -294,7 +294,7 @@ export function createShell(deps: ShellDeps): Shell {
       // Never "stopped unexpectedly (exit code 3)": a refusal of the folder is what the exit code says it is (the start waits for the lock first, so this is the last resort).
       failedHeading = FAILED_HEADING;
       setState('failed');
-      void present(FAILED_HEADING, failureText(supervisorEnded()));
+      void present(FAILED_HEADING, failureText(supervisorEnded(), deps.platform));
     } else if (state === 'running') {
       failedHeading = UNEXPECTED_EXIT_HEADING;
       setState('failed');
@@ -458,7 +458,7 @@ export function createShell(deps: ShellDeps): Shell {
     // The web ended before AIM was ready and the line that says so was lost: the exit code says it. Or a program answered the health route and gave the wrong proof: the same
     // look at who holds the port (a leftover AIM of an earlier run answers like that, with its old secret). A web that merely gave no proof in time is not a stranger.
     if (webEndedStart(error) || (error instanceof ProofError && error.kind === 'wrong')) void lookIntoPort(id);
-    await present(FAILED_HEADING, failureText(error));
+    await present(FAILED_HEADING, failureText(error, deps.platform));
   }
 
   /** One holder as the shell's log says it ended it: its process and its path. */

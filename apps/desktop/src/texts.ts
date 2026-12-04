@@ -47,9 +47,13 @@ export const PROOF_FAILED_TEXT =
 export const PROOF_NO_ANSWER_TEXT =
   "AIM's web did not give its proof in time, so AIM did not open its page and sent it nothing. Start AIM again. If this keeps happening, another program may be using AIM's port.";
 
-/** What the failed page says when the window's old service workers and caches could not be cleared before its page was opened (design 6.4). */
+/** What the failed page says when the window's old service workers and caches could not be cleared before its page was opened (design 6.4); on Windows the window's storage has a folder of its own in AIM's data folder. */
 export const CLEAR_FAILED_TEXT =
   'AIM could not clear what an earlier visit left in its window, so it did not open its page. Start AIM again. If this keeps happening, close AIM and delete the window folder in its data folder.';
+
+/** The same, off Windows: there Electron's own folder holds the window's storage and AIM's data folder has none of it, so the sentence names no folder. */
+export const CLEAR_FAILED_TEXT_LINUX =
+  'AIM could not clear what an earlier visit left in its window, so it did not open its page. Start AIM again. If this keeps happening, close AIM, then restart the computer and start AIM again.';
 
 /** What the failed page says when the settings file could not be read: no path and no system message (those are in the log). */
 export const SETTINGS_UNREADABLE_TEXT =
@@ -64,9 +68,9 @@ export class ClearStateError extends Error {
 }
 
 /** Why a start did not end in a server that answers, as the failed page says it. */
-export function failureText(error: unknown): string {
+export function failureText(error: unknown, platform: DesktopPlatform): string {
   if (error instanceof ProofError) return error.kind === 'wrong' ? PROOF_FAILED_TEXT : PROOF_NO_ANSWER_TEXT;
-  if (error instanceof ClearStateError) return CLEAR_FAILED_TEXT;
+  if (error instanceof ClearStateError) return platform === 'win32' ? CLEAR_FAILED_TEXT : CLEAR_FAILED_TEXT_LINUX;
   if (error instanceof SettingsReadError) return SETTINGS_UNREADABLE_TEXT;
   if (error instanceof ServerStartError) {
     switch (error.reason) {

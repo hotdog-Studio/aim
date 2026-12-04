@@ -6,7 +6,7 @@ import { DEFAULT_SETTINGS, SettingsReadError } from './settings.ts';
 import { ServerStartError } from './server.ts';
 import { SECRET, flush, harness, running } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
-import { CLEAR_FAILED_TEXT, PROOF_FAILED_TEXT, SETTINGS_UNREADABLE_TEXT, PROOF_NO_ANSWER_TEXT, STARTING_HEADING, STOPPING_HEADING, failureText } from './texts.ts';
+import { CLEAR_FAILED_TEXT, CLEAR_FAILED_TEXT_LINUX, PROOF_FAILED_TEXT, SETTINGS_UNREADABLE_TEXT, PROOF_NO_ANSWER_TEXT, STARTING_HEADING, STOPPING_HEADING, failureText } from './texts.ts';
 
 describe('a second launch (review focus 3)', () => {
   it('starts no server, creates no window, reads and writes no file, and exits', async () => {
@@ -173,8 +173,8 @@ describe('a start that does not come up (design 6.2)', () => {
     h.server.fail(error);
     await flush();
     expect(h.shell.state()).toBe('failed');
-    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: failureText(error), log: ['one', 'two', 'three'] });
-    expect(failureText(error)).toContain('already running on this config folder');
+    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: failureText(error, 'win32'), log: ['one', 'two', 'three'] });
+    expect(failureText(error, 'win32')).toContain('already running on this config folder');
     expect(h.server.stop).not.toHaveBeenCalled();
     expect(h.window.loadApp).not.toHaveBeenCalled();
   });
@@ -538,7 +538,7 @@ describe('the server must prove it holds the secret before the window trusts it 
   it('a supervisor that died while the proof was awaited is shown as that, not as another program', async () => {
     for (const [code, reason] of [
       [7, 'AIM stopped while it was starting (exit code 7).'],
-      [3, failureText(new ServerStartError('already-running', 'x', 3))],
+      [3, failureText(new ServerStartError('already-running', 'x', 3), 'win32')],
     ] as const) {
       const h = harness({ proof: 'silent', log: ['dead'] });
       (h.deps.askProof as ReturnType<typeof vi.fn>).mockImplementation(async () => {
@@ -571,6 +571,11 @@ describe('the server must prove it holds the secret before the window trusts it 
     expect(h.shell.state()).toBe('failed');
     expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: CLEAR_FAILED_TEXT, log: ['web: EADDRINUSE'] });
     expect(h.server.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('a clearing that fails on Linux says it without the window folder, which AIM has none of there', async () => {
+    const h = await failedStart({ prepareFails: true, platform: 'linux' });
+    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: CLEAR_FAILED_TEXT_LINUX, log: ['web: EADDRINUSE'] });
   });
 
   it('a stop asked while the clearing runs ends in the stop with nothing loaded', async () => {
@@ -779,7 +784,7 @@ describe('a settings file that cannot be read (a scanner holds it)', () => {
   });
 
   it('says in plain words that the file could not be read and that nothing was changed, without a path or a system message', () => {
-    const text = failureText(unreadable());
+    const text = failureText(unreadable(), 'win32');
     expect(text).toBe(SETTINGS_UNREADABLE_TEXT);
     expect(text).toMatch(/could not read its settings file/);
     expect(text).toMatch(/nothing was changed/i);

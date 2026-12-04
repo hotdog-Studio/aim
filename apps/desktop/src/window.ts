@@ -298,6 +298,8 @@ export function windowOptions(input: { preload: string; info: AimDesktopInfo; de
       allowRunningInsecureContent: false,
       experimentalFeatures: false,
       safeDialogs: true,
+      // The page talks to loopback only: Electron's checker, on Linux, would fetch its dictionaries from Google the first time a text field is checked.
+      spellcheck: false,
       devTools: input.devTools,
       // A hidden window's page is what receives AIM's events and passes the notifications, the unread count and a device being plugged in to the
       // shell (design 6.6), for hours, with the window closed to the tray. Electron's default (true) slows the timers of a page it does not show
@@ -400,7 +402,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       const { session } = win.webContents;
       await session.clearStorageData({ storages: [...CLEARED_STORAGES] });
       await session.clearCache();
-      await session.clearCodeCaches({});
+      await session.clearCodeCaches({ urls: [] });
     },
     showFailure: ({ heading, reason, log }) => load(pageUrl(deps.staticDir, { kind: 'failed', heading, reason, log })),
     secure: (origin, secret) => {

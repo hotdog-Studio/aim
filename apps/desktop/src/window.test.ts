@@ -40,6 +40,7 @@ function fakeSession() {
   let permissionCheck: Parameters<SessionLike['setPermissionCheckHandler']>[0] | undefined;
   let device: Parameters<SessionLike['setDevicePermissionHandler']>[0] | undefined;
   const cleared: string[] = [];
+  const codeCacheOptions: unknown[] = [];
   let clearFails: string | undefined;
   const clearing = async (what: string): Promise<void> => {
     cleared.push(what);
@@ -48,7 +49,10 @@ function fakeSession() {
   const session: SessionLike = {
     clearStorageData: (options) => clearing(`storage:${options.storages.join('+')}`),
     clearCache: () => clearing('cache'),
-    clearCodeCaches: () => clearing('code'),
+    clearCodeCaches: (options) => {
+      codeCacheOptions.push(options);
+      return clearing('code');
+    },
     webRequest: {
       onBeforeSendHeaders: (listener) => {
         beforeSend = listener;
@@ -82,6 +86,7 @@ function fakeSession() {
   return {
     session,
     cleared,
+    codeCacheOptions,
     failClearing: (what: string) => {
       clearFails = what;
     },
@@ -409,6 +414,7 @@ describe('windowOptions', () => {
       allowRunningInsecureContent: false,
       experimentalFeatures: false,
       safeDialogs: true,
+      spellcheck: false,
       preload: 'C:\\app\\dist\\preload.cjs',
     });
   });
@@ -695,6 +701,8 @@ describe('createShellWindow', () => {
     const w = shellWindow();
     await w.shell.prepare();
     expect(w.session.cleared).toEqual(['storage:serviceworkers+cachestorage', 'cache', 'code']);
+    // An empty list of addresses is how the typings say "all entries"; an empty options object says nothing.
+    expect(w.session.codeCacheOptions).toEqual([{ urls: [] }]);
     expect(CLEARED_STORAGES).toEqual(['serviceworkers', 'cachestorage']);
     for (const kept of ['localstorage', 'indexdb', 'cookies', 'filesystem']) expect(CLEARED_STORAGES as readonly string[]).not.toContain(kept);
   });
