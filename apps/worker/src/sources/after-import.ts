@@ -494,6 +494,8 @@ async function handleOne(plan: AfterImportPlan, where: Where, entry: AfterImport
     where.warnings.push(`${entry.relpath}: AIM moved this file to ${landing}, into a folder that was proven inside the drop folder earlier in this step; the check afterwards that it landed there could not be made (${landed.why})`);
     return { result: 'handled', bytes, counted: true };
   }
+  // The folder was found swapped: every answer kept for it, or for a folder above or below it, is stale, and the next group's proof asks again.
+  forgetFolders(where, path.dirname(landing));
   throw new Error(await putBack(where, entry, src, landing, landed));
 }
 
@@ -567,6 +569,16 @@ async function contained(where: Where, dir: string, realRoot: string): Promise<b
   const ok = within(realRoot, resolved);
   where.checked.set(key, ok);
   return ok;
+}
+
+/** Forgets what the step kept about `dir`, a folder found changed, and about the folders above and below it (their containment and write answers). */
+function forgetFolders(where: Where, dir: string): void {
+  const related = (other: string): boolean => within(dir, other) || within(other, dir);
+  for (const key of [...where.checked.keys()]) {
+    const root = [where.realDrop, where.realFolder].find((r) => key.startsWith(`${r}|`));
+    if (root !== undefined && related(key.slice(root.length + 1))) where.checked.delete(key);
+  }
+  for (const folder of [...where.writes.keys()]) if (related(folder)) where.writes.delete(folder);
 }
 
 /** What the step has done so far for a card: the counts, and what it took out of the card folder as the fingerprint counts it. */

@@ -827,6 +827,22 @@ describe('runAfterImport: the whole group is judged before its first member move
     expect(await readdir(outside, { recursive: true })).toEqual([]);
   });
 
+  it('asks again about a done folder found swapped for a link: the next group into it is refused before anything moves', async () => {
+    const first = await put('phone/DCIM/A.JPG', 'abc');
+    const second = await put('phone/DCIM/B.JPG', 'defg');
+    const done = path.join(drop, '.aim-done', 'phone', 'DCIM');
+    broken.before = async () => {
+      await rm(done, { recursive: true, force: true });
+      await symlink(outside, done, 'junction');
+    };
+    const out = await runAfterImport(plan({ entries: [first, second] }));
+    expect(out).toMatchObject({ handled: 0, stayed: 2 });
+    expect(out.error).toContain('leads outside the drop folder');
+    expect(broken.calls).toBe(2); // the first file's move and its put-back; the second never leaves
+    expect(await tree()).toEqual(['phone/DCIM/A.JPG', 'phone/DCIM/B.JPG']);
+    expect(await readdir(outside, { recursive: true })).toEqual([]);
+  });
+
   describe('a file AIM moved out of the drop folder and could not put back is always reported (Task 214, review 3)', () => {
     const instant = (): Promise<void> => Promise.resolve();
     const swapDoneFolder = (): (() => Promise<void>) => async () => {
