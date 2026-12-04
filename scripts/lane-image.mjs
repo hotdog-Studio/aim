@@ -3,7 +3,6 @@
 // the workspace's dependencies installed for the unprivileged `node` user, so a run only has to extract the tree and start the suites.
 // It also carries the Linux tools of scripts/tools-manifest.json, fetched by `tools:fetch` for the image's own architecture into /opt/aim-tools/linux-<arch> and checked
 // against the glibc floor (`elf-needs`) as one step of the build (design 6.8, 6.10): a fetch that is not whole, or a program over the floor, is a failed image and never a tagged one.
-// It also carries `udisks2` (DRIVE_PACKAGES) as a layer of its own after the tools: the worker's real `udisksctl` test (apps/worker/src/sources/udisks.real.test.ts) runs the program the lane image has.
 // The image's own tools (apt and the projects' releases, found on PATH) stay as they are: the Docker lane's first pass proves them, its second pass the fetched ones (scripts/lane-run.mjs).
 // Tagged `aim-lane-test:<hash>` where the hash covers the lane's Dockerfile text and every file the image is built from (the repo's
 // Dockerfile for the version pins, the ASC MHL requirements, the lockfile and the manifests, the tools manifest and every script the fetch and the floor check load): a bump of any pin or dependency builds a
@@ -68,12 +67,6 @@ export const FETCH_FILES = [
   'scripts/tools-zip.mjs',
 ];
 
-/**
- * What the real `udisksctl` test needs in the lane image besides the tools: the udisks2 package (Debian 12's), which has no system bus in a container, so the program answers that it cannot reach the disk service (the worker's
- * `udisks.real.test.ts` meets exactly that). Its own layer after the fetch of the tools, so that a change of the list repeats it and nothing before it.
- */
-export const DRIVE_PACKAGES = ['udisks2'];
-
 /** The files the image is built from, read from the tree the run tests, relative to the repo root. */
 export const CONTEXT_FILES = [
   'Dockerfile',
@@ -104,7 +97,6 @@ export function laneDockerfile(ascmhlPin) {
     `RUN ${tools} && rm -rf /w/Dockerfile /w/scripts && corepack enable`,
     `COPY ${FETCH_FILES.join(' ')} /w/scripts/`,
     `RUN ${fetchSteps().join(' && ')}`,
-    `RUN ${driveAptStep()}`,
     'RUN chown node:node /w',
     'USER node',
     'ENV CYPRESS_INSTALL_BINARY=0 npm_config_update_notifier=false',
@@ -133,16 +125,6 @@ const fetchSteps = () => [
   `chmod -R a+rX ${TOOLS_DIR}`,
   'rm -rf /w/scripts',
 ];
-
-/**
- * The apt step for the drive tools: its own layer after the fetch of the tools, so that a change of the list repeats it and nothing before it. `apt-get update` again (the tools layer's lists are
- * removed here, with this layer's own), the connections bounded (three retries, a 30 second time-out).
- */
-const driveAptStep = () => [
-  'apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq >/dev/null',
-  `DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y -qq --no-install-recommends ${DRIVE_PACKAGES.join(' ')} >/dev/null`,
-  'rm -rf /var/lib/apt/lists/*',
-].join(' && ');
 
 const PIN_LINES = ['ARG RCLONE_VERSION=', 'ARG DNGLAB_VERSION=', 'ARG DNGLAB_SHA256_', 'ARG RESTIC_VERSION=', 'ARG RESTIC_SHA256_', 'ARG IMMICH_CLI_VERSION='];
 

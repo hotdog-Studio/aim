@@ -565,7 +565,6 @@ export async function runApp(deps) {
     const tree = await snapshot(proc);
     const quit = await d.launch(run, ['--quit'], limitMs);
     check(exitedZero(quit), `${step}: ${words.shell} --quit: expected exit 0 within ${seconds(limitMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
-    saysEngine(step, quit);
     const left = await goneWithin(tree, LIMITS.goneMs);
     check(left.length === 0, `${step}: expected nothing of the app's ${tree.length} processes to run ${seconds(LIMITS.goneMs)} after the quit, observed ${describeAll(left)}`);
     const result = await endedWithin(proc, LIMITS.goneMs);
@@ -1444,7 +1443,7 @@ export async function createWorld({ argv, env = process.env }) {
   const version = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
   const systemRoot = env.SystemRoot ?? String.raw`C:\Windows`;
   const appDir = path.join(SMOKE_DIR, APP_FOLDER);
-  const ioOf = { run: execText, readFile: (file) => readFileSync(file, 'utf8'), readlink: () => '' };
+  const ioOf = { run: execText, readFile: (file) => readFileSync(file, 'utf8') };
   let interrupted = false;
   let impostor;
   /** The stand-in of the leftover run: a child of the app's own server Node, waiting to be told to take the port. */
@@ -1459,7 +1458,7 @@ export async function createWorld({ argv, env = process.env }) {
       interrupted = true;
     });
   }
-  const runEnv = (run) => appEnv({ base: env, run, systemRoot, platform });
+  const runEnv = (run) => appEnv({ base: env, run, systemRoot });
 
   /** The deny entry of the read-only check and its removal, both for the account of this process's token (`*SID` from `whoami /user`, read once): the session's environment is not the account. */
   const smokeAccount = accountDeny({

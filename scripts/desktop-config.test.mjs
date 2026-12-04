@@ -2,7 +2,7 @@
 // against the packager's own schema (loading its validator downloads nothing), and the text of the installer script apps/desktop/build/installer.nsh: it asks a running AIM
 // to quit and waits, handles both exit codes, and ends no process. Running the installer itself is the owner's check. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -16,8 +16,7 @@ const json = (...parts) => JSON.parse(read(...parts));
 
 const config = await import(pathToFileURL(path.join(APP, 'electron-builder.config.mjs')).href);
 const sample = config.createConfig({ version: '1.19.3', serverDir: path.join(ROOT, 'dist', 'x-aim'), outputDir: path.join(ROOT, 'dist', 'x-out') });
-const linuxSample = config.createConfig({ version: '1.19.3', serverDir: path.join(ROOT, 'dist', 'x-aim'), outputDir: path.join(ROOT, 'dist', 'x-out'), target: 'linux' });
-const linuxFile = await import(pathToFileURL(path.join(APP, 'electron-builder.linux.config.mjs')).href);
+
 
 /** The packager's own code, loaded from where pnpm installed it (the desktop package depends on it; this file only reads it). */
 const fromDesktop = createRequire(path.join(APP, 'package.json'));
@@ -234,97 +233,14 @@ describe('a packaged AIM is no general-purpose runtime (the fuses)', () => {
   });
 });
 
-describe('the two configurations: Windows reads one, Linux the other', () => {
-  const withoutMetadata = (value) => ({ ...value, extraMetadata: undefined, beforeBuild: undefined });
-
-  it('hold the Windows packager\'s metadata exactly as it was (name and version, no homepage: the installer writes a homepage into the uninstall entry as four links), and the Linux one adds the desktop name', () => {
+describe('the configuration: the Windows packager\'s metadata', () => {
+  it('holds name and version and no homepage: the installer writes a homepage into the uninstall entry as four links', () => {
     assert.deepEqual(sample.extraMetadata, { name: 'AIM', version: '1.19.3' });
     assert.deepEqual(config.default.extraMetadata, { name: 'AIM', version: json('package.json').version });
-    assert.deepEqual(linuxSample.extraMetadata, { name: 'AIM', version: '1.19.3', desktopName: config.DESKTOP_NAME });
     assert.equal(JSON.stringify(sample).includes('homepage'), false);
-    assert.equal(JSON.stringify(linuxSample).includes('homepage'), false);
     assert.equal(JSON.stringify(sample).includes('desktopName'), false);
-  });
-
-  it('differ in nothing else (the linux block is in both: the packager reads the one for the platform it is told)', () => {
-    assert.deepEqual(withoutMetadata(linuxSample), withoutMetadata(sample));
-    assert.equal(sample.beforeBuild(), false);
-    assert.equal(linuxSample.beforeBuild(), false);
-  });
-
-  it('are two files: the packager reads electron-builder.config.mjs for Windows and electron-builder.linux.config.mjs for Linux, one function making both', () => {
-    assert.deepEqual(withoutMetadata(linuxFile.default), withoutMetadata(config.createConfig({ target: 'linux' })));
-    assert.deepEqual(linuxFile.default.extraMetadata, { name: 'AIM', version: json('package.json').version, desktopName: config.DESKTOP_NAME });
     assert.equal(config.default.extraMetadata.homepage, undefined);
-    assert.match(read('apps', 'desktop', 'electron-builder.linux.config.mjs'), /export default createConfig\(\{ target: 'linux' \}\);/);
-  });
-});
-
-describe('the Linux app (design 6.10)', () => {
-  const fromLib = createRequire(path.join(libDir, 'package.json'));
-  const { AppInfo: PackagerAppInfo } = fromLib('./out/appInfo');
-  const { LinuxTargetHelper } = fromLib('./out/targets/LinuxTargetHelper');
-  const { convertIcon } = fromLib('./out/util/iconConverter');
-  // What the packaged package.json is: the desktop package's with extraMetadata laid over it.
-  const metadata = { ...json('apps', 'desktop', 'package.json'), ...linuxSample.extraMetadata };
-  const info = { metadata, config: linuxSample, devMetadata: null, repositoryInfo: Promise.resolve(null) };
-  const appInfo = new PackagerAppInfo(info, undefined, sample.linux);
-
-  it('has no package of its own: no deb block, no package facts, no maintainer script, no package name pattern (the .deb is gone; the AppImage is not built yet)', () => {
-    assert.equal(sample.deb, undefined);
-    assert.equal(linuxSample.deb, undefined);
-    assert.equal(JSON.stringify(sample).includes('fpm'), false);
-    for (const gone of ['PACKAGE_NAME', 'PACKAGE_SECTION', 'PACKAGE_MAINTAINER', 'PACKAGE_HOMEPAGE', 'PACKAGE_LICENSE', 'INSTALL_FOLDER', 'INSTALL_PROGRAM', 'DEB_ARTIFACT_NAME', 'DEB_DEPENDS', 'DEB_DEFAULT_RECOMMENDS', 'DEB_RECOMMENDS', 'BEFORE_INSTALL_SCRIPT', 'BEFORE_REMOVE_SCRIPT']) {
-      assert.equal(gone in config, false, `${gone} is exported no more`);
-    }
-    assert.equal(sample.artifactName, undefined);
-    assert.equal(readdirSync(path.join(APP, 'build')).includes('linux'), false, 'the maintainer scripts folder is gone');
-  });
-
-  it('builds the unpacked app alone (the dir target), for the architecture the command line names: the packager\'s own default for Linux is an AppImage, which is not built yet', () => {
-    assert.deepEqual(sample.linux.target, [{ target: 'dir' }]);
-    assert.equal(sample.linux.target[0].arch, undefined, 'the packager takes the architecture from --x64 or --arm64');
-  });
-
-  it('names the program aim, whose name the configuration sets itself', () => {
-    assert.equal(config.LINUX_EXECUTABLE, 'aim');
-    assert.equal(sample.linux.executableName, config.LINUX_EXECUTABLE);
-    // What the packager names the program: read from its source, not restated.
-    assert.ok(readFileSync(path.join(libDir, 'out', 'linuxPackager.js'), 'utf8').includes('const executableName = (_a = this.platformSpecificBuildOptions.executableName) !== null && _a !== void 0 ? _a : info.config.executableName;'));
-    assert.equal(appInfo.sanitizedProductName, 'AIM');
-    assert.equal(appInfo.productFilename, 'aim', 'the product file name is the executable name once it is set');
-  });
-
-  it('puts the menu entry under Graphics and Photography, named for the program, and gives Electron the same desktop name so that windows and notifications belong to it', async () => {
-    assert.equal(sample.linux.category, 'Graphics;Photography');
-    assert.equal(config.DESKTOP_NAME, 'aim.desktop');
-    assert.equal(linuxSample.extraMetadata.desktopName, config.DESKTOP_NAME, 'Electron reads desktopName from the packaged package.json');
-    assert.equal(sample.linux.syncDesktopName, true);
-    const packager = { appInfo, info, executableName: config.LINUX_EXECUTABLE, platformSpecificBuildOptions: sample.linux, config: sample, fileAssociations: [] };
-    const helper = new LinuxTargetHelper(packager);
-    assert.equal(helper.getDesktopFileName(), 'aim', 'the file the packager makes is aim.desktop: the desktop name without its suffix');
-    const entry = await helper.computeDesktopEntry(sample.linux);
-    assert.match(entry, /^\[Desktop Entry\]\nName=AIM\n/);
-    assert.match(entry, /\nCategories=Graphics;Photography;\n/);
-    assert.equal(`${helper.getDesktopFileName()}.desktop`, config.DESKTOP_NAME);
-  });
-
-  it('names a folder of icons by size, which the packager takes as they are (it runs no icon tool, which would be a download)', async () => {
-    assert.equal(sample.linux.icon, 'icons/linux');
-    const folder = mkdtempSync(path.join(tmpdir(), 'aim-linux-icons-'));
-    try {
-      const sizes = [16, 24, 32, 48, 64, 128, 256, 512];
-      for (const size of sizes) {
-        mkdirSync(path.join(folder, 'icons', 'linux'), { recursive: true });
-        writeFileSync(path.join(folder, 'icons', 'linux', `${size}x${size}.png`), 'not a picture: the packager reads names, not pictures, here');
-      }
-      const found = await convertIcon({ sources: [sample.linux.icon], fallbackSources: [], roots: [folder], format: 'set', outDir: path.join(folder, 'out') });
-      assert.deepEqual(found.icons.map((icon) => icon.size), sizes);
-      assert.equal(found.isFallback, false);
-      assert.equal(readdirSync(folder).includes('out'), false, 'no conversion tool ran: nothing was made');
-    } finally {
-      rmSync(folder, { recursive: true, force: true });
-    }
+    assert.equal(sample.beforeBuild(), false);
   });
 
   it('carries the PNG icons the app\'s own window and tray read and no .ico', () => {
@@ -375,10 +291,7 @@ describe('the packager\'s own check of the configuration', () => {
 
   it('accepts it (the packager\'s JSON schema, loaded from node_modules: nothing is downloaded or built)', async () => {
     await assert.doesNotReject(validateConfiguration(sample, debugLogger));
-    await assert.doesNotReject(validateConfiguration(linuxSample, debugLogger));
-    await assert.doesNotReject(validateConfiguration(linuxFile.default, debugLogger));
     await assert.doesNotReject(validateConfiguration({ ...sample, beforeBuild: undefined }, debugLogger));
-    await assert.doesNotReject(validateConfiguration({ ...linuxSample, beforeBuild: undefined }, debugLogger));
   });
 
   it('is a check that can fail: a wrong value and an unknown key are refused', async () => {

@@ -427,7 +427,6 @@ export const modulesCheck = ({ root, arch, env = process.env }) => (appDir) =>
   nativeModuleProblems({ appDir, root, manifest: loadManifest(), key: platformKey('win32', arch), env, label: 'resources/aim/' });
 
 /**
-/**
  * The problems of the unpacked app, as sentences, and how many native modules were read: the layout, then the native modules of the folder that ships, read again where the installer and
  * the zip take them from (a module that does not load on a PC with nothing but Windows is a build that is not made), and, for a full build, the outputs. `checkModules` is the reader
  * (`modulesCheck` unless given).

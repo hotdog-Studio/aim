@@ -11,7 +11,7 @@ import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { checkTools, pinsOf } from './assert-lane-tools.mjs';
-import { CONTEXT_FILES, createdAtMs, DRIVE_PACKAGES, ensureLaneImage, FETCH_FILES, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, pinsDockerfile, staleTags, TOOLS_DIR } from './lane-image.mjs';
+import { CONTEXT_FILES, createdAtMs, ensureLaneImage, FETCH_FILES, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, pinsDockerfile, staleTags, TOOLS_DIR } from './lane-image.mjs';
 import { parseArgs } from './tools-fetch.mjs';
 import { ascmhlVersion, dockerfilePin, immichClosure, immichPinProblems, LINUX_ONLY_PROBES, probesFor, probesForHost, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
 
@@ -324,31 +324,15 @@ describe('the lane image', () => {
     });
   });
 
-  describe('the drive tools of the real udisksctl test', () => {
+  describe('the lane image after the Linux desktop app', () => {
     const text = laneDockerfile('1.2');
     const lines = text.split('\n');
-    const aptLine = lines.find((l) => l.startsWith('RUN ') && l.includes('udisks2'));
-    const packagesOf = (line) => line.slice(line.indexOf('--no-install-recommends') + '--no-install-recommends'.length).split('>')[0].trim().split(/\s+/);
 
-    it('installs, in one more apt step of its own, udisks2 and nothing else (DRIVE_PACKAGES: a plain Debian 12 name): the desktop app\'s libraries, its virtual display and the packager\'s cache went with the Linux desktop build', () => {
-      assert.ok(aptLine, 'there is an apt step for the drive tools');
-      assert.deepEqual(packagesOf(aptLine), ['udisks2']);
-      assert.deepEqual(DRIVE_PACKAGES, ['udisks2']);
-      for (const gone of ['xvfb', 'xauth', 'x11-utils', 'libgtk-3-0', 'libgbm1', 'packager', 'fetch-packager']) assert.ok(!text.includes(gone), `${gone} is in the lane image`);
-    });
-
-    it('runs that step as root after the fetch of the tools (a change of the list repeats it and nothing before it) and before the node user, with the connections bounded', () => {
+    it('has no apt step of its own after the tools: the desktop app\'s libraries, its virtual display, the drive tools and the packager\'s cache are not in it', () => {
       const fetchAt = lines.findIndex((l) => l.startsWith('RUN ') && l.includes('tools-fetch.mjs'));
-      const aptAt = lines.indexOf(aptLine);
-      assert.ok(fetchAt < aptAt && aptAt < lines.indexOf('USER node'));
-      assert.match(aptLine, /-o Acquire::Retries=3 -o Acquire::http::Timeout=30/);
-      assert.ok(aptLine.endsWith('rm -rf /var/lib/apt/lists/*'), 'the lists do not stay in the layer');
-    });
-
-    it('is only in the lane image: not in the steps preflight:linux\'s first container runs, and not in the release image', () => {
-      const shared = toolSteps('1.2').join('\n');
-      assert.ok(!shared.includes('udisks2'), 'udisks2 is in the shared tool steps');
-      assert.ok(!dockerfile.includes('udisks2') && !dockerfile.includes('xvfb'), 'the release image installs neither');
+      assert.ok(fetchAt > 0);
+      assert.deepEqual(lines.slice(fetchAt + 1).filter((l) => l.includes('apt-get')), [], 'no apt step after the fetch of the tools');
+      for (const gone of ['xvfb', 'xauth', 'x11-utils', 'libgtk-3-0', 'libgbm1', 'udisks2', 'packager', 'fetch-packager']) assert.ok(!text.includes(gone), `${gone} is in the lane image`);
     });
 
     it('is in the hash through the Dockerfile text, and the build, the packager\'s configuration and the lane\'s own scripts are not in it', () => {
