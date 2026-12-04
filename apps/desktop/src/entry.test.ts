@@ -27,6 +27,10 @@ interface Options {
   /** Smoke mode is on: `smokeFailed` is given, and records what it was told. */
   smoke?: boolean;
   smokeThrows?: boolean;
+  /** The native message box throws (no desktop to show it on). */
+  showErrorThrows?: boolean;
+  /** `app.exit` throws. */
+  exitThrows?: boolean;
 }
 
 function setup(options: Options = {}) {
@@ -43,8 +47,14 @@ function setup(options: Options = {}) {
       events.push(`setPath:${name}`);
       if (options.setPathThrows === true) throw new Error('the directory does not exist');
     }),
-    showError: vi.fn((message: string) => events.push(`box:${message}`)),
-    exit: vi.fn((code: number) => events.push(`exit:${code}`)),
+    showError: vi.fn((message: string) => {
+      events.push(`box:${message}`);
+      if (options.showErrorThrows === true) throw new Error('no desktop to show a box on');
+    }),
+    exit: vi.fn((code: number) => {
+      events.push(`exit:${code}`);
+      if (options.exitThrows === true) throw new Error('the app is already gone');
+    }),
     waitForQuit: vi.fn(options.waitForQuit ?? (async () => 0)),
     runShell: vi.fn(() => {
       events.push('runShell');
@@ -308,6 +318,19 @@ describe('smoke mode: a launch that cannot go on says why, once, before it ends'
     const t = setup({ plan: noHome(WIN), smoke: true, smokeThrows: true });
     enter(t.deps);
     expect(t.events.at(-2)).toMatch(/^box:/);
+    expect(t.events.at(-1)).toBe('exit:1');
+  });
+
+  it('a box that cannot be shown never stops the exit with 1', () => {
+    const t = setup({ plan: noHome(WIN), showErrorThrows: true });
+    enter(t.deps);
+    expect(t.events.at(-2)).toMatch(/^box:/);
+    expect(t.events.at(-1)).toBe('exit:1');
+  });
+
+  it('an exit that throws does not throw out of enter, for a launch that cannot go on', () => {
+    const t = setup({ plan: noHome(WIN), exitThrows: true });
+    expect(() => enter(t.deps)).not.toThrow();
     expect(t.events.at(-1)).toBe('exit:1');
   });
 

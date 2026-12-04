@@ -106,10 +106,10 @@ describe('waitForOtherInstance (what the installer runs: 0 = no AIM is running n
     expect(d.quitDeps.sleep).toHaveBeenCalledTimes(Math.ceil((QUIT_WAIT_MS - 2_000) / 2_500));
   });
 
-  it('exits 0 when the instance goes away on the very last ask inside the bound', async () => {
-    const d = deps(QUIT_WAIT_MS / QUIT_POLL_MS - 1);
+  it('exits 0 when the instance goes away on the very last ask, the one made at exactly the bound', async () => {
+    const d = deps(QUIT_WAIT_MS / QUIT_POLL_MS);
     await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(0);
-    expect(d.elapsed()).toBeLessThan(QUIT_WAIT_MS);
+    expect(d.elapsed()).toBe(QUIT_WAIT_MS);
   });
 
   it('has no way to end the other instance: it only asks for the lock', () => {
@@ -201,7 +201,7 @@ describe('waitForOtherInstance also waits for the programs of the install folder
 
   it('a stale lock whose pid some other program took (its pipe does not exist) answers 0 at once, with no wait, through the shell\'s one lock reader', async () => {
     const d = deps(0);
-    const stale = JSON.stringify({ pid: 4242, started: '2026-11-20T10:00:00.000Z', token: 'tok', proof: 'pipe' });
+    const stale = JSON.stringify({ pid: 4242, started: '2026-11-20T10:00:00.000Z', token: '0b9c1f64-3d7e-4a52-9c8e-6f1a2b3c4d5e', proof: 'pipe' });
     const configLockHeld = () => lockIsHeld({ read: () => Promise.resolve(stale), isAlive: () => true, pipeAnswers: () => Promise.resolve(false) });
     await expect(waitForOtherInstance({ ...d.quitDeps, configLockHeld })).resolves.toBe(0);
     expect(d.quitDeps.sleep).not.toHaveBeenCalled();

@@ -15,8 +15,8 @@ const THIS_FILE = path.basename(fileURLToPath(import.meta.url));
 const SPECIFIER = /['"`]electron(?:\/[^'"`]*)?['"`]/g;
 /** The words that begin a statement that can name a module. */
 const KEYWORD = /\b(?:import|export)\b/g;
-/** A statement that names the package only for its types: `import type …` or `export type …`. */
-const TYPES_ONLY = /^(?:import|export)\s+type\b/;
+/** A statement that names the package only for its types: `import type …` or `export type …` (not `import type, { app }` or `import type from`: there `type` names a value). */
+const TYPES_ONLY = /^(?:import|export)\s+type\b(?!\s*,)(?!\s+from\b)/;
 
 /**
  * Whether `text` loads the package `electron` as a value. Each quoted `electron` is judged by the text from the last `import` or `export`
@@ -72,6 +72,8 @@ describe('which modules of the shell load Electron', () => {
       "import type { A } from './a';\nconst e = require('electron')",
       'const e = await import(`electron`);',
       "export * from 'electron'",
+      "import type, { app } from 'electron'",
+      "import type from 'electron'",
     ];
     for (const line of bad) expect(loadsElectron(line), line).toBe(true);
     const fine = ["import type { App } from 'electron';", "import type { App,\n  Tray } from 'electron';", "export type { App } from 'electron';", "import { x } from './electron-thing.ts';", "import { build } from 'electron-builder';", "import type { A } from './a'\nimport type { App } from 'electron'\nconst x = 1"];

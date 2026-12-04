@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { PROOF_PREFIX, expectedProof } from './proof.ts';
 import type { ProofAnswer } from './proof.ts';
@@ -483,6 +484,12 @@ describe('the server must prove it holds the secret before the window trusts it 
     expect(PROOF_NO_ANSWER_TEXT).not.toBe(PROOF_FAILED_TEXT);
     expect(PROOF_NO_ANSWER_TEXT).not.toContain('Another program is answering');
     expect(h.server.stop).toHaveBeenCalledTimes(1);
+    expect(h.shell.state()).toBe('failed');
+    // The server lives until it has exited, and only then may the app be quit.
+    expect(h.shell.mayQuit()).toBe(false);
+    h.server.exit(0);
+    await flush();
+    expect(h.quits()).toBe(1);
   });
 
   it('a first answer that is missing and a second that is right starts normally (a cold first hit of the route)', async () => {
@@ -514,11 +521,12 @@ describe('the server must prove it holds the secret before the window trusts it 
   });
 
   it.each([
-    ['a proof of another start', 'aa'.repeat(32)],
-    ['a proof made without the prefix', 'bb'.repeat(32)],
-  ])('%s is no proof', async (_name, other) => {
+    ['a proof of another start', () => expectedProof(SECRET, 'aa'.repeat(32))],
+    // Made over the nonce that was asked, but without the prefix (a prefixed proof of another nonce would be refused for the other reason).
+    ['a proof made without the prefix', (nonce: string) => createHmac('sha256', SECRET).update(nonce).digest('hex')],
+  ])('%s is no proof', async (_name, proofFor) => {
     const h = harness();
-    (h.deps.askProof as ReturnType<typeof vi.fn>).mockImplementation(async () => ({ answered: true, proof: expectedProof(SECRET, other) }));
+    (h.deps.askProof as ReturnType<typeof vi.fn>).mockImplementation(async (_port: number, nonce: string) => ({ answered: true, proof: proofFor(nonce) }));
     const started = h.shell.start();
     await flush();
     h.server.up();

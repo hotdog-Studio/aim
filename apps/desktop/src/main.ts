@@ -241,7 +241,7 @@ enter({
       configLockHeld: lockReadersFor(process.env, plan.paths.configDir).lockHeld,
       programsRunning: createProgramsRunning({ platform: plan.platform, env: process.env, run: runTool, installDir: plan.aimDir }),
       sleep: (ms) => sleep(ms),
-      now: () => Date.now(),
+      now: () => performance.now(),
     }),
   runShell,
 });

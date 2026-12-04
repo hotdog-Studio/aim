@@ -105,7 +105,9 @@ describe('the web\'s mirror of the bridge', () => {
     expect(diagnosticsOf(checkSource(copy), { [copy]: real })).toEqual([]);
     for (const [name, changed] of Object.entries(variants)) {
       expect(changed, `${name} was not applied`).not.toBe(real);
-      expect(diagnosticsOf(checkSource(copy), { [copy]: changed }).length, name).toBeGreaterThan(0);
+      // The complaint must be the pair's own (`Same` came out false), not some other error in the changed copy that would also pass for any change.
+      const diagnostics = diagnosticsOf(checkSource(copy), { [copy]: changed });
+      expect(diagnostics.some((text) => text.includes("not assignable to type 'false'")), `${name}: ${diagnostics.join(' | ')}`).toBe(true);
     }
   }, 120_000);
 
