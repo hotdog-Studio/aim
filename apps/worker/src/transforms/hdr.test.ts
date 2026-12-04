@@ -398,6 +398,7 @@ describe('hdr transformer', () => {
       expect(alignCalls()).toHaveLength(1);
       expect(alignCalls()[0]!.args).not.toContain('-t');
       expect(ctx.logs.some((l) => l.includes('retried'))).toBe(false);
+      expect(ctx.logs.some((l) => l.includes('once more'))).toBe(false);
     });
 
     it('runs again with -t 5 when the first run fails, goes on with what the second made, and says in the log which merge was retried and why', async () => {
@@ -489,6 +490,7 @@ describe('hdr transformer', () => {
       };
       await expect(run(make(), await bracket(3))).rejects.toThrow('align_image_stack not found');
       expect(alignCalls()).toHaveLength(1);
+      expect(ctx.logs.some((l) => l.includes('once more'))).toBe(false);
     });
 
     it('runs again with -t 5 when the first run exits 0 with too few pictures, and goes on when the second writes them all', async () => {

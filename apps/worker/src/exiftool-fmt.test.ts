@@ -36,7 +36,8 @@ async function jpegWithArtist(file: string, artist: string): Promise<void> {
 
 const artistOf = async (file: string): Promise<unknown> => (await getExiftool().read(file)).Artist;
 
-describe('writeTags', () => {
+// The real exiftool starts here: its first start can take longer than the default 5 s when a whole CI run shares the machine.
+describe('writeTags', { timeout: 30_000 }, () => {
   it('copies the tags of a source whose folder and name hold %d, %f and %e', async () => {
     const from = path.join(root, 'Sale 50%done', 'IMG_%f%e.jpg');
     const to = path.join(root, 'to.jpg');
@@ -92,7 +93,7 @@ describe('writeTags', () => {
   });
 });
 
-describe('withFormatSafeOutput', () => {
+describe('withFormatSafeOutput', { timeout: 30_000 }, () => {
   it('runs on the file itself when its name has no %', async () => {
     const seen: string[] = [];
     const file = path.join(root, 'a.bin');

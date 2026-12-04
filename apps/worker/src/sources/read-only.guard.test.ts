@@ -192,7 +192,7 @@ export function writeTestImports(text: string): string[] | undefined {
 /** The ways other than a static `import` that a file can reach `write-test.ts`: a dynamic `import()` and a re-export. */
 export function writeTestLeaks(text: string): string[] {
   const leaks: string[] = [];
-  if (/\bimport\s*\(\s*['"][^'"]*write-test(?:\.ts)?['"]/.test(text)) leaks.push('import()');
+  if (/\bimport\s*\(\s*[`'"][^`'"]*write-test(?:\.ts)?[`'"]/.test(text)) leaks.push('import()');
   if (/\bexport\s+(?:type\s+)?(?:\*|\{[^}]*\})(?:\s+as\s+\w+)?\s+from\s+['"][^'"]*write-test(?:\.ts)?['"]/.test(text)) leaks.push('re-export');
   return leaks;
 }
@@ -226,6 +226,7 @@ describe('only the drop folder’s own files import the write test', () => {
   it.each([
     ['a dynamic import', "const { canWrite } = await import('./write-test.ts');", 'import()'],
     ['a dynamic import without the extension', 'const m = await import("../sources/write-test");', 'import()'],
+    ['a dynamic import in a template literal', 'const m = await import(`./write-test.ts`);', 'import()'],
     ['a named re-export', "export { canWrite } from './write-test.ts';", 're-export'],
     ['a star re-export', "export * from './write-test.ts';", 're-export'],
     ['a type re-export', "export type { WriteCheck } from './write-test.ts';", 're-export'],

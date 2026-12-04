@@ -357,6 +357,7 @@ describe('focus-stack transformer', () => {
       expect(alignCalls()).toHaveLength(1);
       expect(alignCalls()[0]!.args).not.toContain('-t');
       expect(ctx.logs.some((l) => l.includes('retried'))).toBe(false);
+      expect(ctx.logs.some((l) => l.includes('once more'))).toBe(false);
     });
 
     it('runs again with -t 5 when the first run fails, goes on with what the second made, and says so in the log', async () => {
@@ -609,6 +610,7 @@ describe('focus-stack transformer', () => {
       };
       await expect(run(make(), await bracket(3))).rejects.toThrow('align_image_stack not found');
       expect(alignCalls()).toHaveLength(1);
+      expect(ctx.logs.some((l) => l.includes('once more'))).toBe(false);
     });
 
     it("does not take what a failed first run left as the second run's pictures", async () => {

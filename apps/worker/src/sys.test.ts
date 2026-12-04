@@ -1141,6 +1141,8 @@ describe('endTree (Task 187)', () => {
       expect(startTimeOfStat(`4242 (sleep) ${after}`)).toBe('987654');
       expect(startTimeOfStat(`4242 (my (odd) tool) ${after}`)).toBe('987654');
       expect(startTimeOfStat(`4242 (a b) c) ${after}`)).toBe('987654');
+      expect(startTimeOfStat(`4242 () ${after}`)).toBe('987654'); // an empty name
+      expect(startTimeOfStat(`4242 (a) R 1 (b) ${after}`)).toBe('987654'); // a name that looks like the rest of the line: a) R 1 (b
       expect(startTimeOfStat(`4242 (x) S 1 2 3 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 12`)).toBe('12');
     });
 

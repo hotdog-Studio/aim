@@ -715,7 +715,7 @@ describe('gphoto2 in the Linux app: the distribution\'s own, found on PATH after
     expect(await locateCommand('gphoto2')).toEqual({ file: installed });
   });
 
-  it('finds nothing when no gphoto2 is on PATH either (--no-install-recommends, or removed): the lookup says missing', async () => {
+  it('finds nothing when gphoto2 is not installed (none on PATH either): the lookup says missing', async () => {
     touch('usr/bin/ffmpeg');
     const resolver = linuxResolver(['usr/bin']);
     expect(await resolver.resolve('gphoto2')).toBeUndefined();
