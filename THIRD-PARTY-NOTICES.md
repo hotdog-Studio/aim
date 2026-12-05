@@ -213,11 +213,13 @@ The desktop app (`corepack pnpm build:desktop`) is Electron's program, a small s
 Windows builds, AIM's own Node, the Windows helper and the programs below). This file is inside the app, as `resources/THIRD-PARTY-NOTICES.md`. The helper (`aim-helper.exe`) is AIM's own code, under AIM's licence.
 The installer is made with NSIS (zlib/libpng licence), a build tool whose small installer program is part of the setup file; the packager (electron-builder, MIT) is a build tool and is not in the app.
 Each program keeps its own licence; the table says where the text of each lies in the app and where its source is.
+The installer's components page ("Choose what AIM installs") shows the same facts for each line, in short (the version, what AIM uses the program for, the licence and who built it): the installer generates the page from `scripts/tools-manifest.json`, Electron's pinned version and the ExifTool package when it is built, so the page and this table read the same sources.
 
 | Program | Version | Licence | Licence text in the app | Binary built by | Source code |
 | --- | --- | --- | --- | --- | --- |
 | Electron, with Chromium | 45.3.4 | MIT; Chromium and its dependencies carry others | `LICENSE.electron.txt` and `LICENSES.chromium.html`, beside `AIM.exe` | the Electron project | https://github.com/electron/electron/tree/v45.3.4 |
 | Node.js (AIM's own, the program that runs the server) | 24.22.3 | MIT; its file also holds the licences of the dependencies Node bundles | `resources/aim/node/LICENSE` | the Node.js project | https://github.com/nodejs/node/tree/v24.22.3 |
+| ExifTool (the `exiftool-vendored.exe` package: Phil Harvey's ExifTool with the Windows launcher and Perl that Oliver Betz packages) | 13.59.3 | the same terms as Perl (Artistic License or GPL); the Windows packaging is CC0 and the npm packaging MIT, as the package's `LICENSE` says | the package's own `LICENSE`, in its folder in the server folder under `resources/aim/` | Phil Harvey (ExifTool), packaged for Windows by Oliver Betz | https://exiftool.org/ (the package: https://github.com/photostructure/exiftool-vendored.exe) |
 | ffmpeg (ffmpeg, ffprobe) | 9.0.2 | GPL-3.0 | not carried in the app (the source has it) | gyan.dev (a third party) | https://github.com/FFmpeg/FFmpeg/commit/946fcce07b |
 | rclone (rclone) | 1.75.2 | MIT | not carried in the app (the source has it) | the rclone project | https://github.com/rclone/rclone/tree/v1.75.2 |
 | restic (restic) | 0.19.1 | BSD-2-Clause | not carried in the app (the source has it) | the restic project | https://github.com/restic/restic/tree/v0.19.1 |

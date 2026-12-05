@@ -2,7 +2,7 @@
 // Linux x64 and arm64 builds included (Task 176). Run with `node --test scripts/third-party.test.mjs` (`corepack pnpm test:scripts`
 // runs every scripts/*.test.mjs).
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
@@ -11,6 +11,7 @@ import {
   current,
   desktopAppSection,
   electronVersionOf,
+  exiftoolVersionOf,
   fetchedToolsSection,
   generate,
   homepageOf,
@@ -369,6 +370,22 @@ describe('the desktop app\'s section (design 6.10, Task 221): Electron, Node and
     assert.equal(cells[5], node.sourceUrl);
   });
 
+  it('lists ExifTool at the version of the exiftool-vendored.exe package the lockfile pins (the version the installer\'s components page names), under the terms the package\'s LICENSE gives', () => {
+    const version = exiftoolVersionOf(readFileSync(path.join(root, 'pnpm-lock.yaml'), 'utf8'));
+    assert.match(version ?? '', /^\d+\.\d+\.\d+$/);
+    const cells = cellsOf(rowOf('ExifTool'));
+    assert.equal(cells[1], version);
+    assert.ok(cells[2].startsWith('the same terms as Perl (Artistic License or GPL)'), cells[2]);
+    assert.ok(cells[4].includes('Phil Harvey') && cells[4].includes('Oliver Betz'), cells[4]);
+    const licenceFile = path.join(root, 'node_modules', '.pnpm', `exiftool-vendored.exe@${version}`, 'node_modules', 'exiftool-vendored.exe', 'LICENSE');
+    if (existsSync(licenceFile)) {
+      const licence = readFileSync(licenceFile, 'utf8');
+      assert.match(licence, /under the same\s+terms as Perl itself/);
+      assert.match(licence, /Windows packaging of ExifTool/);
+    }
+    assert.equal(exiftoolVersionOf('no such package'), undefined);
+  });
+
   it('lists every program the build folder ships, by name, version, licence and source, and none that it does not', () => {
     const tools = Object.entries(manifest.platforms['win32-x64'].tools);
     const shipped = tools.filter(([, tool]) => tool.ships);
@@ -390,7 +407,8 @@ describe('the desktop app\'s section (design 6.10, Task 221): Electron, Node and
   });
 
   it('is generated from the manifest and the desktop package, and left out of render() when none is given', () => {
-    assert.equal(desktopAppSection(manifest, electronVersionOf(desktop)).join('\n').trim(), section.trim());
+    const lockfile = readFileSync(path.join(root, 'pnpm-lock.yaml'), 'utf8');
+    assert.equal(desktopAppSection(manifest, electronVersionOf(desktop), 'win32-x64', exiftoolVersionOf(lockfile)).join('\n').trim(), section.trim());
     assert.doesNotMatch(render([]), /The desktop app/);
     assert.match(render([], [], ['## The desktop app (Windows x64)']), /## The desktop app \(Windows x64\)\n## Not in the list/);
   });
