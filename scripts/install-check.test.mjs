@@ -898,6 +898,15 @@ function makeWorld(options = {}) {
   const sizeOf = (p) => [...world.files.values()].filter((entry) => lower(entry.path).startsWith(`${lower(p)}\\`) && entry.data !== DIR).reduce((sum, entry) => sum + entry.data.length, 0);
   Object.assign(world, { put, childrenOf, removeTree, sizeOf });
   world.at = (ms, action) => world.pending.push({ at: world.clock + ms, action });
+  world.noteDriveStart = (args, upgrade) => {
+    if (args.some((arg) => arg.startsWith('mode='))) return;
+    world.driveStarts.push({ kind: upgrade ? 'upgrade' : 'new', at: world.clock, lingering: world.processes.some((p) => p.pid === LINGERING.pid) });
+  };
+  world.lingerProcess = (ms) => {
+    if (ms === undefined) return;
+    world.processes.push(LINGERING);
+    if (ms < Infinity) world.at(ms, () => world.end(LINGERING.pid));
+  };
   world.end = (pid) => {
     world.processes = world.processes.filter((p) => p.pid !== pid);
     if (world.stray?.pid === pid) world.stray = undefined;
@@ -962,23 +971,20 @@ function makeWorld(options = {}) {
       return 0;
     }
     const upgrade = installed();
+    const kind = upgrade ? 'upgrade' : 'new';
     const before = upgrade ? unticked() : [];
     const after = given.untick === undefined ? before.filter((id) => id !== given.tick) : [...before, given.untick];
     const signinBefore = upgrade && world.run !== undefined;
     const boxBefore = { run: true, signin: signinBefore };
     const boxAfter = { run: given.run === 'on', signin: given.signin === 'on' };
-    const text = options.driveText?.(upgrade ? 'upgrade' : 'new', lines(before, after, boxBefore, boxAfter)) ?? lines(before, after, boxBefore, boxAfter);
+    const text = options.driveText?.(kind, lines(before, after, boxBefore, boxAfter)) ?? lines(before, after, boxBefore, boxAfter);
     world.put(given.result, Buffer.from(`${text.map((line) => (Array.isArray(line) ? line.join('\t') : line)).join('\n')}\n`));
-    if (options.driveFails?.(upgrade ? 'upgrade' : 'new')) return 1;
+    if (options.driveFails?.(kind)) return 1;
     if (upgrade) world.removeTree(PROGRAM);
     installFiles(after, boxAfter.signin);
-    options.afterInstall?.(world, upgrade ? 'upgrade' : 'new');
+    options.afterInstall?.(world, kind);
     // the installer's process outliving its window (options.lingers: the milliseconds, per kind of drive; Infinity: for ever)
-    const lingers = options.lingers?.(upgrade ? 'upgrade' : 'new');
-    if (lingers !== undefined) {
-      world.processes.push(LINGERING);
-      if (lingers < Infinity) world.at(lingers, () => world.end(LINGERING.pid));
-    }
+    world.lingerProcess(options.lingers?.(kind));
     if (boxAfter.run) {
       const aim = [{ pid: 500, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` }, { pid: 501, name: 'node.exe', path: `${PROGRAM}\\resources\\aim\\node.exe` }];
       if (options.aimAppearsAfterMs === undefined) world.processes.push(...aim);
@@ -1055,7 +1061,7 @@ function makeWorld(options = {}) {
         world.installerRunning = false;
         return { exitCode: null, timedOut: true, output: options.timedOutOutput };
       }
-      if (!args.some((arg) => arg.startsWith('mode='))) world.driveStarts.push({ kind: installed() ? 'upgrade' : 'new', at: world.clock, lingering: world.processes.some((p) => p.pid === LINGERING.pid) });
+      world.noteDriveStart(args, installed());
       world.installerRunning = true;
       await world.sleep(1000);
       world.installerRunning = false;
