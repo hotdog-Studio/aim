@@ -90,14 +90,33 @@ describe('the identity', () => {
 });
 
 describe('the form of the installer and the zip', () => {
-  it('is per user: one click and not per machine, so the installer runs at the user\'s own level (its template: RequestExecutionLevel user), with a Start menu entry and the user\'s data left on uninstall', () => {
-    assert.equal(sample.nsis.oneClick, true);
+  it('is a short wizard for the signed-in user: not one click, not per machine, no elevation to ask for, no folder page; the installer runs at the user\'s own level (its template: RequestExecutionLevel user), with a Start menu entry and the user\'s data left on uninstall', () => {
+    assert.equal(sample.nsis.oneClick, false);
     assert.equal(sample.nsis.perMachine, false);
+    assert.equal(sample.nsis.allowElevation, false, 'no all-users choice: the packager then defines no MULTIUSER_INSTALLMODE_ALLOW_ELEVATION');
+    assert.equal(sample.nsis.allowToChangeInstallationDirectory, undefined, 'no folder page: the install folder is %LOCALAPPDATA%\\Programs\\AIM');
+    assert.equal(sample.nsis.selectPerMachineByDefault, undefined);
     const template = readFileSync(path.join(libDir, 'templates', 'nsis', 'installer.nsi'), 'utf8').replaceAll('\r\n', '\n');
     assert.ok(template.includes('!else\n  RequestExecutionLevel user\n!endif'), 'without INSTALL_MODE_PER_ALL_USERS the installer asks for no elevation');
     assert.equal(sample.win.requestedExecutionLevel, 'asInvoker');
     assert.equal(sample.nsis.createStartMenuShortcut, true);
     assert.equal(sample.nsis.deleteAppDataOnUninstall, false);
+  });
+
+  it('is in English only, so that every page and button reads as the wizard\'s texts say (the one language the app has)', () => {
+    assert.equal(sample.nsis.multiLanguageInstaller, false);
+    assert.equal(sample.nsis.displayLanguageSelector, undefined);
+    assert.equal(sample.nsis.runAfterFinish, undefined, 'the Finish page is ours: its "Run AIM" box is not the packager\'s switch');
+  });
+
+  it('reads the options the way the pins above rely on: the assisted installer defines what the packager\'s source says it defines', () => {
+    const source = readFileSync(path.join(libDir, 'out', 'targets', 'nsis', 'NsisTarget.js'), 'utf8');
+    assert.ok(source.includes('if (options.allowElevation !== false) {\n                defines.MULTIUSER_INSTALLMODE_ALLOW_ELEVATION = null;'));
+    assert.ok(source.includes('if (options.perMachine === true) {\n            defines.INSTALL_MODE_PER_ALL_USERS = null;'));
+    assert.ok(source.includes('if (!oneClick || options.perMachine === true) {\n            defines.INSTALL_MODE_PER_ALL_USERS_REQUIRED = null;'));
+    const langs = readFileSync(path.join(libDir, 'out', 'targets', 'nsis', 'nsisLang.js'), 'utf8');
+    assert.ok(langs.includes('this.isMultiLang = options.multiLanguageInstaller !== false;'), 'the one switch that leaves English as the only language');
+    assert.ok(langs.includes('this.langs = ["en_US"];'));
   });
 
   it('builds the NSIS installer and the zip for x64 only', () => {
@@ -143,7 +162,7 @@ describe('the names the packager derives from the metadata of the app', () => {
   const metadata = { ...json('apps', 'desktop', 'package.json'), ...sample.extraMetadata };
   const appInfo = new AppInfo({ metadata, config: sample, devMetadata: null }, undefined, sample.win);
 
-  it('installs into a folder named AIM: a one-click per-user installer takes the folder from the name of the package, not the product name (targetUtil.js getWindowsInstallationDirName)', () => {
+  it('installs into a folder named AIM, whichever name the packager takes it from: the product name (the assisted installer) or the name of the package (the one-click one), targetUtil.js getWindowsInstallationDirName', () => {
     // The flag the packager passes is read out of its source, not restated: these three lines of NsisTarget.js are the whole computation, and the test fails if any of them changes.
     const source = readFileSync(path.join(libDir, 'out', 'targets', 'nsis', 'NsisTarget.js'), 'utf8');
     assert.ok(source.includes('const oneClick = options.oneClick !== false;'));
@@ -152,7 +171,7 @@ describe('the names the packager derives from the metadata of the app', () => {
     const oneClick = sample.nsis.oneClick !== false;
     const isPerMachine = sample.nsis.perMachine === true;
     assert.equal(getWindowsInstallationDirName(appInfo, !oneClick || isPerMachine), 'AIM');
-    assert.equal(getWindowsInstallationDirName(appInfo, false), 'AIM', 'the packager\'s own function, for a one-click per-user installer');
+    assert.equal(getWindowsInstallationDirName(appInfo, false), 'AIM', 'the packager\'s own function, with the name of the package');
     assert.equal(getWindowsInstallationDirName(appInfo, true), 'AIM');
   });
 
@@ -421,5 +440,188 @@ describe('the installer script', () => {
     const at = source.indexOf('async computeCommonInstallerScriptHeader');
     assert.ok(at > 0);
     assert.match(source.slice(at), /getResource\(this\.options\.include, "installer\.nsh"\)[\s\S]*scriptGenerator\.include\(customInclude\)/);
+  });
+});
+
+describe('the short wizard of the installer (D150 to D152)', () => {
+  const script = read('apps', 'desktop', 'build', 'installer.nsh');
+  const code = script
+    .split('\n')
+    .filter((line) => !line.trimStart().startsWith('#'))
+    .join('\n');
+  const templates = path.join(libDir, 'templates', 'nsis');
+  const template = (...parts) => readFileSync(path.join(templates, ...parts), 'utf8').replaceAll('\r\n', '\n');
+  /** The lines of a macro or a function of installer.nsh, trimmed, without blank lines and comments. */
+  const linesOf = (kind, name) => {
+    const [open, close] = kind === 'macro' ? ['!macro', '!macroend'] : ['Function', 'FunctionEnd'];
+    const found = new RegExp(String.raw`^\s*${open} ${name}\n([\s\S]*?)^\s*${close}$`, 'm').exec(code)?.[1];
+    assert.notEqual(found, undefined, `${open} ${name} is in installer.nsh`);
+    return found
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '');
+  };
+  const hiddenArgument = /export const HIDDEN_ARGUMENT = '([^']+)'/.exec(read('apps', 'desktop', 'src', 'autostart.ts'))?.[1];
+  const RUN_KEY = String.raw`"Software\Microsoft\Windows\CurrentVersion\Run"`;
+  const APPROVED_KEY = String.raw`"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"`;
+
+  describe('who it installs for', () => {
+    it('forces the current user under both spellings of the macro, the second only if the first did not define it (the packager\'s guard is spelled customInstallmode and its insert customInstallMode)', () => {
+      assert.deepEqual(linesOf('macro', 'customInstallMode'), ['StrCpy $isForceCurrentInstall "1"']);
+      assert.deepEqual(linesOf('macro', 'customInstallmode'), ['StrCpy $isForceCurrentInstall "1"']);
+      assert.match(code, /!ifmacrondef customInstallmode\s+!macro customInstallmode/);
+      const ui = template('multiUserUi.nsh');
+      assert.match(ui, /!ifmacrodef customInstallmode\s+!insertmacro customInstallMode\s+!endif/);
+      assert.match(ui, /\$\{if\} \$isForceCurrentInstall == "1"[\s\S]*?!insertmacro setInstallModePerUser\s+Abort/i);
+    });
+
+    it('never asks for administrator rights: no elevation, no all-users mode in the script', () => {
+      assert.doesNotMatch(code, /UAC_|RequestExecutionLevel|isForceMachineInstall|setInstallModePerAllUsers|\/allusers/i);
+    });
+  });
+
+  describe('the pages', () => {
+    const assisted = template('assistedInstaller.nsh');
+
+    it('are the components page, the progress page and the Finish page: no welcome, licence or folder page is defined', () => {
+      assert.doesNotMatch(code, /!macro (?:customWelcomePage|licensePage|customUnWelcomePage|customUninstallPage)\b/);
+      assert.doesNotMatch(code, /MUI_PAGE_DIRECTORY|MUI_PAGE_LICENSE|MUI_PAGE_WELCOME/);
+      assert.equal(sample.nsis.license, undefined);
+      assert.match(assisted, /!insertmacro customPageAfterChangeDir\s+!endif\s+!insertmacro MUI_PAGE_INSTFILES\s+!ifmacrodef customFinishPage\s+!insertmacro customFinishPage\s+!else/, 'the hook before the progress page, and the Finish page that replaces the packager\'s');
+      assert.deepEqual(linesOf('macro', 'customPageAfterChangeDir').filter((line) => line.startsWith('!insertmacro')), ['!insertmacro MUI_PAGE_COMPONENTS']);
+      assert.deepEqual(linesOf('macro', 'customFinishPage').filter((line) => line.startsWith('!insertmacro')), ['!insertmacro MUI_PAGE_FINISH']);
+    });
+
+    it('titles the components page "Choose what AIM installs", before the page is inserted', () => {
+      const lines = linesOf('macro', 'customPageAfterChangeDir');
+      assert.ok(lines.includes('!define MUI_PAGE_HEADER_TEXT "Choose what AIM installs"'));
+      assert.ok(lines.findIndex((l) => l.startsWith('!define MUI_PAGE_HEADER_TEXT')) < lines.indexOf('!insertmacro MUI_PAGE_COMPONENTS'));
+      assert.ok(lines.some((l) => l.startsWith('!define MUI_COMPONENTSPAGE_TEXT_DESCRIPTION_INFO ')), 'the box says what to do with it');
+    });
+
+    it('shows the components page on every install: nothing skips it on an update', () => {
+      assert.doesNotMatch(linesOf('macro', 'customPageAfterChangeDir').join('\n'), /skipPageIfUpdated|isUpdated|Abort/);
+    });
+
+    it('shows the page\'s lines from the generated include, whose sections come before the packager\'s own one, and hides that one by its index', () => {
+      assert.match(code, /!include "installer-components\.nsh"/);
+      assert.ok(linesOf('macro', 'customInit').includes('SectionSetText ${AIM_SECTION_COUNT} ""'));
+      const installer = template('installer.nsi');
+      assert.equal(installer.match(/^Section /gm)?.length, 1, 'the packager\'s template has one section of its own, "install": the index after the page\'s lines');
+      assert.match(installer, /^Section "install" INSTALL_SECTION_ID$/m);
+      assert.ok(installer.indexOf('!insertmacro customInit') < installer.indexOf('Section "install"'), 'the index, not INSTALL_SECTION_ID, which is not defined yet where customInit is inserted');
+      assert.ok(linesOf('macro', 'customHeader').includes('!insertmacro aimComponentDescriptions'));
+    });
+
+    it('keeps every installer-only line out of the uninstaller, which is compiled from the same header', () => {
+      const guarded = /^!ifndef BUILD_UNINSTALLER\n([\s\S]*)^!endif$/m.exec(code)?.[1] ?? '';
+      for (const name of ['customHeader', 'customInit', 'customInstall', 'customPageAfterChangeDir', 'customFinishPage']) {
+        assert.ok(guarded.includes(`!macro ${name}`), `${name} is inside the guard`);
+      }
+      assert.ok(guarded.includes('!include "installer-components.nsh"'));
+      assert.equal(code.slice(0, code.indexOf('!ifndef BUILD_UNINSTALLER')).includes('installer-components'), false);
+    });
+  });
+
+  describe('what it reads before the old version goes', () => {
+    it('reads the choices in .onInit, which runs before the install section removes the old version (the old uninstaller runs inside that section)', () => {
+      assert.ok(linesOf('macro', 'customInit').includes('Call aimInitChoices'));
+      const section = template('installSection.nsh');
+      assert.ok(section.indexOf('!insertmacro uninstallOldVersion SHELL_CONTEXT') < section.indexOf('!insertmacro installApplicationFiles'));
+      assert.ok(section.indexOf('!insertmacro installApplicationFiles') < section.indexOf('!insertmacro customInstall'), 'customInstall is after the files');
+      assert.match(template('installer.nsi'), /!insertmacro initMultiUser\s+!ifmacrodef customInit\s+!insertmacro customInit/, 'after the install folder is known');
+    });
+
+    it('takes the left-out tools from the record in the installed folder, none of it when there is no record or no installed program, and changes nothing', () => {
+      const lines = linesOf('function', 'aimInitChoices');
+      assert.ok(lines.includes('${if} ${FileExists} "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"'));
+      assert.ok(lines.includes('FileOpen $0 "$INSTDIR\\${AIM_RECORD_PATH}" r'));
+      assert.ok(lines.includes('!insertmacro aimUnselectLeftOut'));
+      assert.equal(lines.filter((l) => /^(?:WriteReg|DeleteReg|FileWrite|RMDir|Delete\b|CopyFiles|Rename)/.test(l)).length, 0);
+    });
+
+    it('reads the start entry: there, and not switched off in Task Manager (the first byte of its StartupApproved value odd)', () => {
+      const lines = linesOf('function', 'aimInitChoices');
+      assert.ok(lines.includes('ReadRegStr $1 HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "${AIM_START_ENTRY}"'));
+      assert.ok(lines.some((l) => l.startsWith('System::Call \'advapi32::RegQueryValueExW(') && l.includes('"${AIM_START_ENTRY}"')));
+      assert.ok(lines.some((l) => l.includes('StartupApproved\\Run')));
+      assert.ok(lines.some((l) => /^IntOp \$\d \$\d & 1$/.test(l)), 'the odd first byte is the "switched off" one');
+      assert.ok(lines.includes('StrCpy $aimStartWasOn "1"'));
+    });
+  });
+
+  describe('what it does to the tools', () => {
+    it('removes the folder of each unticked tool and writes the record after the files, in the install section, and nothing else', () => {
+      assert.deepEqual(linesOf('macro', 'customInstall'), ['Call aimApplyChoices']);
+      assert.ok(linesOf('function', 'aimApplyChoices').includes('!insertmacro aimWriteLeftOut'));
+      assert.doesNotMatch(linesOf('function', 'aimApplyChoices').join('\n'), /WriteReg|DeleteReg/, 'a silent install changes no start entry: that is the Finish page\'s');
+    });
+
+    it('touches nothing outside the install folder and AIM\'s own start entry: every RMDir, Delete and registry write is under $INSTDIR or the entry', () => {
+      const writes = code.split('\n').map((l) => l.trim()).filter((l) => /^(?:RMDir|Delete\b|DeleteRegValue|DeleteRegKey|WriteReg\w+)/.test(l));
+      for (const line of writes) assert.match(line, /\$INSTDIR|\$\{AIM_START_ENTRY\}/, line);
+    });
+  });
+
+  describe('the Finish page', () => {
+    const finish = () => linesOf('macro', 'customFinishPage');
+
+    it('has two boxes: "Run AIM", ticked, and "Start when I sign in", not ticked until the page says so', () => {
+      assert.ok(finish().includes('!define MUI_FINISHPAGE_RUN_TEXT "Run AIM"'));
+      assert.ok(finish().includes('!define MUI_FINISHPAGE_SHOWREADME_TEXT "Start when I sign in"'));
+      assert.ok(finish().includes('!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED'));
+      assert.equal(finish().some((l) => l.startsWith('!define MUI_FINISHPAGE_RUN_NOTCHECKED')), false);
+      assert.ok(finish().includes('!define MUI_FINISHPAGE_RUN_FUNCTION aimRunApp'));
+      assert.ok(finish().includes('!define MUI_PAGE_CUSTOMFUNCTION_SHOW aimFinishShow'));
+      assert.ok(finish().includes('!define MUI_PAGE_CUSTOMFUNCTION_LEAVE aimApplyStartChoice'));
+    });
+
+    it('ticks "Start when I sign in" on an upgrade whose entry is there and on, and on no other install', () => {
+      assert.deepEqual(linesOf('function', 'aimFinishShow'), ['${if} $aimStartWasOn == "1"', 'SendMessage $mui.FinishPage.ShowReadme ${BM_SETCHECK} ${BST_CHECKED} 0', '${endif}']);
+    });
+
+    it('writes the entry as the app does: the program in quotes and the app\'s --hidden under the Run key, and the approval enabled, by the app\'s entry name', () => {
+      assert.equal(hiddenArgument, '--hidden');
+      const lines = linesOf('function', 'aimApplyStartChoice');
+      assert.ok(lines.includes(`WriteRegStr HKCU ${RUN_KEY} "\${AIM_START_ENTRY}" '"$INSTDIR\\\${APP_EXECUTABLE_FILENAME}" ${hiddenArgument}'`));
+      assert.ok(lines.includes(`WriteRegBin HKCU ${APPROVED_KEY} "\${AIM_START_ENTRY}" 020000000000000000000000`));
+      const uninstall = linesOf('macro', 'customUnInstall').join('\n');
+      assert.ok(uninstall.includes(RUN_KEY) && uninstall.includes(APPROVED_KEY), 'the uninstaller names the same two keys');
+    });
+
+    it('removes both values when the box is unticked on an upgrade whose entry was on, and leaves an entry the person switched off in Task Manager as it is', () => {
+      const lines = linesOf('function', 'aimApplyStartChoice');
+      const at = lines.findIndex((l) => l === '${elseIf} $aimStartWasOn == "1"');
+      assert.ok(at > 0, 'only when it was on');
+      assert.deepEqual(lines.slice(at + 1, at + 3), [`DeleteRegValue HKCU ${RUN_KEY} "\${AIM_START_ENTRY}"`, `DeleteRegValue HKCU ${APPROVED_KEY} "\${AIM_START_ENTRY}"`]);
+      assert.equal(lines.filter((l) => l.startsWith('DeleteRegValue')).length, 2);
+    });
+
+    it('writes or removes the entry before AIM is started: as the page\'s leave function, which runs first, and again at the top of the function that starts AIM', () => {
+      const run = linesOf('function', 'aimRunApp');
+      assert.equal(run[0], 'Call aimApplyStartChoice');
+      assert.ok(run.findIndex((l) => l.includes('ExecShellAsUser')) > 0);
+      assert.ok(run.includes('${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"'), 'AIM is started as the user, as the packager\'s own StartApp does');
+      assert.ok(run.includes('StrCpy $1 "--updated"'), 'with --updated on an update');
+      assert.equal(linesOf('function', 'aimApplyStartChoice').filter((l) => /^(?:WriteReg|DeleteReg)/.test(l)).length, 4, 'the same two writes and two deletes, so that the second call changes nothing');
+    });
+
+    it('writes no start entry anywhere else: a silent install, which shows no page, leaves the entry as it was', () => {
+      // Which function each registry write or delete is in: walked line by line (a function's name is the one after the last `Function` line).
+      const writers = new Set();
+      let current = '';
+      for (const line of code.split('\n').map((l) => l.trim())) {
+        if (line.startsWith('Function ')) current = line.slice('Function '.length);
+        else if (line === 'FunctionEnd') current = '';
+        else if (/^(?:WriteReg|DeleteReg)/.test(line)) writers.add(current === '' ? '(a macro)' : current);
+      }
+      assert.deepEqual([...writers].toSorted(), ['(a macro)', 'aimApplyStartChoice'], "the macro is customUnInstall, the uninstaller's");
+    });
+  });
+
+  describe('what is generated, not typed', () => {
+    it('is not committed: the include the build writes is ignored by git, and the build writes it before the packager runs', () => {
+      assert.match(read('.gitignore'), /^apps\/desktop\/build\/installer-components\.nsh$/m);
+    });
   });
 });

@@ -53,3 +53,183 @@
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${AIM_START_ENTRY}"
   ${endIf}
 !macroend
+
+# ── The short wizard (D150, D151, D152; design 6.10) ───────────────────────────────────────────────────────────────────────────────────
+#
+# The installer is an assisted one for the signed-in user, in three pages: "Choose what AIM installs" (a components page: everything the app installs, the
+# optional tools with a box each), the progress page, and a Finish page with two boxes, "Run AIM" and "Start when I sign in". It never asks for administrator
+# rights, and it has no welcome, licence or folder page. The list of lines is GENERATED at build time (scripts/installer-components.mjs writes
+# build/installer-components.nsh from the tools manifest, the Electron pin and the ExifTool package: nothing is typed twice); this file holds what is done with it.
+#
+# Who it installs for. The packager's install-mode page asks "all users or only me"; its pre-function sets $isForceCurrentInstall to 0, inserts the macro below and
+# skips the page when the flag is 1, so the page never shows. The packager's guard (`!ifmacrodef`) is spelled customInstallmode and its insert customInstallMode:
+# both spellings are defined with the same body, so the page is skipped whichever way NSIS compares the names (it compares them without regard to case, and then the
+# second definition is not made).
+!macro customInstallMode
+  StrCpy $isForceCurrentInstall "1"
+!macroend
+!ifmacrondef customInstallmode
+  !macro customInstallmode
+    StrCpy $isForceCurrentInstall "1"
+  !macroend
+!endif
+
+# Everything below belongs to the installer: the uninstaller is compiled from the same header and has none of these pages and sections.
+!ifndef BUILD_UNINSTALLER
+  !include "installer-components.nsh"
+
+  # "1" when AIM's start entry is there and switched on (not switched off in Task Manager) at the start of an install over an existing AIM, else "0": the Finish
+  # page offers "Start when I sign in" ticked then, and unticking it removes the entry.
+  Var aimStartWasOn
+
+  # The page's lines are the sections of the generated include, numbered 0 up; the packager's own section (the files) is declared after them, so its index is
+  # ${AIM_SECTION_COUNT}. It is not a line of the page: its text is emptied (an empty section is not listed) and its size is what the lines leave.
+  !macro customInit
+    SectionSetText ${AIM_SECTION_COUNT} ""
+    !insertmacro aimSectionSizes
+    Call aimInitChoices
+  !macroend
+
+  # After the files are written (the old version has gone by then): the folder of each unticked tool is removed and the record is written, silent runs too.
+  !macro customInstall
+    Call aimApplyChoices
+  !macroend
+
+  # Between the install-mode page (skipped) and the progress page: the components page, on every install, an update too.
+  !macro customPageAfterChangeDir
+    !define MUI_PAGE_HEADER_TEXT "Choose what AIM installs"
+    !define MUI_PAGE_HEADER_SUBTEXT "AIM and every program it installs are listed here."
+    !define MUI_COMPONENTSPAGE_TEXT_TOP "The lines that are ticked and greyed are needed and are always installed. Untick a tool you do not want: the features that use it are then switched off, and installing again can add it back."
+    !define MUI_COMPONENTSPAGE_TEXT_DESCRIPTION_INFO "Point at a line to read what it is for, its licence and who built it."
+    !insertmacro MUI_PAGE_COMPONENTS
+  !macroend
+
+  # The packager's Finish page is replaced as a whole. "Run AIM" is ticked; "Start when I sign in" is the page's second box (the Modern UI's "show readme" box with other
+  # words and no program to open), not ticked until aimFinishShow ticks it on an upgrade whose entry was on. The page's leave function writes the entry; it runs before the
+  # box that starts AIM is read, and aimRunApp calls it again first, so the entry is right before AIM reads it whichever way the order goes.
+  !macro customFinishPage
+    !define MUI_FINISHPAGE_RUN
+    !define MUI_FINISHPAGE_RUN_TEXT "Run AIM"
+    !define MUI_FINISHPAGE_RUN_FUNCTION aimRunApp
+    !define MUI_FINISHPAGE_SHOWREADME
+    !define MUI_FINISHPAGE_SHOWREADME_TEXT "Start when I sign in"
+    !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+    !define MUI_FINISHPAGE_SHOWREADME_FUNCTION aimFinishNoop
+    !define MUI_PAGE_CUSTOMFUNCTION_SHOW aimFinishShow
+    !define MUI_PAGE_CUSTOMFUNCTION_LEAVE aimApplyStartChoice
+    !insertmacro MUI_PAGE_FINISH
+  !macroend
+
+  # The functions come after the packager's pages and before its .onInit (customHeader), where the Modern UI's variables and the generated sections exist.
+  !macro customHeader
+    !insertmacro aimComponentDescriptions
+
+    # At the start (before the first page): which tools an install over an existing AIM left out (the record in the installed folder; no record means all were installed),
+    # and whether AIM's start entry is there and on. Nothing is changed. The old version is removed later, inside the install section.
+    Function aimInitChoices
+      Push $0
+      Push $1
+      Push $2
+      Push $3
+      StrCpy $aimStartWasOn "0"
+      ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+        ClearErrors
+        FileOpen $0 "$INSTDIR\${AIM_RECORD_PATH}" r
+        ${ifNot} ${Errors}
+          ${do}
+            ClearErrors
+            FileRead $0 $1
+            ${if} ${Errors}
+              ${break}
+            ${endif}
+            # the line without its line end
+            ${do}
+              StrCpy $2 $1 1 -1
+              ${if} $2 == "$\r"
+              ${orIf} $2 == "$\n"
+                StrCpy $1 $1 -1
+              ${else}
+                ${break}
+              ${endif}
+            ${loop}
+            !insertmacro aimUnselectLeftOut
+          ${loop}
+          FileClose $0
+        ${endif}
+
+        ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${AIM_START_ENTRY}"
+        ${if} $1 != ""
+          StrCpy $aimStartWasOn "1"
+          # Task Manager's switch is the entry's value under StartupApproved: a first byte that is odd (3) is "off"; no value or an even byte (2, 6) is "on".
+          System::Alloc 16
+          Pop $0
+          System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run", i 0, i 0x20119, *p .r1) i .r2'
+          ${if} $2 == 0
+            System::Call 'advapi32::RegQueryValueExW(p r1, w "${AIM_START_ENTRY}", p 0, p 0, p r0, *i 16) i .r2'
+            ${if} $2 == 0
+              System::Call '*$0(&i1 .r3)'
+              IntOp $3 $3 & 1
+              ${if} $3 == 1
+                StrCpy $aimStartWasOn "0"
+              ${endif}
+            ${endif}
+            System::Call 'advapi32::RegCloseKey(p r1)'
+          ${endif}
+          System::Free $0
+        ${endif}
+      ${endif}
+      Pop $3
+      Pop $2
+      Pop $1
+      Pop $0
+    FunctionEnd
+
+    # Inside the install section, after the files: removes the folder of each tool whose box was unticked and writes the record (generated: aimWriteLeftOut).
+    Function aimApplyChoices
+      Push $0
+      Push $R9
+      !insertmacro aimWriteLeftOut
+      Pop $R9
+      Pop $0
+    FunctionEnd
+
+    # The Finish page: "Start when I sign in" starts ticked on an upgrade whose entry was on.
+    Function aimFinishShow
+      ${if} $aimStartWasOn == "1"
+        SendMessage $mui.FinishPage.ShowReadme ${BM_SETCHECK} ${BST_CHECKED} 0
+      ${endif}
+    FunctionEnd
+
+    # The second box has no program to open: the Modern UI wants a function there, and this is it.
+    Function aimFinishNoop
+    FunctionEnd
+
+    # "Start when I sign in" as the box says, written the way the app writes it (src/autostart.ts: the program in quotes and --hidden under HKCU Run, named by the application id,
+    # and the value Windows keeps under StartupApproved\Run for "on", the one Task Manager shows), so that the app reads it as its own. Ticked: written. Unticked: removed,
+    # but only when the entry was on at the start; one the person switched off in Task Manager is left as they made it. Called when the page is left and again by aimRunApp
+    # (the second call changes nothing). Silent runs show no page and never come here.
+    Function aimApplyStartChoice
+      Push $0
+      SendMessage $mui.FinishPage.ShowReadme ${BM_GETCHECK} 0 0 $0
+      ${if} $0 == ${BST_CHECKED}
+        WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${AIM_START_ENTRY}" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --hidden'
+        WriteRegBin HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${AIM_START_ENTRY}" 020000000000000000000000
+      ${elseIf} $aimStartWasOn == "1"
+        DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${AIM_START_ENTRY}"
+        DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${AIM_START_ENTRY}"
+      ${endif}
+      Pop $0
+    FunctionEnd
+
+    # "Run AIM": the entry first, then AIM as the packager's own StartApp does (as the user, through the Start menu link or the program; --updated on an update).
+    Function aimRunApp
+      Call aimApplyStartChoice
+      ${if} ${isUpdated}
+        StrCpy $1 "--updated"
+      ${else}
+        StrCpy $1 ""
+      ${endif}
+      ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"
+    FunctionEnd
+  !macroend
+!endif

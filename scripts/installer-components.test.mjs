@@ -169,7 +169,8 @@ describe('the NSIS text', () => {
     for (const component of list.optional) {
       assert.ok(block.includes(`RMDir /r "$INSTDIR\\resources\\aim\\tools\\win32-x64\\${component.id}"`), component.id);
     }
-    assert.ok(block.includes('FileOpen $0 "$INSTDIR\\resources\\aim\\tools\\win32-x64\\left-out-at-install.txt" w'));
+    assert.ok(block.includes(String.raw`FileOpen $0 "$INSTDIR\${AIM_RECORD_PATH}" w`));
+    assert.match(text, /^!define AIM_RECORD_PATH "resources\\aim\\tools\\win32-x64\\left-out-at-install\.txt"$/m);
     assert.equal(/FileWrite \$0 "(?!#)[^"]*\r?\n/.test(block), false);
   });
 

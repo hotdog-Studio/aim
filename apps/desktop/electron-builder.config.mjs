@@ -79,7 +79,7 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     // on every build, cached zip or not. So a build with Electron's zip in the cache touches no network.
     electronDownload: { checksums: { ...ELECTRON_CHECKSUMS } },
     // The app's own version is the release's: the file names, `app.getVersion()` and the exe's version info all take it from here (package.json keeps the sprint's 1.N.0).
-    // The name is the packaged package.json's only: a one-click per-user installer takes its install folder from the package's NAME, not the product name (`getWindowsInstallationDirName`
+    // The name is the packaged package.json's only: the packager takes the install folder from the package's NAME where it does not use the product name (`getWindowsInstallationDirName`
     // in the packager's targets/targetUtil.js, used for NSIS's APP_FILENAME), and the workspace's `@aim/desktop` would make `%LOCALAPPDATA%\Programs\@aimdesktop`. The workspace package keeps its name.
     extraMetadata: { name: PRODUCT_NAME, version },
     directories: { output: outputDir, buildResources: 'build' },
@@ -126,14 +126,17 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     },
     nsis: {
       artifactName: 'AIM-${version}-win-${arch}-setup.${ext}',
-      // One click, for the signed-in user only: no choice of folder, Start menu and uninstall entries. What keeps it from asking for administrator rights is `perMachine: false` with
-      // `oneClick` (the installer's template then says `RequestExecutionLevel user`). `allowElevation` is read only by the assisted installer; it is a no-op here and stays as a statement.
-      oneClick: true,
+      // A short wizard for the signed-in user only (D150): the components page (what AIM installs, with the optional tools to untick: D151, D152), the progress page and the Finish page
+      // ("Run AIM", "Start when I sign in"). No welcome, licence or folder page: the folder is %LOCALAPPDATA%\Programs\AIM, as it was. What keeps it from ever asking for administrator
+      // rights is `perMachine: false` (the template then says `RequestExecutionLevel user`), `allowElevation: false` (no all-users choice) and build/installer.nsh, which answers the
+      // install-mode page "the current user" so that the page never shows. The pages, the choices and the Finish page's two boxes are installer.nsh's; scripts/desktop-config.test.mjs pins them.
+      oneClick: false,
       perMachine: false,
       allowElevation: false,
+      // English only: the wizard's own texts are English (the app has one language), and a stable text on every button and page is what the installer's check drives.
+      multiLanguageInstaller: false,
       createStartMenuShortcut: true,
       createDesktopShortcut: false,
-      runAfterFinish: true,
       // Uninstalling removes the app and leaves the user's data (the settings, the database, the log in %LOCALAPPDATA%\AIM). With --delete-app-data the packager's uninstaller also removes %APPDATA%\AIM (Roaming), where AIM keeps nothing; AIM's own data stays either way.
       deleteAppDataOnUninstall: false,
       // No auto-update in this release: no blockmap, no differential package, and no elevation helper beside the program (it exists for per-machine installs).
