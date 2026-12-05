@@ -331,6 +331,8 @@ node {
             imageEnv = platformImageEnv(scmVars, version)
             // the push and clean steps run in a fresh workspace with just the script (and the decision it imports)
             stash name: 'aim-ci-images', includes: 'scripts/ci-images.mjs,scripts/ci-release.mjs'
+            // the Windows lane's step before its checkout runs this one file (it uses nothing but node: modules): the workspace may hold an older copy of the repository, or none
+            stash name: 'aim-ci-guard', includes: 'scripts/ci-holders.mjs'
             def why = env.BRANCH_NAME == 'main' ? 'main always makes them' : 'BUILD_PLATFORMS was ticked for this build'
             echo "platform images: ${why}; it is built on the agent beside the tests and pushed only after the quality gate and the tag"
             echo "the Windows app: ${why}; its installer and zip are made on the Windows build agent beside the tests, checked before the tag and archived on the build page after it"
@@ -347,7 +349,7 @@ node {
 
     // The Windows app lane (design §6.11, D112), run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
     // on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
-    // asked for through onAgentSoon, D95's ten minutes to START there, then 485 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 470, and with the ten minutes to wait for the node and five for the gaps, 470 + 10 + 5 = 485, the lane's total (an install, the tools' downloads, the Windows tests, the app's
+    // asked for through onAgentSoon, D95's ten minutes to START there, then 500 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 485, and with the ten minutes to wait for the node and five for the gaps, 485 + 10 + 5 = 500, the lane's total (an install, the tools' downloads, the Windows tests, the app's
     // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
     // stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the collect of the two files) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
     // what the checkout holds, byte for byte) before the four test stages, because scripts/workspace-packages.test.mjs requires every manifest to carry the root's 1.N.0: no test runs on a stamped
@@ -362,12 +364,24 @@ node {
     def desktopStages = {
         try {
             def commit = scmVars.GIT_COMMIT
-            onAgentSoon('windows-desktop', 10, 485) {
+            onAgentSoon('windows-desktop', 10, 500) {
                 def leftover = null
                 // what the agent's pnpm needs to run unattended; VERSION and the rest of imageEnv are given only to the steps that make the artifacts, never to the tests
                 def laneEnv = ['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
                 try {
                     withEnv(laneEnv) {
+                        stage('Windows app: free the workspace') {
+                            // Before the checkout deletes the workspace: whatever still holds it is ended by exact pid and what is in it is deleted (scripts/ci-holders.mjs, unstashed from the controller: the workspace may hold an older copy of the repository, or none).
+                            // A packaging step cut off by the end of its stage left the packager's 7za, run from the packager's cache, writing dist/desktop/*.zip, and the next build's checkout failed with "Unable to delete ... Tried 3 times" (builds 45 and 46).
+                            // It retries for four minutes after a delete fails, and then fails naming what still holds the workspace. 15: the delete of the install's files (about a hundred thousand) takes minutes on this agent, then the four minutes of retries, and a minute over.
+                            // AIM_CI_GUARD=lane is the opt-in the script requires beside the JENKINS_URL and WORKSPACE Jenkins sets: it deletes the contents of the folder it runs in
+                            stageTimeout('Windows app: free the workspace', 15) {
+                                unstash 'aim-ci-guard'
+                                withEnv(['AIM_CI_GUARD=lane']) {
+                                    bat 'node scripts/ci-holders.mjs free'
+                                }
+                            }
+                        }
                         stage('Windows app: checkout') {
                             stageTimeout('Windows app: checkout', 10) {
                                 deleteDir()

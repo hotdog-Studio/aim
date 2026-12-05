@@ -472,7 +472,7 @@
       "file": "scripts/ci-desktop.test.mjs",
       "title": "the real process list and the real end of a process (Windows only)",
       "group": "windows-real-os",
-      "cases": 3
+      "cases": 4
     },
     {
       "file": "scripts/install-check-load.test.mjs",

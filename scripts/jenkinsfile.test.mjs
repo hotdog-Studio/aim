@@ -172,7 +172,7 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['windows-desktop', 10, 485], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
+    assert.deepEqual(soon, [['windows-desktop', 10, 500], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -368,6 +368,7 @@ describe('the release decision, the kill switch and the cleanup of a killed stag
 
 /** The lane's stages, in the order they run (design §6.11); each is one step, so the build page shows where the lane stopped. */
 const LANE = [
+  ['Windows app: free the workspace', "bat 'node scripts/ci-holders.mjs free'", 15],
   ['Windows app: checkout', null, 10],
   ['Windows app: install', "bat 'corepack pnpm install --frozen-lockfile'", 20],
   ['Windows app: tools:fetch', "bat 'corepack pnpm tools:fetch'", 20],
@@ -418,7 +419,7 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
 
   it('runs the four app stages (the stamp, the smoke, the build, the collect) right after tools:fetch and BEFORE the four test stages, and the hand-over after the last of them, so a failure in the newest stages is known in minutes', () => {
     inOrder(desktopText, ["bat 'corepack pnpm tools:fetch'", ...APP_STAGES.map((name) => `stage('Windows app: ${name}') {`), ...TEST_STAGES.map((name) => `stage('Windows app: ${name}') {`), "stage('Windows app: hand over') {"]);
-    assert.match(desktopText, /withEnv\(laneEnv\) \{\s+stage\('Windows app: checkout'\)/);
+    assert.match(desktopText, /withEnv\(laneEnv\) \{\s+stage\('Windows app: free the workspace'\) \{[\s\S]*?\}\s+stage\('Windows app: checkout'\)/);
     assert.match(desktopText, /def laneEnv = \['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0'\]/);
   });
 
@@ -463,13 +464,13 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.match(stageText('Windows app: version back'), /bat 'node scripts\/ci-desktop\.mjs unstamp'/);
   });
 
-  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 485 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
-    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 485)").length - 1, 1);
+  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 500 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
+    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 500)").length - 1, 1);
     assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
     const bounds = [...desktopText.matchAll(/stageTimeout\('[^']+', (\d+)\)/g)].map((m) => Number(m[1]));
     assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES + CHECK_CLEAN_MINUTES, 'the lane\'s steps and the two clean-ups');
-    assert.equal(sumOf(bounds), 470, 'the steps\' own bounds and the clean-ups: the install check\'s 90 (the sum of its own waits and a clean-up that has to uninstall, 88.5, and a minute over: from its own table of bounds) and the 11 of its --clean, the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo, the five of the collect and the hand-over\'s 45 (a stash measured at 0.73 MB/s needs about 15.5 minutes for 680 MB) are part of it');
-    assert.ok(sumOf(bounds) + 10 + 5 <= 485, 'the steps (470), the ten minutes the node may take to come and some time between stages (485) fit in the lane\'s 485, so a hung step is reported as that step');
+    assert.equal(sumOf(bounds), 485, 'the steps\' own bounds and the clean-ups: the install check\'s 90 (the sum of its own waits and a clean-up that has to uninstall, 88.5, and a minute over: from its own table of bounds) and the 11 of its --clean, the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo, the five of the collect and the hand-over\'s 45 (a stash measured at 0.73 MB/s needs about 15.5 minutes for 680 MB) are part of it');
+    assert.ok(sumOf(bounds) + 10 + 5 <= 500, 'the steps (485), the ten minutes the node may take to come and some time between stages (500) fit in the lane\'s 500, so a hung step is reported as that step');
     for (const [name, , minutes] of LANE) assert.ok(stageText(name).includes(`stageTimeout('${name}', ${minutes}) {`), `${name} has its own bound, under its own name`);
   });
 
@@ -543,6 +544,25 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
       assert.ok(!versioned.includes(`stage('Windows app: ${name}')`), `${name} runs without VERSION`);
     }
     assert.equal(desktopText.split('VERSION=').length - 1, 1);
+  });
+
+  it('frees the workspace BEFORE the checkout deletes it: the guard script comes from the controller\'s stash, runs under the lane opt-in, and its failure fails the lane (no returnStatus, no catch)', () => {
+    inOrder(desktopText, ["stage('Windows app: free the workspace') {", "stage('Windows app: checkout') {"]);
+    const free = stageText('Windows app: free the workspace');
+    assert.ok(free.includes("stageTimeout('Windows app: free the workspace', 15) {"));
+    assert.match(free, /unstash 'aim-ci-guard'\s+withEnv\(\['AIM_CI_GUARD=lane'\]\) \{\s+bat 'node scripts\/ci-holders\.mjs free'\s+\}/);
+    assert.ok(!/returnStatus|catch|catchError/.test(free), 'a workspace that cannot be freed fails the lane with the script\'s own line');
+    assert.ok(free.indexOf("unstash 'aim-ci-guard'") < free.indexOf('ci-holders.mjs free'), 'the script is there before it runs');
+    assert.ok(stageText('Windows app: checkout').includes('deleteDir()'), 'the checkout still deletes the (now empty) workspace itself');
+  });
+
+  it('stashes the guard script on the controller for a build that makes platform work, and the stash holds a file that imports only node: modules', () => {
+    const version = stageText('Version');
+    assert.match(version, /stash name: 'aim-ci-guard', includes: 'scripts\/ci-holders\.mjs'/);
+    assert.ok(version.indexOf('if (platformsNow) {') < version.indexOf("stash name: 'aim-ci-guard'"), 'only for a build with platform images');
+    assert.equal(code.split("unstash 'aim-ci-guard'").length - 1, 1, 'unstashed once: by the lane\'s step');
+    const imports = [...readFileSync(path.join(ROOT, 'scripts', 'ci-holders.mjs'), 'utf8').matchAll(/^import [^\n]* from '([^']+)';$/gm)].map((m) => m[1]);
+    assert.ok(imports.length > 0 && imports.every((from) => from.startsWith('node:')), `ci-holders.mjs imports ${imports.join(', ')}, and the stash holds that file alone`);
   });
 
   it('records the crash dialogs already open right after the checkout, so the clean-up does not charge an old one to the lane', () => {

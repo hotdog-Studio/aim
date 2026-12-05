@@ -32,12 +32,16 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { endWindowsProcess, holderWords, leftoversOf, listWindowsProcesses, POWERSHELL } from './ci-holders.mjs';
 import { stampVersion } from './ci-images.mjs';
 import { plain } from './plain-text.mjs';
 import { hashFile } from './tools-download.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const exec = promisify(execFile);
+
+// What holds the workspace (the process list, the decision, the end of a process) is in scripts/ci-holders.mjs, a file of its own that uses nothing but Node's modules, because the lane's step before its checkout runs it from a stash; re-exported here.
+export { endWindowsProcess, leftoversOf, listWindowsProcesses };
 
 /** Where `build:desktop` leaves its output, and the folder and files this lane makes from it (the Jenkinsfile's stash and archive name the same ones). */
 export const BUILD_FOLDER = path.join('dist', 'desktop');
@@ -165,45 +169,8 @@ export function deliveryProblems({ version, found, record }) {
   return problems;
 }
 
-/** A path as Windows compares it: separators as backslashes, dots resolved, lower case. */
-const winKey = (file) => path.win32.normalize(file).toLowerCase();
-
-/** The pids of the process running the clean-up and of every ancestor of it (a loop of reused pids ends the walk). */
-function ownLine(processes, ownPid) {
-  const parent = new Map(processes.map((p) => [p.pid, p.ppid]));
-  const line = new Set();
-  for (let pid = ownPid; pid !== undefined && !line.has(pid); pid = parent.get(pid)) line.add(pid);
-  return line;
-}
-
-/** Why a process counts as left over, or null. A process is left over when its program lies inside the workspace (the built app and the programs it brought), or it is a crash dialog. */
-function whyLeft(candidate, prefix, baseline) {
-  if (typeof candidate.path === 'string' && winKey(candidate.path).startsWith(prefix)) return 'its program is inside this workspace';
-  // A crash dialog is ours only if it was not already open when the lane began (`baseline`: the pids the lane found then); without a baseline nothing can be told, so none is counted.
-  if (candidate.name?.toLowerCase() === 'werfault.exe' && Array.isArray(baseline) && !baseline.includes(candidate.pid)) return 'a crash dialog (WerFault.exe) is open: a modal dialog left behind';
-  return null;
-}
-
 /** The pids of the crash dialogs (WerFault.exe) in a process list: what the lane records when it begins, so one that was already open is not charged to it. */
 export const crashDialogsOf = (processes) => processes.filter((p) => p.name?.toLowerCase() === 'werfault.exe').map((p) => p.pid);
-
-/**
- * The processes of `processes` (`{ pid, ppid, name, path }`, `path` null when Windows will not say) that a finished lane must not leave on the shared desktop, as
- * `{ pid, name, path, why }`. The program's path is what counts, never a command line: the build step's own wrapper (cmd.exe from System32) names the workspace in its
- * command line. The process running the clean-up and its ancestors are never included.
- */
-export function leftoversOf(processes, { workspace, ownPid, baseline }) {
-  const base = winKey(workspace);
-  const prefix = base.endsWith('\\') ? base : `${base}\\`;
-  const own = ownLine(processes, ownPid);
-  const found = [];
-  for (const p of processes) {
-    if (own.has(p.pid)) continue;
-    const why = whyLeft(p, prefix, baseline);
-    if (why !== null) found.push({ pid: p.pid, name: p.name, path: p.path ?? '', why });
-  }
-  return found;
-}
 
 /** The entries of a folder as `{ name, bytes }` (`bytes` 0 for a folder: it is not an artifact); `ignore` names entries that are not looked at. */
 async function listFolder(dir, ignore = []) {
@@ -401,20 +368,6 @@ async function stamp({ root, version, log }) {
   log(`stamped ${version} into ${files.length} manifest(s): ${files.map((file) => path.relative(root, file).replaceAll('\\', '/')).join(', ')}`);
 }
 
-const POWERSHELL = path.win32.join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-const TASKKILL = path.win32.join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'taskkill.exe');
-// PowerShell 5.1 writes to a pipe in the console's OEM code page (an `é` in a path comes back as U+FFFD, and the smoke's folder has one by design): it is told to write UTF-8
-// without a byte order mark, and Node decodes UTF-8.
-const LIST_SCRIPT =
-  '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $all = @(Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; name = $_.Name; path = $_.ExecutablePath } }); ConvertTo-Json -InputObject $all -Compress';
-
-/** The real process list: `{ pid, ppid, name, path }` of every process this user can see (PowerShell by its own full path, no shell). `run` is the seam. */
-export async function listWindowsProcesses(run = exec) {
-  const { stdout } = await run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', LIST_SCRIPT], { windowsHide: true, timeout: 60_000, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' });
-  const data = JSON.parse(stdout.replace(/^\uFEFF/, ''));
-  return (Array.isArray(data) ? data : [data]).map((p) => ({ pid: p.pid, ppid: p.ppid, name: p.name, path: p.path ?? null }));
-}
-
 // The window list, written as a C# helper for PowerShell's Add-Type (EnumWindows over the top-level windows of this desktop, the visible ones) and handed to PowerShell as an encoded
 // command so that no quoting touches it. Read only: it asks Windows for each window's handle, process, class and title, and nothing else.
 const WINDOW_LIST_SCRIPT = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -505,11 +458,6 @@ async function readWindowList(deps) {
   return windows;
 }
 const firstLine = (error) => String(error?.message ?? error).split(/\r?\n/)[0];
-
-/** The real process killer: taskkill of that one pid, forced. `run` is the seam. */
-export async function endWindowsProcess(pid, run = exec) {
-  await run(TASKKILL, ['/F', '/PID', String(pid)], { windowsHide: true, timeout: 60_000 });
-}
 
 /** Where `baseline` writes what the lane found open when it began, and `clean` reads it. */
 export const BASELINE_FILE = '.aim-ci-baseline.json';
@@ -612,7 +560,7 @@ async function clean({ root, deps, log }) {
     log(`the desktop is clean: nothing of ${where.workspace} is running and no system dialog came up`);
     return 0;
   }
-  for (const item of left) log(`LEFTOVER ${item.name} pid ${item.pid} (${item.why}): ${item.path || 'no program path'}`);
+  for (const item of left) log(`LEFTOVER ${holderWords(item)}`);
   const results = await Promise.allSettled(left.map((item) => end(item.pid)));
   const after = await list().catch(() => before);
   const stillThere = new Set(leftoversOf(after, where).map((item) => item.pid));

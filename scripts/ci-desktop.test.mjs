@@ -236,6 +236,42 @@ describe('the leftovers of a build on the shared desktop', () => {
     assert.deepEqual(crashDialogsOf([...dialogs, ...processes]), [55, 56]);
   });
 
+  it('include a process run from elsewhere whose command line names the workspace: the packager\'s 7za, from its cache, writing the zip into dist\\desktop (builds 45 and 46)', () => {
+    const packager = [
+      { pid: 60, ppid: 4, name: '7za.exe', path: String.raw`C:\Users\ci-agent\AppData\Local\electron-builder\Cache\winCodeSign\7za.exe`, commandLine: String.raw`"C:\Users\ci-agent\AppData\Local\electron-builder\Cache\winCodeSign\7za.exe" a -tzip "${WORKSPACE}\dist\desktop\AIM-1.19.18-win-x64.zip" ...` },
+      { pid: 61, ppid: 4, name: '7za.exe', path: null, commandLine: `7za a -tzip ${WORKSPACE.replaceAll('\\', '/').toUpperCase()}/dist/desktop/x.zip` },
+    ];
+    const found = left(packager);
+    assert.deepEqual(found.map((l) => l.pid), [60, 61], 'by exact pid');
+    assert.ok(found.every((l) => l.why === 'its command line names this workspace'));
+    assert.match(found[0].commandLine, /AIM-1.19.18.*zip/);
+  });
+
+  it('do not take another workspace, or a longer name that starts with this one, for a mention (the @tmp folder of this workspace is one)', () => {
+    const names = (commandLine) => left([{ pid: 70, ppid: 4, name: 'x.exe', path: String.raw`C:\tools\x.exe`, commandLine }]).length;
+    assert.equal(names(String.raw`x ${WORKSPACE}2\dist\a.zip`), 0, 'a sibling named with a suffix');
+    assert.equal(names(String.raw`x ${WORKSPACE}-old\dist\a.zip`), 0);
+    assert.equal(names(String.raw`x ${WORKSPACE}_two\dist\a.zip`), 0);
+    assert.equal(names(String.raw`java -jar C:\jenkins\agent.jar -workDir C:\jenkins`), 0, 'the folder above it');
+    assert.equal(names(String.raw`x ${WORKSPACE}@tmp\durable-1a2b\script.bat`), 1, 'the workspace\'s own @tmp');
+    assert.equal(names(`x "${WORKSPACE}"`), 1, 'a quoted path at the end');
+    assert.equal(names(`x ${WORKSPACE}`), 1, 'the path at the very end');
+    assert.equal(names(null), 0, 'a process whose command line cannot be read');
+  });
+
+  it('never include the step that runs the clean-up, nor the controller\'s monitor of that step, though their command lines name the workspace', () => {
+    const step = [
+      { pid: 10, ppid: 4, name: 'durable_task_monitor.exe', path: String.raw`C:\ci-agent\caches\durable-task\monitor.exe`, commandLine: String.raw`monitor.exe -working-dir=${WORKSPACE}@tmp\durable-9f8e7d` },
+      { pid: 11, ppid: 10, name: 'cmd.exe', path: String.raw`C:\Windows\System32\cmd.exe`, commandLine: String.raw`cmd /c ${WORKSPACE}@tmp\durable-9f8e7d\jenkins-main.bat` },
+      { pid: 12, ppid: 11, name: 'node.exe', path: String.raw`C:\Program Files\nodejs\node.exe`, commandLine: `node scripts/ci-desktop.mjs clean ${WORKSPACE}` },
+      // not an ancestor, but the same step's folder: a helper of the monitor
+      { pid: 13, ppid: 10, name: 'conhost.exe', path: String.raw`C:\Windows\System32\conhost.exe`, commandLine: String.raw`conhost ${WORKSPACE}@tmp\durable-9f8e7d\x` },
+      // an earlier, cut-off step's monitor: another folder
+      { pid: 14, ppid: 4, name: 'durable_task_monitor.exe', path: String.raw`C:\ci-agent\caches\durable-task\monitor.exe`, commandLine: String.raw`monitor.exe -working-dir=${WORKSPACE}@tmp\durable-0a0a0a` },
+    ];
+    assert.deepEqual(leftoversOf(step, { workspace: WORKSPACE, ownPid: 12 }).map((l) => l.pid), [14]);
+  });
+
   it('find the smoke\'s own leftover: a program in a folder under the workspace whose name has a space and a non-ASCII letter (dist/desktop-smoke)', () => {
     const folder = String.raw`C:\jenkins\workspace\aim_s19-desktop\dist\desktop-smoke\José Müller app`;
     const smoke = [
@@ -256,22 +292,25 @@ describe('the leftovers of a build on the shared desktop', () => {
 describe('the process list as PowerShell prints it (through a fake of the command)', () => {
   const printed = (text) => async () => ({ stdout: text });
   const ONE = String.raw`C:\José Müller\a.exe`;
+  const ONE_COMMAND = `"${ONE}" /x`;
 
   it('asks PowerShell for UTF-8 without a byte order mark, and reads one process or many, with or without a BOM', async () => {
     let asked;
     const run = async (file, args) => {
       asked = { file, args };
-      return { stdout: `\uFEFF${JSON.stringify([{ pid: 1, ppid: 0, name: 'a.exe', path: ONE }, { pid: 2, ppid: 1, name: 'b.exe', path: null }])}` };
+      const printedList = [{ pid: 1, ppid: 0, name: 'a.exe', path: ONE, commandLine: ONE_COMMAND }, { pid: 2, ppid: 1, name: 'b.exe', path: null }];
+      return { stdout: `\uFEFF${JSON.stringify(printedList)}` };
     };
     const list = await listWindowsProcesses(run);
     assert.match(asked.args.join(' '), /\[Console\]::OutputEncoding = \[Text\.UTF8Encoding\]::new\(\$false\)/);
     assert.match(asked.file, /powershell\.exe$/i);
+    assert.match(asked.args.join(' '), /commandLine = \$_\.CommandLine/, 'the command line is asked for');
     assert.deepEqual(list, [
-      { pid: 1, ppid: 0, name: 'a.exe', path: ONE },
-      { pid: 2, ppid: 1, name: 'b.exe', path: null },
+      { pid: 1, ppid: 0, name: 'a.exe', path: ONE, commandLine: ONE_COMMAND },
+      { pid: 2, ppid: 1, name: 'b.exe', path: null, commandLine: null },
     ]);
     const single = await listWindowsProcesses(printed(JSON.stringify({ pid: 3, ppid: 0, name: 'c.exe', path: ONE })));
-    assert.deepEqual(single, [{ pid: 3, ppid: 0, name: 'c.exe', path: ONE }]);
+    assert.deepEqual(single, [{ pid: 3, ppid: 0, name: 'c.exe', path: ONE, commandLine: null }]);
   });
 });
 
@@ -297,6 +336,24 @@ describe('the real process list and the real end of a process (Windows only)', {
       assert.ok(!String(mine.path).includes('\uFFFD'), `the path came back garbled: ${mine.path}`);
       assert.equal(mine.path.toLowerCase(), program.toLowerCase());
       assert.deepEqual(leftoversOf(list, { workspace: folder, ownPid: process.pid }).map((l) => l.pid), [child.pid]);
+    } finally {
+      child.kill();
+      await once(child, 'exit');
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the real command line of a child whose program is elsewhere, and the decision finds it by that (the packager\'s 7za writing into the workspace)', { timeout: 30_000 }, async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'aim ci ünï '));
+    const zip = path.join(folder, 'dist', 'desktop', 'AIM-1.0.0-win-x64.zip');
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', zip], { stdio: 'ignore', windowsHide: true });
+    await once(child, 'spawn');
+    try {
+      const list = await listWindowsProcesses();
+      const mine = list.find((p) => p.pid === child.pid);
+      assert.ok(mine, 'the child is in the list');
+      assert.ok(String(mine.commandLine).toLowerCase().includes(zip.toLowerCase()), `the command line came back whole: ${mine.commandLine}`);
+      assert.deepEqual(leftoversOf(list, { workspace: folder, ownPid: process.pid }).map((l) => [l.pid, l.why]), [[child.pid, 'its command line names this workspace']]);
     } finally {
       child.kill();
       await once(child, 'exit');
@@ -774,6 +831,21 @@ describe('clean: the lane leaves the desktop as the next build expects it', () =
     assert.ok(!/explorer/.test(text));
     assert.deepEqual(fake.ended.toSorted((a, b) => a - b), [21, 22]);
     assert.match(text, /ended/);
+  });
+
+  it('ends a process whose command line names the workspace although its program is not in it (the packager\'s 7za writing the zip), by its exact pid, says so, and judges only after', async () => {
+    const zip = String.raw`C:\agent\ws\dist\desktop\AIM-1.19.18-win-x64.zip`;
+    const fake = machine([
+      { pid: 41, ppid: 4, name: '7za.exe', path: String.raw`C:\cache\7za.exe`, commandLine: `"C:\\cache\\7za.exe" a -tzip "${zip}"` },
+      { pid: 42, ppid: 4, name: '7za.exe', path: String.raw`C:\cache\7za.exe`, commandLine: String.raw`"C:\cache\7za.exe" a -tzip "C:\other\ws\x.zip"` },
+    ]);
+    const { code, text } = await run(['clean'], {}, { ...asWindows, ...fake });
+    assert.equal(code, 1, 'a leftover is still a failure of the lane');
+    assert.deepEqual(fake.ended, [41], 'only the one that names the workspace, by its pid');
+    assert.match(text, /LEFTOVER 7za\.exe pid 41 \(its command line names this workspace\): C:\\cache\\7za\.exe, command line: .*AIM-1.19.18.*zip/);
+    assert.match(text, /ended 7za\.exe pid 41/);
+    assert.ok(!text.includes('the desktop is clean'), 'not called clean after leftovers');
+    assert.ok(text.indexOf('LEFTOVER') < text.indexOf('ended 7za.exe pid 41'));
   });
 
   it('says which process could not be ended, still exits 1, and a failing end does not stop the others', async () => {
