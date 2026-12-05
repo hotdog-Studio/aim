@@ -4,11 +4,20 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
   APPROVED_KEY,
+  ENTRY_NAME,
+  INSTALL_CHECK_MINUTES,
+  MACHINE_UNINSTALL_KEYS,
+  WORST_CASE_SECONDS,
+  processesIn,
+  refusalProblems,
+  runInstallCheck,
   DRIVES,
   DRIVE_LINE_KINDS,
   COMPONENTS_HEADING,
@@ -16,6 +25,10 @@ import {
   RUN_KEY,
   UNINSTALL_KEY,
   aimUninstallEntries,
+  createFs,
+  createRegistry,
+  pageWordsOf,
+  runCommand,
   createWatch,
   dataFolderRemoval,
   descriptionLines,
@@ -637,5 +650,553 @@ describe('the drive script itself (scripts/install-check.ahk; it cannot run here
   it('reads the tree through the installer\'s own process: the messages of a tree view, with the 32 bit layout of an NSIS installer', () => {
     for (const message of ['0x110A', '0x113E', '0x110B', '0x1104']) assert.ok(script.includes(message), `TVM ${message}`);
     assert.ok(script.includes('IsWow64Process'), 'the layout follows the installer\'s bitness');
+  });
+});
+
+// ── what the refusal of /allusers and a process list are judged by ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe('the refusal of /allusers', () => {
+  const refused = { exitCode: 2, timedOut: false, consentSeen: false, elevation: { seen: false, elevated: null }, installed: [] };
+
+  it('is right when the installer exits with a non-zero code, no UAC prompt came up and nothing was installed', () => {
+    assert.deepEqual(refusalProblems(refused), []);
+    assert.deepEqual(refusalProblems({ ...refused, elevation: { seen: true, elevated: false } }), []);
+  });
+
+  it('is wrong when it exits 0, does not exit, asks for elevation (consent.exe, an elevated process) or installs something', () => {
+    assert.match(refusalProblems({ ...refused, exitCode: 0 }).join('\n'), /exited 0/);
+    assert.match(refusalProblems({ ...refused, exitCode: null, timedOut: true }).join('\n'), /did not exit/);
+    assert.match(refusalProblems({ ...refused, consentSeen: true }).join('\n'), /consent\.exe/);
+    assert.match(refusalProblems({ ...refused, elevation: { seen: true, elevated: true } }).join('\n'), /elevated/);
+    assert.match(refusalProblems({ ...refused, installed: ['the program folder is there'] }).join('\n'), /installed something: the program folder is there/);
+  });
+});
+
+describe('the programs of an install', () => {
+  it('are the processes that run from the program folder (AIM.exe, its Node, its tools), compared as Windows does; others are not', () => {
+    const list = [
+      { pid: 1, name: 'AIM.exe', path: String.raw`C:\Users\a\AppData\Local\Programs\AIM\AIM.exe` },
+      { pid: 2, name: 'node.exe', path: String.raw`c:\users\a\appdata\local\programs\aim\resources\aim\node.exe` },
+      { pid: 3, name: 'AIMP.exe', path: String.raw`C:\Users\a\AppData\Local\Programs\AIMP\AIMP.exe` },
+      { pid: 4, name: 'AIM.exe', path: String.raw`C:\Other\AIM.exe` },
+      { pid: 5, name: 'x.exe', path: null },
+    ];
+    assert.deepEqual(processesIn(list, String.raw`C:\Users\a\AppData\Local\Programs\AIM`).map((p) => p.pid), [1, 2]);
+  });
+});
+
+describe('the time the check may take', () => {
+  it('is within its stage\'s bound when every step runs to its own bound and the clean-up has to uninstall', () => {
+    assert.ok(WORST_CASE_SECONDS <= INSTALL_CHECK_MINUTES * 60, `${WORST_CASE_SECONDS} s is more than ${INSTALL_CHECK_MINUTES} minutes`);
+    assert.ok(WORST_CASE_SECONDS > (INSTALL_CHECK_MINUTES - 10) * 60, 'the bound is not padded by more than ten minutes');
+  });
+});
+
+// ── the whole run, over a world of fakes ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const LOCAL = String.raw`C:\Users\ci-agent\AppData\Local`;
+const WORK = String.raw`C:\ws\aim`;
+const INSTALLER = String.raw`C:\ws\aim\dist\desktop\AIM-1.19.18-win-x64-setup.exe`;
+const UNINSTALLER = `${PROGRAM}\\Uninstall AIM.exe`;
+const TOOLS = `${PROGRAM}\\resources\\aim\\tools\\win32-x64`;
+const DATA = `${LOCAL}\\AIM`;
+const ALL_IDS = OPTIONAL.map((tool) => tool.id);
+const GUID = '183c12ea-0d9f-52f4-aca7-a38824698a3a';
+
+const lower = (p) => p.toLowerCase();
+const DIR = Symbol('a folder');
+
+/** A Windows PC as far as the check looks at it: files, the registry's few keys, processes and a clock (sleep moves it and runs what was due). The installer, the uninstaller and AIM are simulated by it. */
+function makeWorld(options = {}) {
+  const world = {
+    clock: 0,
+    files: new Map(),
+    uninstall: [],
+    machine: options.machine ?? [],
+    run: undefined,
+    approved: undefined,
+    softwareKeys: [],
+    processes: [],
+    pending: [],
+    elevated: options.elevated ?? false,
+    consent: options.consent ?? false,
+    installerRunning: false,
+    log: [],
+    calls: [],
+    deleted: [],
+    options,
+  };
+  const put = (p, data = DIR) => {
+    let at = p;
+    while (at.includes('\\')) {
+      if (!world.files.has(lower(at)) || at === p) world.files.set(lower(at), { path: at, data: at === p ? data : DIR });
+      at = at.slice(0, at.lastIndexOf('\\'));
+    }
+  };
+  const childrenOf = (p) => [...world.files.values()].filter((entry) => lower(entry.path).startsWith(`${lower(p)}\\`) && !entry.path.slice(p.length + 1).includes('\\')).map((entry) => entry.path.slice(p.length + 1));
+  const removeTree = (p) => {
+    for (const key of world.files.keys()) if (key === lower(p) || key.startsWith(`${lower(p)}\\`)) world.files.delete(key);
+  };
+  const sizeOf = (p) => [...world.files.values()].filter((entry) => lower(entry.path).startsWith(`${lower(p)}\\`) && entry.data !== DIR).reduce((sum, entry) => sum + entry.data.length, 0);
+  Object.assign(world, { put, childrenOf, removeTree, sizeOf });
+  world.at = (ms, action) => world.pending.push({ at: world.clock + ms, action });
+  world.sleep = async (ms) => {
+    world.clock += ms;
+    for (const item of world.pending.filter((p) => p.at <= world.clock)) {
+      world.pending.splice(world.pending.indexOf(item), 1);
+      item.action();
+    }
+  };
+
+  const unticked = () => {
+    const record = world.files.get(lower(`${TOOLS}\\left-out-at-install.txt`))?.data;
+    return record === undefined ? [] : record.toString('latin1').split('\r\n').slice(1).filter((line) => line !== '');
+  };
+  world.unticked = unticked;
+  const installFiles = (leftOut, signin) => {
+    put(PROGRAM);
+    put(`${PROGRAM}\\AIM.exe`, Buffer.alloc(1000));
+    put(UNINSTALLER, Buffer.alloc(100));
+    for (const id of ALL_IDS) if (!leftOut.includes(id)) put(`${TOOLS}\\${id}\\${id}.exe`, Buffer.alloc(10_000));
+    put(`${TOOLS}\\left-out-at-install.txt`, options.record?.(leftOut) ?? recordBytes(leftOut));
+    const kb = Math.round(sizeOf(PROGRAM) / 1024) * (options.sizeFactor ?? 1);
+    world.uninstall = [{ keyName: GUID, values: [{ name: 'DisplayName', type: 'REG_SZ', data: 'AIM 1.19.18' }, { name: 'UninstallString', type: 'REG_SZ', data: `"${UNINSTALLER}" /currentuser` }, { name: 'EstimatedSize', type: 'REG_DWORD', data: `0x${kb.toString(16)}` }] }];
+    world.softwareKeys = [GUID];
+    if (signin) {
+      world.run = `"${PROGRAM}\\AIM.exe" --hidden`;
+      world.approved = '020000000000000000000000';
+    } else {
+      world.run = undefined;
+      world.approved = undefined;
+    }
+  };
+  const installed = () => world.files.has(lower(PROGRAM));
+  const lines = (before, after, boxBefore, boxAfter, closed = true) => [
+    ['started', 4242],
+    ['page', 'components', 'AIM Setup: Installation Options'],
+    ['static', 'components', COMPONENTS_HEADING],
+    ...[...REQUIRED.map((text) => ({ text, image: 5 })), ...OPTIONAL.map(({ id, label }) => ({ text: label, image: before.includes(id) ? 1 : 2 }))].map((line, index) => ['tree', 'before', index, line.image, line.text]),
+    ...[...REQUIRED, ...OPTIONAL.map((tool) => tool.label)].map((label, index) => ['desc', index, 30, 80, 220, 'control', `about ${label}`]),
+    ...[...REQUIRED.map((text) => ({ text, image: 5 })), ...OPTIONAL.map(({ id, label }) => ({ text: label, image: after.includes(id) ? 1 : 2 }))].map((line, index) => ['tree', 'after', index, line.image, line.text]),
+    ['page', 'finish', 'AIM Setup: Completed'],
+    ['static', 'finish', FINISH_HEADING],
+    ['box', 'before', 'Run AIM', boxBefore.run ? 1 : 0],
+    ['box', 'before', 'Start when I sign in', boxBefore.signin ? 1 : 0],
+    ['box', 'after', 'Run AIM', boxAfter.run ? 1 : 0],
+    ['box', 'after', 'Start when I sign in', boxAfter.signin ? 1 : 0],
+    ...(closed ? [['closed', 2]] : []),
+  ];
+
+  const drive = (args) => {
+    const given = Object.fromEntries(args.map((arg) => [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]));
+    if (given.mode === 'close') {
+      world.calls.push('close windows');
+      return 0;
+    }
+    const upgrade = installed();
+    const before = upgrade ? unticked() : [];
+    const after = given.untick === undefined ? before.filter((id) => id !== given.tick) : [...before, given.untick];
+    const signinBefore = upgrade && world.run !== undefined;
+    const boxBefore = { run: true, signin: signinBefore };
+    const boxAfter = { run: given.run === 'on', signin: given.signin === 'on' };
+    const text = options.driveText?.(upgrade ? 'upgrade' : 'new', lines(before, after, boxBefore, boxAfter)) ?? lines(before, after, boxBefore, boxAfter);
+    world.put(given.result, Buffer.from(`${text.map((line) => (Array.isArray(line) ? line.join('\t') : line)).join('\n')}\n`));
+    if (options.driveFails?.(upgrade ? 'upgrade' : 'new')) return 1;
+    if (upgrade) world.removeTree(PROGRAM);
+    installFiles(after, boxAfter.signin);
+    options.afterInstall?.(world, upgrade ? 'upgrade' : 'new');
+    if (boxAfter.run) {
+      world.processes.push({ pid: 500, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` }, { pid: 501, name: 'node.exe', path: `${PROGRAM}\\resources\\aim\\node.exe` });
+      world.put(DATA);
+      world.put(`${DATA}\\config`);
+      world.at(options.startsAfterMs ?? 20_000, () => {
+        if (options.neverWrites !== true) world.put(`${DATA}\\desktop.json`, Buffer.from(JSON.stringify({ webPort: 8000, startAtSignIn: options.settingsSignIn ?? world.run !== undefined })));
+      });
+    }
+    return 0;
+  };
+
+  const deps = {
+    env: { LOCALAPPDATA: LOCAL },
+    installer: INSTALLER,
+    workDir: WORK,
+    expected: EXPECTED,
+    sampleMs: 1000,
+    log: (line) => world.log.push(line),
+    now: () => world.clock,
+    sleep: world.sleep,
+    fs: {
+      exists: async (p) => world.files.has(lower(p)),
+      read: async (p) => {
+        const entry = world.files.get(lower(p));
+        return entry === undefined || entry.data === DIR ? undefined : entry.data;
+      },
+      list: async (p) => (world.files.has(lower(p)) ? world.childrenOf(p) : null),
+      remove: async (p) => world.removeTree(p),
+      sizeOf: async (p) => world.sizeOf(p),
+    },
+    registry: {
+      query: async (key) => {
+        if (key === UNINSTALL_KEY) return world.uninstall.map((entry) => ({ key: `${UNINSTALL_KEY}\\${entry.keyName}`, values: entry.values }));
+        if (MACHINE_KEYS.includes(key)) return key === MACHINE_KEYS[0] ? world.machine.map((entry) => ({ key: `${key}\\${entry.keyName}`, values: entry.values })) : [];
+        if (key === RUN_KEY) return [{ key, values: world.run === undefined ? [] : [{ name: ENTRY_NAME, type: 'REG_SZ', data: world.run }] }];
+        if (key === APPROVED_KEY) return [{ key, values: world.approved === undefined ? [] : [{ name: ENTRY_NAME, type: 'REG_BINARY', data: world.approved }] }];
+        return [];
+      },
+      deleteValue: async (key) => {
+        world.deleted.push(`value ${key}`);
+        if (key === RUN_KEY) world.run = undefined;
+        if (key === APPROVED_KEY) world.approved = undefined;
+      },
+      deleteKey: async (key) => {
+        world.deleted.push(`key ${key}`);
+        world.uninstall = world.uninstall.filter((entry) => `${UNINSTALL_KEY}\\${entry.keyName}` !== key);
+        world.softwareKeys = world.softwareKeys.filter((name) => `HKCU\\Software\\${name}` !== key);
+      },
+    },
+    processes: {
+      list: async () => [
+        ...world.processes,
+        ...(world.installerRunning ? [{ pid: 9000, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER }] : []),
+        ...(world.installerRunning && world.consent ? [{ pid: 9001, name: 'consent.exe', path: null }] : []),
+        ...(world.stray === undefined ? [] : [world.stray]),
+      ],
+      end: async (pid) => {
+        world.calls.push(`end ${pid}`);
+        world.processes = world.processes.filter((p) => p.pid !== pid);
+        if (world.stray?.pid === pid) world.stray = undefined;
+      },
+      elevationOf: async () => world.elevated,
+    },
+    runAhk: async (args) => {
+      world.installerRunning = true;
+      await world.sleep(1000);
+      world.installerRunning = false;
+      return { exitCode: drive(args), timedOut: false };
+    },
+    run: async (file, args) => {
+      world.calls.push(`run ${path.win32.basename(file)} ${args.join(' ')}`);
+      if (file === INSTALLER) {
+        world.installerRunning = true;
+        await world.sleep(500);
+        world.installerRunning = false;
+        if (options.allUsersInstalls) installFiles([], false);
+        return { exitCode: options.allUsersExit ?? 2, timedOut: false };
+      }
+      if (args[0] === '--quit') {
+        world.processes = world.processes.filter((p) => !lower(p.path ?? '').startsWith(lower(PROGRAM)) || options.quitLeaves === true || p.sticky === true);
+        return { exitCode: options.quitExit ?? 0, timedOut: false };
+      }
+      if (file === UNINSTALLER) {
+        if (options.uninstallDoesNothing !== true) {
+          world.at(15_000, () => {
+            world.removeTree(PROGRAM);
+            world.uninstall = [];
+            if (!world.run?.includes('keep')) {
+              world.run = undefined;
+              world.approved = undefined;
+            }
+          });
+        }
+        return { exitCode: 0, timedOut: false };
+      }
+      throw new Error(`unexpected run of ${file}`);
+    },
+    windows: async () => options.windows ?? [],
+  };
+  return { world, deps };
+}
+
+const MACHINE_KEYS = [...MACHINE_UNINSTALL_KEYS];
+const lastLine = (world) => world.log.at(-1);
+const joined = (world) => world.log.join('\n');
+
+describe('the whole check', () => {
+  it('passes for an installer that does what the check wants, says each step in one line, and leaves the PC as it found it', async () => {
+    const { world, deps } = makeWorld();
+    const code = await runInstallCheck(deps);
+    assert.equal(code, 0, joined(world));
+    assert.match(lastLine(world), /^install check PASSED in \d+ s$/);
+    const text = joined(world);
+    for (const part of [
+      'install check: before: no AIM installed for this user',
+      'install check: refusal: /allusers /S exited 2',
+      'install check: new install: the components page lists 9 lines',
+      "install check: new install: description of 'ffmpeg'",
+      'install check: new install: unticked dnglab',
+      'install check: new install: the record holds the comment line and dnglab',
+      'install check: new install: the start entry is on',
+      'install check: new install: per user',
+      'install check: new install: EstimatedSize',
+      'install check: AIM started: desktop.json says "startAtSignIn": true',
+      'install check: AIM quit',
+      'install check: upgrade: the components page lists 9 lines',
+      'install check: upgrade: ticked dnglab',
+      'install check: upgrade: the record holds the comment line alone',
+      'install check: upgrade: the start entry is gone',
+      'install check: uninstall: the program folder, the uninstall entry and the start entry are gone',
+      'install check: cleanup: the data folder AIM made is removed',
+    ]) {
+      assert.ok(text.includes(part), `the log says '${part}':\n${text}`);
+    }
+    assert.ok(!world.files.has(lower(PROGRAM)) && !world.files.has(lower(DATA)), 'no program folder, no data folder');
+    assert.deepEqual([world.uninstall, world.run, world.approved, world.processes], [[], undefined, undefined, []]);
+  });
+
+  it('removes what an earlier failed check left, says so, and goes on', async () => {
+    const { world, deps } = makeWorld();
+    world.put(`${PROGRAM}\\AIM.exe`, Buffer.alloc(10));
+    world.put(UNINSTALLER, Buffer.alloc(10));
+    world.put(`${DATA}\\desktop.json`, Buffer.from('{"startAtSignIn":true}'));
+    world.uninstall = [{ keyName: 'old', values: [{ name: 'DisplayName', type: 'REG_SZ', data: 'AIM 1.19.17' }] }];
+    world.run = `"${PROGRAM}\\AIM.exe" --hidden`;
+    world.approved = '020000000000000000000000';
+    world.processes.push({ pid: 77, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe`, sticky: true });
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    const text = joined(world);
+    assert.match(text, /install check: before: left from an earlier check, removed: the program folder/);
+    assert.match(text, /left from an earlier check, removed: the uninstall entry HKCU\\.*\\old/);
+    assert.match(text, /left from an earlier check, removed: the Run value/);
+    assert.match(text, /left from an earlier check, removed: the data folder/);
+    assert.match(text, /ended AIM\.exe pid 77/);
+  });
+
+  it('keeps what was in AIM\'s data folder before and removes only what the check made', async () => {
+    const { world, deps } = makeWorld();
+    world.put(`${DATA}\\mine.txt`, Buffer.from('keep'));
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.deepEqual(world.childrenOf(DATA), ['mine.txt']);
+    assert.match(joined(world), /the data folder existed before: only what the check made is removed/);
+  });
+
+  it('fails at the record when the installer wrote it wrong, says the step, and still cleans up', async () => {
+    const { world, deps } = makeWorld({ record: (leftOut) => Buffer.from(recordBytes(leftOut).toString('latin1').replaceAll('\r\n', '\n'), 'latin1') });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(lastLine(world), /^install check FAILED at step 'new install: the record': .*not CRLF/);
+    assert.ok(!world.files.has(lower(PROGRAM)) && !world.files.has(lower(DATA)), 'cleaned up');
+    assert.deepEqual([world.uninstall, world.run, world.approved, world.processes], [[], undefined, undefined, []]);
+    assert.match(joined(world), /cleanup: uninstalled/);
+  });
+
+  it('fails at the files when a kept tool\'s folder is missing, and when the left-out one is still there', async () => {
+    const missing = makeWorld({ afterInstall: (world, kind) => kind === 'new' && world.removeTree(`${TOOLS}\\hugin`) });
+    assert.equal(await runInstallCheck(missing.deps), 1);
+    assert.match(lastLine(missing.world), /step 'new install: the files': .*hugin's folder is not there/);
+    const kept = makeWorld({ afterInstall: (world, kind) => kind === 'new' && world.put(`${TOOLS}\\dnglab\\dnglab.exe`, Buffer.alloc(5)) });
+    assert.equal(await runInstallCheck(kept.deps), 1);
+    assert.match(lastLine(kept.world), /dnglab's folder is still there/);
+  });
+
+  it('fails when the UAC prompt came up (consent.exe), when the installer was elevated, and when the installer was never seen', async () => {
+    const consent = makeWorld({ consent: true });
+    assert.equal(await runInstallCheck(consent.deps), 1);
+    assert.match(lastLine(consent.world), /FAILED at step 'refusal': .*consent\.exe/);
+    const elevated = makeWorld({ elevated: true });
+    assert.equal(await runInstallCheck(elevated.deps), 1);
+    assert.match(lastLine(elevated.world), /FAILED at step 'refusal': .*elevated/);
+  });
+
+  it('fails when /allusers is not refused: it exits 0 or installs something, and the clean-up removes it', async () => {
+    const zero = makeWorld({ allUsersExit: 0, allUsersInstalls: true });
+    assert.equal(await runInstallCheck(zero.deps), 1);
+    assert.match(lastLine(zero.world), /FAILED at step 'refusal': .*exited 0.*installed something/);
+    assert.ok(!zero.world.files.has(lower(PROGRAM)), 'what it installed is removed');
+  });
+
+  it('fails when AIM never writes its settings within the first start\'s three minutes', async () => {
+    const { world, deps } = makeWorld({ neverWrites: true });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(lastLine(world), /FAILED at step 'new install: AIM started': desktop\.json is not there.*within 180 s/);
+    assert.ok(world.clock >= 180_000);
+    assert.deepEqual(world.processes, [], 'the AIM the check started is ended');
+    assert.match(joined(world), /cleanup: AIM\.exe --quit exited 0/);
+  });
+
+  it('fails when the settings say startAtSignIn is false (the app did not read the entry)', async () => {
+    const { world, deps } = makeWorld({ settingsSignIn: false });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(lastLine(world), /step 'new install: AIM started': .*"startAtSignIn": false/);
+  });
+
+  it('fails when AIM.exe --quit exits non-zero, and when a process of AIM is left after it', async () => {
+    const exit = makeWorld({ quitExit: 1 });
+    assert.equal(await runInstallCheck(exit.deps), 1);
+    assert.match(lastLine(exit.world), /step 'new install: AIM quit': .*exited 1/);
+    const left = makeWorld({ quitLeaves: true });
+    assert.equal(await runInstallCheck(left.deps), 1);
+    assert.match(lastLine(left.world), /step 'new install: AIM quit': .*still running/);
+    assert.match(joined(left.world), /ended AIM\.exe pid 500/);
+  });
+
+  it('fails at the upgrade when the start entry is still there, and when the dnglab folder did not come back', async () => {
+    const entry = makeWorld({ afterInstall: (world, kind) => kind === 'upgrade' && Object.assign(world, { run: `"${PROGRAM}\\AIM.exe" --hidden`, approved: '020000000000000000000000' }) });
+    assert.equal(await runInstallCheck(entry.deps), 1);
+    assert.match(lastLine(entry.world), /step 'upgrade: the start entry': .*Run value .* is still there/);
+    const folder = makeWorld({ afterInstall: (world, kind) => kind === 'upgrade' && world.removeTree(`${TOOLS}\\dnglab`) });
+    assert.equal(await runInstallCheck(folder.deps), 1);
+    assert.match(lastLine(folder.world), /step 'upgrade: the files': .*dnglab's folder is not there/);
+  });
+
+  it('fails at the upgrade when an AIM process runs although Run AIM was unticked', async () => {
+    const { world, deps } = makeWorld({ afterInstall: (w, kind) => kind === 'upgrade' && w.processes.push({ pid: 600, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` }) });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(lastLine(world), /step 'upgrade: no AIM runs': .*AIM\.exe pid 600/);
+  });
+
+  it('fails at the uninstall when the folder is still there after the bound, and the clean-up then removes it', async () => {
+    const { world, deps } = makeWorld({ uninstallDoesNothing: true });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(lastLine(world), /FAILED at step 'uninstall': .*program folder.*is there/);
+    assert.ok(!world.files.has(lower(PROGRAM)), 'removed by the clean-up');
+    assert.deepEqual(world.uninstall, []);
+  });
+
+  it('fails when EstimatedSize is far from the folder\'s size', async () => {
+    const { world, deps } = makeWorld({ sizeFactor: 2 });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(lastLine(world), /step 'new install: EstimatedSize': .*more than 5 percent/);
+  });
+
+  it('fails with the drive\'s error, the open windows and the drive\'s dump when the script stopped', async () => {
+    const { world, deps } = makeWorld({
+      driveFails: () => true,
+      driveText: () => [['started', 1], ['error', 'no installer window with \'Completed\' in its title within 900 seconds (Error)'], ['dump', 'window', 5, '#32770', 'AIM Setup: Installing'], ['dump', 'control', 'Button', 'Cancel', 'checked=', 'enabled=1']],
+      windows: [{ hwnd: 5, pid: 9000, name: 'AIM-1.19.18-win-x64-setup.exe', className: '#32770', title: 'AIM Setup: Installing' }, { hwnd: 6, pid: 1, name: 'explorer.exe', className: 'Shell_TrayWnd', title: '' }],
+    });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(lastLine(world), /FAILED at step 'new install: the drive': the drive script stopped: no installer window/);
+    const text = joined(world);
+    assert.match(text, /install check: open window: 'AIM Setup: Installing' \(AIM-1\.19\.18-win-x64-setup\.exe pid 9000, class #32770\)/);
+    assert.ok(!text.includes('explorer.exe'), 'only the windows of the check\'s programs');
+    assert.match(text, /install check: drive dump: window\t5\t#32770\tAIM Setup: Installing/);
+    assert.match(text, /drive dump: control\tButton\tCancel/);
+  });
+
+  it('closes the installer\'s windows and ends the installer\'s own processes in the clean-up, whatever happened', async () => {
+    const { world, deps } = makeWorld({ driveFails: () => true, driveText: () => [['error', 'boom']] });
+    world.stray = { pid: 321, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER };
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.ok(world.calls.includes('close windows'));
+    assert.ok(world.calls.includes('end 321'));
+    assert.match(joined(world), /cleanup: ended AIM-1\.19\.18-win-x64-setup\.exe pid 321 \(the installer the check started\)/);
+  });
+
+  it('fails when the clean-up cannot leave the PC clean, and says what is left', async () => {
+    const { world, deps } = makeWorld();
+    const remove = deps.fs.remove;
+    deps.fs.remove = async (p) => {
+      if (lower(p) === lower(DATA)) throw new Error('EBUSY');
+      return remove(p);
+    };
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(lastLine(world), /FAILED at step 'cleanup': .*data folder/);
+  });
+});
+
+// ── the real wiring: reg.exe, the file system, the page's words and the command ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe('the registry through reg.exe', () => {
+  /** A fake `run` that answers each call from `answers` (by its arguments joined) and keeps the calls. */
+  const fakeRun = (answers) => {
+    const calls = [];
+    const run = async (file, args) => {
+      calls.push([path.win32.basename(file), ...args]);
+      return answers[args.join(' ')] ?? { code: 1, stdout: '', stderr: 'ERROR: The system was unable to find the specified registry key or value.' };
+    };
+    return { run, calls };
+  };
+
+  it('queries a key (with /s for the subkeys too), parses the answer, and reads a missing key as no blocks', async () => {
+    const { run, calls } = fakeRun({ [`query ${RUN_KEY}`]: { code: 0, stdout: SAMPLE, stderr: '' } });
+    const registry = createRegistry(run);
+    assert.equal(valueIn(await registry.query(RUN_KEY), RUN_KEY, 'One Drive').type, 'REG_SZ');
+    assert.deepEqual(await registry.query(String.raw`HKCU\Software\Nothing`, true), []);
+    assert.deepEqual(calls, [['reg.exe', 'query', RUN_KEY], ['reg.exe', 'query', String.raw`HKCU\Software\Nothing`, '/s']]);
+  });
+
+  it('deletes a value or a key without asking, and treats "not found" as done but any other failure as a failure', async () => {
+    const { run, calls } = fakeRun({ [`delete ${RUN_KEY} /v ${ENTRY_NAME} /f`]: { code: 0, stdout: '', stderr: '' }, 'delete HKCU\\Software\\Bad /f': { code: 1, stdout: '', stderr: 'ERROR: Access is denied.' } });
+    const registry = createRegistry(run);
+    await registry.deleteValue(RUN_KEY, ENTRY_NAME);
+    await registry.deleteKey(String.raw`HKCU\Software\Missing`);
+    await assert.rejects(registry.deleteKey(String.raw`HKCU\Software\Bad`), /Access is denied/);
+    assert.deepEqual(calls[0], ['reg.exe', 'delete', RUN_KEY, '/v', ENTRY_NAME, '/f']);
+  });
+});
+
+describe('the file system', () => {
+  it('lists, reads, measures and removes under a folder, and answers null or undefined for what is not there', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'install-check-fs-'));
+    try {
+      const fs = createFs();
+      await mkdir(path.join(root, 'a', 'b'), { recursive: true });
+      await writeFile(path.join(root, 'a', 'one.txt'), '12345');
+      await writeFile(path.join(root, 'a', 'b', 'two.txt'), '123');
+      assert.equal(await fs.exists(path.join(root, 'a')), true);
+      assert.equal(await fs.exists(path.join(root, 'nothing')), false);
+      assert.deepEqual((await fs.list(path.join(root, 'a'))).toSorted(), ['b', 'one.txt']);
+      assert.equal(await fs.list(path.join(root, 'nothing')), null);
+      assert.equal((await fs.read(path.join(root, 'a', 'one.txt'))).toString(), '12345');
+      assert.equal(await fs.read(path.join(root, 'nothing.txt')), undefined);
+      assert.equal(await fs.sizeOf(path.join(root, 'a')), 8);
+      await fs.remove(path.join(root, 'a'));
+      assert.equal(await fs.exists(path.join(root, 'a')), false);
+      await fs.remove(path.join(root, 'a'));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the words of the components page, from the build\'s own facts', () => {
+  it('are the four required lines and the optional ones in the manifest\'s order, the version and ExifTool from the build', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'install-check-page-'));
+    try {
+      const serverDir = path.join(root, 'server');
+      await mkdir(path.join(serverDir, 'worker', 'node_modules', 'exiftool-vendored.exe'), { recursive: true });
+      await writeFile(path.join(serverDir, 'worker', 'node_modules', 'exiftool-vendored.exe', 'package.json'), JSON.stringify({ name: 'exiftool-vendored.exe', version: '13.59.3' }));
+      const page = pageWordsOf({ version: '1.19.18', serverDir });
+      assert.equal(page.required.length, 4);
+      assert.match(page.required[0], /^AIM 1\.19\.18 \(with Electron /);
+      assert.equal(page.required[2], 'ExifTool 13.59.3');
+      assert.deepEqual(page.optional.map((tool) => tool.id), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin']);
+      assert.deepEqual(page.optional.map((tool) => tool.label), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'Hugin']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the command', () => {
+  const quiet = () => {
+    const lines = [];
+    return { lines, log: (line) => lines.push(line) };
+  };
+  const io = (extra = {}) => ({ platform: 'win32', root: String.raw`C:\ws\aim`, exists: async () => true, expected: EXPECTED, makeDeps: () => ({ made: true }), run: async () => 0, ...extra });
+
+  it('does not start on a machine that is not Windows, without VERSION or with a bad one, without the installer or without AutoHotkey (exit 2, and says why)', async () => {
+    for (const [env, extra, why] of [
+      [{ VERSION: '1.19.18' }, { platform: 'linux' }, /runs only on the Windows build agent/],
+      [{}, {}, /needs VERSION/],
+      [{ VERSION: 'one' }, {}, /not MAJOR\.MINOR\.PATCH/],
+      [{ VERSION: '1.19.18' }, { exists: async (file) => !file.endsWith('setup.exe') }, /AIM-1\.19\.18-win-x64-setup\.exe is not there/],
+      [{ VERSION: '1.19.18' }, { exists: async (file) => !file.endsWith('AutoHotkey64.exe') }, /AutoHotkey64\.exe is not there/],
+    ]) {
+      const { lines, log } = quiet();
+      assert.equal(await runCommand(env, io({ ...extra, log })), 2);
+      assert.match(lines.join('\n'), why);
+    }
+  });
+
+  it('runs the check with the installer\'s path and the page\'s words and answers its exit code', async () => {
+    let given;
+    for (const code of [0, 1]) {
+      const { log } = quiet();
+      const exit = await runCommand({ VERSION: '1.19.18', LOCALAPPDATA: LOCAL }, io({ log, makeDeps: (parts) => ((given = parts), { made: true }), run: async (deps) => (deps.made ? code : 9) }));
+      assert.equal(exit, code);
+    }
+    assert.equal(given.installer, String.raw`C:\ws\aim\dist\desktop\AIM-1.19.18-win-x64-setup.exe`);
+    assert.equal(given.expected, EXPECTED);
+    assert.equal(given.env.LOCALAPPDATA, LOCAL);
   });
 });
