@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, readSettings, writeSettings } from './settings.ts';
+import { DEFAULT_SETTINGS, readSettings, sameSettings, writeSettings } from './settings.ts';
 import type { DesktopSettings, SettingsIo } from './settings.ts';
 
 let folder: string;
@@ -25,6 +25,16 @@ const written = (settings: Partial<DesktopSettings>): Promise<void> => mkdir(pat
 describe('the defaults', () => {
   it('are the shared names and values of the sprint', () => {
     expect(DEFAULT_SETTINGS).toEqual({ webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false });
+  });
+});
+
+describe('sameSettings', () => {
+  it('is true for equal documents and false when any one key differs', () => {
+    expect(sameSettings({ ...DEFAULT_SETTINGS }, { ...DEFAULT_SETTINGS })).toBe(true);
+    for (const key of Object.keys(DEFAULT_SETTINGS) as Array<keyof typeof DEFAULT_SETTINGS>) {
+      const changed = { ...DEFAULT_SETTINGS, [key]: typeof DEFAULT_SETTINGS[key] === 'boolean' ? !DEFAULT_SETTINGS[key] : 9000 };
+      expect(sameSettings({ ...DEFAULT_SETTINGS }, changed), key).toBe(false);
+    }
   });
 });
 

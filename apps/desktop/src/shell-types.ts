@@ -41,6 +41,8 @@ export interface WindowHandlers {
   page: PageCalls;
   /** The two calls of the switch for other devices (design 6.7); the window's handlers pass them on. */
   otherDevices: OtherDevicesAccess;
+  /** The page's "Open the log folder" (D153): opens the shell's own folder in the file manager; rejects with the file manager's text when it could not. */
+  logFolder: () => Promise<void>;
 }
 
 /** The shell's window as the state machine uses it (`window.ts` makes the real one over a `BrowserWindow`). */
@@ -66,6 +68,11 @@ export interface ShellWindow {
   askToQuit: () => Promise<boolean>;
   /** The native question "Let other devices open AIM?" (design 6.7), on this window: true when the user chose Allow. A dialog that fails rejects. */
   askOtherDevices: () => Promise<boolean>;
+  /**
+   * The settings document changed (D153): sends it to the app's own page in this window, over the one channel of the bridge's `onSettingsChanged`. Only a page of the app's origin,
+   * in a window that trusts its web, gets it; the shell's own pages and a window that is gone get nothing. Never throws.
+   */
+  settingsChanged: (settings: DesktopSettings) => void;
   /**
    * The web is no longer trusted (design 6.7): from this call on the window attaches the secret to nothing, cancels every request to the app's origin, never loads the
    * app again and refuses every call of the bridge. Synchronous, and there is no way back in this run.

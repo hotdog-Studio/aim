@@ -45,6 +45,7 @@ import { isQuitRequest } from './quit-request.ts';
 import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } from './server.ts';
 import type { ServerHandle } from './server.ts';
 import { createSeenLaunches } from './seen-launches.ts';
+import { sameSettings } from './settings.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
@@ -122,6 +123,8 @@ export function createShell(deps: ShellDeps): Shell {
     write: deps.writeSettings,
     adopted: (next, previous) => {
       if (previous?.startAtSignIn !== next.startAtSignIn || previous.showWindowAtSignIn !== next.showWindowAtSignIn || previous.openOnCard !== next.openOnCard) traySide.refresh();
+      // A change of any key is the page's news too, whoever made it (the tray, the page, the real start entry); the first read of a run has nothing before it to differ from.
+      if (previous !== undefined && !sameSettings(previous, next)) attempt(() => window?.settingsChanged(next));
     },
     saved: (next, previous) => {
       autostart.follow(next, previous);
@@ -846,7 +849,7 @@ export function createShell(deps: ShellDeps): Shell {
     setState('starting');
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access }, pageSettings, { hidden: startHidden });
+      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder }, pageSettings, { hidden: startHidden });
       const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {

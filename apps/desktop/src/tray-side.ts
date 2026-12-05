@@ -55,6 +55,8 @@ export interface TraySide {
   refresh: () => void;
   /** Takes the tray's icon away, once; the tray is gone from here on (Windows leaves a dead icon otherwise). */
   remove: () => void;
+  /** The page's "Open the log folder": the same folder as the tray's item, and a failure rejects (the tray's item logs it instead). */
+  logFolder: () => Promise<void>;
   /** The page's `setActivity`: the tray's second line. Only a running AIM takes it. */
   setActivity: (text: string) => void;
   /** Whether the page said AIM is doing something (an import runs). */
@@ -108,10 +110,14 @@ export function createTraySide(deps: TraySideDeps): TraySide {
     );
   }
 
-  async function openLogFolder(): Promise<void> {
+  /** Opens the folder of the log file; rejects with the file manager's text when it could not. */
+  async function logFolder(): Promise<void> {
     const failed = await deps.openPath(path.win32.dirname(deps.paths.logFile));
-    if (failed !== '') deps.log(new Error(failed));
+    if (failed !== '') throw new Error(failed);
   }
+
+  /** The tray's item: the same, and a failure is logged. */
+  const openLogFolder = (): Promise<void> => logFolder().catch((error: unknown) => deps.log(error));
 
   function make(actions: ShellTrayActions): TrayHandle | undefined {
     tray = makeTray(actions);
@@ -154,6 +160,7 @@ export function createTraySide(deps: TraySideDeps): TraySide {
     handle: () => tray,
     refresh,
     remove,
+    logFolder,
     setActivity,
     activityShown: () => activity !== '',
     forgetActivity: () => {

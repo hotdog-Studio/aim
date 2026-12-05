@@ -93,6 +93,13 @@ export interface AimDesktop extends AimDesktopInfo {
   getOtherDevices: () => Promise<OtherDevicesState>;
   /** Turns the switch. Turning it on asks the user in a message box of the shell, and answers when the door has reported or after 10 seconds. A refusal rejects with the shell's sentence. */
   setOtherDevices: (on: boolean) => Promise<OtherDevicesState>;
+  /**
+   * The settings document the shell pushes whenever it changes, whoever changed it (the tray, this page, the real start entry): `listener` gets the document. The answer is
+   * the function that stops the listening. Nothing is sent to a page that has not asked, and the shell sends only to the app's own window.
+   */
+  onSettingsChanged: (listener: (settings: DesktopSettings) => void) => () => void;
+  /** Opens the shell's own log folder in the file manager (the tray's "Open the log folder"); the page passes no path. A refusal rejects with a sentence. */
+  openLogFolder: () => Promise<void>;
 }
 
 /** The extension, with its dot, that the shell's dialog filters each kind to. `web-mirror.test.ts` compares it with the shell's list. */
@@ -119,7 +126,7 @@ function isAimDesktop(value: unknown): value is AimDesktop {
     typeof bridge['version'] === 'string' &&
     bridge['platform'] === 'win32' &&
     (note === null || typeof note === 'string') &&
-    ['getSettings', 'setSettings', 'pickFolder', 'pickFile', 'notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices'].every((name) => isCallable(bridge[name]))
+    ['getSettings', 'setSettings', 'pickFolder', 'pickFile', 'notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices', 'onSettingsChanged', 'openLogFolder'].every((name) => isCallable(bridge[name]))
   );
 }
 

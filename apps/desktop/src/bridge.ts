@@ -66,6 +66,13 @@ export interface AimDesktop extends AimDesktopInfo {
   getOtherDevices: () => Promise<OtherDevicesState>;
   /** Turns the switch. Turning it on asks the user in a message box of the shell; the call answers when the supervisor has said something about the door, or after 10 seconds. A refusal rejects with a sentence. */
   setOtherDevices: (on: boolean) => Promise<OtherDevicesState>;
+  /**
+   * The settings document the shell pushes whenever it changes, whoever changed it (the tray, this page, the real start entry): `listener` gets the document. The answer is
+   * the function that stops the listening. Nothing is sent to a page that has not asked, and the shell sends only to the app's own window.
+   */
+  onSettingsChanged: (listener: (settings: DesktopSettings) => void) => () => void;
+  /** Opens the shell's own log folder in the file manager (the tray's "Open the log folder"); the page passes no path. A refusal rejects with a sentence. */
+  openLogFolder: () => Promise<void>;
 }
 
 /** The IPC channels, one per call of the bridge that goes to the main process. */
@@ -80,7 +87,11 @@ export const CHANNELS = {
   setActivity: 'aim:activity',
   getOtherDevices: 'aim:other-devices:get',
   setOtherDevices: 'aim:other-devices:set',
+  openLogFolder: 'aim:log-folder',
 } as const;
+
+/** The channel the shell pushes the changed settings document over, to the window's own page only (`onSettingsChanged`). It is not a call of the page, so it is not in `CHANNELS`. */
+export const SETTINGS_CHANGED = 'aim:settings:changed';
 
 export type ChannelName = (typeof CHANNELS)[keyof typeof CHANNELS];
 
@@ -111,6 +122,9 @@ export function parseInfo(argv: readonly string[]): AimDesktopInfo | null {
 
 /** The IPC call the preload has: Electron's `ipcRenderer.invoke`. */
 export type Invoke = (channel: string, ...args: unknown[]) => Promise<unknown>;
+
+/** What the preload has to listen to the shell with: Electron's `ipcRenderer.on`, which gives the page the payload only (never the event) and answers the function that stops it. */
+export type Subscribe = (channel: string, listener: (payload: unknown) => void) => () => void;
 
 /**
  * A call that answers nothing: whatever the main process says back (a refusal rejects the call), and whatever stops the call being made (a
@@ -149,7 +163,7 @@ async function sentenceCall(invoke: Invoke, channel: string, ...args: unknown[])
 }
 
 /** The bridge: the information, and the calls over `invoke`. Each call carries what the page gave and nothing else; the main process checks it (`ipc.ts`). */
-export function createBridge(info: AimDesktopInfo, invoke: Invoke): AimDesktop {
+export function createBridge(info: AimDesktopInfo, invoke: Invoke, subscribe: Subscribe): AimDesktop {
   return {
     version: info.version,
     platform: info.platform,
@@ -164,6 +178,13 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke): AimDesktop {
     setActivity: (text) => send(invoke, CHANNELS.setActivity, text),
     getOtherDevices: async () => (await sentenceCall(invoke, CHANNELS.getOtherDevices)) as OtherDevicesState,
     setOtherDevices: async (on) => (await sentenceCall(invoke, CHANNELS.setOtherDevices, on)) as OtherDevicesState,
+    onSettingsChanged: (listener) =>
+      subscribe(SETTINGS_CHANGED, (payload) => {
+        if (isRecord(payload)) listener(payload as unknown as DesktopSettings);
+      }),
+    openLogFolder: async () => {
+      await sentenceCall(invoke, CHANNELS.openLogFolder);
+    },
   };
 }
 
@@ -178,10 +199,10 @@ export const BRIDGE_PROTOCOL = 'http:';
  * information, exposes the bridge as `window.aimDesktop` (`expose` is `contextBridge.exposeInMainWorld`) and says true; else exposes
  * nothing and says false.
  */
-export function installBridge(argv: readonly string[], protocol: string, invoke: Invoke, expose: (name: string, api: AimDesktop) => void): boolean {
+export function installBridge(argv: readonly string[], protocol: string, invoke: Invoke, expose: (name: string, api: AimDesktop) => void, subscribe: Subscribe): boolean {
   if (protocol !== BRIDGE_PROTOCOL) return false;
   const info = parseInfo(argv);
   if (info === null) return false;
-  expose(BRIDGE_NAME, createBridge(info, invoke));
+  expose(BRIDGE_NAME, createBridge(info, invoke, subscribe));
   return true;
 }

@@ -9,7 +9,7 @@ import type { PageCalls } from './page-calls.ts';
 import { parseFileRequest, parseFolderRequest, pickFile, pickFolder } from './pickers.ts';
 import type { PickerDialog } from './pickers.ts';
 import type { DesktopSettings } from './settings.ts';
-import { OTHER_DEVICES_FAILED } from './texts.ts';
+import { LOG_FOLDER_FAILED, OTHER_DEVICES_FAILED } from './texts.ts';
 
 /** The frame a call came from: the part of Electron's `WebFrameMain` that the check reads. */
 export interface FrameLike {
@@ -120,6 +120,8 @@ export interface HandlerParts {
   calls?: PageCalls;
   /** The two calls of the switch for other devices. Default: a shell that has none (each fails with the general sentence). */
   otherDevices?: OtherDevicesAccess;
+  /** Opens the shell's own log folder in the file manager; rejects when it could not. Default: a shell that has none (the call fails with its sentence). */
+  logFolder?: () => Promise<void>;
 }
 
 /**
@@ -134,7 +136,7 @@ export interface HandlerParts {
  * any other failure is logged and answered with a fixed one. `rule.distrusted` makes every handler refuse, the four fire-and-forget calls by dropping.
  */
 export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler> {
-  const { rule, settings, dialog, log = () => undefined, calls = NO_PAGE_CALLS, otherDevices = NO_OTHER_DEVICES } = parts;
+  const { rule, settings, dialog, log = () => undefined, calls = NO_PAGE_CALLS, otherDevices = NO_OTHER_DEVICES, logFolder = () => Promise.reject(new Error('there is no log folder to open')) } = parts;
   const slot = slotOf(dialog);
   /** Runs one of the four calls for a trusted caller and a payload that passed; whatever it does wrong is logged, and the page is told nothing. */
   const tell = (event: InvokeEventLike, act: () => void): Promise<undefined> => {
@@ -223,6 +225,14 @@ export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler
     [CHANNELS.getOtherDevices]: async (event) => {
       if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
       return await switching(() => otherDevices.get());
+    },
+    [CHANNELS.openLogFolder]: async (event) => {
+      if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
+      try {
+        await logFolder();
+      } catch (error) {
+        throw failed(error, LOG_FOLDER_FAILED);
+      }
     },
     [CHANNELS.setOtherDevices]: async (event, payload) => {
       if (!isTrustedCall(event, rule)) throw new Error(REFUSED);

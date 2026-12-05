@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
-import { OTHER_DEVICES_FAILED, START_ENTRY_REFUSED } from './texts.ts';
+import { LOG_FOLDER_FAILED, OTHER_DEVICES_FAILED, START_ENTRY_REFUSED } from './texts.ts';
 import type { PageSettingsPatch } from './bridge.ts';
 import { PICKER_FAILED, REFUSED, SETTINGS_NOT_READ, SETTINGS_NOT_SAVED, SettingsRefusedError, createHandlers, isTrustedCall, registerHandlers, validatePatch } from './ipc.ts';
 import type { CallerRule, Handler, InvokeEventLike } from './ipc.ts';
@@ -164,6 +164,48 @@ describe('the handlers', () => {
     const next = handlers[CHANNELS.setSettings](good, { openOnCard: false });
     await expect(failed).rejects.toThrow(SETTINGS_NOT_SAVED);
     await expect(next).resolves.toEqual({ ...DEFAULT_SETTINGS, openOnCard: false });
+  });
+});
+
+describe('the log folder call', () => {
+  it("opens the shell's own folder for the window's own page, passing nothing the page said", async () => {
+    const logFolder = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog: noDialog(), logFolder });
+    await expect(handlers[CHANNELS.openLogFolder](good, { path: String.raw`C:\Windows` })).resolves.toBeUndefined();
+    expect(logFolder).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it("refuses a caller that is not the window's own page, before it opens anything", async () => {
+    const logFolder = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog: noDialog(), logFolder });
+    await expect(handlers[CHANNELS.openLogFolder]({ sender: { id: 'other' }, senderFrame: good.senderFrame })).rejects.toThrow(REFUSED);
+    await expect(handlers[CHANNELS.openLogFolder]({ sender: OWN, senderFrame: { url: 'https://example.com/', parent: null } })).rejects.toThrow(REFUSED);
+    expect(logFolder).not.toHaveBeenCalled();
+  });
+
+  it('refuses every call once the web is no longer trusted', async () => {
+    const logFolder = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const handlers = createHandlers({ rule: { ...rule, distrusted: () => true }, settings: fakeSettings(), dialog: noDialog(), logFolder });
+    await expect(handlers[CHANNELS.openLogFolder](good)).rejects.toThrow(REFUSED);
+    expect(logFolder).not.toHaveBeenCalled();
+  });
+
+  it('tells the page a fixed sentence when the folder could not be opened, and keeps the real error in the main process', async () => {
+    const log = vi.fn();
+    const failure = new Error(String.raw`EPERM: C:\Users\José Müller\AppData\Local\AIM\logs`);
+    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog: noDialog(), log, logFolder: () => Promise.reject(failure) });
+    const told = await handlers[CHANNELS.openLogFolder](good).then(
+      () => new Error('it did not fail'),
+      (error: unknown) => error as Error,
+    );
+    expect(told.message).toBe(LOG_FOLDER_FAILED);
+    expect(log).toHaveBeenCalledWith(failure);
+    expect(LOG_FOLDER_FAILED).not.toMatch(/[\\/:]|EPERM/);
+  });
+
+  it('is a call that fails with that sentence in a shell that has no folder to open', async () => {
+    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog: noDialog() });
+    await expect(handlers[CHANNELS.openLogFolder](good)).rejects.toThrow(LOG_FOLDER_FAILED);
   });
 });
 
@@ -495,10 +537,11 @@ describe('registerHandlers', () => {
       [CHANNELS.setActivity]: seen as Handler,
       [CHANNELS.getOtherDevices]: seen as Handler,
       [CHANNELS.setOtherDevices]: seen as Handler,
+      [CHANNELS.openLogFolder]: seen as Handler,
     };
     const dispose = registerHandlers(ipc, handlers);
     expect([...registered.keys()].sort()).toEqual(Object.values(CHANNELS).sort());
-    expect(ipc.removeHandler).toHaveBeenCalledTimes(10);
+    expect(ipc.removeHandler).toHaveBeenCalledTimes(Object.keys(CHANNELS).length);
     await registered.get(CHANNELS.setSettings)?.(good, { trayHintShown: true }, 'ignored');
     expect(seen).toHaveBeenCalledWith(good, { trayHintShown: true });
     dispose();

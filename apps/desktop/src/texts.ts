@@ -106,6 +106,9 @@ export const TRAY_QUIT = 'Quit AIM';
 /** What the page says under "Start when I sign in" when the system would not change AIM's start-up entry (the switch shows what the system has). */
 export const START_ENTRY_REFUSED = "Windows did not let AIM change its start-up entry, so the switch shows what Windows has. Check Settings, Apps, Startup, and try again.";
 
+/** What the page says when the file manager could not open the log folder (the real text is logged in the main process). */
+export const LOG_FOLDER_FAILED = 'AIM could not open the log folder.';
+
 /** The menu's second line (design 6.6): by the shell's state, and in `running` the activity text the page gave, or `TRAY_STATUS_IDLE` when there is none. */
 export const TRAY_STATUS_STARTING = 'Starting…';
 export const TRAY_STATUS_STOPPING = 'Stopping…';

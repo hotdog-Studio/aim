@@ -144,6 +144,11 @@ async function keepAsBad(file: string, io: SettingsIo): Promise<void> {
 /** The settings keys this release knows. */
 const KNOWN_KEYS = new Set(Object.keys(DEFAULT_SETTINGS));
 
+/** Whether two documents say the same thing: every key this release knows is equal. */
+export function sameSettings(a: DesktopSettings, b: DesktopSettings): boolean {
+  return (Object.keys(DEFAULT_SETTINGS) as Array<keyof DesktopSettings>).every((key) => a[key] === b[key]);
+}
+
 /**
  * The keys of the file at `file` that this release does not know (a later release wrote them). A file that is not there, is not valid
  * JSON, or is not an object has none: it is written over. A read that is refused for a moment (a scanner holds the file) is retried on

@@ -7,4 +7,17 @@ import { installBridge } from './bridge.ts';
 // The preload runs in the page's own window, which has `location` (the shell's types have no DOM library). Its protocol says which page this is.
 declare const location: { protocol: string };
 
-installBridge(process.argv, location.protocol, (channel, ...args) => ipcRenderer.invoke(channel, ...args), (name, api) => contextBridge.exposeInMainWorld(name, api));
+installBridge(
+  process.argv,
+  location.protocol,
+  (channel, ...args) => ipcRenderer.invoke(channel, ...args),
+  (name, api) => contextBridge.exposeInMainWorld(name, api),
+  // The page gets the payload and never Electron's event; the answer stops this one listener.
+  (channel, listener) => {
+    const heard = (_event: unknown, payload: unknown): void => listener(payload);
+    ipcRenderer.on(channel, heard);
+    return () => {
+      ipcRenderer.removeListener(channel, heard);
+    };
+  },
+);
