@@ -7,19 +7,18 @@ import type { LaunchItem, LoginItemChange, LoginItems, LoginItemSettings } from 
 export function addQuoteForArg(arg: string): string {
   if (!/[ \\"]/.test(arg)) return arg;
   let out = '"';
-  for (let i = 0; i < arg.length; i++) {
-    if (arg[i] === '\\') {
-      let end = i + 1;
+  let at = 0;
+  while (at < arg.length) {
+    if (arg[at] === '\\') {
+      let end = at + 1;
       while (end < arg.length && arg[end] === '\\') end++;
-      let count = end - i;
       // Backslashes are escapes only before a double quote, and the string ends with one: twice as many there.
-      if (end === arg.length || arg[end] === '"') count *= 2;
-      out += '\\'.repeat(count);
-      i = end - 1;
-    } else if (arg[i] === '"') {
-      out += '\\"';
+      const doubled = end === arg.length || arg[end] === '"';
+      out += '\\'.repeat(doubled ? 2 * (end - at) : end - at);
+      at = end;
     } else {
-      out += arg[i];
+      out += arg[at] === '"' ? String.raw`\"` : arg[at];
+      at++;
     }
   }
   return `${out}"`;
