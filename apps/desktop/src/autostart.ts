@@ -6,8 +6,15 @@
 // Manager's "Startup apps" shows and switches). It starts the program with `--hidden`. Nothing needs an administrator.
 //
 // The setting follows the real state: at each start `syncAutostart` reads the entry and tells what the switch is (an entry removed by hand reads as
-// off, one the user switched off with the system's own means reads as off and is left as the user made it, one that points at another program is
-// replaced), and every change of the switch makes the entry follow (`setAutostart`).
+// off, one the user switched off with the system's own means reads as off and is left as the user made it, one for this program that is not the
+// one AIM writes is replaced once), and every change of the switch makes the entry follow (`setAutostart`).
+//
+// What the read can see is what Electron 45's `getLoginItemSettings` shows (`browser_win.cc`, `GetLoginItemSettingsHelper` and `GetLoginItemSettings`):
+// `launchItems` lists only the Run values whose program is the `path` asked about, so an entry under AIM's name for ANOTHER program (an older install, a
+// zip that was moved) is not listed, and the switch reads as off. It is not replaced at a start: there is no other read. Turning the switch on writes AIM's
+// entry by name and so replaces it. `args` of a listed item are Chromium's loose arguments only: `--hidden` is a switch to its parser and is never in `args`, so
+// the arguments are not compared here. Whether the entry is the one AIM writes is Electron's own test, `openAtLogin`: the Run value named by the application id
+// is exactly the command line Electron formats for `path` and `args`.
 import { isQuitRequest } from './quit-request.ts';
 
 /**
@@ -46,16 +53,25 @@ export interface LoginItemChange {
 export interface LaunchItem {
   name: string;
   path: string;
+  /** The loose arguments of the command line: a switch such as `--hidden` is not among them. */
   args: string[];
   scope: 'user' | 'machine';
   /** `false` when the user switched the entry off in Task Manager or the system's settings. */
   enabled: boolean;
 }
 
+/** What `app.getLoginItemSettings({ path, args })` answers, of what AIM reads. */
+export interface LoginItemSettings {
+  /** Electron's own test: the Run value named by the application id is exactly the command line it formats for `path` and `args`. */
+  openAtLogin: boolean;
+  /** Only the Run values whose program is `path` (no quotes, no case), with Chromium's loose arguments. */
+  launchItems: readonly LaunchItem[];
+}
+
 /** Electron's two login-item calls, as `main.ts` binds them to `app`. */
 export interface LoginItems {
   set: (change: LoginItemChange) => void;
-  get: (options: { path: string; args: string[] }) => { launchItems: readonly LaunchItem[] };
+  get: (options: { path: string; args: string[] }) => LoginItemSettings;
 }
 
 export interface AutostartDeps {
@@ -64,21 +80,20 @@ export interface AutostartDeps {
   program: string;
 }
 
-/** What the system holds for AIM's start entry. `current`: an entry for this program with `--hidden`, enabled. `stale`: ours, but for another program or without `--hidden`. `disabled`: switched off by the user with the system's own means. `absent`: none. */
+/**
+ * What the system holds for AIM's start entry. `current`: Electron says the entry is the one AIM writes for this program (`openAtLogin`), enabled. `stale`: an entry of ours
+ * for this program (it is listed) that is not that one (other arguments, no `--hidden`, other quoting or case). `disabled`: ours for this program, switched off by the user
+ * with the system's own means. `absent`: none for this program (an entry under our name for another program is not listed, so it reads as this).
+ */
 export type EntryState = 'absent' | 'current' | 'stale' | 'disabled';
 
-/** A Windows path as the system compares it: no quotes, one kind of separator, no case. */
-const windowsPathKey = (file: string): string => file.replaceAll('"', '').replaceAll('/', '\\').toLowerCase();
-
-const sameArguments = (found: readonly string[]): boolean => found.length === 1 && found[0] === HIDDEN_ARGUMENT;
-
-/** The state of the entry, read from Electron's list of the user's start entries by AIM's own name. */
+/** The state of the entry: the list of Electron's `launchItems` says whether there is one of ours for this program and whether it is enabled, `openAtLogin` whether it is the one AIM writes. */
 function windowsState(login: LoginItems, program: string): EntryState {
-  const { launchItems } = login.get({ path: program, args: [HIDDEN_ARGUMENT] });
+  const { launchItems, openAtLogin } = login.get({ path: program, args: [HIDDEN_ARGUMENT] });
   const ours = launchItems.find((item) => item.name === ENTRY_NAME && item.scope === 'user');
   if (ours === undefined) return 'absent';
   if (!ours.enabled) return 'disabled';
-  return windowsPathKey(ours.path) === windowsPathKey(program) && sameArguments(ours.args) ? 'current' : 'stale';
+  return openAtLogin ? 'current' : 'stale';
 }
 
 /** Runs `read` and answers its result as a promise: what it throws is a rejection, as the calls of this module always were. */
@@ -92,8 +107,7 @@ export function readAutostart(deps: AutostartDeps): Promise<EntryState> {
 /**
  * Makes the start entry exist (on) with `--hidden`, for this program, enabled, or not exist (off). Throws when the system refuses. A call that
  * does nothing without throwing is a refusal too: `setLoginItemSettings` answers nothing, so the state is read back and must be `current` (on) or
- * `absent` (off). That judgement is the same whether the registry's list holds every entry or only those for this program (an entry for another
- * program is not asked about: off removes by name, on writes by name).
+ * `absent` (off). An entry under our name for another program is not asked about: off removes by name, on writes by name.
  */
 export function setAutostart(on: boolean, deps: AutostartDeps): Promise<void> {
   return settled(() => {
@@ -104,10 +118,11 @@ export function setAutostart(on: boolean, deps: AutostartDeps): Promise<void> {
 }
 
 /**
- * Makes the setting and the entry agree at a start, and answers what the switch really is. No entry: off. An entry for this program with
- * `--hidden`: on. An entry for another program (an older install, a zip that was moved) or without `--hidden`: replaced by one for this program,
- * on. An entry the user switched off with the system's own means: off, and the entry is left as the user made it. Throws when the state cannot
- * be read or the replacement cannot be made (nothing is changed then).
+ * Makes the setting and the entry agree at a start, and answers what the switch really is. No entry for this program: off (an entry under our
+ * name for another program, an older install or a zip that was moved, is not seen and is not touched; turning the switch on replaces it). The
+ * entry AIM writes, enabled: on, and nothing is written. An entry of ours for this program that is not that one (other arguments, no `--hidden`,
+ * other quoting or case): replaced once, and read back as the one AIM writes; on. An entry the user switched off with the system's own means: off,
+ * and the entry is left as the user made it. Throws when the state cannot be read or the replacement cannot be made or kept.
  */
 export async function syncAutostart(deps: AutostartDeps): Promise<boolean> {
   const state = await readAutostart(deps);
@@ -121,7 +136,7 @@ export interface AutostartControl {
   sync: () => Promise<boolean | undefined>;
   /** A change of the switch: makes the entry follow. Rejects when the system refuses, and when it says nothing and keeps nothing (read back). */
   apply: (on: boolean) => Promise<void>;
-  /** What the switch really is, read and changing nothing (an entry that is there, current or for another program, is on); `undefined` when nothing is read. */
+  /** What the switch really is, read and changing nothing (an entry of ours for this program that is enabled, whatever its arguments, is on); `undefined` when nothing is read. */
   read: () => Promise<boolean | undefined>;
 }
 

@@ -11,44 +11,37 @@ import {
   syncAutostart,
   unpackagedControl,
 } from './autostart.ts';
-import type { AutostartDeps, LaunchItem, LoginItemChange } from './autostart.ts';
+import type { AutostartDeps, LoginItemChange } from './autostart.ts';
 import { APP_USER_MODEL_ID } from './notify.ts';
+import { APPROVED_ON, createLoginRegistry } from '../test/login-registry.ts';
+import type { LoginRegistry } from '../test/login-registry.ts';
 
 const WIN_PROGRAM = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\AIM.exe`;
+const OLD_PROGRAM = String.raw`C:\Old\AIM\AIM.exe`;
+
+/** The command line the installer writes: the program in quotes, a space, `--hidden`. `setLoginItemSettings` writes the same text. */
+const lineOf = (program: string): string => `"${program}" --hidden`;
+/** `06` followed by eleven zero bytes: what the system's own settings write when the user switches an entry off there (a first byte that is not 0 or 2 reads as off). */
+const APPROVED_OFF_SETTINGS = Uint8Array.from([6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+/** `03` followed by eleven zero bytes: Task Manager's "Disabled". */
+const APPROVED_DISABLED = Uint8Array.from([3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
 /**
- * How the real `getLoginItemSettings({ path, args }).launchItems` lists the Run key is not stated by Electron's type file, so the fake has both readings:
- * `all` (reading A): every start entry of the user, whatever its path; `matching` (reading B): only the entries whose program is the queried `path`.
+ * Electron's two login-item calls over `test/login-registry.ts`: a registry of Run values (raw command lines), StartupApproved values (bytes) and the application id, which does what
+ * Electron 45.3.4's code does (it lists only the Run values for the program asked about, keeps the switches out of `args`, reads the approval's bytes as Electron does, and answers
+ * `openAtLogin` by its own exact comparison). `set` and `get` are spies.
  */
-type Reading = 'all' | 'matching';
-
-/** The program of a registry entry as Windows compares it: no quotes, one kind of separator, no case. */
-const programKey = (file: string): string => file.replaceAll('"', '').replaceAll('/', '\\').toLowerCase();
-const sameProgram = (a: string, b: string): boolean => programKey(a) === programKey(b);
-
-/** Electron's two login-item calls over a list of registry entries: setting one replaces the entry of that name, as the registry does. `silent` makes `set` do nothing, as a locked key may. */
-function fakeLogin(entries: LaunchItem[] = [], reading: Reading = 'all') {
-  const items = [...entries];
-  const state = { silent: false };
-  const set = vi.fn((change: LoginItemChange) => {
-    if (state.silent) return;
-    const at = items.findIndex((item) => item.name === change.name && item.scope === 'user');
-    if (at !== -1) items.splice(at, 1);
-    if (change.openAtLogin) items.push({ name: change.name, path: change.path, args: change.args, scope: 'user', enabled: change.enabled ?? true });
-  });
-  const get = vi.fn((options: { path: string; args: string[] }) => ({
-    launchItems: items.filter((item) => reading === 'all' || sameProgram(item.path, options.path)).map((item) => ({ ...item })),
-  }));
-  return { set, get, items, state };
+function depsOf(seed?: (registry: LoginRegistry) => void) {
+  const registry = createLoginRegistry({ appId: APP_USER_MODEL_ID });
+  seed?.(registry);
+  const set = vi.fn((change: LoginItemChange) => registry.set(change));
+  const get = vi.fn((options: { path: string; args: string[] }) => registry.get(options));
+  const deps: AutostartDeps = { login: { set, get }, program: WIN_PROGRAM };
+  return { deps, login: { set, get, registry } };
 }
 
-function depsOf(options: { entries?: LaunchItem[]; reading?: Reading } = {}) {
-  const login = fakeLogin(options.entries, options.reading);
-  const deps: AutostartDeps = { login: { set: login.set, get: login.get }, program: WIN_PROGRAM };
-  return { deps, login };
-}
-
-const winEntry = (change: Partial<LaunchItem> = {}): LaunchItem => ({ name: ENTRY_NAME, path: WIN_PROGRAM, args: [HIDDEN_ARGUMENT], scope: 'user', enabled: true, ...change });
+/** The registry as the installer leaves it for a ticked "Start when I sign in" over this program: the Run value and the approval `02` followed by eleven zero bytes. */
+const installed = (registry: LoginRegistry): void => registry.seedInstaller(WIN_PROGRAM);
 
 describe('the launch argument', () => {
   it('is exactly --hidden among the arguments, not the program\'s own name and not after --', () => {
@@ -68,36 +61,45 @@ describe('the launch argument', () => {
 });
 
 describe('Windows: the per-user start entry through Electron', () => {
-  it('on: one call with the program\'s own path, --hidden, the constant name and the entry enabled', async () => {
+  it('on: one call with the program\'s own path, --hidden, the constant name and the entry enabled; the Run value is the program in quotes and --hidden, and no approval is left', async () => {
     const { deps, login } = depsOf();
     await setAutostart(true, deps);
     expect(login.set).toHaveBeenCalledExactlyOnceWith({ openAtLogin: true, path: WIN_PROGRAM, args: ['--hidden'], name: 'io.github.hotdog-studio.aim', enabled: true });
     expect(ENTRY_NAME).toBe('io.github.hotdog-studio.aim');
+    expect(login.registry.user.runValue(ENTRY_NAME)).toBe(lineOf(WIN_PROGRAM));
+    expect(login.registry.user.approval(ENTRY_NAME)).toBeUndefined();
   });
 
-  it('off: one call that removes the entry of that name', async () => {
-    const { deps, login } = depsOf({ entries: [winEntry()] });
+  it('off: one call that removes both values of that name', async () => {
+    const { deps, login } = depsOf(installed);
     await setAutostart(false, deps);
     expect(login.set).toHaveBeenCalledExactlyOnceWith({ openAtLogin: false, path: WIN_PROGRAM, args: ['--hidden'], name: 'io.github.hotdog-studio.aim' });
-    expect(login.items).toEqual([]);
+    expect(login.registry.user.runValue(ENTRY_NAME)).toBeUndefined();
+    expect(login.registry.user.approval(ENTRY_NAME)).toBeUndefined();
   });
 
   it('off with no entry is not an error', async () => {
     const { deps, login } = depsOf();
     await expect(setAutostart(false, deps)).resolves.toBeUndefined();
-    expect(login.items).toEqual([]);
+    expect(login.registry.user.runValue(ENTRY_NAME)).toBeUndefined();
   });
 
-  it('on over an entry for an older install replaces it: one entry, for this program', async () => {
-    const { deps, login } = depsOf({ entries: [winEntry({ path: String.raw`C:\Old\AIM\AIM.exe` })] });
+  it('on over an entry for an older install replaces it by name: one value, for this program', async () => {
+    const { deps, login } = depsOf((registry) => registry.seedInstaller(OLD_PROGRAM));
     await setAutostart(true, deps);
-    expect(login.items).toEqual([winEntry()]);
+    expect(login.registry.user.runValue(ENTRY_NAME)).toBe(lineOf(WIN_PROGRAM));
+    expect([...login.registry.user.run.values()]).toHaveLength(1);
+    await expect(readAutostart(deps)).resolves.toBe('current');
   });
 
   it('on turns an entry the user had switched off in Task Manager on again', async () => {
-    const { deps, login } = depsOf({ entries: [winEntry({ enabled: false })] });
+    const { deps, login } = depsOf((registry) => {
+      installed(registry);
+      registry.user.writeApproval(ENTRY_NAME, APPROVED_DISABLED);
+    });
     await setAutostart(true, deps);
-    expect(login.items).toEqual([winEntry({ enabled: true })]);
+    expect(login.registry.user.approval(ENTRY_NAME)).toBeUndefined();
+    await expect(readAutostart(deps)).resolves.toBe('current');
   });
 
   it('a refusal of the system reaches the caller', async () => {
@@ -116,38 +118,60 @@ describe('the entry\'s name', () => {
   });
 });
 
-describe.each<Reading>(['all', 'matching'])('Windows: the state is read back after a change (reading %s of the registry)', (reading) => {
-  const ours = (): LaunchItem[] => [winEntry()];
+describe('Windows: the entry the installer writes is the one AIM reads as its own (the defect of 1.19.20)', () => {
+  /** The registry exactly as the installer leaves it (`installer.nsh`, "Start when I sign in" ticked): `"<program>" --hidden` and the approval `02` followed by eleven zero bytes. */
+  it('reads as on, calls `set` never and leaves the approval\'s bytes as they were', async () => {
+    const { deps, login } = depsOf(installed);
+    expect(login.registry.user.runValue(ENTRY_NAME)).toBe(lineOf(WIN_PROGRAM));
+    await expect(syncAutostart(deps)).resolves.toBe(true);
+    await expect(autostartControl(deps).sync()).resolves.toBe(true);
+    expect(login.set).not.toHaveBeenCalled();
+    await expect(readAutostart(deps)).resolves.toBe('current');
+    expect(login.registry.user.approval(ENTRY_NAME)).toEqual(APPROVED_ON);
+    expect(login.registry.user.runValue(ENTRY_NAME)).toBe(lineOf(WIN_PROGRAM));
+  });
 
+  it('is listed by Electron with no arguments: --hidden is a switch to Chromium\'s parser, so the arguments are not what says an entry is current', () => {
+    const { login } = depsOf(installed);
+    const answer = login.get({ path: WIN_PROGRAM, args: ['--hidden'] });
+    expect(answer.launchItems).toEqual([{ name: ENTRY_NAME, path: WIN_PROGRAM, args: [], scope: 'user', enabled: true }]);
+    expect(answer.openAtLogin).toBe(true);
+  });
+});
+
+describe('Windows: the state is read back after a change', () => {
   it('on that the system silently does not write is a refusal, and nothing is claimed', async () => {
-    const { deps, login } = depsOf({ reading });
-    login.state.silent = true;
+    const { deps, login } = depsOf();
+    login.registry.silent = true;
     await expect(setAutostart(true, deps)).rejects.toThrow(/did not keep the start entry/);
     expect(login.set).toHaveBeenCalledTimes(1);
-    expect(login.items).toEqual([]);
+    expect(login.registry.user.runValue(ENTRY_NAME)).toBeUndefined();
   });
 
   it('off that the system silently does not remove is a refusal', async () => {
-    const { deps, login } = depsOf({ reading, entries: ours() });
-    login.state.silent = true;
+    const { deps, login } = depsOf(installed);
+    login.registry.silent = true;
     await expect(setAutostart(false, deps)).rejects.toThrow(/did not keep the start entry/);
-    expect(login.items).toEqual(ours());
+    expect(login.registry.user.runValue(ENTRY_NAME)).toBe(lineOf(WIN_PROGRAM));
   });
 
   it('on over a switched-off entry that stays switched off is a refusal', async () => {
-    const { deps, login } = depsOf({ reading, entries: [winEntry({ enabled: false })] });
-    login.state.silent = true;
+    const { deps, login } = depsOf((registry) => {
+      installed(registry);
+      registry.user.writeApproval(ENTRY_NAME, APPROVED_DISABLED);
+    });
+    login.registry.silent = true;
     await expect(setAutostart(true, deps)).rejects.toThrow(/did not keep the start entry/);
   });
 
   it('the control\'s apply refuses the same way', async () => {
-    const { deps, login } = depsOf({ reading });
-    login.state.silent = true;
+    const { deps, login } = depsOf();
+    login.registry.silent = true;
     await expect(autostartControl(deps).apply(true)).rejects.toThrow(/did not keep/);
   });
 
   it('a change that worked reads back as it was asked, on and off', async () => {
-    const { deps } = depsOf({ reading });
+    const { deps } = depsOf();
     await expect(setAutostart(true, deps)).resolves.toBeUndefined();
     await expect(readAutostart(deps)).resolves.toBe('current');
     await expect(setAutostart(false, deps)).resolves.toBeUndefined();
@@ -155,71 +179,67 @@ describe.each<Reading>(['all', 'matching'])('Windows: the state is read back aft
   });
 
   it.each([
-    ['an entry for this program with --hidden', () => [winEntry()], 'current', true],
-    ['an entry for this program without --hidden', () => [winEntry({ args: [] })], 'stale', true],
-    ['an entry switched off in Task Manager', () => [winEntry({ enabled: false })], 'disabled', false],
-    ['no entry', () => [], 'absent', false],
-  ] as const)('the rows both readings agree on: %s', async (_name, entries, state, real) => {
-    const { deps, login } = depsOf({ reading, entries: entries() });
+    ['the entry the installer writes', (registry: LoginRegistry) => installed(registry), 'current', true],
+    ['the entry the installer writes, with an approval of all zero bytes (also enabled)', (registry: LoginRegistry) => {
+      installed(registry);
+      registry.user.writeApproval(ENTRY_NAME, new Uint8Array(12));
+    }, 'current', true],
+    ['an entry of this program with no approval value', (registry: LoginRegistry) => registry.user.writeRun(ENTRY_NAME, lineOf(WIN_PROGRAM)), 'current', true],
+    ['an entry for this program without --hidden', (registry: LoginRegistry) => registry.user.writeRun(ENTRY_NAME, `"${WIN_PROGRAM}"`), 'stale', true],
+    ['an entry for this program with other arguments', (registry: LoginRegistry) => registry.user.writeRun(ENTRY_NAME, `"${WIN_PROGRAM}" --hidden --extra`), 'stale', true],
+    ['an entry for this program in other case (listed, and not the text Electron formats)', (registry: LoginRegistry) => registry.user.writeRun(ENTRY_NAME, lineOf(WIN_PROGRAM.toUpperCase())), 'stale', true],
+    ['an entry for this program with --hidden before a quoted argument', (registry: LoginRegistry) => registry.user.writeRun(ENTRY_NAME, `"${WIN_PROGRAM}" "--hidden"`), 'stale', true],
+    ['an entry switched off in Task Manager (03)', (registry: LoginRegistry) => {
+      installed(registry);
+      registry.user.writeApproval(ENTRY_NAME, APPROVED_DISABLED);
+    }, 'disabled', false],
+    ['an entry switched off in the system\'s settings (06)', (registry: LoginRegistry) => {
+      installed(registry);
+      registry.user.writeApproval(ENTRY_NAME, APPROVED_OFF_SETTINGS);
+    }, 'disabled', false],
+    ['no entry', () => undefined, 'absent', false],
+  ] as const)('the rows: %s', async (_name, seed, state, real) => {
+    const { deps, login } = depsOf(seed);
     await expect(readAutostart(deps)).resolves.toBe(state);
     await expect(autostartControl(deps).read()).resolves.toBe(real);
     expect(login.set).not.toHaveBeenCalled();
   });
 });
 
-describe('Windows: the two readings of the registry, and the rows where they differ', () => {
-  const OLD = String.raw`C:\Old\AIM\AIM.exe`;
-
-  it('reading A (every start entry is listed): an entry of ours for another program is seen, and replaced at a start', async () => {
-    const { deps, login } = depsOf({ reading: 'all', entries: [winEntry({ path: OLD })] });
-    await expect(readAutostart(deps)).resolves.toBe('stale');
-    await expect(syncAutostart(deps)).resolves.toBe(true);
-    expect(login.items).toEqual([winEntry()]);
-  });
-
-  it('reading A: one switched off for another program is read as off, and left alone', async () => {
-    const entry = winEntry({ path: OLD, enabled: false });
-    const { deps, login } = depsOf({ reading: 'all', entries: [entry] });
-    await expect(syncAutostart(deps)).resolves.toBe(false);
-    expect(login.set).not.toHaveBeenCalled();
-    expect(login.items).toEqual([entry]);
-  });
+describe('Windows: an entry under AIM\'s name for another program (an older install, a zip that was moved)', () => {
+  const other = (registry: LoginRegistry): void => registry.seedInstaller(OLD_PROGRAM);
+  const otherOff = (registry: LoginRegistry): void => {
+    other(registry);
+    registry.user.writeApproval(ENTRY_NAME, APPROVED_DISABLED);
+  };
 
   it.each([
-    ['one for another program', winEntry({ path: OLD })],
-    ['one for another program that the user switched off', winEntry({ path: OLD, enabled: false })],
-  ])('reading B (only entries for the queried program are listed): %s cannot be seen, so the switch reads off and NOTHING is written or deleted at a start', async (_name, entry) => {
-    const { deps, login } = depsOf({ reading: 'matching', entries: [entry] });
+    ['one that is on', other],
+    ['one the user switched off', otherOff],
+  ])('%s is not listed by Electron, so the switch reads as off and NOTHING is written or deleted at a start', async (_name, seed) => {
+    const { deps, login } = depsOf(seed);
+    const before = [login.registry.user.runValue(ENTRY_NAME), login.registry.user.approval(ENTRY_NAME)];
     await expect(readAutostart(deps)).resolves.toBe('absent');
     await expect(syncAutostart(deps)).resolves.toBe(false);
     await expect(autostartControl(deps).sync()).resolves.toBe(false);
+    await expect(autostartControl(deps).read()).resolves.toBe(false);
     expect(login.set).not.toHaveBeenCalled();
-    expect(login.items).toEqual([entry]);
+    expect([login.registry.user.runValue(ENTRY_NAME), login.registry.user.approval(ENTRY_NAME)]).toEqual(before);
   });
 
-  it('reading B: turning the switch on writes the entry by name, which replaces the unseen one, and the read-back sees it', async () => {
-    const { deps, login } = depsOf({ reading: 'matching', entries: [winEntry({ path: OLD })] });
+  it('turning the switch on writes the entry by name, which replaces it, and the read-back sees it', async () => {
+    const { deps, login } = depsOf(other);
     await setAutostart(true, deps);
-    expect(login.items).toEqual([winEntry()]);
+    expect(login.registry.user.runValue(ENTRY_NAME)).toBe(lineOf(WIN_PROGRAM));
+    expect(login.registry.user.approval(ENTRY_NAME)).toBeUndefined();
     await expect(readAutostart(deps)).resolves.toBe('current');
   });
 
-  it('reading B: turning it off removes the entry by name whether or not it was seen', async () => {
-    const { deps, login } = depsOf({ reading: 'matching', entries: [winEntry({ path: OLD })] });
+  it('turning it off removes it by name whether or not it was seen', async () => {
+    const { deps, login } = depsOf(other);
     await expect(setAutostart(false, deps)).resolves.toBeUndefined();
-    expect(login.items).toEqual([]);
-  });
-});
-
-describe('what the switch really is, read without changing anything', () => {
-  it('is on for an entry that is there, current or for another program, and off for none or one switched off', async () => {
-    const stale = depsOf({ entries: [winEntry({ path: String.raw`C:\Old\AIM\AIM.exe` })] });
-    await expect(autostartControl(stale.deps).read()).resolves.toBe(true);
-    expect(stale.login.set).not.toHaveBeenCalled();
-    const none = depsOf();
-    await expect(autostartControl(none.deps).read()).resolves.toBe(false);
-    const off = depsOf({ entries: [winEntry({ enabled: false })] });
-    await expect(autostartControl(off.deps).read()).resolves.toBe(false);
+    expect(login.registry.user.runValue(ENTRY_NAME)).toBeUndefined();
+    expect(login.registry.user.approval(ENTRY_NAME)).toBeUndefined();
   });
 });
 
@@ -229,7 +249,7 @@ describe('the choice between the real entry and an unpackaged run', () => {
     const { deps, login } = depsOf();
     const control = autostartFor({ packaged: true, deps, say });
     await control.apply(true);
-    expect(login.items).toEqual([winEntry()]);
+    expect(login.registry.user.runValue(ENTRY_NAME)).toBe(lineOf(WIN_PROGRAM));
     await expect(control.sync()).resolves.toBe(true);
     expect(say).not.toHaveBeenCalled();
   });
@@ -247,103 +267,110 @@ describe('the choice between the real entry and an unpackaged run', () => {
 });
 
 describe('the real state wins at each start', () => {
-  /** The system as `state` describes it. */
-  function system(state: 'absent' | 'current' | 'other-path' | 'no-hidden' | 'switched-off' | 'switched-off-other-path') {
-    const entries: Record<typeof state, LaunchItem[]> = {
-      absent: [],
-      current: [winEntry()],
-      'other-path': [winEntry({ path: String.raw`C:\Old\AIM\AIM.exe` })],
-      'no-hidden': [winEntry({ args: [] })],
-      'switched-off': [winEntry({ enabled: false })],
-      'switched-off-other-path': [winEntry({ enabled: false, path: String.raw`C:\Old\AIM\AIM.exe` })],
-    };
-    return depsOf({ entries: entries[state] });
-  }
-  /** Whether anything was changed in the system. */
-  const touched = (s: ReturnType<typeof system>): boolean => s.login.set.mock.calls.length > 0;
-
   it('no entry of ours reads as off', async () => {
-    const s = system('absent');
-    await expect(readAutostart(s.deps)).resolves.toBe('absent');
-    await expect(syncAutostart(s.deps)).resolves.toBe(false);
-    expect(touched(s)).toBe(false);
+    const { deps, login } = depsOf();
+    await expect(readAutostart(deps)).resolves.toBe('absent');
+    await expect(syncAutostart(deps)).resolves.toBe(false);
+    expect(login.set).not.toHaveBeenCalled();
   });
 
-  it('an entry for this program with --hidden, enabled, reads as on and is left alone', async () => {
-    const s = system('current');
-    await expect(readAutostart(s.deps)).resolves.toBe('current');
-    await expect(syncAutostart(s.deps)).resolves.toBe(true);
-    expect(touched(s)).toBe(false);
+  it.each([
+    ['without --hidden', (registry: LoginRegistry) => registry.user.writeRun(ENTRY_NAME, `"${WIN_PROGRAM}"`)],
+    ['with other arguments', (registry: LoginRegistry) => registry.user.writeRun(ENTRY_NAME, `"${WIN_PROGRAM}" --hidden --extra`)],
+    ['in other case', (registry: LoginRegistry) => registry.user.writeRun(ENTRY_NAME, lineOf(WIN_PROGRAM.toLowerCase()))],
+  ])('an entry for this program that is not the one AIM writes (%s) is replaced once, reads as on, and is the one AIM writes after', async (_name, seed) => {
+    const { deps, login } = depsOf((registry) => {
+      installed(registry);
+      seed(registry);
+    });
+    await expect(readAutostart(deps)).resolves.toBe('stale');
+    await expect(syncAutostart(deps)).resolves.toBe(true);
+    expect(login.set).toHaveBeenCalledExactlyOnceWith({ openAtLogin: true, path: WIN_PROGRAM, args: ['--hidden'], name: ENTRY_NAME, enabled: true });
+    await expect(readAutostart(deps)).resolves.toBe('current');
+    expect(login.registry.user.runValue(ENTRY_NAME)).toBe(lineOf(WIN_PROGRAM));
+    expect(login.registry.user.approval(ENTRY_NAME)).toBeUndefined();
+    login.set.mockClear();
+    await expect(syncAutostart(deps)).resolves.toBe(true);
+    expect(login.set).not.toHaveBeenCalled();
   });
 
-  it.each(['other-path', 'no-hidden'] as const)('an entry that is for another program or lacks --hidden (%s) is replaced by one for this program, and reads as on', async (state) => {
-    const s = system(state);
-    await expect(readAutostart(s.deps)).resolves.toBe('stale');
-    await expect(syncAutostart(s.deps)).resolves.toBe(true);
-    await expect(readAutostart(s.deps)).resolves.toBe('current');
-    expect(s.login.items).toEqual([winEntry()]);
-  });
-
-  it.each(['switched-off', 'switched-off-other-path'] as const)('an entry the user switched off with the system\'s own means (%s) reads as off, and is left as the user made it', async (state) => {
-    const s = system(state);
-    const before = JSON.stringify(s.login.items);
-    await expect(readAutostart(s.deps)).resolves.toBe('disabled');
-    await expect(syncAutostart(s.deps)).resolves.toBe(false);
-    expect(touched(s)).toBe(false);
-    expect(JSON.stringify(s.login.items)).toBe(before);
+  it('an entry the user switched off with the system\'s own means reads as off, and is left as the user made it', async () => {
+    for (const bytes of [APPROVED_DISABLED, APPROVED_OFF_SETTINGS]) {
+      const { deps, login } = depsOf((registry) => {
+        installed(registry);
+        registry.user.writeApproval(ENTRY_NAME, bytes);
+      });
+      await expect(readAutostart(deps)).resolves.toBe('disabled');
+      await expect(syncAutostart(deps)).resolves.toBe(false);
+      expect(login.set).not.toHaveBeenCalled();
+      expect(login.registry.user.approval(ENTRY_NAME)).toEqual(bytes);
+      expect(login.registry.user.runValue(ENTRY_NAME)).toBe(lineOf(WIN_PROGRAM));
+    }
   });
 
   it('turning the switch on afterwards enables the entry again', async () => {
-    const s = system('switched-off');
-    await setAutostart(true, s.deps);
-    await expect(readAutostart(s.deps)).resolves.toBe('current');
+    const { deps } = depsOf((registry) => {
+      installed(registry);
+      registry.user.writeApproval(ENTRY_NAME, APPROVED_DISABLED);
+    });
+    await setAutostart(true, deps);
+    await expect(readAutostart(deps)).resolves.toBe('current');
   });
 
   it('a state that cannot be read changes nothing and the failure reaches the caller', async () => {
-    const s = system('other-path');
-    s.login.get.mockImplementation(() => {
+    const { deps, login } = depsOf((registry) => registry.user.writeRun(ENTRY_NAME, `"${WIN_PROGRAM}"`));
+    login.get.mockImplementation(() => {
       throw new Error('the registry cannot be read');
     });
-    await expect(syncAutostart(s.deps)).rejects.toThrow(/cannot be read/);
-    expect(touched(s)).toBe(false);
+    await expect(syncAutostart(deps)).rejects.toThrow(/cannot be read/);
+    expect(login.set).not.toHaveBeenCalled();
   });
 
   it('a replacement the system refuses reaches the caller', async () => {
-    const s = system('other-path');
-    s.login.set.mockImplementation(() => {
+    const { deps, login } = depsOf((registry) => registry.user.writeRun(ENTRY_NAME, `"${WIN_PROGRAM}"`));
+    login.set.mockImplementation(() => {
       throw new Error('the registry refused');
     });
-    await expect(syncAutostart(s.deps)).rejects.toThrow(/refused/);
+    await expect(syncAutostart(deps)).rejects.toThrow(/refused/);
+  });
+
+  it('a replacement the system silently does not keep reaches the caller: it is not read back as the one AIM writes', async () => {
+    const { deps, login } = depsOf((registry) => registry.user.writeRun(ENTRY_NAME, `"${WIN_PROGRAM}"`));
+    login.registry.silent = true;
+    await expect(syncAutostart(deps)).rejects.toThrow(/did not keep the start entry: it reads stale/);
   });
 
   it('reads the entry by the system\'s own call, never by a registry of the test\'s own making', async () => {
-    const s = system('current');
-    await readAutostart(s.deps);
-    expect(s.login.get).toHaveBeenCalledExactlyOnceWith({ path: WIN_PROGRAM, args: ['--hidden'] });
+    const { deps, login } = depsOf(installed);
+    await readAutostart(deps);
+    expect(login.get).toHaveBeenCalledExactlyOnceWith({ path: WIN_PROGRAM, args: ['--hidden'] });
   });
 
   it('the control is the same two calls over the real entry', async () => {
-    const s = system('other-path');
-    const control = autostartControl(s.deps);
+    const { deps } = depsOf((registry) => registry.user.writeRun(ENTRY_NAME, `"${WIN_PROGRAM}"`));
+    const control = autostartControl(deps);
     await expect(control.sync()).resolves.toBe(true);
     await control.apply(false);
-    await expect(readAutostart(s.deps)).resolves.toBe('absent');
+    await expect(readAutostart(deps)).resolves.toBe('absent');
   });
 });
 
 describe('Windows reads only its own entry', () => {
-  it('ignores an entry of another name, another program\'s entry and one of the machine scope', async () => {
-    const { deps } = depsOf({ entries: [winEntry({ name: 'Other' }), winEntry({ scope: 'machine' })] });
+  it('ignores a value of another name for this program, and one of the machine scope', async () => {
+    const { deps } = depsOf((registry) => {
+      registry.user.writeRun('Other', lineOf(WIN_PROGRAM));
+      registry.machine.writeRun(ENTRY_NAME, lineOf(WIN_PROGRAM));
+    });
     await expect(readAutostart(deps)).resolves.toBe('absent');
   });
 
-  it('compares the program as Windows does: no case, either slash, quotes ignored', async () => {
-    const { deps } = depsOf({ entries: [winEntry({ path: `"${WIN_PROGRAM.toUpperCase().replaceAll('\\', '/')}"` })] });
-    await expect(readAutostart(deps)).resolves.toBe('current');
+  it('lists a value for this program in other case (Electron compares the program without case) and the state is stale: its text is not the one Electron formats', async () => {
+    const { deps } = depsOf((registry) => registry.user.writeRun(ENTRY_NAME, `"${WIN_PROGRAM.toUpperCase()}" --hidden`));
+    await expect(readAutostart(deps)).resolves.toBe('stale');
   });
 
   it('an entry with more arguments than --hidden is not the one AIM wrote', async () => {
-    const { deps } = depsOf({ entries: [winEntry({ args: ['--hidden', '--extra'] })] });
+    const { deps } = depsOf((registry) => registry.user.writeRun(ENTRY_NAME, `"${WIN_PROGRAM}" --hidden extra`));
     await expect(readAutostart(deps)).resolves.toBe('stale');
   });
 });
@@ -358,5 +385,75 @@ describe('an unpackaged run', () => {
     await expect(control.apply(false)).resolves.toBeUndefined();
     expect(say).toHaveBeenCalledExactlyOnceWith(UNPACKAGED_NOTE);
     expect(UNPACKAGED_NOTE).toMatch(/unpackaged/);
+  });
+});
+
+describe('the test\'s fake of Electron\'s two calls does what the sources say', () => {
+  const listed = (line: string, path = WIN_PROGRAM) => {
+    const registry = createLoginRegistry({ appId: APP_USER_MODEL_ID });
+    registry.user.writeRun('x', line);
+    return registry.get({ path, args: [] }).launchItems;
+  };
+
+  it('keeps every switch out of args, in each of its three prefixes, and keeps the plain arguments', () => {
+    expect(listed(`"${WIN_PROGRAM}" --hidden`)[0]?.args).toEqual([]);
+    expect(listed(`"${WIN_PROGRAM}" -hidden /hidden --a=b`)[0]?.args).toEqual([]);
+    expect(listed(`"${WIN_PROGRAM}" --hidden arg1 "two words"`)[0]?.args).toEqual(['arg1', 'two words']);
+    expect(listed(`"${WIN_PROGRAM}" -- --hidden`)[0]?.args).toEqual(['--hidden']);
+  });
+
+  it('lists a value only when its program is the path asked about: quotes stripped, no case, slashes as they are', () => {
+    expect(listed(`"${WIN_PROGRAM.toLowerCase()}" --hidden`, `"${WIN_PROGRAM}"`)).toHaveLength(1);
+    expect(listed(`"${OLD_PROGRAM}" --hidden`)).toHaveLength(0);
+    expect(listed(`"${WIN_PROGRAM.replaceAll('\\', '/')}" --hidden`)).toHaveLength(0);
+    expect(listed(WIN_PROGRAM)).toHaveLength(0);
+  });
+
+  it('reads the approval\'s bytes as a C string of the first bytes: "" or "\\x02" is enabled, 03 and 06 are not, no value is', () => {
+    const enabledAfter = (bytes: Uint8Array | undefined) => {
+      const registry = createLoginRegistry({ appId: APP_USER_MODEL_ID });
+      registry.user.writeRun(ENTRY_NAME, lineOf(WIN_PROGRAM));
+      if (bytes !== undefined) registry.user.writeApproval(ENTRY_NAME, bytes);
+      return registry.get({ path: WIN_PROGRAM, args: ['--hidden'] }).launchItems[0]?.enabled;
+    };
+    expect(enabledAfter(undefined)).toBe(true);
+    expect(enabledAfter(new Uint8Array(12))).toBe(true);
+    expect(enabledAfter(APPROVED_ON)).toBe(true);
+    expect(enabledAfter(APPROVED_DISABLED)).toBe(false);
+    expect(enabledAfter(APPROVED_OFF_SETTINGS)).toBe(false);
+    expect(enabledAfter(Uint8Array.from([2, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))).toBe(false);
+  });
+
+  it('answers openAtLogin by the exact text under the application id: a value of another name never', () => {
+    const registry = createLoginRegistry({ appId: APP_USER_MODEL_ID });
+    registry.user.writeRun('Other', lineOf(WIN_PROGRAM));
+    expect(registry.get({ path: WIN_PROGRAM, args: ['--hidden'] }).openAtLogin).toBe(false);
+    registry.user.writeRun(APP_USER_MODEL_ID, lineOf(WIN_PROGRAM));
+    expect(registry.get({ path: WIN_PROGRAM, args: ['--hidden'] }).openAtLogin).toBe(true);
+    expect(registry.get({ path: WIN_PROGRAM, args: [] }).openAtLogin).toBe(false);
+    expect(registry.get({ path: WIN_PROGRAM, args: ['--hidden', 'x'] }).openAtLogin).toBe(false);
+  });
+
+  it('writes an argument with a space, a backslash or a quote as CommandLineToArgvW wants, and leaves a plain one', () => {
+    const registry = createLoginRegistry({ appId: APP_USER_MODEL_ID });
+    registry.set({ openAtLogin: true, path: WIN_PROGRAM, args: ['--hidden', 'a b', 'c\\', 'say "x"'], name: 'n' });
+    expect(registry.user.runValue('N')).toBe(`"${WIN_PROGRAM}" --hidden "a b" "c\\\\" "say \\"x\\""`);
+  });
+
+  it('enabled false writes 03 and eleven zero bytes, enabled true or absent deletes the approval, off deletes both', () => {
+    const registry = createLoginRegistry({ appId: APP_USER_MODEL_ID });
+    registry.set({ openAtLogin: true, path: WIN_PROGRAM, args: ['--hidden'], name: 'n', enabled: false });
+    expect(registry.user.approval('n')).toEqual(APPROVED_DISABLED);
+    registry.set({ openAtLogin: true, path: WIN_PROGRAM, args: ['--hidden'], name: 'n' });
+    expect(registry.user.approval('n')).toBeUndefined();
+    registry.user.writeApproval('n', APPROVED_ON);
+    registry.set({ openAtLogin: false, path: WIN_PROGRAM, args: ['--hidden'], name: 'n' });
+    expect([registry.user.runValue('n'), registry.user.approval('n')]).toEqual([undefined, undefined]);
+  });
+});
+
+describe('the argument constant', () => {
+  it('is --hidden', () => {
+    expect(HIDDEN_ARGUMENT).toBe('--hidden');
   });
 });
