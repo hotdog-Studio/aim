@@ -7,7 +7,7 @@ import path from 'node:path';
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { exitedWithCode } from './exit-words.ts';
-import { locateCommand, resolveTool, withRunSettings } from './tools.ts';
+import { leftOutWords, locateCommand, resolveTool, withRunSettings } from './tools.ts';
 import type { RunSettings } from './tools.ts';
 
 export interface RunResult {
@@ -807,7 +807,8 @@ class LineSplitter {
  * Runs a command with spawn (never a shell) and hands its output over line by line as it arrives,
  * for the tools that report progress while they work (ffmpeg's `-progress pipe:1`). Resolves once
  * the child exited 0 (any code with `allowNonZero`); rejects with a SysError on a non-zero exit,
- * an abort or a timeout, and with a plain "<cmd> not found" when no tool of that name is found (the tools folder, the folders that ship with AIM, then PATH).
+ * an abort or a timeout, and with a plain "<cmd> not found" when no tool of that name is found (the tools folder, the folders that ship with AIM, then PATH), or
+ * "<cmd> was left out when AIM was installed" when the installer's record names it.
  */
 async function realStream(cmd: string, args: string[], opts: StreamOptions = {}): Promise<StreamResult> {
   const base = `${cmd} ${args.join(' ')}`;
@@ -815,7 +816,7 @@ async function realStream(cmd: string, args: string[], opts: StreamOptions = {})
   const located = await locateCommand(cmd);
   if ('refused' in located) throw new SysError(cmd, args, null, '', located.refused, 'failed');
   // A name that is nowhere, and a path that is no executable file, are not started (and keep the plain "not found").
-  if (!('file' in located) || (located.file === cmd && !(await isFile(cmd)))) throw new Error(`${cmd} not found`);
+  if (!('file' in located) || (located.file === cmd && !(await isFile(cmd)))) throw new Error(leftOutWords(cmd) ?? `${cmd} not found`);
   // The signal may have aborted while the lookup ran; a listener added now would never hear it.
   if (opts.signal?.aborted) throw new SysError(cmd, args, null, '', `${base} aborted`, 'aborted');
   return new Promise((resolve, reject) => {

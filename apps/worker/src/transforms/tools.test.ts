@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setStreamRunner, SysError } from '../sys.ts';
+import { setToolResolver } from '../tools.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
@@ -56,6 +57,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  setToolResolver(null);
   vi.unstubAllEnvs();
   setStreamRunner(null);
   await ctx.cleanup();
@@ -265,6 +267,14 @@ describe('runTool', () => {
     } finally {
       await rm(empty, { recursive: true, force: true });
     }
+  });
+
+  it('says "<tool> was left out when AIM was installed" for a tool the installer left out (the real runner), the words every transform shows for its file', async () => {
+    setStreamRunner(null);
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['ffmpeg', 'align_image_stack']) });
+    await expect(runTool('ffmpeg', ['-i', 'a'], { ctx })).rejects.toThrow('ffmpeg was left out when AIM was installed');
+    await expect(runTool('align_image_stack', [], { ctx })).rejects.toThrow('align_image_stack was left out when AIM was installed (part of Hugin)');
+    await expect(runTool('dnglab', [], { ctx })).rejects.toThrow('dnglab not found');
   });
 
   describe('cancel', () => {

@@ -20,6 +20,7 @@ import type { ManagedRcd } from '../rclone/shared.ts';
 import { commandExists, SysError } from '../sys.ts';
 import { claimedCount, holdClaimsUntilJobEnds, releaseJobClaims } from './claims.ts';
 import { BUILTIN_EXPORTERS } from './index.ts';
+import { setToolResolver } from '../tools.ts';
 import { RcloneConfigSchema, RcloneExport, SIDECAR_COPY_TIMEOUT_MS, destFor, rcloneExporter, setCommandExists, setRcdProvider } from './rclone.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
@@ -51,6 +52,7 @@ function context(): TestExportContext {
 afterEach(async () => {
   setRcdProvider(null);
   setCommandExists(null);
+  setToolResolver(null);
   vi.useRealTimers();
   await Promise.all(contexts.splice(0).map((c) => c.cleanup()));
 });
@@ -1521,6 +1523,13 @@ describe('sidecars through a stand-in rcd (R477)', () => {
 });
 
 describe('validate through a stand-in rcd', () => {
+  it('says so, in the words of a left-out tool, when the installer left rclone out', async () => {
+    setCommandExists(async () => false);
+    installed();
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['rclone']) });
+    expect(await exporterFor().validate()).toEqual(['rclone was left out when AIM was installed']);
+  });
+
   it('says so when rclone is not installed', async () => {
     setCommandExists(async () => false);
     installed();
@@ -1634,6 +1643,8 @@ describe('test() through a stand-in rcd', () => {
     setCommandExists(async () => false);
     installed();
     expect(await exporterFor().test!()).toEqual({ ok: false, message: 'rclone is not installed' });
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['rclone']) });
+    expect(await exporterFor().test!()).toEqual({ ok: false, message: 'rclone was left out when AIM was installed' });
   });
 });
 

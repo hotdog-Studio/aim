@@ -11,7 +11,7 @@ import { messageOf } from '../errors.ts';
 import { underAllowedFolders } from '../fsdirs.ts';
 import { exitWordsAfter } from '../exit-words.ts';
 import { commandExists, run, stream, SysError } from '../sys.ts';
-import { resolveTool, shimRefusal } from '../tools.ts';
+import { leftOutWords, notInstalledWords, resolveTool, shimRefusal } from '../tools.ts';
 import { pathFor } from '../root-compare.ts';
 import { REMOTE_NAME } from './rclone.ts';
 
@@ -198,7 +198,12 @@ export function rcloneProgramOption(file: string): string | undefined {
 async function rcloneOptions(config: ResticConfig): Promise<string[]> {
   if (!usesRclone(config)) return [];
   const found = await resolveTool('rclone');
-  if (found === undefined) return [];
+  if (found === undefined) {
+    // A tool the installer left out is said so here, before restic is run: restic would only fail on its own program lookup.
+    const left = leftOutWords('rclone');
+    if (left !== undefined) throw new SysError('rclone', [], null, '', left, 'failed');
+    return [];
+  }
   if (!found.runnable) throw new SysError('rclone', [], null, '', shimRefusal(found), 'failed');
   if (found.via === 'path') return [];
   const option = rcloneProgramOption(found.path);
@@ -322,7 +327,7 @@ export function locationProblem(repository: string, env: NodeJS.ProcessEnv = pro
 }
 
 async function validateInstance(config: ResticConfig, open: Open, signal?: AbortSignal): Promise<string[]> {
-  if (!(await resticInstalled())) return [NOT_INSTALLED];
+  if (!(await resticInstalled())) return [notInstalledWords('restic')];
   const outside = locationProblem(config.repository);
   if (outside !== undefined) return [outside];
   const opened = await open(signal);
@@ -330,7 +335,7 @@ async function validateInstance(config: ResticConfig, open: Open, signal?: Abort
 }
 
 async function testInstance(config: ResticConfig): Promise<TestResult> {
-  if (!(await resticInstalled())) return { ok: false, message: NOT_INSTALLED };
+  if (!(await resticInstalled())) return { ok: false, message: notInstalledWords('restic') };
   const outside = locationProblem(config.repository);
   if (outside !== undefined) return { ok: false, message: outside };
   const opened = await openRepository(config);
@@ -578,7 +583,7 @@ async function backupAll(config: ResticConfig, files: MediaFile[], ctx: ExportCo
 async function* exportAll(config: ResticConfig, files: MediaFile[], ctx: ExportContext, open: Open): AsyncGenerator<FileResult> {
   if (files.length === 0 || ctx.cancelled()) return;
   let results: FileResult[];
-  if (!(await resticInstalled())) results = files.map((file) => ({ file, status: 'failed' as const, error: NOT_INSTALLED }));
+  if (!(await resticInstalled())) results = files.map((file) => ({ file, status: 'failed' as const, error: notInstalledWords('restic') }));
   else results = await backupAll(config, files, ctx, open);
   for (const result of results) {
     if (ctx.cancelled()) return;

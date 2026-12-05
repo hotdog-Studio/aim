@@ -795,6 +795,23 @@ describe('<SettingsPage>', () => {
         .and('not.contain.text', 'Not installed');
     });
 
+    it('says a tool the person left out at install was left out, in the Tools section and under the instance, and lists the type disabled in the Add picker', () => {
+      mountWithTools([
+        { name: 'ffmpeg', found: false, left_out: true, left_out_item: 'ffmpeg', neededBy: [need('core', 'thumbnails'), need('transform', 'video')] },
+        { name: 'ffprobe', found: false, left_out: true, left_out_item: 'ffmpeg', neededBy: [need('transform', 'video')] },
+      ]);
+      cy.get('section#tools li:contains("ffprobe")')
+        .should('contain.text', "Left out when AIM was installed — needed by video. To add it, run AIM's installer again and tick ffmpeg.")
+        .and('not.contain.text', 'Not installed');
+      cy.get('section#tools').should('contain.text', "A tool that was left out when AIM was installed comes back by running AIM's installer again; a copy of your own in the tools folder works too.");
+      cy.get('section#tools li:contains("ffprobe") span').last().should('have.class', 'text-zinc-600');
+      cy.get(section('Pipeline'))
+        .find('li[aria-label="Proxy"]')
+        .should('contain.text', "Needs ffmpeg, which was left out when AIM was installed. To add it, run AIM's installer again and tick it.")
+        .and('not.contain.text', 'is not installed');
+      cy.get(section('Pipeline')).find('select[aria-label="Transform type"] option:disabled').should('contain.text', 'left out when AIM was installed');
+    });
+
     it('says the worker has not reported when it sent no tools', () => {
       mountWithTools([]);
       cy.get('section#tools').should('contain.text', 'The worker has not reported its tools yet.');

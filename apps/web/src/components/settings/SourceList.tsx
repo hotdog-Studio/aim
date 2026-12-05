@@ -57,7 +57,7 @@ export function SourceList({ sources, plugins, pluginErrors = [], errors, widget
         </ul>
       )}
       {!sources.some((s) => s.enabled) && <p className={WARNING}>No source is enabled: AIM will detect nothing.</p>}
-      <AddInstance kind="source" plugins={plugins} onAdd={(p) => onChange([...sources, newSource(p)])} />
+      <AddInstance kind="source" plugins={plugins} tools={tools} onAdd={(p) => onChange([...sources, newSource(p)])} />
     </div>
   );
 }

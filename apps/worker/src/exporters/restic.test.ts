@@ -63,6 +63,7 @@ afterEach(async () => {
   setRunner(null);
   setStreamRunner(null);
   setCommandExists(null);
+  setToolResolver(null);
   vi.unstubAllEnvs();
   await Promise.all(contexts.splice(0).map((c) => c.cleanup()));
   await rm(dir, { recursive: true, force: true });
@@ -463,6 +464,15 @@ describe('restic backup', () => {
     expect(statuses(await exportFiles(configOf()))).toEqual(['done', 'done', 'done']);
   });
 
+  it('says restic was left out when AIM was installed, in the same place, when the installer left it out', async () => {
+    setCommandExists(async () => false);
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['restic']) });
+    const calls = scriptBackup({});
+    const results = await exportFiles(configOf());
+    expect(results.every((r) => r.status === 'failed' && r.error === 'restic was left out when AIM was installed')).toBe(true);
+    expect(calls).toHaveLength(0);
+  });
+
   it('says restic is not installed, without running it', async () => {
     setCommandExists(async () => false);
     const calls = scriptBackup({});
@@ -854,6 +864,16 @@ describe('the rclone that restic starts is the one AIM resolved (Task 186, desig
     expect(calls).toEqual([]);
   });
 
+  it('says rclone was left out when AIM was installed for an rclone: repository, before restic is run, and starts restic as before for another repository', async () => {
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['rclone']) });
+    const calls = scriptRuns([]);
+    expect(await resticExporter.create('t', configOf({ repository: 'rclone:nas:photos' })).validate()).toEqual(['Could not open the repository: rclone was left out when AIM was installed']);
+    expect(calls).toEqual([]);
+    const local = scriptRuns([{ code: 0 }]);
+    expect(await resticExporter.create('t', configOf({ repository: 's3:host/bucket' })).validate()).toEqual([]);
+    expect(local[0]!.args).toEqual(['cat', 'config']);
+  });
+
   it('refuses a tools-folder rclone whose path cannot be quoted for restic, saying so, before restic is run', async () => {
     resolveWith({ ...inTools, path: '/data/it\'s "x"/rclone' });
     const calls = scriptRuns([]);
@@ -932,6 +952,15 @@ describe('restic validate() and test()', () => {
     expect(await resticExporter.create('t', configOf()).validate()).toEqual(['Could not open the repository: timed out after 30 s']);
     scriptRuns([new Error('spawn restic ENOENT')]);
     expect(await resticExporter.create('t', configOf()).validate()).toEqual(['Could not open the repository: spawn restic ENOENT']);
+  });
+
+  it('says restic was left out when AIM was installed, at validate and test, when the installer left it out', async () => {
+    setCommandExists(async () => false);
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['restic']) });
+    const calls = scriptRuns([]);
+    expect(await resticExporter.create('t', configOf()).validate()).toEqual(['restic was left out when AIM was installed']);
+    expect(await resticExporter.create('t', configOf()).test!()).toEqual({ ok: false, message: 'restic was left out when AIM was installed' });
+    expect(calls).toHaveLength(0);
   });
 
   it('says restic is not installed, without running it', async () => {

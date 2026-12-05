@@ -223,7 +223,7 @@ export function PipelineList({
       <div className="space-y-2">
         <h3 className="font-semibold">Transforms</h3>
         <InstanceList list="transforms" items={transforms} onChange={setTransforms} {...shared} />
-        <AddInstance kind="transformer" plugins={plugins} onAdd={(p) => setTransforms([...transforms, newTransform(p, transforms)])} />
+        <AddInstance kind="transformer" plugins={plugins} tools={tools} onAdd={(p) => setTransforms([...transforms, newTransform(p, transforms)])} />
       </div>
       <div className="space-y-2">
         <h3 className="font-semibold">Exporters</h3>
@@ -231,7 +231,7 @@ export function PipelineList({
         {!exporters.some((e) => e.enabled) && (
           <p className={WARNING}>No exporter is enabled: auto-import waits until one is.</p>
         )}
-        <AddInstance kind="exporter" plugins={plugins} onAdd={(p) => setExporters([...exporters, newExporter(p, exporters)])} />
+        <AddInstance kind="exporter" plugins={plugins} tools={tools} onAdd={(p) => setExporters([...exporters, newExporter(p, exporters)])} />
       </div>
     </div>
   );

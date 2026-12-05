@@ -9,7 +9,7 @@ import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { exitedWithCode } from '../exit-words.ts';
 import { endTree as endProcessTree, SysError } from '../sys.ts';
-import { resolveTool as resolveRclone, shimRefusal, withRunSettings } from '../tools.ts';
+import { leftOutWords, resolveTool as resolveRclone, shimRefusal, withRunSettings } from '../tools.ts';
 
 /** How AIM starts and reaches `rclone rcd`. */
 export interface RcdOptions {
@@ -621,7 +621,8 @@ export class Rcd {
     if (this.stops !== stops) throw new Error('rclone rcd was stopped before it started');
     // A .cmd shim is never started (design 5.4), and a name that is nowhere is not handed to the system by its bare name (on Windows
     // that would search the working directory): it fails as a spawn of a missing program did.
-    if (found === undefined) throw new SysError(RCLONE, args, null, '', `rclone rcd could not start: spawn ${RCLONE} ENOENT`);
+    // A program the installer left out is said so, not as a missing program.
+    if (found === undefined) throw new SysError(RCLONE, args, null, '', leftOutWords(RCLONE) ?? `rclone rcd could not start: spawn ${RCLONE} ENOENT`);
     if (!found.runnable) throw new SysError(RCLONE, args, null, '', shimRefusal(found), 'failed');
     this.lastAddr = addr;
     // New credentials for every child, the second try on a fresh address and a restart after a death included.

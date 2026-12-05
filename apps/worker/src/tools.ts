@@ -291,13 +291,20 @@ export interface ToolResolverOptions {
   bundledDir?: () => string | undefined;
   /** Test seam: the clock the cache ages by (default `Date.now`). */
   now?: () => number;
+  /** Where an unknown word of the left-out record is said (once per word per process). Default `console.warn`. */
+  log?: (line: string) => void;
 }
 
 export interface ToolResolver {
   readonly platform: Platform;
   resolve(name: string): Promise<ResolvedTool | undefined>;
-  /** Drops every remembered answer. */
+  /** Drops every remembered answer (the record of the tools left out at install too). */
   forget(): void;
+  /**
+   * The programs the installer left out (`left-out-at-install.txt` in the bundled folder, `readLeftOut`): never looked up in the bundled folder.
+   * Read with the lookup, kept as long as an answer is, dropped by `forget()`. Absent on a stand-in that has no such record.
+   */
+  leftOut?(): ReadonlySet<string>;
 }
 
 /**
@@ -310,6 +317,14 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
   const { platform, env } = opts;
   const now = opts.now ?? Date.now;
   const cache = new Map<string, { at: number; answer: Promise<ResolvedTool | undefined> }>();
+  let record: { at: number; folder: string | undefined; programs: ReadonlySet<string> } | undefined;
+
+  const leftOut = (): ReadonlySet<string> => {
+    const at = now();
+    const folder = opts.bundledDir?.();
+    if (record === undefined || record.folder !== folder || at - record.at >= TOOL_CACHE_MS) record = { at, folder, programs: leftOutPrograms(folder, opts.log) };
+    return record.programs;
+  };
 
   const toolsPlaces = async (folder: string | undefined, via: ToolSource = 'tools'): Promise<Place[]> => {
     if (folder === undefined || folder === '') return [];
@@ -355,7 +370,8 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
     if (own !== undefined) return own;
     const entry = opts.bundled?.(name);
     if (entry !== undefined) return { name, path: entry, via: 'bundled', runnable: true, entry: true };
-    const shipped = await searchPlaces(name, await bundledPlaces(opts.bundledDir?.()));
+    // A program the installer left out is never looked up in the bundled folder; the person's own copy (the tools folder above, PATH below) still counts.
+    const shipped = leftOut().has(name) ? undefined : await searchPlaces(name, await bundledPlaces(opts.bundledDir?.()));
     if (shipped !== undefined) return shipped;
     return searchPlaces(name, pathEntries(env, platform).map((dir): Place => ({ dir, via: 'path' })));
   };
@@ -374,7 +390,11 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
       cache.set(key, { at, answer });
       return answer;
     },
-    forget: () => cache.clear(),
+    forget: () => {
+      cache.clear();
+      record = undefined;
+    },
+    leftOut,
   };
 }
 
@@ -421,6 +441,51 @@ export function resolveTool(name: string): Promise<ResolvedTool | undefined> {
 export function forgetTools(): void {
   current().forget();
 }
+
+/** The programs the installer left out, by the module-level resolver's record: empty with none (a checkout, Docker, the portable zip, an older install). */
+export const leftOutNow = (): ReadonlySet<string> => current().leftOut?.() ?? new Set();
+
+/**
+ * What the installer's components page calls each key (the word the person ticked or unticked): `ffmpeg` also stands for ffprobe and `Hugin` for its
+ * programs. The installer exports the same values as `OPTIONAL_NAMES` (`scripts/installer-components.mjs`); a script test pins the two.
+ */
+export const LEFT_OUT_ITEMS: Readonly<Record<string, string>> = { ffmpeg: 'ffmpeg', rclone: 'rclone', restic: 'restic', dnglab: 'dnglab', hugin: 'Hugin' };
+
+/** The installer's item a program belongs to (`ffprobe`: ffmpeg, `pano_modify`: Hugin); a program no key lists is its own item. */
+export const leftOutItem = (program: string): string => {
+  const key = Object.keys(LEFT_OUT_PROGRAMS).find((k) => LEFT_OUT_PROGRAMS[k]!.includes(program));
+  return key === undefined ? program : (LEFT_OUT_ITEMS[key] ?? program);
+};
+
+/**
+ * What is said at run time of a program left out at install: used where a tool that is nowhere used to be called "not found" or "not installed". The
+ * installer's item follows when the program's name is not its own: "ffprobe was left out when AIM was installed (part of ffmpeg)".
+ */
+export function leftOutMessage(name: string): string {
+  const item = leftOutItem(name);
+  const part = item === name ? '' : ' (part of ' + item + ')';
+  return `${name} was left out when AIM was installed${part}`;
+}
+
+/** That sentence when `name` is a tool the installer left out (and so nowhere), else undefined: the caller says what it always said. */
+export const leftOutWords = (name: string): string | undefined => (leftOutNow().has(name) ? leftOutMessage(name) : undefined);
+
+let saidKeys = new Set<string>();
+
+/** `say(line)` the first time `key` is seen in this process; later calls say nothing. Default `console.warn`. */
+export function sayOnce(key: string, line: string, say: (line: string) => void = console.warn): void {
+  if (saidKeys.has(key)) return;
+  saidKeys.add(key);
+  say(line);
+}
+
+/** Test seam: replace the set of keys `sayOnce` has said; null restores a fresh one. */
+export function setSaidLines(said: Set<string> | null): void {
+  saidKeys = said ?? new Set<string>();
+}
+
+/** Why a tool cannot be used when it is nowhere: the left-out words when the installer's record names it, else "<tool> is not installed". */
+export const notInstalledWords = (name: string): string => leftOutWords(name) ?? `${name} is not installed`;
 
 /** The platform the module-level resolver resolves for. */
 export const toolsPlatform = (): Platform => current().platform;
@@ -519,6 +584,61 @@ export function bundledDirOf(env: NodeJS.ProcessEnv, platform: Platform, fromDir
   const named = env.AIM_BUNDLED_TOOLS_DIR;
   if (named !== undefined) return named === '' ? undefined : named;
   return bundledToolsDir(fromDir, platform, arch);
+}
+
+/** How much of an unknown word of the record the worker's log line repeats. */
+const UNKNOWN_WORD_CHARS = 40;
+
+/** The record the Windows installer writes in the bundled tools folder: the tools the person left out, one key of `scripts/tools-manifest.json` per line. */
+export const LEFT_OUT_FILE = 'left-out-at-install.txt';
+
+/**
+ * The programs each key of the record stands for (the keys are those of `scripts/tools-manifest.json`; a script test pins them): `ffmpeg` is ffmpeg and ffprobe, `hugin` its nine
+ * programs and the two its executor starts (`nona`, `enblend`; `enblend` is one of the nine).
+ */
+export const LEFT_OUT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
+  ffmpeg: ['ffmpeg', 'ffprobe'],
+  hugin: ['align_image_stack', 'enfuse', 'enblend', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor', 'nona'],
+  rclone: ['rclone'],
+  restic: ['restic'],
+  dnglab: ['dnglab'],
+};
+
+/**
+ * The record's text as its keys and its unknown words: ASCII, CRLF or LF; a line that starts with `#` and a blank line say nothing; a leading byte order mark is
+ * dropped; a key is read once however often it is written.
+ */
+export function parseLeftOut(text: string): { keys: string[]; unknown: string[] } {
+  const keys = new Set<string>();
+  const unknown = new Set<string>();
+  for (const raw of text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/)) {
+    const word = raw.trim();
+    if (word === '' || word.startsWith('#')) continue;
+    if (Object.hasOwn(LEFT_OUT_PROGRAMS, word)) keys.add(word);
+    else unknown.add(word);
+  }
+  return { keys: [...keys], unknown: [...unknown] };
+}
+
+/**
+ * The programs of every tool the installer left out, read from the record in the bundled `folder`. Empty with no folder, no file or one that cannot be read
+ * (a checkout, a Docker or native run, the portable zip and an install of 1.19.17 or earlier have none: nothing is left out). An unknown word is ignored and
+ * said once per process through `log` (default `console.warn`). A file read, nothing started.
+ */
+export function leftOutPrograms(folder: string | undefined, log?: (line: string) => void): ReadonlySet<string> {
+  if (folder === undefined || folder === '') return new Set();
+  let text: string;
+  try {
+    text = readFileSync(path.join(folder, LEFT_OUT_FILE), 'utf8');
+  } catch {
+    return new Set();
+  }
+  const { keys, unknown } = parseLeftOut(text);
+  for (const word of unknown) {
+    const shown = word.length > UNKNOWN_WORD_CHARS ? `${word.slice(0, UNKNOWN_WORD_CHARS)}...` : word;
+    sayOnce(`left-out:${shown}`, `${LEFT_OUT_FILE}: "${shown}" is not a tool AIM knows, so it is ignored`, log);
+  }
+  return new Set(keys.flatMap((key) => LEFT_OUT_PROGRAMS[key] ?? []));
 }
 
 /**

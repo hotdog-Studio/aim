@@ -132,6 +132,15 @@ describe('<StatusStrip>', () => {
       cy.contains('[data-tone="warn"]', '1 tool missing').should('be.visible');
     });
 
+    it('does not count a tool the person left out when AIM was installed: a deliberate choice is no warning', () => {
+      const left = (name: string): HealthView['tools'][number] => ({ name, found: false, left_out: true, neededBy: [{ kind: 'transform', typeId: 'video', enabled: true }] });
+      mountWith([left('ffmpeg'), left('ffprobe'), tool('dnglab', true)]);
+      cy.contains('[data-tone="warn"]', '1 tool missing').should('be.visible');
+      mountWith([left('ffmpeg'), left('ffprobe')]);
+      cy.contains('Service').should('be.visible');
+      cy.contains('missing').should('not.exist');
+    });
+
     it('shows nothing when only unavailable tools are not found', () => {
       mountWith([{ name: 'lsblk', found: false, unavailable: true, neededBy: [{ kind: 'source', typeId: 'block', enabled: true }] }]);
       cy.contains('Service').should('be.visible');

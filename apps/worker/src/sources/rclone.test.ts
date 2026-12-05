@@ -9,6 +9,7 @@ import { PluginRegistry } from '../plugins/registry.ts';
 import { startRcloneFixture } from '../../test/helpers/rclone.ts';
 import type { RcloneFixture } from '../../test/helpers/rclone.ts';
 import { NO_RCD, NOT_INSTALLED, setCommandExists, setRcdProvider } from '../exporters/rclone.ts';
+import { setToolResolver } from '../tools.ts';
 import type { RcClient } from '../rclone/flags.ts';
 import type { ListItem } from '../rclone/rcd.ts';
 import { commandExists } from '../sys.ts';
@@ -40,6 +41,7 @@ beforeEach(async () => {
 afterEach(async () => {
   setRcdProvider(null);
   setCommandExists(null);
+  setToolResolver(null);
   await rm(work, { recursive: true, force: true });
 });
 
@@ -580,6 +582,11 @@ describe('failures', () => {
 
   it('rejects the poll when rclone is not installed', async () => {
     await expect(make({}, { installed: () => Promise.resolve(false) }).poll()).rejects.toThrow(NOT_INSTALLED);
+  });
+
+  it('words the poll of a source whose rclone the installer left out as left out', async () => {
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['rclone']) });
+    await expect(make({}, { installed: () => Promise.resolve(false) }).poll()).rejects.toThrow('rclone was left out when AIM was installed');
   });
 
   it('asks rcd nothing when rclone is not installed', async () => {

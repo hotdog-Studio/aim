@@ -540,6 +540,22 @@ describe('settings routes', () => {
       expect(warnings).toEqual(['DNG is on but needs dnglab, which is not installed.']);
     });
 
+    it('words a tool the installer left out as left out, and reads the record again after a settings reload', async () => {
+      worker = await startWorker();
+      const folder = await mkdtemp(path.join(tmpdir(), 'aim-left-out-'));
+      try {
+        setToolResolver(createToolResolver({ platform: 'linux', env: { PATH: '' }, toolsDir: undefined, bundledDir: () => folder }));
+        const document = { sources: [], transforms: [{ id: 'dng1', type: 'dng', name: 'DNG', config: {} }] };
+        expect(await warningsOf(document)).toEqual(['DNG is on but needs dnglab, which is not installed.']);
+        await writeFile(path.join(folder, 'left-out-at-install.txt'), `# Written by AIM's installer: the tools left out at install, one per line.\r\ndnglab\r\n`);
+        expect(await warningsOf(document)).toEqual(['DNG is on but needs dnglab, which is not installed.']); // the record is kept like the lookup
+        expect((await worker.post('/settings/reload')).status).toBe(204);
+        expect(await warningsOf(document)).toEqual(['DNG is on but needs dnglab, which was left out when AIM was installed.']);
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    }, 20_000);
+
     it('answers no warnings for a document the schema refuses', async () => {
       worker = await startWorker();
       nothingInstalled();
