@@ -1066,7 +1066,7 @@ describe('the whole check', () => {
     assert.equal(await runInstallCheck(deps), 1);
     assert.match(lastLine(world), /FAILED at step 'new install: the drive': the drive script stopped: no installer window/);
     const text = joined(world);
-    assert.match(text, /install check: open window: 'AIM Setup: Installing' \(AIM-1\.19\.18-win-x64-setup\.exe pid 9000, class #32770\)/);
+    assert.ok(text.includes("install check: open window: 'AIM Setup: Installing' (AIM-1.19.18-win-x64-setup.exe pid 9000, class #32770)"), text);
     assert.ok(!text.includes('explorer.exe'), 'only the windows of the check\'s programs');
     assert.match(text, /install check: drive dump: window\t5\t#32770\tAIM Setup: Installing/);
     assert.match(text, /drive dump: control\tButton\tCancel/);
@@ -1078,7 +1078,7 @@ describe('the whole check', () => {
     assert.equal(await runInstallCheck(deps), 1);
     assert.ok(world.calls.includes('close windows'));
     assert.ok(world.calls.includes('end 321'));
-    assert.match(joined(world), /cleanup: ended AIM-1\.19\.18-win-x64-setup\.exe pid 321 \(the installer the check started\)/);
+    assert.ok(joined(world).includes('cleanup: ended AIM-1.19.18-win-x64-setup.exe pid 321 (the installer the check started)'));
   });
 
   it('fails when the clean-up cannot leave the PC clean, and says what is left', async () => {
@@ -1179,7 +1179,7 @@ describe('the command', () => {
       [{ VERSION: '1.19.18' }, { platform: 'linux' }, /runs only on the Windows build agent/],
       [{}, {}, /needs VERSION/],
       [{ VERSION: 'one' }, {}, /not MAJOR\.MINOR\.PATCH/],
-      [{ VERSION: '1.19.18' }, { exists: async (file) => !file.endsWith('setup.exe') }, /AIM-1\.19\.18-win-x64-setup\.exe is not there/],
+      [{ VERSION: '1.19.18' }, { exists: async (file) => !file.endsWith('setup.exe') }, /is not there \(corepack pnpm build:desktop makes it\)/],
       [{ VERSION: '1.19.18' }, { exists: async (file) => !file.endsWith('AutoHotkey64.exe') }, /AutoHotkey64\.exe is not there/],
     ]) {
       const { lines, log } = quiet();
