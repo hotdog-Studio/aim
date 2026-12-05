@@ -17,7 +17,7 @@ import { endExiftool, getExiftool } from './dates.ts';
 import { SysError, commandExists, run, setRunner } from './sys.ts';
 import type { RunOptions } from './sys.ts';
 import { clearThumbs, makeThumb, thumbsForJob } from './thumbs.ts';
-import { forgetSaid, setToolResolver } from './tools.ts';
+import { setSaidLines, setToolResolver } from './tools.ts';
 import type { ThumbInput } from './thumbs.ts';
 
 // A pass-through spy, so a test can tell whether a file was read whole.
@@ -700,7 +700,7 @@ describe('thumbsForJob', () => {
   });
 
   it('says nothing per file for a video when ffmpeg was left out at install, and one line per worker run', async () => {
-    forgetSaid();
+    setSaidLines(new Set());
     const { db, jobId } = memoryDb();
     const said: string[] = [];
     const leftOut = async (_input: unknown, _out: string, _size?: number, warn?: (reason: string) => void): Promise<boolean> => {
@@ -719,6 +719,7 @@ describe('thumbsForJob', () => {
     const again = [{ rowid: addRow(second.db, second.jobId, 'D.MP4'), relpath: 'D.MP4', path: path.join(dir, 'D.MP4'), kind: 'video' as const, ext: 'mp4' }];
     await thumbsForJob({ ...deps, db: second.db }, second.jobId, again);
     expect(said).toHaveLength(1);
+    setSaidLines(null);
   });
 
   it('hands makeThumb each file, its thumb path and the size, and logs the reason it gives', async () => {

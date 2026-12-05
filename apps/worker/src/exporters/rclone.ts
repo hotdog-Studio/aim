@@ -12,7 +12,7 @@ import { RcloneError } from '../rclone/rcd.ts';
 import type { JobStatus, StatItem } from '../rclone/rcd.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
 import { commandExists, SysError } from '../sys.ts';
-import { leftOutWords } from '../tools.ts';
+import { notInstalledWords } from '../tools.ts';
 import { DestinationClaims, foldCase } from './claims.ts';
 import { sidecarFolderSegments } from './sidecar-beside.ts';
 import { SIDECAR_SUFFIXES, collisionSuffix, existingSource, sidecarName, sidecarSources, suffixOfCopy } from './sidecar-paths.ts';
@@ -75,9 +75,6 @@ export type RcloneConfig = z.infer<typeof RcloneConfigSchema>;
 
 const RCLONE = 'rclone';
 export const NOT_INSTALLED = 'rclone is not installed';
-
-/** Why rclone cannot be used when it is nowhere: "rclone was left out when AIM was installed" when the installer's record names it, else `NOT_INSTALLED`. */
-export const notInstalledWords = (): string => leftOutWords('rclone') ?? NOT_INSTALLED;
 export const NO_RCD = 'No rclone rcd is set up in this process';
 const CANCELLED = 'Cancelled';
 /** Why a sidecar name was not written: another import running now holds it (R791). */
@@ -170,7 +167,7 @@ export async function unknownRemote(rcd: RcClient, remote: string): Promise<stri
 
 /** Why `remote` cannot be written: no rclone, no rcd, or a name rclone.conf does not have. */
 async function remoteProblems(remote: string): Promise<string[]> {
-  if (!(await rcloneInstalled())) return [notInstalledWords()];
+  if (!(await rcloneInstalled())) return [notInstalledWords('rclone')];
   const rcd = installedRcd();
   if (rcd === undefined) return [NO_RCD];
   try {
@@ -197,7 +194,7 @@ async function listRoot(rcd: RcClient, dstFs: string, name: string): Promise<Tes
 }
 
 async function testRclone(cfg: RcloneConfig): Promise<TestResult> {
-  if (!(await rcloneInstalled())) return { ok: false, message: notInstalledWords() };
+  if (!(await rcloneInstalled())) return { ok: false, message: notInstalledWords('rclone') };
   const rcd = installedRcd();
   if (rcd === undefined) return { ok: false, message: NO_RCD };
   const dstFs = fsOf(cfg);

@@ -1735,7 +1735,7 @@ describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', (
   it('a tool the installer left out says so instead of "not found" (stream), and one the record does not name keeps "not found"', async () => {
     setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['ffmpeg', 'ffprobe']) });
     expect(((await stream('ffmpeg', []).catch((e: unknown) => e)) as Error).message).toBe('ffmpeg was left out when AIM was installed');
-    expect(((await stream('ffprobe', []).catch((e: unknown) => e)) as Error).message).toBe('ffprobe was left out when AIM was installed');
+    expect(((await stream('ffprobe', []).catch((e: unknown) => e)) as Error).message).toBe('ffprobe was left out when AIM was installed (part of ffmpeg)');
     expect(((await stream('definitely-not-here', []).catch((e: unknown) => e)) as Error).message).toBe('definitely-not-here not found');
   });
 

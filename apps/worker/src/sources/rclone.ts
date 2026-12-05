@@ -6,9 +6,10 @@ import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceConfig
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { messageOf } from '../errors.ts';
-import { NO_RCD, REMOTE_NAME, installedRcd, notInstalledWords, rcloneInstalled, unknownRemote } from '../exporters/rclone.ts';
+import { NO_RCD, REMOTE_NAME, installedRcd, rcloneInstalled, unknownRemote } from '../exporters/rclone.ts';
 import type { RcClient } from '../rclone/flags.ts';
 import type { ListItem } from '../rclone/rcd.ts';
+import { notInstalledWords } from '../tools.ts';
 import { compareCodeUnits } from './walk.ts';
 
 /**
@@ -284,7 +285,7 @@ export class RcloneSource implements Source {
   /** The remote's files, once rclone, rcd and the remote's name are known good. */
   private async fetch(): Promise<ListItem[]> {
     const call = this.deps.timeouts?.call ?? CALL_TIMEOUT_MS;
-    if (!(await bounded((this.deps.installed ?? rcloneInstalled)(), call, 'the rclone lookup', this.timer))) throw new Error(notInstalledWords());
+    if (!(await bounded((this.deps.installed ?? rcloneInstalled)(), call, 'the rclone lookup', this.timer))) throw new Error(notInstalledWords('rclone'));
     const rcd = (this.deps.rcd ?? installedRcd)();
     if (rcd === undefined) throw new Error(NO_RCD);
     await bounded(rcd.ensure(), call, 'rcd start', this.timer);

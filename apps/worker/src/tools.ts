@@ -445,13 +445,32 @@ export function forgetTools(): void {
 /** The programs the installer left out, by the module-level resolver's record: empty with none (a checkout, Docker, the portable zip, an older install). */
 export const leftOutNow = (): ReadonlySet<string> => current().leftOut?.() ?? new Set();
 
-/** What is said at run time of a tool left out at install: used where a tool that is nowhere used to be called "not found" or "not installed". */
-export const leftOutMessage = (name: string): string => `${name} was left out when AIM was installed`;
+/**
+ * What the installer's components page calls each key (the word the person ticked or unticked): `ffmpeg` also stands for ffprobe and `Hugin` for its
+ * programs. The installer exports the same values as `OPTIONAL_NAMES` (`scripts/installer-components.mjs`); a script test pins the two.
+ */
+export const LEFT_OUT_ITEMS: Readonly<Record<string, string>> = { ffmpeg: 'ffmpeg', rclone: 'rclone', restic: 'restic', dnglab: 'dnglab', hugin: 'Hugin' };
+
+/** The installer's item a program belongs to (`ffprobe`: ffmpeg, `pano_modify`: Hugin); a program no key lists is its own item. */
+export const leftOutItem = (program: string): string => {
+  const key = Object.keys(LEFT_OUT_PROGRAMS).find((k) => LEFT_OUT_PROGRAMS[k]!.includes(program));
+  return key === undefined ? program : (LEFT_OUT_ITEMS[key] ?? program);
+};
+
+/**
+ * What is said at run time of a program left out at install: used where a tool that is nowhere used to be called "not found" or "not installed". The
+ * installer's item follows when the program's name is not its own: "ffprobe was left out when AIM was installed (part of ffmpeg)".
+ */
+export function leftOutMessage(name: string): string {
+  const item = leftOutItem(name);
+  const part = item === name ? '' : ' (part of ' + item + ')';
+  return `${name} was left out when AIM was installed${part}`;
+}
 
 /** That sentence when `name` is a tool the installer left out (and so nowhere), else undefined: the caller says what it always said. */
 export const leftOutWords = (name: string): string | undefined => (leftOutNow().has(name) ? leftOutMessage(name) : undefined);
 
-const saidKeys = new Set<string>();
+let saidKeys = new Set<string>();
 
 /** `say(line)` the first time `key` is seen in this process; later calls say nothing. Default `console.warn`. */
 export function sayOnce(key: string, line: string, say: (line: string) => void = console.warn): void {
@@ -460,8 +479,13 @@ export function sayOnce(key: string, line: string, say: (line: string) => void =
   say(line);
 }
 
-/** Test seam: forget what `sayOnce` has said. */
-export const forgetSaid = (): void => saidKeys.clear();
+/** Test seam: replace the set of keys `sayOnce` has said; null restores a fresh one. */
+export function setSaidLines(said: Set<string> | null): void {
+  saidKeys = said ?? new Set<string>();
+}
+
+/** Why a tool cannot be used when it is nowhere: the left-out words when the installer's record names it, else "<tool> is not installed". */
+export const notInstalledWords = (name: string): string => leftOutWords(name) ?? `${name} is not installed`;
 
 /** The platform the module-level resolver resolves for. */
 export const toolsPlatform = (): Platform => current().platform;
@@ -562,6 +586,9 @@ export function bundledDirOf(env: NodeJS.ProcessEnv, platform: Platform, fromDir
   return bundledToolsDir(fromDir, platform, arch);
 }
 
+/** How much of an unknown word of the record the worker's log line repeats. */
+const UNKNOWN_WORD_CHARS = 40;
+
 /** The record the Windows installer writes in the bundled tools folder: the tools the person left out, one key of `scripts/tools-manifest.json` per line. */
 export const LEFT_OUT_FILE = 'left-out-at-install.txt';
 
@@ -607,7 +634,10 @@ export function leftOutPrograms(folder: string | undefined, log?: (line: string)
     return new Set();
   }
   const { keys, unknown } = parseLeftOut(text);
-  for (const word of unknown) sayOnce(`left-out:${word}`, `${LEFT_OUT_FILE}: "${word}" is not a tool AIM knows, so it is ignored`, log);
+  for (const word of unknown) {
+    const shown = word.length > UNKNOWN_WORD_CHARS ? `${word.slice(0, UNKNOWN_WORD_CHARS)}...` : word;
+    sayOnce(`left-out:${shown}`, `${LEFT_OUT_FILE}: "${shown}" is not a tool AIM knows, so it is ignored`, log);
+  }
   return new Set(keys.flatMap((key) => LEFT_OUT_PROGRAMS[key] ?? []));
 }
 

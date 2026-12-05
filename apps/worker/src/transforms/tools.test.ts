@@ -273,7 +273,7 @@ describe('runTool', () => {
     setStreamRunner(null);
     setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['ffmpeg', 'align_image_stack']) });
     await expect(runTool('ffmpeg', ['-i', 'a'], { ctx })).rejects.toThrow('ffmpeg was left out when AIM was installed');
-    await expect(runTool('align_image_stack', [], { ctx })).rejects.toThrow('align_image_stack was left out when AIM was installed');
+    await expect(runTool('align_image_stack', [], { ctx })).rejects.toThrow('align_image_stack was left out when AIM was installed (part of Hugin)');
     await expect(runTool('dnglab', [], { ctx })).rejects.toThrow('dnglab not found');
   });
 

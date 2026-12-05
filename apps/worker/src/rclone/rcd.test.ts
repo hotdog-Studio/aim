@@ -14,7 +14,7 @@ import { freeAddr } from '../../test/helpers/net.ts';
 import { startRcd } from '../../test/helpers/rclone.ts';
 import { currentPlatform } from '@aim/core/platform';
 import { SLOW_CALL_TIMEOUT_MS } from '@aim/core/util';
-import { createToolResolver } from '../tools.ts';
+import { createToolResolver, setToolResolver } from '../tools.ts';
 import { commandExists, KILL_GRACE_MS, SysError } from '../sys.ts';
 import type { EndTreeOptions } from '../sys.ts';
 import { RCD_END_LIST_MS, READY_TIMEOUT_MS, Rcd, RcloneError, STOP_GRACE_MS } from './rcd.ts';
@@ -323,6 +323,20 @@ describe('Rcd.ensure finds rclone through the tool resolver (Task 186)', () => {
     expect(err.message).toBe('rclone was found at C:\\scoop\\shims\\rclone.cmd, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.');
     expect(h.spawnMock).not.toHaveBeenCalled();
     expect(h.rcd.starts).toBe(0);
+  });
+
+  it('says rclone was left out when AIM was installed, not that the spawn found no program, when the installer left it out', async () => {
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['rclone']) });
+    try {
+      const h = harness({ resolveTool: async () => undefined });
+      const err = (await h.rcd.ensure().catch((e: unknown) => e)) as SysError;
+      expect(err).toBeInstanceOf(SysError);
+      expect(err.message).toBe('rclone was left out when AIM was installed');
+      expect(err.kind).toBe('failed');
+      expect(h.spawnMock).not.toHaveBeenCalled();
+    } finally {
+      setToolResolver(null);
+    }
   });
 
   it('starts nothing, by its bare name or otherwise, when rclone is nowhere: the start fails as a spawn that found no program did', async () => {

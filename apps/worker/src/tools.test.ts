@@ -13,13 +13,16 @@ import {
   LEFT_OUT_FILE,
   bundledToolsDir,
   checkoutHasFetch,
-  forgetSaid,
+  LEFT_OUT_ITEMS,
+  leftOutItem,
   leftOutMessage,
   leftOutNow,
   leftOutPrograms,
   leftOutWords,
+  notInstalledWords,
   parseLeftOut,
   sayOnce,
+  setSaidLines,
   notUnpackedTools,
   configureTools,
   createToolResolver,
@@ -1141,7 +1144,7 @@ describe('leftOutPrograms: a key stands for every program it provides', () => {
 
   it('says an unknown word once, through the log it is given, and still leaves the known keys out', () => {
     const said: string[] = [];
-    forgetSaid();
+    setSaidLines(new Set());
     const folder = folderWith('ffmpeg\r\nwhatever\r\n');
     expect([...leftOutPrograms(folder, (line) => said.push(line))].sort()).toEqual(['ffmpeg', 'ffprobe']);
     expect(said).toHaveLength(1);
@@ -1149,6 +1152,19 @@ describe('leftOutPrograms: a key stands for every program it provides', () => {
     expect(said[0]).toContain(LEFT_OUT_FILE);
     leftOutPrograms(folder, (line) => said.push(line));
     expect(said).toHaveLength(1);
+    setSaidLines(null);
+  });
+
+  it('cuts a very long unknown word to about 40 characters in the line it says', () => {
+    const said: string[] = [];
+    setSaidLines(new Set());
+    const word = 'x'.repeat(500);
+    leftOutPrograms(folderWith(`${word}\r\n`), (line) => said.push(line));
+    setSaidLines(null);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('x'.repeat(40));
+    expect(said[0]).not.toContain('x'.repeat(41));
+    expect(said[0]!.length).toBeLessThan(140);
   });
 });
 
@@ -1218,8 +1234,27 @@ describe.each<Platform>(['linux', 'win32'])('a tool left out at install, in the 
 });
 
 describe('the words of a left-out tool at run time', () => {
-  it('leftOutMessage is "<tool> was left out when AIM was installed"', () => {
+  it('leftOutMessage is "<program> was left out when AIM was installed", and names the installer item when it is not the program name', () => {
     expect(leftOutMessage('rclone')).toBe('rclone was left out when AIM was installed');
+    expect(leftOutMessage('ffmpeg')).toBe('ffmpeg was left out when AIM was installed');
+    expect(leftOutMessage('ffprobe')).toBe('ffprobe was left out when AIM was installed (part of ffmpeg)');
+    expect(leftOutMessage('pano_modify')).toBe('pano_modify was left out when AIM was installed (part of Hugin)');
+    expect(leftOutMessage('nona')).toBe('nona was left out when AIM was installed (part of Hugin)');
+    expect(leftOutMessage('dnglab')).toBe('dnglab was left out when AIM was installed');
+  });
+
+  it('names each key by the installer item, the word on its components page, and every program of a key has it', () => {
+    expect(LEFT_OUT_ITEMS).toEqual({ ffmpeg: 'ffmpeg', rclone: 'rclone', restic: 'restic', dnglab: 'dnglab', hugin: 'Hugin' });
+    expect(leftOutItem('ffprobe')).toBe('ffmpeg');
+    expect(leftOutItem('hugin_executor')).toBe('Hugin');
+    expect(leftOutItem('restic')).toBe('restic');
+    expect(leftOutItem('somethingelse')).toBe('somethingelse');
+  });
+
+  it('notInstalledWords is the left-out words for a tool the record names, else "<tool> is not installed"', () => {
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['restic']) });
+    expect(notInstalledWords('restic')).toBe('restic was left out when AIM was installed');
+    expect(notInstalledWords('rclone')).toBe('rclone is not installed');
   });
 
   it("leftOutWords gives them only for a tool the module-level resolver's record names, and else undefined", () => {
@@ -1237,13 +1272,14 @@ describe('the words of a left-out tool at run time', () => {
 
   it('sayOnce says a line once per key until forgotten', () => {
     const said: string[] = [];
-    forgetSaid();
+    setSaidLines(new Set());
     sayOnce('k', 'one', (line) => said.push(line));
     sayOnce('k', 'two', (line) => said.push(line));
     sayOnce('other', 'three', (line) => said.push(line));
     expect(said).toEqual(['one', 'three']);
-    forgetSaid();
+    setSaidLines(new Set());
     sayOnce('k', 'four', (line) => said.push(line));
     expect(said).toEqual(['one', 'three', 'four']);
+    setSaidLines(null);
   });
 });
