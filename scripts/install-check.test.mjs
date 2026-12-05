@@ -1704,12 +1704,12 @@ describe('the bounds', () => {
   });
 
   it('count each wait once: the uninstall step\'s run and its poll share one bound, as the clean-up\'s do, and the drive\'s overhead is the script\'s waits', () => {
-    assert.equal(PHASE_SECONDS.uninstall, BOUNDS.uninstall + BOUNDS.installerEnd + BOUNDS.reads, 'one bound for the uninstaller and the wait for its work, not two, and one for its own copy to end');
+    assert.equal(PHASE_SECONDS.uninstall, BOUNDS.installerEnd + BOUNDS.uninstall + BOUNDS.installerEnd + BOUNDS.reads, 'one bound for the uninstaller and the wait for its work, not two, one for another installer to end before it and one for its own copy to end after');
     assert.equal(driveSeconds(900), BOUNDS.pageWait + 900 + BOUNDS.controlWait + BOUNDS.closeWait + BOUNDS.driveSlack, 'the components page, the tree\'s lines, the install and the Finish page, the close, slack');
     assert.ok(PHASE_SECONDS.newInstall >= driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle);
     assert.ok(PHASE_SECONDS.before >= BOUNDS.quit + BOUNDS.cleanupUninstall, 'the removal of what an earlier check left is counted');
     assert.ok(PHASE_SECONDS.cleanup >= BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump);
-    assert.ok(WORST_CASE_SECONDS / 60 > 80 && WORST_CASE_SECONDS / 60 < 100, `about 97 minutes, not the 67.5 that counted only the first wait of each step: ${WORST_CASE_SECONDS / 60}`);
+    assert.ok(WORST_CASE_SECONDS / 60 > 80 && WORST_CASE_SECONDS / 60 < 105, `about 101 minutes, not the 67.5 that counted only the first wait of each step: ${WORST_CASE_SECONDS / 60}`);
   });
 
   it('are the bounds a run really keeps: an uninstaller that does nothing is waited for once, in the step and in the clean-up', async () => {
@@ -2146,11 +2146,15 @@ describe('the real read of the installer\'s token says why it failed', () => {
 
 describe('a drive that stops ends the installer it started and nothing else', () => {
   it('ends the installer of the drive by its pid and path before anything else, then stops with every recorded problem, and starts no second installer', async () => {
+    let made;
     const { world, deps } = makeWorld({
       driveFails: () => true,
-      driveText: () => [['started', 321], ['problem', 'a soft thing'], ['error', 'the installer window did not close within 90 seconds of Finish (Error)'], ['dump', 'window', 5, '#32770', 'AIM Setup ']],
+      driveText: () => {
+        made.stray = { pid: 321, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER }; // the installer the drive started: it is there when the drive stops, not before it starts
+        return [['started', 321], ['problem', 'a soft thing'], ['error', 'the installer window did not close within 90 seconds of Finish (Error)'], ['dump', 'window', 5, '#32770', 'AIM Setup ']];
+      },
     });
-    world.stray = { pid: 321, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER };
+    made = world;
     assert.equal(await runInstallCheck(deps), 1);
     assert.ok(world.calls.includes('end 321'));
     assert.ok(world.calls.indexOf('end 321') < world.calls.indexOf('close windows'), 'before the clean-up: no next step sees it');
@@ -2183,7 +2187,7 @@ describe('the windows are dumped once per drive', () => {
   });
 
   it('counts both dumps in the worst case', () => {
-    assert.equal(PHASE_SECONDS.newInstall, driveSeconds(BOUNDS.newInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads);
+    assert.equal(PHASE_SECONDS.newInstall, BOUNDS.installerEnd + driveSeconds(BOUNDS.newInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads);
     assert.ok(PHASE_SECONDS.cleanup >= BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump);
   });
 });
@@ -2227,7 +2231,7 @@ describe("the installer's own process, after its window closed", () => {
 
   it('keeps the bound arithmetic: each drive has one wait of installerEnd in its phase, and a run in which every installer lingers to the bound ends inside the check\'s worst case', async () => {
     assert.equal(BOUNDS.installerEnd, 120);
-    assert.equal(PHASE_SECONDS.newInstall, driveSeconds(BOUNDS.newInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads);
+    assert.equal(PHASE_SECONDS.newInstall, BOUNDS.installerEnd + driveSeconds(BOUNDS.newInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads);
     assert.equal(PHASE_SECONDS.upgrade, BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads);
     const { world, deps } = makeWorld({ lingers: () => Infinity });
     assert.equal(await runInstallCheck(deps), 1);
@@ -2294,8 +2298,8 @@ describe('no AIM installer runs when the upgrade starts', () => {
 
   it('counts the bound once more in the upgrade\'s phase, and once in the uninstall\'s, and the stage has the minutes of the sum', () => {
     assert.equal(PHASE_SECONDS.upgrade, BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads);
-    assert.equal(WORST_CASE_SECONDS, 5830);
-    assert.equal(INSTALL_CHECK_MINUTES, 99);
+    assert.equal(WORST_CASE_SECONDS, 6070);
+    assert.equal(INSTALL_CHECK_MINUTES, 103);
   });
 });
 
@@ -2323,9 +2327,17 @@ describe("the uninstaller's own copy, after the uninstaller returned", () => {
     assert.ok(world.calls.includes('end 710') && !world.calls.includes('end 711'));
   });
 
-  it('is not waited for when it was running before the uninstaller started (another uninstall of the user\'s)', async () => {
-    const { world, deps } = makeWorld({ afterInstall: (w, kind) => kind === 'upgrade' && w.processes.push(COPY) });
+  it('is waited for before the uninstaller starts when it runs then (the guard names it), and is no copy "of the uninstall" the uninstall step waits for', async () => {
+    const { world, deps } = makeWorld({
+      afterInstall: (w, kind) => {
+        if (kind !== 'upgrade') return;
+        w.processes.push(COPY);
+        w.at(20_000, () => w.end(COPY.pid));
+      },
+    });
     assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.match(joined(world), /uninstall: an AIM installer is running before the uninstall starts \(Au_\.exe pid 710\): waiting up to 120 s for it to end/);
+    assert.match(joined(world), /uninstall: Au_\.exe pid 710 ended \d+\.\d s later/);
     assert.match(joined(world), /uninstall: no copy of the uninstaller was running when the check looked/);
   });
 });
@@ -2477,5 +2489,55 @@ describe('a process list that cannot be read at the bound', () => {
     const text = joined(world);
     assert.match(text, /PROBLEM at step 'new install: the installer's process': it could not be told whether the installer's process \(pid 4242\) had ended \(the process list: the process list is unreadable\); it may be still running, and nothing is ended; 12\d\.\d s after the drive returned/);
     assert.ok(!text.includes('drive: ended'), 'the drive ended nothing');
+  });
+});
+
+describe('no AIM installer runs when any installer of the check starts', () => {
+  const OTHER = { pid: 321, name: 'AIM-1.18.0-win-x64-setup.exe', path: String.raw`C:\Users\ci-agent\Downloads\AIM-1.18.0-win-x64-setup.exe` };
+
+  it('is looked at before the new install and before the uninstall too, and said each time', async () => {
+    const { world, deps } = makeWorld();
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    for (const label of ['new install', 'upgrade', 'uninstall']) assert.match(joined(world), new RegExp(`install check: ${label}: no AIM installer or uninstaller is running`));
+  });
+
+  it('waits before the new install for an installer of AIM that runs then, names it, and does not end it', async () => {
+    const { world, deps } = makeWorld();
+    world.stray = OTHER;
+    world.at(7000, () => world.end(OTHER.pid));
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.match(joined(world), /install check: new install: an AIM installer is running before the new install starts \(AIM-1\.18\.0-win-x64-setup\.exe pid 321\): waiting up to 120 s for it to end/);
+    assert.match(joined(world), /install check: new install: AIM-1\.18\.0-win-x64-setup\.exe pid 321 ended \d+\.\d s later/);
+    assert.ok(!world.calls.includes('end 321'));
+    assert.ok(world.driveStarts[0].at >= 7000, 'the new install started after it ended');
+  });
+
+  it('stops the check at the bound before the uninstall, without ending it, and the clean-up still removes the install', async () => {
+    const { world, deps } = makeWorld({
+      afterInstall: (w, kind) => {
+        if (kind === 'upgrade') w.stray = OTHER;
+      },
+    });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(lastLine(world), /FAILED at step 'uninstall: no other installer runs': AIM-1\.18\.0-win-x64-setup\.exe pid 321 was still running 12\d\.\d s later: the uninstall does not start beside another installer/);
+    assert.ok(!world.calls.some((call) => call.startsWith('run Uninstall AIM.exe') && world.calls.indexOf(call) < world.calls.indexOf('close windows')), 'the uninstaller did not start beside it');
+    assert.ok(!world.calls.includes('end 321'));
+    assert.ok(!world.files.has(lower(PROGRAM)));
+  });
+
+  it('is a recorded problem, said clearly, when the process list cannot be read at the first look, and the check goes on', async () => {
+    const { world, deps } = makeWorld();
+    const list = deps.processes.list;
+    let failed = false;
+    deps.processes.list = async () => {
+      if (!failed && world.log.at(-1)?.startsWith('install check: refusal:')) {
+        failed = true;
+        throw new Error('the process list is unreadable');
+      }
+      return list();
+    };
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(joined(world), /PROBLEM at step 'new install: no other installer runs': it could not be told whether another AIM installer runs before the new install starts \(the process list could not be read: the process list is unreadable\)/);
+    assert.match(joined(world), /new install: the components page lists/, 'the check went on to the install');
   });
 });

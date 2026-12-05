@@ -9,7 +9,7 @@
 //   refusal     the installer with /allusers and /S refuses (a non-zero exit, no elevation) and installs nothing
 //   new install the installer driven page by page: the components page (nine lines with their words, a description for each, dnglab unticked), the Finish page (Run AIM kept, Start when I
 //               sign in ticked); the installer's own process is waited for to end (an installer that finds another running quits at once, without a page); then the files, the left-out record's bytes, the start entry, per-user (no elevation), the uninstall entry's estimated size, AIM's first start and its quit
-//   upgrade     no other AIM installer runs (it is waited for); the same installer again: dnglab starts unticked and is ticked, Start when I sign in starts ticked and is unticked with Run AIM; the files, the record, the start entry
+//   upgrade     the same installer again (before each installer run, new install, upgrade and uninstall, no other AIM installer runs: it is waited for): dnglab starts unticked and is ticked, Start when I sign in starts ticked and is unticked with Run AIM; the files, the record, the start entry
 //   uninstall   `Uninstall AIM.exe /S`: the program folder, the uninstall entry and the start entry are gone, and the copy of the uninstaller NSIS runs from the temp folder has ended
 //   always      (a finally) windows closed, what the check started ended, what is left of the install, the start entry and the data folder it made removed
 //
@@ -667,14 +667,14 @@ const REMOVE_SECONDS = BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.reads;
 
 /**
  * The worst case of each phase, from the table above: every wait of it taken to its bound. The installer's windows are dumped once per drive (a problem of the steps after the first drive, then the stop or the problem after the second): two dumps, one in `newInstall` and one in `cleanup`.
- * Each drive is followed by one wait for its installer's process to end (`installerEnd`); the upgrade is also preceded by one wait for any other AIM installer to end, and the uninstall followed by one for the uninstaller's own copy.
+ * Each drive is followed by one wait for its installer's process to end (`installerEnd`); the new install, the upgrade and the uninstall are each also preceded by one wait for any other AIM installer to end, and the uninstall followed by one for the uninstaller's own copy.
  */
 export const PHASE_SECONDS = Object.freeze({
   before: REMOVE_SECONDS + BOUNDS.reads,
   refusal: BOUNDS.refusal + BOUNDS.tail + BOUNDS.reads,
-  newInstall: driveSeconds(BOUNDS.newInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads,
+  newInstall: BOUNDS.installerEnd + driveSeconds(BOUNDS.newInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads,
   upgrade: BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads,
-  uninstall: BOUNDS.uninstall + BOUNDS.installerEnd + BOUNDS.reads,
+  uninstall: BOUNDS.installerEnd + BOUNDS.uninstall + BOUNDS.installerEnd + BOUNDS.reads,
   cleanup: BOUNDS.close + REMOVE_SECONDS + BOUNDS.dump + BOUNDS.reads,
 });
 
@@ -1006,12 +1006,18 @@ async function installersRunning(ctx) {
 const processWords = (list) => list.map((process) => `${process.name} pid ${process.pid}`).join(', ');
 
 /**
- * Before an installer starts (the upgrade): no installer or uninstaller of AIM runs. Any that does is named, waited for (the same bound as an installer's own end) and its end said; at the bound the check stops
- * (a Fatal), for it does not end a program it did not start, and an installer started beside a running one quits at once.
+ * Before an installer starts (the new install, the upgrade, the uninstall): no installer or uninstaller of AIM runs. Any that does is named, waited for (the same bound as an installer's own end) and its end said; at the
+ * bound the check stops (a Fatal), for it does not end a program it did not start, and an installer started beside a running one quits at once. A process list that cannot be read at the first look is a recorded
+ * problem (a CheckFailure), said as such: it is not known whether another installer runs.
  */
 async function noInstallerRuns(ctx, label) {
   const { deps } = ctx;
-  const running = await installersRunning(ctx);
+  let running;
+  try {
+    running = await installersRunning(ctx);
+  } catch (error) {
+    throw new CheckFailure(`it could not be told whether another AIM installer runs before the ${label} starts (the process list could not be read: ${error.message})`);
+  }
   if (running.length === 0) {
     ctx.say(`${label}: no AIM installer or uninstaller is running`);
     return;
@@ -1268,6 +1274,7 @@ async function quitStep(ctx) {
 /** Step 3: a new install, driven, then everything it should have done. */
 async function newInstall(ctx) {
   const drive = DRIVES.new;
+  await inStep(ctx, 'new install: no other installer runs', () => noInstallerRuns(ctx, 'new install'));
   const driven = await inStep(ctx, 'new install: the drive', () => driveInstaller(ctx, drive));
   if (driven === undefined) throw new Fatal('the drive of the new install gave no answer');
   const { facts } = driven;
@@ -1467,6 +1474,7 @@ export async function runInstallCheck(deps) {
     await inStep(ctx, 'refusal', () => refusal(ctx));
     await newInstall(ctx);
     await upgrade(ctx);
+    await inStep(ctx, 'uninstall: no other installer runs', () => noInstallerRuns(ctx, 'uninstall'));
     await inStep(ctx, 'uninstall', () => uninstall(ctx));
   } catch (error) {
     failure = { step: ctx.step, message: error.message };
