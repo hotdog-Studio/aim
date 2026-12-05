@@ -115,7 +115,7 @@ describe('handle', () => {
 
   it('maps DatabaseNotReadyError to 503 and logs nothing', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const res = await failWith(new DatabaseNotReadyError('C:\AIM\config'));
+    const res = await failWith(new DatabaseNotReadyError('/aim/config'));
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: 'AIM is starting' });
     expect(logged).not.toHaveBeenCalled();
