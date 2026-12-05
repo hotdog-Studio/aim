@@ -1223,38 +1223,52 @@ async function runProgram(file, args, { timeoutMs }) {
   }
 }
 
-/** Writes `text` to `file` whole or not at all: to a temp file in the same folder first, then renamed over it (a kill in the middle leaves the old file and a temp file, never half of the new one). */
+/** How long a rename that Windows refused (a virus scanner or an indexer holds the file) waits before its one retry. */
+export const RENAME_RETRY_MS = 500;
+const RENAME_BUSY = new Set(['EPERM', 'EBUSY']);
+
+/**
+ * Writes `text` to `file` whole or not at all: to a temp file in the same folder first, then renamed over it (a kill in the middle leaves the old file and a temp file, never half of the new one).
+ * A rename that fails with EPERM or EBUSY (Defender or an indexer holding the file for a moment) waits `RENAME_RETRY_MS` and is tried once more; any other failure, or a second one, is thrown.
+ */
 export async function writeAtomic(file, text, io = { writeFile, rename }) {
   const temp = `${file}.${process.pid}.tmp`;
   await io.writeFile(temp, text);
-  await io.rename(temp, file);
+  try {
+    await io.rename(temp, file);
+  } catch (error) {
+    if (!RENAME_BUSY.has(error?.code)) throw error;
+    await (io.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(RENAME_RETRY_MS);
+    await io.rename(temp, file);
+  }
 }
 
 /** Is `state` what the check writes: the installer's path and what the data folder held (the names in it, or null when there was none)? */
 const isState = (state) => state !== null && typeof state === 'object' && typeof state.installer === 'string' && (state.dataBefore === null || (Array.isArray(state.dataBefore) && state.dataBefore.every((name) => typeof name === 'string')));
 
 /** The temp folder in its long form (`TEMP` is often the 8.3 short form, `C:\Users\JENKIN~1\...`, while a process's program path is the long one); the folder as given when it cannot be resolved. */
-function longTempFolder(env, realpath) {
+function longTempFolder(env, realpath, log) {
   const temp = given(env.TEMP) ?? given(env.TMP);
   if (temp === undefined) return undefined;
   try {
     return realpath(temp);
-  } catch {
+  } catch (error) {
+    log(`install check: the temp folder '${temp}' could not be resolved to its long form (${error instanceof Error ? error.message : String(error)}); it is used as given, so a copy of the uninstaller under its long path may not be matched`);
     return temp;
   }
 }
 
 /** The real dependencies of `runInstallCheck` for `{ env, installer, workDir, expected }`. */
-export function realDeps({ env, installer, workDir, expected, root = ROOT, realpath = realpathSync.native }) {
+export function realDeps({ env, installer, workDir, expected, root = ROOT, realpath = realpathSync.native, log = (line) => console.log(line) }) {
   const stateFile = path.join(root, STATE_FILE);
   return {
     env,
-    tempFolder: longTempFolder(env, realpath),
+    tempFolder: longTempFolder(env, realpath, log),
     installer,
     workDir,
     expected,
     sampleMs: BOUNDS.watchEvery * 1000,
-    log: (line) => console.log(line),
+    log,
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     fs: createFs(),

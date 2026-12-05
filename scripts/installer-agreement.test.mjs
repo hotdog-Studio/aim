@@ -137,7 +137,7 @@ describe('the Windows lane and the pieces it runs', () => {
   const desktop = lane.slice(lane.indexOf("onAgentSoon('windows-desktop'"), lane.indexOf('if (leftover != null)'));
   const minutesOf = (stage) => Number(new RegExp(String.raw`stageTimeout\('${stage}', (\d+)\)`).exec(desktop)?.[1]);
 
-  it('gives the install check and its --clean the minutes the check\'s own table of waits asks for, and puts the --clean after the desktop\'s clean-up', () => {
+  it('gives the install check and its --clean the minutes the check\'s own table of waits asks for, and puts the --clean first in the finally, before the desktop\'s clean-up', () => {
     assert.equal(minutesOf('Windows app: install check'), INSTALL_CHECK_MINUTES);
     assert.equal(minutesOf('Windows app: install check clean'), CLEAN_MINUTES);
     const finallyAt = desktop.indexOf('} finally {');

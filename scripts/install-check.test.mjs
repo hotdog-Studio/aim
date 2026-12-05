@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { URL } from 'node:url';
 import { describe, it } from 'node:test';
 
 import {
@@ -1536,6 +1537,37 @@ describe('the state file', () => {
     assert.deepEqual(calls[1], ['rename', calls[0][1], String.raw`C:\ws\.aim-install-check.json`]);
   });
 
+  it('waits half a second and renames once more when Windows refuses the rename (EPERM or EBUSY: a virus scanner or an indexer holds the file), and fails as before when the second try fails or the error is another', async () => {
+    const file = String.raw`C:\ws\.aim-install-check.json`;
+    for (const code of ['EPERM', 'EBUSY']) {
+      const calls = [];
+      let renames = 0;
+      await writeAtomic(file, '{}\n', {
+        writeFile: async () => calls.push('write'),
+        rename: async () => {
+          calls.push('rename');
+          renames += 1;
+          if (renames === 1) throw Object.assign(new Error(code), { code });
+        },
+        sleep: async (ms) => calls.push(`sleep ${ms}`),
+      });
+      assert.deepEqual(calls, ['write', 'rename', 'sleep 500', 'rename'], code);
+    }
+    const twice = [];
+    const busy = Object.assign(new Error('still held'), { code: 'EBUSY' });
+    await assert.rejects(
+      writeAtomic(file, '{}\n', { writeFile: async () => twice.push('write'), rename: async () => (twice.push('rename'), Promise.reject(busy)), sleep: async (ms) => twice.push(`sleep ${ms}`) }),
+      /still held/,
+    );
+    assert.deepEqual(twice, ['write', 'rename', 'sleep 500', 'rename'], 'one retry, not more');
+    const other = [];
+    await assert.rejects(
+      writeAtomic(file, '{}\n', { writeFile: async () => other.push('write'), rename: async () => (other.push('rename'), Promise.reject(Object.assign(new Error('gone'), { code: 'ENOENT' }))), sleep: async () => other.push('sleep') }),
+      /gone/,
+    );
+    assert.deepEqual(other, ['write', 'rename'], 'no wait and no retry for another error');
+  });
+
   it('reads back what was written, leaves no temp file, and is not disturbed by a half-written temp file left by a kill', async () => {
     await realState(async (root, state) => {
       await writeFile(path.join(root, `${STATE_FILE}.999.tmp`), '{"installer":"C:\\x');
@@ -1599,6 +1631,22 @@ describe('the temp folder in its long form', () => {
     const broken = realDeps({ env: { TEMP: SHORT }, installer: INSTALLER, workDir: WORK, expected: EXPECTED, realpath: () => { throw new Error('ENOENT'); } });
     assert.equal(broken.tempFolder, SHORT);
     assert.equal(realDeps({ env: {}, installer: INSTALLER, workDir: WORK, expected: EXPECTED }).tempFolder, undefined);
+  });
+
+  it('says in one line that the folder is used as given when it cannot be resolved, so a missed copy of the uninstaller is explained, and says nothing when it can', () => {
+    const lines = [];
+    const log = (line) => lines.push(line);
+    realDeps({ env: { TEMP: SHORT }, installer: INSTALLER, workDir: WORK, expected: EXPECTED, realpath: () => { throw new Error('ENOENT: no such file'); }, log });
+    assert.equal(lines.length, 1);
+    assert.ok(lines[0].startsWith('install check: ') && lines[0].includes(SHORT) && lines[0].includes('ENOENT: no such file') && lines[0].includes('used as given'), lines[0]);
+    realDeps({ env: { TEMP: SHORT }, installer: INSTALLER, workDir: WORK, expected: EXPECTED, realpath: () => TEMP_DIR, log });
+    realDeps({ env: {}, installer: INSTALLER, workDir: WORK, expected: EXPECTED, log });
+    assert.equal(lines.length, 1, 'no line when the folder resolves or there is none');
+  });
+
+  it('keeps the state file and its temp files out of git', () => {
+    const ignored = readFileSync(new URL('../.gitignore', import.meta.url), 'utf8').split(/\r?\n/);
+    assert.ok(ignored.includes(`${STATE_FILE}*`), 'the pattern covers the file and its .<pid>.tmp');
   });
 
   it('is what the clean-up matches the uninstaller\'s copy against (the process list gives the long form)', async () => {

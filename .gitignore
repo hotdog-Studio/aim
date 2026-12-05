@@ -57,3 +57,6 @@ apps/desktop/build/installer-components.nsh
 # The sprint workflow's records and tools: kept out of git, never part of the image build
 docs/superpowers
 scripts/sdd
+
+# The install check's state file and the temp file a crash leaves beside it (scripts/install-check.mjs writes them in the workspace)
+.aim-install-check.json*
