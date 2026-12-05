@@ -9,7 +9,7 @@
 //
 // `--dir` stops after the unpacked app. The desktop app is built for Windows x64 only; `--target=linux` is refused (the Linux app returns as an AppImage), and there is no Windows on Arm.
 // The steps, in order: the app's icons (scripts/app-icons.mjs), the shell's two bundles (`@aim/desktop build`), the server folder with AIM's own Node (`build:app --with-node` into
-// dist/desktop-aim: the packager copies it to resources/aim), then electron-builder with the configuration (apps/desktop/electron-builder.config.mjs). Then the
+// dist/desktop-aim: the packager copies it to resources/aim), the list of what the installer installs (scripts/installer-components.mjs writes apps/desktop/build/installer-components.nsh from the tools manifest, the Electron pin and the server folder's ExifTool: the installer's components page), then electron-builder with the configuration (apps/desktop/electron-builder.config.mjs). Then the
 // unpacked app is checked (`checkLayout`) and the build fails when something is wrong.
 //
 // The packager downloads programs (Electron's own, and for a full Windows build 7-Zip and NSIS: Task 221's report lists each, with its hash) into its
@@ -26,6 +26,7 @@ import { pathToFileURL } from 'node:url';
 import { loadSharp, renderIcons } from './app-icons.mjs';
 import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName } from '../apps/desktop/packager-pins.mjs';
 import { buildApp, findFetchedNode, findFetchedTools, findLinks, realRun, versionOf } from './build-app.mjs';
+import { writeComponentsInclude } from './installer-components.mjs';
 import { modulesWord, nativeModuleProblems } from './native-modules.mjs';
 import { loadManifest, platformKey } from './tools-manifest.mjs';
 
@@ -456,6 +457,8 @@ export async function buildDesktop({
   serverDir = path.join(root, 'dist', 'desktop-aim'),
   checkDownloads = async ({ full }) => missingDownloads({ ...(await packagerCaches({ app, arch: options.arch })), full }),
   checkInputs = () => inputProblems({ root, options }),
+  // The installer's list of what it installs (components page, D151): written from the manifest, the Electron pin, the server folder's ExifTool and the tools' sizes before the packager reads installer.nsh.
+  makeComponents = ({ serverDir, version }) => writeComponentsInclude({ serverDir, aimVersion: version }),
   checkModules,
   log = (line) => process.stdout.write(`${line}\n`),
 } = {}) {
@@ -484,6 +487,8 @@ export async function buildDesktop({
   // The tools are checked here, before the packager and its slow compression, not only in the layout after them.
   const missing = toolsProblems(serverDir, platformKey(PLATFORM, arch), serverDir);
   if (missing.length > 0) throw new Error(`the server folder is wrong, so the packager is not run: ${missing.join('; ')}`);
+  log('build-desktop: the list of what the installer installs -> apps/desktop/build/installer-components.nsh');
+  await makeComponents({ serverDir, version });
   clearOutput(outDir, root);
   await step(`electron-builder (${options.fetch ? 'may download programs: --fetch' : 'downloads no program unless a cache file is removed before it reads it: its caches were checked'})`, packagerArgs({ cli, dirOnly: options.dirOnly, arch }), app, packagerEnv(options));
   const unpacked = path.join(outDir, names.unpacked);

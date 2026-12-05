@@ -336,6 +336,7 @@ describe('the build', () => {
     };
     const lines = [];
     const steps = [];
+    const written = [];
     const input = {
       root,
       app: path.join(root, 'apps', 'desktop'),
@@ -352,15 +353,20 @@ describe('the build', () => {
         steps.push(`server:${path.basename(out)}`);
         if (tools) put(path.join(out, 'tools', 'win32-x64', 'ffmpeg', 'bin', 'ffmpeg.exe'));
       },
+      // The installer's list of what it installs (scripts/installer-components.mjs) is written between the server folder and the packager; the stand-in notes where in the order it was.
+      makeComponents: async (request) => {
+        steps.push('components');
+        written.push({ ...request, packagerCallsBefore: calls.length });
+      },
       log: (line) => lines.push(line),
     };
-    return { input, calls, lines, steps, root };
+    return { input, calls, lines, steps, root, written };
   }
 
   it('makes the icons, the shell, the server folder with Node, then runs the packager from the desktop app\'s folder, and checks the layout', async () => {
     const { input, calls, steps, root, lines } = world();
     const made = await buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } });
-    assert.deepEqual(steps, ['icons', 'server:desktop-aim']);
+    assert.deepEqual(steps, ['icons', 'server:desktop-aim', 'components']);
     assert.deepEqual(calls.map((c) => c.argv.slice(0, 5)), [
       ['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'],
       [process.execPath, path.join(root, 'cli.js'), '--config', CONFIG_FILE, '--win'],
@@ -497,6 +503,27 @@ describe('the build', () => {
     const { input, calls } = world({ tools: false });
     await assert.rejects(buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } }), /the packager is not run: .*has no tools folder \(tools\/win32-x64\).*corepack pnpm tools:fetch/);
     assert.deepEqual(calls.map((c) => c.argv[0]), ['corepack'], 'only the shell was built');
+  });
+
+  it('writes the installer\'s list of what it installs from the server folder and the release, after the shell and the server folder and before the packager reads installer.nsh', async () => {
+    const { input, written, root } = world();
+    await buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } });
+    assert.deepEqual(written, [{ serverDir: path.join(root, 'dist', 'desktop-aim'), version: VERSION, packagerCallsBefore: 1 }]);
+  });
+
+  it('stops before the packager when the list cannot be made (a shipped tool with no words, a server folder with no ExifTool)', async () => {
+    const { input, calls } = world();
+    const makeComponents = async () => {
+      throw new Error("the installer's list has no words for the tool 'gimp'");
+    };
+    await assert.rejects(buildDesktop({ ...input, makeComponents, options: { dirOnly: false, target: 'win', arch: 'x64' } }), /no words for the tool 'gimp'/);
+    assert.deepEqual(calls.map((c) => c.argv[0]), ['corepack'], 'only the shell was built');
+  });
+
+  it('writes it for the real build through scripts/installer-components.mjs', () => {
+    const source = readFileSync(path.join(ROOT, 'scripts', 'build-desktop.mjs'), 'utf8');
+    assert.ok(source.includes("import { writeComponentsInclude } from './installer-components.mjs';"));
+    assert.ok(source.includes('makeComponents = ({ serverDir, version }) => writeComponentsInclude({ serverDir, aimVersion: version }),'));
   });
 
   it('fails the build when the packager exits non-zero', async () => {
