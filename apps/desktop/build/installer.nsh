@@ -211,9 +211,11 @@
     # Inside the install section, after the files: removes the folder of each tool whose box was unticked and writes the record (generated: aimWriteLeftOut).
     Function aimApplyChoices
       Push $0
+      Push $R8
       Push $R9
       !insertmacro aimWriteLeftOut
       Pop $R9
+      Pop $R8
       Pop $0
     FunctionEnd
 

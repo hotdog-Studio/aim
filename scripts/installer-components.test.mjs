@@ -104,7 +104,7 @@ describe('the components the installer lists', () => {
 
   it('gives the required ones the facts of the manifest and the notices: versions, licence, builder, and that they are always installed', () => {
     const [aim, node, exiftool, runtime] = list.required;
-    assert.match(aim.description, /^AIM 1\.19\.18 with Electron 45\.3\.4/);
+    assert.match(aim.description, /^AIM 1\.19\.18, the app itself \(window, tray, server\), with Electron 45\.3\.4/);
     assert.match(aim.description, /MIT licence/);
     assert.match(aim.description, /Built by Thomas Southcott and the Electron project/);
     assert.match(node.description, /^Node\.js 24\.22\.3/);
@@ -213,6 +213,16 @@ describe('the NSIS text', () => {
     assert.deepEqual(lines.slice(failed + 1, otherwise).map((l) => l.split(' ')[0]), ['Delete', 'DetailPrint', 'MessageBox']);
     assert.match(lines.slice(failed + 1, otherwise).join('\n'), /MessageBox MB_OK\|MB_ICONEXCLAMATION ".*kept installed.*" \/SD IDOK/);
     assert.equal(lines.slice(otherwise).filter((l) => l.startsWith('RMDir /r')).length, list.optional.length, 'every folder removal is in the branch where the record was written');
+    // each removal is checked: when the folder is still there (a file in use) the install log says so, with no message (the record stands)
+    const removals = lines.map((l, i) => (l.startsWith('RMDir /r') ? i : -1)).filter((i) => i > 0);
+    for (const i of removals) {
+      const folder = /RMDir \/r "([^"]+)"/.exec(lines[i])?.[1];
+      assert.equal(lines[i + 1], `\${if} \${FileExists} "${folder}\\*.*"`, folder);
+      assert.match(lines[i + 2], /^DetailPrint "AIM could not remove .* fully: .*"$/, folder);
+      assert.equal(lines[i + 3], '${endif}');
+    }
+    assert.equal(removals.length, list.optional.length);
+    assert.equal(lines.slice(otherwise).filter((l) => l.startsWith('MessageBox')).length, 0, 'no message for a folder left behind');
   });
 
   it('corrects the Apps list\'s EstimatedSize after the removal, when sizes are known: the same value of the packager\'s uninstall key, less what was removed, and never below nothing', () => {

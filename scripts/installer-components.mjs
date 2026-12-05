@@ -92,7 +92,7 @@ export function installerComponents({ manifest, key = WINDOWS_KEY, aimVersion, e
     {
       id: 'aim',
       label: 'AIM',
-      description: `AIM ${aimVersion} with Electron ${electronVersion} (Chromium inside). MIT licence; Chromium's parts carry others. Built by ${publisher} and the Electron project. ${REQUIRED_NOTE}`,
+      description: `AIM ${aimVersion}, the app itself (window, tray, server), with Electron ${electronVersion}. MIT licence; Chromium's parts carry others. Built by ${publisher} and the Electron project. ${REQUIRED_NOTE}`,
     },
     {
       id: 'node',
@@ -183,6 +183,9 @@ export function renderComponentsInclude({ key, required, optional }) {
     '    IntOp $0 $0 & 1',
     '    ${if} $0 == 0',
     `      RMDir /r "${toolFolder(key, component.id)}"`,
+    `      \${if} \${FileExists} "${toolFolder(key, component.id)}\\*.*"`,
+    `        DetailPrint "AIM could not remove ${component.id} fully: a file of it is still in use. The record stands."`,
+    '      ${endif}',
     '    ${endif}',
   ]);
   const estimate = optional.some((component) => component.sizeKb !== undefined)

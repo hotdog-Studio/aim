@@ -572,7 +572,8 @@ describe('the short wizard of the installer (D150 to D152)', () => {
   describe('what it does to the tools', () => {
     it('removes the folder of each unticked tool and writes the record after the files, in the install section, and nothing else', () => {
       assert.deepEqual(linesOf('macro', 'customInstall'), ['Call aimApplyChoices']);
-      assert.ok(linesOf('function', 'aimApplyChoices').includes('!insertmacro aimWriteLeftOut'));
+      // the generated macro works in $0, $R8 and $R9: all three are kept and given back
+      assert.deepEqual(linesOf('function', 'aimApplyChoices'), ['Push $0', 'Push $R8', 'Push $R9', '!insertmacro aimWriteLeftOut', 'Pop $R9', 'Pop $R8', 'Pop $0']);
       assert.doesNotMatch(linesOf('function', 'aimApplyChoices').join('\n'), /WriteReg|DeleteReg/, 'a silent install changes no start entry: that is the Finish page\'s');
     });
 
