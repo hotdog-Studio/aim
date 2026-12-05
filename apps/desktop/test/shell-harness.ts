@@ -89,6 +89,8 @@ export interface Options {
    * The shell is given the start entry's control (default: none). `entry` is what the system holds at the start (true, false, or null for "nothing
    * was read": an unpackaged run); `syncFails` and `applyFails` make that call reject.
    */
+  /** The shell is given this control instead of the fake one (the real control over a fake registry: `autostart` is then ignored). */
+  autostartControl?: AutostartControl;
   autostart?: { entry?: boolean | null; syncFails?: Error; readFails?: Error; applyFails?: Error; applyGate?: Promise<void>; applyKeepsOnFail?: boolean };
   /** The user can see the page (the window is shown, in front and focused) from the start. Default: no. */
   front?: boolean;
@@ -328,6 +330,7 @@ export function harness(options: Options = {}) {
     ...(options.lockToken === undefined ? {} : { lockToken: options.lockToken }),
     ...(options.startHidden === undefined ? {} : { startHidden: options.startHidden }),
     ...(options.autostart === undefined ? {} : { autostart }),
+    ...(options.autostartControl === undefined ? {} : { autostart: options.autostartControl }),
     ...(options.tray === true || options.trayThrows === true ? { createTray, notify } : {}),
   };
   const shell = createShell(deps);

@@ -1,13 +1,17 @@
 // The shell and start at sign-in (design 6.6, D109): a start the sign-in entry made (`--hidden`) stays in the tray, the system's entry is read once
 // at each start so the setting says what is real, and every change of the switch makes the entry follow. The shell, its server, window, tray and
 // the start entry's control are the fakes of shell-harness.ts.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { autostartControl, ENTRY_NAME } from './autostart.ts';
+import type { LoginItemChange } from './autostart.ts';
+import { APP_USER_MODEL_ID } from './notify.ts';
 import { ServerStartError } from './server.ts';
 import { SettingsRefusedError } from './ipc.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import { START_ENTRY_REFUSED } from './texts.ts';
 import { flush, harness, running } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
+import { APPROVED_ON, createLoginRegistry } from '../test/login-registry.ts';
 
 type Harness = ReturnType<typeof harness>;
 
@@ -552,5 +556,29 @@ describe("the page's settings calls and the start entry", () => {
     await expect(first).resolves.toBeDefined();
     await expect(second).resolves.toMatchObject({ startAtSignIn: false });
     expect(h.file().startAtSignIn).toBe(false);
+  });
+});
+
+describe('the start reads the entry the installer wrote, through the real control over a registry that does what Electron does', () => {
+  const PROGRAM = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\AIM.exe`;
+
+  it('a first start stores startAtSignIn: true through the shell\'s own store and its follow hook, and never calls set', async () => {
+    const registry = createLoginRegistry({ appId: APP_USER_MODEL_ID });
+    registry.seedInstaller(PROGRAM);
+    const set = vi.fn((change: LoginItemChange) => registry.set(change));
+    const control = autostartControl({ login: { set, get: (options) => registry.get(options) }, program: PROGRAM });
+    const h = await running({
+      tray: true,
+      startHidden: true,
+      saved: { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false },
+      autostartControl: control,
+    });
+    await flush();
+    expect(h.file().startAtSignIn).toBe(true);
+    expect(h.trayView().startAtSignIn).toBe(true);
+    expect(set).not.toHaveBeenCalled();
+    expect(h.log).not.toHaveBeenCalled();
+    expect(registry.user.runValue(ENTRY_NAME)).toBe(`"${PROGRAM}" --hidden`);
+    expect(registry.user.approval(ENTRY_NAME)).toEqual(APPROVED_ON);
   });
 });
