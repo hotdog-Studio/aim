@@ -21,7 +21,7 @@ const OLD_PROGRAM = String.raw`C:\Old\AIM\AIM.exe`;
 
 /** The command line the installer writes: the program in quotes, a space, `--hidden`. `setLoginItemSettings` writes the same text. */
 const lineOf = (program: string): string => `"${program}" --hidden`;
-/** `06` followed by eleven zero bytes: what the system's own settings write when the user switches an entry off there (a first byte that is not 0 or 2 reads as off). */
+/** `06` followed by eleven zero bytes: a first byte that is not 0 or 2, which Electron's code reads as off (the installer's own reader counts an even first byte as on). */
 const APPROVED_OFF_SETTINGS = Uint8Array.from([6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 /** `03` followed by eleven zero bytes: Task Manager's "Disabled". */
 const APPROVED_DISABLED = Uint8Array.from([3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
