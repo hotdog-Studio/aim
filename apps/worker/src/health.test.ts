@@ -428,6 +428,19 @@ describe('HealthMonitor', () => {
       expect(linux.view().tools.some((t) => t.unavailable === true)).toBe(false);
     });
 
+    it('reports a tool the installer left out as `left_out` (the injected record), not as missing, and not at all on a Linux checkout with no record', async () => {
+      settings = AppSettingsSchema.parse({});
+      const m = monitorWith([], { platform: 'win32', leftOut: () => new Set(['ffmpeg', 'ffprobe']), toolFetch: { arch: 'x64', checkout: false, bundled: true } });
+      await m.check();
+      const tools = m.view().tools;
+      expect(tools.find((t) => t.name === 'ffmpeg')).toMatchObject({ found: false, left_out: true });
+      expect(tools.find((t) => t.name === 'ffmpeg')).not.toHaveProperty('shipped');
+      expect(tools.find((t) => t.name === 'rclone')).toMatchObject({ found: false, shipped: true });
+      const plain = monitorWith([], { platform: 'linux' });
+      await plain.check();
+      expect(plain.view().tools.some((t) => 'left_out' in t)).toBe(false);
+    });
+
     it('reads the fetch record from the environment the monitor was built with, as the lookups do, not from the process (final review M8)', async () => {
       const bundled = await mkdtemp(path.join(tmpdir(), 'aim-health-bundled-'));
       try {

@@ -15,7 +15,7 @@ import type { PluginRegistry } from './plugins/registry.ts';
 import { dedupeRoots, rootKey, sameRoot } from './root-compare.ts';
 import { toolsReport } from './tool-needs.ts';
 import type { ToolFetch, ToolLookup } from './tool-needs.ts';
-import { notUnpackedTools, resolveTool } from './tools.ts';
+import { leftOutNow, notUnpackedTools, resolveTool } from './tools.ts';
 
 export interface HealthMonitorDeps {
   registry: PluginRegistry;
@@ -51,6 +51,8 @@ export interface HealthMonitorDeps {
   resolveTool?: ToolLookup;
   /** The fetched tools the last `tools:fetch` could not unpack (Hugin's installer): their features read "Not available on Windows". Default: the record in the bundled folder (`notUnpackedTools`). */
   notUnpacked?: () => ReadonlySet<string>;
+  /** The programs the Windows installer left out at the person's choice (the record `left-out-at-install.txt`): their rows read `left_out`, not missing. Default: what the tools lookup read (`leftOutNow`). */
+  leftOut?: () => ReadonlySet<string>;
   /** What the worker knows about the fetch command (`tool-needs.ts` `ToolFetch`: its architecture, and whether it runs from a checkout that has the command). Default none: no row says to fetch. */
   toolFetch?: ToolFetch;
   /** Where a failed part of a check is said (the worker's log line). Default `console.warn`. */
@@ -330,7 +332,7 @@ export class HealthMonitor {
   /** The tools report for the stored settings (the lookups are file-system reads); the last one stands when it cannot be made, and the reason is logged once. */
   private async checkTools(): Promise<HealthView['tools']> {
     try {
-      const report = await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(this.deps.env ?? process.env, this.platform)))(), this.deps.toolFetch);
+      const report = await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(this.deps.env ?? process.env, this.platform)))(), this.deps.toolFetch, (this.deps.leftOut ?? leftOutNow)());
       this.said.delete('tools');
       this.toolsMade = true;
       this.toolsError = undefined;

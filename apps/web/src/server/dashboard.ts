@@ -27,7 +27,7 @@ const isDelivery = (v: unknown): v is Delivery =>
 const NEED_KINDS: ReadonlySet<unknown> = new Set(['transform', 'exporter', 'source', 'core']);
 
 const isNeed = (v: unknown): boolean =>
-  isRecord(v) && NEED_KINDS.has(v['kind']) && typeof v['typeId'] === 'string' && typeof v['enabled'] === 'boolean';
+  isRecord(v) && NEED_KINDS.has(v['kind']) && typeof v['typeId'] === 'string' && typeof v['enabled'] === 'boolean' && (v['conditional'] === undefined || v['conditional'] === true);
 
 const isTool = (v: unknown): v is ToolView =>
   isRecord(v) &&
@@ -39,6 +39,7 @@ const isTool = (v: unknown): v is ToolView =>
   (v['bundled'] === undefined || v['bundled'] === true) &&
   (v['fetchable'] === undefined || v['fetchable'] === true) &&
   (v['shipped'] === undefined || v['shipped'] === true) &&
+  (v['left_out'] === undefined || v['left_out'] === true) &&
   (v['install'] === undefined || typeof v['install'] === 'string') &&
   (v['runs'] === undefined || typeof v['runs'] === 'string') &&
   Array.isArray(v['neededBy']) &&

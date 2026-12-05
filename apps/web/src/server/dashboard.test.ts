@@ -171,6 +171,18 @@ describe('settingsHealth (the Settings page: R117 deliveries, SW-A-01 repairs, o
     expect((await settingsHealth()).tools).toEqual([shipped]);
   });
 
+  it('keeps the left_out flag and a conditional need a worker sends, and leaves out a tool whose flag is not the true it sets', async () => {
+    const tool = { name: 'rclone', found: false, neededBy: [{ kind: 'exporter', typeId: 'restic', enabled: false, conditional: true }] };
+    const left = { ...tool, left_out: true };
+    await start({
+      'GET /state': () => ({
+        status: 200,
+        body: healthWith({ tools: [left, { ...tool, name: 'a', left_out: false }, { ...tool, name: 'b', left_out: 'yes' }, { ...tool, name: 'c', neededBy: [{ kind: 'exporter', typeId: 'restic', enabled: false, conditional: 'yes' }] }] }),
+      }),
+    });
+    expect((await settingsHealth()).tools).toEqual([left]);
+  });
+
   it('has nothing to show when the worker is down or answers an error', async () => {
     const s = await start({ 'GET /state': () => ({ status: 500, body: { error: 'boom' } }) });
     expect(await settingsHealth()).toEqual(none);

@@ -31,7 +31,7 @@ import type { SettingsStore } from './settings-store.ts';
 import { registerTestHooks } from './test-hooks.ts';
 import { missingToolWarnings } from './tool-needs.ts';
 import type { ToolLookup } from './tool-needs.ts';
-import { forgetTools, notUnpackedTools, resolveTool, toolsPlatform } from './tools.ts';
+import { forgetTools, leftOutNow, notUnpackedTools, resolveTool, toolsPlatform } from './tools.ts';
 import type { TestHookDeps } from './test-hooks.ts';
 import { UploadQueuedError } from './uploads/errors.ts';
 import type { ChunkRange } from './uploads/types.ts';
@@ -360,7 +360,7 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   app.post('/settings/tool-warnings', async (request) => {
     const parsed = AppSettingsSchema.safeParse(request.body);
     const platform = deps.platform ?? toolsPlatform();
-    return { warnings: parsed.success ? await missingToolWarnings(parsed.data, deps.toolLookup ?? resolveTool, platform, notUnpackedTools(deps.env ?? process.env, platform)) : [] };
+    return { warnings: parsed.success ? await missingToolWarnings(parsed.data, deps.toolLookup ?? resolveTool, platform, notUnpackedTools(deps.env ?? process.env, platform), leftOutNow()) : [] };
   });
 
   app.get('/plugins', () => ({ plugins: deps.plugins(), errors: deps.pluginErrors() }));

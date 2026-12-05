@@ -192,7 +192,7 @@ function settle(found: ResolvedTool | undefined): Settled {
  * Every tool in the table with whether AIM can start it (a `.cmd` shim is found on disk but cannot be started: `problem`),
  * where it is, and the features that need it with whether one of their instances is on in `doc`.
  */
-export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set(), fetch?: ToolFetch): Promise<ToolView[]> {
+export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set(), fetch?: ToolFetch, leftOut: ReadonlySet<string> = new Set()): Promise<ToolView[]> {
   // A Windows-only need is not in the report off Windows, and its tools are not looked up for it.
   const needs = allNeeds().filter((need) => !absentOn(need, platform));
   const names = [...new Set(needs.flatMap((need) => need.tools))];
@@ -204,6 +204,10 @@ export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform
     // Unavailable when every feature that needs it has no build here. A tool something else also needs keeps counting for that one.
     const unavailable = users.every((need) => notOn(need, platform, usable, notUnpacked)) ? ({ unavailable: true } as const) : {};
     const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform, usable, notUnpacked)) }));
+    // Left out by the person at install (and no copy of their own anywhere): unavailable by choice, so neither missing, shipped nor fetchable.
+    if (found === undefined && leftOut.has(name) && unavailable.unavailable !== true) {
+      return { name, found: false, left_out: true, neededBy: neededBy.map((need, i) => (users[i]!.when === undefined ? need : { ...need, conditional: true as const })) };
+    }
     // Missing, and `corepack pnpm tools:fetch` gets it on this system: said so, so a user who never ran it is not told the program cannot exist here.
     const fetchable = fetchesOn(platform, fetch) && FETCHED_TOOLS.has(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
     // Missing from an installed app that has a bundled folder: the tool came with AIM, so it was removed from the install (a scanner that quarantines `rclone.exe` is the real case); installing AIM again is the remedy, and nothing is fetched there.
@@ -228,13 +232,17 @@ function listed(names: readonly string[]): string {
 }
 
 /** The warnings for one enabled instance named `name` that needs `tools`: those nowhere, then each that is a `.cmd` shim. */
-function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap<string, Settled>): string[] {
+function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap<string, Settled>, leftOut: ReadonlySet<string>): string[] {
   const lines: string[] = [];
   const absent = tools.filter((tool) => answers.get(tool)?.found === undefined);
   // The helper is built with AIM, not installed: its absence is worded apart (the Tools section words it the same way).
-  const missing = absent.filter((tool) => tool !== HELPER_TOOL);
+  const withoutHelper = absent.filter((tool) => tool !== HELPER_TOOL);
+  // A tool the person left out at install is not "not installed": a deliberate choice, said as one.
+  const left = withoutHelper.filter((tool) => leftOut.has(tool));
+  const missing = withoutHelper.filter((tool) => !leftOut.has(tool));
   if (absent.includes(HELPER_TOOL)) lines.push(`${name} is on but needs ${HELPER_TOOL}, which is missing from this AIM build.`);
   if (missing.length > 0) lines.push(`${name} is on but needs ${listed(missing)}, which ${missing.length === 1 ? 'is' : 'are'} not installed.`);
+  if (left.length > 0) lines.push(`${name} is on but needs ${listed(left)}, which ${left.length === 1 ? 'was' : 'were'} left out when AIM was installed.`);
   for (const tool of tools) {
     if (answers.get(tool)?.found?.runnable === false) lines.push(`${name} is on but ${tool} is a .cmd shim AIM cannot run.`);
   }
@@ -245,7 +253,7 @@ function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap
  * What saving `doc` should warn about: each enabled transform, exporter and source instance (in list order) whose type needs a tool
  * that is not installed, or is a `.cmd` shim. A warning, not an error: the instance is saved and fails alone when it runs.
  */
-export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set()): Promise<string[]> {
+export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set(), leftOut: ReadonlySet<string> = new Set()): Promise<string[]> {
   // A Windows-only need is not looked up off Windows.
   const names = [...new Set(allNeeds().filter((need) => !absentOn(need, platform)).flatMap((need) => need.tools))];
   const answers = new Map(await Promise.all(names.map(async (name) => [name, settle(await lookup(name))] as const)));
@@ -256,7 +264,7 @@ export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup, 
       if (!instance.enabled) continue;
       // Every need of the type this instance has (restic: restic, and rclone for an rclone: repository), each tool once.
       const needs = (TOOL_NEEDS[kind] ?? []).filter((n) => n.typeId === instance.type && !notOn(n, platform, usable, notUnpacked) && needsOf(n, instance));
-      warnings.push(...warningsOf(instance.name, [...new Set(needs.flatMap((n) => n.tools))], answers));
+      warnings.push(...warningsOf(instance.name, [...new Set(needs.flatMap((n) => n.tools))], answers, leftOut));
     }
   }
   return warnings;
