@@ -91,7 +91,11 @@ CloseWindows() {
 }
 
 Drive() {
+    global DrivePid, StartTick
     Run('"' Opts["installer"] '"', , , &pid)
+    ; the installer's pid and the moment it started: a window dump also lists the windows of this pid, and a wait that ran out says whether the process still runs and how long it lived
+    DrivePid := pid
+    StartTick := A_TickCount
     Out("started`t" pid)
 
     win := 0
@@ -281,7 +285,14 @@ WaitForPage(pid, want, secs) {
     deadline := A_TickCount + secs * 1000
     last := "no window of the installer"
     sawBar := false
+    goneAt := 0
     while (true) {
+        if (!goneAt && !ProcessExist(pid))
+            goneAt := A_TickCount
+        ; a window of the installer's process that is no page known here is written the first time it is seen (once per window), whatever the wait ends in
+        try {
+            CaptureUnknown(pid)
+        }
         try {
             win := MainWindow(pid)
             if (win) {
@@ -307,7 +318,34 @@ WaitForPage(pid, want, secs) {
             break
         Sleep(250)
     }
-    throw Error("the installer's " want " page did not appear within " secs " seconds (the window showed: " last ")")
+    if (!goneAt && !ProcessExist(pid))
+        goneAt := A_TickCount
+    throw Error("the installer's " want " page did not appear within " secs " seconds (the window showed: " last "; " ProcessWords(pid, goneAt) ")")
+}
+
+; whether the installer's process still runs, or how long after it started it was first seen gone (the time it ended is no later than that)
+ProcessWords(pid, goneAt) {
+    if (ProcessExist(pid))
+        return "the installer's process (pid " pid ") still runs"
+    if (!goneAt)
+        goneAt := A_TickCount
+    return "the installer's process (pid " pid ") ended, no later than " Round((goneAt - StartTick) / 1000, 1) " seconds after it started"
+}
+
+; Writes, once for each window, every window of the installer's process that no page here knows (a window of no page, or one whose controls could not be read): at the moment it is first seen, with every
+; control's class, text and state, so that a window that is gone a moment later is still known. At most five windows in a drive, so that a window that changes can never flood the result file.
+CaptureUnknown(pid) {
+    global Captured
+    for hwnd in WinGetList("ahk_pid " pid) {
+        if (Captured.Has(hwnd) || Captured.Count >= 5)
+            continue
+        kind := PageOf(hwnd)
+        if (kind != "" && kind != "unreadable")
+            continue
+        Captured[hwnd] := true
+        Out("note`ta window of the installer's process that no page here knows (" (kind = "" ? "no page" : "unreadable") ") was written as it was first seen")
+        DumpWindow(hwnd, Map())
+    }
 }
 
 ; the first control of the window with this class and (when text is not empty) exactly this text
@@ -622,18 +660,35 @@ class Remote {
 
 ; every window of each program named in `exe` (names separated by commas), with every control's class, text and state
 Dump() {
+    seen := Map()
     try {
         for name in StrSplit(ExeName, ",") {
-            for hwnd in WinGetList("ahk_exe " name) {
-                Out("dump`twindow`t" hwnd "`t" WinGetClass("ahk_id " hwnd) "`t" Flat(WinGetTitle("ahk_id " hwnd)))
-                for h in WinGetControlsHwnd("ahk_id " hwnd) {
-                    cls := WinGetClass("ahk_id " h)
-                    checked := ""
-                    if (cls = "Button")
-                        try checked := ControlGetChecked(h)
-                    Out("dump`tcontrol`t" cls "`t" Flat(SubStr(ControlGetText(h), 1, 200)) "`tchecked=" checked "`tenabled=" ControlGetEnabled(h))
-                }
-            }
+            for hwnd in WinGetList("ahk_exe " name)
+                DumpWindow(hwnd, seen)
+        }
+    }
+    ; the windows of the drive's own installer process too (the program's name may not be found once the process is going away), each window only once
+    if (DrivePid) {
+        try {
+            for hwnd in WinGetList("ahk_pid " DrivePid)
+                DumpWindow(hwnd, seen)
+        }
+    }
+}
+
+; one window with every control's class, text and state; a window already in `seen` is not written again, and one that is gone while it is read does not stop the others
+DumpWindow(hwnd, seen) {
+    if (seen.Has(hwnd))
+        return
+    seen[hwnd] := true
+    try {
+        Out("dump`twindow`t" hwnd "`t" WinGetClass("ahk_id " hwnd) "`t" Flat(WinGetTitle("ahk_id " hwnd)))
+        for h in WinGetControlsHwnd("ahk_id " hwnd) {
+            cls := WinGetClass("ahk_id " h)
+            checked := ""
+            if (cls = "Button")
+                try checked := ControlGetChecked(h)
+            Out("dump`tcontrol`t" cls "`t" Flat(SubStr(ControlGetText(h), 1, 200)) "`tchecked=" checked "`tenabled=" ControlGetEnabled(h))
         }
     }
 }
@@ -649,6 +704,9 @@ for arg in A_Args {
 ResultFile := Opts.Get("result", "")
 ExeName := Opts.Get("exe", "")
 Dumped := false
+DrivePid := 0
+StartTick := A_TickCount
+Captured := Map()
 
 OnError(Uncaught)
 

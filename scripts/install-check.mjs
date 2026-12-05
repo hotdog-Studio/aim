@@ -1038,7 +1038,8 @@ async function waitForInstallerEnd(ctx, kind, result, closedAt) {
 /** Says what the drive script saw: its window dump, its notes, the tree's raw facts, the components page's lines and descriptions, the tick, the Finish page's boxes. */
 function sayDrive(ctx, drive, result) {
   const kind = labelOf(drive);
-  if (result.dump.length > 0) ctx.dumped = true;
+  // a dump the script wrote for a problem or a stop is the windows' dump of this drive; a window it captured as it first saw it (no page known) is not, and a later problem still dumps AIM's windows too
+  if (result.dump.length > 0 && (result.problems.length > 0 || result.error !== undefined)) ctx.dumped = true;
   for (const line of result.dump) ctx.say(`drive dump: ${line}`);
   for (const note of result.notes) ctx.say(`${kind}: ${note}`);
   for (const fact of result.treeInfo) ctx.say(`${kind}: tree fact: ${fact.replaceAll('\t', ', ')}`);

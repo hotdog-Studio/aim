@@ -714,7 +714,7 @@ describe('the drive script itself (scripts/install-check.ahk; it cannot run here
     assert.match(script, /kind := PageOf\(hwnd\)\s+if \(kind != "" && kind != "unreadable"\)\s+return hwnd/);
     assert.match(script, /WaitForPage\(pid, "components", Number\(Opts\["pageWait"\]\)\)/);
     assert.match(script, /WaitForPage\(pid, "finish", Number\(Opts\["installWait"\]\)\)/);
-    assert.match(script, /throw Error\("the installer's " want " page did not appear within " secs " seconds \(the window showed: " last "\)"\)/, 'a timeout says what the window showed');
+    assert.match(script, /throw Error\("the installer's " want " page did not appear within " secs " seconds \(the window showed: " last "; " ProcessWords\(pid, goneAt\) "\)"\)/, 'a timeout says what the window showed and whether the installer\'s process still runs');
     assert.match(script, /else if \(kind = "unreadable"\)\s+last := "a window whose controls could not be read/, 'a read error is told from an unknown page');
   });
   it('goes on past what is not needed to go on safely (it writes a problem line), and stops, with the windows dumped, where it cannot', () => {
@@ -766,6 +766,36 @@ describe('the drive script itself (scripts/install-check.ahk; it cannot run here
   it('can dump the installer\'s and AIM\'s windows on request (mode=dump), for a failure that is not the drive\'s own', () => {
     assert.match(script, /"dump"/);
     assert.match(script, /StrSplit\(ExeName, ","\)/);
+  });
+
+  it('writes a window of the installer\'s process that no page knows the first time it sees one: once for each window, at most five in a drive, whatever the wait ends in', () => {
+    const wait = script.slice(script.indexOf('WaitForPage(pid, want, secs) {'), script.indexOf('\nProcessWords('));
+    assert.match(wait, /try \{\s+CaptureUnknown\(pid\)\s+\}/, 'WaitForPage calls the capture on every look, in a try of its own (a window that goes away must not end the wait)');
+    assert.ok(wait.indexOf('CaptureUnknown(pid)') < wait.indexOf('MainWindow(pid)'), 'before the page is asked for: a window that is gone a moment later is still written');
+    const capture = script.slice(script.indexOf('CaptureUnknown(pid) {'), script.indexOf('\n}\n', script.indexOf('CaptureUnknown(pid) {')));
+    assert.match(capture, /WinGetList\("ahk_pid " pid\)/, 'every window of the drive\'s pid, of any class');
+    assert.match(capture, /Captured\.Has\(hwnd\) \|\| Captured\.Count >= 5/, 'once for each window (its handle), five at most');
+    assert.match(capture, /kind != "" && kind != "unreadable"\)\s+continue/, 'a known page is not captured; a window of no page, or one that cannot be read, is');
+    assert.match(capture, /Captured\[hwnd\] := true\s+Out\("note`t[^\n]*\n\s+DumpWindow\(hwnd, Map\(\)\)/, 'its note, then the window with every control: hwnd, class, title, and each control\'s class, text, checked and enabled');
+    assert.ok(script.includes('Captured := Map()'), 'the table starts empty for each run of the script (one drive)');
+  });
+
+  it('lists the windows of the drive\'s pid in a dump too, never twice for the same window, and a window that goes away while it is read does not stop the others', () => {
+    const dump = script.slice(script.indexOf('Dump() {'), script.indexOf('\nDumpWindow('));
+    assert.match(dump, /seen := Map\(\)/);
+    assert.match(dump, /WinGetList\("ahk_exe " name\)\s+DumpWindow\(hwnd, seen\)/, 'by the program\'s name, as before');
+    assert.match(dump, /if \(DrivePid\) \{\s+try \{\s+for hwnd in WinGetList\("ahk_pid " DrivePid\)\s+DumpWindow\(hwnd, seen\)/, 'and by the pid the drive was given');
+    const one = script.slice(script.indexOf('DumpWindow(hwnd, seen) {'), script.indexOf('\n}\n', script.indexOf('DumpWindow(hwnd, seen) {')));
+    assert.match(one, /if \(seen\.Has\(hwnd\)\)\s+return\s+seen\[hwnd\] := true\s+try \{/);
+    for (const kind of ['dump`twindow`t', 'dump`tcontrol`t']) assert.ok(one.includes(kind), kind);
+    assert.ok(script.includes('DrivePid := pid') && script.includes('StartTick := A_TickCount'), 'the pid and the start are noted when the installer is started');
+  });
+
+  it('says, when the wait for a page ran out, whether the installer\'s process still runs, and how long after it started it was seen gone', () => {
+    const words = script.slice(script.indexOf('ProcessWords(pid, goneAt) {'), script.indexOf('\n}\n', script.indexOf('ProcessWords(pid, goneAt) {')));
+    assert.match(words, /ProcessExist\(pid\)\)\s+return "the installer's process \(pid " pid "\) still runs"/);
+    assert.match(words, /ended, no later than " Round\(\(goneAt - StartTick\) \/ 1000, 1\) " seconds after it started"/);
+    assert.match(script, /if \(!goneAt && !ProcessExist\(pid\)\)\s+goneAt := A_TickCount\s+; a window/, 'the first look at which the process was gone is kept');
   });
 });
 
@@ -2167,7 +2197,7 @@ describe("the installer's own process, after its window closed", () => {
     world.processes.push({ pid: 4243, name: 'setup.exe', path: String.raw`C:\Other\setup.exe` });
     assert.equal(await runInstallCheck(deps), 1);
     const text = joined(world);
-    assert.match(text, /PROBLEM at step 'new install: the installer's process': the installer's process \(AIM-1\.19\.18-win-x64-setup\.exe pid 4242\) was still running 12[01]\.\d s after its window closed, at the bound of 120 s: it is ended by its pid and path/);
+    assert.match(text, /PROBLEM at step 'new install: the installer's process': the installer's process \(AIM-1\.19\.18-win-x64-setup.exe pid 4242\) was still running 12[01]\.\d s after its window closed, at the bound of 120 s: it is ended by its pid and path/);
     assert.ok(text.includes('drive: ended AIM-1.19.18-win-x64-setup.exe pid 4242 (the installer this drive started, still running at the bound)'), text);
     assert.ok(world.calls.includes('end 4242') && !world.calls.includes('end 4243'), 'by exact pid and path: another program is not touched');
     assert.match(lastLine(world), /FAILED at step 'new install: the installer's process': .*still running/);
@@ -2206,8 +2236,8 @@ describe('no AIM installer runs when the upgrade starts', () => {
     });
     assert.equal(await runInstallCheck(deps), 0, joined(world));
     const text = joined(world);
-    assert.match(text, /install check: upgrade: an AIM installer is running before the upgrade starts \(AIM-1\.18\.0-win-x64-setup\.exe pid 321\): waiting up to 120 s for it to end; the check did not start it and does not end it/);
-    assert.match(text, /install check: upgrade: AIM-1\.18\.0-win-x64-setup\.exe pid 321 ended \d+\.\d s later/);
+    assert.match(text, /install check: upgrade: an AIM installer is running before the upgrade starts \(AIM-1\.18\.0-win-x64-setup.exe pid 321\): waiting up to 120 s for it to end; the check did not start it and does not end it/);
+    assert.match(text, /install check: upgrade: AIM-1\.18\.0-win-x64-setup.exe pid 321 ended \d+\.\d s later/);
     assert.ok(!world.calls.includes('end 321'), 'a program the check did not start is not ended');
     const upgrade = world.driveStarts.find((start) => start.kind === 'upgrade');
     assert.ok(upgrade.at >= world.driveStarts[0].at + 1000 + 40_000, 'the upgrade started after the other installer ended');
@@ -2220,7 +2250,7 @@ describe('no AIM installer runs when the upgrade starts', () => {
       },
     });
     assert.equal(await runInstallCheck(deps), 1);
-    assert.match(lastLine(world), /^install check FAILED at step 'upgrade: no other installer runs': AIM-1\.18\.0-win-x64-setup\.exe pid 321 was still running 12\d\.\d s later: the upgrade does not start beside another installer/);
+    assert.match(lastLine(world), /^install check FAILED at step 'upgrade: no other installer runs': AIM-1\.18\.0-win-x64-setup.exe pid 321 was still running 12\d\.\d s later: the upgrade does not start beside another installer/);
     assert.equal(world.driveStarts.filter((start) => start.kind === 'upgrade').length, 0, 'the upgrade\'s installer never started');
     assert.ok(!world.calls.includes('end 321'));
     assert.ok(!world.files.has(lower(PROGRAM)), 'the clean-up still removed the install');
@@ -2277,5 +2307,24 @@ describe("the uninstaller's own copy, after the uninstaller returned", () => {
     const { world, deps } = makeWorld({ afterInstall: (w, kind) => kind === 'upgrade' && w.processes.push(COPY) });
     assert.equal(await runInstallCheck(deps), 0, joined(world));
     assert.match(joined(world), /uninstall: no copy of the uninstaller was running when the check looked/);
+  });
+});
+
+describe('a window the drive script captured as it first saw it', () => {
+  const captured = (kind, lines) => (kind === 'new' ? [...lines, ['note', 'a window of the installer\'s process that no page here knows (no page) was written as it was first seen'], ['dump', 'window', 77, '#32770', 'AIM Setup '], ['dump', 'control', 'Static', 'Verifying installer: 12%', 'checked=', 'enabled=1']] : lines);
+
+  it('is printed with the drive, and a drive that went right is not called dumped for it, so a later problem still dumps the installer\'s and AIM\'s windows', async () => {
+    const { world, deps } = makeWorld({ driveText: captured, record: (leftOut) => Buffer.from(recordBytes(leftOut).toString('latin1').replaceAll('\r\n', '\n'), 'latin1') });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(joined(world), /install check: new install: a window of the installer's process that no page here knows \(no page\) was written as it was first seen/);
+    assert.match(joined(world), /install check: drive dump: window\t77\t#32770\tAIM Setup /);
+    assert.match(joined(world), /drive dump: control\tStatic\tVerifying installer: 12%/);
+    assert.ok(world.calls.includes('dump windows'), 'the problem after the drive dumped the windows that are open then');
+  });
+
+  it('does not make a later dump of the windows when the drive\'s own problem already dumped them', async () => {
+    const { world, deps } = makeWorld({ driveFails: () => true, driveText: () => [['started', 1], ['problem', 'a soft thing'], ['dump', 'window', 5, '#32770', 'AIM Setup ']] });
+    await runInstallCheck(deps);
+    assert.ok(!world.calls.includes('dump windows'));
   });
 });
