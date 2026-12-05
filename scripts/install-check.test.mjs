@@ -2323,9 +2323,55 @@ describe("the uninstaller's own copy, after the uninstaller returned", () => {
     world.processes.push({ pid: 711, name: 'Au_.exe', path: String.raw`C:\Other\~nsu.tmp\Au_.exe` });
     assert.equal(await runInstallCheck(deps), 1);
     const text = joined(world);
-    assert.match(text, /PROBLEM at step 'uninstall: the uninstaller's own copy': the uninstaller's own copy \(Au_\.exe pid 710\) was still running 1[23]\d\.\d s after the uninstaller returned, at the bound of 120 s: it is ended by its path/);
+    assert.match(text, /PROBLEM at step 'uninstall: the uninstaller's own copy': the uninstaller's own copy \(Au_\.exe pid 710\) was still running 1[23]\d\.\d s after the uninstaller returned, at the bound of 120 s: it is ended by its pid and path/);
     assert.ok(text.includes("uninstall: ended Au_.exe pid 710 (the uninstaller's own copy, still running at the bound)"), text);
     assert.ok(world.calls.includes('end 710') && !world.calls.includes('end 711'));
+  });
+
+  describe('at the bound, the list is read once more and only what is in that read is ended', () => {
+    /** Wraps the world's list: from the look at the bound on, the second read that finds pid 710 (the one after the last look) is given by `final(list)`. */
+    const withFinalRead = (world, deps, final) => {
+      const list = deps.processes.list;
+      let firstSeen;
+      let atBound = 0;
+      deps.processes.list = async () => {
+        const all = await list();
+        if (!all.some((process) => process.pid === COPY.pid)) return all;
+        firstSeen ??= world.clock;
+        if (world.clock < firstSeen + 120_000) return all;
+        atBound += 1;
+        return atBound === 2 ? final(all) : all;
+      };
+    };
+
+    it('does not end a pid that now belongs to another program: the problem says it had ended, and nothing is ended', async () => {
+      const { world, deps } = makeWorld({ copyLingersMs: Infinity });
+      withFinalRead(world, deps, (all) => all.map((process) => (process.pid === COPY.pid ? { pid: COPY.pid, name: 'notepad.exe', path: String.raw`C:\Windows\notepad.exe`, commandLine: null } : process)));
+      assert.equal(await runInstallCheck(deps), 1);
+      const text = joined(world);
+      assert.match(text, /PROBLEM at step 'uninstall: the uninstaller's own copy': the uninstaller's own copy \(Au_\.exe pid 710\) was still running 1[23]\d\.\d s after the uninstaller returned, at the bound of 120 s: it had ended by the last read, and nothing is ended/);
+      assert.ok(!world.calls.includes('end 710'), 'the pid of the last look is another program\'s now');
+      assert.ok(!text.includes('uninstall: ended'), 'nothing is said to be ended');
+    });
+
+    it('does not end a pid whose copy no longer carries this install\'s _?= (the same pid and path, another program\'s uninstall)', async () => {
+      const { world, deps } = makeWorld({ copyLingersMs: Infinity });
+      withFinalRead(world, deps, (all) => all.map((process) => (process.pid === COPY.pid ? { ...COPY, commandLine: `"${COPY.path}" _?=C:\\Program Files\\Other\\` } : process)));
+      assert.equal(await runInstallCheck(deps), 1);
+      assert.ok(!world.calls.includes('end 710'));
+      assert.match(joined(world), /it had ended by the last read, and nothing is ended/);
+    });
+
+    it('ends nothing when the last read fails, and says so', async () => {
+      const { world, deps } = makeWorld({ copyLingersMs: Infinity });
+      withFinalRead(world, deps, () => {
+        throw new Error('the process list is unreadable');
+      });
+      assert.equal(await runInstallCheck(deps), 1);
+      assert.ok(!world.calls.includes('end 710'));
+      assert.match(joined(world), /at the bound of 120 s: it could not be told whether it had ended \(the process list: the process list is unreadable\); it may be still running, and nothing is ended/);
+      assert.ok(!joined(world).includes('uninstall: ended'));
+    });
   });
 
   it('is waited for before the uninstaller starts when it runs then (the guard names it), and is no copy "of the uninstall" the uninstall step waits for', async () => {
