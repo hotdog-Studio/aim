@@ -556,6 +556,19 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.ok(stageText('Windows app: checkout').includes('deleteDir()'), 'the checkout still deletes the (now empty) workspace itself');
   });
 
+  it('deletes the workspace in the checkout with a short bounded retry (the step before it may still have its own cmd.exe on the way out): three tries, five seconds apart, an abort or an expired bound is never retried, the last failure is thrown as before', () => {
+    const checkout = stageText('Windows app: checkout');
+    assert.equal(checkout.split('deleteDir()').length - 1, 1, 'one call');
+    assert.ok(checkout.indexOf('deleteDir()') < checkout.indexOf('checkout scm'), 'before the checkout');
+    const loop = checkout.slice(checkout.indexOf('for (int'), checkout.indexOf('def got = checkout scm'));
+    assert.match(loop, /for \(int attempt = 1; attempt <= 3 && !deleted; attempt\+\+\) \{/);
+    assert.match(loop, /try \{\s+deleteDir\(\)\s+deleted = true\s+\} catch \(deleteError\) \{/);
+    assert.match(loop, /if \(deleteError instanceof org\.jenkinsci\.plugins\.workflow\.steps\.FlowInterruptedException \|\| attempt == 3\) \{\s+throw deleteError\s+\}/);
+    assert.match(loop, /sleep time: 5, unit: 'SECONDS'/);
+    assert.ok(!/retry\(|JsonSlurper|new File|\.eachFile/.test(loop), 'plain steps only: the sandbox allows nothing else');
+    assert.ok(stageText('Windows app: checkout').includes("stageTimeout('Windows app: checkout', 10) {"), 'inside the checkout\'s own bound');
+  });
+
   it('stashes the guard script on the controller for a build that makes platform work, and the stash holds a file that imports only node: modules', () => {
     const version = stageText('Version');
     assert.match(version, /stash name: 'aim-ci-guard', includes: 'scripts\/ci-holders\.mjs'/);
@@ -602,7 +615,8 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
 
   it('ends normally with its failure kept, like the platform lane: a failed controller stage stops it (failFast), its own failure is thrown after the join, before the tag', () => {
     assert.match(desktopText, /\} catch \(e\) \{\s+echo "the Windows app: the build ended early: \$\{e\}"\s+desktopFailure = e\s+stage\('Windows app failed'\)/);
-    assert.ok(!/throw/.test(desktopText), 'the lane never throws: only the join does');
+    assert.ok(!/throw/.test(desktopText.replace('throw deleteError', '')), 'the lane never throws: only the join does (the one rethrow is the checkout delete handing its own failure on, which the catch below keeps)');
+    assert.equal(desktopText.split('throw deleteError').length - 1, 1);
     assert.match(code, /if \(platformFailure != null\) \{[^}]*\}\s+if \(desktopFailure != null\) \{\s+echo '[^']*'\s+throw desktopFailure\s+\}/);
     assert.ok(at('throw desktopFailure') < at("stage('Platform agents ready') {"));
     assert.equal(code.split('desktopFailure = ').length - 1, 2, 'declared, then kept by the lane');

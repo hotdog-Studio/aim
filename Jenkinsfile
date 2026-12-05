@@ -384,7 +384,21 @@ node {
                         }
                         stage('Windows app: checkout') {
                             stageTimeout('Windows app: checkout', 10) {
-                                deleteDir()
+                                // the stage before this one emptied the workspace, but its own cmd.exe (the bat step's wrapper, which has the workspace as its current folder) may still be going out when this starts:
+                                // three tries, five seconds apart, then the failure is thrown as it always was. An abort or an expired bound is never retried (FlowInterruptedException)
+                                def deleted = false
+                                for (int attempt = 1; attempt <= 3 && !deleted; attempt++) {
+                                    try {
+                                        deleteDir()
+                                        deleted = true
+                                    } catch (deleteError) {
+                                        if (deleteError instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException || attempt == 3) {
+                                            throw deleteError
+                                        }
+                                        echo "the workspace could not be deleted yet (try ${attempt} of 3): ${deleteError}"
+                                        sleep time: 5, unit: 'SECONDS'
+                                    }
+                                }
                                 def got = checkout scm
                                 if (got.GIT_COMMIT != commit) {
                                     error "windows-desktop checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
