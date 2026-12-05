@@ -45,9 +45,9 @@ export function ToolsSection({ tools, toolsChecked = true, toolsError, plugins }
         Tools
       </h2>
       <p className={HINT}>
-        Programs AIM starts for some features. Install one, or put it in the tools folder, and AIM finds it within a minute (a tool left out when AIM was installed is added by running AIM's installer again); this list is as the
+        Programs AIM starts for some features. Install one, or put it in the tools folder, and AIM finds it within a minute; this list is as the
         page loaded, so reload the page to see it here. Where a missing one can be fetched, its row says which command does it, and on Linux what to install. A missing tool
-        stops only the features that need it.
+        stops only the features that need it. A tool that was left out when AIM was installed comes back by running AIM's installer again; a copy of your own in the tools folder works too.
       </p>
       {rows}
     </section>

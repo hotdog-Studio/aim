@@ -264,13 +264,23 @@ describe('the Windows helper (aim-helper): part of the AIM build, not something 
 
 describe('a tool left out when AIM was installed (left_out)', () => {
   const names = (n: ToolView['neededBy'][number]): string => `${n.kind}:${n.typeId}`;
-  const leftOut = (name: string, ...neededBy: ToolView['neededBy']): ToolView => ({ name, found: false, left_out: true, neededBy });
+  /** What the worker sends: the installer item the program is part of. */
+  const ITEM: Record<string, string> = { ffprobe: 'ffmpeg', pano_modify: 'Hugin', enfuse: 'Hugin' };
+  const leftOut = (name: string, ...neededBy: ToolView['neededBy']): ToolView => ({ name, found: false, left_out: true, left_out_item: ITEM[name] ?? name, neededBy });
   const AGAIN = "To add it, run AIM's installer again and tick it.";
+  const tickItem = (item: string): string => `To add it, run AIM's installer again and tick ${item}.`;
 
   it('is a row that says it was left out, what needs it (the enabled ones first), and how to add it', () => {
     const rclone = leftOut('rclone', need('exporter', 'rclone'), need('source', 'rclone', false));
-    expect(toolLine(rclone, names)).toBe(`Left out when AIM was installed — needed by exporter:rclone, source:rclone (off). ${AGAIN}`);
-    expect(toolLine(leftOut('rclone'), names)).toBe(`Left out when AIM was installed. ${AGAIN}`);
+    expect(toolLine(rclone, names)).toBe(`Left out when AIM was installed — needed by exporter:rclone, source:rclone (off). ${tickItem('rclone')}`);
+    expect(toolLine(leftOut('rclone'), names)).toBe(`Left out when AIM was installed. ${tickItem('rclone')}`);
+  });
+
+  it('names the installer item to tick in the row of a program that is part of one: ffprobe is part of ffmpeg, pano_modify of Hugin', () => {
+    expect(toolLine(leftOut('ffprobe', need('transform', 'video')), names)).toBe(`Left out when AIM was installed — needed by transform:video. ${tickItem('ffmpeg')}`);
+    expect(toolLine(leftOut('pano_modify', need('transform', 'panorama')), names)).toBe(`Left out when AIM was installed — needed by transform:panorama. ${tickItem('Hugin')}`);
+    // A report with no item (an older worker) falls back to the tool's own name.
+    expect(toolLine({ name: 'dnglab', found: false, left_out: true, neededBy: [] }, names)).toBe(`Left out when AIM was installed. ${tickItem('dnglab')}`);
   });
 
   it('is never counted as missing: a deliberate choice is no warning', () => {
@@ -283,9 +293,17 @@ describe('a tool left out when AIM was installed (left_out)', () => {
     expect(needsNotes([leftOut('dnglab', need('transform', 'dng'))], 'transform', 'video')).toEqual([]);
   });
 
-  it('names several tools of one key in one note, in the plural', () => {
-    const tools = [leftOut('ffmpeg', need('transform', 'video')), leftOut('ffprobe', need('transform', 'video'))];
-    expect(needsNotes(tools, 'transform', 'video')).toEqual(["Needs ffmpeg and ffprobe, which were left out when AIM was installed. To add them, run AIM's installer again and tick them."]);
+  it('names the installer item once for the programs of one item: ffmpeg and ffprobe are "ffmpeg", Hugin’s programs are "Hugin"', () => {
+    const video = [leftOut('ffmpeg', need('transform', 'video')), leftOut('ffprobe', need('transform', 'video'))];
+    expect(needsNotes(video, 'transform', 'video')).toEqual([`Needs ffmpeg, which was left out when AIM was installed. ${AGAIN}`]);
+    const pano = [leftOut('pano_modify', need('transform', 'panorama')), leftOut('enfuse', need('transform', 'panorama'))];
+    expect(needsNotes(pano, 'transform', 'panorama')).toEqual([`Needs Hugin, which was left out when AIM was installed. ${AGAIN}`]);
+  });
+
+  it('lists two or more items in one note, in the plural', () => {
+    const tools = [leftOut('ffmpeg', need('transform', 'timelapse')), leftOut('pano_modify', need('transform', 'timelapse')), leftOut('dnglab', need('transform', 'timelapse'))];
+    expect(needsNotes(tools, 'transform', 'timelapse')).toEqual(["Needs ffmpeg, Hugin and dnglab, which were left out when AIM was installed. To add them, run AIM's installer again and tick them."]);
+    expect(needsNotes(tools.slice(0, 2), 'transform', 'timelapse')).toEqual(["Needs ffmpeg and Hugin, which were left out when AIM was installed. To add them, run AIM's installer again and tick them."]);
   });
 
   it('keeps the notes apart from a tool that is merely not installed, and from one with no build', () => {

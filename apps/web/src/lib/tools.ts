@@ -46,6 +46,9 @@ export const LEFT_OUT_PICKER_SUFFIX = ' — left out when AIM was installed';
 
 const leftOutTool = (tool: ToolView): boolean => tool.left_out === true;
 
+/** The item of the installer's components page a left-out tool is part of (the worker sends it; an older worker's report has none: the tool's own name). */
+const itemOf = (tool: ToolView): string => tool.left_out_item ?? tool.name;
+
 /** How many tools an enabled feature needs and AIM cannot start (a `.cmd` shim counts; one with no build for this system does not). Tools, not features. */
 export function missingCount(tools: readonly ToolView[]): number {
   return tools.filter((tool) => !tool.found && tool.unavailable !== true && !leftOutTool(tool) && tool.neededBy.some((need) => need.enabled)).length;
@@ -78,18 +81,18 @@ export function needsNotes(tools: readonly ToolView[], kind: Need['kind'], typeI
   const how = (absentTools.some((tool) => tool.fetchable === true) ? ` (${FETCH_HINT})` : '') + installSentence(absentTools);
   if (absent.length > 0) notes.push(`Needs ${listed(absent)}, which ${absent.length === 1 ? 'is' : 'are'} not installed${how}`);
   for (const tool of shipped) notes.push(`Needs ${tool.name}, which is ${SHIPPED_MISSING} (it came with AIM: ${SHIPPED_REMEDY})${installSentence([tool])}`);
-  if (left.length > 0) notes.push(leftOutNote(left.map((tool) => tool.name)));
+  if (left.length > 0) notes.push(leftOutNote([...new Set(left.map((tool) => itemOf(tool)))]));
   if (needed.some((tool) => tool.name === HELPER && !shimmed(tool) && tool.unavailable !== true)) notes.push(`Needs ${HELPER}, which is ${HELPER_MISSING}`);
   for (const tool of needed.filter((t) => shimmed(t))) notes.push(`Needs ${tool.name}, which is a .cmd shim AIM cannot run`);
   if (needed.some((tool) => tool.unavailable === true)) notes.push(UNAVAILABLE);
   return notes;
 }
 
-/** The note under an instance whose tools were left out at install: one sentence, singular or plural. */
-function leftOutNote(names: readonly string[]): string {
-  return names.length === 1
-    ? `Needs ${names[0]}, which was left out when AIM was installed. ${ADD_IT_AGAIN}`
-    : `Needs ${listed(names)}, which were left out when AIM was installed. ${ADD_THEM_AGAIN}`;
+/** The note under an instance whose tools were left out at install: the installer's items, one sentence, singular or plural. */
+function leftOutNote(items: readonly string[]): string {
+  return items.length === 1
+    ? `Needs ${items[0]}, which was left out when AIM was installed. ${ADD_IT_AGAIN}`
+    : `Needs ${listed(items)}, which were left out when AIM was installed. ${ADD_THEM_AGAIN}`;
 }
 
 const CORE_NAMES: Readonly<Record<string, string>> = { thumbnails: 'Thumbnails' };
@@ -118,7 +121,7 @@ export function toolLine(tool: ToolView, nameOf: (need: Need) => string): string
   if (tool.found) return tool.runs === undefined ? `Found at ${tool.path ?? ''}` : `Found at ${tool.path ?? ''}, started through ${tool.runs}`;
   const by = neededByText(tool, nameOf);
   if (tool.unavailable === true) return by === '' ? UNAVAILABLE : `${UNAVAILABLE} — needed by ${by}`;
-  if (leftOutTool(tool)) return `${LEFT_OUT}${neededByPart(by)}. ${ADD_IT_AGAIN}`;
+  if (leftOutTool(tool)) return `${LEFT_OUT}${neededByPart(by)}. To add it, run AIM's installer again and tick ${itemOf(tool)}.`;
   return shimmed(tool) ? shimLine(tool, by) : notInstalledLine(tool, by);
 }
 
