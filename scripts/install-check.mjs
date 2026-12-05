@@ -1226,12 +1226,14 @@ async function runProgram(file, args, { timeoutMs }) {
 /** How long a rename that Windows refused (a virus scanner or an indexer holds the file) waits before its one retry. */
 export const RENAME_RETRY_MS = 500;
 const RENAME_BUSY = new Set(['EPERM', 'EBUSY']);
+/** The real file calls writeAtomic uses when a test gives none (one frozen object, not a new literal at each call). */
+const REAL_FILE_IO = Object.freeze({ writeFile, rename });
 
 /**
  * Writes `text` to `file` whole or not at all: to a temp file in the same folder first, then renamed over it (a kill in the middle leaves the old file and a temp file, never half of the new one).
  * A rename that fails with EPERM or EBUSY (Defender or an indexer holding the file for a moment) waits `RENAME_RETRY_MS` and is tried once more; any other failure, or a second one, is thrown.
  */
-export async function writeAtomic(file, text, io = { writeFile, rename }) {
+export async function writeAtomic(file, text, io = REAL_FILE_IO) {
   const temp = `${file}.${process.pid}.tmp`;
   await io.writeFile(temp, text);
   try {
