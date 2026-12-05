@@ -20,28 +20,6 @@ SetTitleMatchMode 1
 DetectHiddenWindows false
 SetControlDelay -1
 
-Opts := Map()
-for arg in A_Args {
-    pos := InStr(arg, "=")
-    if (pos > 1)
-        Opts[SubStr(arg, 1, pos - 1)] := SubStr(arg, pos + 1)
-}
-ResultFile := Opts.Get("result", "")
-ExeName := Opts.Get("exe", "")
-
-OnError(Uncaught)
-
-try {
-    if (Opts.Get("mode", "drive") = "close")
-        CloseWindows()
-    else
-        Drive()
-} catch Error as e {
-    Out("error`t" Flat(e.Message " (" e.What ")"))
-    Dump()
-    ExitApp(1)
-}
-ExitApp(0)
 
 Uncaught(e, mode) {
     Out("error`tuncaught: " Flat(e.Message))
@@ -405,3 +383,28 @@ Dump() {
         }
     }
 }
+
+; ---- the run (last, so that every function and class above is defined before it starts) ------------------------------------------------
+
+Opts := Map()
+for arg in A_Args {
+    pos := InStr(arg, "=")
+    if (pos > 1)
+        Opts[SubStr(arg, 1, pos - 1)] := SubStr(arg, pos + 1)
+}
+ResultFile := Opts.Get("result", "")
+ExeName := Opts.Get("exe", "")
+
+OnError(Uncaught)
+
+try {
+    if (Opts.Get("mode", "drive") = "close")
+        CloseWindows()
+    else
+        Drive()
+} catch Error as e {
+    Out("error`t" Flat(e.Message " (" e.What ")"))
+    Dump()
+    ExitApp(1)
+}
+ExitApp(0)

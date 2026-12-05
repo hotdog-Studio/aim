@@ -479,10 +479,11 @@ export function descriptionLines(descriptions, labels) {
 
 /**
  * A watch over a run of the installer: `sample()` lists the processes, notes a `consent.exe` (the UAC prompt) and reads the token of the installer's process (the process whose program is
- * `installerPath`) the first time each is seen; `facts()` says what was seen. A list or a read that fails is kept in `notes`, never thrown: the watch must not end the run it watches.
+ * `installerPath`, or, when the system will not say a process's program, whose name is the installer's file name) the first time each is seen; `facts()` says what was seen. A list or a read that fails is kept in `notes`, never thrown: the watch must not end the run it watches.
  */
 export function createWatch({ listProcesses, elevationOf, installerPath }) {
   const wanted = installerPath.toLowerCase();
+  const wantedName = path.win32.basename(wanted);
   const seen = new Set();
   const reads = [];
   const notes = [];
@@ -497,7 +498,7 @@ export function createWatch({ listProcesses, elevationOf, installerPath }) {
         return;
       }
       if (list.some((process) => process.name?.toLowerCase() === 'consent.exe')) consentSeen = true;
-      for (const process of list.filter((p) => p.path?.toLowerCase() === wanted && !seen.has(p.pid))) {
+      for (const process of list.filter((p) => (p.path?.toLowerCase() === wanted || (p.path === null && p.name?.toLowerCase() === wantedName)) && !seen.has(p.pid))) {
         seen.add(process.pid);
         try {
           reads.push(await elevationOf(process.pid)); // NOSONAR S9382: one read per new process, in order

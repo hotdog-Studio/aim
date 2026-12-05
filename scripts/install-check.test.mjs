@@ -590,6 +590,14 @@ describe('the watch over a run (consent.exe, the installer\'s elevation)', () =>
     assert.deepEqual(idle.facts(), { consentSeen: false, elevation: { seen: false, elevated: null } });
   });
 
+  it('finds the installer by its file name when the system will not say a process program (a path of null)', async () => {
+    const read = [];
+    const watch = createWatch({ listProcesses: async () => [{ pid: 12, name: 'AIM-1.19.18-win-x64-setup.exe', path: null }, { pid: 13, name: 'other.exe', path: null }], elevationOf: async (pid) => (read.push(pid), false), installerPath: INSTALLER });
+    await watch.sample();
+    assert.deepEqual(read, [12]);
+    assert.deepEqual(watch.facts().elevation, { seen: true, elevated: false });
+  });
+
   it('is unreadable (null) when the token could not be read, and keeps going when a list or a read fails', async () => {
     let calls = 0;
     const watch = createWatch({
