@@ -33,7 +33,7 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { endInOrder, endWindowsProcess, fileExists, finishedFoldersOf, holderWords, leftoversOf, listWindowsProcesses, listWithFolders, POWERSHELL } from './ci-holders.mjs';
+import { endInOrder, endWindowsProcess, fileExists, finishedFoldersOf, holderWords, leftoversOf, listWindowsProcesses, listWithFolders, outcomeLine, POWERSHELL, startedOf, unreadWords } from './ci-holders.mjs';
 import { stampVersion } from './ci-images.mjs';
 import { plain } from './plain-text.mjs';
 import { hashFile } from './tools-download.mjs';
@@ -580,16 +580,15 @@ async function clean({ root, deps, log }) {
   if (left.length === 0) {
     if (newDialogs > 0) return 1;
     if (seen.error !== undefined) return 3;
-    log(`the desktop is clean: nothing of ${where.workspace} is running and no system dialog came up`);
+    const unread = unreadWords(after);
+    const caveat = unread === '' ? '' : ` (${unread})`;
+    log(`the desktop is clean: nothing of ${where.workspace} is running and no system dialog came up${caveat}`);
     return 0;
   }
   for (const item of left) log(`LEFTOVER ${holderWords(item)}`);
-  const results = await endInOrder(left, end);
+  const results = await endInOrder(left, end, deps.startedOf ?? startedOf);
   const stillThere = new Set(leftoversOf(await list().catch(() => after), where).map((item) => item.pid));
-  left.forEach((item, index) => {
-    const reason = results[index].ok ? 'it is still running' : results[index].reason;
-    log(stillThere.has(item.pid) ? `${item.name} pid ${item.pid} could not be ended: ${reason}` : `ended ${item.name} pid ${item.pid}`);
-  });
+  left.forEach((item, index) => log(outcomeLine(item, results[index], stillThere.has(item.pid))));
   log('the lane left processes running on the shared desktop: that is a failure of the smoke (they were ended so the next build does not inherit them)');
   return 1;
 }

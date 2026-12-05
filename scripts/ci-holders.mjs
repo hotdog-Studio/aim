@@ -92,9 +92,11 @@ ConvertTo-Json -InputObject $all -Compress
 `;
 }
 
-/** The real current folders of `pids`, as a Map from pid to folder (a process whose memory cannot be read is not in it). `run` is the seam. */
-export async function readCurrentFolders(pids, run = exec) {
-  if (pids.length === 0) return new Map();
+/** How many processes one question about current folders asks about: the encoded command must stay far under the 32,767 characters a command line may have (about 20 per pid, and the reader itself is about 5,000). */
+export const FOLDER_BATCH = 250;
+
+/** One question to PowerShell about the current folders of `pids`: a Map from pid to folder. */
+async function readFolderBatch(pids, run) {
   const encoded = Buffer.from(currentFoldersScript(pids), 'utf16le').toString('base64');
   const { stdout } = await run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, cwd: HELPER_FOLDER, timeout: 60_000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' });
   const text = stdout.replace(/^\uFEFF/, '').trim();
@@ -104,21 +106,61 @@ export async function readCurrentFolders(pids, run = exec) {
 }
 
 /**
- * The process list with each process's current folder added as `cwd` (absent where it could not be read). Reading the folders is a second question to PowerShell and is allowed to fail: then the
- * list comes back without them and `note` says so once (what this finds is then only what the program path, the command line and the tree show).
+ * The real current folders of `pids`, as a Map from pid to folder (a process whose memory cannot be read is not in it), asked for `batch` at a time. A batch that fails is told to `failed(error)` and
+ * the others go on; every pid is checked before anything is asked. `run` is the seam.
+ */
+export async function readCurrentFolders(pids, run = exec, { batch = FOLDER_BATCH, failed = () => undefined } = {}) {
+  currentFoldersScript(pids); // refuses a pid that is not a number, before any question
+  const folders = new Map();
+  for (let at = 0; at < pids.length; at += batch) {
+    try {
+      for (const [pid, folder] of await readFolderBatch(pids.slice(at, at + batch), run)) folders.set(pid, folder); // NOSONAR S9382: one question after the other, each starts PowerShell
+    } catch (error) {
+      failed(error);
+    }
+  }
+  return folders;
+}
+
+/** The first line of an error's message. */
+const firstLineOf = (error) => String(error?.message ?? error).split(/\r?\n/)[0];
+
+/**
+ * The process list with each process's current folder added as `cwd` (absent where it could not be read). Reading the folders is a question to PowerShell, asked in batches, and is allowed to fail:
+ * the list then comes back without the folders of the batches that failed and \`note\` says so once (what this finds is then only what the program path, the command line and the tree show). The caller
+ * counts the processes with no \`cwd\` (\`unreadWords\`) and says it in what it claims.
  */
 export async function listWithFolders(run = exec, note = () => undefined) {
   const processes = await listWindowsProcesses(run);
-  try {
-    const folders = await readCurrentFolders(
-      processes.map((p) => p.pid).filter((pid) => Number.isInteger(pid) && pid > 0),
-      run,
-    );
-    return processes.map((p) => (folders.has(p.pid) ? { ...p, cwd: folders.get(p.pid) } : p));
-  } catch (error) {
-    note(`ci-holders: the current folders of the processes could not be read (${String(error?.message ?? error).split(/\r?\n/)[0]}): a process held only by its current folder cannot be seen`);
-    return processes;
-  }
+  const errors = [];
+  const folders = await readCurrentFolders(
+    processes.map((p) => p.pid).filter((pid) => Number.isInteger(pid) && pid > 0),
+    run,
+    { failed: (error) => errors.push(error) },
+  );
+  const more = errors.length > 1 ? `, and ${errors.length - 1} more failed reads` : '';
+  if (errors.length > 0) note(`ci-holders: the current folders of some processes could not be read (${firstLineOf(errors[0])}${more}): a process held only by its current folder cannot be seen`);
+  return processes.map((p) => (folders.has(p.pid) ? { ...p, cwd: folders.get(p.pid) } : p));
+}
+
+/**
+ * What a claim of "nothing holds it" must add: how many of the processes in the list have no current folder (could not be read, or the read failed): empty when all were read.
+ * Processes of other users and protected ones are among the unread, so the number is large on a real agent, and it is the honest one.
+ */
+export function unreadWords(processes) {
+  const unread = processes.filter((p) => typeof p.cwd !== 'string').length;
+  if (unread === 0) return '';
+  if (unread === processes.length) return "no process's current folder could be read";
+  return `the current folder of ${unread} of ${processes.length} processes could not be read`;
+}
+
+/** The start time of one process as a FILETIME string, as the list gives it, or undefined when there is no such process now. `run` is the seam. */
+export async function startedOf(pid, run = exec) {
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`not a process id: ${pid}`);
+  const script = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p -and $p.CreationDate) { [string]$p.CreationDate.ToFileTimeUtc() }`;
+  const { stdout } = await run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, cwd: HELPER_FOLDER, timeout: 60_000, encoding: 'utf8' });
+  const text = stdout.replace(/^\uFEFF/, '').trim();
+  return text === '' ? undefined : text;
 }
 
 /** The real process killer: taskkill of that one pid, forced, WITHOUT /T: the caller ends the tree it knows, deepest first, each by its own exact pid. `run` is the seam. */
@@ -287,7 +329,7 @@ export function leftoversOf(processes, { workspace, ownPid, baseline, finished =
     .toSorted((a, b) => b.depth - a.depth || a.pid - b.pid)
     .map(({ pid }) => {
       const p = byPid.get(pid);
-      return { pid, name: p.name, path: p.path ?? '', commandLine: (p.commandLine ?? '').slice(0, COMMAND_LINE_LIMIT), why: reasons.get(pid) };
+      return { pid, name: p.name, path: p.path ?? '', commandLine: (p.commandLine ?? '').slice(0, COMMAND_LINE_LIMIT), started: p.started ?? null, why: reasons.get(pid) };
     });
 }
 
@@ -315,20 +357,44 @@ export const fileExists = (file) =>
   );
 
 /**
- * Ends `items` (from `leftoversOf`, deepest first) one after the other, each by its exact pid, and answers how each went, in the same order: `{ ok: true }` or `{ ok: false, reason }`. One that cannot
- * be ended does not stop the others. In order, because a parent ended first would leave its children running with nobody to ask about them.
+ * Ends `items` (from `leftoversOf`, deepest first) one after the other, each by its exact pid, and answers how each went, in the same order: `{ ok: true }`, `{ ok: true, skipped: 'gone' }` (no such
+ * process any more), `{ ok: true, skipped: 'recycled' }` (the pid belongs to another process now) or `{ ok: false, reason }`. One that cannot be ended does not stop the others. In order, because a
+ * parent ended first would leave its children running with nobody to ask about them. `startedOf(pid)`, when given, is asked for the start time of each item that has one in the snapshot, just before
+ * it is ended: a pid is ended only while its start time is still the snapshot's (Windows reuses pids; the snapshot may be seconds old by the time the tree's last process comes up).
  */
-export async function endInOrder(items, end) {
+export async function endInOrder(items, end, startedOf = undefined) {
   const outcomes = [];
   for (const item of items) {
     try {
-      await end(item.pid); // NOSONAR S9382: the tree is ended deepest first, one process after the other
-      outcomes.push({ ok: true });
+      const skipped = await stillThatProcess(item, startedOf); // NOSONAR S9382: the tree is ended deepest first, one process after the other
+      if (skipped === undefined) await end(item.pid); // NOSONAR S9382: the same
+      outcomes.push(skipped === undefined ? { ok: true } : { ok: true, skipped });
     } catch (error) {
       outcomes.push({ ok: false, reason: String(error?.message ?? error) });
     }
   }
   return outcomes;
+}
+
+/** `undefined` when `item` is still the process of the snapshot (or cannot be compared), else why it is not ended: `'gone'` or `'recycled'`; a start time that cannot be read again throws. */
+async function stillThatProcess(item, startedOf) {
+  if (startedOf === undefined || !/^\d+$/.test(item.started ?? '')) return undefined;
+  let now;
+  try {
+    now = await startedOf(item.pid);
+  } catch (error) {
+    throw new Error(`its start time could not be read again (${firstLineOf(error)})`);
+  }
+  if (now === undefined) return 'gone';
+  return now === item.started ? undefined : 'recycled';
+}
+
+/** The line about one process after its end: `ended`, `was already gone`, `was not ended` (a recycled pid) or `could not be ended`. `stillThere` is whether the next list still shows it as a holder. */
+export function outcomeLine(item, outcome, stillThere) {
+  if (outcome.skipped === 'gone') return `${item.name} pid ${item.pid} was already gone`;
+  if (outcome.skipped === 'recycled') return `${item.name} pid ${item.pid} was not ended: its pid belongs to another process now (it started after the snapshot was taken)`;
+  if (!stillThere) return `ended ${item.name} pid ${item.pid}`;
+  return `${item.name} pid ${item.pid} could not be ended: ${outcome.ok ? 'it is still running' : outcome.reason}`;
 }
 
 /** How long `free` keeps trying (from its start, and at least one more try after a failed first one), the longest it works before it says what it knows, and the pause between two tries. */
@@ -370,6 +436,7 @@ async function emptyExcept(dir, keep, deps, progress) {
 const realFreeDeps = (log) => ({
   list: () => listWithFolders(exec, log),
   end: (pid) => endWindowsProcess(pid),
+  startedOf: (pid) => startedOf(pid),
   now: () => Date.now(),
   sleep: (ms) => pause(ms),
   entries: (dir) => readdir(dir),
@@ -380,13 +447,10 @@ const realFreeDeps = (log) => ({
 
 /** Ends what holds the workspace, tree first, and tells how it went: `ended` or `could not be ended` per process. Answers the holders that are still there afterwards (or all of them when the list cannot be read again). */
 async function endHolders(holders, where, deps, log) {
-  const outcomes = await endInOrder(holders, deps.end);
+  const outcomes = await endInOrder(holders, deps.end, deps.startedOf);
   const after = await deps.list().catch(() => undefined);
   const stillThere = after === undefined ? new Set(holders.map((item) => item.pid)) : new Set(leftoversOf(after, where).map((item) => item.pid));
-  holders.forEach((item, index) => {
-    const reason = outcomes[index].ok ? 'it is still running' : outcomes[index].reason;
-    log(stillThere.has(item.pid) ? `${item.name} pid ${item.pid} could not be ended: ${reason}` : `ended ${item.name} pid ${item.pid}`);
-  });
+  holders.forEach((item, index) => log(outcomeLine(item, outcomes[index], stillThere.has(item.pid))));
   return holders.filter((item) => stillThere.has(item.pid));
 }
 
@@ -429,7 +493,8 @@ export async function freeWorkspace({ workspace, deps, log }) {
       return 3;
     }
     if (pass.free) {
-      log(`${workspace} is free: nothing holds it and what was in it is deleted (${triesWords(attempt)}, ${elapsed()} s)`);
+      const unread = pass.unread === '' ? '' : `; ${pass.unread}`;
+      log(`${workspace} is free: nothing known holds it and what was in it is deleted (${triesWords(attempt)}, ${elapsed()} s${unread})`);
       return 0;
     }
     const seconds = elapsed();
@@ -447,7 +512,7 @@ const passWords = (pass) => (pass.blocked.length > 0 ? `could not delete ${block
 
 /**
  * One pass of `free`: read the list, end the holders (tree first; each said once, the first time it is seen), delete what is in the folder, and, when everything went, read the list once more and
- * look for what still holds the folder. Answers `{ free }`, `{ listError }`, or `{ free: false, blocked, stuck }`.
+ * look for what still holds the folder. Answers `{ listError }`, or `{ free, blocked, stuck, unread }` (`unread`: what could not be read of the processes' current folders, in words, for the line that claims it is free).
  */
 async function freePass({ workspace, where, deps, log, reported, elapsed }) {
   let processes;
@@ -462,8 +527,9 @@ async function freePass({ workspace, where, deps, log, reported, elapsed }) {
   const stuck = await endHolders(holders, where, deps, log); // NOSONAR S9382: the same
   const blocked = await emptyExcept(workspace, deps.keep, deps, (target) => log(`deleted ${path.basename(target)} (${elapsed()} s since the start)`)); // NOSONAR S9382: the same
   if (blocked.length > 0) return { free: false, blocked, stuck };
-  const remaining = leftoversOf(await deps.list().catch(() => processes), where); // NOSONAR S9382: the same
-  return { free: remaining.length === 0, blocked, stuck: remaining };
+  const last = await deps.list().catch(() => processes); // NOSONAR S9382: the same
+  const remaining = leftoversOf(last, where);
+  return { free: remaining.length === 0, blocked, stuck: remaining, unread: unreadWords(last) };
 }
 
 /** The environment the lane's step runs `free` in: refuse anywhere else, because it deletes the contents of a folder. Answers what is missing, or an empty list. */

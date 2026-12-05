@@ -39,7 +39,7 @@ import {
   systemDialogsOf,
   SETTLE_MS,
 } from './ci-desktop.mjs';
-import { listWithFolders } from './ci-holders.mjs';
+import { listWithFolders, startedOf } from './ci-holders.mjs';
 
 const VERSION = '1.19.3';
 const NAMES = artifactNames(VERSION);
@@ -383,6 +383,22 @@ describe('the real process list and the real end of a process (Windows only)', {
     } finally {
       child.kill();
       await once(child, 'exit');
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the real start time of a process again and gets what the list gave (the pid check before an end), and nothing for a pid that is gone', { timeout: 60_000 }, async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'aim ci ünï '));
+    const { child } = await startChild(folder);
+    try {
+      const listed = (await listWindowsProcesses()).find((p) => p.pid === child.pid);
+      assert.match(String(listed?.started), /^\d{15,}$/, 'the list carries a FILETIME');
+      assert.equal(await startedOf(child.pid), listed.started);
+      const exited = once(child, 'exit');
+      await endWindowsProcess(child.pid);
+      await exited;
+      assert.equal(await startedOf(child.pid), undefined, 'no such process now');
+    } finally {
       await rm(folder, { recursive: true, force: true });
     }
   });
@@ -928,6 +944,29 @@ describe('clean: the lane leaves the desktop as the next build expects it', () =
     assert.match(open.text, /LEFTOVER cmd\.exe pid 71 \(its command line names this workspace\)/);
     const unreadable = await run(['clean'], {}, { ...asWindows, list: async () => [wrapper], end: async () => undefined, exists: async () => { throw new Error('EPERM'); } });
     assert.equal(unreadable.code, 1, 'a result file that cannot be looked at does not clear it');
+  });
+
+  it('does not end a process whose pid was reused since the snapshot: its start time is read again just before, and it is said', async () => {
+    const fake = machine([
+      { ...inside('AIM.exe'), pid: 81, started: '100' },
+      { ...inside('AIM.exe'), pid: 82, started: '200' },
+    ]);
+    const startedOf = async (pid) => (pid === 81 ? '777' : '200');
+    const { code, text } = await run(['clean'], {}, { ...asWindows, ...fake, startedOf });
+    assert.equal(code, 1);
+    assert.deepEqual(fake.ended, [82]);
+    assert.match(text, /AIM\.exe pid 81 was not ended: its pid belongs to another process now/);
+    assert.match(text, /ended AIM\.exe pid 82/);
+  });
+
+  it('says in its success line how many processes\' current folders could not be read: nothing more than was seen is claimed', async () => {
+    const some = await run(['clean'], {}, { ...asWindows, list: async () => [{ pid: 5, ppid: 4, name: 'a.exe', path: null, cwd: 'C:\\x' }, { pid: 6, ppid: 4, name: 'b.exe', path: null }] });
+    assert.equal(some.code, 0, some.text);
+    assert.match(some.text, /the desktop is clean: nothing of C:\\agent\\ws is running and no system dialog came up \(the current folder of 1 of 2 processes could not be read\)/);
+    const all = await run(['clean'], {}, { ...asWindows, list: async () => [{ pid: 5, ppid: 4, name: 'a.exe', path: null }] });
+    assert.match(all.text, /no system dialog came up \(no process's current folder could be read\)/);
+    const read = await run(['clean'], {}, { ...asWindows, list: async () => [{ pid: 5, ppid: 4, name: 'a.exe', path: null, cwd: 'C:\\x' }] });
+    assert.match(read.text, /no system dialog came up$/m);
   });
 
   it('says which process could not be ended, still exits 1, and a failing end does not stop the others', async () => {

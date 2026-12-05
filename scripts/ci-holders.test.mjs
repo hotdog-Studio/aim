@@ -15,6 +15,9 @@ import {
   FREE_RETRY_SECONDS,
   currentFoldersScript,
   endInOrder,
+  listWithFolders,
+  startedOf,
+  unreadWords,
   finishedFoldersOf,
   freeWorkspace,
   guardProblems,
@@ -230,7 +233,7 @@ describe('the current folders as PowerShell reads them (through a fake of the co
 });
 
 /** A fake machine: the processes that are alive, which `end` removes (unless stubborn), and a clock that `sleep` moves. */
-function machine(processes, { stubborn = [], order = [] } = {}) {
+function machine(processes, { stubborn = [], order = [], recycled = new Map() } = {}) {
   const alive = new Map(processes.map((p) => [p.pid, p]));
   const world = {
     clock: 0,
@@ -241,7 +244,8 @@ function machine(processes, { stubborn = [], order = [] } = {}) {
     deps: {
       list: async () => {
         world.lists += 1;
-        return [...alive.values()];
+        // a recycled pid: the first list shows the process of the snapshot, later ones what owns the pid by then
+        return [...alive.values()].map((p) => (world.lists > 1 && recycled.has(p.pid) ? { pid: p.pid, ppid: 4, name: 'other.exe', path: String.raw`C:\other\other.exe`, commandLine: 'other', started: recycled.get(p.pid) } : p));
       },
       end: async (pid) => {
         world.ended.push(pid);
@@ -249,6 +253,7 @@ function machine(processes, { stubborn = [], order = [] } = {}) {
         if (stubborn.includes(pid)) throw new Error('Access is denied');
         alive.delete(pid);
       },
+      startedOf: async (pid) => (recycled.has(pid) ? recycled.get(pid) : alive.get(pid)?.started),
       now: () => world.clock,
       sleep: async (ms) => {
         world.sleeps.push(ms);
@@ -300,7 +305,7 @@ describe('freeing a workspace (the step before the lane\'s checkout)', () => {
     assert.deepEqual(world.ended, []);
     assert.deepEqual(await readdir(root), ['scripts']);
     assert.deepEqual(await readdir(path.join(root, 'scripts')), ['ci-holders.mjs']);
-    assert.match(world.text(), /is free: nothing holds it and what was in it is deleted \(at the first try, 0 s\)/);
+    assert.match(world.text(), /is free: nothing known holds it and what was in it is deleted \(at the first try, 0 s; no process's current folder could be read\)/);
     assert.match(world.text(), /deleted node_modules \(0 s since the start\)/);
     assert.match(world.text(), /deleted package\.json/);
   });
@@ -350,7 +355,7 @@ describe('freeing a workspace (the step before the lane\'s checkout)', () => {
     assert.equal(code, 0, world.text());
     assert.deepEqual(world.sleeps, [FREE_PAUSE_MS, FREE_PAUSE_MS], 'two pauses of the pause, no real sleep');
     assert.match(world.text(), /could not delete .*package\.json \(EBUSY\); the holders are ended again and it is tried again in 5 s/);
-    assert.match(world.text(), /\(after 3 tries, 10 s\)/);
+    assert.match(world.text(), /after 3 tries, 10 s/);
     assert.deepEqual(await readdir(root), ['scripts']);
   });
 
@@ -409,6 +414,127 @@ describe('freeing a workspace (the step before the lane\'s checkout)', () => {
     const world = machine([]);
     const code = await freeWorkspace({ workspace: path.join(root, 'missing'), deps: realFiles(world), log: world.say });
     assert.equal(code, 0, world.text());
+  });
+});
+
+describe('the current folders of many processes, and what is said when they could not be read', () => {
+  it('are asked for in batches, so the encoded command stays far under the 32,767 characters a command line may have, however many processes there are', async () => {
+    const asked = [];
+    const run = async (file, args) => {
+      asked.push(args[3]);
+      const pids = Buffer.from(args[3], 'base64').toString('utf16le').match(/@\(([\d,]+)\)/)[1].split(',').map(Number);
+      return { stdout: JSON.stringify(pids.map((pid) => ({ pid, folder: `C:\\f${pid}` }))) };
+    };
+    const pids = Array.from({ length: 2600 }, (_, index) => index + 1);
+    const folders = await readCurrentFolders(pids, run);
+    assert.equal(folders.size, 2600, 'every folder came back');
+    assert.ok(asked.length >= 8, `${asked.length} questions`);
+    assert.ok(Math.max(...asked.map((one) => one.length)) < 16_000, 'each encoded command is short');
+    assert.equal(folders.get(2600), 'C:\\f2600');
+  });
+
+  it('keep the folders of the batches that were read when another batch fails, and say how many failed', async () => {
+    let call = 0;
+    const run = async (file, args) => {
+      call += 1;
+      if (call === 2) throw new Error('The command line is too long');
+      const pids = Buffer.from(args[3], 'base64').toString('utf16le').match(/@\(([\d,]+)\)/)[1].split(',').map(Number);
+      return { stdout: JSON.stringify(pids.map((pid) => ({ pid, folder: `C:\\f${pid}` }))) };
+    };
+    const failed = [];
+    const folders = await readCurrentFolders(Array.from({ length: 700 }, (_, index) => index + 1), run, { batch: 250, failed: (error) => failed.push(error.message) });
+    assert.deepEqual(failed, ['The command line is too long']);
+    assert.equal(folders.size, 450, 'the other batches are kept');
+  });
+
+  it('are noted by listWithFolders when the read fails altogether: the list comes back whole without folders, and one line says so', async () => {
+    const run = async (file, args) => {
+      if (args.includes('-EncodedCommand')) throw new Error('boom');
+      return { stdout: JSON.stringify([{ pid: 4, ppid: 0, name: 'a.exe', path: null, commandLine: null }, { pid: 5, ppid: 4, name: 'b.exe', path: null, commandLine: null }]) };
+    };
+    const notes = [];
+    const list = await listWithFolders(run, (line) => notes.push(line));
+    assert.equal(list.length, 2);
+    assert.ok(list.every((p) => p.cwd === undefined));
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], /the current folders of some processes could not be read \(boom\)/);
+  });
+
+  it('are counted in the words of a success: nothing is claimed that was not seen', () => {
+    assert.equal(unreadWords([]), '');
+    assert.equal(unreadWords([{ pid: 1, cwd: 'C:\\a' }, { pid: 2, cwd: 'C:\\b' }]), '');
+    assert.equal(unreadWords([{ pid: 1, cwd: 'C:\\a' }, { pid: 2 }, { pid: 3 }]), 'the current folder of 2 of 3 processes could not be read');
+    assert.equal(unreadWords([{ pid: 1 }, { pid: 2 }]), "no process's current folder could be read");
+    assert.equal(unreadWords([{ pid: 1 }]), "no process's current folder could be read");
+  });
+
+  it('are said in the line that calls the workspace free, with the caveat when some could not be read and none when all were', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'aim-ci-holders-words-'));
+    try {
+      const keep = path.join(root, 'ci-holders.mjs');
+      const deps = (world) => ({ ...world.deps, keep, entries: (dir) => readdir(dir), remove: (target) => rm(target, { recursive: true, force: true }) });
+      const partial = machine([{ pid: 5, ppid: 4, name: 'a.exe', path: null, commandLine: null, cwd: 'C:\\x' }, { pid: 6, ppid: 4, name: 'b.exe', path: null, commandLine: null }, { pid: 7, ppid: 4, name: 'c.exe', path: null, commandLine: null }]);
+      assert.equal(await freeWorkspace({ workspace: root, deps: deps(partial), log: partial.say }), 0);
+      assert.match(partial.log.at(-1), /is free: nothing known holds it and what was in it is deleted \(at the first try, 0 s; the current folder of 2 of 3 processes could not be read\)$/);
+      const whole = machine([{ pid: 5, ppid: 4, name: 'a.exe', path: null, commandLine: null, cwd: 'C:\\x' }]);
+      assert.equal(await freeWorkspace({ workspace: root, deps: deps(whole), log: whole.say }), 0);
+      assert.match(whole.log.at(-1), /is free: nothing known holds it and what was in it is deleted \(at the first try, 0 s\)$/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a pid that was reused since the snapshot', () => {
+  const holder = (pid, started, folder) => ({ pid, ppid: 4, name: '7za.exe', path: PACKAGER, commandLine: `7za a "${folder}\\x.zip"`, started });
+
+  it('reads the start time again before it ends a process, and ends only the one that still matches', async () => {
+    const ended = [];
+    const answers = new Map([[1, '100'], [2, '999'], [3, undefined], [5, '500']]);
+    const outcomes = await endInOrder(
+      [{ pid: 1, started: '100' }, { pid: 2, started: '200' }, { pid: 3, started: '300' }, { pid: 4, started: null }, { pid: 5, started: '500' }],
+      async (pid) => ended.push(pid),
+      async (pid) => {
+        if (pid === 5) throw new Error('PowerShell failed');
+        return answers.get(pid);
+      },
+    );
+    assert.deepEqual(ended, [1, 4], 'the match, and the one with no start time to compare (ended as before)');
+    assert.deepEqual(outcomes, [
+      { ok: true },
+      { ok: true, skipped: 'recycled' },
+      { ok: true, skipped: 'gone' },
+      { ok: true },
+      { ok: false, reason: 'its start time could not be read again (PowerShell failed)' },
+    ]);
+  });
+
+  it('asks PowerShell for one process by its number only, and answers the start time as the list does, or undefined when it is gone', async () => {
+    const asked = [];
+    const run = async (file, args) => {
+      asked.push(args.join(' '));
+      return { stdout: '134409397207263510\r\n' };
+    };
+    assert.equal(await startedOf(20984, run), '134409397207263510');
+    assert.match(asked[0], /ProcessId=20984/);
+    assert.match(asked[0], /ToFileTimeUtc\(\)/);
+    assert.equal(await startedOf(1, async () => ({ stdout: '\r\n' })), undefined);
+    await assert.rejects(() => startedOf('1; calc', run), /not a process id/);
+  });
+
+  it('is skipped and said in free: the process is not ended, the pass goes on, and the line names the recycled pid', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'aim-ci-holders-reuse-'));
+    try {
+      const keep = path.join(root, 'ci-holders.mjs');
+      const world = machine([holder(41, '100', root), holder(42, '200', root)], { recycled: new Map([[41, '900']]) });
+      const code = await freeWorkspace({ workspace: root, deps: { ...world.deps, keep, entries: (dir) => readdir(dir), remove: (target) => rm(target, { recursive: true, force: true }), ownPid: 999 }, log: world.say });
+      assert.equal(code, 0, world.text());
+      assert.deepEqual(world.ended, [42], 'only the one whose start time is still the snapshot\'s');
+      assert.match(world.text(), /7za\.exe pid 41 was not ended: its pid belongs to another process now \(it started after the snapshot was taken\)/);
+      assert.match(world.text(), /ended 7za\.exe pid 42/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 
