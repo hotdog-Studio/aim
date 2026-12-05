@@ -1109,8 +1109,15 @@ async function sayLog(ctx, { parts, words }) {
       ctx.say(`${words}: is not there (${file})`);
       return;
     }
-    const lines = logTailOf(tail.bytes.toString('utf8'), { cut: tail.cut });
-    if (lines.length === 0) ctx.say(`${words}: is empty (${file})`);
+    const text = tail.bytes.toString('utf8');
+    const lines = logTailOf(text, { cut: tail.cut });
+    if (lines.length === 0 && tail.cut && text.trim() !== '') {
+      // No whole line is left once the partial first one is dropped: the end of the log is one line longer than what was read.
+      ctx.say(`${words}: the end of the log is one line longer than the ${tail.bytes.length} bytes read, its last ${LOG_LINE_CHARS} characters follow (${file})`);
+      ctx.say(`${words}: ${text.trimEnd().slice(-LOG_LINE_CHARS)}`);
+    } else if (lines.length === 0) {
+      ctx.say(`${words}: is empty (${file})`);
+    }
     for (const line of lines) ctx.say(`${words}: ${line}`);
   } catch (error) {
     ctx.say(`${words}: could not be read (${error.message})`);

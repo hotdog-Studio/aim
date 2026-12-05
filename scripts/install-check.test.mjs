@@ -1319,6 +1319,28 @@ describe("AIM's own logs, kept when something went wrong", () => {
     assert.equal(logLines(world).length, LOG_TAIL_LINES);
   });
 
+  for (const [name, end] of [
+    ['without a line end', ''],
+    ['with a line end', '\n'],
+  ]) {
+    it(`a log whose end is one line longer than what is read (${name}) says so and prints the last 300 characters of that line, and does not say it is empty`, async () => {
+    const huge = Buffer.from(`before\n${'a'.repeat(LOG_TAIL_BYTES)}${'b'.repeat(LOG_LINE_CHARS)}${end}`);
+    const { world, deps } = makeWorld({ neverWrites: true, afterInstall: writes({ [LOG_FILE]: huge }) });
+    assert.equal(await runInstallCheck(deps), 1);
+    const lines = logLines(world);
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0], `${PREFIX}the end of the log is one line longer than the ${LOG_TAIL_BYTES} bytes read, its last ${LOG_LINE_CHARS} characters follow (${LOG_FILE})`);
+    assert.equal(lines[1], `${PREFIX}${'b'.repeat(LOG_LINE_CHARS)}`);
+    assert.ok(!lines.some((line) => line.includes('is empty')));
+    });
+  }
+
+  it('says a log is empty when it holds nothing but line ends, and keeps that line as it was', async () => {
+    const { world, deps } = makeWorld({ neverWrites: true, afterInstall: writes({ [LOG_FILE]: Buffer.from('\n\n') }) });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.deepEqual(logLines(world), [`${PREFIX}is empty (${LOG_FILE})`]);
+  });
+
   it('says in one line each that a log is not there when it is not', async () => {
     const { world, deps } = makeWorld({ neverWrites: true });
     assert.equal(await runInstallCheck(deps), 1);
