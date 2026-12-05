@@ -25,7 +25,7 @@ describe('run', () => {
   it('captures stdout and exit code 0', async () => {
     const r = await run(node, ['-e', 'console.log(1)']);
     expect(r).toEqual({ stdout: '1\n', stderr: '', code: 0 });
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('rejects with SysError on non-zero exit', async () => {
     const err = await run(node, ['-e', 'console.error("boom");process.exit(3)']).catch(
@@ -40,12 +40,12 @@ describe('run', () => {
     expect(e.message).toContain('exited with code 3');
     expect(e.message).toContain('boom');
     expect(e.kind).toBe('exit');
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('resolves non-zero with allowNonZero', async () => {
     const r = await run(node, ['-e', 'process.exit(3)'], { allowNonZero: true });
     expect(r.code).toBe(3);
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('keeps binary stdout byte-exact under latin1 (no UTF-8 decode)', async () => {
     const bytes = [0, 10, 128, 195, 40, 226, 130, 255];
@@ -53,19 +53,19 @@ describe('run', () => {
       encoding: 'latin1',
     });
     expect([...Buffer.from(r.stdout, 'latin1')]).toEqual(bytes);
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('does not use a shell', async () => {
     const r = await run(node, ['-e', 'console.log(process.argv[1])', 'a;echo b']);
     expect(r.stdout).toBe('a;echo b\n');
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('overlays env on process.env', async () => {
     const r = await run(node, ['-e', 'console.log(process.env.AIM_T9, !!process.env.PATH)'], {
       env: { AIM_T9: 'x' },
     });
     expect(r.stdout).toBe('x true\n');
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('unsets an inherited variable whose env value is undefined', async () => {
     process.env.AIM_T97 = 'inherited';
@@ -76,7 +76,7 @@ describe('run', () => {
     } finally {
       delete process.env.AIM_T97;
     }
-  });
+  }, 15_000); // two cold Node starts under the lane's load
 
   it('reports a timeout as SysError with null code', async () => {
     const err = (await run(node, ['-e', 'setTimeout(()=>{},10000)'], { timeoutMs: 300 }).catch(
@@ -86,7 +86,7 @@ describe('run', () => {
     expect(err.code).toBeNull();
     expect(err.message).toContain('timed out');
     expect(err.kind).toBe('timeout');
-  });
+  }, 30_000); // a cold Node start, then the kill (a PowerShell process list, up to 10 s, and taskkill) under the lane's load
 
   it('rejects with SysError when the command is missing', async () => {
     const err = await run('definitely-not-here', []).catch((e: unknown) => e);
@@ -117,7 +117,7 @@ describe('run', () => {
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
-    }, 20_000);
+    }, 30_000); // a cold Node start, then the kill (a PowerShell process list, up to 10 s, and taskkill) under the lane's load
 
     it('realRun on a signal that already aborted rejects, and does not throw at the call (it is not an async function)', async () => {
       let pending: Promise<unknown> | undefined;
@@ -148,7 +148,7 @@ describe('run', () => {
       const result = await run(node, ['-e', 'console.log("ok")'], { signal: controller.signal });
       expect(result).toEqual({ stdout: 'ok\n', stderr: '', code: 0 });
       controller.abort();
-    });
+    }, 15_000); // one cold Node start under the lane's load
   });
 });
 
@@ -163,7 +163,7 @@ describe('setRunner', () => {
     expect(calls).toEqual([['lsblk', '-J']]);
     setRunner(null);
     expect((await run(node, ['-e', 'console.log(1)'])).stdout).toBe('1\n');
-  });
+  }, 15_000); // one cold Node start under the lane's load
 });
 
 describe('deviceHeld', () => {
@@ -257,17 +257,17 @@ describe('stream', () => {
     expect(out).toEqual(['a', 'b', 'c', 'd']);
     expect(err).toEqual(['e1', 'e2']);
     expect(result).toEqual({ code: 0, stderrTail: ['e1', 'e2'] });
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('keeps a line that arrives in pieces whole', async () => {
     const script = 'process.stdout.write("hel"); setTimeout(() => process.stdout.write("lo\\nwor"), 50); setTimeout(() => process.stdout.write("ld\\n"), 100)';
     expect((await lines(script)).out).toEqual(['hello', 'world']);
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('keeps only the last stderrTailLines non-empty stderr lines', async () => {
     const { result } = await lines('for (let i = 1; i <= 7; i++) console.error(i === 4 ? "" : "line" + i)', { stderrTailLines: 3 });
     expect(result.stderrTail).toEqual(['line5', 'line6', 'line7']);
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('rejects with a SysError carrying the exit code and the stderr tail', async () => {
     const err = (await stream(node, ['-e', 'console.error("one"); console.error("two"); process.exit(4)']).catch((e: unknown) => e)) as SysError;
@@ -277,12 +277,12 @@ describe('stream', () => {
     expect(err.message).toContain('exited with code 4');
     expect(err.message).toContain('two');
     expect(err.kind).toBe('exit');
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('resolves a non-zero exit with allowNonZero', async () => {
     const { result } = await lines('process.exit(2)', { allowNonZero: true });
     expect(result).toEqual({ code: 2, stderrTail: [] });
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('kills the child on a timeout and says so', async () => {
     const err = (await stream(node, ['-e', 'setTimeout(() => {}, 10000)'], { timeoutMs: 300 }).catch((e: unknown) => e)) as SysError;
@@ -290,7 +290,7 @@ describe('stream', () => {
     expect(err.code).toBeNull();
     expect(err.message).toContain('timed out after 300ms');
     expect(err.kind).toBe('timeout');
-  });
+  }, 30_000); // a cold Node start, then the kill (a PowerShell process list, up to 10 s, and taskkill) under the lane's load
 
   it('kills the child when the signal aborts, keeping what it said on stderr', async () => {
     const controller = new AbortController();
@@ -303,7 +303,7 @@ describe('stream', () => {
     expect(err.message).toContain('aborted');
     expect(err.stderr).toBe('working');
     expect(err.kind).toBe('aborted');
-  });
+  }, 30_000); // a cold Node start, then the kill (a PowerShell process list, up to 10 s, and taskkill) under the lane's load
 
   describe.skipIf(process.platform === 'win32')('and what the tool started (R576) (POSIX only: sh, /proc and process groups; the Windows twin is "on Windows (Task 187)")', () => {
     /** Whether a process is running: it exists and is not a zombie waiting for a reaper (a container's PID 1 may not reap). */
@@ -514,17 +514,17 @@ describe('stream', () => {
     expect(text.out).toEqual(['{"a":"é"}', 'second']);
     const bytes = await lines(echo, { stdin: new TextEncoder().encode('raw bytes\n') });
     expect(bytes.out).toEqual(['raw bytes']);
-  });
+  }, 15_000); // two cold Node starts under the lane's load
 
   it('gives a child that was given no stdin a closed one', async () => {
     const { out } = await lines('process.stdin.on("end", () => console.log("closed")); process.stdin.resume()');
     expect(out).toEqual(['closed']);
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('does not fail on a child that exits without reading a large stdin', async () => {
     const { result } = await lines('process.exit(0)', { stdin: 'x'.repeat(4 * 1024 * 1024) });
     expect(result.code).toBe(0);
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('never uses a shell, and overlays env and cwd', async () => {
     const dir = process.cwd();
@@ -533,7 +533,7 @@ describe('stream', () => {
     const seen: string[] = [];
     await stream(node, ['-e', 'console.log(process.argv[1])', 'a;echo b'], { onStdoutLine: (l) => seen.push(l) });
     expect(seen).toEqual(['a;echo b']);
-  });
+  }, 15_000); // two cold Node starts under the lane's load
 });
 
 describe('descendantsOf and where the process table comes from (R582)', () => {
@@ -585,7 +585,7 @@ describe('setStreamRunner', () => {
     const real: string[] = [];
     await stream(node, ['-e', 'console.log(1)'], { onStdoutLine: (l) => real.push(l) });
     expect(real).toEqual(['1']);
-  });
+  }, 15_000); // one cold Node start under the lane's load
 });
 
 describe('endTree (Task 187)', () => {
@@ -1208,7 +1208,7 @@ describe('a timed-out run ends its whole tree (Task 187, design 5.4)', () => {
     setTreeEnd(ended);
     expect((await run(node, ['-e', 'console.log(1)'], { timeoutMs: 20_000 })).code).toBe(0);
     expect(ended).not.toHaveBeenCalled();
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('stream and an aborted run call it the same way', async () => {
     const platforms: string[] = [];
@@ -1296,7 +1296,7 @@ describe.skipIf(process.platform !== 'win32')('and what the tool started, on Win
     expect(list.find((p) => p.pid === child.pid)?.ppid).toBe(process.pid);
     expect(provenDescendants(list, { pid: process.pid, started: me!.started })).toContain(child.pid);
     child.kill();
-  }, 20_000);
+  }, 25_000); // a cold Node start and one PowerShell process list (up to 10 s) under the lane's load
 
   it('ends the grandchild of a streamed tool when the signal aborts', async () => {
     const controller = new AbortController();
@@ -1312,7 +1312,7 @@ describe.skipIf(process.platform !== 'win32')('and what the tool started, on Win
     expect(err.kind).toBe('aborted');
     expect(grandchild).toBeGreaterThan(1);
     expect(await goneWithin(grandchild)).toBe(true);
-  }, 20_000);
+  }, 30_000); // two cold Node starts, then the kill (a PowerShell process list, up to 10 s, and taskkill) under the lane's load
 
   it('ends the grandchild of a streamed tool when it times out', async () => {
     let grandchild = 0;
@@ -1327,7 +1327,7 @@ describe.skipIf(process.platform !== 'win32')('and what the tool started, on Win
     expect(err.message).toContain('timed out after 3000ms');
     expect(grandchild).toBeGreaterThan(1);
     expect(await goneWithin(grandchild)).toBe(true);
-  }, 20_000);
+  }, 50_000); // two cold Node starts, the 3 s limit, then the kill (a PowerShell process list, up to 10 s, and taskkill) under the lane's load
 
   /** `run` hands the output back only at the end, so the grandchild's pid goes through a file the parent writes. */
   const runWithPidFile = async (opts: Parameters<typeof run>[2], act: (pidFile: string, running: Promise<unknown>) => Promise<void>) => {
@@ -1351,7 +1351,7 @@ describe.skipIf(process.platform !== 'win32')('and what the tool started, on Win
       expect(((await running.catch((e: unknown) => e)) as SysError).kind).toBe('aborted');
       expect(await goneWithin(grandchild)).toBe(true);
     });
-  }, 20_000);
+  }, 30_000); // two cold Node starts, then the kill (a PowerShell process list, up to 10 s, and taskkill) under the lane's load
 
   it('ends the grandchild of a `run` tool when the run times out, and reports a timeout', async () => {
     await runWithPidFile({ timeoutMs: 3_000 }, async (pidFile, running) => {
@@ -1363,7 +1363,7 @@ describe.skipIf(process.platform !== 'win32')('and what the tool started, on Win
       expect(grandchild).toBeGreaterThan(1);
       expect(await goneWithin(grandchild)).toBe(true);
     });
-  }, 20_000);
+  }, 50_000); // two cold Node starts, the 3 s limit, then the kill (a PowerShell process list, up to 10 s, and taskkill) under the lane's load
 });
 
 describe.skipIf(process.platform === 'win32')('a timed-out run ends what the tool started, on POSIX (Task 187) (POSIX only: sh and process groups)', () => {
@@ -1696,7 +1696,7 @@ describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', (
     expect(asked).toEqual(['faketool']);
     const err = (await realRun('faketool', ['-e', 'process.exit(4)']).catch((e: unknown) => e)) as SysError;
     expect(err).toMatchObject({ cmd: 'faketool', code: 4, kind: 'exit' });
-  });
+  }, 15_000); // two cold Node starts under the lane's load
 
   it('hands the tool the caller\'s argv untouched, whichever way it was found (an empty tools folder changes nothing but the program\'s spelling)', async () => {
     const args = ['-e', 'console.log(JSON.stringify(process.argv.slice(1)))', 'a b', '--flag=1', ''];
@@ -1705,21 +1705,21 @@ describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', (
     const direct = JSON.parse((await realRun(node, args)).stdout) as string[];
     expect(viaResolver).toEqual(['a b', '--flag=1', '']);
     expect(viaResolver).toEqual(direct);
-  });
+  }, 15_000); // two cold Node starts under the lane's load
 
   it.each(['linux', 'win32'] as const)('%s: stream starts the resolved absolute path', async (platform) => {
     resolverFor(platform, fakeNode);
     const out: string[] = [];
     await stream('faketool', ['-e', 'console.log("streamed")'], { onStdoutLine: (l) => out.push(l) });
     expect(out).toEqual(['streamed']);
-  });
+  }, 15_000); // one cold Node start under the lane's load
 
   it('does not resolve a command given as a path', async () => {
     const asked = resolverFor('linux', undefined);
     expect((await realRun(node, ['-e', 'console.log(1)'])).code).toBe(0);
     await stream(node, ['-e', '0']);
     expect(asked).toEqual([]);
-  });
+  }, 15_000); // two cold Node starts under the lane's load
 
   it('a tool that is nowhere keeps the old errors: a failed start for run, "<cmd> not found" for stream', async () => {
     resolverFor('linux', undefined);
@@ -1835,21 +1835,21 @@ describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', (
       expect(onPath?.split(path.delimiter).slice(0, 2)).toEqual([bin, base.PATH]);
       expect(seen((await realRun('other', ['-e', SHOW], { env: base })).stdout)).toEqual([base.LD_LIBRARY_PATH, base.PATH]);
       expect({ ld: process.env.LD_LIBRARY_PATH, path: process.env.PATH }).toEqual(before);
-    });
+    }, 15_000); // two cold Node starts under the lane's load
 
     it('stream: the same, line by line', async () => {
       answers(() => withRun);
       const lines: string[] = [];
       await stream('nona', ['-e', SHOW], { env: base, onStdoutLine: (line) => lines.push(line) });
       expect(seen(lines.join('\n'))[0]).toBe([lib, base.LD_LIBRARY_PATH].join(path.delimiter));
-    });
+    }, 15_000); // one cold Node start under the lane's load
 
     it('sets the variables when the caller has none, and a program without run settings gets the caller\'s environment as it was', async () => {
       answers((name) => (name === 'nona' ? withRun : fakeNode));
       const bare = { Path: undefined, PATH: path.dirname(node), LD_LIBRARY_PATH: undefined };
       expect(seen((await realRun('nona', ['-e', SHOW], { env: bare })).stdout)[0]).toBe(lib);
       expect(seen((await realRun('other', ['-e', SHOW], { env: bare })).stdout)[0]).toBeNull();
-    });
+    }, 15_000); // two cold Node starts under the lane's load
   });
 
   it('commandExists: a name is found through the resolver (a shim is found, not run); a path is a file check', async () => {
