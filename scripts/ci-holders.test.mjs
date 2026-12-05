@@ -1,17 +1,38 @@
-// Tests for scripts/ci-holders.mjs: what holds a Jenkins workspace on the Windows build agent (a process whose program is in it or whose command line names it), ended by exact pid, and the
-// workspace emptied before the lane's checkout (builds 45 and 46: a cut-off packaging step's 7za kept writing the zip, and the next checkout could not delete the folder). The process list,
-// the killer and the clock are fakes; the file part runs on real temporary folders. Nothing here needs Windows or Jenkins. `corepack pnpm test:scripts` runs it.
+// Tests for scripts/ci-holders.mjs: what holds a Jenkins workspace on the Windows build agent (a process whose program is in it, whose command line names it or whose current folder is in it, and
+// everything such a process started), ended by exact pid with its tree, deepest first, and the workspace emptied before the lane's checkout (builds 45 and 46: a cut-off packaging step's
+// processes kept files and folders of the workspace open, and the next checkout could not delete it). The process list, the killer and the clock are fakes; the file part runs on real temporary
+// folders. Nothing here needs Windows or Jenkins. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import { FREE_PAUSE_MS, FREE_RETRY_SECONDS, freeWorkspace, guardProblems, holderWords, leftoversOf, mentions, runCommand, winKey, withoutTail } from './ci-holders.mjs';
+import {
+  FREE_LIMIT_SECONDS,
+  FREE_PAUSE_MS,
+  FREE_RETRY_SECONDS,
+  currentFoldersScript,
+  endInOrder,
+  finishedFoldersOf,
+  freeWorkspace,
+  guardProblems,
+  holderWords,
+  leftoversOf,
+  mentions,
+  neverEnded,
+  readCurrentFolders,
+  runCommand,
+  winKey,
+  withoutTail,
+} from './ci-holders.mjs';
 
 const WORKSPACE = String.raw`C:\ci-agent\work\workspace\AIM_sprint-19_desktop`;
 const BASE = winKey(WORKSPACE);
 const PACKAGER = String.raw`C:\Users\ci-agent\AppData\Local\electron-builder\Cache\winCodeSign\7za.exe`;
+const NODE = String.raw`C:\Program Files\nodejs\node.exe`;
+const CMD = String.raw`C:\Windows\System32\cmd.exe`;
 const sevenZip = (pid, extra = {}) => ({ pid, ppid: 4, name: '7za.exe', path: PACKAGER, commandLine: `"${PACKAGER}" a -tzip "${WORKSPACE}\\dist\\desktop\\AIM-1.19.18-win-x64.zip"`, ...extra });
 
 describe('a mention of the workspace in a command line', () => {
@@ -19,12 +40,26 @@ describe('a mention of the workspace in a command line', () => {
     assert.equal(mentions(`7za a ${WORKSPACE}\\dist\\a.zip`, BASE), true);
     assert.equal(mentions(`7za a ${WORKSPACE.replaceAll('\\', '/').toUpperCase()}/dist/a.zip`, BASE), true);
     assert.equal(mentions(`x "${WORKSPACE}"`, BASE), true);
-    assert.equal(mentions(`x ${WORKSPACE}@tmp\\durable-1`, BASE), true);
+    assert.equal(mentions(`x '${WORKSPACE}'`, BASE), true);
+    assert.equal(mentions(`x ${WORKSPACE}`, BASE), true, 'at the very end');
+    assert.equal(mentions(`x ${WORKSPACE}\t-y`, BASE), true, 'before a tab');
   });
 
-  it('is not a longer name that starts with the folder, nor the folder above it', () => {
-    for (const other of [`${WORKSPACE}2`, `${WORKSPACE}_old`, `${WORKSPACE}-old`, `${WORKSPACE}.bak`]) assert.equal(mentions(`x ${other}\\a`, BASE), false, other);
-    assert.equal(mentions(String.raw`java -jar C:\ci-agent\agent.jar -workDir C:\ci-agent\work`, BASE), false);
+  it('allows Jenkins\'s own sibling folders after it, and nothing else that makes a longer name', () => {
+    assert.equal(mentions(`x ${WORKSPACE}@tmp\\durable-1`, BASE), true);
+    assert.equal(mentions(`x ${WORKSPACE}@libs\\lib`, BASE), true);
+    for (const other of [`${WORKSPACE}2`, `${WORKSPACE}_old`, `${WORKSPACE}-old`, `${WORKSPACE}.bak`, `${WORKSPACE}@2`, `${WORKSPACE}@script`, `${WORKSPACE}=x`, `${WORKSPACE};y`]) {
+      assert.equal(mentions(`x ${other}\\a`, BASE), false, other);
+    }
+    assert.equal(mentions(String.raw`java -jar C:\ci-agent\agent.jar -workDir C:\ci-agent\work`, BASE), false, 'the folder above it');
+  });
+
+  it('is not a longer path that merely ends in the same folder names: what stands before it must not be part of a name', () => {
+    assert.equal(mentions(`x Z${WORKSPACE}\\a`, BASE), false);
+    assert.equal(mentions(`x -${WORKSPACE}\\a`, BASE), false);
+    assert.equal(mentions(`x .${WORKSPACE}\\a`, BASE), false);
+    assert.equal(mentions(`x \\\\?\\${WORKSPACE}\\a`, BASE), true, 'the extended-length prefix is the same path');
+    assert.equal(mentions(`x --out=${WORKSPACE}\\a`, BASE), true, 'after an equals sign');
   });
 
   it('is found after a longer name that started like it (the second occurrence counts)', () => {
@@ -47,7 +82,7 @@ describe('what holds a workspace', () => {
     ];
     const found = leftoversOf(list, { workspace: WORKSPACE, ownPid: 999 });
     assert.deepEqual(found.map((item) => [item.pid, item.why]), [[2, 'its command line names this workspace'], [3, 'its program is inside this workspace']]);
-    assert.match(holderWords(found[0]), /^7za\.exe pid 2 \(its command line names this workspace\): .*7za\.exe, command line: .*AIM-1.19.18.*zip/);
+    assert.match(holderWords(found[0]), /^7za\.exe pid 2 \(its command line names this workspace\): .*7za\.exe, command line: .*AIM-1\.19\.18.*zip/);
     assert.match(holderWords(found[1]), /^AIM\.exe pid 3 \(its program is inside this workspace\): .*AIM\.exe$/);
   });
 
@@ -55,20 +90,162 @@ describe('what holds a workspace', () => {
     const [item] = leftoversOf([sevenZip(2, { commandLine: `${WORKSPACE} ${'x'.repeat(5000)}` })], { workspace: WORKSPACE, ownPid: 999 });
     assert.ok(item.commandLine.length <= 240);
   });
+
+  it('is a process whose current folder is in the workspace, though nothing else names it (a node of a cut-off step with a relative command line)', () => {
+    const relative = { pid: 20, ppid: 4, name: 'node.exe', path: NODE, commandLine: 'node scripts/build-desktop.mjs', cwd: `${WORKSPACE}\\apps\\desktop\\` };
+    assert.deepEqual(leftoversOf([relative], { workspace: WORKSPACE, ownPid: 999 }).map((item) => [item.pid, item.why]), [[20, 'its current folder is inside this workspace']]);
+    for (const cwd of [WORKSPACE, `${WORKSPACE}\\`, WORKSPACE.toUpperCase()]) assert.equal(leftoversOf([{ ...relative, cwd }], { workspace: WORKSPACE, ownPid: 999 }).length, 1, cwd);
+    for (const cwd of [`${WORKSPACE}2`, String.raw`C:\ci-agent\work`, String.raw`C:\Windows\System32`, undefined]) assert.equal(leftoversOf([{ ...relative, cwd }], { workspace: WORKSPACE, ownPid: 999 }).length, 0, String(cwd));
+  });
+});
+
+/** A cut-off step's tree, an unrelated process and the current step's tree, as one snapshot of the agent. */
+function snapshot() {
+  const OLD = `${WORKSPACE}@tmp\\durable-0ld0ld`;
+  const CURRENT = `${WORKSPACE}@tmp\\durable-cur123`;
+  return [
+    { pid: 1, ppid: 0, name: 'services.exe', path: String.raw`C:\Windows\System32\services.exe`, commandLine: null },
+    { pid: 10, ppid: 1, name: 'java.exe', path: String.raw`C:\Program Files\Java\bin\java.exe`, commandLine: String.raw`java -jar C:\ci-agent\agent.jar -url https://jenkins -workDir C:\ci-agent\work` },
+    // the cut-off step: its monitor and cmd name the OLD step folder, the node, electron-builder and 7za name nothing of the workspace by command line
+    { pid: 20, ppid: 10, name: 'durable_task_monitor.exe', path: String.raw`C:\ci-agent\caches\durable-task\monitor.exe`, commandLine: `monitor.exe -working-dir=${OLD}` },
+    { pid: 21, ppid: 20, name: 'cmd.exe', path: CMD, commandLine: `cmd /c ${OLD}\\jenkins-main.bat`, cwd: WORKSPACE },
+    { pid: 22, ppid: 21, name: 'node.exe', path: NODE, commandLine: 'node scripts/build-desktop.mjs', cwd: `${WORKSPACE}\\apps\\desktop\\` },
+    { pid: 23, ppid: 22, name: 'node.exe', path: NODE, commandLine: 'node electron-builder', cwd: `${WORKSPACE}\\apps\\desktop\\` },
+    { pid: 24, ppid: 23, name: '7za.exe', path: PACKAGER, commandLine: String.raw`7za a x.7z` },
+    // the current step: its monitor and cmd name the current folder; the clean-up is the node
+    { pid: 30, ppid: 10, name: 'durable_task_monitor.exe', path: String.raw`C:\ci-agent\caches\durable-task\monitor.exe`, commandLine: `monitor.exe -working-dir=${CURRENT}` },
+    { pid: 31, ppid: 30, name: 'cmd.exe', path: CMD, commandLine: `cmd /c ${CURRENT}\\jenkins-main.bat`, cwd: WORKSPACE },
+    { pid: 32, ppid: 31, name: 'node.exe', path: NODE, commandLine: 'node scripts/ci-holders.mjs free', cwd: WORKSPACE },
+    { pid: 33, ppid: 30, name: 'conhost.exe', path: String.raw`C:\Windows\System32\conhost.exe`, commandLine: `conhost ${CURRENT}\\x`, cwd: WORKSPACE },
+    { pid: 34, ppid: 31, name: 'helper.exe', path: String.raw`C:\tools\helper.exe`, commandLine: 'helper', cwd: WORKSPACE },
+    // unrelated
+    { pid: 40, ppid: 1, name: 'explorer.exe', path: String.raw`C:\Windows\explorer.exe`, commandLine: String.raw`C:\Windows\explorer.exe`, cwd: String.raw`C:\Windows` },
+  ];
+}
+
+describe('the tree of a cut-off step', () => {
+  it('is every process it started, deepest first, and then the step itself: the old monitor and its cmd are ended after their node, electron-builder and 7za', () => {
+    const found = leftoversOf(snapshot(), { workspace: WORKSPACE, ownPid: 32 });
+    assert.deepEqual(found.map((item) => item.pid), [24, 23, 22, 21, 20]);
+    assert.deepEqual(found.map((item) => item.why), [
+      'it was started by node.exe pid 23, which holds this workspace',
+      'its current folder is inside this workspace',
+      'its current folder is inside this workspace',
+      'its command line names this workspace',
+      'its command line names this workspace',
+    ]);
+  });
+
+  it('puts into the tree what the older step started even when no process of it has anything to do with the workspace but its parent (a relative command line, a program elsewhere, no folder read)', () => {
+    const blind = snapshot().map((p) => ({ ...p, cwd: undefined }));
+    const found = leftoversOf(blind, { workspace: WORKSPACE, ownPid: 32 });
+    assert.deepEqual(found.map((item) => item.pid), [24, 23, 22, 21, 20], 'the monitor and cmd are found by the step folder in their command line, everything below them by the tree');
+  });
+
+  it('never includes the step that runs the clean-up: its node, its ancestors, its monitor, its cmd, its console and its helper (whatever names the same step folder, and what the monitor started)', () => {
+    const guarded = neverEnded(snapshot(), 32);
+    for (const pid of [32, 31, 30, 10, 1, 33, 34]) assert.ok(guarded.has(pid), `${pid} is never ended`);
+    for (const pid of [20, 21, 22, 23, 24, 40]) assert.ok(!guarded.has(pid), `${pid} is not protected`);
+    const found = leftoversOf(snapshot(), { workspace: WORKSPACE, ownPid: 32 });
+    for (const pid of [30, 31, 32, 33, 34, 10]) assert.ok(!found.some((item) => item.pid === pid), `${pid} is not a holder`);
+  });
+
+  it('never includes the agent\'s java, even when its own command line names the workspace or cannot be read, and not when it is not an ancestor', () => {
+    const named = snapshot().map((p) => (p.pid === 10 ? { ...p, ppid: 1, commandLine: `java -jar agent.jar -workDir ${WORKSPACE}`, cwd: WORKSPACE } : p));
+    assert.ok(!leftoversOf(named, { workspace: WORKSPACE, ownPid: 32 }).some((item) => item.pid === 10), 'agent.jar');
+    // the same java as a stranger to the step (not on the chain of the clean-up): still never ended
+    const apart = [{ pid: 90, ppid: 1, name: 'java.exe', path: String.raw`C:\jdk\bin\java.exe`, commandLine: `java -jar remoting.jar ${WORKSPACE}` }];
+    assert.deepEqual(leftoversOf(apart, { workspace: WORKSPACE, ownPid: 999 }), []);
+    assert.deepEqual(leftoversOf([{ ...apart[0], commandLine: `java ${WORKSPACE} -workdir x` }], { workspace: WORKSPACE, ownPid: 999 }), []);
+    assert.deepEqual(leftoversOf([{ ...apart[0], commandLine: null, cwd: WORKSPACE }], { workspace: WORKSPACE, ownPid: 999 }), [], 'a java whose command line cannot be read is taken for the agent');
+    // another java program (a build tool) that names the workspace is an ordinary holder
+    assert.equal(leftoversOf([{ ...apart[0], commandLine: `java -jar gradle.jar ${WORKSPACE}\\build` }], { workspace: WORKSPACE, ownPid: 999 }).length, 1);
+  });
+
+  it('does not walk a parent link that cannot be true: a child that began before its parent is a reused pid, not a child', () => {
+    const list = [
+      { pid: 50, ppid: 4, name: 'node.exe', path: NODE, commandLine: 'node a', cwd: WORKSPACE, started: '200' },
+      { pid: 51, ppid: 50, name: 'a.exe', path: String.raw`C:\a.exe`, commandLine: 'a', started: '100' },
+      { pid: 52, ppid: 50, name: 'b.exe', path: String.raw`C:\b.exe`, commandLine: 'b', started: '300' },
+      { pid: 53, ppid: 50, name: 'c.exe', path: String.raw`C:\c.exe`, commandLine: 'c' },
+    ];
+    assert.deepEqual(leftoversOf(list, { workspace: WORKSPACE, ownPid: 999 }).map((item) => item.pid), [52, 53, 50]);
+  });
+
+  it('survives a snapshot whose parent links loop', () => {
+    const loop = [
+      { pid: 1, ppid: 2, name: 'a.exe', path: `${WORKSPACE}\\a.exe` },
+      { pid: 2, ppid: 1, name: 'b.exe', path: String.raw`C:\b.exe` },
+    ];
+    assert.deepEqual(leftoversOf(loop, { workspace: WORKSPACE, ownPid: 999 }).map((item) => item.pid).toSorted((a, b) => a - b), [1, 2]);
+  });
+
+  it('is ended in order, each by its exact pid, and one that cannot be ended does not stop the others', async () => {
+    const ended = [];
+    const outcomes = await endInOrder([{ pid: 24 }, { pid: 23 }, { pid: 22 }], async (pid) => {
+      ended.push(pid);
+      if (pid === 23) throw new Error('Access is denied');
+    });
+    assert.deepEqual(ended, [24, 23, 22]);
+    assert.deepEqual(outcomes, [{ ok: true }, { ok: false, reason: 'Access is denied' }, { ok: true }]);
+  });
+});
+
+describe('the steps that are over', () => {
+  const folderOf = (id) => `${WORKSPACE}@tmp\\durable-${id}`;
+  const wrapper = (pid, id) => ({ pid, ppid: 4, name: 'cmd.exe', path: CMD, commandLine: `cmd /c ${folderOf(id)}\\jenkins-main.bat` });
+
+  it('are the step folders whose jenkins-result.txt is written, asked by the control folder\'s own file and nothing else', async () => {
+    const asked = [];
+    const done = await finishedFoldersOf([wrapper(1, 'aaa'), wrapper(2, 'bbb')], WORKSPACE, async (file) => (asked.push(file), file.includes('aaa')));
+    assert.deepEqual([...done], ['@tmp\\durable-aaa']);
+    assert.deepEqual(asked.toSorted(), [`${folderOf('aaa')}\\jenkins-result.txt`, `${folderOf('bbb')}\\jenkins-result.txt`]);
+    assert.deepEqual([...(await finishedFoldersOf([wrapper(1, 'aaa')], WORKSPACE, async () => { throw new Error('EPERM'); }))], [], 'a file that cannot be looked at is not a result');
+  });
+
+  it('keep a wrapper out of the holders only when every step folder it names is finished', () => {
+    const list = [wrapper(1, 'aaa'), wrapper(2, 'bbb')];
+    assert.deepEqual(leftoversOf(list, { workspace: WORKSPACE, ownPid: 999, finished: new Set(['@tmp\\durable-aaa']) }).map((item) => item.pid), [2]);
+    assert.deepEqual(leftoversOf(list, { workspace: WORKSPACE, ownPid: 999 }).map((item) => item.pid), [1, 2], 'with no word of which steps are over, both count (what the step before the checkout wants)');
+  });
+});
+
+describe('the current folders as PowerShell reads them (through a fake of the command)', () => {
+  it('asks for the pids it is given, by number only, in an encoded command, and reads one folder or many', async () => {
+    let asked;
+    const run = async (file, args, options) => {
+      asked = { file, args, options };
+      return { stdout: `\uFEFF${JSON.stringify([{ pid: 5, folder: 'C:\\José Müller\\ws\\'}, { pid: 6, folder: null }])}` };
+    };
+    const folders = await readCurrentFolders([5, 6], run);
+    assert.match(asked.file, /powershell\.exe$/i);
+    assert.equal(asked.args[2], '-EncodedCommand');
+    assert.match(Buffer.from(asked.args[3], 'base64').toString('utf16le'), /@\(5,6\)/);
+    assert.match(String(asked.options.cwd), /System32$/, 'run where it is not the workspace');
+    assert.deepEqual([...folders], [[5, 'C:\\José Müller\\ws\\']]);
+    assert.deepEqual([...(await readCurrentFolders([], run))], []);
+    assert.throws(() => currentFoldersScript([5, '6; calc']), /not a process id/);
+    assert.throws(() => currentFoldersScript([0]), /not a process id/);
+  });
 });
 
 /** A fake machine: the processes that are alive, which `end` removes (unless stubborn), and a clock that `sleep` moves. */
-function machine(processes, { stubborn = [] } = {}) {
+function machine(processes, { stubborn = [], order = [] } = {}) {
   const alive = new Map(processes.map((p) => [p.pid, p]));
   const world = {
     clock: 0,
     ended: [],
     sleeps: [],
     log: [],
+    lists: 0,
     deps: {
-      list: async () => [...alive.values()],
+      list: async () => {
+        world.lists += 1;
+        return [...alive.values()];
+      },
       end: async (pid) => {
         world.ended.push(pid);
+        order.push(pid);
         if (stubborn.includes(pid)) throw new Error('Access is denied');
         alive.delete(pid);
       },
@@ -103,26 +280,29 @@ describe('freeing a workspace (the step before the lane\'s checkout)', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  /** The real file calls, as `free` makes them, over `root`; `failRemove` makes some of them fail. */
-  const realFiles = (world, failRemove = () => false) => ({
+  /** The real file calls, as `free` makes them, over `root`; `failRemove` makes some of them fail, `cost` says what each delete costs on the fake clock. */
+  const realFiles = (world, failRemove = () => false, cost = 0) => ({
     ...world.deps,
     keep,
     entries: (dir) => readdir(dir),
     remove: async (target) => {
+      world.clock += cost;
       const failure = failRemove(target);
       if (failure) throw Object.assign(new Error('busy'), { code: failure });
       await rm(target, { recursive: true, force: true });
     },
   });
 
-  it('deletes everything but its own file, ends nothing that does not name the workspace, and answers 0', async () => {
-    const world = machine([sevenZip(41), sevenZip(42, { commandLine: String.raw`7za a C:\other\ws\x.zip` })]);
+  it('deletes everything but its own file, ends nothing that does not hold the workspace, says each entry as it goes, and answers 0', async () => {
+    const world = machine([sevenZip(42, { commandLine: String.raw`7za a C:\other\ws\x.zip` })]);
     const code = await freeWorkspace({ workspace: root, deps: realFiles(world), log: world.say });
     assert.equal(code, 0, world.text());
     assert.deepEqual(world.ended, []);
     assert.deepEqual(await readdir(root), ['scripts']);
     assert.deepEqual(await readdir(path.join(root, 'scripts')), ['ci-holders.mjs']);
-    assert.match(world.text(), /is free: nothing holds it and what was in it is deleted \(at the first try\)/);
+    assert.match(world.text(), /is free: nothing holds it and what was in it is deleted \(at the first try, 0 s\)/);
+    assert.match(world.text(), /deleted node_modules \(0 s since the start\)/);
+    assert.match(world.text(), /deleted package\.json/);
   });
 
   it('ends the process that names the workspace and leaves the one that does not', async () => {
@@ -137,7 +317,26 @@ describe('freeing a workspace (the step before the lane\'s checkout)', () => {
     assert.match(world.text(), /ended 7za\.exe pid 41/);
   });
 
-  it('tries again, with the holders ended again, when a delete fails, and answers 0 when the second try goes through', async () => {
+  it('ends a cut-off step\'s whole tree, the deepest first, though only its monitor and cmd name anything (a snapshot of the agent)', async () => {
+    const tree = snapshot().map((p) => ({ ...p, commandLine: p.commandLine?.replaceAll(WORKSPACE, root), cwd: p.cwd?.replaceAll(WORKSPACE, root) }));
+    const world = machine(tree);
+    const code = await freeWorkspace({ workspace: root, deps: { ...realFiles(world), ownPid: 32 }, log: world.say });
+    assert.equal(code, 0, world.text());
+    assert.deepEqual(world.ended, [24, 23, 22, 21, 20], 'the 7za, electron-builder, the node, the cmd, then the monitor of the old step, each by its pid');
+    assert.deepEqual([...world.alive.keys()].toSorted((a, b) => a - b), [1, 10, 30, 31, 32, 33, 34, 40], 'the agent, the current step and the stranger are untouched');
+  });
+
+  it('says each holder once, however many tries it takes', async () => {
+    const world = machine([sevenZip(41, { commandLine: `7za a "${root}\\x.zip"` })], { stubborn: [41] });
+    let failures = 0;
+    const deps = realFiles(world, (target) => (target.endsWith('package.json') && (failures += 1) <= 2 ? 'EBUSY' : false));
+    const code = await freeWorkspace({ workspace: root, deps, log: world.say });
+    assert.equal(code, 1, 'the stubborn process still holds it at the end');
+    assert.equal(world.log.filter((line) => line.startsWith('HOLDER ')).length, 1);
+    assert.ok(world.log.filter((line) => /could not be ended/.test(line)).length >= 2, 'the end is tried and said again every pass');
+  });
+
+  it('tries again, with the holders ended again, when a delete fails, and answers 0 when the third try goes through', async () => {
     const world = machine([]);
     let failures = 0;
     const deps = realFiles(world, (target) => {
@@ -151,27 +350,51 @@ describe('freeing a workspace (the step before the lane\'s checkout)', () => {
     assert.equal(code, 0, world.text());
     assert.deepEqual(world.sleeps, [FREE_PAUSE_MS, FREE_PAUSE_MS], 'two pauses of the pause, no real sleep');
     assert.match(world.text(), /could not delete .*package\.json \(EBUSY\); the holders are ended again and it is tried again in 5 s/);
-    assert.match(world.text(), /\(after 3 tries\)/);
+    assert.match(world.text(), /\(after 3 tries, 10 s\)/);
     assert.deepEqual(await readdir(root), ['scripts']);
   });
 
-  it('gives up after the retry time, naming the file that would not go and the process that still holds the workspace, and answers 1', async () => {
-    const world = machine([sevenZip(41)], { stubborn: [41] });
+  it('gives up after the retry time counted from the START, naming the file that would not go and the process that still holds the workspace, and answers 1', async () => {
+    const holder = { pid: 41, ppid: 4, name: '7za.exe', path: PACKAGER, commandLine: `7za a "${root}\\dist\\a.zip"` };
+    const world = machine([holder], { stubborn: [41] });
     const deps = realFiles(world, (target) => (target.endsWith('package.json') ? 'EPERM' : false));
-    const code = await freeWorkspace({ workspace: root, deps: { ...deps, list: async () => [{ pid: 41, ppid: 4, name: '7za.exe', path: PACKAGER, commandLine: `7za a "${root}\\dist\\a.zip"` }] }, log: world.say });
+    const code = await freeWorkspace({ workspace: root, deps, log: world.say });
     assert.equal(code, 1);
     assert.ok(world.clock >= FREE_RETRY_SECONDS * 1000, `it kept trying ${world.clock} ms on the fake clock`);
     assert.ok(world.clock <= (FREE_RETRY_SECONDS + 5) * 1000, 'and not much longer');
     const last = world.log.at(-1);
-    assert.match(last, /^ci-holders: free failed: .* could not be emptied within 240 seconds of the first failure; would not go: .*package\.json \(EPERM\); still holding it: 7za\.exe pid 41 \(its command line names this workspace\)/);
+    assert.match(last, /^ci-holders: free failed: .* could not be freed within 24\d seconds; would not go: .*package\.json \(EPERM\); still holding it: 7za\.exe pid 41 \(its command line names this workspace\)/);
     assert.match(world.text(), /7za\.exe pid 41 could not be ended: Access is denied/);
   });
 
-  it('says that nothing can be seen to hold it when no process names the workspace, and still fails', async () => {
+  it('keeps the clock from the start: a slow first pass does not get four more minutes, but always gets one more try, and the whole step is never run out of its bound', async () => {
+    const slow = machine([]);
+    const code = await freeWorkspace({ workspace: root, deps: realFiles(slow, (target) => (target.endsWith('package.json') ? 'EBUSY' : false), 100_000), log: slow.say });
+    assert.equal(code, 1);
+    assert.equal(slow.sleeps.length, 1, 'one more try after a first pass that took 300 s, though the 240 s were over');
+    const hopeless = machine([]);
+    const done = await freeWorkspace({ workspace: root, deps: realFiles(hopeless, () => 'EBUSY', 800_000), log: hopeless.say });
+    assert.equal(done, 1);
+    assert.deepEqual(hopeless.sleeps, [], `a first pass that took more than the limit (${FREE_LIMIT_SECONDS} s) is not tried again: the stage's own bound would end the step with a generic line`);
+    assert.match(hopeless.log.at(-1), /^ci-holders: free failed: .* could not be freed within \d+ seconds/);
+  });
+
+  it('is not free while a process whose current folder is the workspace itself is still there after the files are gone, and names it; a root holder that goes with its end makes it free', async () => {
+    const rootHolder = { pid: 61, ppid: 4, name: 'node.exe', path: NODE, commandLine: 'node scripts/x.mjs', cwd: `${root}\\` };
+    const stubborn = machine([rootHolder], { stubborn: [61] });
+    const code = await freeWorkspace({ workspace: root, deps: realFiles(stubborn), log: stubborn.say });
+    assert.equal(code, 1, stubborn.text());
+    assert.match(stubborn.log.at(-1), /would not go: nothing \(every file went\); still holding it: node\.exe pid 61 \(its current folder is inside this workspace\)/);
+    assert.deepEqual(await readdir(root), ['scripts'], 'the files did go');
+    const willing = machine([rootHolder]);
+    assert.equal(await freeWorkspace({ workspace: root, deps: realFiles(willing), log: willing.say }), 0, willing.text());
+  });
+
+  it('says that nothing is known to hold it when no process is, and still fails', async () => {
     const world = machine([]);
     const code = await freeWorkspace({ workspace: root, deps: realFiles(world, () => 'EBUSY'), log: world.say });
     assert.equal(code, 1);
-    assert.match(world.log.at(-1), /no process names the workspace by its program or its command line \(a process whose only link is its current folder cannot be seen from here\)/);
+    assert.match(world.log.at(-1), /no process is known to hold it: none has its program, its command line or its current folder in the workspace, or is a descendant of one that does \(a current folder that could not be read is not seen\)/);
   });
 
   it('answers 3 and says so when the process list cannot be read, and deletes nothing', async () => {

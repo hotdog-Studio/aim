@@ -37,7 +37,9 @@ import {
   sumsProblems,
   sumsText,
   systemDialogsOf,
+  SETTLE_MS,
 } from './ci-desktop.mjs';
+import { listWithFolders } from './ci-holders.mjs';
 
 const VERSION = '1.19.3';
 const NAMES = artifactNames(VERSION);
@@ -185,7 +187,8 @@ describe('the leftovers of a build on the shared desktop', () => {
   const left = (list, extra = {}) => leftoversOf(list, { workspace: WORKSPACE, ownPid: 999, ...extra });
 
   it('are the processes whose program is inside this workspace, by name and pid', () => {
-    assert.deepEqual(left(processes).map(({ pid, name }) => [pid, name]), [[200, 'AIM.exe'], [201, 'AIM.exe'], [202, 'node.exe']]);
+    // deepest first: the two it started come before AIM.exe itself, so ending them in order leaves no orphan
+    assert.deepEqual(left(processes).map(({ pid, name }) => [pid, name]), [[201, 'AIM.exe'], [202, 'node.exe'], [200, 'AIM.exe']]);
     assert.ok(left(processes).every((l) => l.path.startsWith(WORKSPACE) && l.why.length > 0));
   });
 
@@ -278,7 +281,7 @@ describe('the leftovers of a build on the shared desktop', () => {
       { pid: 80, ppid: 4, name: 'AIM.exe', path: `${folder}\\AIM.exe` },
       { pid: 81, ppid: 80, name: 'node.exe', path: `${folder}\\resources\\node\\node.exe` },
     ];
-    assert.deepEqual(left(smoke).map((l) => l.pid), [80, 81]);
+    assert.deepEqual(left(smoke).map((l) => l.pid), [81, 80], 'the child first');
     assert.ok(left(smoke).every((l) => l.path.includes('José Müller app')), 'the name comes through whole');
     const sibling = [{ pid: 82, ppid: 4, name: 'AIM.exe', path: String.raw`C:\jenkins\workspace\aim_s19-desktop2\dist\desktop-smoke\José Müller app\AIM.exe` }];
     assert.deepEqual(left(sibling), [], 'another workspace is not this one');
@@ -298,7 +301,7 @@ describe('the process list as PowerShell prints it (through a fake of the comman
     let asked;
     const run = async (file, args) => {
       asked = { file, args };
-      const printedList = [{ pid: 1, ppid: 0, name: 'a.exe', path: ONE, commandLine: ONE_COMMAND }, { pid: 2, ppid: 1, name: 'b.exe', path: null }];
+      const printedList = [{ pid: 1, ppid: 0, name: 'a.exe', path: ONE, commandLine: ONE_COMMAND, started: '134409397142859670' }, { pid: 2, ppid: 1, name: 'b.exe', path: null }];
       return { stdout: `\uFEFF${JSON.stringify(printedList)}` };
     };
     const list = await listWindowsProcesses(run);
@@ -306,11 +309,12 @@ describe('the process list as PowerShell prints it (through a fake of the comman
     assert.match(asked.file, /powershell\.exe$/i);
     assert.match(asked.args.join(' '), /commandLine = \$_\.CommandLine/, 'the command line is asked for');
     assert.deepEqual(list, [
-      { pid: 1, ppid: 0, name: 'a.exe', path: ONE, commandLine: ONE_COMMAND },
-      { pid: 2, ppid: 1, name: 'b.exe', path: null, commandLine: null },
+      { pid: 1, ppid: 0, name: 'a.exe', path: ONE, commandLine: ONE_COMMAND, started: '134409397142859670' },
+      { pid: 2, ppid: 1, name: 'b.exe', path: null, commandLine: null, started: null },
     ]);
+    assert.match(asked.args.join(' '), /started = \$\(if \(\$_\.CreationDate\) \{ \[string\]\$_\.CreationDate\.ToFileTimeUtc\(\)/, 'the creation time comes as a string: a FILETIME does not survive a JSON number');
     const single = await listWindowsProcesses(printed(JSON.stringify({ pid: 3, ppid: 0, name: 'c.exe', path: ONE })));
-    assert.deepEqual(single, [{ pid: 3, ppid: 0, name: 'c.exe', path: ONE, commandLine: null }]);
+    assert.deepEqual(single, [{ pid: 3, ppid: 0, name: 'c.exe', path: ONE, commandLine: null, started: null }]);
   });
 });
 
@@ -335,7 +339,7 @@ describe('the real process list and the real end of a process (Windows only)', {
       assert.ok(mine, 'the child is in the list');
       assert.ok(!String(mine.path).includes('\uFFFD'), `the path came back garbled: ${mine.path}`);
       assert.equal(mine.path.toLowerCase(), program.toLowerCase());
-      assert.deepEqual(leftoversOf(list, { workspace: folder, ownPid: process.pid }).map((l) => l.pid), [child.pid]);
+      assert.ok(leftoversOf(list, { workspace: folder, ownPid: process.pid }).some((l) => l.pid === child.pid && l.why === 'its program is inside this workspace'), 'found by its program');
     } finally {
       child.kill();
       await once(child, 'exit');
@@ -353,7 +357,29 @@ describe('the real process list and the real end of a process (Windows only)', {
       const mine = list.find((p) => p.pid === child.pid);
       assert.ok(mine, 'the child is in the list');
       assert.ok(String(mine.commandLine).toLowerCase().includes(zip.toLowerCase()), `the command line came back whole: ${mine.commandLine}`);
-      assert.deepEqual(leftoversOf(list, { workspace: folder, ownPid: process.pid }).map((l) => [l.pid, l.why]), [[child.pid, 'its command line names this workspace']]);
+      assert.ok(leftoversOf(list, { workspace: folder, ownPid: process.pid }).some((l) => l.pid === child.pid && l.why === 'its command line names this workspace'), 'found by its command line');
+    } finally {
+      child.kill();
+      await once(child, 'exit');
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the real current folder of a child with a relative command line and its program elsewhere (a cut-off step\'s node in apps/desktop), and the decision finds it by that', { timeout: 60_000 }, async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'aim ci ünï '));
+    const inner = path.join(folder, 'apps', 'desktop');
+    await mkdir(inner, { recursive: true });
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { cwd: inner, stdio: 'ignore', windowsHide: true });
+    await once(child, 'spawn');
+    try {
+      const noted = [];
+      const list = await listWithFolders(undefined, (line) => noted.push(line));
+      assert.deepEqual(noted, [], 'the current folders could be read');
+      const mine = list.find((p) => p.pid === child.pid);
+      assert.ok(mine, 'the child is in the list');
+      assert.equal(path.win32.normalize(mine.cwd ?? '').replace(/\\$/, '').toLowerCase(), path.win32.normalize(inner).toLowerCase(), 'its current folder came back whole');
+      assert.ok(!String(mine.commandLine).toLowerCase().includes(folder.toLowerCase()), 'nothing in its command line names the folder');
+      assert.ok(leftoversOf(list, { workspace: folder, ownPid: process.pid }).some((l) => l.pid === child.pid && l.why === 'its current folder is inside this workspace'), 'found by its current folder');
     } finally {
       child.kill();
       await once(child, 'exit');
@@ -812,7 +838,7 @@ describe('clean: the lane leaves the desktop as the next build expects it', () =
       },
     };
   }
-  const asWindows = { platform: 'win32', workspace: String.raw`C:\agent\ws`, ownPid: 999, windows: async () => [TASKBAR] };
+  const asWindows = { platform: 'win32', sleep: async () => undefined, workspace: String.raw`C:\agent\ws`, ownPid: 999, windows: async () => [TASKBAR] };
 
   it('exits 0 and says so when nothing of this workspace is running', async () => {
     const fake = machine([{ ...inside('node.exe'), pid: 5, path: String.raw`C:\Program Files\nodejs\node.exe` }]);
@@ -846,6 +872,62 @@ describe('clean: the lane leaves the desktop as the next build expects it', () =
     assert.match(text, /ended 7za\.exe pid 41/);
     assert.ok(!text.includes('the desktop is clean'), 'not called clean after leftovers');
     assert.ok(text.indexOf('LEFTOVER') < text.indexOf('ended 7za.exe pid 41'));
+  });
+
+  it('ends the tree of a leftover deepest first, each by its own pid: the children of a cut-off step before the step', async () => {
+    const WS = String.raw`C:\agent\ws`;
+    const fake = machine([
+      { pid: 50, ppid: 4, name: 'cmd.exe', path: String.raw`C:\Windows\System32\cmd.exe`, commandLine: String.raw`cmd /c ${WS}@tmp\durable-0ld0ld\jenkins-main.bat` },
+      { pid: 51, ppid: 50, name: 'node.exe', path: String.raw`C:\Program Files\nodejs\node.exe`, commandLine: 'node scripts/build-desktop.mjs', cwd: 'C:\\agent\\ws\\apps\\desktop\\' },
+      { pid: 52, ppid: 51, name: '7za.exe', path: String.raw`C:\cache\7za.exe`, commandLine: String.raw`7za a x.zip` },
+    ]);
+    const { code, text } = await run(['clean'], {}, { ...asWindows, ...fake });
+    assert.equal(code, 1);
+    assert.deepEqual(fake.ended, [52, 51, 50], 'the grandchild, the child, then the step');
+    assert.match(text, /LEFTOVER 7za\.exe pid 52 \(it was started by node\.exe pid 51, which holds this workspace\)/);
+    assert.match(text, /LEFTOVER node\.exe pid 51 \(its current folder is inside this workspace\)/);
+  });
+
+  it('looks twice, SETTLE_MS apart, and charges only what is there both times: a wrapper still on its way out is not a leftover', async () => {
+    const wrapper = { pid: 61, ppid: 4, name: 'cmd.exe', path: String.raw`C:\Windows\System32\cmd.exe`, commandLine: String.raw`cmd /c C:\agent\ws@tmp\durable-prev01\jenkins-main.bat` };
+    const stays = { ...inside('AIM.exe'), pid: 62 };
+    let looks = 0;
+    const slept = [];
+    const list = async () => {
+      looks += 1;
+      return looks === 1 ? [wrapper, stays] : [stays];
+    };
+    const ended = [];
+    const { code, text } = await run(['clean'], {}, { ...asWindows, list, end: async (pid) => ended.push(pid), sleep: async (ms) => slept.push(ms), exists: async () => false });
+    assert.equal(code, 1);
+    assert.deepEqual(slept, [SETTLE_MS]);
+    assert.deepEqual(ended, [62], 'only the one that was there both times');
+    assert.match(text, /cmd\.exe pid 61 was running 2 s earlier and is gone now: not charged to this lane/);
+    assert.ok(!/LEFTOVER cmd\.exe/.test(text));
+    let again = 0;
+    const nothing = await run(['clean'], {}, { ...asWindows, list: async () => ((again += 1) === 1 ? [wrapper] : []), end: async () => assert.fail('nothing to end'), sleep: async () => undefined, exists: async () => false });
+    assert.equal(nothing.code, 0, nothing.text);
+    assert.match(nothing.text, /the desktop is clean/);
+  });
+
+  it('does not look twice when the first look finds nothing (no wait on a clean desktop)', async () => {
+    const slept = [];
+    const { code } = await run(['clean'], {}, { ...asWindows, list: async () => [], sleep: async (ms) => slept.push(ms) });
+    assert.equal(code, 0);
+    assert.deepEqual(slept, []);
+  });
+
+  it('does not charge the wrapper of a step whose jenkins-result.txt is written, and does charge one whose result is not', async () => {
+    const wrapper = { pid: 71, ppid: 4, name: 'cmd.exe', path: String.raw`C:\Windows\System32\cmd.exe`, commandLine: String.raw`cmd /c C:\agent\ws@tmp\durable-prev01\jenkins-main.bat` };
+    const asked = [];
+    const done = await run(['clean'], {}, { ...asWindows, list: async () => [wrapper], end: async () => assert.fail('a finished step\'s wrapper is not ended'), exists: async (file) => (asked.push(file), true) });
+    assert.equal(done.code, 0, done.text);
+    assert.deepEqual(asked, [String.raw`C:\agent\ws@tmp\durable-prev01\jenkins-result.txt`], 'the control folder\'s result file, nothing else');
+    const open = await run(['clean'], {}, { ...asWindows, list: async () => [wrapper], end: async () => undefined, exists: async () => false });
+    assert.equal(open.code, 1);
+    assert.match(open.text, /LEFTOVER cmd\.exe pid 71 \(its command line names this workspace\)/);
+    const unreadable = await run(['clean'], {}, { ...asWindows, list: async () => [wrapper], end: async () => undefined, exists: async () => { throw new Error('EPERM'); } });
+    assert.equal(unreadable.code, 1, 'a result file that cannot be looked at does not clear it');
   });
 
   it('says which process could not be ended, still exits 1, and a failing end does not stop the others', async () => {
@@ -991,7 +1073,7 @@ describe('the window list as PowerShell prints it (through a fake of the command
 });
 
 describe('clean: a system dialog the lane leaves on the shared desktop fails it (and is never clicked, closed or ended)', () => {
-  const asWindows = { platform: 'win32', workspace: String.raw`C:\agent\ws`, ownPid: 999 };
+  const asWindows = { platform: 'win32', sleep: async () => undefined, workspace: String.raw`C:\agent\ws`, ownPid: 999 };
   const firewall = { hwnd: 2001, pid: 5150, name: 'PickerHost.exe', className: 'Shell_SystemDialog', title: 'Windows Security' };
   const ordinary = { hwnd: 1000, pid: 4242, name: 'explorer.exe', className: 'CabinetWClass', title: 'Downloads' };
   const noProcesses = async () => [{ pid: 5150, ppid: 4, name: 'PickerHost.exe', path: String.raw`C:\Windows\System32\PickerHost.exe` }];
@@ -1103,7 +1185,7 @@ describe('baseline: the system dialogs already open when the lane begins', () =>
 });
 
 describe('a window list that is empty or hostile (the check must never be blind or be written to by a title)', () => {
-  const asWindows = { platform: 'win32', workspace: String.raw`C:\agent\ws`, ownPid: 999 };
+  const asWindows = { platform: 'win32', sleep: async () => undefined, workspace: String.raw`C:\agent\ws`, ownPid: 999 };
   const firewall = { hwnd: 2001, pid: 5150, name: 'PickerHost.exe', className: 'Shell_SystemDialog', title: 'Windows Security' };
 
   it('clean exits 3 for an EMPTY window list (a session with no desktop sees nothing: the check would never fire), and says how many windows it read', async () => {

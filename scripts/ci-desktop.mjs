@@ -31,8 +31,9 @@ import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
+import { setTimeout as pause } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { endWindowsProcess, holderWords, leftoversOf, listWindowsProcesses, POWERSHELL } from './ci-holders.mjs';
+import { endInOrder, endWindowsProcess, fileExists, finishedFoldersOf, holderWords, leftoversOf, listWindowsProcesses, listWithFolders, POWERSHELL } from './ci-holders.mjs';
 import { stampVersion } from './ci-images.mjs';
 import { plain } from './plain-text.mjs';
 import { hashFile } from './tools-download.mjs';
@@ -527,6 +528,28 @@ function reportDialogs({ fresh, already }, recorded, windows, log) {
   return fresh.length;
 }
 
+/** How long `clean` waits between its two looks at the process list: a step that is over may have its wrapper on its way out for a moment. */
+export const SETTLE_MS = 2000;
+
+/**
+ * The leftovers, judged on two lists `SETTLE_MS` apart: only what is there both times is charged to the lane (the previous step's cmd or monitor, still going out after its result was read, is not), and a
+ * process that names only a step folder whose `jenkins-result.txt` is written is that step's wrapper, not a holder. Answers `{ left, after }`: what is charged, and the list it was judged on (the second).
+ */
+async function leftoversTwice({ list, deps, where, first, log }) {
+  const judge = async (processes) => leftoversOf(processes, { ...where, finished: await finishedFoldersOf(processes, where.workspace, deps.exists ?? fileExists) });
+  const early = await judge(first);
+  if (early.length === 0) return { left: [], after: first };
+  await (deps.sleep ?? pause)(SETTLE_MS);
+  const second = await list().catch(() => first);
+  const later = await judge(second);
+  const earlyPids = new Set(early.map((item) => item.pid));
+  const left = later.filter((item) => earlyPids.has(item.pid));
+  const gone = early.filter((item) => !later.some((one) => one.pid === item.pid));
+  const goneNames = gone.map((item) => `${item.name} pid ${item.pid}`).join(', ');
+  if (gone.length > 0) log(`clean: ${goneNames} was running ${SETTLE_MS / 1000} s earlier and is gone now: not charged to this lane`);
+  return { left, after: second };
+}
+
 /**
  * `clean`: reports and ends what is left of this workspace's run, and fails on a system dialog that was not open when the lane began (it names it and leaves it: the answer to the
  * firewall's question is the owner's). Returns the exit code: 0 clean, 1 something was left (ended or not) or a new system dialog is open, 2 not the Windows agent, 3 the process list
@@ -537,7 +560,7 @@ async function clean({ root, deps, log }) {
     log('ci-desktop: clean is the Windows build agent\'s hygiene and runs only there (this machine is not Windows)');
     return 2;
   }
-  const list = deps.list ?? listWindowsProcesses;
+  const list = deps.list ?? (() => listWithFolders(undefined, log));
   const end = deps.end ?? endWindowsProcess;
   const recorded = await readBaseline(root);
   const where = { workspace: deps.workspace ?? root, ownPid: deps.ownPid ?? process.pid, baseline: deps.baseline ?? recorded.crashDialogs };
@@ -553,7 +576,7 @@ async function clean({ root, deps, log }) {
   if (seen.error === undefined) log(`clean: ${windowsRead(seen.windows.length)}`);
   const dialogs = newSystemDialogsOf(seen.windows, recorded.systemDialogs);
   const newDialogs = reportDialogs(dialogs, recorded.systemDialogs, seen.windows, log);
-  const left = leftoversOf(before, where);
+  const { left, after } = await leftoversTwice({ list, deps, where, first: before, log });
   if (left.length === 0) {
     if (newDialogs > 0) return 1;
     if (seen.error !== undefined) return 3;
@@ -561,12 +584,10 @@ async function clean({ root, deps, log }) {
     return 0;
   }
   for (const item of left) log(`LEFTOVER ${holderWords(item)}`);
-  const results = await Promise.allSettled(left.map((item) => end(item.pid)));
-  const after = await list().catch(() => before);
-  const stillThere = new Set(leftoversOf(after, where).map((item) => item.pid));
+  const results = await endInOrder(left, end);
+  const stillThere = new Set(leftoversOf(await list().catch(() => after), where).map((item) => item.pid));
   left.forEach((item, index) => {
-    const outcome = results[index];
-    const reason = outcome.status === 'rejected' ? String(outcome.reason?.message ?? outcome.reason) : 'it is still running';
+    const reason = results[index].ok ? 'it is still running' : results[index].reason;
     log(stillThere.has(item.pid) ? `${item.name} pid ${item.pid} could not be ended: ${reason}` : `ended ${item.name} pid ${item.pid}`);
   });
   log('the lane left processes running on the shared desktop: that is a failure of the smoke (they were ended so the next build does not inherit them)');

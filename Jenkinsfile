@@ -373,7 +373,7 @@ node {
                         stage('Windows app: free the workspace') {
                             // Before the checkout deletes the workspace: whatever still holds it is ended by exact pid and what is in it is deleted (scripts/ci-holders.mjs, unstashed from the controller: the workspace may hold an older copy of the repository, or none).
                             // A packaging step cut off by the end of its stage left the packager's 7za, run from the packager's cache, writing dist/desktop/*.zip, and the next build's checkout failed with "Unable to delete ... Tried 3 times" (builds 45 and 46).
-                            // It retries for four minutes after a delete fails, and then fails naming what still holds the workspace. 15: the delete of the install's files (about a hundred thousand) takes minutes on this agent, then the four minutes of retries, and a minute over.
+                            // A holder is ended with the processes it started, deepest first, each by its exact pid; what is held by a current folder is read from the process's own memory. It tries again for four minutes from its start (at least one more time after a first pass that failed) and never works longer than 13, and then fails naming what still holds the workspace. 15: the delete of the install's files (about a hundred thousand) takes minutes on this agent, the 13 minutes at most, and two over.
                             // AIM_CI_GUARD=lane is the opt-in the script requires beside the JENKINS_URL and WORKSPACE Jenkins sets: it deletes the contents of the folder it runs in
                             stageTimeout('Windows app: free the workspace', 15) {
                                 unstash 'aim-ci-guard'
