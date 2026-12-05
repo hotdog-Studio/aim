@@ -354,7 +354,7 @@ export function estimatedSizeProblems(value, bytes) {
 // ── the drive: scripts/install-check.ahk clicks through the installer's pages and writes what it read; this is the plan it is given and the judging of its result ──────────────────────
 
 /** The kinds of line the drive script writes (scripts/install-check.test.mjs compares this list with the script's own `Out` calls). */
-export const DRIVE_LINE_KINDS = ['started', 'page', 'static', 'button', 'tree', 'desc', 'how', 'pressed', 'box', 'closed', 'close', 'error', 'dump', 'problem', 'treeinfo', 'note'];
+export const DRIVE_LINE_KINDS = ['started', 'page', 'static', 'button', 'tree', 'desc', 'how', 'pressed', 'box', 'closed', 'closedproc', 'close', 'error', 'dump', 'problem', 'treeinfo', 'note'];
 
 /**
  * The two driven runs of the installer. `treeBefore`: the optional lines that are unticked when the components page opens; `tree`: the line the drive changes and to what; `treeAfter`: the unticked
@@ -396,7 +396,7 @@ const restOf = (fields, count) => fields.slice(count).join('\t');
  * A line is a kind and tab-separated fields; the last field of a line that ends in a text takes the rest of the line. Lines of a kind it does not know are ignored.
  */
 export function parseDriveResult(text) {
-  const result = { pid: undefined, pages: [], statics: { components: [], finish: [] }, buttons: [], tree: { before: [], after: [] }, descriptions: [], boxes: { before: [], after: [] }, how: [], pressed: [], closed: undefined, error: undefined, dump: [], problems: [], treeInfo: [], notes: [] };
+  const result = { pid: undefined, pages: [], statics: { components: [], finish: [] }, buttons: [], tree: { before: [], after: [] }, descriptions: [], boxes: { before: [], after: [] }, how: [], pressed: [], closed: undefined, closedProc: undefined, error: undefined, dump: [], problems: [], treeInfo: [], notes: [] };
   for (const line of String(text ?? '').split('\n')) {
     const fields = line.replace(/\r$/, '').split('\t');
     switch (fields[0]) {
@@ -429,6 +429,9 @@ export function parseDriveResult(text) {
         break;
       case 'closed':
         result.closed = Number(fields[1]);
+        break;
+      case 'closedproc':
+        result.closedProc = Number(fields[1]);
         break;
       case 'error':
         result.error = restOf(fields, 1);
@@ -583,7 +586,11 @@ export function uninstallerCopiesOf(list, temp) {
 }
 
 /** A path as Windows compares it: forward slashes as backslashes, without regard to case, no trailing backslash. */
-const comparable = (text) => text.replaceAll('/', '\\').toLowerCase().replace(/\\+$/, '');
+function comparable(text) {
+  let out = text.replaceAll('/', '\\').toLowerCase();
+  while (out.endsWith('\\')) out = out.slice(0, -1);
+  return out;
+}
 
 /**
  * Does the command line of an NSIS uninstaller's copy name `folder` as the install it uninstalls? NSIS starts the copy with `_?=<the install's folder>` (the folder it uninstalls, with or without a closing backslash and
@@ -963,13 +970,17 @@ async function endDriveInstaller(ctx, result) {
 const secondsSince = (deps, from) => ((deps.now() - from) / 1000).toFixed(1);
 
 /**
- * Looks (`find` answers the processes of interest) every second, for at most `BOUNDS.installerEnd` seconds, until none is left: `{ ended, alive, readError }`, `alive` what the last look found. A look that fails
- * (the process list could not be read) counts as "not known to have ended" and is told in `readError`; it is never thrown.
+ * Looks (`find` answers the processes of interest) every second, for at most `BOUNDS.installerEnd` seconds, until none is left: `{ ended, alive, readError, looks }`, `alive` what the last look found. A look that fails
+ * (the process list could not be read) counts as "not known to have ended" and is told in `readError`; it is never thrown. `looks` says when, on the run's clock, the first look began and ended (`first`), the last
+ * look that still found something began (`lastAliveStart`) and the first look that found nothing ended (`firstGoneEnd`): a process list takes a while on the lane, so a time of an end is only known between two of them.
  */
 async function waitForNone(ctx, find) {
+  const { deps } = ctx;
   let alive = [];
   let readError;
+  const looks = { first: undefined, lastAliveStart: undefined, firstGoneEnd: undefined };
   const ended = await waitUntil(ctx, BOUNDS.installerEnd, 1, async () => {
+    const start = deps.now();
     try {
       alive = await find();
       readError = undefined;
@@ -977,9 +988,13 @@ async function waitForNone(ctx, find) {
       readError = error.message;
       return false;
     }
+    const end = deps.now();
+    looks.first ??= { start, end };
+    if (alive.length > 0) looks.lastAliveStart = start;
+    else looks.firstGoneEnd ??= end;
     return alive.length === 0;
   });
-  return { ended, alive, readError };
+  return { ended, alive, readError, looks };
 }
 
 /** The AIM installers and uninstallers running now (`installersIn`, with this install's uninstaller and the temp folder). */
@@ -1057,25 +1072,67 @@ async function waitForUninstallerCopy(ctx, snapshot, returnedAt) {
 }
 
 /**
- * After a drive whose installer window closed: waits, for at most `BOUNDS.installerEnd` seconds, for the installer's own process (the pid the drive wrote and the installer's path) to end, and says how long after the
- * window closed it did (`closedAt`, the time the drive script returned). A process still there at the bound is a problem, and is ended by its exact pid and path: the next installer must not start beside it
- * (an installer that finds another running exits at once, without a page).
+ * The processes of `list` with the drive's pid and the installer's file name whose program path the system would not say (`path` null): they may be the installer, and cannot be tied to it by path, so they count as
+ * still running when the end is waited for, and are never ended.
  */
-async function waitForInstallerEnd(ctx, kind, result, closedAt) {
+export const unreadableInstallerIn = (list, pid, installer) => list.filter((process) => process.pid === pid && process.path === null && (process.name ?? '').toLowerCase() === path.win32.basename(installer).toLowerCase());
+
+/** The seconds, with one decimal, from `from` to `at` on the run's clock. */
+const secondsBetween = (from, at) => ((at - from) / 1000).toFixed(1);
+
+/**
+ * What the check says of the end of the installer's process, bracketed by what it looked at: `closedProc` is the drive script's own fact (1: the process still existed when the window closed, 0: it was gone, undefined:
+ * not written), `looks` the times of the looks (`waitForNone`), `from` the moment the drive returned. A look takes a while on the lane (a process list, after the watch's last one), so an end is only known to be
+ * between the start of the last look that found the process and the end of the first that did not.
+ */
+export function installerEndWords(kind, { closedProc, looks, from }) {
+  const first = `${secondsBetween(from, looks.first.start)} to ${secondsBetween(from, looks.first.end)}`;
+  if (closedProc === 0 && looks.lastAliveStart === undefined) {
+    return `${kind}: the installer's process was already gone when its window closed (the check's first look, ${first} s after the drive returned, found nothing)`;
+  }
+  const when = looks.lastAliveStart === undefined ? `no later than ${secondsBetween(from, looks.firstGoneEnd)}` : `between ${secondsBetween(from, looks.lastAliveStart)} and ${secondsBetween(from, looks.firstGoneEnd)}`;
+  const was = { 1: 'was still running when its window closed and ', 0: 'was gone when its window closed, was seen running again, and ' }[closedProc] ?? '';
+  return `${kind}: the installer's process ${was}ended ${when} s after the drive returned (the first look took ${secondsBetween(looks.first.start, looks.first.end)} s)`;
+}
+
+/**
+ * After a drive whose installer window closed: waits, for at most `BOUNDS.installerEnd` seconds, for the installer's own process (the pid the drive wrote and the installer's path; a process of that pid and
+ * name whose path cannot be read counts as running) to end, and says when it did (`installerEndWords`; `driveEnded` is the time the drive script returned). A process still there at the bound is a problem; the list is
+ * read once more, and only a process with the pid and the installer's exact path is ended: the next installer must not start beside it (an installer that finds another running exits at once, without a page).
+ */
+async function waitForInstallerEnd(ctx, kind, result, driveEnded) {
   const { deps } = ctx;
   if (!Number.isInteger(result.pid)) {
     ctx.say(`${kind}: the installer's process was not waited for: the drive wrote no pid`);
     return;
   }
-  const { ended, alive, readError } = await waitForNone(ctx, async () => driveInstallerIn(await deps.processes.list(), result.pid, deps.installer));
-  const after = secondsSince(deps, closedAt);
+  const running = async () => {
+    const list = await deps.processes.list();
+    return [...driveInstallerIn(list, result.pid, deps.installer), ...unreadableInstallerIn(list, result.pid, deps.installer)];
+  };
+  const { ended, readError, looks } = await waitForNone(ctx, running);
   if (ended) {
-    ctx.say(`${kind}: the installer's process ended ${after} s after its window closed`);
+    ctx.say(installerEndWords(kind, { closedProc: result.closedProc, looks, from: driveEnded }));
     return;
   }
-  const still = readError === undefined ? `the installer's process (${alive[0]?.name} pid ${result.pid}) was still running` : `it could not be told whether the installer's process (pid ${result.pid}) had ended (the process list: ${readError}); it may have been still running`;
-  await recordProblem(ctx, `${kind}: the installer's process`, `${still} ${after} s after its window closed, at the bound of ${BOUNDS.installerEnd} s: it is ended by its pid and path, so that no later installer starts beside it`, false);
-  await endProcesses(ctx, 'drive', alive, 'the installer this drive started, still running at the bound');
+  // at the bound: a last look, so that nothing is ended by a pid last seen long ago
+  let last = [];
+  let lastError = readError;
+  try {
+    last = await running();
+    lastError = undefined;
+  } catch (error) {
+    lastError = error.message;
+  }
+  const exact = driveInstallerIn(last, result.pid, deps.installer);
+  const after = secondsSince(deps, driveEnded);
+  let what;
+  if (lastError !== undefined) what = `it could not be told whether the installer's process (pid ${result.pid}) had ended (the process list: ${lastError}); it may be still running, and nothing is ended`;
+  else if (exact.length > 0) what = `the installer's process (${processWords(exact)}) was still running: it is ended by its pid and path, so that no later installer starts beside it`;
+  else if (last.length > 0) what = `a process (${processWords(last)}) with the installer's name and pid was still running and its program path could not be read, so it cannot be tied to the installer by path and is not ended`;
+  else what = `the installer's process (pid ${result.pid}) was still running at ${secondsBetween(driveEnded, looks.lastAliveStart ?? driveEnded)} s and had ended by the last look; nothing is ended`;
+  await recordProblem(ctx, `${kind}: the installer's process`, `${what}; ${after} s after the drive returned, at the bound of ${BOUNDS.installerEnd} s`, false);
+  await endProcesses(ctx, 'drive', exact, 'the installer this drive started, still running at the bound');
 }
 
 /** Says what the drive script saw: its window dump, its notes, the tree's raw facts, the components page's lines and descriptions, the tick, the Finish page's boxes. */

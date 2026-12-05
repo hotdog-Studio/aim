@@ -140,7 +140,10 @@ Drive() {
         DumpNow()
         throw Error("the installer window did not close within 90 seconds of Finish")
     }
+    ; whether the installer's process still exists at the moment its window is gone: the driver tells a process that was gone at once from one that went on running by this fact of the script's own
+    closedProc := ProcessExist(pid) ? 1 : 0
     Out("closed`t" Round((A_TickCount - started) / 1000, 1))
+    Out("closedproc`t" closedProc)
 }
 
 ; Whether the one window the installer shows may be pressed blind: its button 1 says Install, or it holds the components tree. A message box (OK is button 1) or the install-mode page (whose Next

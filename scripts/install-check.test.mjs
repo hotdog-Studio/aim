@@ -25,6 +25,7 @@ import {
   driveSeconds,
   realDeps,
   copyNamesFolder,
+  installerEndWords,
   installersIn,
   uninstallerCopiesOfInstall,
   uninstallerCopiesOf,
@@ -736,7 +737,8 @@ describe('the drive script itself (scripts/install-check.ahk; it cannot run here
     const at = script.indexOf('if (!WinWaitClose("ahk_id " finish, , 90)) {');
     assert.ok(at > 0, 'the wait for the close');
     const steps = script.slice(at, script.indexOf('Out("closed', at)).split('\n').map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith(';'));
-    assert.deepEqual(steps, ['if (!WinWaitClose("ahk_id " finish, , 90)) {', 'DumpNow()', 'throw Error("the installer window did not close within 90 seconds of Finish")', '}']);
+    assert.deepEqual(steps, ['if (!WinWaitClose("ahk_id " finish, , 90)) {', 'DumpNow()', 'throw Error("the installer window did not close within 90 seconds of Finish")', '}', 'closedProc := ProcessExist(pid) ? 1 : 0'], 'then, at once, the one fact the driver needs of the installer\'s process: does it still exist');
+    assert.match(script, /Out\("closed`t" Round\(\(A_TickCount - started\) \/ 1000, 1\)\)\s+Out\("closedproc`t" closedProc\)/);
     assert.ok(!script.includes('Out("problem`tthe installer window did not close'), 'it is no longer a soft problem');
   });
 
@@ -910,9 +912,11 @@ function makeWorld(options = {}) {
     if (args.some((arg) => arg.startsWith('mode='))) return;
     world.driveStarts.push({ kind: upgrade ? 'upgrade' : 'new', at: world.clock, lingering: world.processes.some((p) => p.pid === LINGERING.pid) });
   };
+  /** The drive script's own fact: 1 when the installer's process still existed when its window closed (it lingers), else 0. */
+  world.closedProc = (kind) => (options.lingers?.(kind) === undefined ? 0 : 1);
   world.lingerProcess = (ms) => {
     if (ms === undefined) return;
-    world.processes.push(LINGERING);
+    world.processes.push(options.lingerAs ?? LINGERING);
     if (ms < Infinity) world.at(ms, () => world.end(LINGERING.pid));
   };
   world.end = (pid) => {
@@ -950,7 +954,7 @@ function makeWorld(options = {}) {
     }
   };
   const installed = () => world.files.has(lower(PROGRAM));
-  const lines = (before, after, boxBefore, boxAfter, closed = true) => [
+  const lines = (before, after, boxBefore, boxAfter, closed = true, closedProc = 0) => [
     ['started', 4242],
     ['page', 'components', 'AIM Setup: Installation Options'],
     ['static', 'components', COMPONENTS_HEADING],
@@ -963,7 +967,7 @@ function makeWorld(options = {}) {
     ['box', 'before', 'Start when I sign in', boxBefore.signin ? 1 : 0],
     ['box', 'after', 'Run AIM', boxAfter.run ? 1 : 0],
     ['box', 'after', 'Start when I sign in', boxAfter.signin ? 1 : 0],
-    ...(closed ? [['closed', 2]] : []),
+    ...(closed ? [['closed', 2], ['closedproc', closedProc]] : []),
   ];
 
   const drive = (args) => {
@@ -985,7 +989,8 @@ function makeWorld(options = {}) {
     const signinBefore = upgrade && world.run !== undefined;
     const boxBefore = { run: true, signin: signinBefore };
     const boxAfter = { run: given.run === 'on', signin: given.signin === 'on' };
-    const text = options.driveText?.(kind, lines(before, after, boxBefore, boxAfter)) ?? lines(before, after, boxBefore, boxAfter);
+    const closedProc = world.closedProc(kind);
+    const text = options.driveText?.(kind, lines(before, after, boxBefore, boxAfter, true, closedProc)) ?? lines(before, after, boxBefore, boxAfter, true, closedProc);
     world.put(given.result, Buffer.from(`${text.map((line) => (Array.isArray(line) ? line.join('\t') : line)).join('\n')}\n`));
     if (options.driveFails?.(kind)) return 1;
     if (upgrade) world.removeTree(PROGRAM);
@@ -2190,20 +2195,20 @@ describe("the installer's own process, after its window closed", () => {
     const { world, deps } = makeWorld({ lingers: (kind) => (kind === 'new' ? 4000 : 2000) });
     assert.equal(await runInstallCheck(deps), 0, joined(world));
     const text = joined(world);
-    assert.match(text, /install check: new install: the installer's process ended 4\.0 s after its window closed/);
-    assert.match(text, /install check: upgrade: the installer's process ended 2\.0 s after its window closed/);
+    assert.match(text, /install check: new install: the installer's process was still running when its window closed and ended between 3\.0 and 4\.0 s after the drive returned \(the first look took 0\.0 s\)/);
+    assert.match(text, /install check: upgrade: the installer's process was still running when its window closed and ended between 1\.0 and 2\.0 s after the drive returned/);
     const upgrade = world.driveStarts.find((start) => start.kind === 'upgrade');
     const first = world.driveStarts.find((start) => start.kind === 'new');
     assert.equal(upgrade.lingering, false, 'the upgrade started with no installer of the check running');
     assert.ok(upgrade.at - first.at >= 1000 + 4000, 'the upgrade started no sooner than the first installer ended');
-    assert.ok(text.indexOf("new install: the installer's process ended") < text.indexOf('new install: the record holds'), 'before anything else of the install is looked at');
+    assert.ok(text.indexOf("new install: the installer's process was still running") < text.indexOf('new install: the record holds'), 'before anything else of the install is looked at');
   });
 
   it('says it too when the process was already gone at the first look (the watch\'s last sample comes first, so the fake clock shows a second), and goes on', async () => {
     const { world, deps } = makeWorld();
     assert.equal(await runInstallCheck(deps), 0, joined(world));
-    assert.match(joined(world), /new install: the installer's process ended [01]\.0 s after its window closed/);
-    assert.match(joined(world), /upgrade: the installer's process ended [01]\.0 s after its window closed/);
+    assert.match(joined(world), /new install: the installer's process was already gone when its window closed \(the check's first look, 1\.0 to 1\.0 s after the drive returned, found nothing\)/);
+    assert.match(joined(world), /upgrade: the installer's process was already gone when its window closed/);
   });
 
   it('is a recorded problem when it never ends: it is ended by its exact pid and path at the bound, the line says so, and no second installer starts beside it', async () => {
@@ -2211,7 +2216,7 @@ describe("the installer's own process, after its window closed", () => {
     world.processes.push({ pid: 4243, name: 'setup.exe', path: String.raw`C:\Other\setup.exe` });
     assert.equal(await runInstallCheck(deps), 1);
     const text = joined(world);
-    assert.match(text, /PROBLEM at step 'new install: the installer's process': the installer's process \(AIM-1\.19\.18-win-x64-setup.exe pid 4242\) was still running 12[01]\.\d s after its window closed, at the bound of 120 s: it is ended by its pid and path/);
+    assert.match(text, /PROBLEM at step 'new install: the installer's process': the installer's process \(AIM-1\.19\.18-win-x64-setup.exe pid 4242\) was still running: it is ended by its pid and path, so that no later installer starts beside it; 12[01]\.\d s after the drive returned, at the bound of 120 s/);
     assert.ok(text.includes('drive: ended AIM-1.19.18-win-x64-setup.exe pid 4242 (the installer this drive started, still running at the bound)'), text);
     assert.ok(world.calls.includes('end 4242') && !world.calls.includes('end 4243'), 'by exact pid and path: another program is not touched');
     assert.match(lastLine(world), /FAILED at step 'new install: the installer's process': .*still running/);
@@ -2405,5 +2410,72 @@ describe("only a copy of THIS install's uninstaller is waited for or ended", () 
     assert.match(joined(world), /uninstall: the process list could not be read before the uninstaller ran \(the process list is unreadable\): its own copy is not waited for, and nothing is ended/);
     assert.ok(!world.calls.includes('end 710'), 'the copy running now is not taken for a new one');
     assert.ok(!/PROBLEM at step 'uninstall: the uninstaller's own copy'/.test(joined(world)));
+  });
+});
+
+describe("the end of the installer's process is told from the script's own fact and bracketed by the looks", () => {
+  it('reads the script\'s `closedproc` line (1: the process still existed when the window closed, 0: it was gone) and keeps it with the drive', () => {
+    assert.ok(DRIVE_LINE_KINDS.includes('closedproc'));
+    assert.equal(parseDriveResult(resultText(['started', 5], ['closed', 2], ['closedproc', 1])).closedProc, 1);
+    assert.equal(parseDriveResult(resultText(['closedproc', 0])).closedProc, 0);
+    assert.equal(parseDriveResult('').closedProc, undefined);
+  });
+
+  it('says "already gone" only when the script saw it gone and the first look found nothing, and otherwise says between which two looks it ended, and how long the first look took', () => {
+    const looks = (first, lastAliveStart, firstGoneEnd) => ({ first, lastAliveStart, firstGoneEnd });
+    const from = 1000;
+    assert.equal(installerEndWords('upgrade', { closedProc: 0, looks: looks({ start: 3000, end: 5500 }, undefined, 5500), from }), "upgrade: the installer's process was already gone when its window closed (the check's first look, 2.0 to 4.5 s after the drive returned, found nothing)");
+    assert.equal(installerEndWords('upgrade', { closedProc: 1, looks: looks({ start: 3000, end: 5500 }, undefined, 5500), from }), "upgrade: the installer's process was still running when its window closed and ended no later than 4.5 s after the drive returned (the first look took 2.5 s)");
+    assert.equal(installerEndWords('upgrade', { closedProc: 1, looks: looks({ start: 3000, end: 5500 }, 9000, 12_500), from }), "upgrade: the installer's process was still running when its window closed and ended between 8.0 and 11.5 s after the drive returned (the first look took 2.5 s)");
+    assert.equal(installerEndWords('upgrade', { closedProc: undefined, looks: looks({ start: 3000, end: 5500 }, undefined, 5500), from }), "upgrade: the installer's process ended no later than 4.5 s after the drive returned (the first look took 2.5 s)", 'a script that wrote no fact: no claim');
+    assert.match(installerEndWords('upgrade', { closedProc: 0, looks: looks({ start: 3000, end: 5500 }, 3000, 5500), from }), /was gone when its window closed, was seen running again, and ended between/);
+  });
+
+  it('is printed in the run: a process that lingered says so, one that was gone does not claim a wait', async () => {
+    const lingered = makeWorld({ lingers: () => 6000 });
+    assert.equal(await runInstallCheck(lingered.deps), 0, joined(lingered.world));
+    assert.match(joined(lingered.world), /new install: the installer's process was still running when its window closed and ended between 5\.0 and 6\.0 s after the drive returned/);
+    const gone = makeWorld();
+    assert.equal(await runInstallCheck(gone.deps), 0, joined(gone.world));
+    assert.ok(!/was still running when its window closed/.test(joined(gone.world)));
+  });
+});
+
+describe("a process of the installer's pid and name whose path the system would not say", () => {
+  const PATHLESS = { pid: 4242, name: 'AIM-1.19.18-win-x64-setup.exe', path: null };
+
+  it('counts as still running, never as ended: it is waited for, and at the bound the problem says it cannot be tied to the installer by path and nothing is ended', async () => {
+    const { world, deps } = makeWorld({ lingers: (kind) => (kind === 'new' ? Infinity : undefined), lingerAs: PATHLESS });
+    assert.equal(await runInstallCheck(deps), 1);
+    const text = joined(world);
+    assert.match(text, /PROBLEM at step 'new install: the installer's process': a process \(AIM-1\.19\.18-win-x64-setup.exe pid 4242\) with the installer's name and pid was still running and its program path could not be read, so it cannot be tied to the installer by path and is not ended; 12[01]\.\d s after the drive returned/);
+    assert.ok(!text.includes('drive: ended'), 'nothing was ended by the drive');
+  });
+
+  it('is waited for until it ends, and says between which looks', async () => {
+    const { world, deps } = makeWorld({ lingers: (kind) => (kind === 'new' ? 4000 : undefined), lingerAs: PATHLESS });
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.match(joined(world), /new install: the installer's process was still running when its window closed and ended between 3\.0 and 4\.0 s/);
+  });
+});
+
+describe('a process list that cannot be read at the bound', () => {
+  it('ends nothing and says so, instead of ending a pid last seen long ago or calling it ended', async () => {
+    let failFrom;
+    const { world, deps } = makeWorld({
+      lingers: (kind) => (kind === 'new' ? Infinity : undefined),
+      afterInstall: (w, kind) => {
+        if (kind === 'new') failFrom = w.clock + 110_000;
+      },
+    });
+    const list = deps.processes.list;
+    deps.processes.list = async () => {
+      if (failFrom !== undefined && world.clock >= failFrom && world.clock < failFrom + 20_000) throw new Error('the process list is unreadable');
+      return list();
+    };
+    await runInstallCheck(deps);
+    const text = joined(world);
+    assert.match(text, /PROBLEM at step 'new install: the installer's process': it could not be told whether the installer's process \(pid 4242\) had ended \(the process list: the process list is unreadable\); it may be still running, and nothing is ended; 12\d\.\d s after the drive returned/);
+    assert.ok(!text.includes('drive: ended'), 'the drive ended nothing');
   });
 });
