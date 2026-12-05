@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { useDesktop } from '../../hooks/useDesktop.ts';
-import type { AimDesktop, DesktopSettings } from '../../lib/desktop.ts';
+import type { AimDesktop, PageSettings } from '../../lib/desktop.ts';
 import { DESKTOP_APP_ANCHOR, DESKTOP_APP_TITLE, NEEDS_START_AT_SIGN_IN, OPEN_LOG_FOLDER, PANE_SWITCHES, switchEnabled } from '../../lib/desktop-pane.ts';
 import type { PaneSwitch } from '../../lib/desktop-pane.ts';
 import { sentenceOf } from '../../lib/other-devices.ts';
@@ -27,35 +27,35 @@ type Sentences = Partial<Record<PaneSwitch | 'read' | 'folder', string>>;
 function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDisabled: boolean }>): ReactElement {
   const headingId = useId();
   const sectionRef = useRef<HTMLElement>(null);
-  const [settings, setSettings] = useState<DesktopSettings>();
+  const [settings, setSettings] = useState<PageSettings>();
   /** The sentence of the last call that failed, by what it was for; kept until the next call for the same. */
   const [sentences, setSentences] = useState<Sentences>({});
   const [changing, setChanging] = useState<PaneSwitch>();
   const alive = useRef(true);
-  /** Counts the documents the shell pushed or answered: a read that began before one of them and ends after it is older than what the pane shows, and is dropped. */
-  const news = useRef(0);
+  /** The sequence number of the document the pane shows: a document is adopted only when it is newer, so an answer that is older than a push already seen is dropped whatever order they arrive in. */
+  const held = useRef(0);
 
   const say = useCallback((key: keyof Sentences, sentence: string | undefined): void => {
     setSentences((before) => ({ ...before, [key]: sentence }));
   }, []);
 
-  /** What the shell says is the document now (a push, or the answer of a change). */
-  const adopt = useCallback((next: DesktopSettings): void => {
-    news.current++;
+  /** What the shell says is the document now (a push, or the answer of a read or a change): shown when it is newer than the one held. */
+  const adopt = useCallback((next: PageSettings): void => {
+    if (next.revision <= held.current) return;
+    held.current = next.revision;
     setSettings(next);
   }, []);
 
   const read = useCallback(async (): Promise<void> => {
-    const began = news.current;
     try {
       const next = await desktop.getSettings();
-      if (!alive.current || news.current !== began) return;
-      setSettings(next);
+      if (!alive.current) return;
+      adopt(next);
       say('read', undefined);
     } catch (error) {
       if (alive.current) say('read', sentenceOf(error));
     }
-  }, [desktop, say]);
+  }, [desktop, say, adopt]);
 
   useEffect(() => {
     alive.current = true;

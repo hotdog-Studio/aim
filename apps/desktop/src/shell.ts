@@ -31,6 +31,7 @@ import { isHiddenStart } from './autostart.ts';
 import { createAutostartFollow } from './autostart-follow.ts';
 import { SettingsRefusedError } from './ipc.ts';
 import type { SettingsAccess } from './ipc.ts';
+import type { PageSettings } from './bridge.ts';
 import { launchIdOf } from './launch-ack.ts';
 import { createPageLoss } from './page-loss.ts';
 import { createPageSide } from './page-side.ts';
@@ -118,14 +119,19 @@ export function createShell(deps: ShellDeps): Shell {
   /** The saved pair that `choosePorts` stepped around in this start (something held it, perhaps the old run's web, still ending): saved again when the wait for the previous run is over. */
   let pairSteppedAround: PortPair | undefined;
 
+  /** The sequence number of the settings document in this run: it grows with each change of the document (the first read is the first), and is never stored. */
+  let revision = 0;
+
   /** The one chain every change of the settings file goes through, the page's among them; it remembers the document for the menu's check marks (`settings-store.ts`). */
   const store = createSettingsStore({
     read: deps.readSettings,
     write: deps.writeSettings,
     adopted: (next, previous) => {
       if (previous?.startAtSignIn !== next.startAtSignIn || previous.showWindowAtSignIn !== next.showWindowAtSignIn || previous.openOnCard !== next.openOnCard) traySide.refresh();
-      // A change of any key is the page's news too, whoever made it (the tray, the page, the real start entry); the first read of a run has nothing before it to differ from.
-      if (previous !== undefined && !sameSettings(previous, next)) attempt(() => window?.settingsChanged(next));
+      // A change of any key is the page's news too, whoever made it (the tray, the page, the real start entry); the first read of a run has nothing before it to differ from. Every change
+      // grows the sequence number the page orders what it hears by (`PageSettings`), and the document and its number go out together.
+      if (previous === undefined || !sameSettings(previous, next)) revision++;
+      if (previous !== undefined && !sameSettings(previous, next)) attempt(() => window?.settingsChanged({ ...next, revision }));
     },
     saved: (next, previous) => {
       autostart.follow(next, previous);
@@ -230,19 +236,22 @@ export function createShell(deps: ShellDeps): Shell {
    * The settings as the window's page reads and changes them (D146). A read asks the real start entry first, so a switch turned off in Task Manager shows as off; a change of
    * `startAtSignIn` answers only after the entry followed it, and a refusal of the system is a `SettingsRefusedError` (the switch is already back as the system has it).
    */
+  /** The newest document with the sequence number of the change that made it: both are read in one step, so the pair is never torn. */
+  const withRevision = (document: DesktopSettings): PageSettings => ({ ...document, revision });
+
   const pageSettings: SettingsAccess = {
     read: async () => {
       const read = await store.read();
       await autostart.check();
-      return store.current() ?? read;
+      return withRevision(store.current() ?? read);
     },
     update: async (patch) => {
       const refusedBefore = autostart.refusals();
       const next = await store.update(patch);
-      if (patch.startAtSignIn === undefined) return next;
+      if (patch.startAtSignIn === undefined) return withRevision(store.current() ?? next);
       await autostart.settled();
       if (autostart.refusals() > refusedBefore) throw new SettingsRefusedError(START_ENTRY_REFUSED);
-      return store.current() ?? next;
+      return withRevision(store.current() ?? next);
     },
   };
 

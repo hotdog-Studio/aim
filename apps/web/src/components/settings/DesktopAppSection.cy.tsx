@@ -198,4 +198,22 @@ describe('<DesktopAppSection> in the app window (D153)', () => {
     toggle('Open when a card is plugged in').should('not.be.checked');
     cy.get('section#desktop-app').should('be.visible');
   });
+
+  it('adopts a document only when its sequence number is newer than the one it holds: a push that arrives late is dropped, a newer one is shown', () => {
+    const shell = installBridge({ settings: { openOnCard: true } });
+    mount();
+    toggle('Open when a card is plugged in').should('be.enabled').and('be.checked');
+    cy.then(() => shell.settings.change({ openOnCard: false }));
+    toggle('Open when a card is plugged in').should('not.be.checked');
+    // A document that the shell numbered before the one the pane holds, arriving after it, says the opposite: it is dropped.
+    cy.then(() => shell.settings.pushRaw({ ...shell.settings.now(), openOnCard: true, revision: shell.settings.now().revision - 1 }));
+    // The same number is the same document, and is not drawn again either.
+    cy.then(() => shell.settings.pushRaw({ ...shell.settings.now(), openOnCard: true }));
+    // A click that is answered is a render that has happened after the pushes above: a wrong one would have been drawn by now.
+    pane().contains('button', 'Open the log folder').click();
+    cy.get('@openLogFolder').should('have.been.calledOnce');
+    toggle('Open when a card is plugged in').should('not.be.checked');
+    cy.then(() => shell.settings.pushRaw({ ...shell.settings.now(), openOnCard: true, revision: shell.settings.now().revision + 1 }));
+    toggle('Open when a card is plugged in').should('be.checked');
+  });
 });

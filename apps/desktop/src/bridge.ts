@@ -27,6 +27,15 @@ export const PAGE_SETTINGS = ['startAtSignIn', 'showWindowAtSignIn', 'openOnCard
 
 export type PageSetting = (typeof PAGE_SETTINGS)[number];
 
+/**
+ * The settings document as the page gets it: every call that answers with it and the push of a change carry `revision`, a number that grows with each change of the document in the
+ * shell's run (it is not stored in `desktop.json`). The page adopts a document only when its `revision` is newer than the one it holds, so an answer that is older than a push it has already
+ * seen is dropped, whatever order Electron delivers them in.
+ */
+export interface PageSettings extends DesktopSettings {
+  revision: number;
+}
+
 /** What `setSettings` takes. */
 export type PageSettingsPatch = Partial<Pick<DesktopSettings, PageSetting>>;
 
@@ -50,8 +59,8 @@ export interface PickFileOptions {
  * The four calls are fire-and-forget: they answer nothing, and a refused one is dropped without a word to the page.
  */
 export interface AimDesktop extends AimDesktopInfo {
-  getSettings: () => Promise<DesktopSettings>;
-  setSettings: (patch: PageSettingsPatch) => Promise<DesktopSettings>;
+  getSettings: () => Promise<PageSettings>;
+  setSettings: (patch: PageSettingsPatch) => Promise<PageSettings>;
   pickFolder: (options: PickFolderOptions) => Promise<string | null>;
   pickFile: (options: PickFileOptions) => Promise<string | null>;
   /** A notification AIM recorded, new now: the shell shows it when the user cannot see the page (`page-notices.ts`). */
@@ -70,7 +79,7 @@ export interface AimDesktop extends AimDesktopInfo {
    * The settings document the shell pushes whenever it changes, whoever changed it (the tray, this page, the real start entry): `listener` gets the document. The answer is
    * the function that stops the listening. Nothing is sent to a page that has not asked, and the shell sends only to the app's own window.
    */
-  onSettingsChanged: (listener: (settings: DesktopSettings) => void) => () => void;
+  onSettingsChanged: (listener: (settings: PageSettings) => void) => () => void;
   /** Opens the shell's own log folder in the file manager (the tray's "Open the log folder"); the page passes no path. A refusal rejects with a sentence. */
   openLogFolder: () => Promise<void>;
 }
@@ -168,8 +177,8 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke, subscribe: Su
     version: info.version,
     platform: info.platform,
     importFolderNote: info.importFolderNote,
-    getSettings: async () => (await sentenceCall(invoke, CHANNELS.getSettings)) as DesktopSettings,
-    setSettings: async (patch) => (await sentenceCall(invoke, CHANNELS.setSettings, patch)) as DesktopSettings,
+    getSettings: async () => (await sentenceCall(invoke, CHANNELS.getSettings)) as PageSettings,
+    setSettings: async (patch) => (await sentenceCall(invoke, CHANNELS.setSettings, patch)) as PageSettings,
     pickFolder: async (options) => (await invoke(CHANNELS.pickFolder, options)) as string | null,
     pickFile: async (options) => (await invoke(CHANNELS.pickFile, options)) as string | null,
     notify: (notice) => send(invoke, CHANNELS.notify, notice),
@@ -178,10 +187,13 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke, subscribe: Su
     setActivity: (text) => send(invoke, CHANNELS.setActivity, text),
     getOtherDevices: async () => (await sentenceCall(invoke, CHANNELS.getOtherDevices)) as OtherDevicesState,
     setOtherDevices: async (on) => (await sentenceCall(invoke, CHANNELS.setOtherDevices, on)) as OtherDevicesState,
-    onSettingsChanged: (listener) =>
-      subscribe(SETTINGS_CHANGED, (payload) => {
-        if (isRecord(payload)) listener(payload as unknown as DesktopSettings);
-      }),
+    onSettingsChanged: (listener) => {
+      // Something that is not a function is nothing to call: the answer is an unsubscribe that does nothing, and the shell is not listened to for it.
+      if (typeof listener !== 'function') return () => undefined;
+      return subscribe(SETTINGS_CHANGED, (payload) => {
+        if (isRecord(payload)) listener(payload as unknown as PageSettings);
+      });
+    },
     openLogFolder: async () => {
       await sentenceCall(invoke, CHANNELS.openLogFolder);
     },

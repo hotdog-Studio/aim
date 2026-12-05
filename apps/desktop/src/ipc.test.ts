@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
 import { LOG_FOLDER_FAILED, OTHER_DEVICES_FAILED, START_ENTRY_REFUSED } from './texts.ts';
-import type { PageSettingsPatch } from './bridge.ts';
+import type { PageSettings, PageSettingsPatch } from './bridge.ts';
 import { PICKER_FAILED, REFUSED, SETTINGS_NOT_READ, SETTINGS_NOT_SAVED, SettingsRefusedError, createHandlers, isTrustedCall, registerHandlers, validatePatch } from './ipc.ts';
 import type { CallerRule, Handler, InvokeEventLike } from './ipc.ts';
 import { NO_OTHER_DEVICES, OtherDevicesError } from './network.ts';
@@ -17,18 +17,29 @@ const OWN = { id: 'own contents' };
 const rule: CallerRule = { origin: ORIGIN, isOwnContents: (sender) => sender === OWN };
 const good: InvokeEventLike = { sender: OWN, senderFrame: { url: `${ORIGIN}/settings`, parent: null } };
 
+/** The sequence number the fake's documents carry (the shell's own grows with each change: shell-settings-push.test.ts). */
+const REVISION = 7;
+
 function fakeSettings(start: DesktopSettings = { ...DEFAULT_SETTINGS }) {
   let stored = start;
   const writes: DesktopSettings[] = [];
-  const read = vi.fn(() => Promise.resolve({ ...stored }));
+  /** What the handlers are given to read: the document with its sequence number, as the shell gives it. */
+  const read = vi.fn((): Promise<PageSettings> => Promise.resolve({ ...stored, revision: REVISION }));
   const write = vi.fn((next: DesktopSettings) => {
     writes.push(next);
     stored = next;
     return Promise.resolve();
   });
   // What the handlers are given: the file's read and the shell's own `update` over the file's read and write (`settings-store.ts`), which the mocks stand behind.
-  const store = createSettingsStore({ read, write, log: () => undefined });
-  return { writes, read, write, update: store.update };
+  const store = createSettingsStore({
+    read: async () => {
+      const { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown } = await read();
+      return { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown };
+    },
+    write,
+    log: () => undefined,
+  });
+  return { writes, read, write, update: (patch: PageSettingsPatch): Promise<PageSettings> => store.update(patch).then((document) => ({ ...document, revision: REVISION })) };
 }
 
 /** A dialog that is never opened: the settings tests do not use it, and a call that reaches it fails loudly. */
@@ -104,14 +115,14 @@ describe('the handlers', () => {
   it('reads the settings for the window\'s own page', async () => {
     const settings = fakeSettings({ ...DEFAULT_SETTINGS, trayHintShown: true });
     const handlers = createHandlers({ rule, settings, dialog: noDialog() });
-    await expect(handlers[CHANNELS.getSettings](good)).resolves.toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true });
+    await expect(handlers[CHANNELS.getSettings](good)).resolves.toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true, revision: REVISION });
   });
 
   it('changes the settings: merges the patch into what is stored, writes it and answers with it', async () => {
     const settings = fakeSettings();
     const handlers = createHandlers({ rule, settings, dialog: noDialog() });
     const next = await handlers[CHANNELS.setSettings](good, { startAtSignIn: true });
-    expect(next).toEqual({ ...DEFAULT_SETTINGS, startAtSignIn: true });
+    expect(next).toEqual({ ...DEFAULT_SETTINGS, startAtSignIn: true, revision: REVISION });
     expect(settings.writes).toEqual([{ ...DEFAULT_SETTINGS, startAtSignIn: true }]);
   });
 
@@ -152,8 +163,8 @@ describe('the handlers', () => {
     const settings = fakeSettings();
     const handlers = createHandlers({ rule, settings, dialog: noDialog() });
     const [a, b] = await Promise.all([handlers[CHANNELS.setSettings](good, { trayHintShown: true }), handlers[CHANNELS.setSettings](good, { openOnCard: false })]);
-    expect(a).toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true });
-    expect(b).toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true, openOnCard: false });
+    expect(a).toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true, revision: REVISION });
+    expect(b).toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true, openOnCard: false, revision: REVISION });
   });
 
   it('goes on after a write that failed: the next change is applied and the failed one is told', async () => {
@@ -163,7 +174,7 @@ describe('the handlers', () => {
     const failed = handlers[CHANNELS.setSettings](good, { trayHintShown: true });
     const next = handlers[CHANNELS.setSettings](good, { openOnCard: false });
     await expect(failed).rejects.toThrow(SETTINGS_NOT_SAVED);
-    await expect(next).resolves.toEqual({ ...DEFAULT_SETTINGS, openOnCard: false });
+    await expect(next).resolves.toEqual({ ...DEFAULT_SETTINGS, openOnCard: false, revision: REVISION });
   });
 });
 
@@ -214,7 +225,7 @@ describe('a refusal of the system, which is a sentence for the page', () => {
     const settings = fakeSettings();
     const log = vi.fn();
     const refusal = new SettingsRefusedError(START_ENTRY_REFUSED);
-    const update = vi.fn<(patch: PageSettingsPatch) => Promise<DesktopSettings>>().mockRejectedValueOnce(refusal).mockRejectedValueOnce(new Error('disk full'));
+    const update = vi.fn<(patch: PageSettingsPatch) => Promise<PageSettings>>().mockRejectedValueOnce(refusal).mockRejectedValueOnce(new Error('disk full'));
     const handlers = createHandlers({ rule, settings: { read: settings.read, update }, dialog: noDialog(), log });
     await expect(handlers[CHANNELS.setSettings](good, { startAtSignIn: true })).rejects.toBe(refusal);
     expect(log).not.toHaveBeenCalled();

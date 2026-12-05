@@ -552,7 +552,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
   const registered = new Map<string, (event: InvokeEventLike, ...args: unknown[]) => unknown>();
   const showMessageBox = vi.fn<QuestionDialog['showMessageBox']>(async () => ({ response: 0 }));
   const openExternal = vi.fn();
-  let stored = { ...DEFAULT_SETTINGS };
+  let stored = { ...DEFAULT_SETTINGS, revision: 1 };
   const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, pageLost: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, logFolder: () => Promise.resolve(), ...handlers };
   const shell = createShellWindow({
     win: fake.win,
@@ -686,7 +686,7 @@ describe('createShellWindow', () => {
     const w = shellWindow();
     w.shell.secure(ORIGIN, SECRET);
     const call = (event: InvokeEventLike) => w.registered.get(CHANNELS.getSettings)?.(event);
-    await expect(call({ sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/`, parent: null } })).resolves.toEqual(DEFAULT_SETTINGS);
+    await expect(call({ sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/`, parent: null } })).resolves.toEqual({ ...DEFAULT_SETTINGS, revision: 1 });
     await expect(call({ sender: { id: 8 }, senderFrame: { url: `${ORIGIN}/`, parent: null } })).rejects.toThrow();
     await expect(call({ sender: { id: 7 }, senderFrame: { url: 'file:///C:/app/static/failed.html', parent: null } })).rejects.toThrow();
     await expect(call({ sender: null, senderFrame: { url: `${ORIGIN}/`, parent: null } })).rejects.toThrow();
@@ -694,7 +694,7 @@ describe('createShellWindow', () => {
   });
 
   describe('the push of a changed settings document (D153)', () => {
-    const CHANGED = { ...DEFAULT_SETTINGS, startAtSignIn: true };
+    const CHANGED = { ...DEFAULT_SETTINGS, startAtSignIn: true, revision: 2 };
 
     it("goes to the window's own page, over its own channel, with the document and nothing else", () => {
       const w = shellWindow();
@@ -1014,7 +1014,7 @@ describe('a web that is no longer trusted (design 6.7: the web ended, or a stop 
     w.shell.secure(ORIGIN, SECRET);
     const own = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/settings`, parent: null } };
     expect(w.session.send(`${ORIGIN}/`)[SECRET_HEADER]).toBe(SECRET);
-    await expect(w.registered.get(CHANNELS.getSettings)?.(own)).resolves.toEqual(DEFAULT_SETTINGS);
+    await expect(w.registered.get(CHANNELS.getSettings)?.(own)).resolves.toEqual({ ...DEFAULT_SETTINGS, revision: 1 });
     w.shell.loadApp(ORIGIN);
     expect(w.loaded).toEqual([`${ORIGIN}/`]);
 
@@ -1054,7 +1054,7 @@ describe('a web that is no longer trusted (design 6.7: the web ended, or a stop 
     w.shell.loadApp(ORIGIN);
     expect(w.loaded).toEqual([`${ORIGIN}/`]);
     const own = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/settings`, parent: null } };
-    await expect(w.registered.get(CHANNELS.getSettings)?.(own)).resolves.toEqual(DEFAULT_SETTINGS);
+    await expect(w.registered.get(CHANNELS.getSettings)?.(own)).resolves.toEqual({ ...DEFAULT_SETTINGS, revision: 1 });
   });
 
   it('canRearm says so before anything is reset: yes until the window is secured, never after, and asking changes nothing', () => {

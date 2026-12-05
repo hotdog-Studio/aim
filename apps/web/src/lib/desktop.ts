@@ -22,6 +22,15 @@ export interface DesktopSettings {
 /** The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is turned with `setOtherDevices`, after a question the shell asks). */
 export type PageSetting = 'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'trayHintShown';
 
+/**
+ * The settings document as the page gets it: every call that answers with it and the push of a change carry `revision`, a number that grows with each change of the document in the
+ * shell's run (it is not stored in `desktop.json`). The page adopts a document only when its `revision` is newer than the one it holds, so an answer that is older than a push it has already
+ * seen is dropped, whatever order Electron delivers them in.
+ */
+export interface PageSettings extends DesktopSettings {
+  revision: number;
+}
+
 /** What `setSettings` takes. */
 export type PageSettingsPatch = Partial<Pick<DesktopSettings, PageSetting>>;
 
@@ -77,8 +86,8 @@ export interface AimDesktopInfo {
  * is going on, and the two calls of the switch for other devices. A picker answers with the path the user chose, or `null` on a cancel. The four calls answer nothing and never throw.
  */
 export interface AimDesktop extends AimDesktopInfo {
-  getSettings: () => Promise<DesktopSettings>;
-  setSettings: (patch: PageSettingsPatch) => Promise<DesktopSettings>;
+  getSettings: () => Promise<PageSettings>;
+  setSettings: (patch: PageSettingsPatch) => Promise<PageSettings>;
   pickFolder: (options: PickFolderOptions) => Promise<string | null>;
   pickFile: (options: PickFileOptions) => Promise<string | null>;
   /** A notification AIM recorded, new now: the shell shows it when the user cannot see the page. */
@@ -97,7 +106,7 @@ export interface AimDesktop extends AimDesktopInfo {
    * The settings document the shell pushes whenever it changes, whoever changed it (the tray, this page, the real start entry): `listener` gets the document. The answer is
    * the function that stops the listening. Nothing is sent to a page that has not asked, and the shell sends only to the app's own window.
    */
-  onSettingsChanged: (listener: (settings: DesktopSettings) => void) => () => void;
+  onSettingsChanged: (listener: (settings: PageSettings) => void) => () => void;
   /** Opens the shell's own log folder in the file manager (the tray's "Open the log folder"); the page passes no path. A refusal rejects with a sentence. */
   openLogFolder: () => Promise<void>;
 }

@@ -9,14 +9,14 @@ describe('the push of the settings to the window', () => {
     const h = await running({ tray: true });
     h.window.settingsChanged.mockClear();
     await h.trayActions().setSwitch('openOnCard', false);
-    expect(h.window.settingsChanged).toHaveBeenCalledExactlyOnceWith({ ...DEFAULT_SETTINGS, openOnCard: false });
+    expect(h.window.settingsChanged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...DEFAULT_SETTINGS, openOnCard: false }));
   });
 
   it("sends the new document when the page's own call changes one, so a second pane open on the page follows", async () => {
     const h = await running({ tray: true });
     h.window.settingsChanged.mockClear();
     await h.pageSettings().update({ showWindowAtSignIn: true });
-    expect(h.window.settingsChanged).toHaveBeenCalledExactlyOnceWith({ ...DEFAULT_SETTINGS, showWindowAtSignIn: true });
+    expect(h.window.settingsChanged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...DEFAULT_SETTINGS, showWindowAtSignIn: true }));
   });
 
   it('sends nothing for a read that finds the document as it was, and nothing for the first read of a start', async () => {
@@ -36,7 +36,7 @@ describe('the push of the settings to the window', () => {
     h.window.settingsChanged.mockClear();
     h.entry.is = false;
     await h.pageSettings().read();
-    expect(h.window.settingsChanged).toHaveBeenCalledExactlyOnceWith({ ...DEFAULT_SETTINGS, startAtSignIn: false });
+    expect(h.window.settingsChanged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...DEFAULT_SETTINGS, startAtSignIn: false }));
   });
 
   it('sends a change of the file that is a change of any key, in the order they were made', async () => {
@@ -57,6 +57,39 @@ describe('the push of the settings to the window', () => {
     });
     await expect(h.trayActions().setSwitch('openOnCard', false)).resolves.toBeUndefined();
     expect(h.file().openOnCard).toBe(false);
+  });
+});
+
+describe("the settings document's sequence number", () => {
+  it('grows with each change and is carried in every push and every answer of a settings call', async () => {
+    const h = await running({ tray: true });
+    const first = (await h.pageSettings().read()).revision;
+    expect(first).toBeGreaterThan(0);
+    h.window.settingsChanged.mockClear();
+    await h.trayActions().setSwitch('openOnCard', false);
+    const second = (await h.pageSettings().update({ showWindowAtSignIn: true })).revision;
+    const pushes = h.window.settingsChanged.mock.calls.map(([settings]) => settings.revision);
+    expect(pushes).toHaveLength(2);
+    expect(pushes[0]).toBeGreaterThan(first);
+    expect(pushes[1]).toBeGreaterThan(pushes[0] ?? 0);
+    // The answer of a change is the document of the push that change made, with the same number.
+    expect(second).toBe(pushes[1]);
+    expect((await h.pageSettings().read()).revision).toBe(second);
+  });
+
+  it('does not grow for a read that finds the document as it was, so a read made now and a push already seen are one document', async () => {
+    const h = await running({ tray: true });
+    const a = await h.pageSettings().read();
+    const b = await h.pageSettings().read();
+    expect(b.revision).toBe(a.revision);
+    await h.pageSettings().update({ openOnCard: true });
+    expect((await h.pageSettings().read()).revision).toBe(a.revision);
+  });
+
+  it('is not stored: desktop.json holds no revision', async () => {
+    const h = await running({ tray: true });
+    await h.trayActions().setSwitch('openOnCard', false);
+    expect(Object.keys(h.file())).not.toContain('revision');
   });
 });
 

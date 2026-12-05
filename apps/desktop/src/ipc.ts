@@ -1,14 +1,13 @@
 // The main process's side of the bridge (design 6.4, 6.5): every handler checks who is calling before it does anything, and what it was sent.
 // Plain logic: Electron's `ipcMain` comes in as a parameter, and nothing here loads Electron.
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
-import type { ChannelName, PageSetting, PageSettingsPatch } from './bridge.ts';
+import type { ChannelName, PageSetting, PageSettings, PageSettingsPatch } from './bridge.ts';
 import { NO_OTHER_DEVICES, OtherDevicesError } from './network.ts';
 import type { OtherDevicesAccess } from './network.ts';
 import { NO_PAGE_CALLS, parseActivity, parseNotice, parseUnread } from './page-calls.ts';
 import type { PageCalls } from './page-calls.ts';
 import { parseFileRequest, parseFolderRequest, pickFile, pickFolder } from './pickers.ts';
 import type { PickerDialog } from './pickers.ts';
-import type { DesktopSettings } from './settings.ts';
 import { LOG_FOLDER_FAILED, OTHER_DEVICES_FAILED } from './texts.ts';
 
 /** The frame a call came from: the part of Electron's `WebFrameMain` that the check reads. */
@@ -90,8 +89,8 @@ export function validatePatch(payload: unknown): PageSettingsPatch {
  * document written. The shell's one chain makes every change one after another (`settings-store.ts`), the page's among the tray's and the rest.
  */
 export interface SettingsAccess {
-  read: () => Promise<DesktopSettings>;
-  update: (patch: PageSettingsPatch) => Promise<DesktopSettings>;
+  read: () => Promise<PageSettings>;
+  update: (patch: PageSettingsPatch) => Promise<PageSettings>;
 }
 
 export type Handler = (event: InvokeEventLike, payload?: unknown) => Promise<unknown>;

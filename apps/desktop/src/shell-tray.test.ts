@@ -929,9 +929,9 @@ describe('one chain for every change of the settings file: the page, the menu, t
     expect(h.readSettings.mock.calls).toHaveLength(reads + 2);
     h.releaseWrite();
     await menu;
-    await expect(page).resolves.toEqual({ ...DEFAULT_SETTINGS, openOnCard: false, trayHintShown: true });
+    await expect(page).resolves.toMatchObject({ ...DEFAULT_SETTINGS, openOnCard: false, trayHintShown: true });
     expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, openOnCard: false, trayHintShown: true });
-    await expect(h.pageSettings().read()).resolves.toEqual(h.file());
+    await expect(h.pageSettings().read()).resolves.toMatchObject(h.file());
   });
 
   it('the hint of the first hide and a menu click made together are both in the file', async () => {

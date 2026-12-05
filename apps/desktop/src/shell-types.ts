@@ -1,6 +1,7 @@
 // The shell's types (design 6.2): where it is, what the window's close asks of it, the window as it uses it, what it is given and what it gives back.
 // Types only: `shell.ts` makes the shell, and re-exports these for the files that name them (`window.ts`, the tests' harness).
 import type { AutostartControl } from './autostart.ts';
+import type { PageSettings } from './bridge.ts';
 import type { SettingsAccess } from './ipc.ts';
 import type { OtherDevicesAccess } from './network.ts';
 import type { Notice } from './notify.ts';
@@ -72,7 +73,7 @@ export interface ShellWindow {
    * The settings document changed (D153): sends it to the app's own page in this window, over the one channel of the bridge's `onSettingsChanged`. Only a page of the app's origin,
    * in a window that trusts its web, gets it; the shell's own pages and a window that is gone get nothing. Never throws.
    */
-  settingsChanged: (settings: DesktopSettings) => void;
+  settingsChanged: (settings: PageSettings) => void;
   /**
    * The web is no longer trusted (design 6.7): from this call on the window attaches the secret to nothing, cancels every request to the app's origin, never loads the
    * app again and refuses every call of the bridge. Synchronous, and there is no way back in this run.

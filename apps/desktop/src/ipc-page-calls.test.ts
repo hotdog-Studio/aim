@@ -18,7 +18,7 @@ const NOTICE = { id: 7, title: 'SONY-1 imported', body: '340 files (6.4 GB) in 4
 
 /** The handlers over a shell whose four calls are stubs that record what they were given. */
 function made() {
-  const settings = { read: vi.fn(() => Promise.resolve({ ...DEFAULT_SETTINGS })), update: vi.fn(() => Promise.resolve({ ...DEFAULT_SETTINGS })) } satisfies SettingsAccess;
+  const settings = { read: vi.fn(() => Promise.resolve({ ...DEFAULT_SETTINGS, revision: 1 })), update: vi.fn(() => Promise.resolve({ ...DEFAULT_SETTINGS, revision: 1 })) } satisfies SettingsAccess;
   const dialog = { showOpenDialog: vi.fn(() => Promise.reject(new Error('no dialog expected'))) } satisfies PickerDialog;
   const calls = {
     notify: vi.fn<PageCalls['notify']>(),

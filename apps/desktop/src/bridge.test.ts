@@ -275,3 +275,16 @@ describe('the log folder call (D153)', () => {
     await expect(bridge.openLogFolder()).rejects.toThrow(new Error('AIM could not open the log folder.'));
   });
 });
+
+describe('the subscription given something that is not a listener', () => {
+  it('answers an unsubscribe that does nothing and does not listen to the shell for it', () => {
+    const subscribe = vi.fn(() => () => undefined);
+    const bridge = createBridge(INFO, vi.fn(), subscribe);
+    for (const listener of [undefined, null, 'x', 4, {}, []]) {
+      const stop = bridge.onSettingsChanged(listener as never);
+      expect(typeof stop).toBe('function');
+      expect(() => stop()).not.toThrow();
+    }
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+});

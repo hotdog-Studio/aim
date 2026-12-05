@@ -5,7 +5,7 @@
 // for other devices (design 6.7) are `@getOtherDevices` and `@setOtherDevices`, and the shell behind them is what `installBridge` gives back: it remembers the switch
 // as the shell does (turning it on makes the state the spec said it becomes, turning it off makes it off), and the spec may change what it says or make it refuse.
 
-import type { AimDesktop, DesktopPlatform, DesktopSettings, OtherDevicesState } from '../../src/lib/desktop.ts';
+import type { AimDesktop, DesktopPlatform, DesktopSettings, OtherDevicesState, PageSettings } from '../../src/lib/desktop.ts';
 
 const holder = (win: Window): { aimDesktop?: unknown } => win as unknown as { aimDesktop?: unknown };
 
@@ -31,11 +31,13 @@ export const FIRST_SETTINGS: DesktopSettings = { webPort: 8000, workerPort: 8001
 
 /** The shell behind the settings calls, the push and the log folder: what a spec changes while the page is mounted. */
 export interface SettingsShell {
-  /** The document the shell holds now. */
-  now: () => DesktopSettings;
-  /** The shell changes the document itself (the tray's item) and pushes it to every listener. */
+  /** The document the shell holds now, with its sequence number. */
+  now: () => PageSettings;
+  /** The shell changes the document itself (the tray's item): its sequence number grows and every listener is pushed it. */
   change: (patch: Partial<DesktopSettings>) => void;
-  /** The document changes with no push (Task Manager turned the entry off): only a read finds it. */
+  /** Pushes `settings` to every listener as it is, whatever the shell holds (a push that arrives late, or out of order). */
+  pushRaw: (settings: PageSettings) => void;
+  /** The document changes with no push (Task Manager turned the entry off): only a read finds it, and its sequence number grows then. */
   changeSilently: (patch: Partial<DesktopSettings>) => void;
   /** The sentence the next `setSettings` calls are refused with (a rejection; the document stays as it is), or `undefined` for none. */
   refuseWith: (sentence: string | undefined) => void;
@@ -49,20 +51,20 @@ export interface SettingsShell {
 
 /** The settings calls, the subscription and the log folder, as stubs the spec reads back by their aliases, over a shell the spec can change. */
 function settingsStubs(start: Partial<DesktopSettings> = {}): { calls: Pick<AimDesktop, 'getSettings' | 'setSettings' | 'onSettingsChanged' | 'openLogFolder'>; shell: SettingsShell } {
-  let current: DesktopSettings = { ...FIRST_SETTINGS, ...start };
+  let current: PageSettings = { ...FIRST_SETTINGS, ...start, revision: 1 };
   let refusal: string | undefined;
   let readFailure: string | undefined;
   let folderFailure: string | undefined;
-  const listeners = new Set<(settings: DesktopSettings) => void>();
+  const listeners = new Set<(settings: PageSettings) => void>();
   const push = (): void => listeners.forEach((listener) => listener({ ...current }));
   const getStub = cy.stub().as('getSettings').callsFake(() => (readFailure === undefined ? Promise.resolve({ ...current }) : Promise.reject(new Error(readFailure))));
   const setStub = cy.stub().as('setSettings').callsFake((patch: Partial<DesktopSettings>) => {
     if (refusal !== undefined) return Promise.reject(new Error(refusal));
-    current = { ...current, ...patch };
+    current = { ...current, ...patch, revision: current.revision + 1 };
     push();
     return Promise.resolve({ ...current });
   });
-  const onStub = cy.stub().as('onSettingsChanged').callsFake((listener: (settings: DesktopSettings) => void) => {
+  const onStub = cy.stub().as('onSettingsChanged').callsFake((listener: (settings: PageSettings) => void) => {
     listeners.add(listener);
     return () => {
       listeners.delete(listener);
@@ -79,11 +81,12 @@ function settingsStubs(start: Partial<DesktopSettings> = {}): { calls: Pick<AimD
     shell: {
       now: () => ({ ...current }),
       change: (patch) => {
-        current = { ...current, ...patch };
+        current = { ...current, ...patch, revision: current.revision + 1 };
         push();
       },
+      pushRaw: (settings) => listeners.forEach((listener) => listener({ ...settings })),
       changeSilently: (patch) => {
-        current = { ...current, ...patch };
+        current = { ...current, ...patch, revision: current.revision + 1 };
       },
       refuseWith: (sentence) => {
         refusal = sentence;
