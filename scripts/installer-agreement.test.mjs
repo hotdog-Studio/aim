@@ -2,6 +2,7 @@
 // the record the installer writes (apps/worker/src/tools.ts), and the lane's install check (scripts/install-check.mjs and install-check.ahk). Each piece has tests of its own; these
 // fail when one of them moves without the others: a tool word, a key, the record's name, folder or first line, a heading or a box. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
