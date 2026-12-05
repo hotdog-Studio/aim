@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { URL } from 'node:url';
-import { COMPONENTS_HEADING, RUN_BOX, SIGN_IN_BOX, recordBytes, recordProblems } from './install-check.mjs';
+import { BRIDGE_KEYS } from './app-checks.mjs';
+import { CLEAN_MINUTES, COMPONENTS_HEADING, INSTALL_CHECK_MINUTES, RUN_BOX, SIGN_IN_BOX, recordBytes, recordProblems } from './install-check.mjs';
 import { OPTIONAL_NAMES, RECORD_COMMENT, installerComponents, renderComponentsInclude } from './installer-components.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
@@ -127,5 +128,36 @@ describe('the install check and the installer\'s words', () => {
     assert.ok(hook.includes('"/allusers"'));
     assert.match(hook, /SetErrorLevel 1\s+Quit/);
     assert.match(read('scripts', 'install-check.mjs'), /ALL_USERS_ARGS = \['\/allusers', '\/S'\]/);
+  });
+});
+
+describe('the Windows lane and the pieces it runs', () => {
+  const lane = read('Jenkinsfile');
+  const desktop = lane.slice(lane.indexOf("onAgentSoon('windows-desktop'"), lane.indexOf('if (leftover != null)'));
+  const minutesOf = (stage) => Number(new RegExp(String.raw`stageTimeout\('${stage}', (\d+)\)`).exec(desktop)?.[1]);
+
+  it('gives the install check and its --clean the minutes the check\'s own table of waits asks for, and puts the --clean after the desktop\'s clean-up', () => {
+    assert.equal(minutesOf('Windows app: install check'), INSTALL_CHECK_MINUTES);
+    assert.equal(minutesOf('Windows app: install check clean'), CLEAN_MINUTES);
+    assert.ok(desktop.indexOf("stage('Windows app: install check clean')") > desktop.indexOf("stage('Windows app: leave the desktop clean')"));
+    assert.ok(desktop.includes("script: 'node scripts/install-check.mjs --clean'") && desktop.includes("bat 'node scripts/install-check.mjs'"));
+  });
+
+  it('asks the lane for at least its stages\' bounds, the ten minutes to start and five between stages', () => {
+    const stages = [...desktop.matchAll(/stageTimeout\('[^']+', (\d+)\)/g)].map((match) => Number(match[1]));
+    const total = Number(/onAgentSoon\('windows-desktop', 10, (\d+)\)/.exec(lane)?.[1]);
+    assert.ok(stages.length >= 15 && stages.every((minutes) => minutes > 0));
+    assert.ok(stages.reduce((sum, minutes) => sum + minutes, 0) + 10 + 5 <= total, `the stages add up to ${stages.reduce((sum, minutes) => sum + minutes, 0)}, the lane has ${total}`);
+  });
+
+  it('runs the app\'s smoke before the build and the install check after it, and the smoke judges the bridge the page checks for: the same fifteen members', () => {
+    const order = ['Windows app: preflight:app', 'Windows app: build:desktop', 'Windows app: install check', 'Windows app: collect'].map((name) => desktop.indexOf(`stage('${name}')`));
+    assert.deepEqual(order, [...order].toSorted((a, b) => a - b));
+    assert.ok(order.every((at) => at > 0));
+    const page = read('apps', 'web', 'src', 'lib', 'desktop.ts');
+    const calls = /\[((?:'[A-Za-z]+',? ?)+)\]\.every\(\(name\) => isCallable/.exec(page)?.[1].match(/[A-Za-z]+/g) ?? [];
+    assert.deepEqual(sorted([...calls, 'version', 'platform', 'importFolderNote']), sorted(BRIDGE_KEYS), 'the web checks for every member the smoke expects');
+    assert.equal(BRIDGE_KEYS.length, 15);
+    assert.match(read('scripts', 'preflight-app.mjs'), /settingsPushLine\(report\.page\.settingsPush\)/);
   });
 });
