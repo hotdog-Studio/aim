@@ -582,16 +582,38 @@ export function uninstallerCopiesOf(list, temp) {
   });
 }
 
+/** A path as Windows compares it: forward slashes as backslashes, without regard to case, no trailing backslash. */
+const comparable = (text) => text.replaceAll('/', '\\').toLowerCase().replace(/\\+$/, '');
+
+/**
+ * Does the command line of an NSIS uninstaller's copy name `folder` as the install it uninstalls? NSIS starts the copy with `_?=<the install's folder>` (the folder it uninstalls, with or without a closing backslash and
+ * quote), so that is the only proof the copy is this install's and no other NSIS program's: `Au_.exe` is the name of the copy of every NSIS uninstaller. A folder that only starts with the same letters, or a subfolder, is not it.
+ */
+export function copyNamesFolder(commandLine, folder) {
+  if (typeof commandLine !== 'string') return false;
+  const at = commandLine.indexOf('_?=');
+  if (at < 0) return false;
+  const rest = commandLine.slice(at + 3).trimStart().replace(/^"/, '');
+  const wanted = comparable(folder);
+  if (comparable(rest.slice(0, wanted.length)) !== wanted) return false;
+  const after = rest.slice(wanted.length).replace(/^[\\/]/, '');
+  return after.trim() === '' || after.startsWith('"') || /^\s+[/-]/.test(after);
+}
+
+/** The copies of an uninstaller of THIS install: `uninstallerCopiesOf` that carry `_?=<the program folder>` (`copyNamesFolder`). */
+export const uninstallerCopiesOfInstall = (list, temp, program) => uninstallerCopiesOf(list, temp).filter((process) => copyNamesFolder(process.commandLine, program));
+
 /** The temp folder the uninstaller's copy lives under (the long form `realDeps` worked out, else the environment's). */
 const tempFolderOf = (deps) => deps.tempFolder ?? deps.env.TEMP ?? deps.env.TMP;
 
 /**
  * The programs of `list` that are an AIM installer or uninstaller, of any version: an installer by its file name (`AIM-<version>-win-x64-setup.exe`), this install's own uninstaller by its path (`uninstaller`), and
- * the copy NSIS runs an uninstaller from, in `temp`. An installer that starts beside one of these finds it running and quits at once, so the upgrade waits for none to be left.
+ * the copy NSIS runs this install's uninstaller from, in `temp` (`program` is the install's folder; another NSIS program's copy is not AIM's). An installer that starts beside one of these finds it running and quits at once,
+ * so the upgrade waits for none to be left.
  */
-export function installersIn(list, { uninstaller, temp }) {
+export function installersIn(list, { uninstaller, temp, program }) {
   const own = uninstaller.toLowerCase();
-  const copies = new Set(uninstallerCopiesOf(list, temp));
+  const copies = new Set(uninstallerCopiesOfInstall(list, temp, program));
   return list.filter((process) => isInstallerName(process.name ?? '') || (process.path ?? '').toLowerCase() === own || copies.has(process));
 }
 
@@ -829,7 +851,7 @@ async function removeInstall(ctx, tag) {
     await deps.run(paths.uninstaller, UNINSTALL_ARGS, { timeoutMs: BOUNDS.cleanupUninstall * 1000 });
     const gone = await waitUntil(ctx, remainingSeconds(deps, until), BOUNDS.poll, async () => !(await deps.fs.exists(paths.program)));
     ctx.say(`${tag}: uninstalled AIM with its own uninstaller${gone ? '' : ' (the program folder was still there at the bound)'}`);
-    if (!gone) await endProcesses(ctx, tag, uninstallerCopiesOf(await deps.processes.list(), tempFolderOf(deps)), "the uninstaller's own copy, still running at the bound");
+    if (!gone) await endProcesses(ctx, tag, uninstallerCopiesOfInstall(await deps.processes.list(), tempFolderOf(deps), paths.program), "the uninstaller's own copy, still running at the bound");
   });
   await attempt('the program folder could not be removed', async () => {
     if (await deps.fs.exists(paths.program)) {
@@ -962,7 +984,7 @@ async function waitForNone(ctx, find) {
 
 /** The AIM installers and uninstallers running now (`installersIn`, with this install's uninstaller and the temp folder). */
 async function installersRunning(ctx) {
-  return installersIn(await ctx.deps.processes.list(), { uninstaller: ctx.paths.uninstaller, temp: tempFolderOf(ctx.deps) });
+  return installersIn(await ctx.deps.processes.list(), { uninstaller: ctx.paths.uninstaller, temp: tempFolderOf(ctx.deps), program: ctx.paths.program });
 }
 
 /** The words for some processes: `name pid N`, joined with commas. */
@@ -990,14 +1012,35 @@ async function noInstallerRuns(ctx, label) {
   ctx.say(`${label}: ${words} ended ${secondsSince(deps, from)} s later`);
 }
 
+/** The pids of the copies of this install's uninstaller that run now, or the reason the process list could not be read: `{ pids }` or `{ error }`. */
+async function copySnapshot(ctx) {
+  try {
+    return { pids: new Set(uninstallerCopiesOfInstall(await ctx.deps.processes.list(), tempFolderOf(ctx.deps), ctx.paths.program).map((process) => process.pid)) };
+  } catch (error) {
+    return { error: error.message };
+  }
+}
+
 /**
- * After the uninstaller returned: NSIS runs the real uninstall from a copy of itself in the temp folder, which goes on after the original is gone. A copy that was not running before (`known`, the pids then) is
- * waited for, by its path (`~nsu*.tmp\Au_.exe` or `Un_*.exe`), for at most `BOUNDS.installerEnd` seconds; one still there at the bound is a problem and is ended.
+ * After the uninstaller returned: NSIS runs the real uninstall from a copy of itself in the temp folder, which goes on after the original is gone. A copy of THIS install (its command line carries
+ * `_?=<the program folder>`; `Au_.exe` is every NSIS uninstaller's copy) that was not running before (`snapshot`, the pids then) is waited for, by its path (`~nsu*.tmp\Au_.exe` or `Un_*.exe`), for at most
+ * `BOUNDS.installerEnd` seconds; one still there at the bound is a problem and is ended. A snapshot that could not be read (`error`) means no copy can be told from one that was running before: nothing is waited for or ended.
  */
-async function waitForUninstallerCopy(ctx, known, returnedAt) {
+async function waitForUninstallerCopy(ctx, snapshot, returnedAt) {
   const { deps } = ctx;
-  const find = async () => uninstallerCopiesOf(await deps.processes.list(), tempFolderOf(deps)).filter((process) => !known.has(process.pid));
-  const first = await find().catch(() => []);
+  if (snapshot.error !== undefined) {
+    ctx.say(`uninstall: the process list could not be read before the uninstaller ran (${snapshot.error}): its own copy is not waited for, and nothing is ended`);
+    return;
+  }
+  const known = snapshot.pids;
+  const find = async () => uninstallerCopiesOfInstall(await deps.processes.list(), tempFolderOf(deps), ctx.paths.program).filter((process) => !known.has(process.pid));
+  let first;
+  try {
+    first = await find();
+  } catch (error) {
+    ctx.say(`uninstall: the process list could not be read after the uninstaller returned (${error.message}): its own copy is not waited for, and nothing is ended`);
+    return;
+  }
   if (first.length === 0) {
     ctx.say(`uninstall: no copy of the uninstaller was running when the check looked, ${secondsSince(deps, returnedAt)} s after the uninstaller returned`);
     return;
@@ -1201,7 +1244,7 @@ async function upgrade(ctx) {
 async function uninstall(ctx) {
   const { deps, paths } = ctx;
   const until = deps.now() + BOUNDS.uninstall * 1000;
-  const copiesBefore = new Set(uninstallerCopiesOf(await deps.processes.list().catch(() => []), tempFolderOf(deps)).map((process) => process.pid));
+  const copiesBefore = await copySnapshot(ctx);
   const run = await deps.run(paths.uninstaller, UNINSTALL_ARGS, { timeoutMs: BOUNDS.uninstall * 1000 });
   const returnedAt = deps.now();
   if (run.timedOut) throw new CheckFailure(`the uninstaller did not finish within ${BOUNDS.uninstall} s`);

@@ -24,7 +24,9 @@ import {
   PHASE_SECONDS,
   driveSeconds,
   realDeps,
+  copyNamesFolder,
   installersIn,
+  uninstallerCopiesOfInstall,
   uninstallerCopiesOf,
   ENTRY_NAME,
   INSTALL_CHECK_MINUTES,
@@ -856,7 +858,13 @@ const LINK = `${ROAMING}\\Microsoft\\Windows\\Start Menu\\Programs\\AIM.lnk`;
 const LINGERING = Object.freeze({ pid: 4242, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER });
 
 /** The copy NSIS runs the uninstaller from, as it runs on after the uninstaller itself returned. */
-const COPY = Object.freeze({ pid: 710, name: 'Au_.exe', path: `${TEMP_DIR}\\~nsu.tmp\\Au_.exe` });
+const COPY = Object.freeze({ pid: 710, name: 'Au_.exe', path: `${TEMP_DIR}\\~nsu.tmp\\Au_.exe`, commandLine: `"${TEMP_DIR}\\~nsu.tmp\\Au_.exe" _?=${PROGRAM}\\` });
+/** The copies of ANOTHER NSIS program's uninstaller (the same name, the same temp folder, another `_?=`; none; no command line at all). */
+const FOREIGN_COPIES = Object.freeze([
+  Object.freeze({ pid: 712, name: 'Au_.exe', path: `${TEMP_DIR}\\~nsuX.tmp\\Au_.exe`, commandLine: `"${TEMP_DIR}\\~nsuX.tmp\\Au_.exe" _?=C:\\Program Files\\Other\\` }),
+  Object.freeze({ pid: 713, name: 'Au_.exe', path: `${TEMP_DIR}\\~nsuY.tmp\\Au_.exe`, commandLine: `"${TEMP_DIR}\\~nsuY.tmp\\Au_.exe"` }),
+  Object.freeze({ pid: 714, name: 'Au_.exe', path: `${TEMP_DIR}\\~nsuZ.tmp\\Au_.exe`, commandLine: null }),
+]);
 
 const lower = (p) => p.toLowerCase();
 const DIR = Symbol('a folder');
@@ -1082,7 +1090,7 @@ function makeWorld(options = {}) {
         return { exitCode: options.quitExit ?? 0, timedOut: false };
       }
       if (file === UNINSTALLER) {
-        if (options.leavesCopy === true) world.processes.push({ pid: 700, name: 'Un_A.exe', path: `${TEMP_DIR}\\~nsuA.tmp\\Un_A.exe` });
+        if (options.leavesCopy === true) world.processes.push({ pid: 700, name: 'Un_A.exe', path: `${TEMP_DIR}\\~nsuA.tmp\\Un_A.exe`, commandLine: `"${TEMP_DIR}\\~nsuA.tmp\\Un_A.exe" _?=${PROGRAM}` });
         if (options.copyLingersMs !== undefined) {
           world.processes.push(COPY);
           if (options.copyLingersMs < Infinity) world.at(options.copyLingersMs, () => world.end(COPY.pid));
@@ -2267,15 +2275,16 @@ describe('no AIM installer runs when the upgrade starts', () => {
     const list = [
       { pid: 1, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER },
       { pid: 2, name: 'Uninstall AIM.exe', path: uninstaller },
-      { pid: 3, name: 'Au_.exe', path: String.raw`${TEMP_DIR}\~nsu.tmp\Au_.exe` },
-      { pid: 4, name: 'Un_A.exe', path: String.raw`${TEMP_DIR}\~nsuA.tmp\Un_A.exe` },
+      { pid: 3, name: 'Au_.exe', path: String.raw`${TEMP_DIR}\~nsu.tmp\Au_.exe`, commandLine: COPY.commandLine },
+      { pid: 4, name: 'Un_A.exe', path: String.raw`${TEMP_DIR}\~nsuA.tmp\Un_A.exe`, commandLine: `"x" _?=${PROGRAM}` },
+      ...FOREIGN_COPIES,
       { pid: 5, name: 'AIM.exe', path: EXE },
       { pid: 6, name: 'Au_.exe', path: String.raw`C:\Other\~nsu.tmp\Au_.exe` },
       { pid: 7, name: 'AIM-setup.exe', path: null },
       { pid: 8, name: 'Uninstall Other.exe', path: String.raw`C:\Other\Uninstall Other.exe` },
     ];
-    assert.deepEqual(installersIn(list, { uninstaller, temp: TEMP_DIR }).map((process) => process.pid), [1, 2, 3, 4]);
-    assert.deepEqual(installersIn(list, { uninstaller, temp: undefined }).map((process) => process.pid), [1, 2]);
+    assert.deepEqual(installersIn(list, { uninstaller, temp: TEMP_DIR, program: PROGRAM }).map((process) => process.pid), [1, 2, 3, 4], 'another NSIS program\'s copy (another _?=, none, no command line) is not AIM\'s');
+    assert.deepEqual(installersIn(list, { uninstaller, temp: undefined, program: PROGRAM }).map((process) => process.pid), [1, 2]);
   });
 
   it('counts the bound once more in the upgrade\'s phase, and once in the uninstall\'s, and the stage has the minutes of the sum', () => {
@@ -2332,5 +2341,69 @@ describe('a window the drive script captured as it first saw it', () => {
     const { world, deps } = makeWorld({ driveFails: () => true, driveText: () => [['started', 1], ['problem', 'a soft thing'], ['dump', 'window', 5, '#32770', 'AIM Setup ']] });
     await runInstallCheck(deps);
     assert.ok(!world.calls.includes('dump windows'));
+  });
+});
+
+describe("only a copy of THIS install's uninstaller is waited for or ended", () => {
+  it('is told by the copy\'s command line: `_?=<the program folder>` as Windows compares paths, with or without the closing backslash or quote, and not a longer or a deeper folder', () => {
+    const folder = PROGRAM;
+    const line = (rest) => `"${TEMP_DIR}\\~nsu.tmp\\Au_.exe" ${rest}`;
+    for (const rest of [`_?=${folder}\\`, `_?=${folder}`, `_?="${folder}"`, `_?=${folder.toLowerCase()}\\`, `_?=${folder.replaceAll('\\', '/')}`, `_?=${folder}\\ /S`, `_?=${folder} /currentuser /S`]) assert.equal(copyNamesFolder(line(rest), folder), true, rest);
+    for (const rest of ['', '_?=', `_?=${folder}2\\`, `_?=${folder} Beta\\`, `_?=${folder}\\resources`, `_?=C:\\Program Files\\Other\\`, `${folder}`]) assert.equal(copyNamesFolder(line(rest), folder), false, rest);
+    assert.equal(copyNamesFolder(null, folder), false);
+    assert.equal(copyNamesFolder(undefined, folder), false);
+  });
+
+  it('keeps `uninstallerCopiesOfInstall` to the copies that carry this install\'s folder', () => {
+    const list = [{ pid: 1, name: 'Au_.exe', path: COPY.path, commandLine: COPY.commandLine }, ...FOREIGN_COPIES, { pid: 9, name: 'Au_.exe', path: String.raw`C:\Other\~nsu.tmp\Au_.exe`, commandLine: COPY.commandLine }];
+    assert.deepEqual(uninstallerCopiesOfInstall(list, TEMP_DIR, PROGRAM).map((process) => process.pid), [1]);
+  });
+
+  it('is not waited for nor ended when it is another NSIS program\'s copy (another _?=, none, no command line), by the uninstall step, the pre-upgrade guard and the clean-up', async () => {
+    const { world, deps } = makeWorld({ copyLingersMs: 20_000 });
+    world.processes.push(...FOREIGN_COPIES);
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.match(joined(world), /uninstall: the uninstaller's own copy \(Au_\.exe pid 710\) ended 20\.0 s after the uninstaller returned/);
+    assert.match(joined(world), /upgrade: no AIM installer or uninstaller is running/);
+    for (const pid of [712, 713, 714]) assert.ok(!world.calls.includes(`end ${pid}`), `pid ${pid} is another program's`);
+    assert.ok(world.clock < 300_000, `no wait of 120 s for them: ${world.clock / 1000} s`);
+  });
+
+  it('is not ended by the clean-up either: the uninstaller that does nothing leaves the folder, the clean-up ends only the copy that carries this install\'s folder', async () => {
+    const { world, deps } = makeWorld({ uninstallDoesNothing: true, leavesCopy: true });
+    world.processes.push(...FOREIGN_COPIES);
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.ok(world.calls.includes('end 700'));
+    for (const pid of [712, 713, 714]) assert.ok(!world.calls.includes(`end ${pid}`), `pid ${pid} is another program's`);
+  });
+
+  it('waits for nothing and ends nothing when the process list could not be read before the uninstaller ran, and says so', async () => {
+    const probe = makeWorld({ copyLingersMs: Infinity });
+    let reads = 0;
+    let readsAtUninstall;
+    const list = probe.deps.processes.list;
+    probe.deps.processes.list = async () => {
+      reads += 1;
+      return list();
+    };
+    const run = probe.deps.run;
+    probe.deps.run = async (file, args, options) => {
+      if (file === UNINSTALLER && readsAtUninstall === undefined) readsAtUninstall = reads;
+      return run(file, args, options);
+    };
+    await runInstallCheck(probe.deps);
+    assert.ok(readsAtUninstall > 0);
+    const { world, deps } = makeWorld({ copyLingersMs: Infinity });
+    let count = 0;
+    const read = deps.processes.list;
+    deps.processes.list = async () => {
+      count += 1;
+      if (count === readsAtUninstall) throw new Error('the process list is unreadable');
+      return read();
+    };
+    await runInstallCheck(deps);
+    assert.match(joined(world), /uninstall: the process list could not be read before the uninstaller ran \(the process list is unreadable\): its own copy is not waited for, and nothing is ended/);
+    assert.ok(!world.calls.includes('end 710'), 'the copy running now is not taken for a new one');
+    assert.ok(!/PROBLEM at step 'uninstall: the uninstaller's own copy'/.test(joined(world)));
   });
 });
