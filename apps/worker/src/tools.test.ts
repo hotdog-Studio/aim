@@ -10,8 +10,16 @@ import {
   bundledDirOf,
   bundledRefusal,
   BUNDLED_PLATFORM_KEYS,
+  LEFT_OUT_FILE,
   bundledToolsDir,
   checkoutHasFetch,
+  forgetSaid,
+  leftOutMessage,
+  leftOutNow,
+  leftOutPrograms,
+  leftOutWords,
+  parseLeftOut,
+  sayOnce,
   notUnpackedTools,
   configureTools,
   createToolResolver,
@@ -1077,5 +1085,165 @@ describe('withRunSettings: the environment of one tool\'s spawn', () => {
     expect(withRunSettings(base, undefined)).toEqual(base);
     expect(withRunSettings(base, undefined)).not.toBe(base);
     expect(withRunSettings(base, { libraryPath: run.libraryPath, path: [] })).toEqual({ PATH: '/usr/bin', LD_LIBRARY_PATH: run.libraryPath.join(path.delimiter) });
+  });
+});
+
+const RECORD_FIRST_LINE = "# Written by AIM's installer: the tools left out at install, one per line.";
+
+describe('parseLeftOut: the form of left-out-at-install.txt', () => {
+  it('reads one key per line, CRLF or LF, and ignores the comment line and blank lines', () => {
+    expect(parseLeftOut(`${RECORD_FIRST_LINE}\r\nffmpeg\r\n\r\nrestic\r\n`)).toEqual({ keys: ['ffmpeg', 'restic'], unknown: [] });
+    expect(parseLeftOut(`${RECORD_FIRST_LINE}\nhugin\ndnglab\nrclone\n`)).toEqual({ keys: ['hugin', 'dnglab', 'rclone'], unknown: [] });
+  });
+
+  it('reads a file with no trailing newline, spaces around a word and a leading byte order mark', () => {
+    expect(parseLeftOut('\uFEFF# x\r\n  ffmpeg  \r\nrclone')).toEqual({ keys: ['ffmpeg', 'rclone'], unknown: [] });
+  });
+
+  it('hands back an unknown word apart and keeps the known ones; an empty file leaves nothing out', () => {
+    expect(parseLeftOut('ffmpeg\nnotatool\nrclone\n')).toEqual({ keys: ['ffmpeg', 'rclone'], unknown: ['notatool'] });
+    expect(parseLeftOut('')).toEqual({ keys: [], unknown: [] });
+    expect(parseLeftOut(`${RECORD_FIRST_LINE}\r\n`)).toEqual({ keys: [], unknown: [] });
+  });
+
+  it('counts a key once however often it is written', () => {
+    expect(parseLeftOut('ffmpeg\nffmpeg\n').keys).toEqual(['ffmpeg']);
+  });
+});
+
+describe('leftOutPrograms: a key stands for every program it provides', () => {
+  const folderWith = (text: string | undefined): string => {
+    const folder = path.join(root, 'bundled');
+    fs.mkdirSync(folder, { recursive: true });
+    if (text !== undefined) fs.writeFileSync(path.join(folder, LEFT_OUT_FILE), text);
+    return folder;
+  };
+
+  it('has the file name the installer writes', () => {
+    expect(LEFT_OUT_FILE).toBe('left-out-at-install.txt');
+  });
+
+  it('maps ffmpeg to ffmpeg and ffprobe, and hugin to its programs, nona included', () => {
+    expect([...leftOutPrograms(folderWith('ffmpeg\r\n'))].sort()).toEqual(['ffmpeg', 'ffprobe']);
+    expect([...leftOutPrograms(folderWith('hugin\r\n'))].sort()).toEqual(
+      ['align_image_stack', 'autooptimiser', 'cpclean', 'cpfind', 'enblend', 'enfuse', 'hugin_executor', 'nona', 'pano_modify', 'pto_gen'].sort(),
+    );
+    expect([...leftOutPrograms(folderWith('rclone\r\nrestic\r\ndnglab\r\n'))].sort()).toEqual(['dnglab', 'rclone', 'restic']);
+  });
+
+  it('is empty with no file, no folder, an empty folder name or an unreadable file', () => {
+    expect(leftOutPrograms(folderWith(undefined)).size).toBe(0);
+    expect(leftOutPrograms(undefined).size).toBe(0);
+    expect(leftOutPrograms('').size).toBe(0);
+    fs.mkdirSync(path.join(root, 'bundled', LEFT_OUT_FILE));
+    expect(leftOutPrograms(path.join(root, 'bundled')).size).toBe(0);
+  });
+
+  it('says an unknown word once, through the log it is given, and still leaves the known keys out', () => {
+    const said: string[] = [];
+    forgetSaid();
+    const folder = folderWith('ffmpeg\r\nwhatever\r\n');
+    expect([...leftOutPrograms(folder, (line) => said.push(line))].sort()).toEqual(['ffmpeg', 'ffprobe']);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('whatever');
+    expect(said[0]).toContain(LEFT_OUT_FILE);
+    leftOutPrograms(folder, (line) => said.push(line));
+    expect(said).toHaveLength(1);
+  });
+});
+
+describe.each<Platform>(['linux', 'win32'])('a tool left out at install, in the lookup on %s', (platform) => {
+  const file = (name: string): string => fileOf(platform, name);
+  const bundled = (): string => path.join(root, 'vendor', 'tools', `${platform}-x64`);
+  const resolverOf = (pathDirs: string[] = ['onpath']) => {
+    const env: NodeJS.ProcessEnv = { PATH: pathDirs.map((d) => path.join(root, d)).join(path.delimiter) };
+    let clock = 0;
+    const resolver = createToolResolver({ platform, env, toolsDir: path.join(root, 'tools'), now: () => clock, bundledDir: () => bundled(), log: () => undefined });
+    return { resolver, advance: (ms: number) => (clock += ms) };
+  };
+  const record = (text: string): void => {
+    fs.mkdirSync(bundled(), { recursive: true });
+    fs.writeFileSync(path.join(bundled(), LEFT_OUT_FILE), text);
+  };
+
+  it('is never looked up in the bundled folder, even where a copy is still lying there', async () => {
+    touch(`vendor/tools/${platform}-x64/ffmpeg/bin/${file('ffmpeg')}`);
+    touch(`vendor/tools/${platform}-x64/ffmpeg/bin/${file('ffprobe')}`);
+    const keep = touch(`vendor/tools/${platform}-x64/rclone/${file('rclone')}`);
+    record('ffmpeg\r\n');
+    const { resolver } = resolverOf();
+    expect(await resolver.resolve('ffmpeg')).toBeUndefined();
+    expect(await resolver.resolve('ffprobe')).toBeUndefined();
+    expect(await resolver.resolve('rclone')).toMatchObject({ path: keep, via: 'bundled' });
+    expect([...resolver.leftOut!()].sort()).toEqual(['ffmpeg', 'ffprobe']);
+  });
+
+  it("the person's own copy in the tools folder wins and the tool is found", async () => {
+    touch(`vendor/tools/${platform}-x64/ffmpeg/bin/${file('ffmpeg')}`);
+    const own = touch(`tools/${file('ffmpeg')}`);
+    record('ffmuseless\r\nffmpeg\r\n');
+    const { resolver } = resolverOf();
+    expect(await resolver.resolve('ffmpeg')).toMatchObject({ path: own, via: 'tools' });
+  });
+
+  it("the person's own copy on PATH wins and the tool is found", async () => {
+    const own = touch(`onpath/${file('restic')}`);
+    record('restic\r\n');
+    const { resolver } = resolverOf();
+    expect(await resolver.resolve('restic')).toMatchObject({ path: own, via: 'path' });
+  });
+
+  it('reads the record with the lookup: kept for the cache time, dropped by forget()', async () => {
+    const inBundle = touch(`vendor/tools/${platform}-x64/rclone/${file('rclone')}`);
+    const { resolver, advance } = resolverOf();
+    expect(await resolver.resolve('rclone')).toMatchObject({ path: inBundle });
+    record('rclone\r\n');
+    expect(await resolver.resolve('rclone')).toMatchObject({ path: inBundle });
+    expect(resolver.leftOut!().size).toBe(0);
+    resolver.forget();
+    expect(await resolver.resolve('rclone')).toBeUndefined();
+    expect([...resolver.leftOut!()]).toEqual(['rclone']);
+    fs.rmSync(path.join(bundled(), LEFT_OUT_FILE));
+    expect([...resolver.leftOut!()]).toEqual(['rclone']);
+    advance(TOOL_CACHE_MS + 1);
+    expect(resolver.leftOut!().size).toBe(0);
+  });
+
+  it('changes nothing with no record: every program of the bundled folder is found as before', async () => {
+    const inBundle = touch(`vendor/tools/${platform}-x64/ffmpeg/bin/${file('ffmpeg')}`);
+    const { resolver } = resolverOf();
+    expect(await resolver.resolve('ffmpeg')).toMatchObject({ path: inBundle, via: 'bundled' });
+    expect(resolver.leftOut!().size).toBe(0);
+  });
+});
+
+describe('the words of a left-out tool at run time', () => {
+  it('leftOutMessage is "<tool> was left out when AIM was installed"', () => {
+    expect(leftOutMessage('rclone')).toBe('rclone was left out when AIM was installed');
+  });
+
+  it("leftOutWords gives them only for a tool the module-level resolver's record names, and else undefined", () => {
+    const names = new Set(['restic']);
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => names });
+    expect(leftOutWords('restic')).toBe('restic was left out when AIM was installed');
+    expect(leftOutWords('rclone')).toBeUndefined();
+  });
+
+  it('a resolver with no record seam leaves nothing out', () => {
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined });
+    expect(leftOutWords('restic')).toBeUndefined();
+    expect(leftOutNow().size).toBe(0);
+  });
+
+  it('sayOnce says a line once per key until forgotten', () => {
+    const said: string[] = [];
+    forgetSaid();
+    sayOnce('k', 'one', (line) => said.push(line));
+    sayOnce('k', 'two', (line) => said.push(line));
+    sayOnce('other', 'three', (line) => said.push(line));
+    expect(said).toEqual(['one', 'three']);
+    forgetSaid();
+    sayOnce('k', 'four', (line) => said.push(line));
+    expect(said).toEqual(['one', 'three', 'four']);
   });
 });
