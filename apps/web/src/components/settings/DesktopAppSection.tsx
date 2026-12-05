@@ -43,6 +43,8 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
   /** What the shell says is the document now (a push, or the answer of a read or a change): shown when it is newer than the one held. */
   const adopt = useCallback(
     (next: PageSettings): void => {
+      // A document whose sequence number is not a finite number cannot be put in order (a NaN would make every later comparison false, so every later document would count as newer): it is no document.
+      if (!Number.isFinite(next.revision)) return;
       // Any document the shell gave proves the settings can be read now, newer than the one held or not.
       say('read', undefined);
       if (next.revision <= held.current) return;

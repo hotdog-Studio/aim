@@ -217,6 +217,32 @@ describe('<DesktopAppSection> in the app window (D153)', () => {
     toggle('Open when a card is plugged in').should('be.checked');
   });
 
+  it('ignores a document whose sequence number is not a finite number, whether a push or the answer of a call, and still adopts the later ones in order', () => {
+    const shell = installBridge({ settings: { openOnCard: true } });
+    mount();
+    toggle('Open when a card is plugged in').should('be.enabled').and('be.checked');
+    // Pushes with no usable number, each saying the opposite of what the pane holds.
+    for (const revision of [Number.NaN, Number.POSITIVE_INFINITY, undefined as unknown as number, '9' as unknown as number]) {
+      cy.then(() => shell.settings.pushRaw({ ...shell.settings.now(), openOnCard: false, revision }));
+    }
+    // The answer of a click with no number is not drawn either (the click is answered, so a wrong draw would have happened by now).
+    cy.get('@setSettings').then((stub) => {
+      (stub as unknown as { callsFake: (fake: () => Promise<unknown>) => void }).callsFake(() => Promise.resolve({ ...shell.settings.now(), openOnCard: false, revision: Number.NaN }));
+    });
+    toggle('Open when a card is plugged in').click();
+    cy.get('@setSettings').should('have.been.calledOnce');
+    pane().contains('button', 'Open the log folder').click();
+    cy.get('@openLogFolder').should('have.been.calledOnce');
+    toggle('Open when a card is plugged in').should('be.checked');
+    // Documents with a number are still put in order after those: a newer one is shown, an older one is dropped.
+    cy.then(() => shell.settings.change({ openOnCard: false }));
+    toggle('Open when a card is plugged in').should('not.be.checked');
+    cy.then(() => shell.settings.pushRaw({ ...shell.settings.now(), openOnCard: true, revision: shell.settings.now().revision - 1 }));
+    pane().contains('button', 'Open the log folder').click();
+    cy.get('@openLogFolder').should('have.been.calledTwice');
+    toggle('Open when a card is plugged in').should('not.be.checked');
+  });
+
   it("ties the greyed switch's hint and each refusal sentence to their switch with aria-describedby", () => {
     const shell = installBridge({ settings: { startAtSignIn: false } });
     mount();
