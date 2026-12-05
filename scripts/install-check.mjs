@@ -621,11 +621,11 @@ export const driveSeconds = (installWait) => BOUNDS.pageWait + installWait + BOU
 /** The removal of what is left of an install: AIM asked to quit, its uninstaller (one bound for the run and the wait for its work) and the reads. */
 const REMOVE_SECONDS = BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.reads;
 
-/** The worst case of each phase, from the table above: every wait of it taken to its bound. */
+/** The worst case of each phase, from the table above: every wait of it taken to its bound. The installer's windows are dumped once per drive (a problem of the steps after the first drive, then the stop or the problem after the second): two dumps, one in `newInstall` and one in `cleanup`. */
 export const PHASE_SECONDS = Object.freeze({
   before: REMOVE_SECONDS + BOUNDS.reads,
   refusal: BOUNDS.refusal + BOUNDS.tail + BOUNDS.reads,
-  newInstall: driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.reads,
+  newInstall: driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads,
   upgrade: driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads,
   uninstall: BOUNDS.uninstall + BOUNDS.reads,
   cleanup: BOUNDS.close + REMOVE_SECONDS + BOUNDS.dump + BOUNDS.reads,
@@ -903,6 +903,17 @@ const boxesWords = (boxes) => boxes.map((box) => `'${box.text}' ${tickedWord(box
 const wordsOf = (line) => `${line.text} [${stateWords(line.image)}]`;
 const tickedWord = (flag) => (flag ? 'ticked' : 'unticked');
 
+/** Ends the installer a stopped drive started, by the pid the drive script was given and only if that process is the installer's program: nothing else is touched. */
+async function endDriveInstaller(ctx, result) {
+  if (!Number.isInteger(result.pid)) return;
+  try {
+    const mine = (await ctx.deps.processes.list()).filter((process) => process.pid === result.pid && (process.path ?? '').toLowerCase() === ctx.deps.installer.toLowerCase());
+    await endProcesses(ctx, 'drive', mine, 'the installer this drive started, still open');
+  } catch (error) {
+    ctx.say(`drive: the installer of the drive could not be ended (${error.message})`);
+  }
+}
+
 /** Says what the drive script saw: its window dump, its notes, the tree's raw facts, the components page's lines and descriptions, the tick, the Finish page's boxes. */
 function sayDrive(ctx, drive, result) {
   const kind = labelOf(drive);
@@ -925,6 +936,7 @@ async function driveInstaller(ctx, drive) {
   const kind = labelOf(drive);
   const installWait = drive.kind === 'new' ? BOUNDS.newInstall : BOUNDS.upgradeInstall;
   const resultFile = win32.join(deps.workDir, `install-check-${drive.kind}.txt`);
+  ctx.dumped = false;
   await deps.fs.remove(resultFile);
   const args = driveArgs(drive, { installer: deps.installer, resultFile, pageWait: BOUNDS.pageWait, installWait });
   const timeoutMs = driveSeconds(installWait) * 1000;
@@ -940,6 +952,8 @@ async function driveInstaller(ctx, drive) {
   const findings = stopped ? result.problems.map((problem) => `the drive script recorded: ${problem}`) : driveProblems(result, drive, deps.expected);
   const stop = result.error === undefined ? undefined : `the drive script stopped: ${result.error}`;
   for (const problem of findings) await recordProblem(ctx, `${kind}: the drive`, problem, false); // NOSONAR S9382: in order (the installer is gone: the script dumped its windows itself)
+  // a drive that did not end well may have left its installer open: it is ended before any next step, by its exact pid (a second installer must never start beside it)
+  if (stopped) await endDriveInstaller(ctx, result);
   if (run.timedOut) throw new Fatal(`the drive script did not finish within ${timeoutMs / 60_000} minutes${scriptSaid}${said}`);
   if (stop !== undefined) throw new Fatal(stop);
   if (run.exitCode !== 0) throw new Fatal(`the drive script exited ${run.exitCode} and wrote no error; ${ahkWords(run)}`);
@@ -1022,7 +1036,9 @@ async function quitStep(ctx) {
 /** Step 3: a new install, driven, then everything it should have done. */
 async function newInstall(ctx) {
   const drive = DRIVES.new;
-  const { facts } = await inStep(ctx, 'new install: the drive', () => driveInstaller(ctx, drive));
+  const driven = await inStep(ctx, 'new install: the drive', () => driveInstaller(ctx, drive));
+  if (driven === undefined) throw new Fatal('the drive of the new install gave no answer');
+  const { facts } = driven;
   // a drive that went on past what it found wrong has installed: everything it should have done is looked at
   await inStep(ctx, 'new install: the files', () => filesStep(ctx, drive));
   await inStep(ctx, 'new install: the record', () => recordStep(ctx, drive));

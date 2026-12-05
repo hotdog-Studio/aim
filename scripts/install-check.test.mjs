@@ -691,7 +691,7 @@ describe('the drive script itself (scripts/install-check.ahk; it cannot run here
     assert.ok(!trimmed.some((line) => v1.some((start) => line.startsWith(start))), 'no v1 command syntax');
   });
 
-  it('tells each page by the controls it holds, in this order: the Finish page (both boxes), the components page (the tree and the heading), the progress page (the bar), else none', () => {
+  it('tells each page by the controls it holds, in this order: the Finish page (both boxes), the components page (the tree and the heading), the progress page (the bar), else none; a window it cannot read is "unreadable", not no page', () => {
     const body = script.slice(script.indexOf('PageOf(win) {'), script.indexOf('\nMainWindow('));
     const finish = body.indexOf('return "finish"');
     const components = body.indexOf('return "components"');
@@ -700,25 +700,47 @@ describe('the drive script itself (scripts/install-check.ahk; it cannot run here
     assert.match(body, /if \(hasRun && hasSign\)\s+return "finish"/);
     assert.match(body, /if \(hasTree && hasHeading\)\s+return "components"/);
     assert.match(body, /if \(hasBar\)\s+return "progress"/);
-    assert.match(body, /\} catch \{\s+return ""/, 'a window that goes away while it is read is no page');
+    assert.match(body, /\} catch \{\s+return "unreadable"/, 'a read that fails is not an unknown page');
   });
-
-  it('finds the installer\'s window by the installer\'s own process, then by the program\'s name, and waits for each page with a bound the driver gives', () => {
+  it('finds the installer\'s window by the installer\'s own process and no other (never by the program\'s name: a second installer of the same name is not this one), and waits for each page with a bound the driver gives', () => {
     assert.match(script, /WinGetList\("ahk_pid " pid " ahk_class #32770"\)/);
-    assert.match(script, /WinGetList\("ahk_exe " ExeName " ahk_class #32770"\)/);
+    assert.ok(!script.includes('"ahk_exe " ExeName " ahk_class #32770"'), 'no window of another process of the same program is ever returned');
+    assert.match(script, /kind := PageOf\(hwnd\)\s+if \(kind != "" && kind != "unreadable"\)\s+return hwnd/);
     assert.match(script, /WaitForPage\(pid, "components", Number\(Opts\["pageWait"\]\)\)/);
     assert.match(script, /WaitForPage\(pid, "finish", Number\(Opts\["installWait"\]\)\)/);
     assert.match(script, /throw Error\("the installer's " want " page did not appear within " secs " seconds \(the window showed: " last "\)"\)/, 'a timeout says what the window showed');
+    assert.match(script, /else if \(kind = "unreadable"\)\s+last := "a window whose controls could not be read/, 'a read error is told from an unknown page');
   });
-
   it('goes on past what is not needed to go on safely (it writes a problem line), and stops, with the windows dumped, where it cannot', () => {
     for (const label of ['the components tree reads no line', 'the description box', 'the installer\'s memory could not be used to read the tree\'s text', 'the box of the line', 'the box \'Run AIM\'', 'the box \'Start when I sign in\'', 'the components page was not recognised']) assert.ok(script.includes(`Fail("${label}`), label);
-    assert.match(script, /Fail\("the components page was not recognised", err2\)\s+win := MainWindow\(pid\)\s+if \(!win\)\s+throw err2\s+\}\s+Press\(win, 1, "components"\)/, 'the installer offers its button: it is pressed after the window is dumped');
     assert.match(script, /Fail\("the Finish page was not reached", err3\)\s+throw err3/, 'no Finish page: nothing is safe to go on with');
     assert.ok(script.includes('Fail(label, err) {') && script.includes('Out("problem`t" label') && script.includes('DumpOnce()'), 'a recorded problem writes its line and dumps the windows once');
-    assert.match(script, /Out\("problem`tthe installer window did not close within 90 seconds of Finish"\)/);
   });
 
+  it('presses button 1 of a window it did not recognise only when it says Install or the window holds the tree, and otherwise stops with the window dumped (a message box, the install-mode page)', () => {
+    assert.match(script, /Fail\("the components page was not recognised", err2\)\s+win := MainWindow\(pid\)\s+if \(!win \|\| !CanInstall\(win\)\) \{[\s\S]*?DumpNow\(\)\s+throw err2\s+\}\s+\}\s+Press\(win, 1, "components"\)/);
+    const body = script.slice(script.indexOf('CanInstall(win) {'), script.indexOf('\n}\n', script.indexOf('CanInstall(win) {')));
+    assert.ok(body.includes('ControlGetText(btn) = "&Install"') && body.includes('FindCtl(win, "SysTreeView32", "") != 0'));
+    assert.match(body, /\} catch \{\s+return false/, 'a window that cannot be read is not pressed');
+  });
+
+  it('stops, with a fresh dump of the window, when the installer does not close after Finish: nothing else may be pressed and no second installer may start beside it', () => {
+    const at = script.indexOf('if (!WinWaitClose("ahk_id " finish, , 90)) {');
+    assert.ok(at > 0, 'the wait for the close');
+    const steps = script.slice(at, script.indexOf('Out("closed', at)).split('\n').map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith(';'));
+    assert.deepEqual(steps, ['if (!WinWaitClose("ahk_id " finish, , 90)) {', 'DumpNow()', 'throw Error("the installer window did not close within 90 seconds of Finish")', '}']);
+    assert.ok(!script.includes('Out("problem`tthe installer window did not close'), 'it is no longer a soft problem');
+  });
+
+  it('writes the tree control\'s handle before it waits for lines, takes each last error right after its call, and gives the Fail line and its dump a try of their own', () => {
+    assert.ok(script.indexOf('treeinfo`thandle') > 0 && script.indexOf('treeinfo`thandle') < script.indexOf('WaitLines(tree, 10)'), 'the handle is written first');
+    assert.match(script, /"Ptr"\)\s+openError := A_LastError\s+Out\(/);
+    assert.match(script, /"Ptr"\)\s+allocError := A_LastError\s+Out\(/);
+    assert.ok(!/throw Error\([^\n]*A_LastError/.test(script), 'a thrown message uses the value taken right after the call');
+    const fail = script.slice(script.indexOf('Fail(label, err) {'), script.indexOf('\n}\n', script.indexOf('Fail(label, err) {'))).split('\n').map((line) => line.trim());
+    assert.deepEqual([fail[0], fail[1], fail[3], fail[4], fail[5], fail[6]], ['Fail(label, err) {', 'try {', '}', 'try {', 'DumpOnce()', '}'], 'the line and the dump each in a try of their own');
+    assert.ok(fail[2].startsWith('Out("problem`t" label'));
+  });
   it('prints the tree\'s raw facts before it uses the tree: the count, each line\'s handle, state and whether its text was read, and why a read gave nothing', () => {
     assert.ok(script.includes('0x1105'), 'TVM_GETCOUNT');
     for (const fact of ['treeinfo`tcount', 'treeinfo`titem', 'treeinfo`topen', 'treeinfo`tbitness', 'treeinfo`talloc', 'treeinfo`tmismatch']) assert.ok(script.includes(fact), fact);
@@ -1869,5 +1891,51 @@ describe('the real read of the installer\'s token says why it failed', () => {
     assert.ok(script.includes('public static string Why'));
     for (const why of ['OpenProcess failed', 'OpenProcessToken failed', 'GetTokenInformation failed']) assert.ok(script.includes(why), why);
     assert.match(script, /if \(\$answer -lt 0\) \{ \[AimElevation\]::Why \}/);
+  });
+});
+
+// ── fix round 1: a hung installer, a page that is not pressed blind, one dump per drive ───────────────────────────────────────────────────────────────────────────────────
+
+describe('a drive that stops ends the installer it started and nothing else', () => {
+  it('ends the installer of the drive by its pid and path before anything else, then stops with every recorded problem, and starts no second installer', async () => {
+    const { world, deps } = makeWorld({
+      driveFails: () => true,
+      driveText: () => [['started', 321], ['problem', 'a soft thing'], ['error', 'the installer window did not close within 90 seconds of Finish (Error)'], ['dump', 'window', 5, '#32770', 'AIM Setup ']],
+    });
+    world.stray = { pid: 321, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER };
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.ok(world.calls.includes('end 321'));
+    assert.ok(world.calls.indexOf('end 321') < world.calls.indexOf('close windows'), 'before the clean-up: no next step sees it');
+    assert.ok(joined(world).includes('drive: ended AIM-1.19.18-win-x64-setup.exe pid 321 (the installer this drive started, still open)'));
+    assert.match(lastLine(world), /the drive script recorded: a soft thing.*\(and 1 more recorded/);
+    assert.match(joined(world), /problem 2 of 2, at step 'new install: the drive': the drive script stopped: the installer window did not close within 90 seconds of Finish/);
+    assert.ok(!joined(world).includes('install check: upgrade:'), 'the upgrade\'s installer never started');
+  });
+
+  it('does not end a process that is not the drive\'s installer: another pid, or another program with that pid', async () => {
+    const { world, deps } = makeWorld({ driveFails: () => true, driveText: () => [['started', 321], ['error', 'boom']] });
+    world.stray = { pid: 322, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER };
+    world.processes.push({ pid: 321, name: 'other.exe', path: String.raw`C:\Other\other.exe` });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.ok(!world.calls.includes('end 321'), 'pid 321 is another program');
+    assert.ok(world.calls.includes('end 322'), 'only the clean-up ends the stray installer, by its path');
+    assert.ok(world.calls.indexOf('end 322') > world.calls.indexOf('close windows'));
+  });
+});
+
+describe('the windows are dumped once per drive', () => {
+  it('dumps again for a later drive that is stopped, even when an earlier problem was dumped', async () => {
+    const { world, deps } = makeWorld({
+      record: (leftOut) => Buffer.from(recordBytes(leftOut).toString('latin1').replaceAll('\r\n', '\n'), 'latin1'),
+      driveFails: (kind) => kind === 'upgrade',
+      driveText: (kind, lines) => (kind === 'upgrade' ? [['started', 1], ['error', 'the installer\'s finish page did not appear within 1200 seconds']] : lines),
+    });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.equal(world.calls.filter((call) => call === 'dump windows').length, 2, 'one for the first drive\'s later problem, one for the second drive\'s stop');
+  });
+
+  it('counts both dumps in the worst case', () => {
+    assert.equal(PHASE_SECONDS.newInstall, driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads);
+    assert.ok(PHASE_SECONDS.cleanup >= BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump);
   });
 });

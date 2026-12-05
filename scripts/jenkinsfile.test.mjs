@@ -172,7 +172,7 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['windows-desktop', 10, 500], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
+    assert.deepEqual(soon, [['windows-desktop', 10, 501], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -464,13 +464,13 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.match(stageText('Windows app: version back'), /bat 'node scripts\/ci-desktop\.mjs unstamp'/);
   });
 
-  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 500 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
-    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 500)").length - 1, 1);
+  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 501 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
+    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 501)").length - 1, 1);
     assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
     const bounds = [...desktopText.matchAll(/stageTimeout\('[^']+', (\d+)\)/g)].map((m) => Number(m[1]));
     assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES + CHECK_CLEAN_MINUTES, 'the lane\'s steps and the two clean-ups');
-    assert.equal(sumOf(bounds), 485, 'the steps\' own bounds and the clean-ups: the install check\'s 90 (the sum of its own waits and a clean-up that has to uninstall, 88.2, and a minute over: from its own table of bounds) and the 11 of its --clean, the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo, the five of the collect and the hand-over\'s 45 (a stash measured at 0.73 MB/s needs about 15.5 minutes for 680 MB) are part of it');
-    assert.ok(sumOf(bounds) + 10 + 5 <= 500, 'the steps (485), the ten minutes the node may take to come and some time between stages (500) fit in the lane\'s 500, so a hung step is reported as that step');
+    assert.equal(sumOf(bounds), 486, 'the steps\' own bounds and the clean-ups: the install check\'s 91 (the sum of its own waits and a clean-up that has to uninstall, 89.2, and a minute over: from its own table of bounds) and the 11 of its --clean, the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo, the five of the collect and the hand-over\'s 45 (a stash measured at 0.73 MB/s needs about 15.5 minutes for 680 MB) are part of it');
+    assert.ok(sumOf(bounds) + 10 + 5 <= 501, 'the steps (486), the ten minutes the node may take to come and some time between stages (501) fit in the lane\'s 501, so a hung step is reported as that step');
     for (const [name, , minutes] of LANE) assert.ok(stageText(name).includes(`stageTimeout('${name}', ${minutes}) {`), `${name} has its own bound, under its own name`);
   });
 

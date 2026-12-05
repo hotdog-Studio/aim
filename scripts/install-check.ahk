@@ -51,14 +51,24 @@ Flat(text) {
 
 ; a step that failed and is not needed to go on: a `problem` line for the driver to list at the end, and the installer's windows dumped (once, while they are open)
 Fail(label, err) {
-    Out("problem`t" label " (" Flat(err.Message) ")")
-    DumpOnce()
+    try {
+        Out("problem`t" label " (" Flat(err.Message) ")")
+    }
+    try {
+        DumpOnce()
+    }
 }
 
 DumpOnce() {
     global Dumped
     if (Dumped)
         return
+    DumpNow()
+}
+
+; the windows dumped now, whatever was dumped before (a window that hangs after Finish must be seen as it is then)
+DumpNow() {
+    global Dumped
     Dumped := true
     Dump()
 }
@@ -97,8 +107,11 @@ Drive() {
         ; the page was not recognised: what the installer offers is still pressed (it is the installer this check started), after its window is dumped
         Fail("the components page was not recognised", err2)
         win := MainWindow(pid)
-        if (!win)
+        if (!win || !CanInstall(win)) {
+            Out("note`tnothing is pressed: the window's button 1 is not '&Install' and it holds no tree (an unknown page, or a message box)")
+            DumpNow()
             throw err2
+        }
     }
     Press(win, 1, "components")
 
@@ -118,10 +131,25 @@ Drive() {
     started := A_TickCount
     Press(finish, 1, "finish")
 
-    if (WinWaitClose("ahk_id " finish, , 90))
-        Out("closed`t" Round((A_TickCount - started) / 1000, 1))
-    else
-        Out("problem`tthe installer window did not close within 90 seconds of Finish")
+    if (!WinWaitClose("ahk_id " finish, , 90)) {
+        ; an installer that hangs after Finish leaves a half-written install and a window nothing else may press: the drive stops here, with the window dumped as it is now
+        DumpNow()
+        throw Error("the installer window did not close within 90 seconds of Finish")
+    }
+    Out("closed`t" Round((A_TickCount - started) / 1000, 1))
+}
+
+; Whether the one window the installer shows may be pressed blind: its button 1 says Install, or it holds the components tree. A message box (OK is button 1) or the install-mode page (whose Next
+; would ask for administrator rights) is neither.
+CanInstall(win) {
+    try {
+        btn := DllCall("GetDlgItem", "Ptr", win, "Int", 1, "Ptr")
+        if (btn && ControlGetText(btn) = "&Install")
+            return true
+        return FindCtl(win, "SysTreeView32", "") != 0
+    } catch {
+        return false
+    }
 }
 
 ; the components page: its texts and buttons, the tree's raw facts and lines, each line's description, the one line unticked or ticked, the tree again
@@ -130,7 +158,14 @@ ComponentsPage(win) {
     Statics("components", win)
     Buttons("components", win)
     tree := FindCtl(win, "SysTreeView32", "")
-    WaitLines(tree, 10)
+    Out("treeinfo`thandle`tthe tree control is " Format("0x{:X}", tree))
+    if (!tree)
+        throw Error("the tree control was not found although the page was recognised by it")
+    try {
+        WaitLines(tree, 10)
+    } catch Error as err5a {
+        Fail("the tree's line count could not be read", err5a)
+    }
     store := 0
     try {
         store := Remote(tree, 4096)
@@ -189,8 +224,9 @@ FinishPage(win) {
 
 ; ---- windows and controls -----------------------------------------------------------------------------------------------------
 
-; The installer's window and the page it shows. The window is a visible top-level dialog of the installer's process (the pid Run gave; else any of the program's name); with several, the
-; one that shows a page we know is the window. A page is told by its controls: the title is the same on every page.
+; The installer's window and the page it shows. The window is a visible top-level dialog of the installer's process, the pid Run gave and no other (a second installer of the same name must
+; never be taken for it); with several, the one that shows a page we know is the window. A page is told by its controls: the title is the same on every page. "unreadable" is a window whose
+; controls could not be read (it may be gone, or changing): not an unknown page.
 PageOf(win) {
     hasTree := false
     hasBar := false
@@ -216,7 +252,7 @@ PageOf(win) {
             }
         }
     } catch {
-        return ""
+        return "unreadable"
     }
     if (hasRun && hasSign)
         return "finish"
@@ -230,15 +266,8 @@ PageOf(win) {
 MainWindow(pid) {
     found := 0
     for hwnd in WinGetList("ahk_pid " pid " ahk_class #32770") {
-        if (PageOf(hwnd) != "")
-            return hwnd
-        if (!found)
-            found := hwnd
-    }
-    if (found)
-        return found
-    for hwnd in WinGetList("ahk_exe " ExeName " ahk_class #32770") {
-        if (PageOf(hwnd) != "")
+        kind := PageOf(hwnd)
+        if (kind != "" && kind != "unreadable")
             return hwnd
         if (!found)
             found := hwnd
@@ -264,7 +293,12 @@ WaitForPage(pid, want, secs) {
                     Out("page`tprogress`t" Flat(WinGetTitle("ahk_id " win)))
                     Out("note`tthe progress page is recognised by its msctls_progress32")
                 }
-                last := (kind = "") ? "a window of no page this script knows" : "the " kind " page"
+                if (kind = "")
+                    last := "a window of no page this script knows"
+                else if (kind = "unreadable")
+                    last := "a window whose controls could not be read (it may have been going away)"
+                else
+                    last := "the " kind " page"
             }
         } catch {
             last := "a window that went away while it was read"
@@ -532,19 +566,21 @@ class Remote {
         pid := WinGetPID("ahk_id " hwnd)
         ; PROCESS_VM_OPERATION | VM_READ | VM_WRITE | QUERY_INFORMATION
         this.proc := DllCall("OpenProcess", "UInt", 0x0438, "Int", 0, "UInt", pid, "Ptr")
-        Out("treeinfo`topen`tOpenProcess(pid " pid ") gave " Format("0x{:X}", this.proc) ", last error " A_LastError)
+        openError := A_LastError
+        Out("treeinfo`topen`tOpenProcess(pid " pid ") gave " Format("0x{:X}", this.proc) ", last error " openError)
         if (!this.proc)
-            throw Error("the installer's process could not be opened (" A_LastError ")")
+            throw Error("the installer's process could not be opened (" openError ")")
         wow := 0
         DllCall("IsWow64Process", "Ptr", this.proc, "Int*", &wow)
         this.wow := wow
         Out("treeinfo`tbitness`tthe installer is a " (wow ? "32" : "64") " bit program")
         ; MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE
         this.addr := DllCall("VirtualAllocEx", "Ptr", this.proc, "Ptr", 0, "UPtr", size, "UInt", 0x3000, "UInt", 4, "Ptr")
-        Out("treeinfo`talloc`tVirtualAllocEx gave " Format("0x{:X}", this.addr) ", last error " A_LastError)
+        allocError := A_LastError
+        Out("treeinfo`talloc`tVirtualAllocEx gave " Format("0x{:X}", this.addr) ", last error " allocError)
         if (!this.addr) {
             DllCall("CloseHandle", "Ptr", this.proc)
-            throw Error("no memory could be taken in the installer's process (" A_LastError ")")
+            throw Error("no memory could be taken in the installer's process (" allocError ")")
         }
     }
 
