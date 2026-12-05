@@ -33,7 +33,7 @@ function stripSurroundingQuotes(text: string): string {
   return text.length >= 2 && text.startsWith('"') && text.endsWith('"') ? text.slice(1, -1) : text;
 }
 
-const isBlank = (char: string | undefined): boolean => char === ' ' || char === '	';
+const isBlank = (char: string | undefined): boolean => char === ' ' || char === '\t';
 
 /** The program, the first token of a command line (quoted: up to the next quote, backslashes literal), and what follows it. */
 function splitProgram(text: string): { program: string; rest: string } {
