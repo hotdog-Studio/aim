@@ -24,7 +24,7 @@ const written = (settings: Partial<DesktopSettings>): Promise<void> => mkdir(pat
 
 describe('the defaults', () => {
   it('are the shared names and values of the sprint', () => {
-    expect(DEFAULT_SETTINGS).toEqual({ webPort: 8000, workerPort: 8001, startAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false });
+    expect(DEFAULT_SETTINGS).toEqual({ webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false });
   });
 });
 
@@ -41,7 +41,7 @@ describe('readSettings', () => {
   });
 
   it('reads a file written by writeSettings', async () => {
-    const settings = { webPort: 8010, workerPort: 8011, startAtSignIn: true, openOnCard: false, otherDevices: true, trayHintShown: true };
+    const settings = { webPort: 8010, workerPort: 8011, startAtSignIn: true, showWindowAtSignIn: true, openOnCard: false, otherDevices: true, trayHintShown: true };
     await writeSettings(file, settings);
     expect(await readSettings(file)).toEqual(settings);
   });

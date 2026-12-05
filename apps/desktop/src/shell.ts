@@ -119,7 +119,7 @@ export function createShell(deps: ShellDeps): Shell {
     read: deps.readSettings,
     write: deps.writeSettings,
     adopted: (next, previous) => {
-      if (previous?.startAtSignIn !== next.startAtSignIn || previous.openOnCard !== next.openOnCard) traySide.refresh();
+      if (previous?.startAtSignIn !== next.startAtSignIn || previous.showWindowAtSignIn !== next.showWindowAtSignIn || previous.openOnCard !== next.openOnCard) traySide.refresh();
     },
     saved: (next, previous) => {
       autostart.follow(next, previous);
@@ -363,11 +363,22 @@ export function createShell(deps: ShellDeps): Shell {
     return state === 'stopping' ? undefined : ports;
   }
 
+  /** The window of a start the sign-in entry made has been shown (or the switch said to stay in the tray): once per run, so a window the user hid again is not shown by a start that goes on. */
+  let signInDecided = false;
+
+  /** A start the sign-in entry made (`--hidden`) shows the window when "Show the window at sign-in" is on (D148); otherwise it stays in the tray. */
+  function showForSignIn(wanted: boolean): void {
+    if (signInDecided || deps.startHidden !== true) return;
+    signInDecided = true;
+    if (wanted) visibility.reveal();
+  }
+
   /** This start is the one under way: no start again has replaced it, and it has not failed or been stopped. */
   const live = (id: number): boolean => id === attemptId && state === 'starting';
 
   async function launch(shown: ShellWindow, id: number): Promise<void> {
     const saved = await store.read();
+    showForSignIn(saved.showWindowAtSignIn);
     await autostart.reconcile(saved);
     const ports = await portsForStart(saved);
     // A stop asked for before the server exists: there is nothing to wait for, so the app quits.

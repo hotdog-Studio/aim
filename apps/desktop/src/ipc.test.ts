@@ -77,7 +77,7 @@ describe('validatePatch', () => {
     expect(validatePatch({ trayHintShown: true, startAtSignIn: false })).toEqual({ trayHintShown: true, startAtSignIn: false });
     expect(validatePatch({})).toEqual({});
     expect(validatePatch(Object.assign(Object.create(null) as object, { openOnCard: true }))).toEqual({ openOnCard: true });
-    expect([...PAGE_SETTINGS].sort()).toEqual(['openOnCard', 'startAtSignIn', 'trayHintShown']);
+    expect([...PAGE_SETTINGS].sort()).toEqual(['openOnCard', 'showWindowAtSignIn', 'startAtSignIn', 'trayHintShown']);
   });
 
   it.each([

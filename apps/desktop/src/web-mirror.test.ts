@@ -97,7 +97,7 @@ describe('the web\'s mirror of the bridge', () => {
       'a state whose port may be text': real.replace('  port: number | null;\n  addresses', '  port: number | string | null;\n  addresses'),
       'an address with a part more': real.replace('addresses: { url: string; interface: string }[];', 'addresses: { url: string; interface: string; family: number }[];'),
       'the retired network switch still in the settings': real.replace('  otherDevices: boolean;\n  trayHintShown: boolean;\n}', '  otherDevices: boolean;\n  network: boolean;\n  trayHintShown: boolean;\n}'),
-      'a page that may set the switch itself': real.replace("'startAtSignIn' | 'openOnCard' | 'trayHintShown'", "'startAtSignIn' | 'openOnCard' | 'otherDevices' | 'trayHintShown'"),
+      'a page that may set the switch itself': real.replace("'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'trayHintShown'", "'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'otherDevices' | 'trayHintShown'"),
       'a readonly flip': real.replace('export interface AimDesktopInfo {\n  version: string;', 'export interface AimDesktopInfo {\n  readonly version: string;'),
       'a call that may answer undefined': real.replace('pickFolder: (options: PickFolderOptions) => Promise<string | null>', 'pickFolder: (options: PickFolderOptions) => Promise<string | null | undefined>'),
     };

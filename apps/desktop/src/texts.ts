@@ -97,6 +97,7 @@ export function unexpectedExitText(exitCode: number): string {
 export const TRAY_TOOLTIP = 'AIM';
 export const TRAY_OPEN = 'Open AIM';
 export const TRAY_START_AT_SIGN_IN = 'Start when I sign in';
+export const TRAY_SHOW_WINDOW_AT_SIGN_IN = 'Show the window at sign-in';
 export const TRAY_OPEN_ON_CARD = 'Open when a card is plugged in';
 export const TRAY_OTHER_DEVICES = 'Other devices…';
 export const TRAY_LOG_FOLDER = 'Open the log folder';

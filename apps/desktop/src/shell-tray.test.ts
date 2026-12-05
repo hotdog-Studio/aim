@@ -342,6 +342,22 @@ describe('the two check items (design 6.6)', () => {
     expect(h.trayView()).toMatchObject({ startAtSignIn: true, openOnCard: false });
   });
 
+  it('show showWindowAtSignIn from the file, and a change made by the page builds the menu again with it', async () => {
+    const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, startAtSignIn: true, showWindowAtSignIn: true } });
+    expect(h.trayView()).toMatchObject({ startAtSignIn: true, showWindowAtSignIn: true });
+    const before = h.trayHandle.refresh.mock.calls.length;
+    await h.pageSettings().update({ showWindowAtSignIn: false });
+    expect(h.trayView().showWindowAtSignIn).toBe(false);
+    expect(h.trayHandle.refresh.mock.calls.length).toBeGreaterThan(before);
+  });
+
+  it("the tray's item for it writes the key and keeps every other", async () => {
+    const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, startAtSignIn: true } });
+    await h.trayActions().setSwitch('showWindowAtSignIn', true);
+    expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, startAtSignIn: true, showWindowAtSignIn: true });
+    expect(h.trayView().showWindowAtSignIn).toBe(true);
+  });
+
   it('write the changed value into the file, keeping every other key, and the menu is built again with it', async () => {
     const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, otherDevices: true, webPort: 8100, workerPort: 8101 } });
     const refreshes = h.trayHandle.refresh.mock.calls.length;

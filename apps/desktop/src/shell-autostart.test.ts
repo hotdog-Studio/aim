@@ -3,6 +3,7 @@
 // the start entry's control are the fakes of shell-harness.ts.
 import { describe, expect, it } from 'vitest';
 import { ServerStartError } from './server.ts';
+import { DEFAULT_SETTINGS } from './settings.ts';
 import { flush, harness, running } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
 
@@ -73,6 +74,46 @@ describe('a start with --hidden', () => {
     expect(shown(h)).toBe(1);
   });
 
+  it('shows the window when "Show the window at sign-in" is on: made hidden, shown once the settings are read, not hidden afterwards', async () => {
+    const h = await running({ tray: true, startHidden: true, saved: { ...DEFAULT_SETTINGS, startAtSignIn: true, showWindowAtSignIn: true } });
+    expect(h.windowOptions).toEqual([{ hidden: true }]);
+    expect(shown(h)).toBe(1);
+    expect(h.shell.windowHidden()).toBe(false);
+    expect(h.shell.state()).toBe('running');
+  });
+
+  it('stays in the tray when the switch is off, as before', async () => {
+    const h = await running({ tray: true, startHidden: true, saved: { ...DEFAULT_SETTINGS, startAtSignIn: true, showWindowAtSignIn: false } });
+    expect(shown(h)).toBe(0);
+    expect(h.shell.windowHidden()).toBe(true);
+  });
+
+  it('shows the window of a hidden start once: a window the user hid again afterwards stays hidden', async () => {
+    const h = await running({ tray: true, startHidden: true, saved: { ...DEFAULT_SETTINGS, showWindowAtSignIn: true } });
+    expect(shown(h)).toBe(1);
+    expect(h.handlers().mayClose()).toBe(false);
+    await flush();
+    expect(h.shell.windowHidden()).toBe(true);
+    expect(shown(h)).toBe(1);
+  });
+
+  it("a start that was not the sign-in entry's ignores the switch: the window is shown by its options, nothing more is asked of it", async () => {
+    const h = await running({ tray: true, startHidden: false, saved: { ...DEFAULT_SETTINGS, showWindowAtSignIn: true } });
+    expect(h.windowOptions).toEqual([{ hidden: false }]);
+    expect(shown(h)).toBe(0);
+  });
+
+  it("a second launch with --hidden keeps today's behaviour whatever the switch says: nothing is shown", async () => {
+    const h = await running({ tray: true, startHidden: true, saved: { ...DEFAULT_SETTINGS, showWindowAtSignIn: false } });
+    h.shell.secondInstance(['AIM.exe', '--hidden']);
+    await flush();
+    expect(shown(h)).toBe(0);
+    const on = await running({ tray: true, startHidden: false, saved: { ...DEFAULT_SETTINGS, showWindowAtSignIn: true } });
+    on.shell.secondInstance(['AIM.exe', '--hidden']);
+    await flush();
+    expect(shown(on)).toBe(0);
+  });
+
   it('a start without --hidden shows the window as before (nothing is asked of it but its options)', async () => {
     const h = await running({ tray: true, startHidden: false });
     expect(h.windowOptions).toEqual([{ hidden: false }]);
@@ -138,7 +179,7 @@ describe('a second launch', () => {
 describe('the start reads the system\'s start entry', () => {
   /** A running shell whose file says `stored` for the switch and whose system holds `entry`. */
   const startedWith = (stored: boolean, entry: boolean | null, extra: Options = {}) =>
-    running({ tray: true, saved: { webPort: 8000, workerPort: 8001, startAtSignIn: stored, openOnCard: true, otherDevices: false, trayHintShown: false }, autostart: { entry }, ...extra });
+    running({ tray: true, saved: { webPort: 8000, workerPort: 8001, startAtSignIn: stored, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false }, autostart: { entry }, ...extra });
 
   it('an entry that is there while the switch says off: the switch becomes on, and the entry is not touched', async () => {
     const h = await startedWith(false, true);

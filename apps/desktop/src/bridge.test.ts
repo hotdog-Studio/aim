@@ -43,7 +43,7 @@ describe('the bridge', () => {
     const bridge = createBridge(INFO, vi.fn());
     // @ts-expect-error the ports are the shell's to choose
     void bridge.setSettings({ webPort: 9000 });
-    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'openOnCard', 'trayHintShown']);
+    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown']);
   });
 
   it('sends each call over its own channel with the patch the page gave and no more', async () => {

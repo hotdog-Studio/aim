@@ -13,13 +13,14 @@ export interface DesktopSettings {
   webPort: number;
   workerPort: number;
   startAtSignIn: boolean;
+  showWindowAtSignIn: boolean;
   openOnCard: boolean;
   otherDevices: boolean;
   trayHintShown: boolean;
 }
 
 /** The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is turned with `setOtherDevices`, after a question the shell asks). */
-export type PageSetting = 'startAtSignIn' | 'openOnCard' | 'trayHintShown';
+export type PageSetting = 'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'trayHintShown';
 
 /** What `setSettings` takes. */
 export type PageSettingsPatch = Partial<Pick<DesktopSettings, PageSetting>>;

@@ -23,7 +23,7 @@ export interface AimDesktopInfo {
  * The settings the page may change: the shell's switches. The ports are the shell's to choose (design 6.2), and so is `otherDevices` (design 6.7: it is
  * written only after the native question, through `setOtherDevices`), so the type and the main process both refuse them.
  */
-export const PAGE_SETTINGS = ['startAtSignIn', 'openOnCard', 'trayHintShown'] as const;
+export const PAGE_SETTINGS = ['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown'] as const;
 
 export type PageSetting = (typeof PAGE_SETTINGS)[number];
 

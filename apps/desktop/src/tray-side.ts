@@ -97,7 +97,7 @@ export function createTraySide(deps: TraySideDeps): TraySide {
 
   const view = (): TrayView => {
     const switches = store.current() ?? DEFAULT_SETTINGS;
-    return { status: statusLine(), startAtSignIn: switches.startAtSignIn, openOnCard: switches.openOnCard, unread: unreadShown() };
+    return { status: statusLine(), startAtSignIn: switches.startAtSignIn, showWindowAtSignIn: switches.showWindowAtSignIn, openOnCard: switches.openOnCard, unread: unreadShown() };
   };
 
   /** A check item was clicked: one change of the file on the one chain. A failure is logged and leaves the item as it was. */
