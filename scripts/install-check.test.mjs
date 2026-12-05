@@ -24,6 +24,7 @@ import {
   PHASE_SECONDS,
   driveSeconds,
   realDeps,
+  CAPTURE_NOTE,
   copyNamesFolder,
   installerEndWords,
   installersIn,
@@ -2539,5 +2540,65 @@ describe('no AIM installer runs when any installer of the check starts', () => {
     assert.equal(await runInstallCheck(deps), 1);
     assert.match(joined(world), /PROBLEM at step 'new install: no other installer runs': it could not be told whether another AIM installer runs before the new install starts \(the process list could not be read: the process list is unreadable\)/);
     assert.match(joined(world), /new install: the components page lists/, 'the check went on to the install');
+  });
+});
+
+describe('the windows of no known page the drive script saw before its pages', () => {
+  const NOTE = `${CAPTURE_NOTE} (no page) was written as it was first seen`;
+  const seen = (kind, lines) => (kind === 'new' ? [...lines, ['note', NOTE], ['dump', 'window', 77, '#32770', 'AIM Setup: Verifying installer'], ['dump', 'control', 'Static', 'Verifying installer: 12%', 'checked=', 'enabled=1'], ['note', NOTE], ['dump', 'window', 78, 'Static', ''], ['note', 'the capture of a window of the installer failed (boom in CaptureUnknown)']] : lines);
+
+  it('is ONE line on a drive that went right, with each window\'s class and title, and no dump line', async () => {
+    const { world, deps } = makeWorld({ driveText: seen });
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    const text = joined(world);
+    assert.match(text, /install check: new install: the drive saw 2 windows of no known page before its pages: #32770 'AIM Setup: Verifying installer'; Static ''/);
+    assert.equal([...text.matchAll(/the drive saw \d+ windows? of no known page/g)].length, 1, 'one line');
+    assert.ok(!text.includes('drive dump:'), 'no dump line on a green run');
+    assert.ok(!text.includes(CAPTURE_NOTE), 'nor the capture notes');
+    assert.match(text, /install check: new install: the capture of a window of the installer failed \(boom in CaptureUnknown\)/, 'a failure of the capture itself is always said');
+  });
+
+  it('says "1 window" for one, and nothing for none', async () => {
+    const one = makeWorld({ driveText: (kind, lines) => (kind === 'new' ? [...lines, ['note', NOTE], ['dump', 'window', 77, '#32770', 'AIM Setup ']] : lines) });
+    assert.equal(await runInstallCheck(one.deps), 0);
+    assert.match(joined(one.world), /the drive saw 1 window of no known page before its pages: #32770 'AIM Setup'/);
+    const none = makeWorld();
+    assert.equal(await runInstallCheck(none.deps), 0);
+    assert.ok(!joined(none.world).includes('of no known page'));
+  });
+
+  it('is printed in full, with its notes, when a later step recorded a problem, and not before', async () => {
+    const { world, deps } = makeWorld({ driveText: seen, record: (leftOut) => Buffer.from(recordBytes(leftOut).toString('latin1').replaceAll('\r\n', '\n'), 'latin1') });
+    assert.equal(await runInstallCheck(deps), 1);
+    const text = joined(world);
+    assert.ok(text.includes('install check: new install: the windows of no known page that drive saw before its pages, in full:'));
+    assert.ok(text.includes(`install check: new install: ${NOTE}`));
+    assert.ok(text.includes('install check: drive dump: window\t77\t#32770\tAIM Setup: Verifying installer'));
+    assert.ok(text.includes('install check: drive dump: control\tStatic\tVerifying installer: 12%'));
+    assert.ok(text.indexOf('in full:') > text.indexOf('the drive saw 2 windows'), 'after the one line');
+    assert.ok(world.calls.includes('dump windows'), 'the problem still dumps the open windows: the capture is not that dump');
+  });
+
+  it('is printed at once, in full, on a drive that recorded a problem or stopped (the drive\'s own dump)', async () => {
+    const { world, deps } = makeWorld({ driveFails: () => true, driveText: () => [['started', 1], ['note', NOTE], ['problem', 'a soft thing'], ['error', 'boom'], ['dump', 'window', 5, '#32770', 'AIM Setup ']] });
+    await runInstallCheck(deps);
+    assert.ok(joined(world).includes('install check: drive dump: window\t5\t#32770\tAIM Setup'));
+    assert.ok(!joined(world).includes('the drive saw'), 'no summary line for a drive that went wrong');
+    assert.ok(!world.calls.includes('dump windows'));
+  });
+
+  it('is written by the script with the words the driver keys on, and a run-time error of the capture is a note, said once', () => {
+    const script = readFileSync(path.join(import.meta.dirname, 'install-check.ahk'), 'utf8');
+    assert.ok(script.includes(`Out("note\`t${CAPTURE_NOTE} (`), 'the capture note starts with the driver\'s words');
+    assert.match(script, /try \{\s+CaptureUnknown\(pid\)\s+\} catch Error as errc \{\s+NoteOnce\("the capture of a window of the installer failed", errc\)\s+\}/);
+    const once = script.slice(script.indexOf('NoteOnce(what, err) {'), script.indexOf('\n}\n', script.indexOf('NoteOnce(what, err) {')));
+    assert.match(once, /if \(NoteSaid\.Has\(what\)\)\s+return\s+NoteSaid\[what\] := true/, 'once for each kind of failure');
+    assert.match(once, /Out\("note`t" what/);
+    assert.match(script, /\} catch Error as errd \{\s+NoteOnce\("a window could not be written in full", errd\)/, 'a window that cannot be written is told, not swallowed');
+  });
+
+  it('forgets what the window showed when no window of the installer is there, so a timeout names what was last true', () => {
+    const script = readFileSync(path.join(import.meta.dirname, 'install-check.ahk'), 'utf8');
+    assert.match(script, /last := "the " kind " page"\s+\} else \{\s+last := "no window of the installer"\s+\}/);
   });
 });

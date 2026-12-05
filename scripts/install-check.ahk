@@ -295,6 +295,8 @@ WaitForPage(pid, want, secs) {
         ; a window of the installer's process that is no page known here is written the first time it is seen (once per window), whatever the wait ends in
         try {
             CaptureUnknown(pid)
+        } catch Error as errc {
+            NoteOnce("the capture of a window of the installer failed", errc)
         }
         try {
             win := MainWindow(pid)
@@ -313,6 +315,8 @@ WaitForPage(pid, want, secs) {
                     last := "a window whose controls could not be read (it may have been going away)"
                 else
                     last := "the " kind " page"
+            } else {
+                last := "no window of the installer"
             }
         } catch {
             last := "a window that went away while it was read"
@@ -324,6 +328,17 @@ WaitForPage(pid, want, secs) {
     if (!goneAt && !ProcessExist(pid))
         goneAt := A_TickCount
     throw Error("the installer's " want " page did not appear within " secs " seconds (the window showed: " last "; " ProcessWords(pid, goneAt) ")")
+}
+
+; a run-time error of the capture or of a dump, written once as a note (a line for each look would flood the result file): the capture is a diagnostic, and a failure of it must be seen, never swallowed
+NoteOnce(what, err) {
+    global NoteSaid
+    if (NoteSaid.Has(what))
+        return
+    NoteSaid[what] := true
+    try {
+        Out("note`t" what " (" Flat(err.Message) " in " err.What ")")
+    }
 }
 
 ; whether the installer's process still runs, or how long after it started it was first seen gone (the time it ended is no later than that)
@@ -693,6 +708,8 @@ DumpWindow(hwnd, seen) {
                 try checked := ControlGetChecked(h)
             Out("dump`tcontrol`t" cls "`t" Flat(SubStr(ControlGetText(h), 1, 200)) "`tchecked=" checked "`tenabled=" ControlGetEnabled(h))
         }
+    } catch Error as errd {
+        NoteOnce("a window could not be written in full", errd)
     }
 }
 
@@ -710,6 +727,7 @@ Dumped := false
 DrivePid := 0
 StartTick := A_TickCount
 Captured := Map()
+NoteSaid := Map()
 
 OnError(Uncaught)
 

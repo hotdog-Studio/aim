@@ -727,6 +727,7 @@ export function makeContext(deps) {
     lastDrive: undefined,
     recorded: [],
     dumped: false,
+    held: [],
     stopped: false,
     logTailed: false,
   };
@@ -1141,13 +1142,44 @@ async function waitForInstallerEnd(ctx, kind, result, driveEnded) {
   await endProcesses(ctx, 'drive', exact, 'the installer this drive started, still running at the bound');
 }
 
-/** Says what the drive script saw: its window dump, its notes, the tree's raw facts, the components page's lines and descriptions, the tick, the Finish page's boxes. */
+/** The words the drive script's note starts with when it wrote a window it did not know as it first saw it (scripts/install-check.ahk `CaptureUnknown`); a test compares it with the script. */
+export const CAPTURE_NOTE = "a window of the installer's process that no page here knows";
+
+/**
+ * What the drive script wrote of the windows of no known page (its `dump` lines and its capture notes). When the drive recorded a problem or stopped they are printed in full at once (and are the windows' dump
+ * of this drive). On a drive that went right they are an expected dialog (NSIS's "Verifying installer"): ONE line says how many windows and each one's class and title, and the full lines are kept to be printed
+ * if the drive or a later step recorded a problem (`sayHeldDumps`).
+ */
+function sayCaptured(ctx, kind, result) {
+  const captureNotes = result.notes.filter((note) => note.startsWith(CAPTURE_NOTE));
+  for (const note of result.notes.filter((one) => !captureNotes.includes(one))) ctx.say(`${kind}: ${note}`);
+  if (result.problems.length > 0 || result.error !== undefined) {
+    // a dump the script wrote for a problem or a stop is the windows' dump of this drive; a window it captured as it first saw it is not, and a later problem still dumps AIM's windows too
+    if (result.dump.length > 0) ctx.dumped = true;
+    for (const note of captureNotes) ctx.say(`${kind}: ${note}`);
+    for (const line of result.dump) ctx.say(`drive dump: ${line}`);
+    return;
+  }
+  const windows = result.dump.filter((line) => line.startsWith('window\t')).map((line) => line.split('\t'));
+  if (windows.length === 0 && result.dump.length === 0) return;
+  ctx.held.push({ kind, notes: captureNotes, dump: result.dump });
+  const named = windows.map(([, , className, ...title]) => `${className} '${title.join('\t').trim()}'`).join('; ');
+  ctx.say(`${kind}: the drive saw ${windows.length} window${windows.length === 1 ? '' : 's'} of no known page before its pages: ${named}`);
+}
+
+/** The full lines of the windows each drive captured on a good run, printed once the check found a problem (they were kept, not printed, so a green log stays short). */
+function sayHeldDumps(ctx) {
+  for (const { kind, notes, dump } of ctx.held) {
+    ctx.say(`${kind}: the windows of no known page that drive saw before its pages, in full:`);
+    for (const note of notes) ctx.say(`${kind}: ${note}`);
+    for (const line of dump) ctx.say(`drive dump: ${line}`);
+  }
+}
+
+/** Says what the drive script saw: its windows of no known page, its notes, the tree's raw facts, the components page's lines and descriptions, the tick, the Finish page's boxes. */
 function sayDrive(ctx, drive, result) {
   const kind = labelOf(drive);
-  // a dump the script wrote for a problem or a stop is the windows' dump of this drive; a window it captured as it first saw it (no page known) is not, and a later problem still dumps AIM's windows too
-  if (result.dump.length > 0 && (result.problems.length > 0 || result.error !== undefined)) ctx.dumped = true;
-  for (const line of result.dump) ctx.say(`drive dump: ${line}`);
-  for (const note of result.notes) ctx.say(`${kind}: ${note}`);
+  sayCaptured(ctx, kind, result);
   for (const fact of result.treeInfo) ctx.say(`${kind}: tree fact: ${fact.replaceAll('\t', ', ')}`);
   const labels = result.tree.before.map((line) => line.text);
   ctx.say(`${kind}: the components page lists ${result.tree.before.length} lines: ${result.tree.before.map((line) => wordsOf(line)).join('; ')}`);
@@ -1492,6 +1524,7 @@ export async function runInstallCheck(deps) {
   for (const problem of cleanupProblems) ctx.say(`cleanup: left: ${problem}`);
   // every problem, in the order they happened: what the steps recorded, the one that stopped the check, the clean-up's
   const all = [...ctx.recorded, ...(failure === undefined ? [] : [failure]), ...(cleanupProblems.length > 0 ? [{ step: 'cleanup', message: cleanupProblems.join('; ') }] : [])];
+  if (all.length > 0) sayHeldDumps(ctx);
   if (all.length === 0) {
     deps.log(`install check PASSED in ${Math.round((deps.now() - started) / 1000)} s`);
     return 0;
