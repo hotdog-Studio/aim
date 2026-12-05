@@ -85,12 +85,12 @@ export interface Options {
   hideThrows?: boolean;
   /** The launch was the sign-in entry's (`--hidden`): the window is made and not shown. */
   startHidden?: boolean;
+  /** The shell is given this control instead of the fake one (the real control over a fake registry: `autostart` is then ignored). */
+  autostartControl?: AutostartControl;
   /**
    * The shell is given the start entry's control (default: none). `entry` is what the system holds at the start (true, false, or null for "nothing
    * was read": an unpackaged run); `syncFails` and `applyFails` make that call reject.
    */
-  /** The shell is given this control instead of the fake one (the real control over a fake registry: `autostart` is then ignored). */
-  autostartControl?: AutostartControl;
   autostart?: { entry?: boolean | null; syncFails?: Error; readFails?: Error; applyFails?: Error; applyGate?: Promise<void>; applyKeepsOnFail?: boolean };
   /** The user can see the page (the window is shown, in front and focused) from the start. Default: no. */
   front?: boolean;
