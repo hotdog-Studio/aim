@@ -435,14 +435,18 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.ok(stamp < at && at < undo, 'between the stamp and its undo, where VERSION is set (the check names the installer by it)');
   });
 
-  it('runs the install check\'s own clean-up at the end of the lane, in the finally, after the desktop\'s: --clean under the same opt-in, its own bound, a non-zero exit is a failure of the lane (a killed stage leaves AIM running through the shell)', () => {
+  it('runs the install check\'s own clean-up at the end of the lane, first in the finally and in its own try, before the desktop\'s: --clean under the same opt-in, its own bound, a non-zero exit is a failure of the lane (a killed stage leaves AIM running through the shell)', () => {
     const clean = stageText(CHECK_CLEAN_STAGE);
     assert.ok(clean.includes(`stageTimeout('${CHECK_CLEAN_STAGE}', ${CHECK_CLEAN_MINUTES}) {`), 'the minutes scripts/install-check.mjs says its --clean needs');
     assert.match(clean, /if \(fileExists\('scripts\/install-check\.mjs'\)\) \{\s+withEnv\(\['AIM_INSTALL_CHECK=lane'\]\) \{\s+def cleanStatus = bat\(returnStatus: true, script: 'node scripts\/install-check\.mjs --clean'\)/);
     assert.match(clean, /if \(cleanStatus != 0\) \{\s+leftover = "[^"]*a failure of the lane"\s+currentBuild\.description = leftover/);
-    assert.ok(desktopText.indexOf(CHECK_CLEAN_STAGE) > desktopText.indexOf(`stage('${CLEAN_STAGE}') {`), 'after the desktop\'s own clean-up');
+    assert.ok(desktopText.indexOf(CHECK_CLEAN_STAGE) < desktopText.indexOf(`stage('${CLEAN_STAGE}') {`), 'FIRST in the finally: a leftover AIM\'s windows are gone before the desktop is judged');
+    const tried = desktopText.slice(desktopText.indexOf(`stage('${CHECK_CLEAN_STAGE}') {`), desktopText.indexOf('} catch (cleanError) {'));
+    assert.ok(!tried.includes(CLEAN_STAGE), 'the desktop\'s clean-up is outside the try: it runs whatever happened to the install check\'s');
+    assert.match(desktopText, /\} catch \(cleanError\) \{\s+leftover = "[^"]*itself failed \(\$\{cleanError\}\)[^"]*a failure of the lane"\s+currentBuild\.description = leftover\s+\}/, 'its own failure is recorded in leftover, as a failed run of --clean is');
+    assert.match(desktopText, new RegExp(String.raw`\} finally \{\s+try \{\s+stage\('${CHECK_CLEAN_STAGE}'\) \{[\s\S]*\}\s+\} catch \(cleanError\) \{[\s\S]*\}\s+stage\('${CLEAN_STAGE}'\) \{`), 'the install check\'s clean-up first in the finally, in its own try, then the desktop\'s');
     assert.ok(desktopText.indexOf(CHECK_CLEAN_STAGE) < desktopText.indexOf('desktopStashed = true'), 'before the lane counts as done');
-    assert.match(desktopText, new RegExp(String.raw`\} finally \{[\s\S]*stage\('${CHECK_CLEAN_STAGE}'\) \{[\s\S]*\}\s+if \(leftover != null\)`), 'inside the finally, so it runs whatever happened');
+    assert.match(desktopText, new RegExp(String.raw`\} finally \{[\s\S]*stage\('${CHECK_CLEAN_STAGE}'\) \{[\s\S]*stage\('${CLEAN_STAGE}'\) \{[\s\S]*\}\s+if \(leftover != null\)`), 'inside the finally, so it runs whatever happened');
   });
 
   it('puts the version back before the tests (scripts/workspace-packages.test.mjs wants a root version of the form 1.N.0): no test stage between the stamp and its undo, all four after it', () => {
@@ -472,7 +476,7 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
   it('puts every stage of the lane under stageTimeout and under no bare timeout, so a stage that runs out of its bound is named in the failure (the lane\'s total names only itself)', () => {
     assert.ok(!/\btimeout\(/.test(desktopText), 'no stage of the lane has a bound whose expiry is anonymous');
     const named = [...desktopText.matchAll(/stageTimeout\('([^']+)', \d+\) \{/g)].map((m) => m[1]);
-    assert.deepEqual(named, [...LANE.map(([name]) => name), CLEAN_STAGE, CHECK_CLEAN_STAGE], 'one per stage, in the order they run, the two clean-ups last');
+    assert.deepEqual(named, [...LANE.map(([name]) => name), CHECK_CLEAN_STAGE, CLEAN_STAGE], 'one per stage, in the order they run, the two clean-ups last (the install check\'s first)');
     const helper = code.slice(at('def stageTimeout('), at('\n}\n', at('def stageTimeout(')) + 2);
     assert.match(helper, /def stageTimeout\(String name, int minutes, Closure body\) \{\s+def started = System\.currentTimeMillis\(\)\s+try \{\s+timeout\(time: minutes, unit: 'MINUTES'\) \{\s+body\(\)\s+\}\s+\} catch \(e\) \{/);
     // only an interruption that ran its whole bound (less 5 seconds: the wall clock here against the clock `timeout` runs on) is this stage's own expiry: a failed step, the lane's total running out while the stage was still inside its bound, or a user's abort passes on as it was
@@ -556,7 +560,7 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
   });
 
   it('leaves the desktop clean in a finally whatever happened, and a leftover fails the lane (a failure of the lane, said in the description)', () => {
-    assert.match(desktopText, new RegExp(String.raw`\} finally \{\s+stage\('${CLEAN_STAGE}'\) \{`));
+    assert.match(desktopText, new RegExp(String.raw`\} catch \(cleanError\) \{[\s\S]*\}\s+stage\('${CLEAN_STAGE}'\) \{`), 'in the finally, right after the install check\'s own clean-up (which is in its own try)');
     const clean = stageText(CLEAN_STAGE);
     assert.ok(clean.includes(`stageTimeout('${CLEAN_STAGE}', ${CLEAN_MINUTES}) {`));
     assert.match(clean, /if \(fileExists\('scripts\/ci-desktop\.mjs'\)\) \{\s+def status = bat\(returnStatus: true, script: 'node scripts\/ci-desktop\.mjs clean'\)/);
