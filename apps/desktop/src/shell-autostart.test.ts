@@ -84,6 +84,12 @@ describe('a start with --hidden', () => {
     expect(h.shell.state()).toBe('running');
   });
 
+  it("stays in the tray when \"Show the window at sign-in\" is on but \"Start when I sign in\" is off (a hand-made AIM.exe --hidden is not a sign-in start)", async () => {
+    const h = await running({ tray: true, startHidden: true, saved: { ...DEFAULT_SETTINGS, startAtSignIn: false, showWindowAtSignIn: true } });
+    expect(shown(h)).toBe(0);
+    expect(h.shell.windowHidden()).toBe(true);
+  });
+
   it('stays in the tray when the switch is off, as before', async () => {
     const h = await running({ tray: true, startHidden: true, saved: { ...DEFAULT_SETTINGS, startAtSignIn: true, showWindowAtSignIn: false } });
     expect(shown(h)).toBe(0);
@@ -91,7 +97,7 @@ describe('a start with --hidden', () => {
   });
 
   it('shows the window of a hidden start once: a window the user hid again afterwards stays hidden', async () => {
-    const h = await running({ tray: true, startHidden: true, saved: { ...DEFAULT_SETTINGS, showWindowAtSignIn: true } });
+    const h = await running({ tray: true, startHidden: true, saved: { ...DEFAULT_SETTINGS, startAtSignIn: true, showWindowAtSignIn: true } });
     expect(shown(h)).toBe(1);
     expect(h.handlers().mayClose()).toBe(false);
     await flush();
@@ -525,5 +531,26 @@ describe("the page's settings calls and the start entry", () => {
     await expect(read).resolves.toMatchObject({ startAtSignIn: true });
     expect(h.file().startAtSignIn).toBe(true);
     expect(h.autostart.apply).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it('do not call it a refusal when the call failed but the read-back says the entry is as asked', async () => {
+    const failure = new Error('the system said no and kept it');
+    const h = await running({ tray: true, autostart: { entry: false, applyFails: failure, applyKeepsOnFail: true } });
+    await expect(h.pageSettings().update({ startAtSignIn: true })).resolves.toMatchObject({ startAtSignIn: true });
+    expect(h.file().startAtSignIn).toBe(true);
+    expect(h.log).toHaveBeenCalledWith(failure);
+  });
+
+  it('do not count a refused step that a later change of the switch superseded: the later change is the answer', async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = await running({ tray: true, autostart: { entry: false, applyFails: new Error('access denied'), applyGate: gate.promise } });
+    const first = h.pageSettings().update({ startAtSignIn: true });
+    await flush();
+    const second = h.pageSettings().update({ startAtSignIn: false });
+    await flush();
+    gate.resolve();
+    await expect(first).resolves.toBeDefined();
+    await expect(second).resolves.toMatchObject({ startAtSignIn: false });
+    expect(h.file().startAtSignIn).toBe(false);
   });
 });

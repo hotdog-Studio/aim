@@ -89,7 +89,7 @@ export interface Options {
    * The shell is given the start entry's control (default: none). `entry` is what the system holds at the start (true, false, or null for "nothing
    * was read": an unpackaged run); `syncFails` and `applyFails` make that call reject.
    */
-  autostart?: { entry?: boolean | null; syncFails?: Error; readFails?: Error; applyFails?: Error; applyGate?: Promise<void> };
+  autostart?: { entry?: boolean | null; syncFails?: Error; readFails?: Error; applyFails?: Error; applyGate?: Promise<void>; applyKeepsOnFail?: boolean };
   /** The user can see the page (the window is shown, in front and focused) from the start. Default: no. */
   front?: boolean;
   /** The shell's own environment (`ShellDeps.env`). Default: `{ PATH: 'x' }`. */
@@ -234,7 +234,11 @@ export function harness(options: Options = {}) {
     apply: vi.fn(async (on: boolean) => {
       events.push(`autostart:apply:${on}`);
       await options.autostart?.applyGate;
-      if (entry.applyFails !== undefined) throw entry.applyFails;
+      if (entry.applyFails !== undefined) {
+        // The system may refuse the call and still hold the entry as asked (what the read-back then says).
+        if (options.autostart?.applyKeepsOnFail === true) entry.is = on;
+        throw entry.applyFails;
+      }
       entry.is = on;
     }),
   } satisfies AutostartControl;

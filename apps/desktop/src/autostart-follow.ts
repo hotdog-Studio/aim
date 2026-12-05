@@ -87,7 +87,6 @@ export function createAutostartFollow(deps: AutostartFollowDeps): AutostartFollo
       entryIs = wanted;
       return;
     } catch (error) {
-      refused++;
       deps.log(error);
     }
     let real: boolean;
@@ -98,8 +97,11 @@ export function createAutostartFollow(deps: AutostartFollowDeps): AutostartFollo
       real = entryIs ?? !wanted;
     }
     entryIs = real;
+    // The call failed but the read-back says the entry is as asked: nothing was refused. A step that a later change superseded is not told to anyone either: the later change is the answer.
+    if (real === wanted) return;
+    if (mine === switchChanges) refused++;
     // A later change of the switch is the user's later word and is followed by its own step; this one stores back only when it is the last.
-    if (real !== wanted && mine === switchChanges && store.current()?.startAtSignIn === wanted) await store.update({ startAtSignIn: real });
+    if (mine === switchChanges && store.current()?.startAtSignIn === wanted) await store.update({ startAtSignIn: real });
   }
 
   function follow(next: DesktopSettings, previous: DesktopSettings | undefined): void {

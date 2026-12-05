@@ -46,6 +46,7 @@ import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } fro
 import type { ServerHandle } from './server.ts';
 import { createSeenLaunches } from './seen-launches.ts';
 import { sameSettings } from './settings.ts';
+import type { DesktopSettings } from './settings.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
@@ -391,11 +392,11 @@ export function createShell(deps: ShellDeps): Shell {
   /** The window of a start the sign-in entry made has been shown (or the switch said to stay in the tray): once per run, so a window the user hid again is not shown by a start that goes on. */
   let signInDecided = false;
 
-  /** A start the sign-in entry made (`--hidden`) shows the window when "Show the window at sign-in" is on (D148); otherwise it stays in the tray. */
-  function showForSignIn(wanted: boolean): void {
+  /** A start the sign-in entry made (`--hidden`) shows the window when "Show the window at sign-in" and "Start when I sign in" are both on (D148); otherwise it stays in the tray (a hand-made `AIM.exe --hidden` with the start off is not a sign-in start). */
+  function showForSignIn(settings: DesktopSettings): void {
     if (signInDecided || deps.startHidden !== true) return;
     signInDecided = true;
-    if (wanted) visibility.reveal();
+    if (settings.startAtSignIn && settings.showWindowAtSignIn) visibility.reveal();
   }
 
   /** This start is the one under way: no start again has replaced it, and it has not failed or been stopped. */
@@ -403,7 +404,7 @@ export function createShell(deps: ShellDeps): Shell {
 
   async function launch(shown: ShellWindow, id: number): Promise<void> {
     const saved = await store.read();
-    showForSignIn(saved.showWindowAtSignIn);
+    showForSignIn(saved);
     await autostart.reconcile(saved);
     const ports = await portsForStart(saved);
     // A stop asked for before the server exists: there is nothing to wait for, so the app quits.
