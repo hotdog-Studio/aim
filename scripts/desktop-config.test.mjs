@@ -476,7 +476,20 @@ describe('the short wizard of the installer (D150 to D152)', () => {
     });
 
     it('never asks for administrator rights: no elevation, no all-users mode in the script', () => {
-      assert.doesNotMatch(code, /UAC_|RequestExecutionLevel|isForceMachineInstall|setInstallModePerAllUsers|\/allusers/i);
+      const from = code.indexOf('!macro preInit');
+      const withoutRefusal = code.slice(0, from) + code.slice(code.indexOf('!macroend', from) + '!macroend'.length);
+      assert.doesNotMatch(withoutRefusal, /UAC_|RequestExecutionLevel|isForceMachineInstall|setInstallModePerAllUsers|\/allusers/i);
+    });
+
+    it('refuses /allusers on the command line with a message, before the packager\'s own start-up reads it and can start an elevation (a silent run answers the message by itself)', () => {
+      const lines = linesOf('macro', 'preInit');
+      assert.ok(lines.includes('${GetOptions} $R0 "/allusers" $R1'));
+      const at = lines.findIndex((l) => l.startsWith('MessageBox'));
+      assert.match(lines[at], /^MessageBox MB_OK\|MB_ICONSTOP "AIM installs for the signed-in user only\. Run the installer without \/allusers\." \/SD IDOK$/);
+      assert.deepEqual(lines.slice(at + 1, at + 3), ['SetErrorLevel 1', 'Quit']);
+      const installer = template('installer.nsi');
+      assert.ok(installer.indexOf('!insertmacro preInit') < installer.indexOf('!insertmacro initMultiUser'), 'the hook runs before the packager reads /allusers');
+      assert.match(installer, /!ifmacrodef preInit\s+!insertmacro preInit\s+!endif/);
     });
   });
 
@@ -503,9 +516,15 @@ describe('the short wizard of the installer (D150 to D152)', () => {
       assert.doesNotMatch(linesOf('macro', 'customPageAfterChangeDir').join('\n'), /skipPageIfUpdated|isUpdated|Abort/);
     });
 
-    it('shows the page\'s lines from the generated include, whose sections come before the packager\'s own one, and hides that one by its index', () => {
+    it('shows the page\'s lines from the generated include, whose sections come before the packager\'s own one, and hides that one by its index, only after reading that its text is "install"', () => {
       assert.match(code, /!include "installer-components\.nsh"/);
-      assert.ok(linesOf('macro', 'customInit').includes('SectionSetText ${AIM_SECTION_COUNT} ""'));
+      const init = linesOf('macro', 'customInit');
+      const read = init.indexOf('SectionGetText ${AIM_SECTION_COUNT} $0');
+      const compare = init.indexOf('${if} $0 == "install"');
+      const hide = init.indexOf('SectionSetText ${AIM_SECTION_COUNT} ""');
+      assert.ok(read >= 0 && read < compare && compare < hide, 'read, compared, then hidden: a section added before the packager\'s moves its index and no other line is blanked');
+      assert.ok(init.indexOf('!insertmacro aimSectionSizes') > compare, 'the sizes follow the same check');
+      assert.ok(init.indexOf('Call aimInitChoices') > hide);
       const installer = template('installer.nsi');
       assert.equal(installer.match(/^Section /gm)?.length, 1, 'the packager\'s template has one section of its own, "install": the index after the page\'s lines');
       assert.match(installer, /^Section "install" INSTALL_SECTION_ID$/m);
@@ -577,7 +596,24 @@ describe('the short wizard of the installer (D150 to D152)', () => {
     });
 
     it('ticks "Start when I sign in" on an upgrade whose entry is there and on, and on no other install', () => {
-      assert.deepEqual(linesOf('function', 'aimFinishShow'), ['${if} $aimStartWasOn == "1"', 'SendMessage $mui.FinishPage.ShowReadme ${BM_SETCHECK} ${BST_CHECKED} 0', '${endif}']);
+      assert.deepEqual(linesOf('function', 'aimFinishShow').slice(0, 3), ['${if} $aimStartWasOn == "1"', 'SendMessage $mui.FinishPage.ShowReadme ${BM_SETCHECK} ${BST_CHECKED} 0', '${endif}']);
+    });
+
+    it('greys the window\'s X on the Finish page: closing it would skip the page\'s leave function and lose a ticked "Start when I sign in" (the entry is applied by Finish alone)', () => {
+      assert.deepEqual(linesOf('function', 'aimFinishShow').slice(3), [
+        'Push $0',
+        "System::Call 'user32::GetSystemMenu(p $HWNDPARENT, i 0) p .r0'",
+        "System::Call 'user32::EnableMenuItem(p r0, i 0xF060, i 1)'",
+        'Pop $0',
+      ]);
+      assert.equal(linesOf('macro', 'customFinishPage').some((l) => l.includes('MUI_FINISHPAGE_CANCEL_ENABLED')), false, 'Cancel stays disabled there too');
+    });
+
+    it('says where the full licences are on the components page: THIRD-PARTY-NOTICES.md in the install folder, which the build puts in resources', () => {
+      const top = linesOf('macro', 'customPageAfterChangeDir').find((l) => l.startsWith('!define MUI_COMPONENTSPAGE_TEXT_TOP '));
+      assert.ok(top?.includes('THIRD-PARTY-NOTICES.md'));
+      assert.ok(top.length < 240, 'two lines of the page\'s 300-unit-wide text');
+      assert.ok(sample.extraResources.some((r) => r.to === 'THIRD-PARTY-NOTICES.md'), 'resources\\THIRD-PARTY-NOTICES.md is in the app');
     });
 
     it('writes the entry as the app does: the program in quotes and the app\'s --hidden under the Run key, and the approval enabled, by the app\'s entry name', () => {

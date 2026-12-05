@@ -83,11 +83,35 @@
   Var aimStartWasOn
 
   # The page's lines are the sections of the generated include, numbered 0 up; the packager's own section (the files) is declared after them, so its index is
-  # ${AIM_SECTION_COUNT}. It is not a line of the page: its text is emptied (an empty section is not listed) and its size is what the lines leave.
+  # ${AIM_SECTION_COUNT}. It is not a line of the page: its text is emptied (an empty section is not listed) and its size is what the lines leave. That is done only when the
+  # section at that index really is the packager's ("install"): were a Section ever added before it, the index would name another line, and blanking that would drop a tool
+  # from the page while the packager's section showed as a box.
   !macro customInit
-    SectionSetText ${AIM_SECTION_COUNT} ""
-    !insertmacro aimSectionSizes
+    Push $0
+    SectionGetText ${AIM_SECTION_COUNT} $0
+    ${if} $0 == "install"
+      SectionSetText ${AIM_SECTION_COUNT} ""
+      !insertmacro aimSectionSizes
+    ${endif}
+    Pop $0
     Call aimInitChoices
+  !macroend
+
+  # /allusers would make the packager's start-up take the all-users path (and a silent run elevate): AIM installs for the signed-in user only, so it is refused here, first,
+  # with a message. (A silent install over a per-machine install found in the machine's registry is left alone: AIM never installs per machine, so there is none.)
+  !macro preInit
+    Push $R0
+    Push $R1
+    ${GetParameters} $R0
+    ClearErrors
+    ${GetOptions} $R0 "/allusers" $R1
+    ${ifNot} ${Errors}
+      MessageBox MB_OK|MB_ICONSTOP "AIM installs for the signed-in user only. Run the installer without /allusers." /SD IDOK
+      SetErrorLevel 1
+      Quit
+    ${endif}
+    Pop $R1
+    Pop $R0
   !macroend
 
   # After the files are written (the old version has gone by then): the folder of each unticked tool is removed and the record is written, silent runs too.
@@ -99,7 +123,7 @@
   !macro customPageAfterChangeDir
     !define MUI_PAGE_HEADER_TEXT "Choose what AIM installs"
     !define MUI_PAGE_HEADER_SUBTEXT "AIM and every program it installs are listed here."
-    !define MUI_COMPONENTSPAGE_TEXT_TOP "The lines that are ticked and greyed are needed and are always installed. Untick a tool you do not want: the features that use it are then switched off, and installing again can add it back."
+    !define MUI_COMPONENTSPAGE_TEXT_TOP "Ticked, greyed lines are always installed. Untick a tool you do not want; installing again can add it back. Full licences: resources\THIRD-PARTY-NOTICES.md in the install folder."
     !define MUI_COMPONENTSPAGE_TEXT_DESCRIPTION_INFO "Point at a line to read what it is for, its licence and who built it."
     !insertmacro MUI_PAGE_COMPONENTS
   !macroend
@@ -198,6 +222,12 @@
       ${if} $aimStartWasOn == "1"
         SendMessage $mui.FinishPage.ShowReadme ${BM_SETCHECK} ${BST_CHECKED} 0
       ${endif}
+      # The window's X is greyed here (SC_CLOSE of the system menu, 0xF060, MF_GRAYED): closing it would skip this page's leave function, and a ticked "Start when I sign in"
+      # would be lost. Finish is the one way out of this page; Cancel is already disabled on it.
+      Push $0
+      System::Call 'user32::GetSystemMenu(p $HWNDPARENT, i 0) p .r0'
+      System::Call 'user32::EnableMenuItem(p r0, i 0xF060, i 1)'
+      Pop $0
     FunctionEnd
 
     # The second box has no program to open: the Modern UI wants a function there, and this is it.
