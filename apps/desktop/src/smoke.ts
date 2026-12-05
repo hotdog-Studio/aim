@@ -86,6 +86,8 @@ export interface PageFacts {
   toolsReportCame?: boolean;
   /** What `setSettings` with a key the page may not change answered. */
   settingsRefused?: string;
+  /** What the page heard of the settings changing, through the subscription of its bridge (`SETTINGS_PUSH_PROBE`). */
+  settingsPush?: SettingsPushFacts;
   frameBridge: string;
   permissions: Record<string, string>;
   notificationPermission: string;
@@ -249,6 +251,69 @@ export interface Smoke {
   report: () => SmokeReport;
 }
 
+/**
+ * What the push of the settings looked like from inside the page (`SETTINGS_PUSH_PROBE`): the value of `openOnCard` before, each push the page heard while it was subscribed (the
+ * value it carried and its sequence number), how many it heard after it had unsubscribed and flipped the switch once more, and whether `openOnCard` was left as it was.
+ */
+export interface SettingsPushFacts {
+  before?: boolean;
+  heard: Array<{ openOnCard: unknown; revision: unknown }>;
+  late: number;
+  restored: boolean;
+  error?: string;
+}
+
+/** How long the page waits for each push of the probe, and how long it listens for one that should not come. */
+export const PUSH_WAIT_MS = 5000;
+export const PUSH_QUIET_MS = 600;
+
+/**
+ * The proof, from the app's own page, that the preload's real subscription works (`ipcRenderer.on` behind `window.aimDesktop.onSettingsChanged`, and a function crossing the context
+ * bridge both ways): it subscribes, flips `openOnCard` and waits for the push, flips it back and waits for the second, unsubscribes, flips and restores once more and listens for a third that
+ * must not come, and always leaves `openOnCard` as it was. It never calls `openLogFolder` (that would open Explorer on the shared build desktop). One function expression that takes the bridge,
+ * how long to wait for a push and how long to listen for one that must not come; it answers a `SettingsPushFacts`.
+ */
+export const SETTINGS_PUSH_PROBE = `(async (bridge, waitMs, quietMs) => {
+  const result = { heard: [], late: 0, restored: false };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const heardAtLeast = async (count) => {
+    const end = Date.now() + waitMs;
+    while (result.heard.length < count && Date.now() < end) await sleep(25);
+  };
+  let stop = () => undefined;
+  try {
+    const first = await bridge.getSettings();
+    result.before = first.openOnCard;
+    stop = bridge.onSettingsChanged((settings) => {
+      // A push of a document the probe already read (an earlier change, delivered late) is not the probe's.
+      if (!(settings.revision > first.revision)) return;
+      result.heard.push({ openOnCard: settings.openOnCard, revision: settings.revision });
+    });
+    await bridge.setSettings({ openOnCard: !result.before });
+    await heardAtLeast(1);
+    await bridge.setSettings({ openOnCard: result.before });
+    await heardAtLeast(2);
+    stop();
+    const counted = result.heard.length;
+    await bridge.setSettings({ openOnCard: !result.before });
+    await bridge.setSettings({ openOnCard: result.before });
+    await sleep(quietMs);
+    result.late = result.heard.length - counted;
+  } catch (error) {
+    result.error = String(error && error.message);
+  } finally {
+    stop();
+    if (result.before !== undefined) {
+      try {
+        result.restored = (await bridge.setSettings({ openOnCard: result.before })).openOnCard === result.before;
+      } catch (error) {
+        result.error = result.error || String(error && error.message);
+      }
+    }
+  }
+  return result;
+})`;
+
 /** The page's own questions, run inside the app's page: one expression that answers with the facts as JSON-safe data. */
 export const PAGE_SCRIPT = String.raw`(async () => {
   const facts = { url: location.href, title: document.title, hasRequire: typeof require !== 'undefined', hasProcess: typeof process !== 'undefined' };
@@ -257,6 +322,7 @@ export const PAGE_SCRIPT = String.raw`(async () => {
   if (bridge) {
     try { facts.settings = await bridge.getSettings(); } catch (error) { facts.settingsError = String(error && error.message); }
     try { await bridge.setSettings({ webPort: 9 }); facts.settingsRefused = 'accepted'; } catch (error) { facts.settingsRefused = String(error && error.message); }
+    try { facts.settingsPush = await (${SETTINGS_PUSH_PROBE})(bridge, ${PUSH_WAIT_MS}, ${PUSH_QUIET_MS}); } catch (error) { facts.settingsPush = { heard: [], late: 0, restored: false, error: String(error && error.message) }; }
   }
   const state = await fetch('/api/state', { credentials: 'same-origin', cache: 'no-store' });
   facts.stateStatus = state.status;

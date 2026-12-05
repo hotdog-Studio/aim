@@ -1,6 +1,7 @@
 import net from 'node:net';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
+import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SETTINGS_PUSH_PROBE, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
 import type { AppFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
 import { launchWaitLine } from './relaunch.ts';
 import { renameRetry } from './rename-retry.ts';
@@ -667,9 +668,12 @@ describe('what smoke mode does besides writing the file', () => {
     expect(h.log).not.toHaveBeenCalled();
   });
 
-  it('never calls anything that writes a setting: the page\'s questions have no setSettings({}) and the refused key is the only setSettings', () => {
-    expect(PAGE_SCRIPT.match(/setSettings/g)).toHaveLength(1);
+  it("writes only two settings: the refused key (webPort, which the shell refuses) and openOnCard, which the push probe flips and always puts back", () => {
+    const written = [...PAGE_SCRIPT.matchAll(/setSettings\(\{ (\w+):/g)].map((match) => match[1]);
+    expect(new Set(written)).toEqual(new Set(['webPort', 'openOnCard']));
     expect(PAGE_SCRIPT).toContain('setSettings({ webPort: 9 })');
+    // The last write of the probe is the restore, in a `finally`.
+    expect(SETTINGS_PUSH_PROBE.lastIndexOf('setSettings({ openOnCard: result.before })')).toBeGreaterThan(SETTINGS_PUSH_PROBE.indexOf('finally'));
   });
 
   it('gives no attempt of the page a user gesture it does not need (none needed it when measured)', () => {
@@ -960,5 +964,88 @@ describe('writeSmokeLine: one line, written whole before it returns', () => {
     const w = world((call) => (call === 1 ? 4 : new Error('EPIPE')));
     writeSmokeLine('aim smoke: one', w.io);
     expect(w.fallen).toEqual(['smoke: one']);
+  });
+});
+
+describe('the probe of the settings push, run inside the app page (the pane\'s subscription, proven in the packaged app)', () => {
+  /** A bridge as the shell's: `setSettings` changes the document and pushes it to whoever listens; the options break one part of it. */
+  function fakeBridge(options: { pushes?: boolean; unsubscribeWorks?: boolean; failOnSet?: number; heardAs?: 'wrong' | 'right' } = {}) {
+    const { pushes = true, unsubscribeWorks = true, failOnSet, heardAs = 'right' } = options;
+    let document = { webPort: 8000, openOnCard: true, revision: 4 };
+    let sets = 0;
+    const listeners = new Set<(settings: unknown) => void>();
+    return {
+      document: () => document,
+      getSettings: () => Promise.resolve({ ...document }),
+      setSettings: (patch: { openOnCard: boolean }) => {
+        sets++;
+        if (sets === failOnSet) return Promise.reject(new Error('the shell refused'));
+        document = { ...document, ...patch, revision: document.revision + 1 };
+        const pushed = { ...document, openOnCard: heardAs === 'wrong' ? !document.openOnCard : document.openOnCard };
+        if (pushes) setTimeout(() => listeners.forEach((listener) => listener(pushed)), 1);
+        return Promise.resolve({ ...document });
+      },
+      onSettingsChanged: (listener: (settings: unknown) => void) => {
+        listeners.add(listener);
+        return () => {
+          if (unsubscribeWorks) listeners.delete(listener);
+        };
+      },
+    };
+  }
+  type Result = { before?: boolean; heard: Array<{ openOnCard: boolean; revision: number }>; late: number; restored: boolean; error?: string };
+  const probe = (bridge: unknown): Promise<Result> => (runInNewContext(`(${SETTINGS_PUSH_PROBE})`, { setTimeout, Date }) as (b: unknown, wait: number, quiet: number) => Promise<Result>)(bridge, 300, 40);
+
+  it('hears the flip and the flip back, nothing after the unsubscribe, and leaves openOnCard as it was', async () => {
+    const bridge = fakeBridge();
+    const result = await probe(bridge);
+    expect(result.error).toBeUndefined();
+    expect(result.before).toBe(true);
+    expect(result.heard.map((push) => push.openOnCard)).toEqual([false, true]);
+    expect(result.heard[1]?.revision).toBeGreaterThan(result.heard[0]?.revision ?? Infinity);
+    expect(result.late).toBe(0);
+    expect(result.restored).toBe(true);
+    expect(bridge.document().openOnCard).toBe(true);
+  });
+
+  it('leaves it as it was when it was off: it flips on, and back off', async () => {
+    const bridge = fakeBridge();
+    await bridge.setSettings({ openOnCard: false });
+    const result = await probe(bridge);
+    expect(result.heard.map((push) => push.openOnCard)).toEqual([true, false]);
+    expect(bridge.document().openOnCard).toBe(false);
+  });
+
+  it('reports a push that never comes, within its wait, and still restores', async () => {
+    const bridge = fakeBridge({ pushes: false });
+    const result = await probe(bridge);
+    expect(result.heard).toEqual([]);
+    expect(result.restored).toBe(true);
+    expect(bridge.document().openOnCard).toBe(true);
+  });
+
+  it('counts the pushes that come after the unsubscribe', async () => {
+    const result = await probe(fakeBridge({ unsubscribeWorks: false }));
+    expect(result.late).toBe(2);
+  });
+
+  it('reports a push that says something else than what was set (a wrong value is not a push heard)', async () => {
+    const result = await probe(fakeBridge({ heardAs: 'wrong' }));
+    expect(result.heard.map((push) => push.openOnCard)).toEqual([true, false]);
+  });
+
+  it('names a refusal of the shell and still puts openOnCard back', async () => {
+    const bridge = fakeBridge({ failOnSet: 2 });
+    const result = await probe(bridge);
+    expect(result.error).toBe('the shell refused');
+    expect(bridge.document().openOnCard).toBe(true);
+    expect(result.restored).toBe(true);
+  });
+
+  it('is part of the page script, calls only the settings subscription and calls, and never opens the log folder', () => {
+    expect(PAGE_SCRIPT).toContain(SETTINGS_PUSH_PROBE);
+    expect(PAGE_SCRIPT).toContain('facts.settingsPush');
+    expect(SETTINGS_PUSH_PROBE).toContain('onSettingsChanged');
+    expect(PAGE_SCRIPT).not.toContain('openLogFolder');
   });
 });
