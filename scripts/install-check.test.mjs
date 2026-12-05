@@ -4,13 +4,15 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
   APPROVED_KEY,
+  STATE_FILE,
+  writeAtomic,
   BOUNDS,
   CLEAN_MINUTES,
   CLEAN_WORST_SECONDS,
@@ -1507,5 +1509,104 @@ describe('what a failure prints', () => {
     assert.equal(await runInstallCheck(deps), 1);
     assert.ok(!world.calls.includes('dump windows'));
     assert.ok(joined(world).includes('drive dump: window\t5\t#32770'));
+  });
+});
+
+// ── fix round 2: the state file written whole, an unreadable one, the long form of TEMP ───────────────────────────────────────────────────────────────────────────────────────
+
+describe('the state file', () => {
+  const realState = async (body) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'install-check-state-'));
+    try {
+      await body(root, realDeps({ env: {}, installer: INSTALLER, workDir: WORK, expected: EXPECTED, root }).state);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  };
+
+  it('is written to a temp file in its own folder and then renamed over it, so a kill mid-write cannot leave half of it', async () => {
+    const calls = [];
+    await writeAtomic(String.raw`C:\ws\.aim-install-check.json`, '{"a":1}\n', {
+      writeFile: async (file, text) => calls.push(['write', file, text]),
+      rename: async (from, to) => calls.push(['rename', from, to]),
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0][0], 'write');
+    assert.notEqual(calls[0][1], String.raw`C:\ws\.aim-install-check.json`);
+    assert.ok(calls[0][1].startsWith(String.raw`C:\ws\.aim-install-check.json.`) && calls[0][1].endsWith('.tmp'), calls[0][1]);
+    assert.deepEqual(calls[1], ['rename', calls[0][1], String.raw`C:\ws\.aim-install-check.json`]);
+  });
+
+  it('reads back what was written, leaves no temp file, and is not disturbed by a half-written temp file left by a kill', async () => {
+    await realState(async (root, state) => {
+      await writeFile(path.join(root, `${STATE_FILE}.999.tmp`), '{"installer":"C:\\x');
+      await state.write({ installer: INSTALLER, dataBefore: ['a'] });
+      await state.write({ installer: INSTALLER, dataBefore: null });
+      assert.deepEqual(await state.read(), { installer: INSTALLER, dataBefore: null });
+      assert.deepEqual((await readdir(root)).filter((name) => !name.endsWith('.999.tmp')), [STATE_FILE]);
+      await state.clear();
+      assert.equal(await state.read(), undefined);
+    });
+  });
+
+  it('is read as unreadable, not as nothing, when it is there and cannot be parsed or is not the shape the check writes', async () => {
+    await realState(async (root, state) => {
+      assert.equal(await state.read(), undefined, 'no file: nothing');
+      for (const bad of ['{"installer":"C:\\x', '', 'null', '[]', '{}', '{"installer":1,"dataBefore":null}', '{"installer":"x","dataBefore":"no"}']) {
+        await writeFile(path.join(root, STATE_FILE), bad);
+        assert.deepEqual(await state.read(), { unreadable: true }, JSON.stringify(bad));
+      }
+    });
+  });
+
+  it('is cleaned up by the known paths and names when --clean finds it unreadable: the install, the entry, AIM, the installer by its file name, the whole data folder, and says so', async () => {
+    const { world, deps } = leftBehindWorld({}, ['mine.txt']);
+    world.stateData = { unreadable: true };
+    world.processes.push({ pid: 800, name: 'AIM-1.19.18-win-x64-setup.exe', path: String.raw`C:\somewhere\AIM-1.19.18-win-x64-setup.exe` }, { pid: 801, name: 'other-setup.exe', path: String.raw`C:\somewhere\other-setup.exe` });
+    assert.equal(await runClean(deps), 0, joined(world));
+    assert.match(joined(world), /clean: the state file is there but cannot be read: .*cleans up by the known paths and names/);
+    assert.ok(!world.files.has(lower(PROGRAM)) && !world.files.has(lower(DATA)), 'the install and the whole data folder are gone');
+    assert.deepEqual([world.uninstall, world.run, world.approved], [[], undefined, undefined]);
+    assert.ok(world.calls.includes('end 800') && !world.calls.includes('end 801'), 'the installer is found by its file name, nothing else');
+    assert.ok(!world.calls.includes('close windows'), 'no installer path is known to close windows by');
+    assert.equal(world.stateData, undefined, 'the unreadable file is removed once the PC is clean');
+  });
+
+  it('keeps an unreadable state file when the clean-up could not finish', async () => {
+    const { world, deps } = leftBehindWorld();
+    world.stateData = { unreadable: true };
+    const remove = deps.fs.remove;
+    deps.fs.remove = async (p) => {
+      if (lower(p) === lower(DATA)) throw new Error('EBUSY');
+      return remove(p);
+    };
+    assert.equal(await runClean(deps), 1);
+    assert.deepEqual(world.stateData, { unreadable: true });
+  });
+});
+
+describe('the temp folder in its long form', () => {
+  const SHORT = String.raw`C:\Users\JENKIN~1\AppData\Local\Temp`;
+
+  it('is worked out once by realDeps, from the short form the environment may hold', () => {
+    const asked = [];
+    const deps = realDeps({ env: { TEMP: SHORT }, installer: INSTALLER, workDir: WORK, expected: EXPECTED, realpath: (folder) => (asked.push(folder), TEMP_DIR) });
+    assert.equal(deps.tempFolder, TEMP_DIR);
+    assert.deepEqual(asked, [SHORT]);
+    assert.equal(realDeps({ env: { TMP: SHORT }, installer: INSTALLER, workDir: WORK, expected: EXPECTED, realpath: () => TEMP_DIR }).tempFolder, TEMP_DIR, 'TMP when there is no TEMP');
+  });
+
+  it('is the folder as the environment says it when it cannot be resolved, and none without a folder', () => {
+    const broken = realDeps({ env: { TEMP: SHORT }, installer: INSTALLER, workDir: WORK, expected: EXPECTED, realpath: () => { throw new Error('ENOENT'); } });
+    assert.equal(broken.tempFolder, SHORT);
+    assert.equal(realDeps({ env: {}, installer: INSTALLER, workDir: WORK, expected: EXPECTED }).tempFolder, undefined);
+  });
+
+  it('is what the clean-up matches the uninstaller\'s copy against (the process list gives the long form)', async () => {
+    const { world, deps } = makeWorld({ uninstallDoesNothing: true, leavesCopy: true });
+    deps.env = { ...deps.env, TEMP: SHORT };
+    deps.tempFolder = TEMP_DIR;
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.ok(world.calls.includes('end 700'), 'the copy at the long path is ended although TEMP says JENKIN~1');
   });
 });
