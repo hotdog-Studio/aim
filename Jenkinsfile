@@ -440,8 +440,8 @@ node {
                             }
                             stage('Windows app: install check') {
                                 // The installer just made is run on this desktop, its pages driven with AutoHotkey, what it did judged and everything removed again (scripts/install-check.mjs; a red check fails the build, so a release never carries an installer the check refused).
-                                // 90: the worst case of the script's own waits, from its one table of bounds (BOUNDS and PHASE_SECONDS in scripts/install-check.mjs): the removal of what an earlier check left 9 minutes, the /allusers refusal 5, a new install 28.6
-                                // (its 15 minute wait for the files, AIM's first start 3, its quit 2.5), the upgrade 27.9 (a 20 minute wait: the old version's uninstaller runs first), the uninstall 7 and a clean-up that has to quit AIM and uninstall 11: 88.5 minutes,
+                                // 90: the worst case of the script's own waits, from its one table of bounds (BOUNDS and PHASE_SECONDS in scripts/install-check.mjs): the removal of what an earlier check left 9 minutes, the /allusers refusal 5, a new install 28.4
+                                // (its 15 minute wait for the files, AIM's first start 3, its quit 2.5), the upgrade 27.8 (a 20 minute wait: the old version's uninstaller runs first), the uninstall 7 and a clean-up that has to quit AIM and uninstall 11: 88.2 minutes,
                                 // and a minute over, rounded up. The stage must outlast them, or its expiry would end the clean-up too (and then the first stage of the finally, install check clean, does it). The waits are estimates for two cores with a virus scanner reading
                                 // each of 11,000 files; the first platform build that runs this measures them. AIM_INSTALL_CHECK=lane is the opt-in the script requires beside the JENKINS_URL and NODE_NAME Jenkins sets: it uninstalls AIM and removes its data
                                 stageTimeout('Windows app: install check', 90) {

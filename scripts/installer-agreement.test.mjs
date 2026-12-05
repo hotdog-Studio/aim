@@ -120,15 +120,16 @@ describe('the install check and the installer\'s words', () => {
 
   it('drive the same two boxes by the same words in the AutoHotkey script', () => {
     assert.ok(drive.includes(`["${RUN_BOX}", "${SIGN_IN_BOX}"]`), 'the script lists the boxes it reads');
-    assert.ok(drive.includes(`SetBox(finish, "${RUN_BOX}"`));
-    assert.ok(drive.includes(`SetBox(finish, "${SIGN_IN_BOX}"`));
-    assert.ok(drive.includes(`WaitCtl(finish, "Button", "${RUN_BOX}"`));
+    assert.ok(drive.includes(`SetBox(win, "${RUN_BOX}"`));
+    assert.ok(drive.includes(`SetBox(win, "${SIGN_IN_BOX}"`));
+    assert.ok(drive.includes(`text = "${RUN_BOX}"`) && drive.includes(`text = "${SIGN_IN_BOX}"`), 'the script tells the Finish page by those two boxes');
+    assert.ok(drive.includes(`ControlGetText(h) = "${COMPONENTS_HEADING}"`), 'and the components page by its heading');
   });
 
   it('expect the lines the generator makes: four required ones, then the optional ones, nine in all, which is the tree the script reads', () => {
     assert.deepEqual(components.required.map((line) => line.label), ['AIM', 'Node.js', 'ExifTool', 'Visual C++ Runtime']);
     assert.equal(components.required.length + components.optional.length, 9);
-    assert.match(drive, /tree of nine lines/);
+    assert.match(drive, /nine lines in the tree/);
   });
 
   it('refuse /allusers where the installer does: the argument the check passes is the one installer.nsh refuses, and it quits with a non-zero level', () => {

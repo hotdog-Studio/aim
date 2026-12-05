@@ -1,16 +1,22 @@
 ; scripts/install-check.ahk - the Windows lane's install check, the part that needs a desktop (AutoHotkey v2.0.19 on the build agent the-windows-agent; scripts/install-check.mjs starts it).
-; It runs AIM's installer, finds its pages by their words, reads what they show, changes the two things a person would change, presses the buttons and writes what it read to a result
-; file, one line a fact (kind, then tab-separated fields; scripts/install-check.mjs reads and judges them, scripts/install-check.test.mjs pins the kinds). It judges nothing itself.
+; It runs AIM's installer, finds its window by the installer's process, tells each page by the controls it holds, reads what they show, changes the two things a person would change, presses the
+; buttons and writes what it read to a result file, one line a fact (kind, then tab-separated fields; scripts/install-check.mjs reads and judges them, scripts/install-check.test.mjs pins
+; the kinds). It judges nothing itself.
 ;
 ;   mode=drive (the default)  installer=<setup exe> exe=<its file name> result=<file> pageWait=<s> installWait=<s> [untick=<line>|tick=<line>] run=on|off signin=on|off
 ;   mode=close                exe=<its file name> result=<file>      closes every window of that program (the check's clean-up)
 ;   mode=dump                 exe=<names, comma separated> result=<file>   writes every window of those programs with every control's text and state (for a failure that is not the drive's own)
 ;
-; The installer's pages (apps/desktop/build/installer.nsh): the main window's title is `AIM Setup: <page>`; the components page ("Installation Options") has a tree of nine lines (class
-; SysTreeView32) and a description box; the Finish page ("Completed") has two boxes, "Run AIM" and "Start when I sign in". The next button is the dialog item 1, Cancel 2, Back 3.
-; An NSIS installer is a 32 bit program, so a tree line's text and state are read through its own process's memory (a tree view's messages carry pointers), laid out as its bitness says.
-; A state image of the tree: 1 unticked, 2 ticked, 3 partly, 4 unticked and greyed, 5 ticked and greyed (the check-box bitmap has these five).
-; It shows nothing of its own (no dialog, no tray icon), never ends a program and never sends keys to the desktop: only to the installer's tree, as a last way to flip a box.
+; The installer's pages (apps/desktop/build/installer.nsh). The window's title is the same on every page ("AIM Setup "; build 49 showed it), so a page is told by its controls, never by its title:
+;   components  a SysTreeView32 and the static text "Choose what AIM installs" (nine lines in the tree, a description box)
+;   progress    an msctls_progress32 (NSIS's bar), waited through
+;   finish      the two boxes, the buttons "Run AIM" and "Start when I sign in" (MUI's heading "Completing AIM Setup" is read and judged by the driver, never relied on here)
+; The next button is the dialog item 1, Cancel 2, Back 3. The window is the installer's own top-level dialog (by the pid Run gave, else by the program's name).
+; A step that is not needed to go on safely and fails (the tree reads no lines, a line cannot be unticked, a box cannot be set) writes a `problem` line and the drive goes on with what the
+; installer offers; a step that cannot go on (no window, the Finish page never comes) throws, with the windows dumped, and the driver cleans up.
+; An NSIS installer is a 32 bit program, so a tree line's text is read through its own process's memory (a tree view's text message carries a pointer), laid out as its bitness says; its
+; state is read by a message that carries none. A state image of the tree: 1 unticked, 2 ticked, 3 partly, 4 unticked and greyed, 5 ticked and greyed (the check-box bitmap has these five).
+; It shows nothing of its own (no dialog, no tray icon), never ends a program and never sends keys to the desktop: only to the installer's tree, to flip a box.
 ; Errors: the command line's /ErrorStdOut=UTF-8 (the driver always gives it) writes a LOAD-TIME error to the standard error, not into a dialog. A run-time error is kept off the desktop by the script itself:
 ; a try around the whole run writes it to the result file, and OnError(Uncaught) writes any other and ends the program (a run-time error, OnError and ExitApp: no dialog).
 #Requires AutoHotkey v2.0
@@ -43,6 +49,20 @@ Flat(text) {
     return StrReplace(text, "`t", " ")
 }
 
+; a step that failed and is not needed to go on: a `problem` line for the driver to list at the end, and the installer's windows dumped (once, while they are open)
+Fail(label, err) {
+    Out("problem`t" label " (" Flat(err.Message) ")")
+    DumpOnce()
+}
+
+DumpOnce() {
+    global Dumped
+    if (Dumped)
+        return
+    Dumped := true
+    Dump()
+}
+
 ; ---- the two modes ------------------------------------------------------------------------------------------------------------------
 
 CloseWindows() {
@@ -64,76 +84,196 @@ Drive() {
     Run('"' Opts["installer"] '"', , , &pid)
     Out("started`t" pid)
 
-    main := WaitPage("Installation Options", Number(Opts["pageWait"]))
-    Out("page`tcomponents`t" Flat(WinGetTitle("ahk_id " main)))
-    tree := WaitCtl(main, "SysTreeView32", "", 10)
-    Statics("components", main)
-    Buttons("components", main)
-    store := Remote(tree, 4096)
+    win := 0
     try {
-        items := store.Items(tree)
-        for i, item in items
-            Out("tree`tbefore`t" (i - 1) "`t" item.image "`t" Flat(item.text))
-        Descriptions(main, tree, items)
-        name := Opts.Get("untick", "")
-        wantTicked := false
-        if (name = "") {
-            name := Opts.Get("tick", "")
-            wantTicked := true
+        win := WaitForPage(pid, "components", Number(Opts["pageWait"]))
+        Out("page`tcomponents`t" Flat(WinGetTitle("ahk_id " win)))
+        try {
+            ComponentsPage(win)
+        } catch Error as err1 {
+            Fail("the components page", err1)
         }
-        if (name != "")
-            SetTreeBox(tree, items[IndexOf(items, name)], wantTicked)
-        for i, item in store.Items(tree)
-            Out("tree`tafter`t" (i - 1) "`t" item.image "`t" Flat(item.text))
-    } finally {
-        store.Free()
+    } catch Error as err2 {
+        ; the page was not recognised: what the installer offers is still pressed (it is the installer this check started), after its window is dumped
+        Fail("the components page was not recognised", err2)
+        win := MainWindow(pid)
+        if (!win)
+            throw err2
     }
-    Press(main, 1, "components")
+    Press(win, 1, "components")
 
-    finish := WaitPage("Completed", Number(Opts["installWait"]))
+    finish := 0
+    try {
+        finish := WaitForPage(pid, "finish", Number(Opts["installWait"]))
+    } catch Error as err3 {
+        Fail("the Finish page was not reached", err3)
+        throw err3
+    }
     Out("page`tfinish`t" Flat(WinGetTitle("ahk_id " finish)))
-    WaitCtl(finish, "Button", "Run AIM", 10)
-    Statics("finish", finish)
-    Buttons("finish", finish)
-    Boxes("before", finish)
-    SetBox(finish, "Run AIM", Opts.Get("run", "on") = "on")
-    SetBox(finish, "Start when I sign in", Opts.Get("signin", "off") = "on")
-    Boxes("after", finish)
+    try {
+        FinishPage(finish)
+    } catch Error as err4 {
+        Fail("the Finish page", err4)
+    }
+    started := A_TickCount
     Press(finish, 1, "finish")
 
-    started := A_TickCount
-    if (!WinWaitClose("ahk_id " finish, , 90))
-        throw Error("the installer window did not close within 90 seconds of Finish")
-    Out("closed`t" Round((A_TickCount - started) / 1000, 1))
+    if (WinWaitClose("ahk_id " finish, , 90))
+        Out("closed`t" Round((A_TickCount - started) / 1000, 1))
+    else
+        Out("problem`tthe installer window did not close within 90 seconds of Finish")
+}
+
+; the components page: its texts and buttons, the tree's raw facts and lines, each line's description, the one line unticked or ticked, the tree again
+ComponentsPage(win) {
+    Out("note`tthe components page is recognised by its SysTreeView32 and the heading text 'Choose what AIM installs'")
+    Statics("components", win)
+    Buttons("components", win)
+    tree := FindCtl(win, "SysTreeView32", "")
+    WaitLines(tree, 10)
+    store := 0
+    try {
+        store := Remote(tree, 4096)
+    } catch Error as err5 {
+        Fail("the installer's memory could not be used to read the tree's text", err5)
+    }
+    try {
+        items := ReadTree(tree, store, "before")
+        if (items.Length = 0) {
+            Fail("the components tree reads no line", Error("TVM_GETITEMSTATE and TVM_GETNEXTITEM found no item"))
+        } else {
+            try {
+                Descriptions(win, tree, items)
+            } catch Error as err6 {
+                Fail("the description box", err6)
+            }
+            name := Opts.Get("untick", "")
+            wantTicked := false
+            if (name = "") {
+                name := Opts.Get("tick", "")
+                wantTicked := true
+            }
+            if (name != "") {
+                try {
+                    SetTreeBox(tree, items[IndexOf(items, name)], wantTicked)
+                } catch Error as err7 {
+                    Fail("the box of the line '" name "'", err7)
+                }
+            }
+        }
+        ReadTree(tree, store, "after")
+    } finally {
+        if (store)
+            store.Free()
+    }
+}
+
+; the Finish page: its texts and buttons, the two boxes as they open, each set as the plan says, and as they are left
+FinishPage(win) {
+    Out("note`tthe Finish page is recognised by the buttons 'Run AIM' and 'Start when I sign in'")
+    Statics("finish", win)
+    Buttons("finish", win)
+    Boxes("before", win)
+    try {
+        SetBox(win, "Run AIM", Opts.Get("run", "on") = "on")
+    } catch Error as err8 {
+        Fail("the box 'Run AIM'", err8)
+    }
+    try {
+        SetBox(win, "Start when I sign in", Opts.Get("signin", "off") = "on")
+    } catch Error as err9 {
+        Fail("the box 'Start when I sign in'", err9)
+    }
+    Boxes("after", win)
 }
 
 ; ---- windows and controls -----------------------------------------------------------------------------------------------------
 
-; the installer's main window whose title holds `part`, waited for up to `secs` seconds
-WaitPage(part, secs) {
-    deadline := A_TickCount + secs * 1000
-    while (A_TickCount < deadline) {
-        for hwnd in WinGetList("ahk_exe " ExeName " ahk_class #32770") {
-            if (InStr(WinGetTitle("ahk_id " hwnd), part))
-                return hwnd
+; The installer's window and the page it shows. The window is a visible top-level dialog of the installer's process (the pid Run gave; else any of the program's name); with several, the
+; one that shows a page we know is the window. A page is told by its controls: the title is the same on every page.
+PageOf(win) {
+    hasTree := false
+    hasBar := false
+    hasHeading := false
+    hasRun := false
+    hasSign := false
+    try {
+        for h in WinGetControlsHwnd("ahk_id " win) {
+            cls := WinGetClass("ahk_id " h)
+            if (cls = "SysTreeView32") {
+                hasTree := true
+            } else if (cls = "msctls_progress32") {
+                hasBar := true
+            } else if (cls = "Static") {
+                if (ControlGetText(h) = "Choose what AIM installs")
+                    hasHeading := true
+            } else if (cls = "Button") {
+                text := ControlGetText(h)
+                if (text = "Run AIM")
+                    hasRun := true
+                else if (text = "Start when I sign in")
+                    hasSign := true
+            }
         }
-        Sleep(250)
+    } catch {
+        return ""
     }
-    throw Error("no installer window with '" part "' in its title within " secs " seconds")
+    if (hasRun && hasSign)
+        return "finish"
+    if (hasTree && hasHeading)
+        return "components"
+    if (hasBar)
+        return "progress"
+    return ""
 }
 
-; the page's own control, waited for up to `secs` seconds after the page's title matched (the installer sets the caption of a page before its controls exist)
-WaitCtl(win, cls, text, secs) {
+MainWindow(pid) {
+    found := 0
+    for hwnd in WinGetList("ahk_pid " pid " ahk_class #32770") {
+        if (PageOf(hwnd) != "")
+            return hwnd
+        if (!found)
+            found := hwnd
+    }
+    if (found)
+        return found
+    for hwnd in WinGetList("ahk_exe " ExeName " ahk_class #32770") {
+        if (PageOf(hwnd) != "")
+            return hwnd
+        if (!found)
+            found := hwnd
+    }
+    return found
+}
+
+; The installer's window showing the page `want` ("components" or "finish"), waited for up to `secs` seconds; the progress page is waited through (and written once). On a timeout it throws
+; and says what the window showed last.
+WaitForPage(pid, want, secs) {
     deadline := A_TickCount + secs * 1000
+    last := "no window of the installer"
+    sawBar := false
     while (true) {
-        h := FindCtl(win, cls, text)
-        if (h)
-            return h
+        try {
+            win := MainWindow(pid)
+            if (win) {
+                kind := PageOf(win)
+                if (kind = want)
+                    return win
+                if (kind = "progress" && !sawBar) {
+                    sawBar := true
+                    Out("page`tprogress`t" Flat(WinGetTitle("ahk_id " win)))
+                    Out("note`tthe progress page is recognised by its msctls_progress32")
+                }
+                last := (kind = "") ? "a window of no page this script knows" : "the " kind " page"
+            }
+        } catch {
+            last := "a window that went away while it was read"
+        }
         if (A_TickCount >= deadline)
             break
         Sleep(250)
     }
-    throw Error("no control of class '" cls "'" (text = "" ? "" : " with the text '" text "'") " appeared on the page within " secs " seconds")
+    throw Error("the installer's " want " page did not appear within " secs " seconds (the window showed: " last ")")
 }
 
 ; the first control of the window with this class and (when text is not empty) exactly this text
@@ -301,6 +441,46 @@ IndexOf(items, name) {
     throw Error("the page has no line '" name "'")
 }
 
+; the tree's item count (TVM_GETCOUNT) waited for to be above 0, up to `secs` seconds: the lines may be added a moment after the page is up
+WaitLines(tree, secs) {
+    deadline := A_TickCount + secs * 1000
+    while (SendMessage(0x1105, 0, 0, tree) < 1) {
+        if (A_TickCount >= deadline)
+            return
+        Sleep(250)
+    }
+}
+
+; Every line of the tree, top level, in order: `{h, image, text}`. With `phase` "before" the raw facts are written first, so a tree that reads nothing says why: TVM_GETCOUNT, and for each line its
+; handle, its state number, whether the installer's memory could be written and read (and the last error) and its text. Without a usable `store` the text is empty and the facts say so.
+ReadTree(tree, store, phase) {
+    count := SendMessage(0x1105, 0, 0, tree)
+    if (phase = "before")
+        Out("treeinfo`tcount`t" count)
+    items := []
+    h := SendMessage(0x110A, 0, 0, tree)
+    while (h && items.Length < 200) {
+        text := ""
+        ok := "no memory"
+        err := 0
+        if (store) {
+            line := store.Item(tree, h)
+            text := line.text
+            ok := line.ok ? "read" : "NOT read"
+            err := line.err
+        }
+        state := TreeState(tree, h)
+        items.Push({h: h, image: state, text: text})
+        if (phase = "before")
+            Out("treeinfo`titem`t" (items.Length - 1) "`t" Format("0x{:X}", h) "`tstate " state "`t" ok "`tlast error " err "`t" Flat(text))
+        Out("tree`t" phase "`t" (items.Length - 1) "`t" state "`t" Flat(text))
+        h := SendMessage(0x110A, 1, h, tree)
+    }
+    if (phase = "before" && items.Length != count)
+        Out("treeinfo`tmismatch`tTVM_GETCOUNT says " count " and " items.Length " were found by TVM_GETNEXTITEM")
+    return items
+}
+
 ; The state image of a line (1 unticked, 2 ticked, 4 and 5 greyed): TVM_GETITEMSTATE answers the state in its return value, so no memory of the installer's is used.
 TreeState(tree, h) {
     return (SendMessage(0x1127, h, 0xF000, tree) >> 12) & 0xF
@@ -346,19 +526,22 @@ SetTreeBox(tree, item, wantTicked) {
 }
 
 ; A buffer in the installer's process, for the one message of a tree view that carries a pointer (TVM_GETITEMW, to read a line's text). Layout of a TVITEMW: 32 bit program 40 bytes
-; (mask 0, item 4, text pointer 16, text size 20), 64 bit program 56 bytes (item 8, text pointer 24, text size 32). The text goes at +64.
+; (mask 0, item 4, text pointer 16, text size 20), 64 bit program 56 bytes (item 8, text pointer 24, text size 32). The text goes at +64. What it finds out is written (`treeinfo`).
 class Remote {
     __New(hwnd, size) {
         pid := WinGetPID("ahk_id " hwnd)
         ; PROCESS_VM_OPERATION | VM_READ | VM_WRITE | QUERY_INFORMATION
         this.proc := DllCall("OpenProcess", "UInt", 0x0438, "Int", 0, "UInt", pid, "Ptr")
+        Out("treeinfo`topen`tOpenProcess(pid " pid ") gave " Format("0x{:X}", this.proc) ", last error " A_LastError)
         if (!this.proc)
             throw Error("the installer's process could not be opened (" A_LastError ")")
         wow := 0
         DllCall("IsWow64Process", "Ptr", this.proc, "Int*", &wow)
         this.wow := wow
+        Out("treeinfo`tbitness`tthe installer is a " (wow ? "32" : "64") " bit program")
         ; MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE
         this.addr := DllCall("VirtualAllocEx", "Ptr", this.proc, "Ptr", 0, "UPtr", size, "UInt", 0x3000, "UInt", 4, "Ptr")
+        Out("treeinfo`talloc`tVirtualAllocEx gave " Format("0x{:X}", this.addr) ", last error " A_LastError)
         if (!this.addr) {
             DllCall("CloseHandle", "Ptr", this.proc)
             throw Error("no memory could be taken in the installer's process (" A_LastError ")")
@@ -370,15 +553,16 @@ class Remote {
         DllCall("CloseHandle", "Ptr", this.proc)
     }
 
+    ; the call's own answer (nonzero when it worked)
     Write(buf, offset := 0) {
-        DllCall("WriteProcessMemory", "Ptr", this.proc, "Ptr", this.addr + offset, "Ptr", buf, "UPtr", buf.Size, "Ptr", 0)
+        return DllCall("WriteProcessMemory", "Ptr", this.proc, "Ptr", this.addr + offset, "Ptr", buf, "UPtr", buf.Size, "Ptr", 0)
     }
 
     Read(buf, offset := 0) {
-        DllCall("ReadProcessMemory", "Ptr", this.proc, "Ptr", this.addr + offset, "Ptr", buf, "UPtr", buf.Size, "Ptr", 0)
+        return DllCall("ReadProcessMemory", "Ptr", this.proc, "Ptr", this.addr + offset, "Ptr", buf, "UPtr", buf.Size, "Ptr", 0)
     }
 
-    ; the line's text (read through the installer's memory) and its state image (by message)
+    ; the line's text (read through the installer's memory), whether the write and the read worked (`ok`) and the last error of the first that did not
     Item(tree, h) {
         pw := this.wow ? 4 : 8
         ptr := this.wow ? "UInt" : "Ptr"
@@ -387,24 +571,15 @@ class Remote {
         NumPut(ptr, h, buf, pw)
         NumPut(ptr, this.addr + 64, buf, pw + pw + 8)
         NumPut("Int", 512, buf, pw + pw + 8 + pw)
-        this.Write(buf)
+        wrote := this.Write(buf)
+        err := wrote ? 0 : A_LastError
         SendMessage(0x113E, 0, this.addr, tree)
         text := Buffer(1024, 0)
-        this.Read(text, 64)
-        return {h: h, image: TreeState(tree, h), text: StrGet(text, "UTF-16")}
+        did := this.Read(text, 64)
+        if (!did && !err)
+            err := A_LastError
+        return {h: h, text: StrGet(text, "UTF-16"), ok: (wrote && did), err: err}
     }
-
-    ; every line of the tree, top level, in order
-    Items(tree) {
-        found := []
-        h := SendMessage(0x110A, 0, 0, tree)
-        while (h && found.Length < 200) {
-            found.Push(this.Item(tree, h))
-            h := SendMessage(0x110A, 1, h, tree)
-        }
-        return found
-    }
-
 }
 
 ; ---- what an error leaves to read -----------------------------------------------------------------------------------------------------
@@ -437,6 +612,7 @@ for arg in A_Args {
 }
 ResultFile := Opts.Get("result", "")
 ExeName := Opts.Get("exe", "")
+Dumped := false
 
 OnError(Uncaught)
 
@@ -450,7 +626,7 @@ try {
         Drive()
 } catch Error as e {
     Out("error`t" Flat(e.Message " (" e.What ")"))
-    Dump()
+    DumpOnce()
     ExitApp(1)
 }
 ExitApp(0)

@@ -79,7 +79,7 @@ describe('the install check script keeps its functions and classes out of its va
   });
 
   it('defines the functions and the class it calls', () => {
-    for (const name of ['drive', 'remote', 'waitpage', 'settreebox', 'closewindows']) assert.ok(defined.has(name), `${name} is not defined at the left margin`);
+    for (const name of ['drive', 'remote', 'waitforpage', 'pageof', 'settreebox', 'closewindows']) assert.ok(defined.has(name), `${name} is not defined at the left margin`);
   });
 
   it('assigns no variable under the name of a function or a class, in any letter case', () => {

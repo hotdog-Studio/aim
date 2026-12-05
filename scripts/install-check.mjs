@@ -202,22 +202,25 @@ public static class AimElevation {
   [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
   [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int kind, out int info, int length, out int returned);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  public static string Why = "";
   public static int Of(int pid) {
     IntPtr process = OpenProcess(0x1000, false, (uint)pid);
-    if (process == IntPtr.Zero) return -1;
+    if (process == IntPtr.Zero) { Why = "OpenProcess failed, error " + Marshal.GetLastWin32Error(); return -1; }
     try {
       IntPtr token;
-      if (!OpenProcessToken(process, 0x8, out token)) return -1;
+      if (!OpenProcessToken(process, 0x8, out token)) { Why = "OpenProcessToken failed, error " + Marshal.GetLastWin32Error(); return -1; }
       try {
         int elevated; int returned;
-        if (!GetTokenInformation(token, 20, out elevated, 4, out returned)) return -1;
+        if (!GetTokenInformation(token, 20, out elevated, 4, out returned)) { Why = "GetTokenInformation failed, error " + Marshal.GetLastWin32Error(); return -1; }
         return elevated != 0 ? 1 : 0;
       } finally { CloseHandle(token); }
     } finally { CloseHandle(process); }
   }
 }
 '@
-[AimElevation]::Of(${pid})
+$answer = [AimElevation]::Of(${pid})
+$answer
+if ($answer -lt 0) { [AimElevation]::Why }
 `;
 }
 
@@ -351,7 +354,7 @@ export function estimatedSizeProblems(value, bytes) {
 // ── the drive: scripts/install-check.ahk clicks through the installer's pages and writes what it read; this is the plan it is given and the judging of its result ──────────────────────
 
 /** The kinds of line the drive script writes (scripts/install-check.test.mjs compares this list with the script's own `Out` calls). */
-export const DRIVE_LINE_KINDS = ['started', 'page', 'static', 'button', 'tree', 'desc', 'how', 'pressed', 'box', 'closed', 'close', 'error', 'dump'];
+export const DRIVE_LINE_KINDS = ['started', 'page', 'static', 'button', 'tree', 'desc', 'how', 'pressed', 'box', 'closed', 'close', 'error', 'dump', 'problem', 'treeinfo', 'note'];
 
 /**
  * The two driven runs of the installer. `treeBefore`: the optional lines that are unticked when the components page opens; `tree`: the line the drive changes and to what; `treeAfter`: the unticked
@@ -389,11 +392,11 @@ function listIn(table, key) {
 const restOf = (fields, count) => fields.slice(count).join('\t');
 
 /**
- * What the drive script wrote (`text` is its result file): `{ pid, pages, statics, buttons, tree: { before, after }, descriptions, boxes: { before, after }, how, pressed, closed, error, dump }`.
+ * What the drive script wrote (`text` is its result file): `{ pid, pages, statics, buttons, tree: { before, after }, descriptions, boxes: { before, after }, how, pressed, closed, error, dump, problems, treeInfo, notes }`; `problems` are the steps the script recorded as failed and went on from, `treeInfo` the tree's raw facts.
  * A line is a kind and tab-separated fields; the last field of a line that ends in a text takes the rest of the line. Lines of a kind it does not know are ignored.
  */
 export function parseDriveResult(text) {
-  const result = { pid: undefined, pages: [], statics: { components: [], finish: [] }, buttons: [], tree: { before: [], after: [] }, descriptions: [], boxes: { before: [], after: [] }, how: [], pressed: [], closed: undefined, error: undefined, dump: [] };
+  const result = { pid: undefined, pages: [], statics: { components: [], finish: [] }, buttons: [], tree: { before: [], after: [] }, descriptions: [], boxes: { before: [], after: [] }, how: [], pressed: [], closed: undefined, error: undefined, dump: [], problems: [], treeInfo: [], notes: [] };
   for (const line of String(text ?? '').split('\n')) {
     const fields = line.replace(/\r$/, '').split('\t');
     switch (fields[0]) {
@@ -433,6 +436,15 @@ export function parseDriveResult(text) {
       case 'dump':
         result.dump.push(restOf(fields, 1));
         break;
+      case 'problem':
+        result.problems.push(restOf(fields, 1));
+        break;
+      case 'treeinfo':
+        result.treeInfo.push(restOf(fields, 1));
+        break;
+      case 'note':
+        result.notes.push(restOf(fields, 1));
+        break;
       default:
         break;
     }
@@ -448,10 +460,12 @@ const prefixed = (prefix, problems) => problems.map((problem) => `${prefix}${pro
  * left, every line's description (only that it shows some text), the Finish page's two boxes as they opened and as they were left, and that the installer window closed after Finish. A drive that stopped is only its error.
  */
 export function driveProblems(result, drive, expected) {
-  if (result.error !== undefined) return [`the drive script stopped: ${result.error}`];
+  const recorded = result.problems.map((problem) => `the drive script recorded: ${problem}`);
+  if (result.error !== undefined) return [...recorded, `the drive script stopped: ${result.error}`];
   const count = expected.required.length + expected.optional.length;
   const labelled = result.descriptions.map((line) => ({ ...line, label: result.tree.before[line.index]?.text ?? `line ${line.index + 1}` }));
   return [
+    ...recorded,
     ...staticsProblems('components', result.statics.components),
     ...prefixed('on the components page before the click: ', treeProblems(result.tree.before, expected, drive.treeBefore)),
     ...prefixed('on the components page: ', descriptionProblems(labelled, count)),
@@ -601,8 +615,8 @@ export const BOUNDS = Object.freeze({
   poll: 5,
 });
 
-/** The most one drive of the installer takes: the script waits for the first page, then for the tree, then for the install, then for the Finish page's own box and then for the window to close; plus slack. */
-export const driveSeconds = (installWait) => BOUNDS.pageWait + installWait + 2 * BOUNDS.controlWait + BOUNDS.closeWait + BOUNDS.driveSlack;
+/** The most one drive of the installer takes: the script waits for the components page (by its controls), then for the tree's lines to come, then for the install and the Finish page, then for the window to close; plus slack. */
+export const driveSeconds = (installWait) => BOUNDS.pageWait + installWait + BOUNDS.controlWait + BOUNDS.closeWait + BOUNDS.driveSlack;
 
 /** The removal of what is left of an install: AIM asked to quit, its uninstaller (one bound for the run and the wait for its work) and the reads. */
 const REMOVE_SECONDS = BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.reads;
@@ -643,7 +657,11 @@ const isInstallerName = (name) => {
 };
 const ALL_USERS_ARGS = ['/allusers', '/S'];
 
+/** What a step found wrong: it is recorded under its step's name and the check goes on (every problem is listed at the end). */
 class CheckFailure extends Error {}
+
+/** What the check cannot go on after safely (the installer cannot be driven, what an earlier check left cannot be removed): it stops, the clean-up runs, and every problem recorded so far is listed with it. */
+class Fatal extends CheckFailure {}
 
 /** The run's state: the paths, what it noted at the start (for the clean-up) and how to say a line. */
 export function makeContext(deps) {
@@ -660,18 +678,36 @@ export function makeContext(deps) {
     dataBefore: undefined,
     settingsBefore: undefined,
     lastDrive: undefined,
+    recorded: [],
+    dumped: false,
   };
 }
 
-/** Runs `body` as the step `name`: a failure inside it is reported under that name. */
-function inStep(ctx, name, body) {
-  ctx.step = name;
-  return body();
+/** Records `message` as a problem of `step` and says so; the first one, when no window dump was written yet, also dumps the installer's and AIM's windows (they are open now). */
+async function recordProblem(ctx, step, message, dump = true) {
+  ctx.recorded.push({ step, message });
+  ctx.say(`PROBLEM at step '${step}': ${message}`);
+  if (dump && !ctx.dumped) {
+    ctx.dumped = true;
+    await dumpWindows(ctx);
+  }
 }
 
-/** Throws the problems as one failure when there are any, or says `okLine`. */
-function judged(ctx, problems, okLine) {
-  if (problems.length > 0) throw new CheckFailure(problems.join('; '));
+/** Runs `body` as the step `name`: what it finds wrong (a CheckFailure) is recorded under that name and the check goes on; a Fatal, or any other error, stops it. */
+async function inStep(ctx, name, body) {
+  ctx.step = name;
+  try {
+    return await body();
+  } catch (error) {
+    if (!(error instanceof CheckFailure) || error instanceof Fatal) throw error;
+    await recordProblem(ctx, name, error.message);
+    return undefined;
+  }
+}
+
+/** Throws the problems as one failure when there are any (a Fatal when `Failure` says so), or says `okLine`. */
+function judged(ctx, problems, okLine, Failure = CheckFailure) {
+  if (problems.length > 0) throw new Failure(problems.join('; '));
   ctx.say(okLine);
 }
 
@@ -813,7 +849,7 @@ async function before(ctx) {
   ctx.settingsBefore = (await deps.fs.read(paths.settings))?.toString('utf8');
   await deps.state.write({ installer: deps.installer, dataBefore: ctx.dataBefore });
   const facts = await installFacts(ctx);
-  if (facts.machineEntries.length > 0) throw new CheckFailure(`an AIM uninstall entry is under HKLM (${facts.machineEntries.map((entry) => entry.key).join(', ')}): this user cannot remove it`);
+  if (facts.machineEntries.length > 0) throw new Fatal(`an AIM uninstall entry is under HKLM (${facts.machineEntries.map((entry) => entry.key).join(', ')}): this user cannot remove it`);
   const strays = await aimProcesses(ctx);
   const left = [...leftoversBefore(facts), ...strays.map((process) => `${process.name} pid ${process.pid} is running from the program folder`)];
   if (ctx.dataBefore !== null && left.length > 0) left.push(`the data folder (${paths.data}) is there`);
@@ -830,7 +866,7 @@ async function before(ctx) {
     await deps.state.write({ installer: deps.installer, dataBefore: null });
   }
   const after = await installFacts(ctx);
-  judged(ctx, [...problems, ...installedWords(after)], 'before: what an earlier check left is gone');
+  judged(ctx, [...problems, ...installedWords(after)], 'before: what an earlier check left is gone', Fatal);
 }
 
 /** Runs a program to its end under a watch of the process list (consent.exe, the installer's token); answers `{ run, facts }`. */
@@ -839,7 +875,9 @@ async function watched(ctx, task) {
   const watch = createWatch({ listProcesses: deps.processes.list, elevationOf: deps.processes.elevationOf, installerPath: deps.installer });
   const run = await watchWhile(task, { sample: watch.sample, sleep: deps.sleep, intervalMs: deps.sampleMs ?? BOUNDS.watchEvery * 1000 });
   await watch.sample();
-  return { run, facts: watch.facts() };
+  const facts = watch.facts();
+  for (const note of facts.notes ?? []) ctx.say(`watch: ${note}`);
+  return { run, facts };
 }
 
 /** What the sampler saw of the refused installer, in words: only what was observed (a run of under a second ends before the process list is read). */
@@ -854,7 +892,7 @@ async function refusal(ctx) {
   const { deps } = ctx;
   const { run, facts } = await watched(ctx, deps.run(deps.installer, ALL_USERS_ARGS, { timeoutMs: BOUNDS.refusal * 1000 }));
   const installed = installedWords(await installFacts(ctx));
-  judged(ctx, refusalProblems({ exitCode: run.exitCode, timedOut: run.timedOut, consentSeen: facts.consentSeen, elevation: facts.elevation, installed }), `refusal: /allusers /S exited ${run.exitCode}${refusalObserved(facts)}`);
+  judged(ctx, refusalProblems({ exitCode: run.exitCode, timedOut: run.timedOut, consentSeen: facts.consentSeen, elevation: facts.elevation, installed }), `refusal: /allusers /S exited ${run.exitCode}${refusalObserved(facts)}`, Fatal);
 }
 
 /** What the log calls a drive: `new install` or `upgrade`. */
@@ -864,6 +902,22 @@ const quitWords = (run) => (run.timedOut ? 'did not finish' : `exited ${run.exit
 const boxesWords = (boxes) => boxes.map((box) => `'${box.text}' ${tickedWord(box.checked)}`).join(', ');
 const wordsOf = (line) => `${line.text} [${stateWords(line.image)}]`;
 const tickedWord = (flag) => (flag ? 'ticked' : 'unticked');
+
+/** Says what the drive script saw: its window dump, its notes, the tree's raw facts, the components page's lines and descriptions, the tick, the Finish page's boxes. */
+function sayDrive(ctx, drive, result) {
+  const kind = labelOf(drive);
+  if (result.dump.length > 0) ctx.dumped = true;
+  for (const line of result.dump) ctx.say(`drive dump: ${line}`);
+  for (const note of result.notes) ctx.say(`${kind}: ${note}`);
+  for (const fact of result.treeInfo) ctx.say(`${kind}: tree fact: ${fact.replaceAll('\t', ', ')}`);
+  const labels = result.tree.before.map((line) => line.text);
+  ctx.say(`${kind}: the components page lists ${result.tree.before.length} lines: ${result.tree.before.map((line) => wordsOf(line)).join('; ')}`);
+  for (const line of descriptionLines(result.descriptions, labels)) ctx.say(`${kind}: ${line}`);
+  const how = result.how.map((entry) => `${entry.how} ${entry.detail}`).join(', ');
+  const by = how === '' ? '' : ` (by ${how})`;
+  ctx.say(`${kind}: ${tickedWord(drive.tree.ticked)} ${drive.tree.id}${by}; the lines now: ${result.tree.after.map((line) => wordsOf(line)).join('; ')}`);
+  ctx.say(`${kind}: the Finish page opened with ${boxesWords(result.boxes.before)} and was left with ${boxesWords(result.boxes.after)}`);
+}
 
 /** Runs the drive script for `drive` and reads its result; says what the pages showed and answers `{ result, facts }`. A drive that failed throws with the script's own words. */
 async function driveInstaller(ctx, drive) {
@@ -877,18 +931,19 @@ async function driveInstaller(ctx, drive) {
   const { run, facts } = await watched(ctx, deps.runAhk(args, { timeoutMs }));
   const result = parseDriveResult((await deps.fs.read(resultFile))?.toString('utf8'));
   ctx.lastDrive = result;
-  const labels = result.tree.before.map((line) => line.text);
-  ctx.say(`${kind}: the components page lists ${result.tree.before.length} lines: ${result.tree.before.map((line) => wordsOf(line)).join('; ')}`);
-  for (const line of descriptionLines(result.descriptions, labels)) ctx.say(`${kind}: ${line}`);
-  const how = result.how.map((entry) => `${entry.how} ${entry.detail}`).join(', ');
-  const by = how === '' ? '' : ` (by ${how})`;
-  ctx.say(`${kind}: ${tickedWord(drive.tree.ticked)} ${drive.tree.id}${by}; the lines now: ${result.tree.after.map((line) => wordsOf(line)).join('; ')}`);
-  ctx.say(`${kind}: the Finish page opened with ${boxesWords(result.boxes.before)} and was left with ${boxesWords(result.boxes.after)}`);
+  sayDrive(ctx, drive, result);
   const scriptSaid = result.error === undefined ? '' : ` (${result.error})`;
   const said = (run.output ?? '').trim() === '' ? '' : `; ${ahkWords(run)}`;
-  if (run.timedOut) throw new CheckFailure(`the drive script did not finish within ${timeoutMs / 60_000} minutes${scriptSaid}${said}`);
-  if (run.exitCode !== 0 && result.error === undefined) throw new CheckFailure(`the drive script exited ${run.exitCode} and wrote no error; ${ahkWords(run)}`);
-  judged(ctx, driveProblems(result, drive, deps.expected), `${kind}: the pages showed what they should and the installer window closed ${result.closed} s after Finish`);
+  // what the script found wrong and went on from is recorded first, whether or not the drive then stopped
+  // a drive that did not end well has no pages to judge: only what the script recorded is listed with its stop
+  const stopped = run.timedOut || run.exitCode !== 0 || result.error !== undefined;
+  const findings = stopped ? result.problems.map((problem) => `the drive script recorded: ${problem}`) : driveProblems(result, drive, deps.expected);
+  const stop = result.error === undefined ? undefined : `the drive script stopped: ${result.error}`;
+  for (const problem of findings) await recordProblem(ctx, `${kind}: the drive`, problem, false); // NOSONAR S9382: in order (the installer is gone: the script dumped its windows itself)
+  if (run.timedOut) throw new Fatal(`the drive script did not finish within ${timeoutMs / 60_000} minutes${scriptSaid}${said}`);
+  if (stop !== undefined) throw new Fatal(stop);
+  if (run.exitCode !== 0) throw new Fatal(`the drive script exited ${run.exitCode} and wrote no error; ${ahkWords(run)}`);
+  if (findings.length === 0) ctx.say(`${kind}: the pages showed what they should and the installer window closed ${result.closed} s after Finish`);
   return { result, facts };
 }
 
@@ -924,7 +979,8 @@ async function perUserStep(ctx, drive, watchFacts) {
   return facts;
 }
 
-async function sizeStep(ctx, drive, facts) {
+async function sizeStep(ctx, drive) {
+  const facts = await installFacts(ctx);
   const bytes = await ctx.deps.fs.sizeOf(ctx.paths.program);
   const stated = facts.userEntries[0]?.list.find((value) => value.name === 'EstimatedSize');
   judged(ctx, estimatedSizeProblems(stated, bytes), `${labelOf(drive)}: EstimatedSize ${stated?.data} (${stated === undefined ? '' : megabytes(Number.parseInt(stated.data, 16))} MB) is within ${SIZE_TOLERANCE * 100} percent of the program folder's ${(bytes / MEGABYTE).toFixed(1)} MB`);
@@ -967,11 +1023,12 @@ async function quitStep(ctx) {
 async function newInstall(ctx) {
   const drive = DRIVES.new;
   const { facts } = await inStep(ctx, 'new install: the drive', () => driveInstaller(ctx, drive));
+  // a drive that went on past what it found wrong has installed: everything it should have done is looked at
   await inStep(ctx, 'new install: the files', () => filesStep(ctx, drive));
   await inStep(ctx, 'new install: the record', () => recordStep(ctx, drive));
   await inStep(ctx, 'new install: the start entry', () => startEntryStep(ctx, drive));
-  const installed = await inStep(ctx, 'new install: per user', () => perUserStep(ctx, drive, facts));
-  await inStep(ctx, 'new install: EstimatedSize', () => sizeStep(ctx, drive, installed));
+  await inStep(ctx, 'new install: per user', () => perUserStep(ctx, drive, facts));
+  await inStep(ctx, 'new install: EstimatedSize', () => sizeStep(ctx, drive));
   await inStep(ctx, 'new install: AIM started', () => firstStart(ctx));
   await inStep(ctx, 'new install: AIM quit', () => quitStep(ctx));
 }
@@ -1105,8 +1162,7 @@ export async function runInstallCheck(deps) {
     failure = { step: ctx.step, message: error.message };
     ctx.say(`the step '${ctx.step}' failed`);
     await sayOpenWindows(ctx).catch(() => undefined);
-    for (const line of ctx.lastDrive?.dump ?? []) ctx.say(`drive dump: ${line}`);
-    if ((ctx.lastDrive?.dump ?? []).length === 0) await dumpWindows(ctx);
+    if (!ctx.dumped) await dumpWindows(ctx);
   }
   ctx.step = 'cleanup';
   const cleanupProblems = await cleanupSafely(ctx);
@@ -1115,12 +1171,18 @@ export async function runInstallCheck(deps) {
     await deps.state.clear();
   }
   for (const problem of cleanupProblems) ctx.say(`cleanup: left: ${problem}`);
-  failure ??= cleanupProblems.length > 0 ? { step: 'cleanup', message: cleanupProblems.join('; ') } : undefined;
-  if (failure === undefined) {
+  // every problem, in the order they happened: what the steps recorded, the one that stopped the check, the clean-up's
+  const all = [...ctx.recorded, ...(failure === undefined ? [] : [failure]), ...(cleanupProblems.length > 0 ? [{ step: 'cleanup', message: cleanupProblems.join('; ') }] : [])];
+  if (all.length === 0) {
     deps.log(`install check PASSED in ${Math.round((deps.now() - started) / 1000)} s`);
     return 0;
   }
-  deps.log(`install check FAILED at step '${failure.step}': ${failure.message}`);
+  if (all.length > 1) {
+    ctx.say(`${all.length} problems were recorded:`);
+    for (const [index, problem] of all.entries()) ctx.say(`problem ${index + 1} of ${all.length}, at step '${problem.step}': ${problem.message}`);
+  }
+  const more = all.length > 1 ? ` (and ${all.length - 1} more recorded, all listed above)` : '';
+  deps.log(`install check FAILED at step '${all[0].step}': ${all[0].message}${more}`);
   return 1;
 }
 
@@ -1290,8 +1352,11 @@ function longTempFolder(env, realpath, log) {
   }
 }
 
+/** A program's output on one line, white space squeezed, cut at 200 characters (for a message). */
+const flatWords = (text) => String(text ?? '').replaceAll(/\s+/g, ' ').trim().slice(0, 200);
+
 /** The real dependencies of `runInstallCheck` for `{ env, installer, workDir, expected }`. */
-export function realDeps({ env, installer, workDir, expected, root = ROOT, realpath = realpathSync.native, log = (line) => console.log(line), execute = exec }) {
+export function realDeps({ env, installer, workDir, expected, root = ROOT, realpath = realpathSync.native, log = (line) => console.log(line), execute = exec, capture = captured }) {
   const stateFile = path.join(root, STATE_FILE);
   return {
     env,
@@ -1310,8 +1375,11 @@ export function realDeps({ env, installer, workDir, expected, root = ROOT, realp
       end: (pid) => endWindowsProcess(pid),
       elevationOf: async (pid) => {
         const encoded = Buffer.from(elevationScript(pid), 'utf16le').toString('base64');
-        const answer = await captured(POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { timeout: 60_000 });
-        return parseElevation(answer.stdout);
+        const answer = await capture(POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { timeout: 60_000 });
+        const elevated = parseElevation(answer.stdout);
+        // a token that could not be read says why (the process may have ended first: the installer of the refusal lives less than a second), so the log can tell that from a failure of the read
+        if (elevated === null) throw new Error(`exit ${answer.code}, it printed '${flatWords(answer.stdout)}' and '${flatWords(answer.stderr)}'`);
+        return elevated;
       },
     },
     runAhk: (args, { timeoutMs }) => runProgram(AUTOHOTKEY, ahkArguments(args), { timeoutMs, execute }),

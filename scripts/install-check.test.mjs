@@ -666,11 +666,12 @@ describe('the drive script itself (scripts/install-check.ahk; it cannot run here
     assert.deepEqual([...written].toSorted(), [...DRIVE_LINE_KINDS].toSorted());
   });
 
-  it('knows the installer\'s words by their one place: the pages\' title parts, the two boxes and the tree\'s class', () => {
-    for (const word of ['Installation Options', 'Completed', 'Run AIM', 'Start when I sign in', 'SysTreeView32']) assert.ok(script.includes(`"${word}"`), word);
+  it('knows the installer\'s words by their one place: the two boxes, the tree\'s and the bar\'s class and the components heading, and no page\'s title', () => {
+    for (const word of ['Run AIM', 'Start when I sign in', 'SysTreeView32', 'msctls_progress32', 'Choose what AIM installs']) assert.ok(script.includes(`"${word}"`), word);
     assert.ok(script.includes('mode'), 'a mode to close the installer\'s windows');
+    assert.ok(!script.includes('"Installation Options"') && !script.includes('"Completed"'), 'the title is "AIM Setup " on every page (build 49): no sub-caption is looked for');
+    assert.ok(!/InStr\(WinGetTitle/.test(script), 'no page is told by its title');
   });
-
   it('reads the text of the tree\'s lines through the installer\'s own process (the 32 bit layout of an NSIS installer) and their state by a message that carries no pointer', () => {
     for (const message of ['0x110A', '0x113E', '0x110B', '0x1127']) assert.ok(script.includes(message), `TVM ${message}`);
     assert.ok(script.includes('IsWow64Process'), 'the layout follows the installer\'s bitness');
@@ -690,13 +691,43 @@ describe('the drive script itself (scripts/install-check.ahk; it cannot run here
     assert.ok(!trimmed.some((line) => v1.some((start) => line.startsWith(start))), 'no v1 command syntax');
   });
 
-  it('waits for a page\'s own control after its title matches (NSIS sets the caption before the controls exist): the tree, and the Run AIM box', () => {
-    assert.match(script, /WaitCtl\(main, "SysTreeView32", "", 10\)/);
-    assert.match(script, /WaitCtl\(finish, "Button", "Run AIM", 10\)/);
-    assert.ok(script.indexOf('WaitCtl(main') < script.indexOf('Statics("components"'), 'before the page\'s texts are read');
-    assert.ok(script.indexOf('WaitCtl(finish') < script.indexOf('Statics("finish"'), 'before the Finish page\'s texts and boxes are read');
+  it('tells each page by the controls it holds, in this order: the Finish page (both boxes), the components page (the tree and the heading), the progress page (the bar), else none', () => {
+    const body = script.slice(script.indexOf('PageOf(win) {'), script.indexOf('\nMainWindow('));
+    const finish = body.indexOf('return "finish"');
+    const components = body.indexOf('return "components"');
+    const progress = body.indexOf('return "progress"');
+    assert.ok(finish > 0 && finish < components && components < progress, 'the order of the answers');
+    assert.match(body, /if \(hasRun && hasSign\)\s+return "finish"/);
+    assert.match(body, /if \(hasTree && hasHeading\)\s+return "components"/);
+    assert.match(body, /if \(hasBar\)\s+return "progress"/);
+    assert.match(body, /\} catch \{\s+return ""/, 'a window that goes away while it is read is no page');
   });
 
+  it('finds the installer\'s window by the installer\'s own process, then by the program\'s name, and waits for each page with a bound the driver gives', () => {
+    assert.match(script, /WinGetList\("ahk_pid " pid " ahk_class #32770"\)/);
+    assert.match(script, /WinGetList\("ahk_exe " ExeName " ahk_class #32770"\)/);
+    assert.match(script, /WaitForPage\(pid, "components", Number\(Opts\["pageWait"\]\)\)/);
+    assert.match(script, /WaitForPage\(pid, "finish", Number\(Opts\["installWait"\]\)\)/);
+    assert.match(script, /throw Error\("the installer's " want " page did not appear within " secs " seconds \(the window showed: " last "\)"\)/, 'a timeout says what the window showed');
+  });
+
+  it('goes on past what is not needed to go on safely (it writes a problem line), and stops, with the windows dumped, where it cannot', () => {
+    for (const label of ['the components tree reads no line', 'the description box', 'the installer\'s memory could not be used to read the tree\'s text', 'the box of the line', 'the box \'Run AIM\'', 'the box \'Start when I sign in\'', 'the components page was not recognised']) assert.ok(script.includes(`Fail("${label}`), label);
+    assert.match(script, /Fail\("the components page was not recognised", err2\)\s+win := MainWindow\(pid\)\s+if \(!win\)\s+throw err2\s+\}\s+Press\(win, 1, "components"\)/, 'the installer offers its button: it is pressed after the window is dumped');
+    assert.match(script, /Fail\("the Finish page was not reached", err3\)\s+throw err3/, 'no Finish page: nothing is safe to go on with');
+    assert.ok(script.includes('Fail(label, err) {') && script.includes('Out("problem`t" label') && script.includes('DumpOnce()'), 'a recorded problem writes its line and dumps the windows once');
+    assert.match(script, /Out\("problem`tthe installer window did not close within 90 seconds of Finish"\)/);
+  });
+
+  it('prints the tree\'s raw facts before it uses the tree: the count, each line\'s handle, state and whether its text was read, and why a read gave nothing', () => {
+    assert.ok(script.includes('0x1105'), 'TVM_GETCOUNT');
+    for (const fact of ['treeinfo`tcount', 'treeinfo`titem', 'treeinfo`topen', 'treeinfo`tbitness', 'treeinfo`talloc', 'treeinfo`tmismatch']) assert.ok(script.includes(fact), fact);
+    assert.match(script, /OpenProcess\(pid " pid "\) gave/);
+    assert.match(script, /VirtualAllocEx gave/);
+    assert.match(script, /ok: \(wrote && did\), err: err/, 'the memory calls\' own answers and the last error are kept');
+    assert.match(script, /"NOT read"/);
+    assert.ok(script.indexOf('ReadTree(tree, store, "before")') < script.indexOf('Descriptions(win, tree, items)'), 'the facts come before the tree is used');
+  });
   it('flips a line\'s box by the keyboard only, once, then reads its state again before anything else is sent: no click on the tree', () => {
     assert.ok(!/ControlClick\(tree/.test(script), 'the tree is never clicked (the installer hit-tests a click by the real cursor)');
     assert.match(script, /SendMessage\(0x110B, 9, item\.h, tree\)\s+Sleep\(150\)\s+PostMessage\(0x100, 0x20, 0x00390001, tree\)\s+PostMessage\(0x101, 0x20, 0xC0390001, tree\)/, 'select, then the space bar down and up');
@@ -1058,15 +1089,18 @@ describe('the whole check', () => {
     assert.match(joined(world), /the data folder existed before: only what the check made is removed/);
   });
 
-  it('fails at the record when the installer wrote it wrong, says the step, and still cleans up', async () => {
+  it('fails at the record when the installer wrote it wrong, says the step, goes on to everything after it, lists every problem, and leaves the PC clean', async () => {
     const { world, deps } = makeWorld({ record: (leftOut) => Buffer.from(recordBytes(leftOut).toString('latin1').replaceAll('\r\n', '\n'), 'latin1') });
     assert.equal(await runInstallCheck(deps), 1);
-    assert.match(lastLine(world), /^install check FAILED at step 'new install: the record': .*not CRLF/);
+    assert.match(lastLine(world), /^install check FAILED at step 'new install: the record': .*not CRLF.*\(and 2 more recorded, all listed above\)$/);
+    const text = joined(world);
+    assert.match(text, /install check: 3 problems were recorded:/);
+    assert.match(text, /problem 1 of 3, at step 'new install: the record'/);
+    assert.match(text, /problem 3 of 3, at step 'upgrade: the record'/);
+    assert.ok(text.includes('upgrade: the start entry is gone') && text.includes('uninstall: the program folder'), 'the run went on to the end');
     assert.ok(!world.files.has(lower(PROGRAM)) && !world.files.has(lower(DATA)), 'cleaned up');
     assert.deepEqual([world.uninstall, world.run, world.approved, world.processes], [[], undefined, undefined, []]);
-    assert.match(joined(world), /cleanup: uninstalled/);
   });
-
   it('fails at the files when a kept tool\'s folder is missing, and when the left-out one is still there', async () => {
     const missing = makeWorld({ afterInstall: (world, kind) => kind === 'new' && world.removeTree(`${TOOLS}\\hugin`) });
     assert.equal(await runInstallCheck(missing.deps), 1);
@@ -1092,15 +1126,15 @@ describe('the whole check', () => {
     assert.ok(!zero.world.files.has(lower(PROGRAM)), 'what it installed is removed');
   });
 
-  it('fails when AIM never writes its settings within the first start\'s three minutes', async () => {
+  it('fails when AIM never writes its settings within the first start\'s three minutes, and still quits it and goes on', async () => {
     const { world, deps } = makeWorld({ neverWrites: true });
     assert.equal(await runInstallCheck(deps), 1);
     assert.match(lastLine(world), /FAILED at step 'new install: AIM started': desktop\.json is not there.*within 180 s/);
     assert.ok(world.clock >= 180_000);
     assert.deepEqual(world.processes, [], 'the AIM the check started is ended');
-    assert.match(joined(world), /cleanup: AIM\.exe --quit exited 0/);
+    assert.match(joined(world), /AIM quit: AIM\.exe --quit exited 0/);
+    assert.match(joined(world), /upgrade: the record holds the comment line alone/);
   });
-
   it('fails when the settings say startAtSignIn is false (the app did not read the entry)', async () => {
     const { world, deps } = makeWorld({ settingsSignIn: false });
     assert.equal(await runInstallCheck(deps), 1);
@@ -1401,7 +1435,7 @@ describe('the bounds', () => {
 
   it('count each wait once: the uninstall step\'s run and its poll share one bound, as the clean-up\'s do, and the drive\'s overhead is the script\'s waits', () => {
     assert.equal(PHASE_SECONDS.uninstall, BOUNDS.uninstall + BOUNDS.reads, 'one bound for the uninstaller and the wait for its work, not two');
-    assert.equal(driveSeconds(900), BOUNDS.pageWait + 900 + 2 * BOUNDS.controlWait + BOUNDS.closeWait + BOUNDS.driveSlack);
+    assert.equal(driveSeconds(900), BOUNDS.pageWait + 900 + BOUNDS.controlWait + BOUNDS.closeWait + BOUNDS.driveSlack, 'the components page, the tree\'s lines, the install and the Finish page, the close, slack');
     assert.ok(PHASE_SECONDS.newInstall >= driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle);
     assert.ok(PHASE_SECONDS.before >= BOUNDS.quit + BOUNDS.cleanupUninstall, 'the removal of what an earlier check left is counted');
     assert.ok(PHASE_SECONDS.cleanup >= BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump);
@@ -1754,5 +1788,86 @@ describe('the temp folder in its long form', () => {
     deps.tempFolder = TEMP_DIR;
     assert.equal(await runInstallCheck(deps), 1);
     assert.ok(world.calls.includes('end 700'), 'the copy at the long path is ended although TEMP says JENKIN~1');
+  });
+});
+
+// ── the drive of build 49: the title never changes, pages are told by controls; a problem is recorded and the check goes on ──────────────────────────────────────────────────────
+
+describe('what the drive script recorded and went on from', () => {
+  it('is read from its problem, treeinfo and note lines', () => {
+    const result = parseDriveResult(resultText(['started', 5], ['note', 'the components page is recognised by its tree'], ['treeinfo', 'count', 0], ['treeinfo', 'open', 'OpenProcess(pid 5) gave 0x0, last error 5'], ['problem', 'the components tree reads no line (TVM_GETITEMSTATE found no item)'], ['problem', 'the box of the line \'dnglab\' (the page has no line)']));
+    assert.deepEqual(result.notes, ['the components page is recognised by its tree']);
+    assert.deepEqual(result.treeInfo, ['count\t0', 'open\tOpenProcess(pid 5) gave 0x0, last error 5']);
+    assert.equal(result.problems.length, 2);
+  });
+
+  it('is listed first among what a drive is judged by, whole or stopped', () => {
+    const result = parseDriveResult(resultText(...goodNewLines(), ['problem', 'the box \'Run AIM\' (could not be set)']));
+    assert.equal(driveProblems(result, DRIVES.new, EXPECTED)[0], 'the drive script recorded: the box \'Run AIM\' (could not be set)');
+    const stopped = parseDriveResult(resultText(['problem', 'the Finish page was not reached (x)'], ['error', 'the installer\'s finish page did not appear within 900 seconds']));
+    assert.deepEqual(driveProblems(stopped, DRIVES.new, EXPECTED), ['the drive script recorded: the Finish page was not reached (x)', 'the drive script stopped: the installer\'s finish page did not appear within 900 seconds']);
+  });
+});
+
+/** The lines of a drive in which the tree read nothing and the script said so, as build 49's installer would show it. */
+const treeReadsNothing = (kind, lines) => [
+  ...lines.filter((line) => line[0] !== 'tree' && line[0] !== 'desc'),
+  ['treeinfo', 'count', 9],
+  ['treeinfo', 'open', 'OpenProcess(pid 4242) gave 0x0, last error 5'],
+  ['problem', 'the installer\'s memory could not be used to read the tree\'s text (the installer\'s process could not be opened (5))'],
+  ['problem', 'the box of the line \'dnglab\' (the page has no line \'dnglab\')'],
+];
+
+describe('the check goes on past a problem it recorded and lists every one at the end', () => {
+  it('goes on from a tree that reads nothing: the install with its defaults, the record, the entry, the size, the upgrade and the uninstall are all looked at, and the verdict is red with every problem', async () => {
+    const { world, deps } = makeWorld({ driveText: treeReadsNothing });
+    assert.equal(await runInstallCheck(deps), 1);
+    const text = joined(world);
+    assert.match(text, /new install: tree fact: count, 9/);
+    assert.match(text, /new install: tree fact: open, OpenProcess\(pid 4242\) gave 0x0, last error 5/);
+    assert.match(text, /PROBLEM at step 'new install: the drive': the drive script recorded: the installer's memory could not be used/);
+    for (const later of ['new install: AIM.exe is there', 'new install: the start entry is on', 'new install: per user', 'new install: EstimatedSize', 'AIM started', 'AIM quit', 'upgrade: AIM.exe is there', 'uninstall: the program folder']) assert.ok(text.includes(later), later);
+    assert.match(lastLine(world), /^install check FAILED at step 'new install: the drive': .* \(and \d+ more recorded, all listed above\)$/);
+    assert.ok(!world.files.has(lower(PROGRAM)) && !world.files.has(lower(DATA)), 'the PC is clean');
+  });
+
+  it('stops where it cannot go on (the Finish page never comes), keeps what the script recorded before it, and cleans up', async () => {
+    const { world, deps } = makeWorld({
+      driveFails: () => true,
+      driveText: () => [['started', 1], ['problem', 'the Finish page was not reached (the installer\'s finish page did not appear within 900 seconds (the window showed: the progress page))'], ['error', 'the installer\'s finish page did not appear within 900 seconds'], ['dump', 'window', 5, '#32770', 'AIM Setup ']],
+    });
+    assert.equal(await runInstallCheck(deps), 1);
+    const text = joined(world);
+    assert.match(text, /PROBLEM at step 'new install: the drive': the drive script recorded: the Finish page was not reached/);
+    assert.match(lastLine(world), /FAILED at step 'new install: the drive': the drive script recorded: the Finish page was not reached .*\(and 1 more recorded, all listed above\)$/);
+    assert.match(text, /problem 2 of 2, at step 'new install: the drive': the drive script stopped:/);
+    assert.ok(!text.includes('new install: AIM.exe is there'), 'nothing after the stop was judged');
+  });
+
+  it('keeps a failure of its own read of the installer\'s token in the log (the process may have ended first)', async () => {
+    const { world, deps } = makeWorld();
+    deps.processes.elevationOf = async () => {
+      throw new Error('exit 0, it printed \'-1 OpenProcess failed, error 87\' and \'\'');
+    };
+    await runInstallCheck(deps);
+    assert.match(joined(world), /watch: the installer's token could not be read: exit 0, it printed '-1 OpenProcess failed, error 87'/);
+  });
+});
+
+describe('the real read of the installer\'s token says why it failed', () => {
+  const depsWith = (answers) => realDeps({ env: {}, installer: INSTALLER, workDir: WORK, expected: EXPECTED, capture: async () => answers });
+
+  it('answers true, false, and throws the program\'s own words for a token it could not read', async () => {
+    assert.equal(await depsWith({ code: 0, stdout: '1\r\n', stderr: '' }).processes.elevationOf(10), true);
+    assert.equal(await depsWith({ code: 0, stdout: '0\r\n', stderr: '' }).processes.elevationOf(10), false);
+    await assert.rejects(depsWith({ code: 0, stdout: '-1\r\nOpenProcess failed, error 87\r\n', stderr: '' }).processes.elevationOf(10), /exit 0, it printed '-1 OpenProcess failed, error 87'/);
+    await assert.rejects(depsWith({ code: 1, stdout: '', stderr: 'Add-Type : error CS1002\r\n' }).processes.elevationOf(10), /exit 1, it printed '' and 'Add-Type : error CS1002'/);
+  });
+
+  it('asks the script to print the reason after -1', () => {
+    const script = elevationScript(7);
+    assert.ok(script.includes('public static string Why'));
+    for (const why of ['OpenProcess failed', 'OpenProcessToken failed', 'GetTokenInformation failed']) assert.ok(script.includes(why), why);
+    assert.match(script, /if \(\$answer -lt 0\) \{ \[AimElevation\]::Why \}/);
   });
 });
