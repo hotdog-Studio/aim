@@ -646,13 +646,13 @@ const ALL_USERS_ARGS = ['/allusers', '/S'];
 class CheckFailure extends Error {}
 
 /** The run's state: the paths, what it noted at the start (for the clean-up) and how to say a line. */
-function makeContext(deps) {
+export function makeContext(deps) {
   const program = programFolderOf(deps.env);
   const tools = win32.join(program, 'resources', 'aim', 'tools', TOOLS_PLATFORM);
   const data = dataFolderOf(deps.env);
   return {
     deps,
-    paths: { program, exe: win32.join(program, 'AIM.exe'), uninstaller: win32.join(program, 'Uninstall AIM.exe'), tools, record: win32.join(tools, 'left-out-at-install.txt'), data, settings: win32.join(data, SETTINGS_NAME) },
+    paths: { program, exe: win32.join(program, 'AIM.exe'), uninstaller: win32.join(program, 'Uninstall AIM.exe'), tools, record: win32.join(tools, RECORD_NAME), data, settings: win32.join(data, SETTINGS_NAME) },
     installerName: win32.basename(deps.installer),
     optionalIds: deps.expected.optional.map((tool) => tool.id),
     say: (line) => deps.log(`install check: ${line}`),
