@@ -40,6 +40,7 @@ const isTool = (v: unknown): v is ToolView =>
   (v['fetchable'] === undefined || v['fetchable'] === true) &&
   (v['shipped'] === undefined || v['shipped'] === true) &&
   (v['left_out'] === undefined || v['left_out'] === true) &&
+  (v['left_out_item'] === undefined || typeof v['left_out_item'] === 'string') &&
   (v['install'] === undefined || typeof v['install'] === 'string') &&
   (v['runs'] === undefined || typeof v['runs'] === 'string') &&
   Array.isArray(v['neededBy']) &&

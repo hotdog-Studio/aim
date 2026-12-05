@@ -8,7 +8,7 @@ import type { Platform } from '@aim/core/platform';
 import type { AppSettings } from '@aim/core/settings';
 import { cliCommandFor } from './exporters/immich-cli.ts';
 import { usesRclone } from './exporters/restic.ts';
-import { BUNDLED_PLATFORM_KEYS } from './tools.ts';
+import { BUNDLED_PLATFORM_KEYS, leftOutItem } from './tools.ts';
 import type { ResolvedTool } from './tools.ts';
 
 export type NeedKind = ToolView['neededBy'][number]['kind'];
@@ -206,7 +206,7 @@ export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform
     const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform, usable, notUnpacked)) }));
     // Left out by the person at install (and no copy of their own anywhere): unavailable by choice, so neither missing, shipped nor fetchable.
     if (found === undefined && leftOut.has(name) && unavailable.unavailable !== true) {
-      return { name, found: false, left_out: true, neededBy: neededBy.map((need, i) => (users[i]!.when === undefined ? need : { ...need, conditional: true as const })) };
+      return { name, found: false, left_out: true, left_out_item: leftOutItem(name), neededBy: neededBy.map((need, i) => (users[i]!.when === undefined ? need : { ...need, conditional: true as const })) };
     }
     // Missing, and `corepack pnpm tools:fetch` gets it on this system: said so, so a user who never ran it is not told the program cannot exist here.
     const fetchable = fetchesOn(platform, fetch) && FETCHED_TOOLS.has(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
@@ -238,7 +238,8 @@ function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap
   // The helper is built with AIM, not installed: its absence is worded apart (the Tools section words it the same way).
   const withoutHelper = absent.filter((tool) => tool !== HELPER_TOOL);
   // A tool the person left out at install is not "not installed": a deliberate choice, said as one.
-  const left = withoutHelper.filter((tool) => leftOut.has(tool));
+  // The person ticked an item of the installer, not a program: ffmpeg and ffprobe are one item, Hugin's programs another.
+  const left = [...new Set(withoutHelper.filter((tool) => leftOut.has(tool)).map((tool) => leftOutItem(tool)))];
   const missing = withoutHelper.filter((tool) => !leftOut.has(tool));
   if (absent.includes(HELPER_TOOL)) lines.push(`${name} is on but needs ${HELPER_TOOL}, which is missing from this AIM build.`);
   if (missing.length > 0) lines.push(`${name} is on but needs ${listed(missing)}, which ${missing.length === 1 ? 'is' : 'are'} not installed.`);

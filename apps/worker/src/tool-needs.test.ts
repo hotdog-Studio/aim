@@ -11,6 +11,7 @@ import { usesRclone } from './exporters/restic.ts';
 import { builtinRegistry } from './plugins/load.ts';
 import { FETCHED_TOOLS, HELPER_TOOL, INSTALL_ON_LINUX, TOOL_NEEDS, allNeeds, bareToolNames, installText, isProductSource, missingToolWarnings, toolNames, toolsReport } from './tool-needs.ts';
 import type { ToolLookup } from './tool-needs.ts';
+import { LEFT_OUT_PROGRAMS } from './tools.ts';
 import type { ResolvedTool } from './tools.ts';
 
 /** A lookup over fixed answers: a name not listed is nowhere; `shim` names are `.cmd` shims. */
@@ -797,13 +798,14 @@ describe('a tool left out when AIM was installed (the installer\'s record)', () 
       name: 'ffmpeg',
       found: false,
       left_out: true,
+      left_out_item: 'ffmpeg',
       neededBy: [
         { kind: 'core', typeId: 'thumbnails', enabled: true },
         { kind: 'transform', typeId: 'video', enabled: true },
         { kind: 'transform', typeId: 'timelapse', enabled: false },
       ],
     });
-    expect(row(tools, 'ffprobe')).toMatchObject({ found: false, left_out: true });
+    expect(row(tools, 'ffprobe')).toMatchObject({ found: false, left_out: true, left_out_item: 'ffmpeg' });
     expect(row(tools, 'ffprobe')).not.toHaveProperty('shipped');
     expect(row(tools, 'ffprobe')).not.toHaveProperty('fetchable');
     // A tool that is merely missing from the same install is still `shipped`.
@@ -813,7 +815,7 @@ describe('a tool left out when AIM was installed (the installer\'s record)', () 
 
   it('is not `fetchable` in a checkout either, and keeps no install text on Linux', async () => {
     const tools = await toolsReport(doc({}), lookupOf({}), 'linux', new Set(), { arch: 'x64', checkout: true }, new Set(['dnglab']));
-    expect(row(tools, 'dnglab')).toEqual({ name: 'dnglab', found: false, left_out: true, neededBy: [{ kind: 'transform', typeId: 'dng', enabled: false }] });
+    expect(row(tools, 'dnglab')).toEqual({ name: 'dnglab', found: false, left_out: true, left_out_item: 'dnglab', neededBy: [{ kind: 'transform', typeId: 'dng', enabled: false }] });
     expect(row(tools, 'rclone')).toMatchObject({ fetchable: true });
   });
 
@@ -839,6 +841,33 @@ describe('a tool left out when AIM was installed (the installer\'s record)', () 
     expect(row(tools, 'gphoto2')).not.toHaveProperty('left_out');
   });
 
+  it('names the installer item of each program: ffprobe is part of ffmpeg, the Hugin programs of Hugin', async () => {
+    const hugin = LEFT_OUT_PROGRAMS.hugin!;
+    const tools = await report({}, {}, new Set([...FFMPEG_OUT, ...hugin]));
+    expect(row(tools, 'ffprobe').left_out_item).toBe('ffmpeg');
+    expect(row(tools, 'pano_modify').left_out_item).toBe('Hugin');
+    expect(row(tools, 'enfuse').left_out_item).toBe('Hugin');
+  });
+
+  it('reads unavailable, not left out, for Hugin on Windows when the fetch recorded that its installer did not unpack AND the record names hugin', async () => {
+    const hugin = new Set(LEFT_OUT_PROGRAMS.hugin!);
+    const tools = await toolsReport(doc({ transforms: [instance('p', 'panorama')] }), lookupOf({}), 'win32', new Set(['hugin']), INSTALLED, hugin);
+    for (const name of ['enfuse', 'pano_modify', 'hugin_executor']) {
+      expect(row(tools, name), name).toMatchObject({ found: false, unavailable: true });
+      expect(row(tools, name), name).not.toHaveProperty('left_out');
+    }
+  });
+
+  it('with the hugin key and one program the person supplied: that program is found, the others are left out', async () => {
+    const hugin = new Set(LEFT_OUT_PROGRAMS.hugin!);
+    const tools = await report({ transforms: [instance('p', 'panorama')] }, { enfuse: 'C:/mine/enfuse.exe' }, hugin);
+    expect(row(tools, 'enfuse')).toMatchObject({ found: true, path: 'C:/mine/enfuse.exe' });
+    expect(row(tools, 'enfuse')).not.toHaveProperty('left_out');
+    for (const name of ['align_image_stack', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor']) {
+      expect(row(tools, name), name).toMatchObject({ found: false, left_out: true, left_out_item: 'Hugin' });
+    }
+  });
+
   it('is nothing at all with no record', async () => {
     const tools = await toolsReport(doc({}), lookupOf({}), 'win32', new Set(), INSTALLED);
     expect(tools.some((t) => 'left_out' in t)).toBe(false);
@@ -852,8 +881,14 @@ describe('a tool left out when AIM was installed (the installer\'s record)', () 
       expect(await warn({ exporters: [instance('r', 'rclone')] }, {}, new Set(['rclone']))).toEqual(['r name is on but needs rclone, which was left out when AIM was installed.']);
     });
 
-    it('lists several tools of one key, in the plural', async () => {
-      expect(await warn({ transforms: [instance('v', 'video')] }, {}, FFMPEG_OUT)).toEqual(['v name is on but needs ffmpeg and ffprobe, which were left out when AIM was installed.']);
+    it('names the installer item, once, for the programs of one key: ffmpeg for ffmpeg and ffprobe, Hugin for its programs', async () => {
+      expect(await warn({ transforms: [instance('v', 'video')] }, {}, FFMPEG_OUT)).toEqual(['v name is on but needs ffmpeg, which was left out when AIM was installed.']);
+      expect(await warn({ transforms: [instance('p', 'panorama')] }, {}, new Set(LEFT_OUT_PROGRAMS.hugin!))).toEqual(['p name is on but needs Hugin, which was left out when AIM was installed.']);
+    });
+
+    it('lists the items of two keys in the plural', async () => {
+      const both = { exporters: [instance('b', 'restic', { config: { repository: 'rclone:r:p', password: 'secret-pass' } })] };
+      expect(await warn(both, {}, new Set(['restic', 'rclone']))).toEqual(['b name is on but needs restic and rclone, which were left out when AIM was installed.']);
     });
 
     it('keeps the two apart: one left out, one simply not installed', async () => {
