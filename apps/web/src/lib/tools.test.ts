@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ToolView } from '@aim/core/events';
-import { TOOLS_ANCHOR, featureName, missingCount, needsNotes, toolLine } from './tools.ts';
+import { LEFT_OUT_PICKER_SUFFIX, TOOLS_ANCHOR, featureName, leftOutTypes, missingCount, needsNotes, toolLine } from './tools.ts';
 
 const need = (kind: 'transform' | 'exporter' | 'source' | 'core', typeId: string, enabled = true) => ({ kind, typeId, enabled });
 const found = (name: string, ...neededBy: ToolView['neededBy']): ToolView => ({ name, found: true, path: `/usr/bin/${name}`, neededBy });
@@ -259,5 +259,68 @@ describe('the Windows helper (aim-helper): part of the AIM build, not something 
   it('is still counted as missing while a source that needs it is on, and found reads as any tool does', () => {
     expect(missingCount([helper])).toBe(1);
     expect(toolLine(found('aim-helper', need('source', 'wpd')), names)).toBe('Found at /usr/bin/aim-helper');
+  });
+});
+
+describe('a tool left out when AIM was installed (left_out)', () => {
+  const names = (n: ToolView['neededBy'][number]): string => `${n.kind}:${n.typeId}`;
+  const leftOut = (name: string, ...neededBy: ToolView['neededBy']): ToolView => ({ name, found: false, left_out: true, neededBy });
+  const AGAIN = "To add it, run AIM's installer again and tick it.";
+
+  it('is a row that says it was left out, what needs it (the enabled ones first), and how to add it', () => {
+    const rclone = leftOut('rclone', need('exporter', 'rclone'), need('source', 'rclone', false));
+    expect(toolLine(rclone, names)).toBe(`Left out when AIM was installed — needed by exporter:rclone, source:rclone (off). ${AGAIN}`);
+    expect(toolLine(leftOut('rclone'), names)).toBe(`Left out when AIM was installed. ${AGAIN}`);
+  });
+
+  it('is never counted as missing: a deliberate choice is no warning', () => {
+    expect(missingCount([leftOut('ffmpeg', need('core', 'thumbnails')), leftOut('ffprobe', need('transform', 'video'))])).toBe(0);
+    expect(missingCount([leftOut('ffmpeg', need('core', 'thumbnails')), missing('dnglab', need('transform', 'dng'))])).toBe(1);
+  });
+
+  it('is a note under an instance of a feature that needs it: "Needs <tool>, which was left out when AIM was installed. To add it, ..."', () => {
+    expect(needsNotes([leftOut('dnglab', need('transform', 'dng'))], 'transform', 'dng')).toEqual([`Needs dnglab, which was left out when AIM was installed. ${AGAIN}`]);
+    expect(needsNotes([leftOut('dnglab', need('transform', 'dng'))], 'transform', 'video')).toEqual([]);
+  });
+
+  it('names several tools of one key in one note, in the plural', () => {
+    const tools = [leftOut('ffmpeg', need('transform', 'video')), leftOut('ffprobe', need('transform', 'video'))];
+    expect(needsNotes(tools, 'transform', 'video')).toEqual(["Needs ffmpeg and ffprobe, which were left out when AIM was installed. To add them, run AIM's installer again and tick them."]);
+  });
+
+  it('keeps the notes apart from a tool that is merely not installed, and from one with no build', () => {
+    const tools = [leftOut('ffmpeg', need('transform', 'video')), missing('ffprobe', need('transform', 'video'))];
+    expect(needsNotes(tools, 'transform', 'video')).toEqual(['Needs ffprobe, which is not installed', `Needs ffmpeg, which was left out when AIM was installed. ${AGAIN}`]);
+    const lsblk: ToolView = { name: 'lsblk', found: false, unavailable: true, neededBy: [need('source', 'block')] };
+    expect(needsNotes([lsblk, leftOut('mount', need('source', 'block'))], 'source', 'block')).toEqual([`Needs mount, which was left out when AIM was installed. ${AGAIN}`, 'Not available on Windows']);
+  });
+
+  it('leaves out the need that holds only for some instances while the feature is on (restic needs rclone only for an rclone: repository)', () => {
+    const rclone = (rcloneRepo: boolean): ToolView[] => [
+      found('restic', need('exporter', 'restic')),
+      leftOut('rclone', need('exporter', 'rclone', false), { ...need('exporter', 'restic', rcloneRepo), conditional: true }),
+    ];
+    expect(needsNotes(rclone(false), 'exporter', 'restic')).toEqual([]);
+    expect(needsNotes(rclone(true), 'exporter', 'restic')).toEqual([`Needs rclone, which was left out when AIM was installed. ${AGAIN}`]);
+  });
+
+  describe('leftOutTypes (the Add lists)', () => {
+    it('names the plugin types that cannot work: every need of a left-out tool, by plugin kind, and no core need', () => {
+      const tools = [leftOut('ffmpeg', need('core', 'thumbnails'), need('transform', 'video'), need('transform', 'timelapse', false)), leftOut('dnglab', need('transform', 'dng', false)), found('restic', need('exporter', 'restic'))];
+      expect([...leftOutTypes(tools, 'transformer')].toSorted()).toEqual(['dng', 'timelapse', 'video']);
+      expect(leftOutTypes(tools, 'exporter').size).toBe(0);
+      expect(leftOutTypes(tools, 'source').size).toBe(0);
+    });
+
+    it('does not name a type for a need that holds only for some instances: restic stays on the list when only rclone was left out', () => {
+      const tools = [leftOut('rclone', need('exporter', 'rclone'), { ...need('exporter', 'restic'), conditional: true }, need('source', 'rclone'))];
+      expect([...leftOutTypes(tools, 'exporter')]).toEqual(['rclone']);
+      expect([...leftOutTypes(tools, 'source')]).toEqual(['rclone']);
+    });
+
+    it('names nothing for a tool that is merely missing or unavailable, and the suffix is the words of the list', () => {
+      expect(leftOutTypes([missing('ffmpeg', need('transform', 'video'))], 'transformer').size).toBe(0);
+      expect(LEFT_OUT_PICKER_SUFFIX).toBe(' — left out when AIM was installed');
+    });
   });
 });

@@ -33,9 +33,22 @@ const HELPER_MISSING = 'missing from this AIM build';
  */
 const UNAVAILABLE = 'Not available on Windows';
 
+/**
+ * A tool the person left out when AIM was installed (the Windows installer's choice, `left_out`): unavailable by that choice, so never missing, and worded as left out.
+ * The sentences name the installer because that is the only way to add it.
+ */
+const LEFT_OUT = 'Left out when AIM was installed';
+const ADD_IT_AGAIN = "To add it, run AIM's installer again and tick it.";
+const ADD_THEM_AGAIN = "To add them, run AIM's installer again and tick them.";
+
+/** What an Add list says after a plugin type's name when a tool it needs was left out at install. */
+export const LEFT_OUT_PICKER_SUFFIX = ' — left out when AIM was installed';
+
+const leftOutTool = (tool: ToolView): boolean => tool.left_out === true;
+
 /** How many tools an enabled feature needs and AIM cannot start (a `.cmd` shim counts; one with no build for this system does not). Tools, not features. */
 export function missingCount(tools: readonly ToolView[]): number {
-  return tools.filter((tool) => !tool.found && tool.unavailable !== true && tool.neededBy.some((need) => need.enabled)).length;
+  return tools.filter((tool) => !tool.found && tool.unavailable !== true && !leftOutTool(tool) && tool.neededBy.some((need) => need.enabled)).length;
 }
 
 /** `a`, `a and b`, `a, b and c`. */
@@ -57,17 +70,26 @@ export function needsNotes(tools: readonly ToolView[], kind: Need['kind'], typeI
   const on = tools.some((tool) => needsOf(tool).some((need) => need.enabled));
   const needed = tools.filter((tool) => !tool.found && needsOf(tool).some((need) => need.enabled || !on));
   const notes: string[] = [];
-  const usable = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.name !== HELPER);
+  const usable = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.name !== HELPER && !leftOutTool(tool));
+  const left = needed.filter((tool) => leftOutTool(tool) && !shimmed(tool) && tool.unavailable !== true);
   const shipped = usable.filter((tool) => tool.shipped === true);
   const absentTools = usable.filter((tool) => tool.shipped !== true);
   const absent = absentTools.map((tool) => tool.name);
   const how = (absentTools.some((tool) => tool.fetchable === true) ? ` (${FETCH_HINT})` : '') + installSentence(absentTools);
   if (absent.length > 0) notes.push(`Needs ${listed(absent)}, which ${absent.length === 1 ? 'is' : 'are'} not installed${how}`);
   for (const tool of shipped) notes.push(`Needs ${tool.name}, which is ${SHIPPED_MISSING} (it came with AIM: ${SHIPPED_REMEDY})${installSentence([tool])}`);
+  if (left.length > 0) notes.push(leftOutNote(left.map((tool) => tool.name)));
   if (needed.some((tool) => tool.name === HELPER && !shimmed(tool) && tool.unavailable !== true)) notes.push(`Needs ${HELPER}, which is ${HELPER_MISSING}`);
   for (const tool of needed.filter((t) => shimmed(t))) notes.push(`Needs ${tool.name}, which is a .cmd shim AIM cannot run`);
   if (needed.some((tool) => tool.unavailable === true)) notes.push(UNAVAILABLE);
   return notes;
+}
+
+/** The note under an instance whose tools were left out at install: one sentence, singular or plural. */
+function leftOutNote(names: readonly string[]): string {
+  return names.length === 1
+    ? `Needs ${names[0]}, which was left out when AIM was installed. ${ADD_IT_AGAIN}`
+    : `Needs ${listed(names)}, which were left out when AIM was installed. ${ADD_THEM_AGAIN}`;
 }
 
 const CORE_NAMES: Readonly<Record<string, string>> = { thumbnails: 'Thumbnails' };
@@ -87,12 +109,16 @@ function neededByText(tool: ToolView, nameOf: (need: Need) => string): string {
   return [...on, ...off].join(', ');
 }
 
+/** " — needed by <by>", or nothing when no feature needs the tool. */
+const neededByPart = (by: string): string => (by === '' ? '' : ` — needed by ${by}`);
+
 /** A row of the Tools section: where a found tool is, or that it is not installed (or a shim) and which features need it. */
 export function toolLine(tool: ToolView, nameOf: (need: Need) => string): string {
   if (tool.found && tool.bundled === true) return `Included with AIM at ${tool.path ?? ''}`;
   if (tool.found) return tool.runs === undefined ? `Found at ${tool.path ?? ''}` : `Found at ${tool.path ?? ''}, started through ${tool.runs}`;
   const by = neededByText(tool, nameOf);
   if (tool.unavailable === true) return by === '' ? UNAVAILABLE : `${UNAVAILABLE} — needed by ${by}`;
+  if (leftOutTool(tool)) return `${LEFT_OUT}${neededByPart(by)}. ${ADD_IT_AGAIN}`;
   return shimmed(tool) ? shimLine(tool, by) : notInstalledLine(tool, by);
 }
 
@@ -122,4 +148,14 @@ function notInstalledLine(tool: ToolView, by: string): string {
   // Both: the fetch first (it is what a checkout has), then the system's own way; one: its own sentence.
   const how = howToGet(fetched, install);
   return (by === '' ? 'Not installed' : `Not installed — needed by ${by}`) + how;
+}
+
+/**
+ * The plugin types of `kind` that need a tool left out at install, for the Add lists: those are listed disabled. A need that holds only for some instances
+ * (restic's rclone, for an `rclone:` repository) does not count: the type still works for the others.
+ */
+export function leftOutTypes(tools: readonly ToolView[], kind: PluginDescription['kind']): ReadonlySet<string> {
+  const needKind = Object.entries(PLUGIN_KIND).find(([, pluginKind]) => pluginKind === kind)?.[0];
+  const types = tools.filter((tool) => leftOutTool(tool)).flatMap((tool) => tool.neededBy.filter((need) => need.kind === needKind && need.conditional !== true).map((need) => need.typeId));
+  return new Set(types);
 }
