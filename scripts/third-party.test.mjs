@@ -375,8 +375,9 @@ describe('the desktop app\'s section (design 6.10, Task 221): Electron, Node and
     assert.match(version ?? '', /^\d+\.\d+\.\d+$/);
     const cells = cellsOf(rowOf('ExifTool'));
     assert.equal(cells[1], version);
-    assert.ok(cells[2].startsWith('the same terms as Perl (Artistic License or GPL)'), cells[2]);
-    assert.ok(cells[4].includes('Phil Harvey') && cells[4].includes('Oliver Betz'), cells[4]);
+    assert.ok(cells[2].startsWith('the same terms as Perl itself'), cells[2]);
+    assert.ok(cells[3].includes('resources/aim/worker/node_modules/exiftool-vendored.exe/LICENSE'), cells[3]);
+    assert.ok(cells[4].includes('Phil Harvey') && cells[4].includes('Oliver Betz') && cells[4].includes('Strawberry Perl'), cells[4]);
     const licenceFile = path.join(root, 'node_modules', '.pnpm', `exiftool-vendored.exe@${version}`, 'node_modules', 'exiftool-vendored.exe', 'LICENSE');
     if (existsSync(licenceFile)) {
       const licence = readFileSync(licenceFile, 'utf8');

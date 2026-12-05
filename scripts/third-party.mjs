@@ -286,10 +286,10 @@ export const exiftoolVersionOf = (lockfileText) => /^ {2}exiftool-vendored\.exe@
 
 /**
  * The desktop table's row for ExifTool: Phil Harvey's ExifTool is under the same terms as Perl, Oliver Betz packages it for Windows (CC0) and the npm package is MIT: all three as the package's own
- * `LICENSE` and README say. Its licence text is that file, in the package's folder in the server folder.
+ * `LICENSE` and README say. Its licence text is that file, `resources/aim/worker/node_modules/exiftool-vendored.exe/LICENSE` in the app; the package's README adds that the Windows installation depends on Oliver Betz's portable Perl launcher and Strawberry Perl.
  */
 export const exiftoolRow = (version) =>
-  `| ExifTool (the \`exiftool-vendored.exe\` package: Phil Harvey's ExifTool with the Windows launcher and Perl that Oliver Betz packages) | ${version} | the same terms as Perl (Artistic License or GPL); the Windows packaging is CC0 and the npm packaging MIT, as the package's \`LICENSE\` says | the package's own \`LICENSE\`, in its folder in the server folder under \`resources/aim/\` | Phil Harvey (ExifTool), packaged for Windows by Oliver Betz | https://exiftool.org/ (the package: https://github.com/photostructure/exiftool-vendored.exe) |`;
+  `| ExifTool (the \`exiftool-vendored.exe\` package: Phil Harvey's ExifTool as its Windows distribution) | ${version} | the same terms as Perl itself (Perl's Artistic License or the GPL); the package's \`LICENSE\` also holds the npm packaging (MIT) and the Windows packaging of ExifTool (CC0, Oliver Betz) | the package's own \`LICENSE\`: \`resources/aim/worker/node_modules/exiftool-vendored.exe/LICENSE\` | Phil Harvey (ExifTool); the Windows installation depends on Oliver Betz's portable Perl launcher and Strawberry Perl (as the package's README says), whose own licences are not carried in the app | https://exiftool.org/ (the package: https://github.com/photostructure/exiftool-vendored.exe) |`;
 
 /** Electron's own licence, as its package.json declares it (scripts/third-party.test.mjs compares it with the installed package's). Chromium and its dependencies carry more, in the file the app keeps. */
 export const ELECTRON_LICENCE = 'MIT';
@@ -321,7 +321,7 @@ export function desktopAppSection(manifest, electronVersion, key = FETCHED_KEY, 
     "Windows builds, AIM's own Node, the Windows helper and the programs below). This file is inside the app, as `resources/THIRD-PARTY-NOTICES.md`. The helper (`aim-helper.exe`) is AIM's own code, under AIM's licence.",
     "The installer is made with NSIS (zlib/libpng licence), a build tool whose small installer program is part of the setup file; the packager (electron-builder, MIT) is a build tool and is not in the app.",
     'Each program keeps its own licence; the table says where the text of each lies in the app and where its source is.',
-    "The installer's components page (\"Choose what AIM installs\") shows the same facts for each line, in short (the version, what AIM uses the program for, the licence and who built it): the installer generates the page from `scripts/tools-manifest.json`, Electron's pinned version and the ExifTool package when it is built, so the page and this table read the same sources.",
+    "The installer's components page (\"Choose what AIM installs\") shows the same facts for each line, in short (the version, what AIM uses the program for, the licence and who built it): the installer generates the page from `scripts/tools-manifest.json`, Electron's pinned version and the ExifTool package when it is built, so the page and this table read the same tools manifest, the same Electron pin and the same ExifTool version.",
     '',
     '| Program | Version | Licence | Licence text in the app | Binary built by | Source code |',
     '| --- | --- | --- | --- | --- | --- |',
