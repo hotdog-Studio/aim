@@ -2507,8 +2507,8 @@ describe('no AIM installer runs when any installer of the check starts', () => {
     world.stray = OTHER;
     world.at(7000, () => world.end(OTHER.pid));
     assert.equal(await runInstallCheck(deps), 0, joined(world));
-    assert.match(joined(world), /install check: new install: an AIM installer is running before the new install starts \(AIM-1\.18\.0-win-x64-setup\.exe pid 321\): waiting up to 120 s for it to end/);
-    assert.match(joined(world), /install check: new install: AIM-1\.18\.0-win-x64-setup\.exe pid 321 ended \d+\.\d s later/);
+    assert.match(joined(world), /install check: new install: an AIM installer is running before the new install starts \(AIM-1\.18\.0-win-x64-setup.exe pid 321\): waiting up to 120 s for it to end/);
+    assert.match(joined(world), /install check: new install: AIM-1\.18\.0-win-x64-setup.exe pid 321 ended \d+\.\d s later/);
     assert.ok(!world.calls.includes('end 321'));
     assert.ok(world.driveStarts[0].at >= 7000, 'the new install started after it ended');
   });
@@ -2520,7 +2520,7 @@ describe('no AIM installer runs when any installer of the check starts', () => {
       },
     });
     assert.equal(await runInstallCheck(deps), 1);
-    assert.match(lastLine(world), /FAILED at step 'uninstall: no other installer runs': AIM-1\.18\.0-win-x64-setup\.exe pid 321 was still running 12\d\.\d s later: the uninstall does not start beside another installer/);
+    assert.match(lastLine(world), /FAILED at step 'uninstall: no other installer runs': AIM-1\.18\.0-win-x64-setup.exe pid 321 was still running 12\d\.\d s later: the uninstall does not start beside another installer/);
     assert.ok(!world.calls.some((call) => call.startsWith('run Uninstall AIM.exe') && world.calls.indexOf(call) < world.calls.indexOf('close windows')), 'the uninstaller did not start beside it');
     assert.ok(!world.calls.includes('end 321'));
     assert.ok(!world.files.has(lower(PROGRAM)));
