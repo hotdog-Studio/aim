@@ -20,6 +20,12 @@ describe('the left-out record', () => {
     }
   });
 
+  it("names every key by the installer's item: the same keys as the programs table, with Hugin capitalised as on the components page", async () => {
+    const { LEFT_OUT_PROGRAMS, LEFT_OUT_ITEMS } = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
+    assert.deepEqual(sorted(Object.keys(LEFT_OUT_ITEMS)), sorted(Object.keys(LEFT_OUT_PROGRAMS)));
+    assert.deepEqual(LEFT_OUT_ITEMS, { ffmpeg: 'ffmpeg', rclone: 'rclone', restic: 'restic', dnglab: 'dnglab', hugin: 'Hugin' });
+  });
+
   it("makes each key stand for every program the manifest says that tool provides", async () => {
     const { LEFT_OUT_PROGRAMS } = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
     for (const key of Object.keys(manifest.platforms)) {
