@@ -50,7 +50,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, PROGRAM_NAME, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, splitSmokeOutput, startLeftoverProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
+  readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
@@ -985,6 +985,7 @@ export async function runApp(deps) {
     later('the page\'s attempts to leave its origin', navigationProblems(report));
     const unsigned = await reading("the shell's file (the first start)", 'GET /api/state without the header', run, () => d.anonymousState(run));
     demand('a request without the header or a cookie', unsigned === 401 ? [] : [`GET /api/state: expected 401 (the web answers "signed in" only to the window's header), observed ${unsigned}`]);
+    d.log(`preflight:app: ${settingsPushLine(report.page.settingsPush)}`);
     d.log(`preflight:app: the shell's file: the window loaded ${report.page.url} signed in; the bridge has ${report.page.bridge.keys.length} members; ${report.page.tools.filter((t) => t.found).length} tools found inside the app's tools folder; every folder of Electron's inside the throw-away profile; the header rule holds${workerLateNote(report.page)}`);
     const app = await requireProcesses(run, proc, 'the app\'s processes');
     // AIM_IMPORT_ROOT is the only thing derived from the user's real Pictures folder: it took effect when the server made the import folder IN the throw-away work folder.

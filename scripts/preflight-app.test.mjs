@@ -212,7 +212,8 @@ function shellFile(run, over = {}) {
     loads: ['file:///C:/x/starting.html', `${run.origin}/`],
     shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }],
     page: {
-      url: `${run.origin}/`, title: 'AIM', stateStatus: 200, serviceOk: true, hasRequire: false, hasProcess: false, bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'win32', importFolderNote: null }, settings: {}, frameBridge: 'undefined',
+      url: `${run.origin}/`, title: 'AIM', stateStatus: 200, serviceOk: true, hasRequire: false, hasProcess: false, bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'win32', importFolderNote: null }, settings: { revision: 1 }, frameBridge: 'undefined',
+      settingsPush: { before: true, heard: [{ openOnCard: false, revision: 2 }, { openOnCard: true, revision: 3 }], late: 0, restored: true },
       settingsRefused: "Error invoking remote method 'aim:settings:set': Error: AIM refused this call",
       permissions: { geolocation: 'denied', notifications: 'denied', camera: 'denied', microphone: 'denied', 'clipboard-read': 'denied' }, notificationPermission: 'denied', directoryPicker: 'function', tools,
     },
@@ -629,6 +630,20 @@ describe('runApp', () => {
     ]);
     assert.match(logLines.at(-1), /^preflight:app PASSED in [\d.]+ min$/);
     assert.equal(world.procs.length, 1, 'something of the app is still listed');
+  });
+
+  it('prints the line that says the window heard its settings change, and is red when it did not', async () => {
+    const good = fakeWorld();
+    assert.equal(await runApp(good.world), 0, good.logLines.join('\n'));
+    assert.ok(good.logLines.includes('preflight:app: the window heard its settings change (2 pushes, none after the unsubscribe)'), good.logLines.join('\n'));
+    const { world, logLines } = fakeWorld();
+    const report = world.report;
+    world.report = (run) => {
+      const shown = report(run);
+      return run.name === 'main' && shown !== undefined ? { ...shown, page: { ...shown.page, settingsPush: { before: true, heard: [], late: 0, restored: true } } } : shown;
+    };
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.startsWith('preflight:app: FAILED at')), /the pushes the page heard while subscribed: expected 2/);
   });
 
   it('names the step, the expected and the observed when the shell\'s file is wrong, shows the logs, keeps them and cleans up', async () => {

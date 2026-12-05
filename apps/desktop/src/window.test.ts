@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CHANNELS, INFO_ARGUMENT, parseInfo } from './bridge.ts';
+import { CHANNELS, INFO_ARGUMENT, SETTINGS_CHANGED, parseInfo } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import type { InvokeEventLike } from './ipc.ts';
 import { NO_PAGE_CALLS } from './page-calls.ts';
@@ -496,6 +496,10 @@ function fakeWindow() {
   const loaded: string[] = [];
   const events = new Map<string, (event: { preventDefault: () => void; reasons?: string[] }) => void>();
   const state = { minimized: false, destroyed: false, visible: true, focused: true, calls: [] as string[] };
+  /** What the shell sent the page over a channel, as `webContents.send` would: the channel and what went with it. */
+  const sent: Array<{ channel: string; args: unknown[] }> = [];
+  /** The address of the page now: the last one loaded (a load that was refused would not change it, but the fake loads at once). */
+  let current = 'about:blank';
   let loadResult: Promise<void> = Promise.resolve();
   const win: WindowLike = {
     webContents: {
@@ -503,7 +507,12 @@ function fakeWindow() {
       session: session.session,
       loadURL: (url: string) => {
         loaded.push(url);
+        current = url;
         return loadResult;
+      },
+      getURL: () => current,
+      send: (channel: string, ...args: unknown[]) => {
+        sent.push({ channel, args });
       },
       ...nav.contents,
     },
@@ -524,6 +533,7 @@ function fakeWindow() {
     session,
     nav,
     loaded,
+    sent,
     state,
     failLoads: () => {
       loadResult = Promise.reject(new Error('ERR_ABORTED'));
@@ -542,8 +552,8 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
   const registered = new Map<string, (event: InvokeEventLike, ...args: unknown[]) => unknown>();
   const showMessageBox = vi.fn<QuestionDialog['showMessageBox']>(async () => ({ response: 0 }));
   const openExternal = vi.fn();
-  let stored = { ...DEFAULT_SETTINGS };
-  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, pageLost: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, ...handlers };
+  let stored = { ...DEFAULT_SETTINGS, revision: 1 };
+  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, pageLost: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, logFolder: () => Promise.resolve(), ...handlers };
   const shell = createShellWindow({
     win: fake.win,
     staticDir: process.platform === 'win32' ? String.raw`C:\app\static` : '/app/static',
@@ -676,11 +686,78 @@ describe('createShellWindow', () => {
     const w = shellWindow();
     w.shell.secure(ORIGIN, SECRET);
     const call = (event: InvokeEventLike) => w.registered.get(CHANNELS.getSettings)?.(event);
-    await expect(call({ sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/`, parent: null } })).resolves.toEqual(DEFAULT_SETTINGS);
+    await expect(call({ sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/`, parent: null } })).resolves.toEqual({ ...DEFAULT_SETTINGS, revision: 1 });
     await expect(call({ sender: { id: 8 }, senderFrame: { url: `${ORIGIN}/`, parent: null } })).rejects.toThrow();
     await expect(call({ sender: { id: 7 }, senderFrame: { url: 'file:///C:/app/static/failed.html', parent: null } })).rejects.toThrow();
     await expect(call({ sender: null, senderFrame: { url: `${ORIGIN}/`, parent: null } })).rejects.toThrow();
     await expect(call({ sender: 7, senderFrame: { url: `${ORIGIN}/`, parent: null } })).rejects.toThrow();
+  });
+
+  describe('the push of a changed settings document (D153)', () => {
+    const CHANGED = { ...DEFAULT_SETTINGS, startAtSignIn: true, revision: 2 };
+
+    it("goes to the window's own page, over its own channel, with the document and nothing else", () => {
+      const w = shellWindow();
+      w.shell.secure(ORIGIN, SECRET);
+      w.shell.loadApp(ORIGIN, '/settings');
+      w.shell.settingsChanged(CHANGED);
+      expect(w.sent).toEqual([{ channel: SETTINGS_CHANGED, args: [CHANGED] }]);
+      expect(Object.values(CHANNELS)).not.toContain(SETTINGS_CHANGED);
+    });
+
+    it("goes to no page of the shell's own (the starting, stopping and failed pages), nor to a page of another origin", () => {
+      const w = shellWindow();
+      w.shell.secure(ORIGIN, SECRET);
+      w.shell.showStatus('Starting AIM…', '');
+      w.shell.settingsChanged(CHANGED);
+      w.shell.showFailure({ heading: 'x', reason: 'y', log: [] });
+      w.shell.settingsChanged(CHANGED);
+      w.win.webContents.loadURL('https://example.com/').catch(() => undefined);
+      w.shell.settingsChanged(CHANGED);
+      w.win.webContents.loadURL(`${ORIGIN}.evil.example/`).catch(() => undefined);
+      w.shell.settingsChanged(CHANGED);
+      expect(w.sent).toEqual([]);
+    });
+
+    it('goes nowhere before the window is secured for an origin, after the web is distrusted, or to a window that is gone', () => {
+      const w = shellWindow();
+      w.win.webContents.loadURL(`${ORIGIN}/`).catch(() => undefined);
+      w.shell.settingsChanged(CHANGED);
+      expect(w.sent).toEqual([]);
+      w.shell.secure(ORIGIN, SECRET);
+      w.shell.settingsChanged(CHANGED);
+      expect(w.sent).toHaveLength(1);
+      w.shell.distrust();
+      w.shell.settingsChanged(CHANGED);
+      expect(w.sent).toHaveLength(1);
+      const gone = shellWindow();
+      gone.shell.secure(ORIGIN, SECRET);
+      gone.shell.loadApp(ORIGIN);
+      gone.state.destroyed = true;
+      gone.shell.settingsChanged(CHANGED);
+      expect(gone.sent).toEqual([]);
+    });
+
+    it('a failing send is not thrown into the shell', () => {
+      const w = shellWindow();
+      w.shell.secure(ORIGIN, SECRET);
+      w.shell.loadApp(ORIGIN);
+      w.win.webContents.send = () => {
+        throw new Error('the frame is gone');
+      };
+      expect(() => w.shell.settingsChanged(CHANGED)).not.toThrow();
+    });
+  });
+
+  it("opens the log folder through the shell, for the window's own page only", async () => {
+    const logFolder = vi.fn(() => Promise.resolve());
+    const w = shellWindow({ logFolder });
+    w.shell.secure(ORIGIN, SECRET);
+    const own = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/settings`, parent: null } };
+    await expect(w.registered.get(CHANNELS.openLogFolder)?.({ ...own, sender: { id: 8 } })).rejects.toThrow();
+    expect(logFolder).not.toHaveBeenCalled();
+    await expect(w.registered.get(CHANNELS.openLogFolder)?.(own)).resolves.toBeUndefined();
+    expect(logFolder).toHaveBeenCalledTimes(1);
   });
 
   it('loads the app at the origin\'s root once it is secured', () => {
@@ -937,7 +1014,7 @@ describe('a web that is no longer trusted (design 6.7: the web ended, or a stop 
     w.shell.secure(ORIGIN, SECRET);
     const own = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/settings`, parent: null } };
     expect(w.session.send(`${ORIGIN}/`)[SECRET_HEADER]).toBe(SECRET);
-    await expect(w.registered.get(CHANNELS.getSettings)?.(own)).resolves.toEqual(DEFAULT_SETTINGS);
+    await expect(w.registered.get(CHANNELS.getSettings)?.(own)).resolves.toEqual({ ...DEFAULT_SETTINGS, revision: 1 });
     w.shell.loadApp(ORIGIN);
     expect(w.loaded).toEqual([`${ORIGIN}/`]);
 
@@ -977,7 +1054,7 @@ describe('a web that is no longer trusted (design 6.7: the web ended, or a stop 
     w.shell.loadApp(ORIGIN);
     expect(w.loaded).toEqual([`${ORIGIN}/`]);
     const own = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/settings`, parent: null } };
-    await expect(w.registered.get(CHANNELS.getSettings)?.(own)).resolves.toEqual(DEFAULT_SETTINGS);
+    await expect(w.registered.get(CHANNELS.getSettings)?.(own)).resolves.toEqual({ ...DEFAULT_SETTINGS, revision: 1 });
   });
 
   it('canRearm says so before anything is reset: yes until the window is secured, never after, and asking changes nothing', () => {

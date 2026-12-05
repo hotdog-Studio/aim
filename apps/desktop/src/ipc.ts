@@ -1,15 +1,14 @@
 // The main process's side of the bridge (design 6.4, 6.5): every handler checks who is calling before it does anything, and what it was sent.
 // Plain logic: Electron's `ipcMain` comes in as a parameter, and nothing here loads Electron.
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
-import type { ChannelName, PageSetting, PageSettingsPatch } from './bridge.ts';
+import type { ChannelName, PageSetting, PageSettings, PageSettingsPatch } from './bridge.ts';
 import { NO_OTHER_DEVICES, OtherDevicesError } from './network.ts';
 import type { OtherDevicesAccess } from './network.ts';
 import { NO_PAGE_CALLS, parseActivity, parseNotice, parseUnread } from './page-calls.ts';
 import type { PageCalls } from './page-calls.ts';
 import { parseFileRequest, parseFolderRequest, pickFile, pickFolder } from './pickers.ts';
 import type { PickerDialog } from './pickers.ts';
-import type { DesktopSettings } from './settings.ts';
-import { OTHER_DEVICES_FAILED } from './texts.ts';
+import { LOG_FOLDER_FAILED, OTHER_DEVICES_FAILED } from './texts.ts';
 
 /** The frame a call came from: the part of Electron's `WebFrameMain` that the check reads. */
 export interface FrameLike {
@@ -61,6 +60,17 @@ export function isTrustedCall(event: InvokeEventLike, rule: CallerRule): boolean
 export const SETTINGS_NOT_READ = 'AIM could not read its settings';
 export const SETTINGS_NOT_SAVED = 'AIM could not save its settings';
 
+/**
+ * A change of the settings that the system refused (the start entry): its message is a fixed sentence of the shell's own for the page, so the handler passes it on
+ * as it is. Any other failure of a settings call stays `SETTINGS_NOT_SAVED`.
+ */
+export class SettingsRefusedError extends Error {
+  constructor(sentence: string) {
+    super(sentence);
+    this.name = 'SettingsRefusedError';
+  }
+}
+
 /** The patch the page sent, checked: an object of switches that the page may change, each a true or false. Anything else throws `REFUSED`. */
 export function validatePatch(payload: unknown): PageSettingsPatch {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) throw new Error(REFUSED);
@@ -79,8 +89,8 @@ export function validatePatch(payload: unknown): PageSettingsPatch {
  * document written. The shell's one chain makes every change one after another (`settings-store.ts`), the page's among the tray's and the rest.
  */
 export interface SettingsAccess {
-  read: () => Promise<DesktopSettings>;
-  update: (patch: PageSettingsPatch) => Promise<DesktopSettings>;
+  read: () => Promise<PageSettings>;
+  update: (patch: PageSettingsPatch) => Promise<PageSettings>;
 }
 
 export type Handler = (event: InvokeEventLike, payload?: unknown) => Promise<unknown>;
@@ -109,6 +119,8 @@ export interface HandlerParts {
   calls?: PageCalls;
   /** The two calls of the switch for other devices. Default: a shell that has none (each fails with the general sentence). */
   otherDevices?: OtherDevicesAccess;
+  /** Opens the shell's own log folder in the file manager; rejects when it could not. Default: a shell that has none (the call fails with its sentence). */
+  logFolder?: () => Promise<void>;
 }
 
 /**
@@ -123,7 +135,7 @@ export interface HandlerParts {
  * any other failure is logged and answered with a fixed one. `rule.distrusted` makes every handler refuse, the four fire-and-forget calls by dropping.
  */
 export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler> {
-  const { rule, settings, dialog, log = () => undefined, calls = NO_PAGE_CALLS, otherDevices = NO_OTHER_DEVICES } = parts;
+  const { rule, settings, dialog, log = () => undefined, calls = NO_PAGE_CALLS, otherDevices = NO_OTHER_DEVICES, logFolder = () => Promise.reject(new Error('there is no log folder to open')) } = parts;
   const slot = slotOf(dialog);
   /** Runs one of the four calls for a trusted caller and a payload that passed; whatever it does wrong is logged, and the page is told nothing. */
   const tell = (event: InvokeEventLike, act: () => void): Promise<undefined> => {
@@ -177,6 +189,7 @@ export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler
       try {
         return await settings.update(patch);
       } catch (error) {
+        if (error instanceof SettingsRefusedError) throw error;
         throw failed(error, SETTINGS_NOT_SAVED);
       }
     },
@@ -211,6 +224,14 @@ export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler
     [CHANNELS.getOtherDevices]: async (event) => {
       if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
       return await switching(() => otherDevices.get());
+    },
+    [CHANNELS.openLogFolder]: async (event) => {
+      if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
+      try {
+        await logFolder();
+      } catch (error) {
+        throw failed(error, LOG_FOLDER_FAILED);
+      }
     },
     [CHANNELS.setOtherDevices]: async (event, payload) => {
       if (!isTrustedCall(event, rule)) throw new Error(REFUSED);

@@ -26,7 +26,7 @@ export function isUnder(child, parent) {
 }
 
 /** The keys `window.aimDesktop` has in this release (apps/desktop/src/bridge.ts, sorted). */
-export const BRIDGE_KEYS = ['deviceAttached', 'getOtherDevices', 'getSettings', 'importFolderNote', 'notify', 'pickFile', 'pickFolder', 'platform', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'version'];
+export const BRIDGE_KEYS = ['deviceAttached', 'getOtherDevices', 'getSettings', 'importFolderNote', 'notify', 'onSettingsChanged', 'openLogFolder', 'pickFile', 'pickFolder', 'platform', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'version'];
 
 /** The permissions the page may not be given (design 6.4): each must read `denied` from inside the page. */
 export const REFUSED_PERMISSIONS = ['geolocation', 'notifications', 'camera', 'microphone', 'clipboard-read'];
@@ -46,6 +46,32 @@ export function workerLateNote(page) {
   return `; the worker came ${page.stateWaitedMs / 1000} s after the web (the state was asked ${asks} more time${asks === 1 ? '' : 's'})`;
 }
 
+/**
+ * The problems of what the page heard of its settings changing, through the subscription of its bridge (apps/desktop/src/smoke.ts `SETTINGS_PUSH_PROBE`): the flip of openOnCard and the flip
+ * back were each pushed, with the value they set and a sequence number that grows, nothing came after the unsubscribe, and openOnCard was left as it was. This is the proof of the preload's
+ * real `ipcRenderer.on` and of the functions that cross the context bridge, which only the packaged app can give.
+ */
+export function settingsPushProblems(push) {
+  if (push === undefined || push === null) return ["the settings push: expected the page's probe to have run, observed none"];
+  const problems = [];
+  need(problems, push.error === undefined, 'the settings push', 'no error', push.error);
+  const heard = Array.isArray(push.heard) ? push.heard : [];
+  need(problems, heard.length === 2, 'the pushes the page heard while subscribed', '2 (the flip and the flip back), each within the wait', json(heard));
+  if (heard.length === 2) {
+    need(problems, heard[0].openOnCard === !push.before && heard[1].openOnCard === push.before, 'the value of each push', `openOnCard ${!push.before} then ${push.before}`, json(heard.map((h) => h.openOnCard)));
+    const numbers = heard.map((h) => h.revision);
+    need(problems, numbers.every((n) => typeof n === 'number') && numbers[1] > numbers[0], 'the sequence numbers of the pushes', 'numbers that grow', json(numbers));
+  }
+  need(problems, push.late === 0, 'pushes heard after the unsubscribe', 'none', push.late);
+  need(problems, push.restored === true, 'openOnCard after the probe', 'as it was before', 'not restored');
+  return problems;
+}
+
+/** The line the run prints when the push was heard right: how many pushes, and that none came after the unsubscribe. */
+export function settingsPushLine(push) {
+  return `the window heard its settings change (${push.heard.length} ${push.heard.length === 1 ? 'push' : 'pushes'}, ${push.late === 0 ? 'none' : push.late} after the unsubscribe)`;
+}
+
 /** The problems of the page's side of the file: the window loaded the app signed in, the bridge, the tools. */
 function pageProblems(page, ex) {
   const problems = [];
@@ -59,8 +85,10 @@ function pageProblems(page, ex) {
   need(problems, page.bridge !== null && json(page.bridge.keys) === json(BRIDGE_KEYS), 'the bridge window.aimDesktop', `the keys ${BRIDGE_KEYS.join(', ')}`, page.bridge === null ? 'none' : page.bridge.keys.join(', '));
   need(problems, page.bridge?.version === ex.version && page.bridge?.platform === 'win32', 'the bridge\'s information', `version ${ex.version}, platform win32`, json({ version: page.bridge?.version, platform: page.bridge?.platform }));
   need(problems, page.settings !== undefined && page.settingsError === undefined, 'getSettings() called from the app page', 'the settings', page.settingsError ?? 'nothing');
+  need(problems, page.settings === undefined || typeof page.settings.revision === 'number', 'getSettings() called from the app page', 'the settings with a sequence number', json(page.settings));
   need(problems, page.frameBridge === 'undefined', 'window.aimDesktop in a sub-frame', 'undefined', page.frameBridge);
   need(problems, page.settingsRefused?.includes(REFUSED) === true, 'setSettings with a key the page may not change (the web\'s own port)', `a refusal that says "${REFUSED}"`, page.settingsRefused);
+  problems.push(...settingsPushProblems(page.settingsPush));
   for (const name of REFUSED_PERMISSIONS) need(problems, page.permissions?.[name] === 'denied', `the permission ${name}`, 'denied', page.permissions?.[name]);
   need(problems, page.notificationPermission === 'denied', 'Notification.permission', 'denied', page.notificationPermission);
   return problems;

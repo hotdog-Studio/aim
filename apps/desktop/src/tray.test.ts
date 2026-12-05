@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createTray, trayIconFile } from './tray.ts';
 import type { TrayActions, TrayMenuItem, TrayView } from './tray.ts';
-import { TRAY_LOG_FOLDER, TRAY_OPEN, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_QUIT, TRAY_START_AT_SIGN_IN, TRAY_TOOLTIP } from './texts.ts';
+import { TRAY_LOG_FOLDER, TRAY_OPEN, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_QUIT, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_START_AT_SIGN_IN, TRAY_TOOLTIP } from './texts.ts';
 
 const WIN_ICONS = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons`;
 
@@ -30,7 +30,7 @@ function harness(options: Options = {}) {
     destroy: vi.fn(),
   };
   const menus: TrayMenuItem[][] = [];
-  const view: TrayView = { status: 'Idle', startAtSignIn: false, openOnCard: true, unread: false, ...options.view };
+  const view: TrayView = { status: 'Idle', startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, unread: false, ...options.view };
   const failing = (): void => {
     if (options.actionThrows === true) throw new Error('the action failed');
   };
@@ -121,6 +121,7 @@ describe('the menu (design 6.6)', () => {
       'Idle',
       '---',
       'Start when I sign in',
+      'Show the window at sign-in',
       'Open when a card is plugged in',
       'Other devices…',
       'Open the log folder',
@@ -148,6 +149,29 @@ describe('the menu (design 6.6)', () => {
       expect(item(h.lastMenu(), TRAY_START_AT_SIGN_IN)).toMatchObject({ type: 'checkbox', checked: startAtSignIn });
       expect(item(h.lastMenu(), TRAY_OPEN_ON_CARD)).toMatchObject({ type: 'checkbox', checked: openOnCard });
     }
+  });
+
+  it('shows "Show the window at sign-in" right below "Start when I sign in", as a check item the view fills, greyed while the first is off', () => {
+    for (const [startAtSignIn, showWindowAtSignIn] of [
+      [false, false],
+      [false, true],
+      [true, false],
+      [true, true],
+    ] as const) {
+      const h = harness({ view: { startAtSignIn, showWindowAtSignIn } });
+      const labels = h.lastMenu().map((entry) => entry.label);
+      expect(labels.indexOf(TRAY_SHOW_WINDOW_AT_SIGN_IN)).toBe(labels.indexOf(TRAY_START_AT_SIGN_IN) + 1);
+      expect(item(h.lastMenu(), TRAY_SHOW_WINDOW_AT_SIGN_IN)).toMatchObject({ type: 'checkbox', checked: showWindowAtSignIn, enabled: startAtSignIn });
+      // The first switch is never greyed.
+      expect(item(h.lastMenu(), TRAY_START_AT_SIGN_IN).enabled).not.toBe(false);
+    }
+  });
+
+  it('a click on the second sign-in switch stores it under its own key', async () => {
+    const h = harness({ view: { startAtSignIn: true, showWindowAtSignIn: false } });
+    item(h.lastMenu(), TRAY_SHOW_WINDOW_AT_SIGN_IN).click?.({ checked: true });
+    await flush();
+    expect(h.actions.setSwitch).toHaveBeenCalledWith('showWindowAtSignIn', true);
   });
 
   it('Open AIM, Other devices…, Open the log folder and Quit AIM each ask their own action, once', async () => {

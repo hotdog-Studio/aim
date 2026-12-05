@@ -6,15 +6,16 @@
 // logged and never thrown into Electron's event loop.
 import path from 'node:path';
 import type { Notice } from './notify.ts';
-import { TRAY_LOG_FOLDER, TRAY_OPEN, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_QUIT, TRAY_START_AT_SIGN_IN, TRAY_TOOLTIP } from './texts.ts';
+import { TRAY_LOG_FOLDER, TRAY_OPEN, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_QUIT, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_START_AT_SIGN_IN, TRAY_TOOLTIP } from './texts.ts';
 
-/** The two switches of the menu: the settings keys they store (`DesktopSettings`). What they DO is not the tray's. */
-export type TraySwitch = 'startAtSignIn' | 'openOnCard';
+/** The switches of the menu: the settings keys they store (`DesktopSettings`). What they DO is not the tray's. */
+export type TraySwitch = 'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard';
 
-/** What the tray shows, read at every refresh: the menu's status line and two check marks, and whether the icon is the unread picture. */
+/** What the tray shows, read at every refresh: the menu's status line and three check marks, and whether the icon is the unread picture. */
 export interface TrayView {
   status: string;
   startAtSignIn: boolean;
+  showWindowAtSignIn: boolean;
   openOnCard: boolean;
   /** The icon is the unread picture: something is unread and AIM is running (design 6.6). */
   unread: boolean;
@@ -24,7 +25,7 @@ export interface TrayView {
 export interface TrayActions {
   /** Open AIM: the window is shown. */
   open: () => void;
-  /** Other devices…: the window is shown, at Settings' switch when the app is loaded. */
+  /** Other devices…: the window is shown, at Settings' pane "Desktop app" (where the switch is) when the app is loaded. */
   otherDevices: () => void;
   openLogFolder: () => Promise<void>;
   /** Quit AIM: with its question while an import runs. */
@@ -126,10 +127,11 @@ export function createTray<Image extends IconImage, Menu>(deps: TrayDeps<Image, 
 
   const template = (): TrayMenuItem[] => {
     const view = deps.view();
-    const switchItem = (label: string, key: TraySwitch, checked: boolean): TrayMenuItem => ({
+    const switchItem = (label: string, key: TraySwitch, checked: boolean, enabled = true): TrayMenuItem => ({
       label,
       type: 'checkbox',
       checked,
+      enabled,
       click: (clicked) => guarded(() => deps.actions.setSwitch(key, clicked.checked), refresh),
     });
     return [
@@ -137,6 +139,8 @@ export function createTray<Image extends IconImage, Menu>(deps: TrayDeps<Image, 
       { label: asLabel(view.status), enabled: false },
       { type: 'separator' },
       switchItem(TRAY_START_AT_SIGN_IN, 'startAtSignIn', view.startAtSignIn),
+      // Greyed while the start at sign-in is off: there is no sign-in start for it to change (D148).
+      switchItem(TRAY_SHOW_WINDOW_AT_SIGN_IN, 'showWindowAtSignIn', view.showWindowAtSignIn, view.startAtSignIn),
       switchItem(TRAY_OPEN_ON_CARD, 'openOnCard', view.openOnCard),
       { label: TRAY_OTHER_DEVICES, click: () => guarded(deps.actions.otherDevices) },
       { label: TRAY_LOG_FOLDER, click: () => guarded(deps.actions.openLogFolder) },

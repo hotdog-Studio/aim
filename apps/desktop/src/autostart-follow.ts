@@ -27,6 +27,16 @@ export interface AutostartFollow {
    * write finds the entry already as it says and asks nothing more of it, so it cannot loop.
    */
   follow: (next: DesktopSettings, previous: DesktopSettings | undefined) => void;
+  /**
+   * The page's read (D146): what the entry really is, read and changing nothing, and the setting is made to say it (a switch turned off in Task Manager reads as off). It waits for the
+   * steps asked of the entry before it, and changes nothing while a change of the switch is still being followed (that change is the user's later word). A state that cannot be read changes
+   * nothing and is logged.
+   */
+  check: () => Promise<void>;
+  /** Ends when every step asked of the start entry so far has ended; never rejects. */
+  settled: () => Promise<void>;
+  /** How many changes of the switch the system has refused so far: a call that asked for one tells a refusal by this number having grown. */
+  refusals: () => number;
 }
 
 export function createAutostartFollow(deps: AutostartFollowDeps): AutostartFollow {
@@ -37,6 +47,10 @@ export function createAutostartFollow(deps: AutostartFollowDeps): AutostartFollo
   let switchChanges = 0;
   /** The end of the steps asked of the start entry so far (never rejects): the system's entry is changed one step at a time. */
   let entrySteps: Promise<unknown> = Promise.resolve();
+  /** The changes of the switch whose step has not ended: while there is one, the entry is not yet what the setting says, and a read of it must not be taken for the truth. */
+  let following = 0;
+  /** The changes the system refused. */
+  let refused = 0;
 
   /** Runs `step` after every step asked of the start entry before it; whatever it does wrong is logged. */
   function inEntryOrder(step: () => Promise<void>): Promise<void> {
@@ -65,32 +79,61 @@ export function createAutostartFollow(deps: AutostartFollowDeps): AutostartFollo
     });
   }
 
+  /** One change of the switch, as a step: the entry is made to say `wanted`; a refusal is logged, counted, and the real state is stored back when this is still the last word. */
+  async function followStep(control: AutostartControl, wanted: boolean, mine: number): Promise<void> {
+    if (wanted === entryIs) return;
+    try {
+      await control.apply(wanted);
+      entryIs = wanted;
+      return;
+    } catch (error) {
+      deps.log(error);
+    }
+    let real: boolean;
+    try {
+      // What is there, read and changing nothing: the replacing read of a start could write a new entry for a refused off.
+      real = (await control.read()) ?? entryIs ?? !wanted;
+    } catch {
+      real = entryIs ?? !wanted;
+    }
+    entryIs = real;
+    // The call failed but the read-back says the entry is as asked: nothing was refused. A step that a later change superseded is not told to anyone either: the later change is the answer.
+    if (real === wanted) return;
+    if (mine === switchChanges) refused++;
+    // A later change of the switch is the user's later word and is followed by its own step; this one stores back only when it is the last.
+    if (mine === switchChanges && store.current()?.startAtSignIn === wanted) await store.update({ startAtSignIn: real });
+  }
+
   function follow(next: DesktopSettings, previous: DesktopSettings | undefined): void {
     const control = deps.autostart;
     if (control === undefined || previous?.startAtSignIn === next.startAtSignIn) return;
     const wanted = next.startAtSignIn;
     const mine = ++switchChanges;
-    void inEntryOrder(async () => {
-      if (wanted === entryIs) return;
+    following++;
+    void inEntryOrder(() =>
+      followStep(control, wanted, mine).finally(() => {
+        following--;
+      }),
+    );
+  }
+
+  function check(): Promise<void> {
+    const control = deps.autostart;
+    if (control === undefined) return Promise.resolve();
+    return inEntryOrder(async () => {
+      if (following > 0) return;
+      let real: boolean | undefined;
       try {
-        await control.apply(wanted);
-        entryIs = wanted;
-        return;
+        real = await control.read();
       } catch (error) {
         deps.log(error);
+        return;
       }
-      let real: boolean;
-      try {
-        // What is there, read and changing nothing: the replacing read of a start could write a new entry for a refused off.
-        real = (await control.read()) ?? entryIs ?? !wanted;
-      } catch {
-        real = entryIs ?? !wanted;
-      }
+      if (real === undefined) return;
       entryIs = real;
-      // A later change of the switch is the user's later word and is followed by its own step; this one stores back only when it is the last.
-      if (real !== wanted && mine === switchChanges && store.current()?.startAtSignIn === wanted) await store.update({ startAtSignIn: real });
+      if (store.current()?.startAtSignIn !== real) await store.update({ startAtSignIn: real });
     });
   }
 
-  return { reconcile, follow };
+  return { reconcile, follow, check, settled: () => entrySteps.then(() => undefined), refusals: () => refused };
 }

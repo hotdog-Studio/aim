@@ -253,7 +253,7 @@ describe('opening the window when a card is plugged in (design 6.6)', () => {
   });
 
   it('does not count a call the switch refused: turning it on and plugging a card in at once still shows the window', async () => {
-    const h = await started({ saved: { webPort: 8000, workerPort: 8001, startAtSignIn: false, openOnCard: false, otherDevices: false, trayHintShown: false } });
+    const h = await started({ saved: { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: false, otherDevices: false, trayHintShown: false } });
     h.window.reveal.mockClear();
     h.handlers().page.deviceAttached();
     await h.trayActions().setSwitch('openOnCard', true);
@@ -269,7 +269,7 @@ describe('opening the window when a card is plugged in (design 6.6)', () => {
   });
 
   it('does nothing when the switch is off', async () => {
-    const h = await started({ saved: { webPort: 8000, workerPort: 8001, startAtSignIn: false, openOnCard: false, otherDevices: false, trayHintShown: false } });
+    const h = await started({ saved: { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: false, otherDevices: false, trayHintShown: false } });
     h.window.reveal.mockClear();
     h.handlers().page.deviceAttached();
     expect(h.window.reveal).not.toHaveBeenCalled();

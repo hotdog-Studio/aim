@@ -19,6 +19,8 @@ function bridge(extra: Partial<Record<keyof AimDesktop, unknown>> = {}): unknown
     setActivity: vi.fn(),
     getOtherDevices: vi.fn(),
     setOtherDevices: vi.fn(),
+    onSettingsChanged: vi.fn(),
+    openLogFolder: vi.fn(),
     ...extra,
   };
 }
@@ -58,6 +60,8 @@ describe('aimDesktop', () => {
     ['a bridge with no deviceAttached call', bridge({ deviceAttached: undefined })],
     ['a bridge with no setActivity call', bridge({ setActivity: undefined })],
     ['a bridge with no getOtherDevices call (a shell of an older build)', bridge({ getOtherDevices: undefined })],
+    ['a bridge with no onSettingsChanged call (a shell of an older build)', bridge({ onSettingsChanged: undefined })],
+    ['a bridge whose openLogFolder is not a function', bridge({ openLogFolder: true })],
     ['a bridge whose setOtherDevices is not a function', bridge({ setOtherDevices: 'on' })],
   ])('is undefined for %s', (_name, found) => {
     holder.aimDesktop = found;

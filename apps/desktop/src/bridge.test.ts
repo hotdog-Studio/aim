@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BRIDGE_NAME, CALL_FAILED, CHANNELS, INFO_ARGUMENT, PAGE_SETTINGS, createBridge, infoArgument, installBridge, parseInfo } from './bridge.ts';
+import { BRIDGE_NAME, CALL_FAILED, CHANNELS, INFO_ARGUMENT, PAGE_SETTINGS, SETTINGS_CHANGED, createBridge, infoArgument, installBridge, parseInfo } from './bridge.ts';
 import type { AimDesktop, AimDesktopInfo } from './bridge.ts';
 import { FILE_KINDS } from './pickers.ts';
 import { OTHER_DEVICES_FAILED } from './texts.ts';
@@ -25,30 +25,30 @@ describe('the information the window starts with', () => {
 });
 
 describe('the bridge', () => {
-  it('has the information, the two settings calls, the two pickers, the two calls of the switch for other devices and the four calls that tell the shell what is going on, and nothing else', () => {
-    const bridge = createBridge(INFO, vi.fn());
-    expect(Object.keys(bridge).sort()).toEqual(['deviceAttached', 'getOtherDevices', 'getSettings', 'importFolderNote', 'notify', 'pickFile', 'pickFolder', 'platform', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'version']);
+  it('has the information, the two settings calls and the subscription to their changes, the two pickers, the two calls of the switch for other devices, the log folder and the four calls that tell the shell what is going on, and nothing else', () => {
+    const bridge = createBridge(INFO, vi.fn(), vi.fn());
+    expect(Object.keys(bridge).sort()).toEqual(['deviceAttached', 'getOtherDevices', 'getSettings', 'importFolderNote', 'notify', 'onSettingsChanged', 'openLogFolder', 'pickFile', 'pickFolder', 'platform', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'version']);
     expect(bridge.version).toBe('1.19.0');
     expect(bridge.platform).toBe('win32');
     expect(bridge.importFolderNote).toBe(INFO.importFolderNote);
   });
 
   it('exposes no call that returns the secret, the environment or a path (design 6.4)', () => {
-    const names = Object.keys(createBridge(INFO, vi.fn())).join(' ').toLowerCase();
+    const names = Object.keys(createBridge(INFO, vi.fn(), vi.fn())).join(' ').toLowerCase();
     for (const word of ['secret', 'env', 'path', 'token', 'header']) expect(names).not.toContain(word);
     expect(Object.values(CHANNELS).join(' ').toLowerCase()).not.toMatch(/secret|env|path|token/);
   });
 
   it('does not offer the ports to the page: the type refuses them, as the main process does', () => {
-    const bridge = createBridge(INFO, vi.fn());
+    const bridge = createBridge(INFO, vi.fn(), vi.fn());
     // @ts-expect-error the ports are the shell's to choose
     void bridge.setSettings({ webPort: 9000 });
-    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'openOnCard', 'trayHintShown']);
+    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown']);
   });
 
   it('sends each call over its own channel with the patch the page gave and no more', async () => {
     const invoke = vi.fn(async (channel: string) => ({ channel }));
-    const bridge: AimDesktop = createBridge(INFO, invoke);
+    const bridge: AimDesktop = createBridge(INFO, invoke, vi.fn());
     await expect(bridge.getSettings()).resolves.toEqual({ channel: CHANNELS.getSettings });
     await expect(bridge.setSettings({ trayHintShown: true })).resolves.toEqual({ channel: CHANNELS.setSettings });
     expect(invoke.mock.calls).toEqual([[CHANNELS.getSettings], [CHANNELS.setSettings, { trayHintShown: true }]]);
@@ -56,7 +56,7 @@ describe('the bridge', () => {
 
   it('sends each picker over its own channel with the options the page gave and no more, and answers with what came back', async () => {
     const invoke = vi.fn(async (channel: string) => (channel === CHANNELS.pickFolder ? String.raw`D:\Photos` : null));
-    const bridge = createBridge(INFO, invoke);
+    const bridge = createBridge(INFO, invoke, vi.fn());
     await expect(bridge.pickFolder({ defaultPath: String.raw`C:\Users` })).resolves.toBe(String.raw`D:\Photos`);
     await expect(bridge.pickFile({ kind: 'lut', defaultPath: '/luts' })).resolves.toBeNull();
     expect(invoke.mock.calls).toEqual([
@@ -67,7 +67,7 @@ describe('the bridge', () => {
   });
 
   it('offers the page no filter, title or properties: the type refuses them, as the main process does', () => {
-    const bridge = createBridge(INFO, vi.fn());
+    const bridge = createBridge(INFO, vi.fn(), vi.fn());
     // @ts-expect-error a file is asked for by kind, never by an extension list of the page's
     void bridge.pickFile({ kind: 'lut', extensions: ['*'] });
     // @ts-expect-error a kind outside the shell's fixed list
@@ -82,7 +82,7 @@ describe('the bridge', () => {
 describe('the two calls of the switch for other devices (design 6.7)', () => {
   it('send over their own channels: the state is asked for with nothing, and the switch is turned with a true or false, and answer what came back', async () => {
     const invoke = vi.fn(async (channel: string) => ({ channel }));
-    const bridge = createBridge(INFO, invoke);
+    const bridge = createBridge(INFO, invoke, vi.fn());
     await expect(bridge.getOtherDevices()).resolves.toEqual({ channel: CHANNELS.getOtherDevices });
     await expect(bridge.setOtherDevices(true)).resolves.toEqual({ channel: CHANNELS.setOtherDevices });
     expect(invoke.mock.calls).toEqual([[CHANNELS.getOtherDevices], [CHANNELS.setOtherDevices, true]]);
@@ -90,7 +90,7 @@ describe('the two calls of the switch for other devices (design 6.7)', () => {
   });
 
   it('take off the wrapper Electron puts round a refusal, so the page is shown the sentence and nothing else', async () => {
-    const wrapped = (message: string) => createBridge(INFO, () => Promise.reject(new Error(message)));
+    const wrapped = (message: string) => createBridge(INFO, () => Promise.reject(new Error(message)), vi.fn());
     const sentence = 'Other devices need the sign-in to be on.';
     for (const message of [`Error invoking remote method 'aim:other-devices:set': Error: ${sentence}`, `Error invoking remote method 'aim:other-devices:set': OtherDevicesError: ${sentence}`, sentence]) {
       await expect(wrapped(message).setOtherDevices(true), message).rejects.toThrow(new Error(sentence));
@@ -99,7 +99,7 @@ describe('the two calls of the switch for other devices (design 6.7)', () => {
   });
 
   it('give the general sentence for a rejection that has no short message: an empty one, a long one, a value that is not an error', async () => {
-    const rejecting = (reason: unknown) => createBridge(INFO, () => Promise.reject(reason));
+    const rejecting = (reason: unknown) => createBridge(INFO, () => Promise.reject(reason), vi.fn());
     for (const reason of [new Error(''), new Error("Error invoking remote method 'x': Error: "), new Error('x'.repeat(301)), 'a string', undefined, { message: 'text' }]) {
       await expect(rejecting(reason).setOtherDevices(false)).rejects.toThrow(new Error(CALL_FAILED));
     }
@@ -107,9 +107,28 @@ describe('the two calls of the switch for other devices (design 6.7)', () => {
   });
 
   it('reject with what the main process says, so the page can show its sentence', async () => {
-    const bridge = createBridge(INFO, () => Promise.reject(new Error('Other devices need the sign-in to be on.')));
+    const bridge = createBridge(INFO, () => Promise.reject(new Error('Other devices need the sign-in to be on.')), vi.fn());
     await expect(bridge.setOtherDevices(true)).rejects.toThrow('Other devices need the sign-in to be on.');
     await expect(bridge.getOtherDevices()).rejects.toThrow('Other devices need the sign-in to be on.');
+  });
+});
+
+describe('the two settings calls', () => {
+  it('take off the wrapper Electron puts round a refusal, so the page is shown the sentence the shell gave', async () => {
+    const sentence = 'Windows did not let AIM change its start-up entry.';
+    for (const message of [`Error invoking remote method 'aim:settings:set': Error: ${sentence}`, `Error invoking remote method 'aim:settings:get': SettingsRefusedError: ${sentence}`, sentence]) {
+      const bridge = createBridge(INFO, () => Promise.reject(new Error(message)), vi.fn());
+      await expect(bridge.setSettings({ startAtSignIn: true }), message).rejects.toThrow(new Error(sentence));
+      await expect(bridge.getSettings(), message).rejects.toThrow(new Error(sentence));
+    }
+  });
+
+  it('give the general sentence for a rejection that has no short message', async () => {
+    for (const reason of [new Error(''), new Error('x'.repeat(301)), 'a string', undefined]) {
+      const bridge = createBridge(INFO, () => Promise.reject(reason), vi.fn());
+      await expect(bridge.setSettings({ openOnCard: true })).rejects.toThrow(new Error(CALL_FAILED));
+      await expect(bridge.getSettings()).rejects.toThrow(new Error(CALL_FAILED));
+    }
   });
 });
 
@@ -118,7 +137,7 @@ describe('the four calls that tell the shell what is going on (design 6.6)', () 
 
   it('send what the page gave over their own channels, and answer nothing: they are fire-and-forget', () => {
     const invoke = vi.fn(() => Promise.resolve(undefined));
-    const bridge = createBridge(INFO, invoke);
+    const bridge = createBridge(INFO, invoke, vi.fn());
     expect(bridge.notify(NOTICE)).toBeUndefined();
     expect(bridge.setUnread(3)).toBeUndefined();
     expect(bridge.deviceAttached()).toBeUndefined();
@@ -129,20 +148,24 @@ describe('the four calls that tell the shell what is going on (design 6.6)', () 
       [CHANNELS.deviceAttached],
       [CHANNELS.setActivity, 'Importing 41 of 120'],
     ]);
-    expect(new Set([CHANNELS.notify, CHANNELS.setUnread, CHANNELS.deviceAttached, CHANNELS.setActivity, CHANNELS.getSettings, CHANNELS.setSettings, CHANNELS.pickFolder, CHANNELS.pickFile, CHANNELS.getOtherDevices, CHANNELS.setOtherDevices]).size).toBe(10);
+    expect(new Set([...Object.values(CHANNELS), SETTINGS_CHANGED]).size).toBe(Object.keys(CHANNELS).length + 1);
   });
 
   it('never throw into the page: not when the main process refuses (a rejected answer), and not when the call cannot be made at all', async () => {
-    const refusing = createBridge(INFO, vi.fn(() => Promise.reject(new Error('AIM refused this call'))));
+    const refusing = createBridge(INFO, vi.fn(() => Promise.reject(new Error('AIM refused this call'))), vi.fn());
     expect(() => {
       refusing.notify(NOTICE);
       refusing.setUnread(1);
       refusing.deviceAttached();
       refusing.setActivity('x');
     }).not.toThrow();
-    const broken = createBridge(INFO, () => {
-      throw new Error('an object that cannot be cloned');
-    });
+    const broken = createBridge(
+      INFO,
+      () => {
+        throw new Error('an object that cannot be cloned');
+      },
+      vi.fn(),
+    );
     expect(() => {
       broken.notify(NOTICE);
       broken.setUnread(1);
@@ -157,7 +180,7 @@ describe('the four calls that tell the shell what is going on (design 6.6)', () 
 describe('installBridge (what the preload does)', () => {
   it('exposes the bridge as window.aimDesktop when the command line has the information, on the app\'s own http page', () => {
     const expose = vi.fn();
-    expect(installBridge([infoArgument(INFO)], 'http:', vi.fn(), expose)).toBe(true);
+    expect(installBridge([infoArgument(INFO)], 'http:', vi.fn(), expose, vi.fn())).toBe(true);
     expect(expose).toHaveBeenCalledTimes(1);
     expect(expose.mock.calls[0]?.[0]).toBe(BRIDGE_NAME);
     expect(BRIDGE_NAME).toBe('aimDesktop');
@@ -166,15 +189,114 @@ describe('installBridge (what the preload does)', () => {
 
   it('exposes nothing without it', () => {
     const expose = vi.fn();
-    expect(installBridge(['aim.exe'], 'http:', vi.fn(), expose)).toBe(false);
+    expect(installBridge(['aim.exe'], 'http:', vi.fn(), expose, vi.fn())).toBe(false);
     expect(expose).not.toHaveBeenCalled();
   });
 
   it('exposes nothing on the shell\'s own pages (file:) or any other kind of page, with the information there (design 6.2: they get no bridge)', () => {
     for (const protocol of ['file:', 'https:', 'about:', 'data:', 'aim:', '']) {
       const expose = vi.fn();
-      expect(installBridge([infoArgument(INFO)], protocol, vi.fn(), expose), protocol).toBe(false);
+      expect(installBridge([infoArgument(INFO)], protocol, vi.fn(), expose, vi.fn()), protocol).toBe(false);
       expect(expose, protocol).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('the subscription to the settings (D153)', () => {
+  /** A subscribe that remembers its listeners by channel, as the preload's `ipcRenderer.on` does, and the means to push to them. */
+  function pushes() {
+    const listeners = new Map<string, Set<(payload: unknown) => void>>();
+    const subscribe = vi.fn((channel: string, listener: (payload: unknown) => void) => {
+      const set = listeners.get(channel) ?? new Set();
+      set.add(listener);
+      listeners.set(channel, set);
+      return () => {
+        set.delete(listener);
+      };
+    });
+    return { subscribe, push: (channel: string, payload: unknown) => listeners.get(channel)?.forEach((listener) => listener(payload)), count: (channel: string) => listeners.get(channel)?.size ?? 0 };
+  }
+
+  it('hands the page the document the shell pushed, from its own channel only, and nothing else', () => {
+    const { subscribe, push } = pushes();
+    const bridge = createBridge(INFO, vi.fn(), subscribe);
+    const seen = vi.fn();
+    bridge.onSettingsChanged(seen);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(subscribe.mock.calls[0]?.[0]).toBe(SETTINGS_CHANGED);
+    const document = { webPort: 8000, workerPort: 8001, startAtSignIn: true, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, revision: 2 };
+    push(SETTINGS_CHANGED, document);
+    push('aim:something-else', { startAtSignIn: false });
+    expect(seen).toHaveBeenCalledExactlyOnceWith(document);
+  });
+
+  it('answers an unsubscribe that stops the listener, and only that one', () => {
+    const { subscribe, push, count } = pushes();
+    const bridge = createBridge(INFO, vi.fn(), subscribe);
+    const first = vi.fn();
+    const second = vi.fn();
+    const stop = bridge.onSettingsChanged(first);
+    bridge.onSettingsChanged(second);
+    expect(count(SETTINGS_CHANGED)).toBe(2);
+    stop();
+    push(SETTINGS_CHANGED, { startAtSignIn: true, revision: 2 });
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(count(SETTINGS_CHANGED)).toBe(1);
+  });
+
+  it('drops a push that is not an object (nothing the shell sends, so nothing the page should act on)', () => {
+    const { subscribe, push } = pushes();
+    const seen = vi.fn();
+    createBridge(INFO, vi.fn(), subscribe).onSettingsChanged(seen);
+    for (const payload of [undefined, null, 'x', 4, [true]]) push(SETTINGS_CHANGED, payload);
+    expect(seen).not.toHaveBeenCalled();
+  });
+
+  it('drops a push whose sequence number is not a finite number, so the page never loses its ordering', () => {
+    const { subscribe, push } = pushes();
+    const seen = vi.fn();
+    createBridge(INFO, vi.fn(), subscribe).onSettingsChanged(seen);
+    const base = { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false };
+    for (const revision of [undefined, null, 'x', '3', Number.NaN, Number.POSITIVE_INFINITY, {}, [3]]) push(SETTINGS_CHANGED, { ...base, revision });
+    push(SETTINGS_CHANGED, base);
+    expect(seen).not.toHaveBeenCalled();
+    push(SETTINGS_CHANGED, { ...base, revision: 3 });
+    expect(seen).toHaveBeenCalledExactlyOnceWith({ ...base, revision: 3 });
+  });
+
+  it('is installed with the bridge: the preload gives installBridge the subscribe it has', () => {
+    const { subscribe } = pushes();
+    const expose = vi.fn();
+    expect(installBridge([infoArgument(INFO)], 'http:', vi.fn(), expose, subscribe)).toBe(true);
+    const bridge = expose.mock.calls[0]?.[1] as AimDesktop;
+    bridge.onSettingsChanged(vi.fn());
+    expect(subscribe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the log folder call (D153)', () => {
+  it('is an invoke of its own channel that carries no argument: the page passes no path', async () => {
+    const invoke = vi.fn(() => Promise.resolve(undefined));
+    await expect(createBridge(INFO, invoke, vi.fn()).openLogFolder()).resolves.toBeUndefined();
+    expect(invoke.mock.calls).toEqual([[CHANNELS.openLogFolder]]);
+  });
+
+  it('shows the sentence of a refusal without Electron\'s wrapper', async () => {
+    const bridge = createBridge(INFO, () => Promise.reject(new Error("Error invoking remote method 'aim:log-folder': Error: AIM could not open the log folder.")), vi.fn());
+    await expect(bridge.openLogFolder()).rejects.toThrow(new Error('AIM could not open the log folder.'));
+  });
+});
+
+describe('the subscription given something that is not a listener', () => {
+  it('answers an unsubscribe that does nothing and does not listen to the shell for it', () => {
+    const subscribe = vi.fn(() => () => undefined);
+    const bridge = createBridge(INFO, vi.fn(), subscribe);
+    for (const listener of [undefined, null, 'x', 4, {}, []]) {
+      const stop = bridge.onSettingsChanged(listener as never);
+      expect(typeof stop).toBe('function');
+      expect(() => stop()).not.toThrow();
+    }
+    expect(subscribe).not.toHaveBeenCalled();
   });
 });

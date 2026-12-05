@@ -10,7 +10,7 @@ import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, startLeftoverProblems, stopTookOf,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
   processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -60,7 +60,8 @@ function goodReport() {
     page: {
       url: `${ORIGIN}/`, title: 'Dashboard', stateStatus: 200, serviceOk: true, hasRequire: false, hasProcess: false,
       bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'win32', importFolderNote: null },
-      settings: { webPort: 8123, workerPort: 8124 }, frameBridge: 'undefined',
+      settings: { webPort: 8123, workerPort: 8124, revision: 3 }, frameBridge: 'undefined',
+      settingsPush: { before: true, heard: [{ openOnCard: false, revision: 4 }, { openOnCard: true, revision: 5 }], late: 0, restored: true },
       settingsRefused: "Error invoking remote method 'aim:settings:set': Error: AIM refused this call",
       permissions: { geolocation: 'denied', notifications: 'denied', camera: 'denied', microphone: 'denied', 'clipboard-read': 'denied' },
       notificationPermission: 'denied', directoryPicker: 'function',
@@ -103,12 +104,19 @@ describe('isUnder', () => {
 
 describe('BRIDGE_KEYS', () => {
   it("is exactly the members the shell's bridge builds (apps/desktop/src/bridge.ts createBridge, what the preload exposes), sorted: a call the bridge gains or loses is a change here too", () => {
-    const built = createBridge({ version: '1.19.0', platform: 'win32', importFolderNote: null }, () => Promise.resolve(undefined));
+    const built = createBridge({ version: '1.19.0', platform: 'win32', importFolderNote: null }, () => Promise.resolve(undefined), () => () => undefined);
     assert.deepEqual([...BRIDGE_KEYS], Object.keys(built).toSorted());
   });
 
-  it('has a member for each of the calls of wave 3 (the tray, the page calls, other devices)', () => {
-    for (const call of ['notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices']) assert.ok(BRIDGE_KEYS.includes(call), call);
+  it('has a member for each of the calls of wave 3 (the tray, the page calls, other devices) and of the desktop pane (the push of the settings, the log folder)', () => {
+    for (const call of ['notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices', 'onSettingsChanged', 'openLogFolder']) assert.ok(BRIDGE_KEYS.includes(call), call);
+  });
+});
+
+describe('settingsPushLine', () => {
+  it('says how many pushes the window heard and that none came after the unsubscribe', () => {
+    assert.equal(settingsPushLine(goodReport().page.settingsPush), 'the window heard its settings change (2 pushes, none after the unsubscribe)');
+    assert.equal(settingsPushLine({ heard: [{}], late: 3 }), 'the window heard its settings change (1 push, 3 after the unsubscribe)');
   });
 });
 
@@ -185,6 +193,16 @@ describe('reportProblems', () => {
     ['no attempts at all', (r) => { delete r.navigation; }, /the page's attempts to leave its origin: expected a result, observed none/],
     ['a page with no address', (r) => { delete r.page.url; }, /the page's address: expected one, observed none/],
     ['a navigation event for the shell\'s own load', (r) => { r.navigation.events.push({ event: 'will-navigate', url: r.loads[1] }); }, /navigation events fired for the shell's own loads: expected none/],
+    ['a settings answer with no sequence number', (r) => { delete r.page.settings.revision; }, /getSettings\(\) called from the app page: expected the settings with a sequence number/],
+    ['no result of the settings push', (r) => { delete r.page.settingsPush; }, /the settings push: expected the page's probe to have run/],
+    ['an error in the settings push', (r) => { r.page.settingsPush.error = 'the shell refused'; }, /the settings push: expected no error, observed the shell refused/],
+    ['no push at all', (r) => { r.page.settingsPush.heard = []; }, /the pushes the page heard while subscribed: expected 2 .*observed \[\]/],
+    ['one push only', (r) => { r.page.settingsPush.heard.pop(); }, /the pushes the page heard while subscribed: expected 2/],
+    ['a push that carries the old value', (r) => { r.page.settingsPush.heard[0].openOnCard = true; }, /the value of each push: expected openOnCard false then true/],
+    ['pushes that are not in order', (r) => { r.page.settingsPush.heard[1].revision = 4; }, /the sequence numbers of the pushes: expected numbers that grow/],
+    ['a push without a number', (r) => { r.page.settingsPush.heard[0].revision = undefined; }, /the sequence numbers of the pushes: expected numbers that grow/],
+    ['a push after the unsubscribe', (r) => { r.page.settingsPush.late = 1; }, /pushes heard after the unsubscribe: expected none, observed 1/],
+    ['openOnCard not left as it was', (r) => { r.page.settingsPush.restored = false; }, /openOnCard after the probe: expected as it was before, observed not restored/],
     ['a key the page may not change that was accepted', (r) => { r.page.settingsRefused = 'accepted'; }, /setSettings with a key the page may not change .*: expected a refusal that says "AIM refused this call", observed accepted/],
 
     ['no probes', (r) => { delete r.probes; }, /the header probes: expected a result, observed none/],

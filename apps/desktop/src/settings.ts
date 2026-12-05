@@ -5,8 +5,8 @@ import path from 'node:path';
 import { renameOnce, renameRetry, retryRefused, waitFor } from './rename-retry.ts';
 
 /**
- * What the shell remembers. The ports are wave 2's (design 6.2: the web's origin must not change between starts); the first three switches
- * are the tray's, and `otherDevices` is the shell's own (design 6.7): it is written only by the shell, after the native question, and the page
+ * What the shell remembers. The ports are wave 2's (design 6.2: the web's origin must not change between starts); the switches `startAtSignIn`, `showWindowAtSignIn`
+ * and `openOnCard` are the tray's, and `otherDevices` is the shell's own (design 6.7): it is written only by the shell, after the native question, and the page
  * cannot set it (`PAGE_SETTINGS`). The key `network` of an earlier build is not a setting any more: a file that still holds it keeps it as
  * a key this release does not know, and nothing reads it. A key a release does not know is ignored when reading and a key that is missing takes
  * its default, so a later release adds a setting without a migration.
@@ -15,6 +15,8 @@ export interface DesktopSettings {
   webPort: number;
   workerPort: number;
   startAtSignIn: boolean;
+  /** A start at sign-in shows the window instead of staying in the tray (D148). Used only while `startAtSignIn` is on. */
+  showWindowAtSignIn: boolean;
   openOnCard: boolean;
   otherDevices: boolean;
   trayHintShown: boolean;
@@ -25,6 +27,7 @@ export const DEFAULT_SETTINGS: Readonly<DesktopSettings> = Object.freeze({
   webPort: 8000,
   workerPort: 8001,
   startAtSignIn: false,
+  showWindowAtSignIn: false,
   openOnCard: true,
   otherDevices: false,
   trayHintShown: false,
@@ -74,6 +77,7 @@ function settingsOf(parsed: Record<string, unknown>): DesktopSettings {
     webPort: pair ? (parsed.webPort as number) : DEFAULT_SETTINGS.webPort,
     workerPort: pair ? (parsed.workerPort as number) : DEFAULT_SETTINGS.workerPort,
     startAtSignIn: flag(parsed.startAtSignIn, DEFAULT_SETTINGS.startAtSignIn),
+    showWindowAtSignIn: flag(parsed.showWindowAtSignIn, DEFAULT_SETTINGS.showWindowAtSignIn),
     openOnCard: flag(parsed.openOnCard, DEFAULT_SETTINGS.openOnCard),
     otherDevices: flag(parsed.otherDevices, DEFAULT_SETTINGS.otherDevices),
     trayHintShown: flag(parsed.trayHintShown, DEFAULT_SETTINGS.trayHintShown),
@@ -139,6 +143,11 @@ async function keepAsBad(file: string, io: SettingsIo): Promise<void> {
 
 /** The settings keys this release knows. */
 const KNOWN_KEYS = new Set(Object.keys(DEFAULT_SETTINGS));
+
+/** Whether two documents say the same thing: every key this release knows is equal. */
+export function sameSettings(a: DesktopSettings, b: DesktopSettings): boolean {
+  return (Object.keys(DEFAULT_SETTINGS) as Array<keyof DesktopSettings>).every((key) => a[key] === b[key]);
+}
 
 /**
  * The keys of the file at `file` that this release does not know (a later release wrote them). A file that is not there, is not valid

@@ -342,6 +342,22 @@ describe('the two check items (design 6.6)', () => {
     expect(h.trayView()).toMatchObject({ startAtSignIn: true, openOnCard: false });
   });
 
+  it('show showWindowAtSignIn from the file, and a change made by the page builds the menu again with it', async () => {
+    const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, startAtSignIn: true, showWindowAtSignIn: true } });
+    expect(h.trayView()).toMatchObject({ startAtSignIn: true, showWindowAtSignIn: true });
+    const before = h.trayHandle.refresh.mock.calls.length;
+    await h.pageSettings().update({ showWindowAtSignIn: false });
+    expect(h.trayView().showWindowAtSignIn).toBe(false);
+    expect(h.trayHandle.refresh.mock.calls.length).toBeGreaterThan(before);
+  });
+
+  it("the tray's item for it writes the key and keeps every other", async () => {
+    const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, startAtSignIn: true } });
+    await h.trayActions().setSwitch('showWindowAtSignIn', true);
+    expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, startAtSignIn: true, showWindowAtSignIn: true });
+    expect(h.trayView().showWindowAtSignIn).toBe(true);
+  });
+
   it('write the changed value into the file, keeping every other key, and the menu is built again with it', async () => {
     const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, otherDevices: true, webPort: 8100, workerPort: 8101 } });
     const refreshes = h.trayHandle.refresh.mock.calls.length;
@@ -456,8 +472,8 @@ describe('Open AIM, Other devices… and Open the log folder (design 6.6)', () =
     close(h);
     h.trayActions().otherDevices();
     expect(h.window.reveal).toHaveBeenCalledTimes(1);
-    expect(h.window.loadApp).toHaveBeenLastCalledWith('http://127.0.0.1:8000', '/settings#other-devices');
-    expect(OTHER_DEVICES_PATH).toBe('/settings#other-devices');
+    expect(h.window.loadApp).toHaveBeenLastCalledWith('http://127.0.0.1:8000', '/settings#desktop-app');
+    expect(OTHER_DEVICES_PATH).toBe('/settings#desktop-app');
   });
 
   it.each(['starting', 'stopping', 'failed, no server'] as const)('Other devices… in %s only shows the window', async (kind) => {
@@ -913,9 +929,9 @@ describe('one chain for every change of the settings file: the page, the menu, t
     expect(h.readSettings.mock.calls).toHaveLength(reads + 2);
     h.releaseWrite();
     await menu;
-    await expect(page).resolves.toEqual({ ...DEFAULT_SETTINGS, openOnCard: false, trayHintShown: true });
+    await expect(page).resolves.toMatchObject({ ...DEFAULT_SETTINGS, openOnCard: false, trayHintShown: true });
     expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, openOnCard: false, trayHintShown: true });
-    await expect(h.pageSettings().read()).resolves.toEqual(h.file());
+    await expect(h.pageSettings().read()).resolves.toMatchObject(h.file());
   });
 
   it('the hint of the first hide and a menu click made together are both in the file', async () => {

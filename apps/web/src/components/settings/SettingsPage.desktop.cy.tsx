@@ -130,7 +130,7 @@ describe('<SettingsPage> other devices in the desktop app (design 6.7)', () => {
   beforeEach(removeBridge);
   afterEach(removeBridge);
 
-  it('shows the Other devices section after the Account section, which has the anchor its link points at', () => {
+  it("shows the Desktop app pane first, with the Other devices section inside it, and the Account section, which has the anchor the section's link points at, further down", () => {
     installBridge();
     cy.intercept({ method: 'GET', pathname: '/api/settings' }, { body: initial });
     cy.mount(
@@ -139,8 +139,10 @@ describe('<SettingsPage> other devices in the desktop app (design 6.7)', () => {
       </WindowProvider>,
     );
     cy.get('#account').find('h2').should('contain.text', 'Account and storage');
-    cy.get('section#other-devices').should('be.visible');
-    cy.get('#account').next().should('have.id', 'other-devices');
+    cy.get('section#desktop-app').should('be.visible');
+    cy.get('section#desktop-app section#other-devices').should('be.visible');
+    cy.get('section#desktop-app').prev().find('h1').should('contain.text', 'Settings');
+    cy.get('section#desktop-app').next().find('h2').should('contain.text', 'Import behaviour');
     cy.contains('a', 'Go to Account and storage').should('have.attr', 'href', '#account');
   });
 
@@ -150,5 +152,8 @@ describe('<SettingsPage> other devices in the desktop app (design 6.7)', () => {
     cy.contains('h2', 'Account and storage').should('be.visible');
     cy.contains('Other devices').should('not.exist');
     cy.get('section#other-devices').should('not.exist');
+    cy.get('section#desktop-app').should('not.exist');
+    cy.contains('Desktop app').should('not.exist');
+    cy.contains('Start when I sign in').should('not.exist');
   });
 });

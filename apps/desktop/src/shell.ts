@@ -29,6 +29,9 @@
 import { attempt } from './attempt.ts';
 import { isHiddenStart } from './autostart.ts';
 import { createAutostartFollow } from './autostart-follow.ts';
+import { SettingsRefusedError } from './ipc.ts';
+import type { SettingsAccess } from './ipc.ts';
+import type { PageSettings } from './bridge.ts';
 import { launchIdOf } from './launch-ack.ts';
 import { createPageLoss } from './page-loss.ts';
 import { createPageSide } from './page-side.ts';
@@ -43,10 +46,12 @@ import { isQuitRequest } from './quit-request.ts';
 import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } from './server.ts';
 import type { ServerHandle } from './server.ts';
 import { createSeenLaunches } from './seen-launches.ts';
+import { sameSettings } from './settings.ts';
+import type { DesktopSettings } from './settings.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
-import { ClearStateError, FAILED_HEADING, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, PAGE_LOST_HEADING, PAGE_LOST_TEXT, failureText, portTakenText, relaunchFailedText, unexpectedExitText } from './texts.ts';
+import { ClearStateError, FAILED_HEADING, START_ENTRY_REFUSED, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, PAGE_LOST_HEADING, PAGE_LOST_TEXT, failureText, portTakenText, relaunchFailedText, unexpectedExitText } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
 import { createWebTrust } from './web-trust.ts';
 import { waitForWorkerLock } from './worker-lock.ts';
@@ -56,8 +61,8 @@ export type { Shell, ShellDeps, ShellState, ShellWindow, WindowHandlers } from '
 export { OPEN_ON_CARD_GAP_MS } from './page-side.ts';
 export { MAX_ACTIVITY_CHARS, activityText } from './tray-side.ts';
 
-/** Where Settings shows the switch for other devices (Task 228 gives that section this id): the tray's "Other devices…" opens the app here. */
-export const OTHER_DEVICES_PATH = '/settings#other-devices';
+/** Where Settings shows the pane "Desktop app" (D153), which holds the switch for other devices: the tray's "Other devices…" opens the app here. The pane is the section whose id is this fragment. */
+export const OTHER_DEVICES_PATH = '/settings#desktop-app';
 
 /** A stop, and the app's quit, wait this long for an off that is being written again, no longer (design 6.7): a disk that never answers must not keep AIM from stopping. */
 export const OFF_WRITE_WAIT_MS = 2000;
@@ -114,12 +119,19 @@ export function createShell(deps: ShellDeps): Shell {
   /** The saved pair that `choosePorts` stepped around in this start (something held it, perhaps the old run's web, still ending): saved again when the wait for the previous run is over. */
   let pairSteppedAround: PortPair | undefined;
 
+  /** The sequence number of the settings document in this run: it grows with each change of the document (the first read is the first), and is never stored. */
+  let revision = 0;
+
   /** The one chain every change of the settings file goes through, the page's among them; it remembers the document for the menu's check marks (`settings-store.ts`). */
   const store = createSettingsStore({
     read: deps.readSettings,
     write: deps.writeSettings,
     adopted: (next, previous) => {
-      if (previous?.startAtSignIn !== next.startAtSignIn || previous.openOnCard !== next.openOnCard) traySide.refresh();
+      if (previous?.startAtSignIn !== next.startAtSignIn || previous.showWindowAtSignIn !== next.showWindowAtSignIn || previous.openOnCard !== next.openOnCard) traySide.refresh();
+      // A change of any key is the page's news too, whoever made it (the tray, the page, the real start entry); the first read of a run has nothing before it to differ from. Every change
+      // grows the sequence number the page orders what it hears by (`PageSettings`), and the document and its number go out together.
+      if (previous === undefined || !sameSettings(previous, next)) revision++;
+      if (previous !== undefined && !sameSettings(previous, next)) attempt(() => window?.settingsChanged({ ...next, revision }));
     },
     saved: (next, previous) => {
       autostart.follow(next, previous);
@@ -219,6 +231,29 @@ export function createShell(deps: ShellDeps): Shell {
   });
 
   const autostart = createAutostartFollow({ autostart: deps.autostart, store, log: deps.log });
+
+  /** The newest document with the sequence number of the change that made it: both are read in one step, so the pair is never torn. */
+  const withRevision = (document: DesktopSettings): PageSettings => ({ ...document, revision });
+
+  /**
+   * The settings as the window's page reads and changes them (D146). A read asks the real start entry first, so a switch turned off in Task Manager shows as off; a change of
+   * `startAtSignIn` answers only after the entry followed it, and a refusal of the system is a `SettingsRefusedError` (the switch is already back as the system has it).
+   */
+  const pageSettings: SettingsAccess = {
+    read: async () => {
+      const read = await store.read();
+      await autostart.check();
+      return withRevision(store.current() ?? read);
+    },
+    update: async (patch) => {
+      const refusedBefore = autostart.refusals();
+      const next = await store.update(patch);
+      if (patch.startAtSignIn === undefined) return withRevision(store.current() ?? next);
+      await autostart.settled();
+      if (autostart.refusals() > refusedBefore) throw new SettingsRefusedError(START_ENTRY_REFUSED);
+      return withRevision(store.current() ?? next);
+    },
+  };
 
   /** AIM is mid-way: a server lives, or the start is still on its way to making one and a stop must reach it. */
   const busy = (): boolean => alive || (handle === undefined && (state === 'starting' || state === 'stopping'));
@@ -363,11 +398,22 @@ export function createShell(deps: ShellDeps): Shell {
     return state === 'stopping' ? undefined : ports;
   }
 
+  /** The window of a start the sign-in entry made has been shown (or the switch said to stay in the tray): once per run, so a window the user hid again is not shown by a start that goes on. */
+  let signInDecided = false;
+
+  /** A start the sign-in entry made (`--hidden`) shows the window when "Show the window at sign-in" and "Start when I sign in" are both on (D148); otherwise it stays in the tray (a hand-made `AIM.exe --hidden` with the start off is not a sign-in start). */
+  function showForSignIn(settings: DesktopSettings): void {
+    if (signInDecided || deps.startHidden !== true) return;
+    signInDecided = true;
+    if (settings.startAtSignIn && settings.showWindowAtSignIn) visibility.reveal();
+  }
+
   /** This start is the one under way: no start again has replaced it, and it has not failed or been stopped. */
   const live = (id: number): boolean => id === attemptId && state === 'starting';
 
   async function launch(shown: ShellWindow, id: number): Promise<void> {
     const saved = await store.read();
+    showForSignIn(saved);
     await autostart.reconcile(saved);
     const ports = await portsForStart(saved);
     // A stop asked for before the server exists: there is nothing to wait for, so the app quits.
@@ -813,7 +859,7 @@ export function createShell(deps: ShellDeps): Shell {
     setState('starting');
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access }, { read: store.read, update: store.update }, { hidden: startHidden });
+      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder }, pageSettings, { hidden: startHidden });
       const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {

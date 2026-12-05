@@ -6,7 +6,7 @@
 // refused; a call to the main process is answered only for the window's own top frame (`ipc.ts`).
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { infoArgument } from './bridge.ts';
+import { SETTINGS_CHANGED, infoArgument } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import { createHandlers, registerHandlers } from './ipc.ts';
 import type { IpcMainLike, SettingsAccess } from './ipc.ts';
@@ -348,6 +348,10 @@ export interface WindowLike {
     id: number;
     session: SessionLike;
     loadURL: (url: string) => Promise<void>;
+    /** The address of the page in the window now. */
+    getURL: () => string;
+    /** Sends `args` over `channel` to the page's main frame (`ipcRenderer.on` there); never to another window or a frame inside it. */
+    send: (channel: string, ...args: unknown[]) => void;
   };
   on(event: 'close', listener: (event: { preventDefault: () => void }) => void): unknown;
   on(event: 'query-session-end', listener: (event: { preventDefault: () => void; reasons?: readonly string[] }) => void): unknown;
@@ -440,7 +444,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       const rule = { origin, isOwnContents, distrusted: trust.distrusted };
       registerHandlers(
         deps.ipc,
-        createHandlers({ rule, settings: deps.settings, dialog: deps.dialog, log: deps.log, calls: deps.handlers.page, otherDevices: deps.handlers.otherDevices }),
+        createHandlers({ rule, settings: deps.settings, dialog: deps.dialog, log: deps.log, calls: deps.handlers.page, otherDevices: deps.handlers.otherDevices, logFolder: deps.handlers.logFolder }),
       );
     },
     loadApp: (origin, appPath = '/') => {
@@ -449,6 +453,16 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       // A path of the app's own origin only: whatever the path says, the window never leaves it.
       const target = new URL(appPath, origin);
       if (target.origin === origin) load(target.href);
+    },
+    settingsChanged: (settings) => {
+      // Only the app's own page, in a window that trusts its web: the shell's own pages (file:), a page of another origin and a window that is gone are sent nothing.
+      if (!secured || appOrigin === undefined || trust.distrusted() || win.isDestroyed()) return;
+      try {
+        if (originOf(win.webContents.getURL()) !== appOrigin) return;
+        win.webContents.send(SETTINGS_CHANGED, settings);
+      } catch (error) {
+        deps.log?.(error);
+      }
     },
     distrust: trust.distrust,
     canRearm: () => !secured,

@@ -13,13 +13,23 @@ export interface DesktopSettings {
   webPort: number;
   workerPort: number;
   startAtSignIn: boolean;
+  showWindowAtSignIn: boolean;
   openOnCard: boolean;
   otherDevices: boolean;
   trayHintShown: boolean;
 }
 
 /** The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is turned with `setOtherDevices`, after a question the shell asks). */
-export type PageSetting = 'startAtSignIn' | 'openOnCard' | 'trayHintShown';
+export type PageSetting = 'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'trayHintShown';
+
+/**
+ * The settings document as the page gets it: every call that answers with it and the push of a change carry `revision`, a number that grows with each change of the document in the
+ * shell's run (it is not stored in `desktop.json`). The page adopts a document only when its `revision` is newer than the one it holds, so an answer that is older than a push it has already
+ * seen is dropped, whatever order Electron delivers them in.
+ */
+export interface PageSettings extends DesktopSettings {
+  revision: number;
+}
 
 /** What `setSettings` takes. */
 export type PageSettingsPatch = Partial<Pick<DesktopSettings, PageSetting>>;
@@ -76,8 +86,8 @@ export interface AimDesktopInfo {
  * is going on, and the two calls of the switch for other devices. A picker answers with the path the user chose, or `null` on a cancel. The four calls answer nothing and never throw.
  */
 export interface AimDesktop extends AimDesktopInfo {
-  getSettings: () => Promise<DesktopSettings>;
-  setSettings: (patch: PageSettingsPatch) => Promise<DesktopSettings>;
+  getSettings: () => Promise<PageSettings>;
+  setSettings: (patch: PageSettingsPatch) => Promise<PageSettings>;
   pickFolder: (options: PickFolderOptions) => Promise<string | null>;
   pickFile: (options: PickFileOptions) => Promise<string | null>;
   /** A notification AIM recorded, new now: the shell shows it when the user cannot see the page. */
@@ -92,6 +102,13 @@ export interface AimDesktop extends AimDesktopInfo {
   getOtherDevices: () => Promise<OtherDevicesState>;
   /** Turns the switch. Turning it on asks the user in a message box of the shell, and answers when the door has reported or after 10 seconds. A refusal rejects with the shell's sentence. */
   setOtherDevices: (on: boolean) => Promise<OtherDevicesState>;
+  /**
+   * The settings document the shell pushes whenever it changes, whoever changed it (the tray, this page, the real start entry): `listener` gets the document. The answer is
+   * the function that stops the listening. Nothing is sent to a page that has not asked, and the shell sends only to the app's own window.
+   */
+  onSettingsChanged: (listener: (settings: PageSettings) => void) => () => void;
+  /** Opens the shell's own log folder in the file manager (the tray's "Open the log folder"); the page passes no path. A refusal rejects with a sentence. */
+  openLogFolder: () => Promise<void>;
 }
 
 /** The extension, with its dot, that the shell's dialog filters each kind to. `web-mirror.test.ts` compares it with the shell's list. */
@@ -118,7 +135,7 @@ function isAimDesktop(value: unknown): value is AimDesktop {
     typeof bridge['version'] === 'string' &&
     bridge['platform'] === 'win32' &&
     (note === null || typeof note === 'string') &&
-    ['getSettings', 'setSettings', 'pickFolder', 'pickFile', 'notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices'].every((name) => isCallable(bridge[name]))
+    ['getSettings', 'setSettings', 'pickFolder', 'pickFile', 'notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices', 'onSettingsChanged', 'openLogFolder'].every((name) => isCallable(bridge[name]))
   );
 }
 

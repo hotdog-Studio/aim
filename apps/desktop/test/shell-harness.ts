@@ -89,7 +89,7 @@ export interface Options {
    * The shell is given the start entry's control (default: none). `entry` is what the system holds at the start (true, false, or null for "nothing
    * was read": an unpackaged run); `syncFails` and `applyFails` make that call reject.
    */
-  autostart?: { entry?: boolean | null; syncFails?: Error; readFails?: Error; applyFails?: Error };
+  autostart?: { entry?: boolean | null; syncFails?: Error; readFails?: Error; applyFails?: Error; applyGate?: Promise<void>; applyKeepsOnFail?: boolean };
   /** The user can see the page (the window is shown, in front and focused) from the start. Default: no. */
   front?: boolean;
   /** The shell's own environment (`ShellDeps.env`). Default: `{ PATH: 'x' }`. */
@@ -166,6 +166,7 @@ export function harness(options: Options = {}) {
       deviceQuestions.push(question);
       return question.promise;
     }),
+    settingsChanged: vi.fn<ShellWindow['settingsChanged']>(),
     distrust: vi.fn(() => events.push('distrust')),
     canRearm: vi.fn(() => options.rearmRefused !== true),
     rearm: vi.fn(() => {
@@ -230,11 +231,15 @@ export function harness(options: Options = {}) {
       if (entry.readFails !== undefined) return Promise.reject(entry.readFails);
       return Promise.resolve(entry.is ?? undefined);
     }),
-    apply: vi.fn((on: boolean) => {
+    apply: vi.fn(async (on: boolean) => {
       events.push(`autostart:apply:${on}`);
-      if (entry.applyFails !== undefined) return Promise.reject(entry.applyFails);
+      await options.autostart?.applyGate;
+      if (entry.applyFails !== undefined) {
+        // The system may refuse the call and still hold the entry as asked (what the read-back then says).
+        if (options.autostart?.applyKeepsOnFail === true) entry.is = on;
+        throw entry.applyFails;
+      }
       entry.is = on;
-      return Promise.resolve();
     }),
   } satisfies AutostartControl;
   const log = vi.fn();

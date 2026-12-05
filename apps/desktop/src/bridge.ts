@@ -23,9 +23,18 @@ export interface AimDesktopInfo {
  * The settings the page may change: the shell's switches. The ports are the shell's to choose (design 6.2), and so is `otherDevices` (design 6.7: it is
  * written only after the native question, through `setOtherDevices`), so the type and the main process both refuse them.
  */
-export const PAGE_SETTINGS = ['startAtSignIn', 'openOnCard', 'trayHintShown'] as const;
+export const PAGE_SETTINGS = ['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown'] as const;
 
 export type PageSetting = (typeof PAGE_SETTINGS)[number];
+
+/**
+ * The settings document as the page gets it: every call that answers with it and the push of a change carry `revision`, a number that grows with each change of the document in the
+ * shell's run (it is not stored in `desktop.json`). The page adopts a document only when its `revision` is newer than the one it holds, so an answer that is older than a push it has already
+ * seen is dropped, whatever order Electron delivers them in.
+ */
+export interface PageSettings extends DesktopSettings {
+  revision: number;
+}
 
 /** What `setSettings` takes. */
 export type PageSettingsPatch = Partial<Pick<DesktopSettings, PageSetting>>;
@@ -50,8 +59,8 @@ export interface PickFileOptions {
  * The four calls are fire-and-forget: they answer nothing, and a refused one is dropped without a word to the page.
  */
 export interface AimDesktop extends AimDesktopInfo {
-  getSettings: () => Promise<DesktopSettings>;
-  setSettings: (patch: PageSettingsPatch) => Promise<DesktopSettings>;
+  getSettings: () => Promise<PageSettings>;
+  setSettings: (patch: PageSettingsPatch) => Promise<PageSettings>;
   pickFolder: (options: PickFolderOptions) => Promise<string | null>;
   pickFile: (options: PickFileOptions) => Promise<string | null>;
   /** A notification AIM recorded, new now: the shell shows it when the user cannot see the page (`page-notices.ts`). */
@@ -66,6 +75,13 @@ export interface AimDesktop extends AimDesktopInfo {
   getOtherDevices: () => Promise<OtherDevicesState>;
   /** Turns the switch. Turning it on asks the user in a message box of the shell; the call answers when the supervisor has said something about the door, or after 10 seconds. A refusal rejects with a sentence. */
   setOtherDevices: (on: boolean) => Promise<OtherDevicesState>;
+  /**
+   * The settings document the shell pushes whenever it changes, whoever changed it (the tray, this page, the real start entry): `listener` gets the document. The answer is
+   * the function that stops the listening. Nothing is sent to a page that has not asked, and the shell sends only to the app's own window.
+   */
+  onSettingsChanged: (listener: (settings: PageSettings) => void) => () => void;
+  /** Opens the shell's own log folder in the file manager (the tray's "Open the log folder"); the page passes no path. A refusal rejects with a sentence. */
+  openLogFolder: () => Promise<void>;
 }
 
 /** The IPC channels, one per call of the bridge that goes to the main process. */
@@ -80,7 +96,11 @@ export const CHANNELS = {
   setActivity: 'aim:activity',
   getOtherDevices: 'aim:other-devices:get',
   setOtherDevices: 'aim:other-devices:set',
+  openLogFolder: 'aim:log-folder',
 } as const;
+
+/** The channel the shell pushes the changed settings document over, to the window's own page only (`onSettingsChanged`). It is not a call of the page, so it is not in `CHANNELS`. */
+export const SETTINGS_CHANGED = 'aim:settings:changed';
 
 export type ChannelName = (typeof CHANNELS)[keyof typeof CHANNELS];
 
@@ -112,6 +132,9 @@ export function parseInfo(argv: readonly string[]): AimDesktopInfo | null {
 /** The IPC call the preload has: Electron's `ipcRenderer.invoke`. */
 export type Invoke = (channel: string, ...args: unknown[]) => Promise<unknown>;
 
+/** What the preload has to listen to the shell with: Electron's `ipcRenderer.on`, which gives the page the payload only (never the event) and answers the function that stops it. */
+export type Subscribe = (channel: string, listener: (payload: unknown) => void) => () => void;
+
 /**
  * A call that answers nothing: whatever the main process says back (a refusal rejects the call), and whatever stops the call being made (a
  * value that cannot be cloned), is dropped here, so the page never has to handle either.
@@ -136,7 +159,7 @@ const MAX_SENTENCE = 300;
 const REMOTE_PREFIX = /^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/;
 
 /**
- * A call of the switch for other devices, whose refusal is a sentence the page shows (design 6.7). The main process rejects with the shell's own fixed sentence;
+ * A call whose refusal is a sentence the page shows: the switch for other devices (design 6.7) and the settings (a start entry the system refused). The main process rejects with the shell's own fixed sentence;
  * Electron wraps it, and the wrapper is taken off here, so the page gets the sentence and nothing else. Anything that is not a short message is the general sentence.
  */
 async function sentenceCall(invoke: Invoke, channel: string, ...args: unknown[]): Promise<unknown> {
@@ -149,13 +172,13 @@ async function sentenceCall(invoke: Invoke, channel: string, ...args: unknown[])
 }
 
 /** The bridge: the information, and the calls over `invoke`. Each call carries what the page gave and nothing else; the main process checks it (`ipc.ts`). */
-export function createBridge(info: AimDesktopInfo, invoke: Invoke): AimDesktop {
+export function createBridge(info: AimDesktopInfo, invoke: Invoke, subscribe: Subscribe): AimDesktop {
   return {
     version: info.version,
     platform: info.platform,
     importFolderNote: info.importFolderNote,
-    getSettings: async () => (await invoke(CHANNELS.getSettings)) as DesktopSettings,
-    setSettings: async (patch) => (await invoke(CHANNELS.setSettings, patch)) as DesktopSettings,
+    getSettings: async () => (await sentenceCall(invoke, CHANNELS.getSettings)) as PageSettings,
+    setSettings: async (patch) => (await sentenceCall(invoke, CHANNELS.setSettings, patch)) as PageSettings,
     pickFolder: async (options) => (await invoke(CHANNELS.pickFolder, options)) as string | null,
     pickFile: async (options) => (await invoke(CHANNELS.pickFile, options)) as string | null,
     notify: (notice) => send(invoke, CHANNELS.notify, notice),
@@ -164,6 +187,17 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke): AimDesktop {
     setActivity: (text) => send(invoke, CHANNELS.setActivity, text),
     getOtherDevices: async () => (await sentenceCall(invoke, CHANNELS.getOtherDevices)) as OtherDevicesState,
     setOtherDevices: async (on) => (await sentenceCall(invoke, CHANNELS.setOtherDevices, on)) as OtherDevicesState,
+    onSettingsChanged: (listener) => {
+      // Something that is not a function is nothing to call: the answer is an unsubscribe that does nothing, and the shell is not listened to for it.
+      if (typeof listener !== 'function') return () => undefined;
+      return subscribe(SETTINGS_CHANGED, (payload) => {
+        // A push without a finite sequence number is dropped like one that is not an object: it could not be ordered, and the page's held number must never become undefined.
+        if (isRecord(payload) && typeof payload.revision === 'number' && Number.isFinite(payload.revision)) listener(payload as unknown as PageSettings);
+      });
+    },
+    openLogFolder: async () => {
+      await sentenceCall(invoke, CHANNELS.openLogFolder);
+    },
   };
 }
 
@@ -178,10 +212,10 @@ export const BRIDGE_PROTOCOL = 'http:';
  * information, exposes the bridge as `window.aimDesktop` (`expose` is `contextBridge.exposeInMainWorld`) and says true; else exposes
  * nothing and says false.
  */
-export function installBridge(argv: readonly string[], protocol: string, invoke: Invoke, expose: (name: string, api: AimDesktop) => void): boolean {
+export function installBridge(argv: readonly string[], protocol: string, invoke: Invoke, expose: (name: string, api: AimDesktop) => void, subscribe: Subscribe): boolean {
   if (protocol !== BRIDGE_PROTOCOL) return false;
   const info = parseInfo(argv);
   if (info === null) return false;
-  expose(BRIDGE_NAME, createBridge(info, invoke));
+  expose(BRIDGE_NAME, createBridge(info, invoke, subscribe));
   return true;
 }
