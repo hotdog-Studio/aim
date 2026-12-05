@@ -236,8 +236,10 @@
     Function aimFinishNoop
     FunctionEnd
 
-    # "Start when I sign in" as the box says, written the way the app writes it (src/autostart.ts: the program in quotes and --hidden under HKCU Run, named by the application id,
-    # and the value Windows keeps under StartupApproved\Run for "on", the one Task Manager shows), so that the app reads it as its own. Ticked: written. Unticked: removed,
+    # "Start when I sign in" as the box says. The Run value is the one the app writes (src/autostart.ts: the program in quotes and --hidden under HKCU Run, named by the application id;
+    # the app reads it as its own by Electron's exact comparison with that text). The approval is not: the app (Electron) deletes the approval value for "on" (no value reads as
+    # enabled); this script writes the value Windows itself keeps under StartupApproved\Run for "on" (the one Task Manager shows, 02 and eleven zero bytes),
+    # which Electron reads as enabled too (a first byte of 0 or 2). Ticked: written. Unticked: removed,
     # but only when the entry was on at the start; one the person switched off in Task Manager is left as they made it. Called when the page is left and again by aimRunApp
     # (the second call changes nothing). Silent runs show no page and never come here.
     Function aimApplyStartChoice
