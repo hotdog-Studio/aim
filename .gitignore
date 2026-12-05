@@ -51,6 +51,8 @@ dist/aim/
 
 # The desktop app's icons (Task 221): scripts/app-icons.mjs renders them from the web's two SVG icons
 apps/desktop/build/icons/
+# What `corepack pnpm build:desktop` writes for the installer: its list of what it installs, made from the tools manifest (scripts/installer-components.mjs)
+apps/desktop/build/installer-components.nsh
 
 # The sprint workflow's records and tools: kept out of git, never part of the image build
 docs/superpowers
