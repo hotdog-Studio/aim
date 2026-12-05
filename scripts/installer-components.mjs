@@ -58,6 +58,12 @@ export const TOOL_WORDS = {
 /** The first line of the record the installer writes beside the tools (`left-out-at-install.txt`); every other line names one tool left out, by its manifest key. */
 export const RECORD_COMMENT = "# Written by AIM's installer: the tools left out at install, one per line.";
 
+/**
+ * The one word each optional line carries on the page, by the manifest's key: `ffmpeg`, `rclone`, `restic`, `dnglab`, `Hugin`. The web's "run AIM's installer again and tick ..." names a tool with this word, so it is
+ * exported here for a test there to pin; the version, the use, the licence and the builder are in the line's description.
+ */
+export const OPTIONAL_NAMES = Object.freeze(Object.fromEntries(Object.entries(TOOL_WORDS).map(([id, words]) => [id, words.name])));
+
 /** What a required line ends with: the person is told why there is no box to untick. */
 const REQUIRED_NOTE = 'It cannot be left out.';
 
@@ -121,7 +127,7 @@ export function installerComponents({ manifest, key = WINDOWS_KEY, aimVersion, e
     const provides = tool.provides.length > 1 ? ` (${tool.provides.join(', ')})` : '';
     return {
       id,
-      label: `${words.name} ${tool.version}`,
+      label: words.name,
       description: `${words.name} ${tool.version}${provides}. ${words.usedFor} Without it: ${words.without} Licence: ${tool.licence}. ${builtBy(tool.builtBy)}`,
       ...(sizes[id] === undefined ? {} : { sizeKb: sizes[id] }),
     };

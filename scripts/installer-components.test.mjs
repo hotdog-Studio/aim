@@ -11,6 +11,7 @@ import { ELECTRON_VERSION } from '../apps/desktop/packager-pins.mjs';
 import {
   COMPONENTS_FILE,
   INCLUDE_NAME,
+  OPTIONAL_NAMES,
   TOOL_WORDS,
   exiftoolVersionOf,
   installerComponents,
@@ -41,6 +42,13 @@ describe('the components the installer lists', () => {
     assert.ok(!list.optional.some((c) => c.id === 'ascmhl'));
   });
 
+  it('names each optional line by its one word, exported for whoever tells the person which box to tick: ffmpeg, rclone, restic, dnglab and Hugin, the version being in the description', () => {
+    assert.deepEqual(list.optional.map((c) => c.label), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'Hugin']);
+    assert.deepEqual(OPTIONAL_NAMES, { ffmpeg: 'ffmpeg', rclone: 'rclone', restic: 'restic', dnglab: 'dnglab', hugin: 'Hugin' });
+    assert.ok(Object.isFrozen(OPTIONAL_NAMES));
+    for (const component of list.optional) assert.equal(component.label, OPTIONAL_NAMES[component.id]);
+  });
+
   it('has four required ones: AIM with Electron, AIM\'s own Node.js, ExifTool and the Microsoft Visual C++ Runtime 2015-2022', () => {
     assert.deepEqual(
       list.required.map((c) => c.id),
@@ -55,7 +63,7 @@ describe('the components the installer lists', () => {
   it('takes each optional one\'s version, licence and builder from the manifest', () => {
     for (const [name, tool] of shipped) {
       const component = list.optional.find((c) => c.id === name);
-      assert.ok(component.label.includes(tool.version), `${name}: the label says the version`);
+      assert.ok(component.description.startsWith(`${component.label} ${tool.version}`), `${name}: the description says the version`);
       assert.ok(component.description.includes(`Licence: ${tool.licence}.`), `${name}: the licence`);
       assert.ok(component.description.includes(`Built by ${tool.builtBy.name}`), `${name}: who built it`);
       assert.equal(component.description.includes('(a third party)'), tool.builtBy.thirdParty, `${name}: a third-party build says so`);
