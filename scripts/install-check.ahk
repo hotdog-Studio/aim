@@ -50,11 +50,12 @@ CloseWindows() {
         ; a window of the list may be gone before its title is read: that one is skipped, the clean-up goes on
         try {
             title := WinGetTitle("ahk_id " hwnd)
-            Out("close`t" Flat(title))
             WinClose("ahk_id " hwnd)
         } catch {
             continue
         }
+        ; the line about it comes after the close and has its own try: a result file that cannot be written must not leave a window open
+        try Out("close`t" Flat(title))
     }
     Sleep(2000)
 }
