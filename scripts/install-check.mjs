@@ -1,0 +1,1316 @@
+// scripts/install-check.mjs — the Windows lane's install check (design §6.10, §6.11): the lane runs the installer it has just made on the build agent's real desktop (the-windows-agent),
+// drives its pages with AutoHotkey v2 (scripts/install-check.ahk), checks what it did, and always removes everything. A red check fails the lane: a release never carries an
+// installer the check refused. Everything of that which is not Groovy plumbing is here, so the Jenkinsfile only calls it:
+//
+//   node scripts/install-check.mjs      (the agent, after build:desktop, VERSION set) the whole check; exit 0 passed, 1 failed, 2 it could not start (not Windows, no VERSION, no installer, no AutoHotkey)
+//
+// The check, in order (each step prints one `install check: ...` line; the last line is `install check PASSED in <n> s` or the failure and the step that failed):
+//   before      the user has no AIM installed (no program folder, no AIM uninstall entry under HKCU, no start entry); something left by an earlier failed check is removed first, and said
+//   refusal     the installer with /allusers and /S refuses (a non-zero exit, no elevation) and installs nothing
+//   new install the installer driven page by page: the components page (nine lines with their words, a description for each, dnglab unticked), the Finish page (Run AIM kept, Start when I
+//               sign in ticked); then the files, the left-out record's bytes, the start entry, per-user (no elevation), the uninstall entry's estimated size, AIM's first start and its quit
+//   upgrade     the same installer again: dnglab starts unticked and is ticked, Start when I sign in starts ticked and is unticked with Run AIM; the files, the record, the start entry
+//   uninstall   `Uninstall AIM.exe /S`: the program folder, the uninstall entry and the start entry are gone
+//   always      (a finally) windows closed, what the check started ended, what is left of the install, the start entry and the data folder it made removed
+//
+// The facts it reads (the registry's text, the files, the processes, what the AutoHotkey script saw) come in as parameters, so scripts/install-check.test.mjs drives every judgement and
+// the whole run with fakes; `main` wires the real ones. What only the lane can show is in the task's report.
+import { Buffer } from 'node:buffer';
+import { execFile } from 'node:child_process';
+import console from 'node:console';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import { setTimeout } from 'node:timers';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { APP_ID, SERVER_BUILD_DIR } from '../apps/desktop/electron-builder.config.mjs';
+import { artifactNames, BUILD_FOLDER, endWindowsProcess, listWindowsProcesses, listWindowsWindows } from './ci-desktop.mjs';
+import { exiftoolVersionOf, installerComponents, RECORD_COMMENT } from './installer-components.mjs';
+import { loadManifest } from './tools-manifest.mjs';
+
+/** The start entry's value name (the application id, as Electron and the installer name it) and the two keys it lives under. */
+export const ENTRY_NAME = APP_ID;
+export const RUN_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`;
+export const APPROVED_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`;
+/** The uninstall entries of the user, and of the machine (the 64 bit view and the 32 bit one): the check wants one under the first and none under the others. */
+export const SOFTWARE_KEY = String.raw`HKCU\Software`;
+export const UNINSTALL_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall`;
+export const MACHINE_UNINSTALL_KEYS = [String.raw`HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall`, String.raw`HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall`];
+
+/** The words of the two pages' headings (the installer's own: installer.nsh). */
+export const COMPONENTS_HEADING = 'Choose what AIM installs';
+export const FINISH_HEADING = 'Completing AIM Setup';
+/** The Finish page's two boxes, by their words. */
+export const RUN_BOX = 'Run AIM';
+export const SIGN_IN_BOX = 'Start when I sign in';
+/** The argument the start entry gives the program (apps/desktop/src/autostart.ts HIDDEN_ARGUMENT; the installer writes the same). */
+const HIDDEN_ARGUMENT = '--hidden';
+/** The most the uninstall entry's EstimatedSize may differ from the program folder's size. */
+export const SIZE_TOLERANCE = 0.05;
+
+const given = (value) => (typeof value === 'string' && value !== '' ? value : undefined);
+
+/** `%LOCALAPPDATA%` of `env`, or a thrown message: there is no folder to look in without it. */
+function localAppData(env) {
+  const local = given(env.LOCALAPPDATA);
+  if (local === undefined) throw new Error('LOCALAPPDATA is not set: there is no per-user folder to look for AIM in');
+  return local;
+}
+
+/** Where the per-user installer puts the program: `%LOCALAPPDATA%\Programs\AIM`. */
+export const programFolderOf = (env) => path.win32.join(localAppData(env), 'Programs', 'AIM');
+/** AIM's own data (its settings, its database, its log): `%LOCALAPPDATA%\AIM`. */
+export const dataFolderOf = (env) => path.win32.join(localAppData(env), 'AIM');
+
+const HIVES = [
+  ['HKEY_CURRENT_USER', 'HKCU'],
+  ['HKEY_LOCAL_MACHINE', 'HKLM'],
+];
+/** A key as the check writes it (`HKCU\...`), whichever way `reg` spelled the hive. */
+function shortKey(key) {
+  for (const [long, short] of HIVES) {
+    if (key.toUpperCase().startsWith(`${long}\\`) || key.toUpperCase() === long) return `${short}${key.slice(long.length)}`;
+  }
+  return key;
+}
+
+/**
+ * The text `reg query` prints, as blocks: `{ key, values: [{ name, type, data }] }`. A key line starts at the left margin with the hive's name; a value is indented four spaces and is
+ * `name`, `type` and `data` separated by four spaces (a name of four spaces in a row is not handled: AIM's are not). A listing of subkeys is blocks with no values; an error message is no block.
+ */
+export function parseRegQuery(text) {
+  const blocks = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (line.toUpperCase().startsWith('HKEY_')) {
+      blocks.push({ key: shortKey(line.trim()), values: [] });
+    } else if (line.startsWith('    ') && blocks.length > 0) {
+      const [name, type, ...data] = line.slice(4).split('    ');
+      if (type?.startsWith('REG_')) blocks.at(-1).values.push({ name, type, data: data.join('    ') });
+    }
+  }
+  return blocks;
+}
+
+const sameKey = (a, b) => shortKey(a).toLowerCase() === shortKey(b).toLowerCase();
+
+/** The value `name` of `key` in `blocks` (names and keys compared without regard to case), or undefined. */
+export function valueIn(blocks, key, name) {
+  return (blocks ?? []).find((block) => sameKey(block.key, key))?.values.find((value) => value.name.toLowerCase() === name.toLowerCase());
+}
+
+/**
+ * The uninstall entries in `blocks` (a `reg query <Uninstall key> /s` of any hive) that are AIM's: named `AIM` (with or without a version after it), or whose uninstall command or install
+ * location is in `programFolder`. Each is `{ key, keyName, values, list, here }`: the values by name (their data), the values as read (name, type, data), and whether the entry names the program folder (`here`, which a name alone does not).
+ */
+export function aimUninstallEntries(blocks, programFolder) {
+  const folder = programFolder.toLowerCase();
+  const found = [];
+  for (const block of blocks ?? []) {
+    const keyName = block.key.split('\\').at(-1);
+    if (!/\\Uninstall\\[^\\]+$/i.test(block.key) || block.values.length === 0) continue;
+    const values = Object.fromEntries(block.values.map((value) => [value.name, value.data]));
+    const named = /^AIM(\s|$)/i.test(values.DisplayName ?? '');
+    const here = [values.UninstallString, values.InstallLocation].some((text) => (text ?? '').toLowerCase().includes(folder));
+    if (named || here) found.push({ key: block.key, keyName, values, list: block.values, here });
+  }
+  return found;
+}
+
+/** Is the first byte of a StartupApproved value (hex text) even? That is the system's "enabled" (02, 06); odd (03) is switched off in Task Manager. `undefined` when it cannot be read. */
+function approvalEnabled(hex) {
+  const first = /^([0-9a-f]{2})/i.exec(hex ?? '');
+  return first === null ? undefined : Number.parseInt(first[1], 16) % 2 === 0;
+}
+
+/**
+ * What is wrong with the start entry for `want` ('on' or 'off'): `entry` is `{ run, approved }`, the data of the two values (undefined when a value is not there), `exe` the installed AIM.exe.
+ * On: the Run value is the quoted program and `--hidden`, and the approval says enabled. Off: neither value is there.
+ */
+export function startEntryProblems(entry, exe, want) {
+  const problems = [];
+  if (want === 'off') {
+    if (entry.run !== undefined) problems.push(`the Run value ${ENTRY_NAME} is still there (\`${entry.run}\`)`);
+    if (entry.approved !== undefined) problems.push(`the StartupApproved value ${ENTRY_NAME} is still there`);
+    return problems;
+  }
+  const wanted = `"${exe}" ${HIDDEN_ARGUMENT}`;
+  if (entry.run === undefined) problems.push(`the Run value ${ENTRY_NAME} is not there`);
+  else if (entry.run.toLowerCase().replaceAll('/', '\\') !== wanted.toLowerCase()) problems.push(`the Run value ${ENTRY_NAME} is \`${entry.run}\`, not \`${wanted}\``);
+  if (entry.approved === undefined) {
+    problems.push(`the StartupApproved value ${ENTRY_NAME} is not there`);
+  } else {
+    const enabled = approvalEnabled(entry.approved);
+    if (enabled === undefined) problems.push(`the StartupApproved value ${ENTRY_NAME} cannot be read (\`${entry.approved}\`)`);
+    else if (!enabled) problems.push(`the StartupApproved value ${ENTRY_NAME} says disabled (first byte ${entry.approved.slice(0, 2)})`);
+  }
+  return problems;
+}
+
+const CRLF = '\r\n';
+/** The bytes of the record the installer writes for the tools left out: the comment line, then one tool per line (the manifest's keys), every line ended CRLF. */
+export const recordBytes = (leftOut) => Buffer.from([RECORD_COMMENT, ...leftOut].map((line) => line + CRLF).join(''), 'latin1');
+const RECORD_NAME = 'left-out-at-install.txt';
+
+/** What is wrong with the record's raw bytes (`undefined` when the file is not there) for the tools left out: a byte order mark, a byte that is not ASCII, a line end that is not CRLF, or any other difference. */
+export function recordProblems(bytes, leftOut) {
+  if (bytes === undefined) return [`${RECORD_NAME} is not there`];
+  const problems = [];
+  const wanted = recordBytes(leftOut);
+  if (bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))) problems.push(`${RECORD_NAME} starts with a byte order mark`);
+  if (bytes.some((byte) => byte > 0x7f)) problems.push(`${RECORD_NAME} holds a byte that is not ASCII`);
+  if (bytes.toString('latin1').replaceAll(CRLF, '').includes('\n')) problems.push(`${RECORD_NAME} has a line end that is not CRLF`);
+  if (!bytes.equals(wanted)) problems.push(`${RECORD_NAME} holds ${JSON.stringify(bytes.toString('latin1'))}, it should hold ${JSON.stringify(wanted.toString('latin1'))}`);
+  return problems;
+}
+
+/** What is wrong with the tools' folders: `present` is the ids whose folder is there, `leftOut` the ids the person unticked, `all` every optional id. */
+export function toolFolderProblems(present, leftOut, all) {
+  const problems = [];
+  for (const id of all) {
+    const there = present.includes(id);
+    if (leftOut.includes(id) && there) problems.push(`${id}'s folder is still there, it was left out`);
+    if (!leftOut.includes(id) && !there) problems.push(`${id}'s folder is not there, it was not left out`);
+  }
+  return problems;
+}
+
+/** What is wrong with the install being per user: `facts` is `{ userEntries, machineEntries, consentSeen, elevation: { seen, elevated } }` (`elevated` null when the token could not be read). */
+export function perUserProblems({ userEntries, machineEntries, consentSeen, elevation }) {
+  const problems = [];
+  if (userEntries.length === 0) problems.push('there is no uninstall entry under HKCU');
+  if (machineEntries.length > 0) problems.push(`there is an uninstall entry under HKLM (${machineEntries.map((entry) => entry.key).join(', ')})`);
+  if (consentSeen) problems.push('consent.exe (the UAC prompt) ran while the installer did: it asked for elevation');
+  if (!elevation.seen) problems.push('the installer process was never seen, so its elevation was not read');
+  else if (elevation.elevated === true) problems.push('the installer process was elevated');
+  else if (elevation.elevated === null) problems.push('the installer process\'s token could not be read, so it is not known that it was not elevated');
+  return problems;
+}
+
+/** The PowerShell that reads one process's token elevation and prints 1 (elevated), 0 (not) or -1 (cannot be read). It reads only; `pid` must be a whole number above 0. */
+export function elevationScript(pid) {
+  if (!Number.isInteger(pid) || pid < 1) throw new Error(`the elevation of a process is asked for by its pid, a whole number above 0, not ${String(pid)}`);
+  return `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class AimElevation {
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int kind, out int info, int length, out int returned);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  public static int Of(int pid) {
+    IntPtr process = OpenProcess(0x1000, false, (uint)pid);
+    if (process == IntPtr.Zero) return -1;
+    try {
+      IntPtr token;
+      if (!OpenProcessToken(process, 0x8, out token)) return -1;
+      try {
+        int elevated; int returned;
+        if (!GetTokenInformation(token, 20, out elevated, 4, out returned)) return -1;
+        return elevated != 0 ? 1 : 0;
+      } finally { CloseHandle(token); }
+    } finally { CloseHandle(process); }
+  }
+}
+'@
+[AimElevation]::Of(${pid})
+`;
+}
+
+/** What the elevation script printed: true (elevated), false (not), or null (it could not be read, or the script failed). */
+export function parseElevation(stdout) {
+  const answer = String(stdout ?? '').trim();
+  if (answer === '1') return true;
+  if (answer === '0') return false;
+  return null;
+}
+
+/** What is wrong with AIM's settings file after the first start (`text` undefined when it is not there): it must say `"startAtSignIn": true`, which the app wrote after reading the entry the installer made. */
+export function startedProblems(text) {
+  if (text === undefined) return ['desktop.json is not there: AIM has not written its settings'];
+  let settings;
+  try {
+    settings = JSON.parse(text);
+  } catch (error) {
+    return [`desktop.json cannot be read (${error.message})`];
+  }
+  if (settings === null || typeof settings !== 'object' || !('startAtSignIn' in settings)) return ['desktop.json has no "startAtSignIn" setting'];
+  return settings.startAtSignIn === true ? [] : [`desktop.json says "startAtSignIn": ${JSON.stringify(settings.startAtSignIn)}, the entry the installer wrote should have made it true`];
+}
+
+/** What an earlier failed check left on the agent, as sentences for the log: the program folder, each AIM uninstall entry of the user, each start-entry value. Empty on a clean agent. */
+export function leftoversBefore({ programFolderExists, userEntries, startEntry }) {
+  const found = [];
+  if (programFolderExists) found.push(String.raw`the program folder (%LOCALAPPDATA%\Programs\AIM) is there`);
+  for (const entry of userEntries) found.push(`the uninstall entry ${entry.key} is there`);
+  if (startEntry.run !== undefined) found.push(`the Run value ${ENTRY_NAME} is there (\`${startEntry.run}\`)`);
+  if (startEntry.approved !== undefined) found.push(`the StartupApproved value ${ENTRY_NAME} is there`);
+  return found;
+}
+
+/**
+ * What the check removes of AIM's data folder: `before` is the names in it when the check began (null: there was no folder), `after` the names now (null: none). A folder the check made
+ * goes whole; a folder that was there before loses only the names that were not there before (compared without regard to case).
+ */
+export function dataFolderRemoval(before, after) {
+  if (after === null) return { all: false, names: [] };
+  if (before === null) return { all: true, names: [] };
+  const known = new Set(before.map((name) => name.toLowerCase()));
+  return { all: false, names: after.filter((name) => !known.has(name.toLowerCase())) };
+}
+
+/** The words of an image of the components page's boxes (the installer's check-box bitmap has five: NSIS marks a read-only line as greyed). */
+const STATE_WORDS = { 1: 'unticked', 2: 'ticked', 3: 'partly ticked', 4: 'unticked and greyed', 5: 'ticked and greyed' };
+export const stateWords = (image) => STATE_WORDS[image] ?? `no box (state image ${image})`;
+/** The state images the components page shows: a required line's box is ticked and greyed, an optional one's is ticked or unticked. */
+const REQUIRED_IMAGE = 5;
+const TICKED_IMAGE = 2;
+const UNTICKED_IMAGE = 1;
+
+/**
+ * What is wrong with the components page's tree: `lines` are `{ index, text, image }` as read, `expected` is `{ required: [label], optional: [{ id, label }] }` (the page's words, from the
+ * installer's own list), `unticked` the ids of the optional lines that should be unticked. The lines must be the required ones then the optional ones, each with its words and its state.
+ */
+export function treeProblems(lines, expected, unticked) {
+  const problems = [];
+  const wanted = [...expected.required.map((label) => ({ label, image: REQUIRED_IMAGE })), ...expected.optional.map(({ id, label }) => ({ id, label, image: unticked.includes(id) ? UNTICKED_IMAGE : TICKED_IMAGE }))];
+  if (lines.length !== wanted.length) problems.push(`the page should list ${wanted.length} lines, the page shows ${lines.length}`);
+  for (const [position, want] of wanted.entries()) {
+    const line = lines[position];
+    if (line === undefined) continue;
+    if (line.text !== want.label) {
+      problems.push(`line ${position + 1} reads '${line.text}', not '${want.label}'`);
+    } else if (line.image !== want.image) {
+      const required = want.id === undefined;
+      problems.push(`'${want.label}' is ${stateWords(line.image)}, ${required ? 'not' : 'should be'} ${stateWords(want.image)} (state image ${line.image})`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * What is wrong with the description box: `lines` are what was read after selecting each line, `{ index, label, text, ... }`, and `count` the lines the page has. Only that each shows some text is judged
+ * (the words are the installer's and change with it).
+ */
+export function descriptionProblems(lines, count) {
+  if (lines.length === 0) return ['the description box was not found (no text on the page changed when a line was selected)'];
+  const problems = [];
+  if (lines.length < count) problems.push(`the description was read for ${lines.length} of ${count} lines`);
+  for (const line of lines) {
+    if (line.text.trim() === '') problems.push(`'${line.label}' shows no description`);
+  }
+  return problems;
+}
+
+/** The heading a page must show among its texts. */
+const HEADINGS = { components: COMPONENTS_HEADING, finish: FINISH_HEADING };
+/** What is wrong with a page's texts (`page` 'components' or 'finish'): its heading must be one of them. */
+export function staticsProblems(page, texts) {
+  const heading = HEADINGS[page];
+  if (texts.some((text) => text.trim() === heading)) return [];
+  const shown = texts.length === 0 ? 'no text' : texts.map((text) => `'${text}'`).join(', ');
+  return [`the ${page} page does not show its heading '${heading}' (it shows ${shown})`];
+}
+
+/** The words of a box's state. */
+const tickedWords = (checked) => (checked ? 'ticked' : 'unticked');
+
+/** What is wrong with the Finish page's two boxes: `boxes` are `{ text, checked }`, `want` is `{ run, signin }`, the state each should be in. Each box is found by its words, once. */
+export function finishProblems(boxes, want) {
+  const problems = [];
+  for (const [text, wanted] of [
+    [RUN_BOX, want.run],
+    [SIGN_IN_BOX, want.signin],
+  ]) {
+    const found = boxes.filter((box) => box.text === text);
+    if (found.length === 0) problems.push(`'${text}' is not on the page`);
+    else if (found.length > 1) problems.push(`'${text}' is on the page ${found.length} times`);
+    else if (found[0].checked !== wanted) problems.push(`'${text}' is ${tickedWords(found[0].checked)}, should be ${tickedWords(wanted)}`);
+  }
+  return problems;
+}
+
+const MEGABYTE = 1_048_576;
+const megabytes = (kilobytes) => ((kilobytes * 1024) / MEGABYTE).toFixed(1);
+
+/** What is wrong with the uninstall entry's EstimatedSize (`value` is `{ type, data }`, a REG_DWORD in kilobytes printed as hex) against the program folder's `bytes`: it may differ by `SIZE_TOLERANCE` at most. */
+export function estimatedSizeProblems(value, bytes) {
+  if (value === undefined) return ['the uninstall entry has no EstimatedSize'];
+  const stated = value.type === 'REG_DWORD' && /^0x[0-9a-f]+$/i.test(value.data) ? Number.parseInt(value.data, 16) : undefined;
+  if (stated === undefined) return [`the uninstall entry's EstimatedSize cannot be read (${value.type} \`${value.data}\`)`];
+  if (!Number.isFinite(bytes) || bytes < 1) return ['the program folder holds no bytes, so its size cannot be compared with EstimatedSize'];
+  const actual = bytes / 1024;
+  const difference = Math.abs(stated - actual) / actual;
+  return difference <= SIZE_TOLERANCE ? [] : [`EstimatedSize says ${megabytes(stated)} MB and the program folder holds ${megabytes(actual)} MB: they differ by more than ${SIZE_TOLERANCE * 100} percent (${(difference * 100).toFixed(1)})`];
+}
+
+// ── the drive: scripts/install-check.ahk clicks through the installer's pages and writes what it read; this is the plan it is given and the judging of its result ──────────────────────
+
+/** The kinds of line the drive script writes (scripts/install-check.test.mjs compares this list with the script's own `Out` calls). */
+export const DRIVE_LINE_KINDS = ['started', 'page', 'static', 'button', 'tree', 'desc', 'how', 'pressed', 'box', 'closed', 'close', 'error', 'dump'];
+
+/**
+ * The two driven runs of the installer. `treeBefore`: the optional lines that are unticked when the components page opens; `tree`: the line the drive changes and to what; `treeAfter`: the unticked
+ * ones after the change; `finishBefore` and `finishAfter`: the Finish page's boxes when it opens and when Finish is pressed; `leftOut`: what the left-out record must name after the run;
+ * `startEntry`: whether the start entry is on after it; `aimRuns`: whether AIM was started by "Run AIM".
+ */
+export const DRIVES = {
+  new: { kind: 'new', treeBefore: [], tree: { id: 'dnglab', ticked: false }, treeAfter: ['dnglab'], finishBefore: { run: true, signin: false }, finishAfter: { run: true, signin: true }, leftOut: ['dnglab'], startEntry: 'on', aimRuns: true },
+  upgrade: { kind: 'upgrade', treeBefore: ['dnglab'], tree: { id: 'dnglab', ticked: true }, treeAfter: [], finishBefore: { run: true, signin: true }, finishAfter: { run: false, signin: false }, leftOut: [], startEntry: 'off', aimRuns: false },
+};
+
+const onOff = (flag) => (flag ? 'on' : 'off');
+
+/** The script's command-line arguments (`name=value`) for a drive of the installer at `installer`, writing `resultFile`; the waits are in seconds. */
+export function driveArgs(drive, { installer, resultFile, pageWait, installWait }) {
+  return [
+    `installer=${installer}`,
+    `exe=${path.win32.basename(installer)}`,
+    `result=${resultFile}`,
+    `pageWait=${pageWait}`,
+    `installWait=${installWait}`,
+    `${drive.tree.ticked ? 'tick' : 'untick'}=${drive.tree.id}`,
+    `run=${onOff(drive.finishAfter.run)}`,
+    `signin=${onOff(drive.finishAfter.signin)}`,
+  ];
+}
+
+/** The list of `key` in `table`, made when it is not there yet. */
+function listIn(table, key) {
+  if (!Object.hasOwn(table, key)) table[key] = [];
+  return table[key];
+}
+
+/** The fields of a result line after the first `count` ones joined back (a text may hold a tab). */
+const restOf = (fields, count) => fields.slice(count).join('\t');
+
+/**
+ * What the drive script wrote (`text` is its result file): `{ pid, pages, statics, buttons, tree: { before, after }, descriptions, boxes: { before, after }, how, pressed, closed, error, dump }`.
+ * A line is a kind and tab-separated fields; the last field of a line that ends in a text takes the rest of the line. Lines of a kind it does not know are ignored.
+ */
+export function parseDriveResult(text) {
+  const result = { pid: undefined, pages: [], statics: { components: [], finish: [] }, buttons: [], tree: { before: [], after: [] }, descriptions: [], boxes: { before: [], after: [] }, how: [], pressed: [], closed: undefined, error: undefined, dump: [] };
+  for (const line of String(text ?? '').split('\n')) {
+    const fields = line.replace(/\r$/, '').split('\t');
+    switch (fields[0]) {
+      case 'started':
+        result.pid = Number(fields[1]);
+        break;
+      case 'page':
+        result.pages.push({ name: fields[1], title: restOf(fields, 2) });
+        break;
+      case 'static':
+        listIn(result.statics, fields[1]).push(restOf(fields, 2));
+        break;
+      case 'button':
+        result.buttons.push({ page: fields[1], id: Number(fields[2]), text: fields[3], enabled: fields[4] === '1' });
+        break;
+      case 'tree':
+        listIn(result.tree, fields[1]).push({ index: Number(fields[2]), image: Number(fields[3]), text: restOf(fields, 4) });
+        break;
+      case 'desc':
+        result.descriptions.push({ index: Number(fields[1]), needed: Number(fields[2]), boxHeight: Number(fields[3]), boxWidth: Number(fields[4]), font: fields[5], text: restOf(fields, 6) });
+        break;
+      case 'how':
+        result.how.push({ how: fields[1], detail: fields[2] });
+        break;
+      case 'pressed':
+        result.pressed.push({ page: fields[1], id: Number(fields[2]), text: fields[3] });
+        break;
+      case 'box':
+        listIn(result.boxes, fields[1]).push({ text: fields[2], checked: fields[3] === '1' });
+        break;
+      case 'closed':
+        result.closed = Number(fields[1]);
+        break;
+      case 'error':
+        result.error = restOf(fields, 1);
+        break;
+      case 'dump':
+        result.dump.push(restOf(fields, 1));
+        break;
+      default:
+        break;
+    }
+  }
+  return result;
+}
+
+/** The lines of a list `problems` with `prefix` put before each. */
+const prefixed = (prefix, problems) => problems.map((problem) => `${prefix}${problem}`);
+
+/**
+ * What is wrong with what a drive read, for the plan `drive` and the page's `expected` words (`installerComponents` of the build): the two pages' headings, the components tree as it opened and as it was
+ * left, every line's description (only that it shows some text), the Finish page's two boxes as they opened and as they were left, and that the installer window closed after Finish. A drive that stopped is only its error.
+ */
+export function driveProblems(result, drive, expected) {
+  if (result.error !== undefined) return [`the drive script stopped: ${result.error}`];
+  const count = expected.required.length + expected.optional.length;
+  const labelled = result.descriptions.map((line) => ({ ...line, label: result.tree.before[line.index]?.text ?? `line ${line.index + 1}` }));
+  return [
+    ...staticsProblems('components', result.statics.components),
+    ...prefixed('on the components page before the click: ', treeProblems(result.tree.before, expected, drive.treeBefore)),
+    ...prefixed('on the components page: ', descriptionProblems(labelled, count)),
+    ...prefixed('on the components page after the click: ', treeProblems(result.tree.after, expected, drive.treeAfter)),
+    ...staticsProblems('finish', result.statics.finish),
+    ...prefixed('on the Finish page before the click: ', finishProblems(result.boxes.before, drive.finishBefore)),
+    ...prefixed('on the Finish page after the click: ', finishProblems(result.boxes.after, drive.finishAfter)),
+    ...(result.closed === undefined ? ['the installer window did not close after Finish'] : []),
+  ];
+}
+
+const FONT_WORDS = { control: "the control's font", default: 'the default GUI font' };
+const CAP = 300;
+
+/** The log's lines for the description box: each line's text, the box's size and whether the text fits (`labels` are the page's lines in order). The text is cut at 300 characters. */
+export function descriptionLines(descriptions, labels) {
+  return descriptions.map((line) => {
+    const label = labels[line.index] ?? `line ${line.index + 1}`;
+    const box = `box ${line.boxWidth}x${line.boxHeight} px`;
+    const flat = line.text.replaceAll(/\s+/g, ' ').trim();
+    const text = flat.length > CAP ? `${flat.slice(0, CAP)}...` : flat;
+    if (!Number.isFinite(line.needed) || line.needed < 0) return `description of '${label}': ${box}, the text could not be measured: ${text}`;
+    const fit = line.needed <= line.boxHeight ? 'fits' : 'DOES NOT FIT';
+    return `description of '${label}': ${box}, the text needs ${line.needed} px (${fit}, measured with ${FONT_WORDS[line.font] ?? line.font}): ${text}`;
+  });
+}
+
+/**
+ * A watch over a run of the installer: `sample()` lists the processes, notes a `consent.exe` (the UAC prompt) and reads the token of the installer's process (the process whose program is
+ * `installerPath`, or, when the system will not say a process's program, whose name is the installer's file name) the first time each is seen; `facts()` says what was seen. A list or a read that fails is kept in `notes`, never thrown: the watch must not end the run it watches.
+ */
+export function createWatch({ listProcesses, elevationOf, installerPath }) {
+  const wanted = installerPath.toLowerCase();
+  const wantedName = path.win32.basename(wanted);
+  const seen = new Set();
+  const reads = [];
+  const notes = [];
+  let consentSeen = false;
+  return {
+    async sample() {
+      let list;
+      try {
+        list = await listProcesses();
+      } catch (error) {
+        notes.push(`the process list could not be read: ${error.message}`);
+        return;
+      }
+      if (list.some((process) => process.name?.toLowerCase() === 'consent.exe')) consentSeen = true;
+      for (const process of list.filter((p) => (p.path?.toLowerCase() === wanted || (p.path === null && p.name?.toLowerCase() === wantedName)) && !seen.has(p.pid))) {
+        seen.add(process.pid);
+        try {
+          reads.push(await elevationOf(process.pid)); // NOSONAR S9382: one read per new process, in order
+        } catch (error) {
+          notes.push(`the installer's token could not be read: ${error.message}`);
+          reads.push(null);
+        }
+      }
+    },
+    facts() {
+      let elevated = null;
+      if (reads.includes(true)) elevated = true;
+      else if (reads.includes(false) && !reads.includes(null)) elevated = false;
+      return { consentSeen, elevation: { seen: seen.size > 0, elevated }, ...(notes.length > 0 ? { notes: [...notes] } : {}) };
+    },
+  };
+}
+
+/** Runs `sample` again and again, `intervalMs` apart, for as long as `task` (a promise) is running, then answers what it answered or throws what it threw. */
+export async function watchWhile(task, { sample, sleep, intervalMs }) {
+  let settled = false;
+  const outcome = task.then(
+    (value) => ({ value }),
+    (error) => ({ error }),
+  );
+  outcome.then(() => {
+    settled = true;
+  });
+  while (!settled) {
+    await sample(); // NOSONAR S9382: one sample after another, while the task runs
+    if (settled) break;
+    await Promise.race([sleep(intervalMs), outcome]); // NOSONAR S9382: the pause between two samples
+  }
+  const done = await outcome;
+  if ('error' in done) throw done.error;
+  return done.value;
+}
+
+/** What is wrong with the refusal of `/allusers /S`: it exits with a non-zero code, asks for no elevation (no consent.exe, no elevated process) and installs nothing (`installed` says what is there). */
+export function refusalProblems({ exitCode, timedOut, consentSeen, elevation, installed }) {
+  const problems = [];
+  if (timedOut) problems.push('the installer with /allusers /S did not exit: it was still running at the bound');
+  else if (exitCode === 0) problems.push('the installer with /allusers /S exited 0: it should refuse with a non-zero code');
+  if (consentSeen) problems.push('consent.exe (the UAC prompt) came up: the installer asked for elevation');
+  if (elevation.seen && elevation.elevated === true) problems.push('the installer with /allusers was elevated');
+  if (installed.length > 0) problems.push(`the installer with /allusers installed something: ${installed.join('; ')}`);
+  return problems;
+}
+
+/** The processes of `list` (`{ pid, name, path }`) that run from `folder`: AIM.exe, AIM's own Node, its tools. A path is compared as Windows does, folder by folder. */
+export function processesIn(list, folder) {
+  const trimmed = folder.endsWith('\\') ? folder.slice(0, -1) : folder;
+  const prefix = `${trimmed.toLowerCase()}\\`;
+  return list.filter((process) => (process.path ?? '').toLowerCase().startsWith(prefix));
+}
+
+/** The programs the uninstaller left running from its own copy: NSIS copies it to `<temp>\~nsu*.tmp\Un_*.exe` and runs that. Compared as Windows does; without a temp folder, none. */
+export function uninstallerCopiesOf(list, temp) {
+  if (!temp) return [];
+  const prefix = `${(temp.endsWith(path.win32.sep) ? temp.slice(0, -1) : temp).toLowerCase()}${path.win32.sep}~nsu`;
+  return list.filter((process) => {
+    const lowered = (process.path ?? '').toLowerCase();
+    const name = lowered.slice(lowered.lastIndexOf('\\') + 1);
+    return lowered.startsWith(prefix) && name.startsWith('un_') && name.endsWith('.exe');
+  });
+}
+
+/** The Start menu link the installer makes (`AIM.lnk` in the user's Programs folder), or undefined without %APPDATA%. */
+const startMenuLinkOf = (env) => (given(env.APPDATA) === undefined ? undefined : path.win32.join(env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'AIM.lnk'));
+
+// ── the bounds: what each wait may take, and the stage's bound they must fit in ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The bounds, in seconds: every wait the check makes, in one table. An install extracts about 1.1 GB in 11,000 files on two cores with a virus scanner reading each; the upgrade first runs the old
+ * version's uninstaller (the same files, going). The new install has 15 minutes and the upgrade 20 (estimates: the build that first runs this check measures them); AIM's first start has 3 minutes (the
+ * brief's own bound). `reads` is the allowance for the registry, file and process-list calls of one phase (each of them is bounded by its own timeout, a minute or two, and takes milliseconds when it works);
+ * `tail` the last list of the processes and the elevation read after a watched run (each bounded by a minute).
+ */
+export const BOUNDS = Object.freeze({
+  refusal: 120,
+  pageWait: 120,
+  controlWait: 10,
+  closeWait: 90,
+  driveSlack: 60,
+  newInstall: 900,
+  upgradeInstall: 1200,
+  appear: 15,
+  firstStart: 180,
+  quit: 120,
+  quitSettle: 30,
+  uninstall: 360,
+  close: 60,
+  cleanupUninstall: 300,
+  dump: 60,
+  tail: 120,
+  reads: 60,
+  watchEvery: 15,
+  poll: 5,
+});
+
+/** The most one drive of the installer takes: the script waits for the first page, then for the tree, then for the install, then for the Finish page's own box and then for the window to close; plus slack. */
+export const driveSeconds = (installWait) => BOUNDS.pageWait + installWait + 2 * BOUNDS.controlWait + BOUNDS.closeWait + BOUNDS.driveSlack;
+
+/** The removal of what is left of an install: AIM asked to quit, its uninstaller (one bound for the run and the wait for its work) and the reads. */
+const REMOVE_SECONDS = BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.reads;
+
+/** The worst case of each phase, from the table above: every wait of it taken to its bound. */
+export const PHASE_SECONDS = Object.freeze({
+  before: REMOVE_SECONDS + BOUNDS.reads,
+  refusal: BOUNDS.refusal + BOUNDS.tail + BOUNDS.reads,
+  newInstall: driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.reads,
+  upgrade: driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads,
+  uninstall: BOUNDS.uninstall + BOUNDS.reads,
+  cleanup: BOUNDS.close + REMOVE_SECONDS + BOUNDS.dump + BOUNDS.reads,
+});
+
+/** The most the check can take: every phase to its bound. */
+export const WORST_CASE_SECONDS = Object.values(PHASE_SECONDS).reduce((sum, seconds) => sum + seconds, 0);
+/** The most `--clean` can take: the windows closed and the removal of an install. */
+export const CLEAN_WORST_SECONDS = BOUNDS.close + REMOVE_SECONDS + BOUNDS.reads;
+
+/** A stage's bound in minutes: its worst case and a minute, up to a whole minute. */
+const stageMinutes = (seconds) => Math.ceil((seconds + 60) / 60);
+/** The Jenkinsfile stage's bound for the check (scripts/jenkinsfile.test.mjs requires the stage to have it) and for `--clean`. */
+export const INSTALL_CHECK_MINUTES = stageMinutes(WORST_CASE_SECONDS);
+export const CLEAN_MINUTES = stageMinutes(CLEAN_WORST_SECONDS);
+
+// ── the run ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const win32 = path.win32;
+const SETTINGS_NAME = 'desktop.json';
+const TOOLS_PLATFORM = 'win32-x64';
+const UNINSTALL_ARGS = ['/currentuser', '/S'];
+const ALL_USERS_ARGS = ['/allusers', '/S'];
+
+class CheckFailure extends Error {}
+
+/** The run's state: the paths, what it noted at the start (for the clean-up) and how to say a line. */
+function makeContext(deps) {
+  const program = programFolderOf(deps.env);
+  const tools = win32.join(program, 'resources', 'aim', 'tools', TOOLS_PLATFORM);
+  const data = dataFolderOf(deps.env);
+  return {
+    deps,
+    paths: { program, exe: win32.join(program, 'AIM.exe'), uninstaller: win32.join(program, 'Uninstall AIM.exe'), tools, record: win32.join(tools, 'left-out-at-install.txt'), data, settings: win32.join(data, SETTINGS_NAME) },
+    installerName: win32.basename(deps.installer),
+    optionalIds: deps.expected.optional.map((tool) => tool.id),
+    say: (line) => deps.log(`install check: ${line}`),
+    step: 'setup',
+    dataBefore: undefined,
+    settingsBefore: undefined,
+    lastDrive: undefined,
+  };
+}
+
+/** Runs `body` as the step `name`: a failure inside it is reported under that name. */
+function inStep(ctx, name, body) {
+  ctx.step = name;
+  return body();
+}
+
+/** Throws the problems as one failure when there are any, or says `okLine`. */
+function judged(ctx, problems, okLine) {
+  if (problems.length > 0) throw new CheckFailure(problems.join('; '));
+  ctx.say(okLine);
+}
+
+/** Waits (in the run's own clock) until `done()` is true, asking every `everyS` seconds, for at most `seconds`; answers whether it became true. */
+async function waitUntil(ctx, seconds, everyS, done) {
+  const { now, sleep } = ctx.deps;
+  const until = now() + seconds * 1000;
+  for (;;) {
+    if (await done()) return true; // NOSONAR S9382: one look after another, a pause between
+    if (now() >= until) return false;
+    await sleep(everyS * 1000); // NOSONAR S9382: the pause between two looks
+  }
+}
+
+async function startEntryOf(ctx) {
+  const { registry } = ctx.deps;
+  return {
+    run: valueIn(await registry.query(RUN_KEY), RUN_KEY, ENTRY_NAME)?.data,
+    approved: valueIn(await registry.query(APPROVED_KEY), APPROVED_KEY, ENTRY_NAME)?.data,
+  };
+}
+
+/** What is installed now: the program folder, the user's AIM entries and the machine's (`reg` of the three keys), the start entry. */
+async function installFacts(ctx) {
+  const { fs, registry } = ctx.deps;
+  const userEntries = aimUninstallEntries(await registry.query(UNINSTALL_KEY, true), ctx.paths.program);
+  const machineEntries = [];
+  for (const key of MACHINE_UNINSTALL_KEYS) machineEntries.push(...aimUninstallEntries(await registry.query(key, true), ctx.paths.program)); // NOSONAR S9382: two keys, one after the other
+  return { programFolderExists: await fs.exists(ctx.paths.program), userEntries, machineEntries, startEntry: await startEntryOf(ctx) };
+}
+
+/** What `installFacts` found as sentences, for the refusal's check that nothing was installed. */
+function installedWords(facts) {
+  return [...leftoversBefore(facts), ...facts.machineEntries.map((entry) => `the uninstall entry ${entry.key} is there`)];
+}
+
+/** Ends each process of `list` and says so; `why` is what the log says about it. */
+async function endProcesses(ctx, tag, list, why) {
+  for (const process of list) {
+    try {
+      await ctx.deps.processes.end(process.pid); // NOSONAR S9382: each process in turn
+      ctx.say(`${tag}: ended ${process.name} pid ${process.pid} (${why})`);
+    } catch (error) {
+      ctx.say(`${tag}: could not end ${process.name} pid ${process.pid} (${error.message})`);
+    }
+  }
+}
+
+/** The processes running from the program folder now. */
+async function aimProcesses(ctx) {
+  return processesIn(await ctx.deps.processes.list(), ctx.paths.program);
+}
+
+/** The sentences for each window of the check's own programs that is open now (the installer, AIM, the UAC prompt, a system dialog), to read when a step failed. */
+async function sayOpenWindows(ctx) {
+  let windows;
+  try {
+    windows = await ctx.deps.windows();
+  } catch (error) {
+    ctx.say(`the open windows could not be listed (${error.message})`);
+    return;
+  }
+  const own = new Set([ctx.installerName.toLowerCase(), 'aim.exe', 'consent.exe', 'uninstall aim.exe']);
+  for (const window of windows) {
+    const mine = own.has((window.name ?? '').toLowerCase()) || (window.className ?? '').toLowerCase() === 'shell_systemdialog' || /\bAIM\b/.test(window.title ?? '');
+    if (mine) ctx.say(`open window: '${window.title}' (${window.name ?? 'a program'} pid ${window.pid}, class ${window.className})`);
+  }
+}
+
+/** The seconds left until `until` (a time of the run's clock in milliseconds), never below 0. */
+const remainingSeconds = (deps, until) => Math.max(0, Math.ceil((until - deps.now()) / 1000));
+
+/** A function that runs a step of a clean-up and keeps what it throws in `problems`, as a sentence, instead of throwing: one step failing must not stop the rest. */
+function attempting(problems) {
+  return async (what, body) => {
+    try {
+      await body();
+    } catch (error) {
+      problems.push(`${what} (${error.message})`);
+    }
+  };
+}
+
+/** Removes what is left of an install: AIM's processes, the install (by its own uninstaller, then by hand), its uninstall entries and the start entry. `tag` is the log's. Answers the problems it could not solve. */
+async function removeInstall(ctx, tag) {
+  const { deps, paths } = ctx;
+  const problems = [];
+  const attempt = attempting(problems);
+  await attempt('AIM could not be asked to quit', async () => {
+    if ((await aimProcesses(ctx)).length > 0 && (await deps.fs.exists(paths.exe))) {
+      const quit = await deps.run(paths.exe, ['--quit'], { timeoutMs: BOUNDS.quit * 1000 });
+      ctx.say(`${tag}: AIM.exe --quit ${quitWords(quit)}`);
+    }
+  });
+  await attempt('AIM\'s processes could not be ended', async () => endProcesses(ctx, tag, await aimProcesses(ctx), 'left running from the install folder, started by the check'));
+  await attempt('the uninstaller could not be run', async () => {
+    if (!(await deps.fs.exists(paths.uninstaller))) return;
+    const until = deps.now() + BOUNDS.cleanupUninstall * 1000;
+    await deps.run(paths.uninstaller, UNINSTALL_ARGS, { timeoutMs: BOUNDS.cleanupUninstall * 1000 });
+    const gone = await waitUntil(ctx, remainingSeconds(deps, until), BOUNDS.poll, async () => !(await deps.fs.exists(paths.program)));
+    ctx.say(`${tag}: uninstalled AIM with its own uninstaller${gone ? '' : ' (the program folder was still there at the bound)'}`);
+    if (!gone) await endProcesses(ctx, tag, uninstallerCopiesOf(await deps.processes.list(), deps.env.TEMP ?? deps.env.TMP), "the uninstaller's own copy, still running at the bound");
+  });
+  await attempt('the program folder could not be removed', async () => {
+    if (await deps.fs.exists(paths.program)) {
+      await deps.fs.remove(paths.program);
+      ctx.say(`${tag}: removed the program folder by hand`);
+    }
+  });
+  await attempt('the Start menu link could not be removed', async () => {
+    const link = startMenuLinkOf(deps.env);
+    if (link !== undefined && (await deps.fs.exists(link))) {
+      await deps.fs.remove(link);
+      ctx.say(`${tag}: removed the Start menu link`);
+    }
+  });
+  await attempt('the uninstall entry could not be removed', async () => {
+    for (const entry of aimUninstallEntries(await deps.registry.query(UNINSTALL_KEY, true), paths.program)) {
+      await deps.registry.deleteKey(entry.key); // NOSONAR S9382: each key in turn
+      if (entry.here) await deps.registry.deleteKey(`${SOFTWARE_KEY}${path.win32.sep}${entry.keyName}`); // NOSONAR S9382: the software key only of an entry that names the agent's own program folder
+      ctx.say(`${tag}: removed the uninstall entry ${entry.key}`);
+    }
+  });
+  await attempt('the start entry could not be removed', async () => {
+    const entry = await startEntryOf(ctx);
+    for (const [key, value] of [[RUN_KEY, entry.run], [APPROVED_KEY, entry.approved]]) {
+      if (value === undefined) continue;
+      await deps.registry.deleteValue(key, ENTRY_NAME); // NOSONAR S9382: two values in turn
+      ctx.say(`${tag}: removed the ${key === RUN_KEY ? 'Run' : 'StartupApproved'} value ${ENTRY_NAME}`);
+    }
+  });
+  return problems;
+}
+
+/** Step 1: nothing of AIM is installed for the agent's user. What an earlier failed check left is removed, and said. */
+async function before(ctx) {
+  const { deps, paths } = ctx;
+  ctx.dataBefore = await deps.fs.list(paths.data);
+  ctx.settingsBefore = (await deps.fs.read(paths.settings))?.toString('utf8');
+  await deps.state.write({ installer: deps.installer, dataBefore: ctx.dataBefore });
+  const facts = await installFacts(ctx);
+  if (facts.machineEntries.length > 0) throw new CheckFailure(`an AIM uninstall entry is under HKLM (${facts.machineEntries.map((entry) => entry.key).join(', ')}): this user cannot remove it`);
+  const strays = await aimProcesses(ctx);
+  const left = [...leftoversBefore(facts), ...strays.map((process) => `${process.name} pid ${process.pid} is running from the program folder`)];
+  if (ctx.dataBefore !== null && left.length > 0) left.push(`the data folder (${paths.data}) is there`);
+  if (left.length === 0) {
+    ctx.say(`before: no AIM installed for this user (no program folder, no uninstall entry, no start entry, no AIM process); the data folder ${ctx.dataBefore === null ? 'does not exist' : 'existed before: only what the check made is removed'}`);
+    return;
+  }
+  for (const sentence of left) ctx.say(`before: left from an earlier check, removed: ${sentence}`);
+  const problems = await removeInstall(ctx, 'before');
+  if (ctx.dataBefore !== null) {
+    await deps.fs.remove(paths.data);
+    ctx.dataBefore = null;
+    ctx.settingsBefore = undefined;
+    await deps.state.write({ installer: deps.installer, dataBefore: null });
+  }
+  const after = await installFacts(ctx);
+  judged(ctx, [...problems, ...installedWords(after)], 'before: what an earlier check left is gone');
+}
+
+/** Runs a program to its end under a watch of the process list (consent.exe, the installer's token); answers `{ run, facts }`. */
+async function watched(ctx, task) {
+  const { deps } = ctx;
+  const watch = createWatch({ listProcesses: deps.processes.list, elevationOf: deps.processes.elevationOf, installerPath: deps.installer });
+  const run = await watchWhile(task, { sample: watch.sample, sleep: deps.sleep, intervalMs: deps.sampleMs ?? BOUNDS.watchEvery * 1000 });
+  await watch.sample();
+  return { run, facts: watch.facts() };
+}
+
+/** What the sampler saw of the refused installer, in words: only what was observed (a run of under a second ends before the process list is read). */
+function refusalObserved(facts) {
+  if (!facts.elevation.seen) return ' and nothing was installed (it ended before the process list was read: consent.exe and elevation were not observed)';
+  const token = facts.elevation.elevated === false ? 'it was not elevated' : 'its elevation could not be read';
+  return `, nothing was installed, the installer was seen: no consent.exe came up and ${token}`;
+}
+
+/** Step 2: the installer with /allusers /S refuses, with no elevation, and installs nothing. */
+async function refusal(ctx) {
+  const { deps } = ctx;
+  const { run, facts } = await watched(ctx, deps.run(deps.installer, ALL_USERS_ARGS, { timeoutMs: BOUNDS.refusal * 1000 }));
+  const installed = installedWords(await installFacts(ctx));
+  judged(ctx, refusalProblems({ exitCode: run.exitCode, timedOut: run.timedOut, consentSeen: facts.consentSeen, elevation: facts.elevation, installed }), `refusal: /allusers /S exited ${run.exitCode}${refusalObserved(facts)}`);
+}
+
+/** What the log calls a drive: `new install` or `upgrade`. */
+const labelOf = (drive) => (drive.kind === 'new' ? 'new install' : 'upgrade');
+/** How a run of a program ended, in words: `exited 0` or `did not finish`. */
+const quitWords = (run) => (run.timedOut ? 'did not finish' : `exited ${run.exitCode}`);
+const boxesWords = (boxes) => boxes.map((box) => `'${box.text}' ${tickedWord(box.checked)}`).join(', ');
+const wordsOf = (line) => `${line.text} [${stateWords(line.image)}]`;
+const tickedWord = (flag) => (flag ? 'ticked' : 'unticked');
+
+/** Runs the drive script for `drive` and reads its result; says what the pages showed and answers `{ result, facts }`. A drive that failed throws with the script's own words. */
+async function driveInstaller(ctx, drive) {
+  const { deps } = ctx;
+  const kind = labelOf(drive);
+  const installWait = drive.kind === 'new' ? BOUNDS.newInstall : BOUNDS.upgradeInstall;
+  const resultFile = win32.join(deps.workDir, `install-check-${drive.kind}.txt`);
+  await deps.fs.remove(resultFile);
+  const args = driveArgs(drive, { installer: deps.installer, resultFile, pageWait: BOUNDS.pageWait, installWait });
+  const timeoutMs = driveSeconds(installWait) * 1000;
+  const { run, facts } = await watched(ctx, deps.runAhk(args, { timeoutMs }));
+  const result = parseDriveResult((await deps.fs.read(resultFile))?.toString('utf8'));
+  ctx.lastDrive = result;
+  const labels = result.tree.before.map((line) => line.text);
+  ctx.say(`${kind}: the components page lists ${result.tree.before.length} lines: ${result.tree.before.map((line) => wordsOf(line)).join('; ')}`);
+  for (const line of descriptionLines(result.descriptions, labels)) ctx.say(`${kind}: ${line}`);
+  const how = result.how.map((entry) => `${entry.how} ${entry.detail}`).join(', ');
+  const by = how === '' ? '' : ` (by ${how})`;
+  ctx.say(`${kind}: ${tickedWord(drive.tree.ticked)} ${drive.tree.id}${by}; the lines now: ${result.tree.after.map((line) => wordsOf(line)).join('; ')}`);
+  ctx.say(`${kind}: the Finish page opened with ${boxesWords(result.boxes.before)} and was left with ${boxesWords(result.boxes.after)}`);
+  const scriptSaid = result.error === undefined ? '' : ` (${result.error})`;
+  if (run.timedOut) throw new CheckFailure(`the drive script did not finish within ${timeoutMs / 60_000} minutes${scriptSaid}`);
+  if (run.exitCode !== 0 && result.error === undefined) throw new CheckFailure(`the drive script exited ${run.exitCode} and wrote no error (a script error before it began: AutoHotkey shows it on the desktop)`);
+  judged(ctx, driveProblems(result, drive, deps.expected), `${kind}: the pages showed what they should and the installer window closed ${result.closed} s after Finish`);
+  return { result, facts };
+}
+
+/** The ids of the tools whose folder is in the tools folder now. */
+async function presentTools(ctx) {
+  const names = (await ctx.deps.fs.list(ctx.paths.tools)) ?? [];
+  const lowered = new Set(names.map((name) => name.toLowerCase()));
+  return ctx.optionalIds.filter((id) => lowered.has(id));
+}
+
+/** The files after an install: AIM.exe is there, and the tools' folders are as the record says. */
+async function filesStep(ctx, drive) {
+  if (!(await ctx.deps.fs.exists(ctx.paths.exe))) throw new CheckFailure(`${ctx.paths.exe} is not there`);
+  const present = await presentTools(ctx);
+  const leftOut = drive.leftOut.length > 0 ? ` (${drive.leftOut.join(', ')} left out)` : '';
+  judged(ctx, toolFolderProblems(present, drive.leftOut, ctx.optionalIds), `${labelOf(drive)}: AIM.exe is there, the tools' folders are ${present.join(', ') || 'none'}${leftOut}`);
+}
+
+async function recordStep(ctx, drive) {
+  const bytes = await ctx.deps.fs.read(ctx.paths.record);
+  const words = drive.leftOut.length === 0 ? 'the comment line alone' : `the comment line and ${drive.leftOut.join(', ')}`;
+  judged(ctx, recordProblems(bytes, drive.leftOut), `${labelOf(drive)}: the record holds ${words} (ASCII, no byte order mark, CRLF; ${bytes?.length} bytes)`);
+}
+
+async function startEntryStep(ctx, drive) {
+  const entry = await startEntryOf(ctx);
+  judged(ctx, startEntryProblems(entry, ctx.paths.exe, drive.startEntry), drive.startEntry === 'on' ? `${labelOf(drive)}: the start entry is on: Run \`${entry.run}\`, StartupApproved ${entry.approved}` : `${labelOf(drive)}: the start entry is gone (neither value is there)`);
+}
+
+async function perUserStep(ctx, drive, watchFacts) {
+  const facts = await installFacts(ctx);
+  judged(ctx, perUserProblems({ userEntries: facts.userEntries, machineEntries: facts.machineEntries, consentSeen: watchFacts.consentSeen, elevation: watchFacts.elevation }), `${labelOf(drive)}: per user: the uninstall entry is under HKCU (${facts.userEntries[0]?.keyName}), none under HKLM, no consent.exe, the installer was not elevated`);
+  return facts;
+}
+
+async function sizeStep(ctx, drive, facts) {
+  const bytes = await ctx.deps.fs.sizeOf(ctx.paths.program);
+  const stated = facts.userEntries[0]?.list.find((value) => value.name === 'EstimatedSize');
+  judged(ctx, estimatedSizeProblems(stated, bytes), `${labelOf(drive)}: EstimatedSize ${stated?.data} (${stated === undefined ? '' : megabytes(Number.parseInt(stated.data, 16))} MB) is within ${SIZE_TOLERANCE * 100} percent of the program folder's ${(bytes / MEGABYTE).toFixed(1)} MB`);
+}
+
+/** The first start of AIM: its process appears (Run AIM goes through the shell), and its settings file says startAtSignIn is on within the bound; a file that was there before the check must have changed. */
+async function firstStart(ctx) {
+  const { deps, paths } = ctx;
+  const appeared = await waitUntil(ctx, BOUNDS.appear, 1, async () => (await aimProcesses(ctx)).length > 0);
+  if (!appeared) throw new CheckFailure(`AIM is not running: "Run AIM" did not start it within ${BOUNDS.appear} s`);
+  const started = deps.now();
+  let problems = [];
+  const ok = await waitUntil(ctx, BOUNDS.firstStart, 2, async () => {
+    const text = (await deps.fs.read(paths.settings))?.toString('utf8');
+    problems = startedProblems(text);
+    if (problems.length === 0 && ctx.settingsBefore !== undefined && text === ctx.settingsBefore) problems = ['desktop.json is the same as before the check: it is not the install\'s own write'];
+    return problems.length === 0;
+  });
+  if (!ok) throw new CheckFailure(`${problems.join('; ')} within ${BOUNDS.firstStart} s of the first start`);
+  const before = ctx.settingsBefore === undefined ? '' : ' (desktop.json was there before the check and changed)';
+  ctx.say(`AIM started: desktop.json says "startAtSignIn": true ${Math.round((deps.now() - started) / 1000)} s after the installer finished${before}`);
+}
+
+/** AIM.exe --quit exits 0 and no AIM process is left. */
+async function quitStep(ctx) {
+  const { deps, paths } = ctx;
+  const quit = await deps.run(paths.exe, ['--quit'], { timeoutMs: BOUNDS.quit * 1000 });
+  if (quit.timedOut || quit.exitCode !== 0) throw new CheckFailure(`AIM.exe --quit ${quitWords(quit)}, not 0`);
+  const gone = await waitUntil(ctx, BOUNDS.quitSettle, 1, async () => (await aimProcesses(ctx)).length === 0);
+  if (!gone) {
+    const left = await aimProcesses(ctx);
+    await endProcesses(ctx, 'AIM quit', left, 'still running after --quit, started by the check');
+    const named = left.map((process) => `${process.name} pid ${process.pid}`).join(', ');
+    throw new CheckFailure(`AIM was still running ${BOUNDS.quitSettle} s after --quit: ${named}`);
+  }
+  ctx.say('AIM quit: AIM.exe --quit exited 0 and no AIM process is left');
+}
+
+/** Step 3: a new install, driven, then everything it should have done. */
+async function newInstall(ctx) {
+  const drive = DRIVES.new;
+  const { facts } = await inStep(ctx, 'new install: the drive', () => driveInstaller(ctx, drive));
+  await inStep(ctx, 'new install: the files', () => filesStep(ctx, drive));
+  await inStep(ctx, 'new install: the record', () => recordStep(ctx, drive));
+  await inStep(ctx, 'new install: the start entry', () => startEntryStep(ctx, drive));
+  const installed = await inStep(ctx, 'new install: per user', () => perUserStep(ctx, drive, facts));
+  await inStep(ctx, 'new install: EstimatedSize', () => sizeStep(ctx, drive, installed));
+  await inStep(ctx, 'new install: AIM started', () => firstStart(ctx));
+  await inStep(ctx, 'new install: AIM quit', () => quitStep(ctx));
+}
+
+/** Step 4: the same installer again, over the install. */
+async function upgrade(ctx) {
+  const drive = DRIVES.upgrade;
+  await inStep(ctx, 'upgrade: the drive', () => driveInstaller(ctx, drive));
+  await inStep(ctx, 'upgrade: the files', () => filesStep(ctx, drive));
+  await inStep(ctx, 'upgrade: the record', () => recordStep(ctx, drive));
+  await inStep(ctx, 'upgrade: the start entry', () => startEntryStep(ctx, drive));
+  await inStep(ctx, 'upgrade: no AIM runs', async () => {
+    await ctx.deps.sleep(BOUNDS.poll * 1000);
+    const running = await aimProcesses(ctx);
+    judged(ctx, running.map((process) => `${process.name} pid ${process.pid} is running from the program folder, Run AIM was unticked`), 'upgrade: no AIM process runs');
+  });
+}
+
+/** Step 5: the uninstaller, silently: the program folder, the uninstall entry and the start entry are gone. */
+async function uninstall(ctx) {
+  const { deps, paths } = ctx;
+  const until = deps.now() + BOUNDS.uninstall * 1000;
+  const run = await deps.run(paths.uninstaller, UNINSTALL_ARGS, { timeoutMs: BOUNDS.uninstall * 1000 });
+  if (run.timedOut) throw new CheckFailure(`the uninstaller did not finish within ${BOUNDS.uninstall} s`);
+  let facts;
+  await waitUntil(ctx, remainingSeconds(deps, until), BOUNDS.poll, async () => {
+    facts = await installFacts(ctx);
+    return !facts.programFolderExists && facts.userEntries.length === 0;
+  });
+  judged(ctx, [...installedWords(facts), ...startEntryProblems(facts.startEntry, paths.exe, 'off')].filter((word, index, all) => all.indexOf(word) === index), 'uninstall: the program folder, the uninstall entry and the start entry are gone');
+}
+
+/** The clean-up, whatever happened: windows closed, what the check started ended, the install removed, the data folder the check made removed. Answers the problems left. */
+async function cleanup(ctx) {
+  const { deps, paths } = ctx;
+  const problems = [];
+  const attempt = attempting(problems);
+  await attempt('the installer\'s windows could not be closed', async () => {
+    await deps.runAhk([`mode=close`, `exe=${ctx.installerName}`, `result=${win32.join(deps.workDir, 'install-check-close.txt')}`], { timeoutMs: BOUNDS.close * 1000 });
+  });
+  await attempt('the installer\'s processes could not be ended', async () => {
+    const installers = (await deps.processes.list()).filter((process) => (process.path ?? '').toLowerCase() === deps.installer.toLowerCase());
+    await endProcesses(ctx, 'cleanup', installers, 'the installer the check started');
+  });
+  problems.push(...(await removeInstall(ctx, 'cleanup')));
+  if (ctx.dataBefore !== undefined) {
+    await attempt('the data folder could not be cleaned', async () => {
+      const after = await deps.fs.list(paths.data);
+      const removal = dataFolderRemoval(ctx.dataBefore, after);
+      if (removal.all) {
+        await deps.fs.remove(paths.data);
+        ctx.say(`cleanup: the data folder AIM made is removed (${paths.data})`);
+      } else if (removal.names.length > 0) {
+        for (const name of removal.names) await deps.fs.remove(win32.join(paths.data, name)); // NOSONAR S9382: each name in turn
+        ctx.say(`cleanup: removed what AIM made in the data folder: ${removal.names.join(', ')}`);
+      }
+    });
+  }
+  const left = installedWords(await installFacts(ctx).catch(() => ({ programFolderExists: false, userEntries: [], machineEntries: [], startEntry: {} })));
+  if (ctx.dataBefore === null && (await deps.fs.list(paths.data).catch(() => null)) !== null) left.push(`the data folder (${paths.data}) is still there`);
+  problems.push(...left);
+  return problems;
+}
+
+/** After a failure that is not the drive's own: the windows of the installer and of AIM with every control's text and state, from the drive script's dump mode. */
+async function dumpWindows(ctx) {
+  const { deps } = ctx;
+  try {
+    const resultFile = win32.join(deps.workDir, 'install-check-dump.txt');
+    await deps.fs.remove(resultFile);
+    await deps.runAhk(['mode=dump', `exe=${ctx.installerName},AIM.exe`, `result=${resultFile}`], { timeoutMs: BOUNDS.dump * 1000 });
+    for (const line of parseDriveResult((await deps.fs.read(resultFile))?.toString('utf8')).dump) ctx.say(`drive dump: ${line}`);
+  } catch (error) {
+    ctx.say(`the windows could not be dumped (${error.message})`);
+  }
+}
+
+/** The clean-up, with its own failure kept as a problem instead of thrown. */
+async function cleanupSafely(ctx) {
+  try {
+    return await cleanup(ctx);
+  } catch (error) {
+    return [`the clean-up itself failed (${error.message})`];
+  }
+}
+
+/**
+ * The clean-up alone, for a stage that ended before its own clean-up could (a stage expiry, an abort, a killed node: an AIM started by "Run AIM" through the shell survives that). It reads the
+ * state the check kept (the installer's path, what the data folder held before), and with none there was nothing left running here. Answers 0 when the PC is clean, 1 when it is not.
+ */
+export async function runClean(deps) {
+  const state = await deps.state.read();
+  if (state === undefined) {
+    deps.log('install check: clean: no install check was left running here, nothing to clean');
+    return 0;
+  }
+  const ctx = makeContext({ ...deps, installer: state.installer });
+  ctx.dataBefore = state.dataBefore;
+  ctx.say('clean: a check was left unfinished (its stage ended before its clean-up): cleaning up');
+  const problems = await cleanupSafely(ctx);
+  if (problems.length > 0) {
+    for (const problem of problems) ctx.say(`clean: left: ${problem}`);
+    deps.log(`install check clean FAILED: ${problems.join('; ')}`);
+    return 1;
+  }
+  await deps.state.clear();
+  deps.log('install check clean: the install, the start entry and the data folder the check made are gone');
+  return 0;
+}
+
+/**
+ * The whole check over `deps` (the registry, the files, the processes, the AutoHotkey run and the run of a program, all injectable; see `realDeps`): returns the exit code, 0 passed, 1 failed. Every
+ * step says one line `install check: ...`; the last line is `install check PASSED in <n> s` or `install check FAILED at step '<step>': <why>`. The clean-up runs whatever happened.
+ */
+export async function runInstallCheck(deps) {
+  const ctx = makeContext(deps);
+  const started = deps.now();
+  let failure;
+  try {
+    await inStep(ctx, 'before', () => before(ctx));
+    await inStep(ctx, 'refusal', () => refusal(ctx));
+    await newInstall(ctx);
+    await upgrade(ctx);
+    await inStep(ctx, 'uninstall', () => uninstall(ctx));
+  } catch (error) {
+    failure = { step: ctx.step, message: error.message };
+    ctx.say(`the step '${ctx.step}' failed`);
+    await sayOpenWindows(ctx).catch(() => undefined);
+    for (const line of ctx.lastDrive?.dump ?? []) ctx.say(`drive dump: ${line}`);
+    if ((ctx.lastDrive?.dump ?? []).length === 0) await dumpWindows(ctx);
+  }
+  ctx.step = 'cleanup';
+  const cleanupProblems = await cleanupSafely(ctx);
+  if (cleanupProblems.length === 0) {
+    ctx.say('cleanup: nothing of the install, the start entry or the data folder the check made is left');
+    await deps.state.clear();
+  }
+  failure ??= cleanupProblems.length > 0 ? { step: 'cleanup', message: cleanupProblems.join('; ') } : undefined;
+  if (failure === undefined) {
+    deps.log(`install check PASSED in ${Math.round((deps.now() - started) / 1000)} s`);
+    return 0;
+  }
+  deps.log(`install check FAILED at step '${failure.step}': ${failure.message}`);
+  return 1;
+}
+
+// ── the real wiring ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const exec = promisify(execFile);
+const SYSTEM = process.env.SystemRoot ?? String.raw`C:\Windows`;
+const REG = win32.join(SYSTEM, 'System32', 'reg.exe');
+const POWERSHELL = win32.join(SYSTEM, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+/** AutoHotkey v2 on the Windows build agent (the agents' README: not on PATH, called by its full path). */
+export const AUTOHOTKEY = String.raw`C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe`;
+export const AHK_SCRIPT = path.join(import.meta.dirname, 'install-check.ahk');
+const NOT_FOUND = /unable to find/i;
+const VERSION_FORM = /^\d+\.\d+\.\d+$/;
+/** What the Jenkinsfile's stage sets in AIM_INSTALL_CHECK: the check removes AIM from the PC it runs on, so it runs only where this says it is the lane. */
+export const LANE_MARK = 'lane';
+/** The state the check keeps in the workspace while it runs, for `--clean`. */
+export const STATE_FILE = '.aim-install-check.json';
+const ROOT = path.join(import.meta.dirname, '..');
+
+/** Runs a program and answers its exit code and what it wrote, whatever the code (`reg` answers 1 for a key that is not there). */
+async function captured(file, args, options = {}) {
+  try {
+    const { stdout, stderr } = await exec(file, args, { windowsHide: true, timeout: 120_000, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8', ...options });
+    return { code: 0, stdout, stderr };
+  } catch (error) {
+    return { code: typeof error.code === 'number' ? error.code : null, stdout: error.stdout ?? '', stderr: error.stderr ?? String(error.message) };
+  }
+}
+
+/** `run(file, args)` answering `{ code, stdout, stderr }`; the registry through reg.exe (`reg query`, `reg delete`). */
+export function createRegistry(run = captured) {
+  return {
+    async query(key, recursive = false) {
+      const answer = await run(REG, ['query', key, ...(recursive ? ['/s'] : [])]);
+      return answer.code === 0 ? parseRegQuery(answer.stdout) : [];
+    },
+    async deleteValue(key, name) {
+      const answer = await run(REG, ['delete', key, '/v', name, '/f']);
+      if (answer.code !== 0 && !NOT_FOUND.test(answer.stderr)) throw new Error(answer.stderr.trim());
+    },
+    async deleteKey(key) {
+      const answer = await run(REG, ['delete', key, '/f']);
+      if (answer.code !== 0 && !NOT_FOUND.test(answer.stderr)) throw new Error(answer.stderr.trim());
+    },
+  };
+}
+
+/** The bytes of every file under `folder`. */
+async function bytesUnder(folder) {
+  let sum = 0;
+  for (const entry of await readdir(folder, { withFileTypes: true })) {
+    const file = path.join(folder, entry.name);
+    sum += entry.isDirectory() ? await bytesUnder(file) : (await stat(file)).size; // NOSONAR S9382: a walk, one entry after another
+  }
+  return sum;
+}
+
+/** The files the check looks at: `exists`, `read` (undefined when it is not there), `list` (the names in a folder, null when it is not there), `remove` (a file or a folder, with a few tries: a virus scanner may hold a file) and `sizeOf` (the bytes under a folder). */
+export function createFs() {
+  const missing = (error) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
+  return {
+    exists(file) {
+      return stat(file).then(
+        () => true,
+        () => false,
+      );
+    },
+    read(file) {
+      return readFile(file).catch((error) => {
+        if (missing(error)) return undefined;
+        throw error;
+      });
+    },
+    list(folder) {
+      return readdir(folder).catch((error) => {
+        if (missing(error)) return null;
+        throw error;
+      });
+    },
+    async remove(file) {
+      await rm(file, { recursive: true, force: true, maxRetries: 8, retryDelay: 500 });
+    },
+    sizeOf(folder) {
+      return bytesUnder(folder);
+    },
+  };
+}
+
+/** The page's words (what the installer lists) from the build's own facts: the manifest, the Electron pin, ExifTool's package in the server folder, the release's number. */
+export function pageWordsOf({ version, serverDir }) {
+  const { required, optional } = installerComponents({ manifest: loadManifest(), aimVersion: version, exiftoolVersion: exiftoolVersionOf(serverDir) });
+  return { required: required.map((component) => component.label), optional: optional.map(({ id, label }) => ({ id, label })) };
+}
+
+/** The real run of a program to its end, with a bound: `{ exitCode, timedOut }`. A program that was killed for running out of the bound is timed out; a program that exits non-zero has its code. */
+async function runProgram(file, args, { timeoutMs }) {
+  try {
+    await exec(file, args, { windowsHide: false, timeout: timeoutMs });
+    return { exitCode: 0, timedOut: false };
+  } catch (error) {
+    if (error.killed === true || (error.signal !== undefined && error.signal !== null)) return { exitCode: null, timedOut: true };
+    return { exitCode: typeof error.code === 'number' ? error.code : null, timedOut: false };
+  }
+}
+
+/** The real dependencies of `runInstallCheck` for `{ env, installer, workDir, expected }`. */
+export function realDeps({ env, installer, workDir, expected, root = ROOT }) {
+  const stateFile = path.join(root, STATE_FILE);
+  return {
+    env,
+    installer,
+    workDir,
+    expected,
+    sampleMs: BOUNDS.watchEvery * 1000,
+    log: (line) => console.log(line),
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    fs: createFs(),
+    registry: createRegistry(),
+    processes: {
+      list: () => listWindowsProcesses(),
+      end: (pid) => endWindowsProcess(pid),
+      elevationOf: async (pid) => {
+        const encoded = Buffer.from(elevationScript(pid), 'utf16le').toString('base64');
+        const answer = await captured(POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { timeout: 60_000 });
+        return parseElevation(answer.stdout);
+      },
+    },
+    runAhk: (args, { timeoutMs }) => runProgram(AUTOHOTKEY, [AHK_SCRIPT, ...args], { timeoutMs }),
+    run: runProgram,
+    windows: () => listWindowsWindows(),
+    state: {
+      read: async () => {
+        const text = await readFile(stateFile, 'utf8').catch(() => undefined);
+        try {
+          return text === undefined ? undefined : JSON.parse(text);
+        } catch {
+          return undefined;
+        }
+      },
+      write: (data) => writeFile(stateFile, `${JSON.stringify(data)}\n`),
+      clear: () => rm(stateFile, { force: true }),
+    },
+  };
+}
+
+/** What is missing for the check to run as the lane runs it: the opt-in the Jenkinsfile's stage sets, and the two variables Jenkins sets for every step. Empty when it is the lane. */
+export function laneProblems(env) {
+  const missing = [];
+  if (env.AIM_INSTALL_CHECK !== LANE_MARK) missing.push(`AIM_INSTALL_CHECK=${LANE_MARK} (the stage sets it)`);
+  if (!env.JENKINS_URL) missing.push('JENKINS_URL (Jenkins sets it)');
+  if (!env.NODE_NAME) missing.push('NODE_NAME (Jenkins sets it)');
+  return missing;
+}
+
+/**
+ * The command: `node scripts/install-check.mjs` with VERSION set, on the Windows build agent after `build:desktop`. Answers the exit code: 0 the check passed, 1 it failed, 2 it could not start (not
+ * Windows, no VERSION, no installer, no AutoHotkey). `io` is for tests: `platform`, `root`, `exists`, `log`, `expected`, `makeDeps` and `run`.
+ */
+export async function runCommand(env, io = {}) {
+  const log = io.log ?? ((line) => console.log(line));
+  const cannot = (why) => {
+    log(`install check: cannot start: ${why}`);
+    return 2;
+  };
+  const notLane = laneProblems(env);
+  if (notLane.length > 0) {
+    log(`install check: refused: it uninstalls AIM and removes its data, so it runs only on the Jenkins build agent's lane; missing ${notLane.join(', ')}; nothing was touched`);
+    return 2;
+  }
+  if ((io.platform ?? process.platform) !== 'win32') return cannot("the install check runs only on the Windows build agent (this machine is not Windows)");
+  if (io.clean === true) return cleanCommand(env, io, io.root ?? ROOT);
+  if (!env.VERSION) return cannot('it needs VERSION (the release\'s number, as the lane\'s stamp step has it)');
+  if (!VERSION_FORM.test(env.VERSION)) return cannot(`VERSION '${env.VERSION}' is not MAJOR.MINOR.PATCH`);
+  const root = io.root ?? ROOT;
+  const exists = io.exists ?? ((file) => createFs().exists(file));
+  const installer = path.win32.join(root, BUILD_FOLDER, artifactNames(env.VERSION).installer);
+  if (!(await exists(installer))) return cannot(`${installer} is not there (corepack pnpm build:desktop makes it)`);
+  if (!(await exists(AUTOHOTKEY))) return cannot(`${AUTOHOTKEY} is not there (the agent's AutoHotkey v2)`);
+  let expected;
+  try {
+    expected = io.expected ?? pageWordsOf({ version: env.VERSION, serverDir: SERVER_BUILD_DIR });
+  } catch (error) {
+    return cannot(`the installer's lines could not be worked out (${error.message})`);
+  }
+  const workDir = io.workDir ?? (await mkdtemp(path.join(tmpdir(), 'aim-install-check-')));
+  try {
+    return await (io.run ?? runInstallCheck)((io.makeDeps ?? realDeps)({ env, installer, workDir, expected, root }));
+  } finally {
+    if (io.workDir === undefined) await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** `--clean`: the clean-up alone, with no VERSION and no installer needed (the state the check kept says which installer it ran). */
+async function cleanCommand(env, io, root) {
+  const workDir = io.workDir ?? (await mkdtemp(path.join(tmpdir(), 'aim-install-check-')));
+  try {
+    const deps = (io.makeDeps ?? realDeps)({ env, installer: '', workDir, expected: { required: [], optional: [] }, root });
+    return await (io.runClean ?? runClean)(deps);
+  } finally {
+    if (io.workDir === undefined) await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await runCommand(process.env, { clean: process.argv.includes('--clean') });
+}

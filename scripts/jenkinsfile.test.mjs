@@ -11,6 +11,7 @@ import { describe, it } from 'node:test';
 
 import { DESKTOP_FOLDER, RECORD_FILE } from './ci-desktop.mjs';
 import { PLATFORMS, imageTags } from './ci-images.mjs';
+import { CLEAN_MINUTES as CHECK_CLEAN_MINUTES, INSTALL_CHECK_MINUTES } from './install-check.mjs';
 import { groovyProblems, withoutComments } from './groovy-check.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -171,7 +172,7 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['windows-desktop', 10, 384], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
+    assert.deepEqual(soon, [['windows-desktop', 10, 485], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -373,6 +374,7 @@ const LANE = [
   ['Windows app: version', "bat 'node scripts/ci-desktop.mjs stamp'", 2],
   ['Windows app: preflight:app', "bat 'corepack pnpm preflight:app --fetch'", 45],
   ['Windows app: build:desktop', "bat 'corepack pnpm build:desktop --fetch'", 60],
+  ['Windows app: install check', "bat 'node scripts/install-check.mjs'", INSTALL_CHECK_MINUTES],
   ['Windows app: collect', "bat 'node scripts/ci-desktop.mjs collect'", 5],
   ['Windows app: version back', "bat 'node scripts/ci-desktop.mjs unstamp'", 2],
   ['Windows app: test:scripts', "bat 'corepack pnpm test:scripts'", 30],
@@ -381,10 +383,11 @@ const LANE = [
   ['Windows app: preflight:lane:native', "bat 'corepack pnpm preflight:lane:native'", 30],
   ['Windows app: hand over', null, 45],
 ];
-const APP_STAGES = ['version', 'preflight:app', 'build:desktop', 'collect'];
+const APP_STAGES = ['version', 'preflight:app', 'build:desktop', 'install check', 'collect'];
 const TEST_STAGES = ['test:scripts', 'test:ci:lane', 'preflight:native', 'preflight:lane:native'];
 const CLEAN_STAGE = 'Windows app: leave the desktop clean';
 const CLEAN_MINUTES = 5;
+const CHECK_CLEAN_STAGE = 'Windows app: install check clean';
 const sumOf = (numbers) => numbers.reduce((sum, n) => sum + n, 0);
 /** The text of the block whose `{` is the first one at or after `from`, braces included (Groovy's `${...}` inside it is balanced). */
 function blockFrom(source, from) {
@@ -419,6 +422,29 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.match(desktopText, /def laneEnv = \['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0'\]/);
   });
 
+  it('runs the install check right after the build and before the collect, under the version\'s env, as a command whose failure fails the lane, with the bound the script\'s own waits need', () => {
+    inOrder(desktopText, ["stage('Windows app: build:desktop') {", "stage('Windows app: install check') {", "stage('Windows app: collect') {"]);
+    const check = stageText('Windows app: install check');
+    assert.ok(check.includes("stageTimeout('Windows app: install check', " + INSTALL_CHECK_MINUTES + ') {'), 'the stage has the minutes scripts/install-check.mjs says its waits and clean-up need');
+    assert.ok(check.includes("withEnv(['AIM_INSTALL_CHECK=lane']) {"), 'the opt-in the script requires before it uninstalls anything');
+    assert.deepEqual([...check.matchAll(/\bbat\b[^\n]*/g)].map((m) => m[0]), ["bat 'node scripts/install-check.mjs'"], 'one command, no returnStatus: a red check fails the stage, the lane and the build');
+    assert.ok(!/returnStatus|catch|catchError/.test(check), 'nothing in the stage turns a failure into a pass');
+    const stamp = desktopText.indexOf("stage('Windows app: version') {");
+    const undo = desktopText.indexOf("stage('Windows app: version back') {");
+    const at = desktopText.indexOf("stage('Windows app: install check') {");
+    assert.ok(stamp < at && at < undo, 'between the stamp and its undo, where VERSION is set (the check names the installer by it)');
+  });
+
+  it('runs the install check\'s own clean-up at the end of the lane, in the finally, after the desktop\'s: --clean under the same opt-in, its own bound, a non-zero exit is a failure of the lane (a killed stage leaves AIM running through the shell)', () => {
+    const clean = stageText(CHECK_CLEAN_STAGE);
+    assert.ok(clean.includes(`stageTimeout('${CHECK_CLEAN_STAGE}', ${CHECK_CLEAN_MINUTES}) {`), 'the minutes scripts/install-check.mjs says its --clean needs');
+    assert.match(clean, /if \(fileExists\('scripts\/install-check\.mjs'\)\) \{\s+withEnv\(\['AIM_INSTALL_CHECK=lane'\]\) \{\s+def cleanStatus = bat\(returnStatus: true, script: 'node scripts\/install-check\.mjs --clean'\)/);
+    assert.match(clean, /if \(cleanStatus != 0\) \{\s+leftover = "[^"]*a failure of the lane"\s+currentBuild\.description = leftover/);
+    assert.ok(desktopText.indexOf(CHECK_CLEAN_STAGE) > desktopText.indexOf(`stage('${CLEAN_STAGE}') {`), 'after the desktop\'s own clean-up');
+    assert.ok(desktopText.indexOf(CHECK_CLEAN_STAGE) < desktopText.indexOf('desktopStashed = true'), 'before the lane counts as done');
+    assert.match(desktopText, new RegExp(String.raw`\} finally \{[\s\S]*stage\('${CHECK_CLEAN_STAGE}'\) \{[\s\S]*\}\s+if \(leftover != null\)`), 'inside the finally, so it runs whatever happened');
+  });
+
   it('puts the version back before the tests (scripts/workspace-packages.test.mjs wants a root version of the form 1.N.0): no test stage between the stamp and its undo, all four after it', () => {
     const stamp = desktopText.indexOf("stage('Windows app: version') {");
     const undo = desktopText.indexOf("stage('Windows app: version back') {");
@@ -433,20 +459,20 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.match(stageText('Windows app: version back'), /bat 'node scripts\/ci-desktop\.mjs unstamp'/);
   });
 
-  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 384 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
-    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 384)").length - 1, 1);
+  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 485 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
+    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 485)").length - 1, 1);
     assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
     const bounds = [...desktopText.matchAll(/stageTimeout\('[^']+', (\d+)\)/g)].map((m) => Number(m[1]));
-    assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES, 'the lane\'s steps and the clean-up');
-    assert.equal(sumOf(bounds), 369, 'the steps\' own bounds and the clean-up: the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo, the five of the collect and the hand-over\'s 45 (a stash measured at 0.73 MB/s needs about 15.5 minutes for 680 MB) are part of it');
-    assert.ok(sumOf(bounds) + 10 + 5 <= 384, 'the steps (369), the ten minutes the node may take to come and some time between stages (384) fit in the lane\'s 384, so a hung step is reported as that step');
+    assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES + CHECK_CLEAN_MINUTES, 'the lane\'s steps and the two clean-ups');
+    assert.equal(sumOf(bounds), 470, 'the steps\' own bounds and the clean-ups: the install check\'s 90 (the sum of its own waits and a clean-up that has to uninstall, 88.5, and a minute over: from its own table of bounds) and the 11 of its --clean, the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo, the five of the collect and the hand-over\'s 45 (a stash measured at 0.73 MB/s needs about 15.5 minutes for 680 MB) are part of it');
+    assert.ok(sumOf(bounds) + 10 + 5 <= 485, 'the steps (470), the ten minutes the node may take to come and some time between stages (485) fit in the lane\'s 485, so a hung step is reported as that step');
     for (const [name, , minutes] of LANE) assert.ok(stageText(name).includes(`stageTimeout('${name}', ${minutes}) {`), `${name} has its own bound, under its own name`);
   });
 
   it('puts every stage of the lane under stageTimeout and under no bare timeout, so a stage that runs out of its bound is named in the failure (the lane\'s total names only itself)', () => {
     assert.ok(!/\btimeout\(/.test(desktopText), 'no stage of the lane has a bound whose expiry is anonymous');
     const named = [...desktopText.matchAll(/stageTimeout\('([^']+)', \d+\) \{/g)].map((m) => m[1]);
-    assert.deepEqual(named, [...LANE.map(([name]) => name), CLEAN_STAGE], 'one per stage, in the order they run, the clean-up last');
+    assert.deepEqual(named, [...LANE.map(([name]) => name), CLEAN_STAGE, CHECK_CLEAN_STAGE], 'one per stage, in the order they run, the two clean-ups last');
     const helper = code.slice(at('def stageTimeout('), at('\n}\n', at('def stageTimeout(')) + 2);
     assert.match(helper, /def stageTimeout\(String name, int minutes, Closure body\) \{\s+def started = System\.currentTimeMillis\(\)\s+try \{\s+timeout\(time: minutes, unit: 'MINUTES'\) \{\s+body\(\)\s+\}\s+\} catch \(e\) \{/);
     // only an interruption that ran its whole bound (less 5 seconds: the wall clock here against the clock `timeout` runs on) is this stage's own expiry: a failed step, the lane's total running out while the stage was still inside its bound, or a user's abort passes on as it was

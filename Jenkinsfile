@@ -48,7 +48,7 @@
 //
 // THE WINDOWS APP (design §6.11, D112), a third lane under the same rule as the arm64 image (main, or a branch build that ticked BUILD_PLATFORMS; a build of any other kind has no trace of it): on
 // the agent `windows-desktop` (a real logged-in desktop, one executor), in ONE node block beside the controller's tests, the checkout is installed and its tools fetched, the release's version is stamped, the app's smoke runs on the desktop (preflight:app), the installer and the zip are built
-// (build:desktop) and collected with a record of what they are (scripts/ci-desktop.mjs), the version is put back (unstamp), the Windows tests run (test:scripts,
+// (build:desktop), the installer is run on that desktop and judged (scripts/install-check.mjs) and the two files are collected with a record of what they are (scripts/ci-desktop.mjs), the version is put back (unstamp), the Windows tests run (test:scripts,
 // test:ci:lane, preflight:native, preflight:lane:native) and the two files are stashed last: the newest stages go first, so a failure in them is known in minutes. Each step is its own stage, with its own bound, inside one bound for the lane (10 minutes to START, D95).
 // The last thing the lane does, whatever happened, is leave the desktop as the next build expects it (the agent's README, rule 3): a process still running from the workspace is a failure of the
 // lane, reported by name and pid and ended. Before the tag the controller unstashes the files and checks them against the record; the Release gate refuses a release whose lane did not
@@ -347,7 +347,7 @@ node {
 
     // The Windows app lane (design §6.11, D112), run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
     // on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
-    // asked for through onAgentSoon, D95's ten minutes to START there, then 384 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 369, and with the ten minutes to wait for the node and five for the gaps, 369 + 10 + 5 = 384, the lane's total (an install, the tools' downloads, the Windows tests, the app's
+    // asked for through onAgentSoon, D95's ten minutes to START there, then 485 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 470, and with the ten minutes to wait for the node and five for the gaps, 470 + 10 + 5 = 485, the lane's total (an install, the tools' downloads, the Windows tests, the app's
     // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
     // stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the collect of the two files) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
     // what the checkout holds, byte for byte) before the four test stages, because scripts/workspace-packages.test.mjs requires every manifest to carry the root's 1.N.0: no test runs on a stamped
@@ -362,7 +362,7 @@ node {
     def desktopStages = {
         try {
             def commit = scmVars.GIT_COMMIT
-            onAgentSoon('windows-desktop', 10, 384) {
+            onAgentSoon('windows-desktop', 10, 485) {
                 def leftover = null
                 // what the agent's pnpm needs to run unattended; VERSION and the rest of imageEnv are given only to the steps that make the artifacts, never to the tests
                 def laneEnv = ['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
@@ -408,6 +408,18 @@ node {
                                 // 60: a 7z payload at -mx=9 and a zip at -mx=7 of about 1.1 GB in 11,000 files take about 6 minutes on the development PC; this agent has two slower cores and a virus scanner that reads every file, and the stage took about 37 minutes on it in build 26 (2026-11-27), with the installer
                                 stageTimeout('Windows app: build:desktop', 60) {
                                     bat 'corepack pnpm build:desktop --fetch'
+                                }
+                            }
+                            stage('Windows app: install check') {
+                                // The installer just made is run on this desktop, its pages driven with AutoHotkey, what it did judged and everything removed again (scripts/install-check.mjs; a red check fails the build, so a release never carries an installer the check refused).
+                                // 90: the worst case of the script's own waits, from its one table of bounds (BOUNDS and PHASE_SECONDS in scripts/install-check.mjs): the removal of what an earlier check left 9 minutes, the /allusers refusal 5, a new install 28.6
+                                // (its 15 minute wait for the files, AIM's first start 3, its quit 2.5), the upgrade 27.9 (a 20 minute wait: the old version's uninstaller runs first), the uninstall 7 and a clean-up that has to quit AIM and uninstall 11: 88.5 minutes,
+                                // and a minute over, rounded up. The stage must outlast them, or its expiry would end the clean-up too (and then the next stage, install check clean, does it). The waits are estimates for two cores with a virus scanner reading
+                                // each of 11,000 files; the first platform build that runs this measures them. AIM_INSTALL_CHECK=lane is the opt-in the script requires beside the JENKINS_URL and NODE_NAME Jenkins sets: it uninstalls AIM and removes its data
+                                stageTimeout('Windows app: install check', 90) {
+                                    withEnv(['AIM_INSTALL_CHECK=lane']) {
+                                        bat 'node scripts/install-check.mjs'
+                                    }
                                 }
                             }
                             stage('Windows app: collect') {
@@ -487,6 +499,23 @@ node {
                                 }
                             } else {
                                 echo 'nothing was checked out on the Windows agent, so nothing of this workspace can be running'
+                            }
+                        }
+                    }
+                    stage('Windows app: install check clean') {
+                        // A stage that ended before its own clean-up (its expiry, an abort, a killed node) leaves AIM, which "Run AIM" started through the shell, and its install, Run entry and data folder: this ends them (scripts/install-check.mjs --clean,
+                        // from the state the check kept; nothing to do when none is there). 11: the closing of the windows and the removal of an install, 10 minutes of waits, and a minute over
+                        stageTimeout('Windows app: install check clean', 11) {
+                            if (fileExists('scripts/install-check.mjs')) {
+                                withEnv(['AIM_INSTALL_CHECK=lane']) {
+                                    def cleanStatus = bat(returnStatus: true, script: 'node scripts/install-check.mjs --clean')
+                                    if (cleanStatus != 0) {
+                                        leftover = "the Windows app's install check left AIM, its install, its start entry or its data folder on the shared desktop's user (exit ${cleanStatus}); the console says what could not be removed. That is a failure of the lane"
+                                        currentBuild.description = leftover
+                                    }
+                                }
+                            } else {
+                                echo 'nothing was checked out on the Windows agent, so no install check can have left anything'
                             }
                         }
                     }
