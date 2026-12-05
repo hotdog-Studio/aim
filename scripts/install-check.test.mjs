@@ -2323,7 +2323,7 @@ describe("the uninstaller's own copy, after the uninstaller returned", () => {
     world.processes.push({ pid: 711, name: 'Au_.exe', path: String.raw`C:\Other\~nsu.tmp\Au_.exe` });
     assert.equal(await runInstallCheck(deps), 1);
     const text = joined(world);
-    assert.match(text, /PROBLEM at step 'uninstall: the uninstaller's own copy': the uninstaller's own copy \(Au_\.exe pid 710\) was still running 1[23]\d\.\d s after the uninstaller returned, at the bound of 120 s: it is ended by its pid and path/);
+    assert.match(text, /PROBLEM at step 'uninstall: the uninstaller's own copy': the uninstaller's own copy \(Au_\.exe pid 710\) was last seen running before the bound of 120 s, 1[23]\d\.\d s after the uninstaller returned: it was found at the last read and was ended by its pid and path/);
     assert.ok(text.includes("uninstall: ended Au_.exe pid 710 (the uninstaller's own copy, still running at the bound)"), text);
     assert.ok(world.calls.includes('end 710') && !world.calls.includes('end 711'));
   });
@@ -2349,7 +2349,7 @@ describe("the uninstaller's own copy, after the uninstaller returned", () => {
       withFinalRead(world, deps, (all) => all.map((process) => (process.pid === COPY.pid ? { pid: COPY.pid, name: 'notepad.exe', path: String.raw`C:\Windows\notepad.exe`, commandLine: null } : process)));
       assert.equal(await runInstallCheck(deps), 1);
       const text = joined(world);
-      assert.match(text, /PROBLEM at step 'uninstall: the uninstaller's own copy': the uninstaller's own copy \(Au_\.exe pid 710\) was still running 1[23]\d\.\d s after the uninstaller returned, at the bound of 120 s: it had ended by the last read, and nothing is ended/);
+      assert.match(text, /PROBLEM at step 'uninstall: the uninstaller's own copy': the uninstaller's own copy \(Au_\.exe pid 710\) was last seen running before the bound of 120 s, 1[23]\d\.\d s after the uninstaller returned: it had ended by the last read, and nothing is ended/);
       assert.ok(!world.calls.includes('end 710'), 'the pid of the last look is another program\'s now');
       assert.ok(!text.includes('uninstall: ended'), 'nothing is said to be ended');
     });
@@ -2369,8 +2369,44 @@ describe("the uninstaller's own copy, after the uninstaller returned", () => {
       });
       assert.equal(await runInstallCheck(deps), 1);
       assert.ok(!world.calls.includes('end 710'));
-      assert.match(joined(world), /at the bound of 120 s: it could not be told whether it had ended \(the process list: the process list is unreadable\); it may be still running, and nothing is ended/);
+      assert.match(joined(world), /was last seen running before the bound of 120 s, 1[23]\d\.\d s after the uninstaller returned: the last read of the process list failed \(the process list is unreadable\), so nothing is known of it and nothing is ended/);
       assert.ok(!joined(world).includes('uninstall: ended'));
+    });
+
+    it('says it was found at the last read and ended, when every look inside the wait failed and only the last read found the copy (it was not "ended by the last read")', async () => {
+      const { world, deps } = makeWorld({ copyLingersMs: Infinity });
+      const list = deps.processes.list;
+      let firstSeen;
+      let atBound = 0;
+      deps.processes.list = async () => {
+        const all = await list();
+        if (firstSeen === undefined) {
+          if (all.some((process) => process.pid === COPY.pid)) firstSeen = world.clock;
+          return all;
+        }
+        if (world.clock >= firstSeen + 120_000) atBound += 1;
+        if (atBound === 2) return all;
+        throw new Error('the process list is unreadable');
+      };
+      assert.equal(await runInstallCheck(deps), 1);
+      const text = joined(world);
+      assert.match(text, /PROBLEM at step 'uninstall: the uninstaller's own copy': the uninstaller's own copy \(Au_\.exe pid 710\) was last seen running before the bound of 120 s, 1[23]\d\.\d s after the uninstaller returned \(the last look inside the wait failed: the process list is unreadable\): it was found at the last read and was ended by its pid and path/);
+      assert.ok(world.calls.includes('end 710'));
+      assert.ok(!text.includes('it had ended by the last read'), 'the copy was found, so it had not ended');
+    });
+
+    it('says it was found at the last read and could not be ended, when the end fails', async () => {
+      const { world, deps } = makeWorld({ copyLingersMs: Infinity });
+      const end = deps.processes.end;
+      deps.processes.end = async (pid) => {
+        if (pid === COPY.pid) throw new Error('Access is denied');
+        return end(pid);
+      };
+      assert.equal(await runInstallCheck(deps), 1);
+      const text = joined(world);
+      assert.match(text, /it was found at the last read and could not be ended \(Au_\.exe pid 710\)/);
+      assert.ok(text.includes('uninstall: could not end Au_.exe pid 710 (Access is denied)'));
+      assert.ok(!text.includes('was ended by its pid and path'));
     });
   });
 

@@ -794,16 +794,20 @@ function installedWords(facts) {
   return [...leftoversBefore(facts), ...facts.machineEntries.map((entry) => `the uninstall entry ${entry.key} is there`)];
 }
 
-/** Ends each process of `list` and says so; `why` is what the log says about it. */
+/** Ends each process of `list` and says so; `why` is what the log says about it. Answers the processes it ended and the ones it could not (`{ ended, failed }`). */
 async function endProcesses(ctx, tag, list, why) {
+  const result = { ended: [], failed: [] };
   for (const process of list) {
     try {
       await ctx.deps.processes.end(process.pid); // NOSONAR S9382: each process in turn
       ctx.say(`${tag}: ended ${process.name} pid ${process.pid} (${why})`);
+      result.ended.push(process);
     } catch (error) {
       ctx.say(`${tag}: could not end ${process.name} pid ${process.pid} (${error.message})`);
+      result.failed.push(process);
     }
   }
+  return result;
 }
 
 /** The processes running from the program folder now. */
@@ -1074,21 +1078,23 @@ async function waitForUninstallerCopy(ctx, snapshot, returnedAt) {
     return;
   }
   // at the bound: one more read, and only a process that is in it, with the pid of the last look, the copy's path and this install's `_?=`, is ended (a pid last seen long ago may belong to another program now)
-  const named = processWords(alive.length > 0 ? alive : first);
+  // the copies last seen: those of the last look that found some, else those of the look before the wait (every look inside the wait may have failed)
+  const seen = alive.length > 0 ? alive : first;
   let toEnd = [];
-  let lastError = readError;
+  let lastError;
   try {
-    toEnd = (await find()).filter((process) => alive.some((seen) => seen.pid === process.pid));
-    lastError = undefined;
+    toEnd = (await find()).filter((process) => seen.some((was) => was.pid === process.pid));
   } catch (error) {
     lastError = error.message;
   }
+  const result = lastError === undefined ? await endProcesses(ctx, 'uninstall', toEnd, "the uninstaller's own copy, still running at the bound") : { ended: [], failed: [] };
   let what;
-  if (lastError !== undefined) what = `it could not be told whether it had ended (the process list: ${lastError}); it may be still running, and nothing is ended`;
-  else if (toEnd.length > 0) what = 'it is ended by its pid and path';
-  else what = 'it had ended by the last read, and nothing is ended';
-  await recordProblem(ctx, "uninstall: the uninstaller's own copy", `the uninstaller's own copy (${named}) was still running ${after} s after the uninstaller returned, at the bound of ${BOUNDS.installerEnd} s: ${what}`, false);
-  await endProcesses(ctx, 'uninstall', toEnd, "the uninstaller's own copy, still running at the bound");
+  if (lastError !== undefined) what = `the last read of the process list failed (${lastError}), so nothing is known of it and nothing is ended`;
+  else if (toEnd.length === 0) what = 'it had ended by the last read, and nothing is ended';
+  else if (result.failed.length > 0) what = `it was found at the last read and could not be ended (${processWords(result.failed)})`;
+  else what = 'it was found at the last read and was ended by its pid and path';
+  const read = readError === undefined ? '' : ` (the last look inside the wait failed: ${readError})`;
+  await recordProblem(ctx, "uninstall: the uninstaller's own copy", `the uninstaller's own copy (${processWords(seen)}) was last seen running before the bound of ${BOUNDS.installerEnd} s, ${after} s after the uninstaller returned${read}: ${what}`, false);
 }
 
 /**
