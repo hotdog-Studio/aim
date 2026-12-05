@@ -9,7 +9,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { URL } from 'node:url';
 import { BRIDGE_KEYS } from './app-checks.mjs';
-import { CLEAN_MINUTES, COMPONENTS_HEADING, INSTALL_CHECK_MINUTES, RUN_BOX, SIGN_IN_BOX, recordBytes, recordProblems } from './install-check.mjs';
+import { CLEAN_MINUTES, COMPONENTS_HEADING, INSTALL_CHECK_MINUTES, RUN_BOX, SIGN_IN_BOX, makeContext, recordBytes, recordProblems } from './install-check.mjs';
 import { OPTIONAL_NAMES, RECORD_COMMENT, installerComponents, renderComponentsInclude } from './installer-components.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
@@ -64,6 +64,13 @@ describe('the record the installer writes and the worker reads', () => {
     assert.ok(RECORD_COMMENT.startsWith('#'), 'the worker skips a line that starts with #');
     assert.ok(written().startsWith(`${RECORD_COMMENT}\r\n`));
     assert.deepEqual(parseLeftOut(RECORD_COMMENT), { keys: [], unknown: [] });
+  });
+
+  it('is read by the install check at the path the installer writes: the check\'s record path, relative to the install folder, is the installer\'s AIM_RECORD_PATH', () => {
+    const program = String.raw`C:\Users\x\AppData\Local\Programs\AIM`;
+    const { paths } = makeContext({ env: { LOCALAPPDATA: String.raw`C:\Users\x\AppData\Local` }, installer: String.raw`C:\w\AIM-1.19.18-win-x64-setup.exe`, expected: { required: [], optional: [] }, log: () => undefined });
+    assert.equal(paths.program, program);
+    assert.equal(path.win32.relative(program, paths.record), defined(include, 'AIM_RECORD_PATH'));
   });
 
   it('has only keys the worker knows and every key the page can untick: the generator\'s possible keys are the worker\'s LEFT_OUT_PROGRAMS keys', () => {
@@ -140,8 +147,13 @@ describe('the Windows lane and the pieces it runs', () => {
   it('gives the install check and its --clean the minutes the check\'s own table of waits asks for, and puts the --clean first in the finally, before the desktop\'s clean-up', () => {
     assert.equal(minutesOf('Windows app: install check'), INSTALL_CHECK_MINUTES);
     assert.equal(minutesOf('Windows app: install check clean'), CLEAN_MINUTES);
-    const finallyAt = desktop.indexOf('} finally {');
-    assert.ok(finallyAt > 0 && desktop.indexOf("stage('Windows app: install check clean')") > finallyAt && desktop.indexOf("stage('Windows app: install check clean')") < desktop.indexOf("stage('Windows app: leave the desktop clean')"));
+    // The lane's own finally is the one that holds the --clean stage (the stash step above it has a finally of its own, nested): the last `} finally {` before that stage.
+    const cleanAt = desktop.indexOf("stage('Windows app: install check clean')");
+    const finallyAt = desktop.lastIndexOf('} finally {', cleanAt);
+    assert.ok(finallyAt > 0 && cleanAt > finallyAt, 'the --clean stage is inside a finally');
+    assert.ok(desktop.slice(finallyAt, cleanAt).replaceAll(/\s+/g, ' ').match(/^\} finally \{\s*try \{\s*$/), 'it is the first thing the finally does, in its own try');
+    assert.ok(finallyAt > desktop.indexOf("stage('Windows app: collect')"), 'the lane\'s finally, after its stages, not the nested one');
+    assert.ok(cleanAt < desktop.indexOf("stage('Windows app: leave the desktop clean')"));
     assert.ok(desktop.includes("script: 'node scripts/install-check.mjs --clean'") && desktop.includes("bat 'node scripts/install-check.mjs'"));
   });
 
