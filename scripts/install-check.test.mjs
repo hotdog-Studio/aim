@@ -11,6 +11,13 @@ import { describe, it } from 'node:test';
 
 import {
   APPROVED_KEY,
+  BOUNDS,
+  CLEAN_MINUTES,
+  CLEAN_WORST_SECONDS,
+  PHASE_SECONDS,
+  driveSeconds,
+  realDeps,
+  uninstallerCopiesOf,
   ENTRY_NAME,
   INSTALL_CHECK_MINUTES,
   MACHINE_UNINSTALL_KEYS,
@@ -745,6 +752,9 @@ const TOOLS = `${PROGRAM}\\resources\\aim\\tools\\win32-x64`;
 const DATA = `${LOCAL}\\AIM`;
 const ALL_IDS = OPTIONAL.map((tool) => tool.id);
 const GUID = '183c12ea-0d9f-52f4-aca7-a38824698a3a';
+const ROAMING = String.raw`C:\Users\ci-agent\AppData\Roaming`;
+const TEMP_DIR = String.raw`C:\Users\ci-agent\AppData\Local\Temp`;
+const LINK = `${ROAMING}\\Microsoft\\Windows\\Start Menu\\Programs\\AIM.lnk`;
 
 const lower = (p) => p.toLowerCase();
 const DIR = Symbol('a folder');
@@ -838,6 +848,11 @@ function makeWorld(options = {}) {
       world.calls.push('close windows');
       return 0;
     }
+    if (given.mode === 'dump') {
+      world.calls.push('dump windows');
+      world.put(given.result, Buffer.from(`${(options.dumpLines ?? [['dump', 'window', 1, '#32770', 'AIM Setup: Completed'], ['dump', 'control', 'Button', 'Run AIM', 'checked=1', 'enabled=1']]).map((line) => line.join('\t')).join('\n')}\n`));
+      return 0;
+    }
     const upgrade = installed();
     const before = upgrade ? unticked() : [];
     const after = given.untick === undefined ? before.filter((id) => id !== given.tick) : [...before, given.untick];
@@ -851,7 +866,9 @@ function makeWorld(options = {}) {
     installFiles(after, boxAfter.signin);
     options.afterInstall?.(world, upgrade ? 'upgrade' : 'new');
     if (boxAfter.run) {
-      world.processes.push({ pid: 500, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` }, { pid: 501, name: 'node.exe', path: `${PROGRAM}\\resources\\aim\\node.exe` });
+      const aim = [{ pid: 500, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` }, { pid: 501, name: 'node.exe', path: `${PROGRAM}\\resources\\aim\\node.exe` }];
+      if (options.aimAppearsAfterMs === undefined) world.processes.push(...aim);
+      else if (options.aimAppearsAfterMs < Infinity) world.at(options.aimAppearsAfterMs, () => world.processes.push(...aim));
       world.put(DATA);
       world.put(`${DATA}\\config`);
       world.at(options.startsAfterMs ?? 20_000, () => {
@@ -862,7 +879,7 @@ function makeWorld(options = {}) {
   };
 
   const deps = {
-    env: { LOCALAPPDATA: LOCAL },
+    env: { LOCALAPPDATA: LOCAL, APPDATA: ROAMING, TEMP: TEMP_DIR },
     installer: INSTALLER,
     workDir: WORK,
     expected: EXPECTED,
@@ -922,7 +939,7 @@ function makeWorld(options = {}) {
     run: async (file, args) => {
       world.calls.push(`run ${path.win32.basename(file)} ${args.join(' ')}`);
       if (file === INSTALLER) {
-        world.installerRunning = true;
+        world.installerRunning = options.fastRefusal !== true;
         await world.sleep(500);
         world.installerRunning = false;
         if (options.allUsersInstalls) installFiles([], false);
@@ -933,6 +950,7 @@ function makeWorld(options = {}) {
         return { exitCode: options.quitExit ?? 0, timedOut: false };
       }
       if (file === UNINSTALLER) {
+        if (options.leavesCopy === true) world.processes.push({ pid: 700, name: 'Un_A.exe', path: `${TEMP_DIR}\\~nsuA.tmp\\Un_A.exe` });
         if (options.uninstallDoesNothing !== true) {
           world.at(15_000, () => {
             world.removeTree(PROGRAM);
@@ -1293,9 +1311,8 @@ describe('the guard that keeps the check on the build agent', () => {
   });
 });
 
-describe('the clean-up alone (--clean)', () => {
-  /** A PC a killed check left behind: the install, the start entry, AIM running, a data folder the check made, and the state file. */
-  function leftBehind(options = {}, dataBefore = null) {
+/** A PC a killed check left behind: the install, the start entry, AIM running, a data folder the check made, and the state file. */
+function leftBehindWorld(options = {}, dataBefore = null) {
     const made = makeWorld(options);
     const { world } = made;
     world.put(PROGRAM);
@@ -1310,7 +1327,10 @@ describe('the clean-up alone (--clean)', () => {
     if (dataBefore !== null) for (const name of dataBefore) world.put(`${DATA}\\${name}`, Buffer.from('mine'));
     world.stateData = { installer: INSTALLER, dataBefore };
     return made;
-  }
+}
+
+describe('the clean-up alone (--clean)', () => {
+  const leftBehind = leftBehindWorld;
 
   it('does nothing and says so when no check was left running (no state)', async () => {
     const { world, deps } = makeWorld();
@@ -1351,5 +1371,141 @@ describe('the clean-up alone (--clean)', () => {
     const exit = await runCommand({ ...LANE_ENV }, { platform: 'win32', root: String.raw`C:\ws\aim`, exists: async () => true, makeDeps: () => ({ made: true }), runClean: async (deps) => ((ran = deps), 0), log: (line) => lines.push(line), clean: true });
     assert.equal(exit, 0);
     assert.deepEqual(ran, { made: true });
+  });
+});
+
+// ── fix round: the bounds, the observed refusal, the clean-up's reach, the first start, the dump ──────────────────────────────────────────────────────────────────────────────────
+
+describe('the bounds', () => {
+  it('give each phase its worst case from the one table the code waits by, and the stage the sum plus a minute, rounded up to a whole minute', () => {
+    const phases = PHASE_SECONDS;
+    assert.deepEqual(Object.keys(phases), ['before', 'refusal', 'newInstall', 'upgrade', 'uninstall', 'cleanup']);
+    assert.equal(WORST_CASE_SECONDS, Object.values(phases).reduce((sum, seconds) => sum + seconds, 0));
+    assert.equal(INSTALL_CHECK_MINUTES, Math.ceil((WORST_CASE_SECONDS + 60) / 60), 'the stage outlasts the worst case by at least a minute and by less than two');
+    assert.equal(CLEAN_MINUTES, Math.ceil((CLEAN_WORST_SECONDS + 60) / 60));
+  });
+
+  it('count each wait once: the uninstall step\'s run and its poll share one bound, as the clean-up\'s do, and the drive\'s overhead is the script\'s waits', () => {
+    assert.equal(PHASE_SECONDS.uninstall, BOUNDS.uninstall + BOUNDS.reads, 'one bound for the uninstaller and the wait for its work, not two');
+    assert.equal(driveSeconds(900), BOUNDS.pageWait + 900 + 2 * BOUNDS.controlWait + BOUNDS.closeWait + BOUNDS.driveSlack);
+    assert.ok(PHASE_SECONDS.newInstall >= driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle);
+    assert.ok(PHASE_SECONDS.before >= BOUNDS.quit + BOUNDS.cleanupUninstall, 'the removal of what an earlier check left is counted');
+    assert.ok(PHASE_SECONDS.cleanup >= BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump);
+    assert.ok(WORST_CASE_SECONDS / 60 > 80 && WORST_CASE_SECONDS / 60 < 95, `about 88 minutes, not the 67.5 that counted only the first wait of each step: ${WORST_CASE_SECONDS / 60}`);
+  });
+
+  it('are the bounds a run really keeps: an uninstaller that does nothing is waited for once, in the step and in the clean-up', async () => {
+    const { world, deps } = makeWorld({ uninstallDoesNothing: true });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.ok(world.clock < 900_000, `the step's 360 s and the clean-up's 300 s, not twice each: ${world.clock / 1000} s`);
+    const cleaned = leftBehindWorld({ uninstallDoesNothing: true });
+    const before = cleaned.world.clock;
+    assert.equal(await runClean(cleaned.deps), 0);
+    assert.ok(cleaned.world.clock - before >= 300_000 && cleaned.world.clock - before <= CLEAN_MINUTES * 60_000, `the clean-up alone keeps its one bound: ${(cleaned.world.clock - before) / 1000} s`);
+  });
+
+  it('are sampled every 15 seconds on the lane, so the process list costs little while the files are extracted', () => {
+    assert.equal(BOUNDS.watchEvery, 15);
+    assert.equal(realDeps({ env: {}, installer: INSTALLER, workDir: WORK, expected: EXPECTED }).sampleMs, 15_000);
+  });
+});
+
+describe('the refusal of /allusers, as observed', () => {
+  it('says that the installer was seen and not elevated when the sampler saw it, and that consent.exe and elevation were not observed when the run was too short', async () => {
+    const seen = makeWorld();
+    assert.equal(await runInstallCheck(seen.deps), 0, joined(seen.world));
+    assert.match(joined(seen.world), /refusal: \/allusers \/S exited 2, nothing was installed, the installer was seen: no consent\.exe came up and it was not elevated/);
+    const fast = makeWorld({ fastRefusal: true });
+    assert.equal(await runInstallCheck(fast.deps), 0, joined(fast.world));
+    assert.match(joined(fast.world), /refusal: \/allusers \/S exited 2 and nothing was installed \(it ended before the process list was read: consent\.exe and elevation were not observed\)/);
+  });
+});
+
+describe('the uninstall entries that are AIM\'s own', () => {
+  it('say whether they name the program folder, so a clean-up deletes a software key only for the agent\'s own install', () => {
+    const blocks = uninstallBlocks({ key: 'by-name', name: 'AIM 1.0.0' }, { key: 'by-folder', name: 'Something', uninstall: `"${PROGRAM}\\Uninstall AIM.exe"` });
+    assert.deepEqual(aimUninstallEntries(blocks, PROGRAM).map((entry) => [entry.keyName, entry.here]), [['by-name', false], ['by-folder', true]]);
+  });
+
+  it('are removed with their software key only when they name the program folder', async () => {
+    const { world, deps } = makeWorld();
+    world.put(`${PROGRAM}\\AIM.exe`, Buffer.alloc(10));
+    world.uninstall = [
+      { keyName: 'by-name', values: [{ name: 'DisplayName', type: 'REG_SZ', data: 'AIM 1.0.0' }] },
+      { keyName: 'by-folder', values: [{ name: 'DisplayName', type: 'REG_SZ', data: 'AIM 1.0.1' }, { name: 'InstallLocation', type: 'REG_SZ', data: PROGRAM }] },
+    ];
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.ok(world.deleted.includes(String.raw`key HKCU\Software\by-folder`), world.deleted.join(' / '));
+    assert.ok(!world.deleted.includes(String.raw`key HKCU\Software\by-name`), 'a name alone is no proof the key is the agent\'s');
+    assert.ok(world.deleted.includes(`key ${UNINSTALL_KEY}\\by-name`), 'the uninstall entry itself is removed');
+  });
+});
+
+describe('what the clean-up reaches', () => {
+  it('removes the Start menu link when it removed the install by hand, and says so', async () => {
+    const { world, deps } = makeWorld({ uninstallDoesNothing: true });
+    world.put(LINK, Buffer.alloc(5));
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.ok(!world.files.has(lower(LINK)));
+    assert.match(joined(world), /cleanup: removed the Start menu link/);
+  });
+
+  it('ends the uninstaller\'s own copy in the temp folder when the uninstaller did not finish, by its path, and not a program of another name', async () => {
+    const { world, deps } = makeWorld({ uninstallDoesNothing: true, leavesCopy: true });
+    world.processes.push({ pid: 701, name: 'Un_A.exe', path: String.raw`C:\Other\Un_A.exe` });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.ok(world.calls.includes('end 700'));
+    assert.ok(!world.calls.includes('end 701'));
+    assert.match(joined(world), /ended Un_A\.exe pid 700 \(the uninstaller's own copy/);
+  });
+
+  it('finds the copies by the folder NSIS makes for them: ~nsu*.tmp under the temp folder, a program named Un_*.exe', () => {
+    const list = [
+      { pid: 1, name: 'Un_A.exe', path: `${TEMP_DIR}\\~nsuA.tmp\\Un_A.exe` },
+      { pid: 2, name: 'Un_A.exe', path: `${TEMP_DIR.toLowerCase()}\\~nsuB.tmp\\un_b.exe` },
+      { pid: 3, name: 'x.exe', path: `${TEMP_DIR}\\~nsuA.tmp\\x.exe` },
+      { pid: 4, name: 'Un_A.exe', path: String.raw`C:\Other\~nsuA.tmp\Un_A.exe` },
+      { pid: 5, name: 'Un_A.exe', path: null },
+    ];
+    assert.deepEqual(uninstallerCopiesOf(list, TEMP_DIR).map((p) => p.pid), [1, 2]);
+    assert.deepEqual(uninstallerCopiesOf(list, undefined), []);
+  });
+});
+
+describe('the first start', () => {
+  it('waits up to 15 seconds for AIM\'s process to appear (Run AIM goes through the shell) and fails after that', async () => {
+    const late = makeWorld({ aimAppearsAfterMs: 8000 });
+    assert.equal(await runInstallCheck(late.deps), 0, joined(late.world));
+    const never = makeWorld({ aimAppearsAfterMs: Infinity });
+    assert.equal(await runInstallCheck(never.deps), 1);
+    assert.match(lastLine(never.world), /step 'new install: AIM started': AIM is not running: "Run AIM" did not start it within 15 s/);
+  });
+
+  it('judges a desktop.json that was there before the check only when the check\'s install changed it', async () => {
+    const same = makeWorld();
+    same.world.put(`${DATA}\\desktop.json`, Buffer.from(JSON.stringify({ webPort: 8000, startAtSignIn: true })));
+    assert.equal(await runInstallCheck(same.deps), 1);
+    assert.match(lastLine(same.world), /step 'new install: AIM started': .*desktop\.json is the same as before the check/);
+    const changed = makeWorld();
+    changed.world.put(`${DATA}\\desktop.json`, Buffer.from(JSON.stringify({ webPort: 8001, startAtSignIn: false })));
+    assert.equal(await runInstallCheck(changed.deps), 0, joined(changed.world));
+    assert.match(joined(changed.world), /desktop\.json was there before the check and changed/);
+  });
+});
+
+describe('what a failure prints', () => {
+  it('lists the installer\'s and AIM\'s windows with every control after a failure that is not the drive\'s own', async () => {
+    const { world, deps } = makeWorld({ record: (leftOut) => Buffer.from(recordBytes(leftOut).toString('latin1').replaceAll('\r\n', '\n'), 'latin1') });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.ok(world.calls.includes('dump windows'));
+    assert.ok(joined(world).includes('install check: drive dump: window\t1\t#32770\tAIM Setup: Completed'));
+    assert.ok(joined(world).includes('install check: drive dump: control\tButton\tRun AIM\tchecked=1\tenabled=1'));
+  });
+
+  it('does not ask for a second dump when the drive script wrote its own', async () => {
+    const { world, deps } = makeWorld({ driveFails: () => true, driveText: () => [['error', 'boom'], ['dump', 'window', 5, '#32770', 'AIM Setup: Installing']] });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.ok(!world.calls.includes('dump windows'));
+    assert.ok(joined(world).includes('drive dump: window\t5\t#32770'));
   });
 });

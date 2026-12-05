@@ -35,6 +35,7 @@ export const ENTRY_NAME = APP_ID;
 export const RUN_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`;
 export const APPROVED_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`;
 /** The uninstall entries of the user, and of the machine (the 64 bit view and the 32 bit one): the check wants one under the first and none under the others. */
+export const SOFTWARE_KEY = String.raw`HKCU\Software`;
 export const UNINSTALL_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall`;
 export const MACHINE_UNINSTALL_KEYS = [String.raw`HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall`, String.raw`HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall`];
 
@@ -101,7 +102,7 @@ export function valueIn(blocks, key, name) {
 
 /**
  * The uninstall entries in `blocks` (a `reg query <Uninstall key> /s` of any hive) that are AIM's: named `AIM` (with or without a version after it), or whose uninstall command or install
- * location is in `programFolder`. Each is `{ key, keyName, values, list }`: the values by name (their data), and the values as read (name, type, data).
+ * location is in `programFolder`. Each is `{ key, keyName, values, list, here }`: the values by name (their data), the values as read (name, type, data), and whether the entry names the program folder (`here`, which a name alone does not).
  */
 export function aimUninstallEntries(blocks, programFolder) {
   const folder = programFolder.toLowerCase();
@@ -112,7 +113,7 @@ export function aimUninstallEntries(blocks, programFolder) {
     const values = Object.fromEntries(block.values.map((value) => [value.name, value.data]));
     const named = /^AIM(\s|$)/i.test(values.DisplayName ?? '');
     const here = [values.UninstallString, values.InstallLocation].some((text) => (text ?? '').toLowerCase().includes(folder));
-    if (named || here) found.push({ key: block.key, keyName, values, list: block.values });
+    if (named || here) found.push({ key: block.key, keyName, values, list: block.values, here });
   }
   return found;
 }
@@ -555,32 +556,76 @@ export function processesIn(list, folder) {
   return list.filter((process) => (process.path ?? '').toLowerCase().startsWith(prefix));
 }
 
+/** The programs the uninstaller left running from its own copy: NSIS copies it to `<temp>\~nsu*.tmp\Un_*.exe` and runs that. Compared as Windows does; without a temp folder, none. */
+export function uninstallerCopiesOf(list, temp) {
+  if (!temp) return [];
+  const prefix = `${(temp.endsWith(path.win32.sep) ? temp.slice(0, -1) : temp).toLowerCase()}${path.win32.sep}~nsu`;
+  return list.filter((process) => {
+    const lowered = (process.path ?? '').toLowerCase();
+    const name = lowered.slice(lowered.lastIndexOf('\\') + 1);
+    return lowered.startsWith(prefix) && name.startsWith('un_') && name.endsWith('.exe');
+  });
+}
+
+/** The Start menu link the installer makes (`AIM.lnk` in the user's Programs folder), or undefined without %APPDATA%. */
+const startMenuLinkOf = (env) => (given(env.APPDATA) === undefined ? undefined : path.win32.join(env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'AIM.lnk'));
+
 // ── the bounds: what each wait may take, and the stage's bound they must fit in ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * The bounds, in seconds. An install extracts about 1.1 GB in 11,000 files on two cores with a virus scanner reading each; the upgrade first runs the old version's uninstaller (the same files, going). The
- * new install has 15 minutes and the upgrade 20 (the figures are estimates: the build that first runs this check measures them). The first start of AIM has 3 minutes (the brief's own bound).
+ * The bounds, in seconds: every wait the check makes, in one table. An install extracts about 1.1 GB in 11,000 files on two cores with a virus scanner reading each; the upgrade first runs the old
+ * version's uninstaller (the same files, going). The new install has 15 minutes and the upgrade 20 (estimates: the build that first runs this check measures them); AIM's first start has 3 minutes (the
+ * brief's own bound). `reads` is the allowance for the registry, file and process-list calls of one phase (each of them is bounded by its own timeout, a minute or two, and takes milliseconds when it works);
+ * `tail` the last list of the processes and the elevation read after a watched run (each bounded by a minute).
  */
 export const BOUNDS = Object.freeze({
   refusal: 120,
   pageWait: 120,
+  controlWait: 10,
+  closeWait: 90,
+  driveSlack: 60,
   newInstall: 900,
   upgradeInstall: 1200,
-  driveSlack: 150,
+  appear: 15,
   firstStart: 180,
   quit: 120,
   quitSettle: 30,
   uninstall: 360,
   close: 60,
   cleanupUninstall: 300,
-  reads: 120,
-  sample: 5,
+  dump: 60,
+  tail: 120,
+  reads: 60,
+  watchEvery: 15,
+  poll: 5,
 });
 
-/** The most the check can take: every step to its bound, then a clean-up that has to quit AIM and uninstall (`reads`: the registry, the files and the process lists between the steps). */
-export const WORST_CASE_SECONDS = BOUNDS.refusal + (BOUNDS.pageWait + BOUNDS.newInstall + BOUNDS.driveSlack) + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + (BOUNDS.pageWait + BOUNDS.upgradeInstall + BOUNDS.driveSlack) + BOUNDS.uninstall + BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.reads;
-/** The Jenkinsfile stage's bound, in minutes: the worst case (about 68 minutes) and a little over; scripts/jenkinsfile.test.mjs requires the stage to have this. */
-export const INSTALL_CHECK_MINUTES = 70;
+/** The most one drive of the installer takes: the script waits for the first page, then for the tree, then for the install, then for the Finish page's own box and then for the window to close; plus slack. */
+export const driveSeconds = (installWait) => BOUNDS.pageWait + installWait + 2 * BOUNDS.controlWait + BOUNDS.closeWait + BOUNDS.driveSlack;
+
+/** The removal of what is left of an install: AIM asked to quit, its uninstaller (one bound for the run and the wait for its work) and the reads. */
+const REMOVE_SECONDS = BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.reads;
+
+/** The worst case of each phase, from the table above: every wait of it taken to its bound. */
+export const PHASE_SECONDS = Object.freeze({
+  before: REMOVE_SECONDS + BOUNDS.reads,
+  refusal: BOUNDS.refusal + BOUNDS.tail + BOUNDS.reads,
+  newInstall: driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.reads,
+  upgrade: driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads,
+  uninstall: BOUNDS.uninstall + BOUNDS.reads,
+  cleanup: BOUNDS.close + REMOVE_SECONDS + BOUNDS.dump + BOUNDS.reads,
+});
+
+/** The most the check can take: every phase to its bound. */
+export const WORST_CASE_SECONDS = Object.values(PHASE_SECONDS).reduce((sum, seconds) => sum + seconds, 0);
+/** The most `--clean` can take: the windows closed and the removal of an install. */
+export const CLEAN_WORST_SECONDS = BOUNDS.close + REMOVE_SECONDS + BOUNDS.reads;
+
+/** A stage's bound in minutes: its worst case and a minute, up to a whole minute. */
+const stageMinutes = (seconds) => Math.ceil((seconds + 60) / 60);
+/** The Jenkinsfile stage's bound for the check (scripts/jenkinsfile.test.mjs requires the stage to have it) and for `--clean`. */
+export const INSTALL_CHECK_MINUTES = stageMinutes(WORST_CASE_SECONDS);
+export const CLEAN_MINUTES = stageMinutes(CLEAN_WORST_SECONDS);
 
 // ── the run ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -605,6 +650,7 @@ function makeContext(deps) {
     say: (line) => deps.log(`install check: ${line}`),
     step: 'setup',
     dataBefore: undefined,
+    settingsBefore: undefined,
     lastDrive: undefined,
   };
 }
@@ -687,6 +733,9 @@ async function sayOpenWindows(ctx) {
   }
 }
 
+/** The seconds left until `until` (a time of the run's clock in milliseconds), never below 0. */
+const remainingSeconds = (deps, until) => Math.max(0, Math.ceil((until - deps.now()) / 1000));
+
 /** A function that runs a step of a clean-up and keeps what it throws in `problems`, as a sentence, instead of throwing: one step failing must not stop the rest. */
 function attempting(problems) {
   return async (what, body) => {
@@ -712,9 +761,11 @@ async function removeInstall(ctx, tag) {
   await attempt('AIM\'s processes could not be ended', async () => endProcesses(ctx, tag, await aimProcesses(ctx), 'left running from the install folder, started by the check'));
   await attempt('the uninstaller could not be run', async () => {
     if (!(await deps.fs.exists(paths.uninstaller))) return;
+    const until = deps.now() + BOUNDS.cleanupUninstall * 1000;
     await deps.run(paths.uninstaller, UNINSTALL_ARGS, { timeoutMs: BOUNDS.cleanupUninstall * 1000 });
-    const gone = await waitUntil(ctx, BOUNDS.cleanupUninstall, BOUNDS.sample, async () => !(await deps.fs.exists(paths.program)));
+    const gone = await waitUntil(ctx, remainingSeconds(deps, until), BOUNDS.poll, async () => !(await deps.fs.exists(paths.program)));
     ctx.say(`${tag}: uninstalled AIM with its own uninstaller${gone ? '' : ' (the program folder was still there at the bound)'}`);
+    if (!gone) await endProcesses(ctx, tag, uninstallerCopiesOf(await deps.processes.list(), deps.env.TEMP ?? deps.env.TMP), "the uninstaller's own copy, still running at the bound");
   });
   await attempt('the program folder could not be removed', async () => {
     if (await deps.fs.exists(paths.program)) {
@@ -722,10 +773,17 @@ async function removeInstall(ctx, tag) {
       ctx.say(`${tag}: removed the program folder by hand`);
     }
   });
+  await attempt('the Start menu link could not be removed', async () => {
+    const link = startMenuLinkOf(deps.env);
+    if (link !== undefined && (await deps.fs.exists(link))) {
+      await deps.fs.remove(link);
+      ctx.say(`${tag}: removed the Start menu link`);
+    }
+  });
   await attempt('the uninstall entry could not be removed', async () => {
     for (const entry of aimUninstallEntries(await deps.registry.query(UNINSTALL_KEY, true), paths.program)) {
       await deps.registry.deleteKey(entry.key); // NOSONAR S9382: each key in turn
-      await deps.registry.deleteKey(String.raw`HKCU\Software\${entry.keyName}`); // NOSONAR S9382: each key in turn
+      if (entry.here) await deps.registry.deleteKey(`${SOFTWARE_KEY}${path.win32.sep}${entry.keyName}`); // NOSONAR S9382: the software key only of an entry that names the agent's own program folder
       ctx.say(`${tag}: removed the uninstall entry ${entry.key}`);
     }
   });
@@ -744,6 +802,7 @@ async function removeInstall(ctx, tag) {
 async function before(ctx) {
   const { deps, paths } = ctx;
   ctx.dataBefore = await deps.fs.list(paths.data);
+  ctx.settingsBefore = (await deps.fs.read(paths.settings))?.toString('utf8');
   await deps.state.write({ installer: deps.installer, dataBefore: ctx.dataBefore });
   const facts = await installFacts(ctx);
   if (facts.machineEntries.length > 0) throw new CheckFailure(`an AIM uninstall entry is under HKLM (${facts.machineEntries.map((entry) => entry.key).join(', ')}): this user cannot remove it`);
@@ -759,6 +818,7 @@ async function before(ctx) {
   if (ctx.dataBefore !== null) {
     await deps.fs.remove(paths.data);
     ctx.dataBefore = null;
+    ctx.settingsBefore = undefined;
     await deps.state.write({ installer: deps.installer, dataBefore: null });
   }
   const after = await installFacts(ctx);
@@ -769,9 +829,16 @@ async function before(ctx) {
 async function watched(ctx, task) {
   const { deps } = ctx;
   const watch = createWatch({ listProcesses: deps.processes.list, elevationOf: deps.processes.elevationOf, installerPath: deps.installer });
-  const run = await watchWhile(task, { sample: watch.sample, sleep: deps.sleep, intervalMs: deps.sampleMs ?? BOUNDS.sample * 1000 });
+  const run = await watchWhile(task, { sample: watch.sample, sleep: deps.sleep, intervalMs: deps.sampleMs ?? BOUNDS.watchEvery * 1000 });
   await watch.sample();
   return { run, facts: watch.facts() };
+}
+
+/** What the sampler saw of the refused installer, in words: only what was observed (a run of under a second ends before the process list is read). */
+function refusalObserved(facts) {
+  if (!facts.elevation.seen) return ' and nothing was installed (it ended before the process list was read: consent.exe and elevation were not observed)';
+  const token = facts.elevation.elevated === false ? 'it was not elevated' : 'its elevation could not be read';
+  return `, nothing was installed, the installer was seen: no consent.exe came up and ${token}`;
 }
 
 /** Step 2: the installer with /allusers /S refuses, with no elevation, and installs nothing. */
@@ -779,7 +846,7 @@ async function refusal(ctx) {
   const { deps } = ctx;
   const { run, facts } = await watched(ctx, deps.run(deps.installer, ALL_USERS_ARGS, { timeoutMs: BOUNDS.refusal * 1000 }));
   const installed = installedWords(await installFacts(ctx));
-  judged(ctx, refusalProblems({ exitCode: run.exitCode, timedOut: run.timedOut, consentSeen: facts.consentSeen, elevation: facts.elevation, installed }), `refusal: /allusers /S exited ${run.exitCode}, no consent.exe, nothing installed`);
+  judged(ctx, refusalProblems({ exitCode: run.exitCode, timedOut: run.timedOut, consentSeen: facts.consentSeen, elevation: facts.elevation, installed }), `refusal: /allusers /S exited ${run.exitCode}${refusalObserved(facts)}`);
 }
 
 /** What the log calls a drive: `new install` or `upgrade`. */
@@ -798,7 +865,7 @@ async function driveInstaller(ctx, drive) {
   const resultFile = win32.join(deps.workDir, `install-check-${drive.kind}.txt`);
   await deps.fs.remove(resultFile);
   const args = driveArgs(drive, { installer: deps.installer, resultFile, pageWait: BOUNDS.pageWait, installWait });
-  const timeoutMs = (BOUNDS.pageWait + installWait + BOUNDS.driveSlack) * 1000;
+  const timeoutMs = driveSeconds(installWait) * 1000;
   const { run, facts } = await watched(ctx, deps.runAhk(args, { timeoutMs }));
   const result = parseDriveResult((await deps.fs.read(resultFile))?.toString('utf8'));
   ctx.lastDrive = result;
@@ -854,19 +921,22 @@ async function sizeStep(ctx, drive, facts) {
   judged(ctx, estimatedSizeProblems(stated, bytes), `${labelOf(drive)}: EstimatedSize ${stated?.data} (${stated === undefined ? '' : megabytes(Number.parseInt(stated.data, 16))} MB) is within ${SIZE_TOLERANCE * 100} percent of the program folder's ${(bytes / MEGABYTE).toFixed(1)} MB`);
 }
 
-/** The first start of AIM: its settings file says startAtSignIn is on within the bound. */
+/** The first start of AIM: its process appears (Run AIM goes through the shell), and its settings file says startAtSignIn is on within the bound; a file that was there before the check must have changed. */
 async function firstStart(ctx) {
   const { deps, paths } = ctx;
-  if ((await aimProcesses(ctx)).length === 0) throw new CheckFailure('AIM is not running: "Run AIM" did not start it');
+  const appeared = await waitUntil(ctx, BOUNDS.appear, 1, async () => (await aimProcesses(ctx)).length > 0);
+  if (!appeared) throw new CheckFailure(`AIM is not running: "Run AIM" did not start it within ${BOUNDS.appear} s`);
   const started = deps.now();
   let problems = [];
   const ok = await waitUntil(ctx, BOUNDS.firstStart, 2, async () => {
-    problems = startedProblems((await deps.fs.read(paths.settings))?.toString('utf8'));
+    const text = (await deps.fs.read(paths.settings))?.toString('utf8');
+    problems = startedProblems(text);
+    if (problems.length === 0 && ctx.settingsBefore !== undefined && text === ctx.settingsBefore) problems = ['desktop.json is the same as before the check: it is not the install\'s own write'];
     return problems.length === 0;
   });
   if (!ok) throw new CheckFailure(`${problems.join('; ')} within ${BOUNDS.firstStart} s of the first start`);
-  const preexisting = (ctx.dataBefore ?? []).some((name) => name.toLowerCase() === SETTINGS_NAME);
-  ctx.say(`AIM started: desktop.json says "startAtSignIn": true ${Math.round((deps.now() - started) / 1000)} s after the installer finished${preexisting ? ' (desktop.json was there before the check: its content is read as it is)' : ''}`);
+  const before = ctx.settingsBefore === undefined ? '' : ' (desktop.json was there before the check and changed)';
+  ctx.say(`AIM started: desktop.json says "startAtSignIn": true ${Math.round((deps.now() - started) / 1000)} s after the installer finished${before}`);
 }
 
 /** AIM.exe --quit exits 0 and no AIM process is left. */
@@ -905,7 +975,7 @@ async function upgrade(ctx) {
   await inStep(ctx, 'upgrade: the record', () => recordStep(ctx, drive));
   await inStep(ctx, 'upgrade: the start entry', () => startEntryStep(ctx, drive));
   await inStep(ctx, 'upgrade: no AIM runs', async () => {
-    await ctx.deps.sleep(BOUNDS.sample * 1000);
+    await ctx.deps.sleep(BOUNDS.poll * 1000);
     const running = await aimProcesses(ctx);
     judged(ctx, running.map((process) => `${process.name} pid ${process.pid} is running from the program folder, Run AIM was unticked`), 'upgrade: no AIM process runs');
   });
@@ -914,10 +984,11 @@ async function upgrade(ctx) {
 /** Step 5: the uninstaller, silently: the program folder, the uninstall entry and the start entry are gone. */
 async function uninstall(ctx) {
   const { deps, paths } = ctx;
+  const until = deps.now() + BOUNDS.uninstall * 1000;
   const run = await deps.run(paths.uninstaller, UNINSTALL_ARGS, { timeoutMs: BOUNDS.uninstall * 1000 });
   if (run.timedOut) throw new CheckFailure(`the uninstaller did not finish within ${BOUNDS.uninstall} s`);
   let facts;
-  await waitUntil(ctx, BOUNDS.uninstall, BOUNDS.sample, async () => {
+  await waitUntil(ctx, remainingSeconds(deps, until), BOUNDS.poll, async () => {
     facts = await installFacts(ctx);
     return !facts.programFolderExists && facts.userEntries.length === 0;
   });
@@ -954,6 +1025,19 @@ async function cleanup(ctx) {
   if (ctx.dataBefore === null && (await deps.fs.list(paths.data).catch(() => null)) !== null) left.push(`the data folder (${paths.data}) is still there`);
   problems.push(...left);
   return problems;
+}
+
+/** After a failure that is not the drive's own: the windows of the installer and of AIM with every control's text and state, from the drive script's dump mode. */
+async function dumpWindows(ctx) {
+  const { deps } = ctx;
+  try {
+    const resultFile = win32.join(deps.workDir, 'install-check-dump.txt');
+    await deps.fs.remove(resultFile);
+    await deps.runAhk(['mode=dump', `exe=${ctx.installerName},AIM.exe`, `result=${resultFile}`], { timeoutMs: BOUNDS.dump * 1000 });
+    for (const line of parseDriveResult((await deps.fs.read(resultFile))?.toString('utf8')).dump) ctx.say(`drive dump: ${line}`);
+  } catch (error) {
+    ctx.say(`the windows could not be dumped (${error.message})`);
+  }
 }
 
 /** The clean-up, with its own failure kept as a problem instead of thrown. */
@@ -1008,6 +1092,7 @@ export async function runInstallCheck(deps) {
     ctx.say(`the step '${ctx.step}' failed`);
     await sayOpenWindows(ctx).catch(() => undefined);
     for (const line of ctx.lastDrive?.dump ?? []) ctx.say(`drive dump: ${line}`);
+    if ((ctx.lastDrive?.dump ?? []).length === 0) await dumpWindows(ctx);
   }
   ctx.step = 'cleanup';
   const cleanupProblems = await cleanupSafely(ctx);
@@ -1135,7 +1220,7 @@ export function realDeps({ env, installer, workDir, expected, root = ROOT }) {
     installer,
     workDir,
     expected,
-    sampleMs: BOUNDS.sample * 1000,
+    sampleMs: BOUNDS.watchEvery * 1000,
     log: (line) => console.log(line),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
