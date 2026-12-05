@@ -19,7 +19,7 @@ import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import console from 'node:console';
 import { realpathSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -1079,11 +1079,18 @@ async function uninstall(ctx) {
   judged(ctx, [...installedWords(facts), ...startEntryProblems(facts.startEntry, paths.exe, 'off')].filter((word, index, all) => all.indexOf(word) === index), 'uninstall: the program folder, the uninstall entry and the start entry are gone');
 }
 
-/** The most lines of AIM's log the check prints when something went wrong, the most characters of each, and the most bytes of the file it looks at (the end of it). */
+/** The most lines of each of AIM's logs the check prints when something went wrong, the most characters of each line, and the most bytes read from the end of each file. */
 export const LOG_TAIL_LINES = 80;
 export const LOG_LINE_CHARS = 300;
-const LOG_TAIL_BYTES = 128 * 1024;
-const LOG_FILE_PARTS = ['logs', 'aim.log'];
+export const LOG_TAIL_BYTES = 128 * 1024;
+/**
+ * The logs the app keeps in `%LOCALAPPDATA%\AIM\logs`, with the words each line is prefixed by. `aim.log` is the server's (`paths.ts` `LOG_NAME`); `shell.log` is the shell's own (`shell-log.ts` `SHELL_LOG_NAME`), where
+ * a start entry the system refused or a settings write that failed is logged. A test compares both names with the app's own source, so the two cannot drift.
+ */
+export const APP_LOGS = Object.freeze([
+  { parts: ['logs', 'aim.log'], words: "AIM's log" },
+  { parts: ['logs', 'shell.log'], words: "AIM's shell log" },
+]);
 
 /** The last `lines` lines of `text` (a partial first line is dropped when `cut` says the text starts mid-file), each cut to `chars` characters. */
 export function logTailOf(text, { lines = LOG_TAIL_LINES, chars = LOG_LINE_CHARS, cut = false } = {}) {
@@ -1093,27 +1100,32 @@ export function logTailOf(text, { lines = LOG_TAIL_LINES, chars = LOG_LINE_CHARS
   return all.slice(-lines).map((line) => (line.length > chars ? `${line.slice(0, chars)}... (cut, ${line.length} characters)` : line));
 }
 
+/** Says the end of one log: its lines, or one line saying it is not there, is empty or cannot be read. */
+async function sayLog(ctx, { parts, words }) {
+  const file = win32.join(ctx.paths.data, ...parts);
+  try {
+    const tail = await ctx.deps.fs.readTail(file, LOG_TAIL_BYTES);
+    if (tail === undefined) {
+      ctx.say(`${words}: is not there (${file})`);
+      return;
+    }
+    const lines = logTailOf(tail.bytes.toString('utf8'), { cut: tail.cut });
+    if (lines.length === 0) ctx.say(`${words}: is empty (${file})`);
+    for (const line of lines) ctx.say(`${words}: ${line}`);
+  } catch (error) {
+    ctx.say(`${words}: could not be read (${error.message})`);
+  }
+}
+
 /**
- * Prints the end of AIM's own log (`%LOCALAPPDATA%\AIM\logs\aim.log`) when the check found something wrong: the clean-up removes the data folder the check made, and with it the only record of why AIM did what it did.
- * At most `LOG_TAIL_LINES` lines, each prefixed `AIM's log: `, or one line saying the log is not there (or cannot be read). Once per run, and only when a problem was recorded or a step stopped the check.
+ * Prints the end of each of AIM's own logs (`APP_LOGS`: the server's and the shell's) when the check found something wrong: the clean-up removes the data folder the check made, and with it the only record of why AIM did
+ * what it did. At most `LOG_TAIL_LINES` lines of each, each prefixed with its log's words, or one line saying the log is not there (or cannot be read); only the last `LOG_TAIL_BYTES` of a file are read. Once per run, and
+ * only when a problem was recorded or a step stopped the check.
  */
 async function sayLogTail(ctx) {
   if (ctx.logTailed || (ctx.recorded.length === 0 && !ctx.stopped)) return;
   ctx.logTailed = true;
-  const file = win32.join(ctx.paths.data, ...LOG_FILE_PARTS);
-  try {
-    const bytes = await ctx.deps.fs.read(file);
-    if (bytes === undefined) {
-      ctx.say(`AIM's log: is not there (${file})`);
-      return;
-    }
-    const cut = bytes.length > LOG_TAIL_BYTES;
-    const lines = logTailOf(bytes.subarray(Math.max(0, bytes.length - LOG_TAIL_BYTES)).toString('utf8'), { cut });
-    if (lines.length === 0) ctx.say(`AIM's log: is empty (${file})`);
-    for (const line of lines) ctx.say(`AIM's log: ${line}`);
-  } catch (error) {
-    ctx.say(`AIM's log: could not be read (${error.message})`);
-  }
+  for (const log of APP_LOGS) await sayLog(ctx, log); // NOSONAR S9382: each log in turn
 }
 
 /** The clean-up, whatever happened: windows closed, what the check started ended, the install removed, the data folder the check made removed. Answers the problems left. */
@@ -1313,6 +1325,25 @@ export function createFs() {
         if (missing(error)) return undefined;
         throw error;
       });
+    },
+    /** The last `maxBytes` bytes of a file and whether the file was longer (so the first line of them may be partial), or undefined when it is not there: only that much is read. */
+    async readTail(file, maxBytes) {
+      let handle;
+      try {
+        handle = await open(file, 'r');
+      } catch (error) {
+        if (missing(error)) return undefined;
+        throw error;
+      }
+      try {
+        const { size } = await handle.stat();
+        const length = Math.min(size, maxBytes);
+        const bytes = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(bytes, 0, length, size - length);
+        return { bytes: bytes.subarray(0, bytesRead), cut: size > maxBytes };
+      } finally {
+        await handle.close();
+      }
     },
     list(folder) {
       return readdir(folder).catch((error) => {

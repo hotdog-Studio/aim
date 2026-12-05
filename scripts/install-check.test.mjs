@@ -52,7 +52,9 @@ import {
   driveArgs,
   driveProblems,
   elevationScript,
+  APP_LOGS,
   LOG_LINE_CHARS,
+  LOG_TAIL_BYTES,
   LOG_TAIL_LINES,
   logTailOf,
   estimatedSizeProblems,
@@ -960,6 +962,11 @@ function makeWorld(options = {}) {
       list: async (p) => (world.files.has(lower(p)) ? world.childrenOf(p) : null),
       remove: async (p) => world.removeTree(p),
       sizeOf: async (p) => world.sizeOf(p),
+      readTail: async (p, maxBytes) => {
+        const entry = world.files.get(lower(p));
+        if (entry === undefined || entry.data === DIR) return undefined;
+        return { bytes: entry.data.subarray(Math.max(0, entry.data.length - maxBytes)), cut: entry.data.length > maxBytes };
+      },
     },
     registry: {
       query: async (key) => {
@@ -1242,16 +1249,20 @@ describe('the whole check', () => {
   });
 });
 
-describe("AIM's own log, kept when something went wrong", () => {
+describe("AIM's own logs, kept when something went wrong", () => {
   const LOG_FILE = `${DATA}\\logs\\aim.log`;
+  const SHELL_FILE = `${DATA}\\logs\\shell.log`;
   const PREFIX = "install check: AIM's log: ";
+  const SHELL_PREFIX = "install check: AIM's shell log: ";
   /** A log of `count` lines, `line 1` to `line <count>`, as the simulated AIM writes it at its first start. */
   const logOf = (count) => Buffer.from(Array.from({ length: count }, (_, index) => `line ${index + 1}\n`).join(''));
-  const logLines = (world) => world.log.filter((line) => line.startsWith(PREFIX));
-  const writesLog = (bytes) => (w, kind) => kind === 'new' && w.put(LOG_FILE, bytes);
+  const logLines = (world, prefix = PREFIX) => world.log.filter((line) => line.startsWith(prefix));
+  const writes = (files) => (w, kind) => {
+    if (kind === 'new') for (const [file, bytes] of Object.entries(files)) w.put(file, bytes);
+  };
 
-  it('prints the last 80 lines, each prefixed, before the clean-up removes the data folder, when a step found something wrong', async () => {
-    const { world, deps } = makeWorld({ neverWrites: true, afterInstall: writesLog(logOf(200)) });
+  it('prints the last 80 lines of aim.log, each prefixed, before the clean-up removes the data folder, when a step found something wrong', async () => {
+    const { world, deps } = makeWorld({ neverWrites: true, afterInstall: writes({ [LOG_FILE]: logOf(200) }) });
     assert.equal(await runInstallCheck(deps), 1);
     const lines = logLines(world);
     assert.equal(lines.length, LOG_TAIL_LINES);
@@ -1262,14 +1273,28 @@ describe("AIM's own log, kept when something went wrong", () => {
     assert.ok(!world.files.has(lower(DATA)), 'and the data folder is still removed');
   });
 
-  it('prints it once, however many problems were recorded', async () => {
-    const { world, deps } = makeWorld({ neverWrites: true, settingsSignIn: false, afterInstall: writesLog(logOf(3)) });
+  it('prints the shell\'s own log too, with its own prefix and the same bounds: the failure of the start entry is logged there', async () => {
+    const failure = '2026-12-05T10:00:00.000Z aim: the system did not keep the start entry: it reads stale after switching it on';
+    const shell = Buffer.from(`${logOf(150).toString('latin1')}${failure}\n`, 'latin1');
+    const { world, deps } = makeWorld({ neverWrites: true, afterInstall: writes({ [LOG_FILE]: logOf(3), [SHELL_FILE]: shell }) });
+    assert.equal(await runInstallCheck(deps), 1);
+    const lines = logLines(world, SHELL_PREFIX);
+    assert.equal(lines.length, LOG_TAIL_LINES);
+    assert.equal(lines.at(-1), `${SHELL_PREFIX}${failure}`);
+    assert.equal(lines[0], `${SHELL_PREFIX}line 72`);
+    assert.deepEqual(logLines(world), [`${PREFIX}line 1`, `${PREFIX}line 2`, `${PREFIX}line 3`]);
+    const removed = world.log.findIndex((line) => line.includes('cleanup: the data folder AIM made is removed'));
+    assert.ok(removed > world.log.indexOf(lines.at(-1)));
+  });
+
+  it('prints each log once, however many problems were recorded', async () => {
+    const { world, deps } = makeWorld({ neverWrites: true, settingsSignIn: false, afterInstall: writes({ [LOG_FILE]: logOf(3) }) });
     assert.equal(await runInstallCheck(deps), 1);
     assert.deepEqual(logLines(world), [`${PREFIX}line 1`, `${PREFIX}line 2`, `${PREFIX}line 3`]);
   });
 
   it('cuts a line that is too long, and keeps a short log whole', async () => {
-    const { world, deps } = makeWorld({ neverWrites: true, afterInstall: writesLog(Buffer.from(`short\n${'x'.repeat(5000)}\n`)) });
+    const { world, deps } = makeWorld({ neverWrites: true, afterInstall: writes({ [LOG_FILE]: Buffer.from(`short\n${'x'.repeat(5000)}\n`) }) });
     assert.equal(await runInstallCheck(deps), 1);
     const lines = logLines(world);
     assert.equal(lines.length, 2);
@@ -1277,35 +1302,55 @@ describe("AIM's own log, kept when something went wrong", () => {
     assert.equal(lines[1], `${PREFIX}${'x'.repeat(LOG_LINE_CHARS)}... (cut, 5000 characters)`);
   });
 
-  it('says in one line that the log is not there when it is not', async () => {
+  it('reads only the end of a large log, and drops the partial first line of what it read', async () => {
+    const big = Buffer.from(Array.from({ length: 30_000 }, (_, index) => `entry ${String(index).padStart(6, '0')}\n`).join(''));
+    assert.ok(big.length > LOG_TAIL_BYTES);
+    const { world, deps } = makeWorld({ neverWrites: true, afterInstall: writes({ [LOG_FILE]: big }) });
+    const asked = [];
+    const readTail = deps.fs.readTail;
+    deps.fs.readTail = async (file, maxBytes) => {
+      asked.push([file, maxBytes]);
+      return readTail(file, maxBytes);
+    };
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.deepEqual(asked.map(([file]) => file), [LOG_FILE, SHELL_FILE]);
+    assert.ok(asked.every(([, maxBytes]) => maxBytes === LOG_TAIL_BYTES));
+    assert.equal(logLines(world).at(-1), `${PREFIX}entry 029999`);
+    assert.equal(logLines(world).length, LOG_TAIL_LINES);
+  });
+
+  it('says in one line each that a log is not there when it is not', async () => {
     const { world, deps } = makeWorld({ neverWrites: true });
     assert.equal(await runInstallCheck(deps), 1);
     assert.deepEqual(logLines(world), [`${PREFIX}is not there (${LOG_FILE})`]);
+    assert.deepEqual(logLines(world, SHELL_PREFIX), [`${SHELL_PREFIX}is not there (${SHELL_FILE})`]);
   });
 
-  it('says in one line that the log cannot be read when the read fails, and the clean-up goes on', async () => {
-    const { world, deps } = makeWorld({ neverWrites: true, afterInstall: writesLog(logOf(2)) });
-    const read = deps.fs.read;
-    deps.fs.read = async (file) => {
+  it('says in one line that a log cannot be read when the read fails, prints the other, and the clean-up goes on', async () => {
+    const { world, deps } = makeWorld({ neverWrites: true, afterInstall: writes({ [LOG_FILE]: logOf(2), [SHELL_FILE]: logOf(1) }) });
+    const readTail = deps.fs.readTail;
+    deps.fs.readTail = async (file, maxBytes) => {
       if (lower(file) === lower(LOG_FILE)) throw new Error('EBUSY');
-      return read(file);
+      return readTail(file, maxBytes);
     };
     assert.equal(await runInstallCheck(deps), 1);
     assert.deepEqual(logLines(world), [`${PREFIX}could not be read (EBUSY)`]);
+    assert.deepEqual(logLines(world, SHELL_PREFIX), [`${SHELL_PREFIX}line 1`]);
     assert.ok(!world.files.has(lower(DATA)));
   });
 
-  it('prints it when a step stopped the check, too (a failure that is not a recorded problem)', async () => {
+  it('prints them when a step stopped the check, too (a failure that is not a recorded problem)', async () => {
     const { world, deps } = makeWorld({ driveFails: () => true, driveText: () => [['error', 'boom']] });
     world.put(LOG_FILE, logOf(2));
     assert.equal(await runInstallCheck(deps), 1);
     assert.deepEqual(logLines(world), [`${PREFIX}line 1`, `${PREFIX}line 2`]);
   });
 
-  it('prints nothing when the check passes, whatever the log holds', async () => {
-    const { world, deps } = makeWorld({ afterInstall: writesLog(logOf(10)) });
+  it('prints nothing when the check passes, whatever the logs hold', async () => {
+    const { world, deps } = makeWorld({ afterInstall: writes({ [LOG_FILE]: logOf(10), [SHELL_FILE]: logOf(10) }) });
     assert.equal(await runInstallCheck(deps), 0, joined(world));
     assert.ok(!joined(world).includes("AIM's log"));
+    assert.ok(!joined(world).includes("AIM's shell log"));
   });
 
   it('prints nothing in `--clean`: no problem was recorded there', async () => {
@@ -1315,8 +1360,24 @@ describe("AIM's own log, kept when something went wrong", () => {
     assert.deepEqual(logLines(world), []);
   });
 
-  it('changes no bound: the read is one of the clean-up\'s own reads, which its phase already counts', () => {
-    assert.ok(PHASE_SECONDS.cleanup >= BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump + BOUNDS.reads);
+  it('names the two files as the app does: aim.log is paths.ts\'s LOG_NAME in the logs folder, shell.log is shell-log.ts\'s SHELL_LOG_NAME', () => {
+    const source = (name) => readFileSync(path.join(import.meta.dirname, '..', 'apps', 'desktop', 'src', name), 'utf8');
+    const shellName = /export const SHELL_LOG_NAME = '([^']+)'/.exec(source('shell-log.ts'))?.[1];
+    const serverName = /const LOG_NAME = '([^']+)'/.exec(source('paths.ts'))?.[1];
+    const folder = /const LOG_FOLDER = '([^']+)'/.exec(source('paths.ts'))?.[1];
+    assert.deepEqual(
+      APP_LOGS.map(({ parts }) => parts),
+      [
+        [folder, serverName],
+        [folder, shellName],
+      ],
+    );
+    assert.match(source('main.ts'), /createShellLog\(path\.join\(path\.dirname\(plan\.paths\.logFile\), SHELL_LOG_NAME\)/, 'the shell log sits beside the server\'s log');
+  });
+
+  it('keeps the bound arithmetic exact: the clean-up phase is the window close, the removal of an install, one dump and two reads allowances, and the logs\' local reads (two, one bounded read each) are inside the second', () => {
+    assert.equal(PHASE_SECONDS.cleanup, BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump + 2 * BOUNDS.reads);
+    assert.equal(CLEAN_WORST_SECONDS, BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + 2 * BOUNDS.reads, '`--clean` prints no log');
   });
 });
 
@@ -1376,6 +1437,9 @@ describe('the file system', () => {
       assert.equal((await fs.read(path.join(root, 'a', 'one.txt'))).toString(), '12345');
       assert.equal(await fs.read(path.join(root, 'nothing.txt')), undefined);
       assert.equal(await fs.sizeOf(path.join(root, 'a')), 8);
+      assert.deepEqual(await fs.readTail(path.join(root, 'a', 'one.txt'), 3), { bytes: Buffer.from('345'), cut: true });
+      assert.deepEqual(await fs.readTail(path.join(root, 'a', 'one.txt'), 10), { bytes: Buffer.from('12345'), cut: false });
+      assert.equal(await fs.readTail(path.join(root, 'nothing.txt'), 10), undefined);
       await fs.remove(path.join(root, 'a'));
       assert.equal(await fs.exists(path.join(root, 'a')), false);
       await fs.remove(path.join(root, 'a'));
