@@ -29,6 +29,8 @@
 import { attempt } from './attempt.ts';
 import { isHiddenStart } from './autostart.ts';
 import { createAutostartFollow } from './autostart-follow.ts';
+import { SettingsRefusedError } from './ipc.ts';
+import type { SettingsAccess } from './ipc.ts';
 import { launchIdOf } from './launch-ack.ts';
 import { createPageLoss } from './page-loss.ts';
 import { createPageSide } from './page-side.ts';
@@ -46,7 +48,7 @@ import { createSeenLaunches } from './seen-launches.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
-import { ClearStateError, FAILED_HEADING, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, PAGE_LOST_HEADING, PAGE_LOST_TEXT, failureText, portTakenText, relaunchFailedText, unexpectedExitText } from './texts.ts';
+import { ClearStateError, FAILED_HEADING, START_ENTRY_REFUSED, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, PAGE_LOST_HEADING, PAGE_LOST_TEXT, failureText, portTakenText, relaunchFailedText, unexpectedExitText } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
 import { createWebTrust } from './web-trust.ts';
 import { waitForWorkerLock } from './worker-lock.ts';
@@ -219,6 +221,26 @@ export function createShell(deps: ShellDeps): Shell {
   });
 
   const autostart = createAutostartFollow({ autostart: deps.autostart, store, log: deps.log });
+
+  /**
+   * The settings as the window's page reads and changes them (D146). A read asks the real start entry first, so a switch turned off in Task Manager shows as off; a change of
+   * `startAtSignIn` answers only after the entry followed it, and a refusal of the system is a `SettingsRefusedError` (the switch is already back as the system has it).
+   */
+  const pageSettings: SettingsAccess = {
+    read: async () => {
+      const read = await store.read();
+      await autostart.check();
+      return store.current() ?? read;
+    },
+    update: async (patch) => {
+      const refusedBefore = autostart.refusals();
+      const next = await store.update(patch);
+      if (patch.startAtSignIn === undefined) return next;
+      await autostart.settled();
+      if (autostart.refusals() > refusedBefore) throw new SettingsRefusedError(START_ENTRY_REFUSED);
+      return store.current() ?? next;
+    },
+  };
 
   /** AIM is mid-way: a server lives, or the start is still on its way to making one and a stop must reach it. */
   const busy = (): boolean => alive || (handle === undefined && (state === 'starting' || state === 'stopping'));
@@ -824,7 +846,7 @@ export function createShell(deps: ShellDeps): Shell {
     setState('starting');
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access }, { read: store.read, update: store.update }, { hidden: startHidden });
+      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access }, pageSettings, { hidden: startHidden });
       const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {

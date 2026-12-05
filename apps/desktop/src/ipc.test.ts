@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
-import { OTHER_DEVICES_FAILED } from './texts.ts';
-import { PICKER_FAILED, REFUSED, SETTINGS_NOT_READ, SETTINGS_NOT_SAVED, createHandlers, isTrustedCall, registerHandlers, validatePatch } from './ipc.ts';
+import { OTHER_DEVICES_FAILED, START_ENTRY_REFUSED } from './texts.ts';
+import type { PageSettingsPatch } from './bridge.ts';
+import { PICKER_FAILED, REFUSED, SETTINGS_NOT_READ, SETTINGS_NOT_SAVED, SettingsRefusedError, createHandlers, isTrustedCall, registerHandlers, validatePatch } from './ipc.ts';
 import type { CallerRule, Handler, InvokeEventLike } from './ipc.ts';
 import { NO_OTHER_DEVICES, OtherDevicesError } from './network.ts';
 import type { OtherDevicesAccess, OtherDevicesState } from './network.ts';
@@ -163,6 +164,20 @@ describe('the handlers', () => {
     const next = handlers[CHANNELS.setSettings](good, { openOnCard: false });
     await expect(failed).rejects.toThrow(SETTINGS_NOT_SAVED);
     await expect(next).resolves.toEqual({ ...DEFAULT_SETTINGS, openOnCard: false });
+  });
+});
+
+describe('a refusal of the system, which is a sentence for the page', () => {
+  it('keeps the sentence of a SettingsRefusedError and logs nothing, while any other failure stays the fixed sentence', async () => {
+    const settings = fakeSettings();
+    const log = vi.fn();
+    const refusal = new SettingsRefusedError(START_ENTRY_REFUSED);
+    const update = vi.fn<(patch: PageSettingsPatch) => Promise<DesktopSettings>>().mockRejectedValueOnce(refusal).mockRejectedValueOnce(new Error('disk full'));
+    const handlers = createHandlers({ rule, settings: { read: settings.read, update }, dialog: noDialog(), log });
+    await expect(handlers[CHANNELS.setSettings](good, { startAtSignIn: true })).rejects.toBe(refusal);
+    expect(log).not.toHaveBeenCalled();
+    await expect(handlers[CHANNELS.setSettings](good, { startAtSignIn: true })).rejects.toThrow(SETTINGS_NOT_SAVED);
+    expect(log).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -103,6 +103,9 @@ export const TRAY_OTHER_DEVICES = 'Other devices…';
 export const TRAY_LOG_FOLDER = 'Open the log folder';
 export const TRAY_QUIT = 'Quit AIM';
 
+/** What the page says under "Start when I sign in" when the system would not change AIM's start-up entry (the switch shows what the system has). */
+export const START_ENTRY_REFUSED = "Windows did not let AIM change its start-up entry, so the switch shows what Windows has. Check Settings, Apps, Startup, and try again.";
+
 /** The menu's second line (design 6.6): by the shell's state, and in `running` the activity text the page gave, or `TRAY_STATUS_IDLE` when there is none. */
 export const TRAY_STATUS_STARTING = 'Starting…';
 export const TRAY_STATUS_STOPPING = 'Stopping…';

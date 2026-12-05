@@ -61,6 +61,17 @@ export function isTrustedCall(event: InvokeEventLike, rule: CallerRule): boolean
 export const SETTINGS_NOT_READ = 'AIM could not read its settings';
 export const SETTINGS_NOT_SAVED = 'AIM could not save its settings';
 
+/**
+ * A change of the settings that the system refused (the start entry): its message is a fixed sentence of the shell's own for the page, so the handler passes it on
+ * as it is. Any other failure of a settings call stays `SETTINGS_NOT_SAVED`.
+ */
+export class SettingsRefusedError extends Error {
+  constructor(sentence: string) {
+    super(sentence);
+    this.name = 'SettingsRefusedError';
+  }
+}
+
 /** The patch the page sent, checked: an object of switches that the page may change, each a true or false. Anything else throws `REFUSED`. */
 export function validatePatch(payload: unknown): PageSettingsPatch {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) throw new Error(REFUSED);
@@ -177,6 +188,7 @@ export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler
       try {
         return await settings.update(patch);
       } catch (error) {
+        if (error instanceof SettingsRefusedError) throw error;
         throw failed(error, SETTINGS_NOT_SAVED);
       }
     },

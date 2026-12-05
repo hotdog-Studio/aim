@@ -136,7 +136,7 @@ const MAX_SENTENCE = 300;
 const REMOTE_PREFIX = /^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/;
 
 /**
- * A call of the switch for other devices, whose refusal is a sentence the page shows (design 6.7). The main process rejects with the shell's own fixed sentence;
+ * A call whose refusal is a sentence the page shows: the switch for other devices (design 6.7) and the settings (a start entry the system refused). The main process rejects with the shell's own fixed sentence;
  * Electron wraps it, and the wrapper is taken off here, so the page gets the sentence and nothing else. Anything that is not a short message is the general sentence.
  */
 async function sentenceCall(invoke: Invoke, channel: string, ...args: unknown[]): Promise<unknown> {
@@ -154,8 +154,8 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke): AimDesktop {
     version: info.version,
     platform: info.platform,
     importFolderNote: info.importFolderNote,
-    getSettings: async () => (await invoke(CHANNELS.getSettings)) as DesktopSettings,
-    setSettings: async (patch) => (await invoke(CHANNELS.setSettings, patch)) as DesktopSettings,
+    getSettings: async () => (await sentenceCall(invoke, CHANNELS.getSettings)) as DesktopSettings,
+    setSettings: async (patch) => (await sentenceCall(invoke, CHANNELS.setSettings, patch)) as DesktopSettings,
     pickFolder: async (options) => (await invoke(CHANNELS.pickFolder, options)) as string | null,
     pickFile: async (options) => (await invoke(CHANNELS.pickFile, options)) as string | null,
     notify: (notice) => send(invoke, CHANNELS.notify, notice),

@@ -113,6 +113,25 @@ describe('the two calls of the switch for other devices (design 6.7)', () => {
   });
 });
 
+describe('the two settings calls', () => {
+  it('take off the wrapper Electron puts round a refusal, so the page is shown the sentence the shell gave', async () => {
+    const sentence = 'Windows did not let AIM change its start-up entry.';
+    for (const message of [`Error invoking remote method 'aim:settings:set': Error: ${sentence}`, `Error invoking remote method 'aim:settings:get': SettingsRefusedError: ${sentence}`, sentence]) {
+      const bridge = createBridge(INFO, () => Promise.reject(new Error(message)));
+      await expect(bridge.setSettings({ startAtSignIn: true }), message).rejects.toThrow(new Error(sentence));
+      await expect(bridge.getSettings(), message).rejects.toThrow(new Error(sentence));
+    }
+  });
+
+  it('give the general sentence for a rejection that has no short message', async () => {
+    for (const reason of [new Error(''), new Error('x'.repeat(301)), 'a string', undefined]) {
+      const bridge = createBridge(INFO, () => Promise.reject(reason));
+      await expect(bridge.setSettings({ openOnCard: true })).rejects.toThrow(new Error(CALL_FAILED));
+      await expect(bridge.getSettings()).rejects.toThrow(new Error(CALL_FAILED));
+    }
+  });
+});
+
 describe('the four calls that tell the shell what is going on (design 6.6)', () => {
   const NOTICE = { id: 7, title: 'SONY-1 imported', body: '340 files', href: '/jobs/12' };
 

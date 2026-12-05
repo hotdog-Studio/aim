@@ -3,7 +3,9 @@
 // the start entry's control are the fakes of shell-harness.ts.
 import { describe, expect, it } from 'vitest';
 import { ServerStartError } from './server.ts';
+import { SettingsRefusedError } from './ipc.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
+import { START_ENTRY_REFUSED } from './texts.ts';
 import { flush, harness, running } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
 
@@ -331,7 +333,7 @@ describe('a change the system refuses', () => {
 
   it('cannot loop: the system is asked once and the write-back asks nothing of it', async () => {
     const h = await running({ tray: true, autostart: { entry: false, applyFails: refusal } });
-    await h.pageSettings().update({ startAtSignIn: true });
+    await expect(h.pageSettings().update({ startAtSignIn: true })).rejects.toThrow(START_ENTRY_REFUSED);
     await flush();
     await flush();
     expect(h.autostart.apply).toHaveBeenCalledTimes(1);
@@ -434,5 +436,94 @@ describe('a change the system refuses', () => {
     expect(h.autostart.apply).toHaveBeenCalledTimes(2);
     expect(h.entry.is).toBe(true);
     expect(h.file().startAtSignIn).toBe(true);
+  });
+});
+
+describe("the page's settings calls and the start entry", () => {
+  const stored = (startAtSignIn: boolean) => ({ ...DEFAULT_SETTINGS, startAtSignIn });
+
+  it('read the real entry, changing nothing: a switch turned off in Task Manager reads as off, and the file and the tray say so', async () => {
+    const h = await running({ tray: true, saved: stored(true), autostart: { entry: true } });
+    h.entry.is = false;
+    await expect(h.pageSettings().read()).resolves.toMatchObject({ startAtSignIn: false });
+    expect(h.file().startAtSignIn).toBe(false);
+    expect(h.trayView().startAtSignIn).toBe(false);
+    expect(h.autostart.apply).not.toHaveBeenCalled();
+  });
+
+  it('read an entry that was made outside the app as on', async () => {
+    const h = await running({ tray: true, saved: stored(false), autostart: { entry: false } });
+    h.entry.is = true;
+    await expect(h.pageSettings().read()).resolves.toMatchObject({ startAtSignIn: true });
+    expect(h.file().startAtSignIn).toBe(true);
+    expect(h.autostart.apply).not.toHaveBeenCalled();
+  });
+
+  it('read the file as it is when the entry cannot be read (an unpackaged run, or a registry that fails), and log the failure', async () => {
+    const unread = await running({ tray: true, saved: stored(true), autostart: { entry: null } });
+    await expect(unread.pageSettings().read()).resolves.toMatchObject({ startAtSignIn: true });
+    expect(unread.writeSettings).not.toHaveBeenCalled();
+    const failure = new Error('the registry cannot be read');
+    const failing = await running({ tray: true, saved: stored(true), autostart: { entry: true, readFails: failure } });
+    await expect(failing.pageSettings().read()).resolves.toMatchObject({ startAtSignIn: true });
+    expect(failing.log).toHaveBeenCalledWith(failure);
+    const none = await running({ tray: true, saved: stored(true) });
+    await expect(none.pageSettings().read()).resolves.toMatchObject({ startAtSignIn: true });
+  });
+
+  it('answer a change of the switch only after the entry has followed it', async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = await running({ tray: true, autostart: { entry: false, applyGate: gate.promise } });
+    let answered = false;
+    const change = h.pageSettings().update({ startAtSignIn: true }).then((settings) => {
+      answered = true;
+      return settings;
+    });
+    await flush();
+    expect(h.autostart.apply).toHaveBeenCalledExactlyOnceWith(true);
+    expect(answered).toBe(false);
+    gate.resolve();
+    await expect(change).resolves.toMatchObject({ startAtSignIn: true });
+    expect(h.entry.is).toBe(true);
+  });
+
+  it('refuse a change the system refused, with a sentence, and leave the switch as the system has it, in the file and in the tray', async () => {
+    const h = await running({ tray: true, autostart: { entry: false, applyFails: new Error('access denied') } });
+    const failed = await h.pageSettings().update({ startAtSignIn: true }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failed).toBeInstanceOf(SettingsRefusedError);
+    expect((failed as Error).message).toBe(START_ENTRY_REFUSED);
+    expect(h.file().startAtSignIn).toBe(false);
+    expect(h.trayView().startAtSignIn).toBe(false);
+    await expect(h.pageSettings().read()).resolves.toMatchObject({ startAtSignIn: false });
+  });
+
+  it('refuse a switch-off the system refused, and the switch stays on', async () => {
+    const h = await running({ tray: true, saved: stored(true), autostart: { entry: true, applyFails: new Error('access denied') } });
+    await expect(h.pageSettings().update({ startAtSignIn: false })).rejects.toThrow(START_ENTRY_REFUSED);
+    expect(h.file().startAtSignIn).toBe(true);
+  });
+
+  it('do not ask the entry about a change of another switch, and answer it at once', async () => {
+    const h = await running({ tray: true, autostart: { entry: false } });
+    await expect(h.pageSettings().update({ openOnCard: false })).resolves.toMatchObject({ openOnCard: false });
+    await expect(h.pageSettings().update({ showWindowAtSignIn: true })).resolves.toMatchObject({ showWindowAtSignIn: true });
+    expect(h.autostart.apply).not.toHaveBeenCalled();
+  });
+
+  it("do not undo a change that is still being followed: a read made meanwhile waits for the entry's step and then says the new state", async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = await running({ tray: true, autostart: { entry: false, applyGate: gate.promise } });
+    const change = h.pageSettings().update({ startAtSignIn: true });
+    await flush();
+    const read = h.pageSettings().read();
+    await flush();
+    gate.resolve();
+    await expect(change).resolves.toMatchObject({ startAtSignIn: true });
+    await expect(read).resolves.toMatchObject({ startAtSignIn: true });
+    expect(h.file().startAtSignIn).toBe(true);
+    expect(h.autostart.apply).toHaveBeenCalledExactlyOnceWith(true);
   });
 });
