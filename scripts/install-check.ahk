@@ -4,6 +4,7 @@
 ;
 ;   mode=drive (the default)  installer=<setup exe> exe=<its file name> result=<file> pageWait=<s> installWait=<s> [untick=<line>|tick=<line>] run=on|off signin=on|off
 ;   mode=close                exe=<its file name> result=<file>      closes every window of that program (the check's clean-up)
+;   mode=dump                 exe=<names, comma separated> result=<file>   writes every window of those programs with every control's text and state (for a failure that is not the drive's own)
 ;
 ; The installer's pages (apps/desktop/build/installer.nsh): the main window's title is `AIM Setup: <page>`; the components page ("Installation Options") has a tree of nine lines (class
 ; SysTreeView32) and a description box; the Finish page ("Completed") has two boxes, "Run AIM" and "Start when I sign in". The next button is the dialog item 1, Cancel 2, Back 3.
@@ -56,17 +57,15 @@ Drive() {
 
     main := WaitPage("Installation Options", Number(Opts["pageWait"]))
     Out("page`tcomponents`t" Flat(WinGetTitle("ahk_id " main)))
+    tree := WaitCtl(main, "SysTreeView32", "", 10)
     Statics("components", main)
     Buttons("components", main)
-    tree := FindCtl(main, "SysTreeView32", "")
-    if (!tree)
-        throw Error("there is no tree of components on the page")
     remote := Remote(tree, 4096)
     try {
         items := remote.Items(tree)
         for i, item in items
             Out("tree`tbefore`t" (i - 1) "`t" item.image "`t" Flat(item.text))
-        Descriptions(main, tree, remote, items)
+        Descriptions(main, tree, items)
         name := Opts.Get("untick", "")
         wantTicked := false
         if (name = "") {
@@ -74,7 +73,7 @@ Drive() {
             wantTicked := true
         }
         if (name != "")
-            SetTreeBox(tree, remote, items[IndexOf(items, name)], wantTicked)
+            SetTreeBox(tree, items[IndexOf(items, name)], wantTicked)
         for i, item in remote.Items(tree)
             Out("tree`tafter`t" (i - 1) "`t" item.image "`t" Flat(item.text))
     } finally {
@@ -84,6 +83,7 @@ Drive() {
 
     finish := WaitPage("Completed", Number(Opts["installWait"]))
     Out("page`tfinish`t" Flat(WinGetTitle("ahk_id " finish)))
+    WaitCtl(finish, "Button", "Run AIM", 10)
     Statics("finish", finish)
     Buttons("finish", finish)
     Boxes("before", finish)
@@ -111,6 +111,20 @@ WaitPage(part, secs) {
         Sleep(250)
     }
     throw Error("no installer window with '" part "' in its title within " secs " seconds")
+}
+
+; the page's own control, waited for up to `secs` seconds after the page's title matched (the installer sets the caption of a page before its controls exist)
+WaitCtl(win, cls, text, secs) {
+    until := A_TickCount + secs * 1000
+    while (true) {
+        h := FindCtl(win, cls, text)
+        if (h)
+            return h
+        if (A_TickCount >= until)
+            break
+        Sleep(250)
+    }
+    throw Error("no control of class '" cls "'" (text = "" ? "" : " with the text '" text "'") " appeared on the page within " secs " seconds")
 }
 
 ; the first control of the window with this class and (when text is not empty) exactly this text
@@ -162,29 +176,42 @@ Boxes(phase, win) {
     }
 }
 
-; makes a box the state wanted: a click, and when that does not do it, the box's own check message; throws when it will not
+; makes a box the state wanted: one click, then a look for up to 1.5 seconds (a toggle that comes late must not be answered by a second one), then the box's own check message once; throws when it will not
 SetBox(win, text, want) {
     h := FindCtl(win, "Button", text)
     if (!h)
         throw Error("the box '" text "' is not on the page")
-    Loop 2 {
-        if ((ControlGetChecked(h) ? true : false) = want)
-            return
-        if (A_Index = 1)
-            ControlClick(h)
-        else
-            ControlSetChecked(want, h)
-        Sleep(300)
+    if (BoxIs(h, want))
+        return
+    ControlClick(h)
+    if (WaitBox(h, want, 1500))
+        return
+    ControlSetChecked(want, h)
+    if (WaitBox(h, want, 1500))
+        return
+    throw Error("the box '" text "' could not be set")
+}
+
+BoxIs(h, want) {
+    return (ControlGetChecked(h) ? true : false) = want
+}
+
+WaitBox(h, want, ms) {
+    until := A_TickCount + ms
+    while (true) {
+        if (BoxIs(h, want))
+            return true
+        if (A_TickCount >= until)
+            return false
+        Sleep(100)
     }
-    if ((ControlGetChecked(h) ? true : false) != want)
-        throw Error("the box '" text "' could not be set")
 }
 
 ; ---- the description box ---------------------------------------------------------------------------------------------------------
 
 ; Selects each line in turn (the second first, so the first selection is a change) and reads the text of the control that changed: the description box. The box is the static control whose text
 ; differs from what it showed before the first selection. It is measured with the font of the control when its own process's font can be used, with the default GUI font when not.
-Descriptions(win, tree, remote, items) {
+Descriptions(win, tree, items) {
     before := Map()
     for h in WinGetControlsHwnd("ahk_id " win) {
         if (WinGetClass("ahk_id " h) = "Static")
@@ -202,8 +229,13 @@ Descriptions(win, tree, remote, items) {
         if (!box)
             box := ChangedStatic(win, before)
         if (!box) {
-            SelectByClick(tree, remote, items[idx])
+            ; the selection by message did not fill the box: a key press on the tree does, and the line is then selected again
+            PostMessage(0x100, 0x28, 0x01500001, tree)
+            PostMessage(0x101, 0x28, 0xC1500001, tree)
+            Sleep(250)
             box := ChangedStatic(win, before)
+            SendMessage(0x110B, 9, items[idx].h, tree)
+            Sleep(250)
         }
         if (!box)
             return
@@ -219,13 +251,6 @@ ChangedStatic(win, before) {
             return h
     }
     return 0
-}
-
-; a click on the text of a line selects it
-SelectByClick(tree, remote, item) {
-    r := remote.Rect(tree, item.h)
-    ControlClick(tree, , , "Left", 1, "X" (r.left + 4) " Y" ((r.top + r.bottom) // 2))
-    Sleep(250)
 }
 
 ; the height the text needs in the box's width, and the box's own size; needed is -1 when it could not be measured
@@ -267,33 +292,52 @@ IndexOf(items, name) {
     throw Error("the page has no line '" name "'")
 }
 
-; Makes a line's box ticked or unticked: a click on its state image (the image sits left of the text), then the space bar on the selected line; throws when neither flips it.
-SetTreeBox(tree, remote, item, wantTicked) {
-    wanted := wantTicked ? 2 : 1
-    if (remote.Item(tree, item.h).image = wanted)
-        return
-    r := remote.Rect(tree, item.h)
-    y := (r.top + r.bottom) // 2
-    for dx in [10, 13, 7] {
-        ControlClick(tree, , , "Left", 1, "X" (r.left - dx) " Y" y)
-        Sleep(300)
-        if (remote.Item(tree, item.h).image = wanted) {
-            Out("how`tclick`t" dx)
-            return
-        }
-    }
-    SendMessage(0x110B, 9, item.h, tree)
-    ControlSend("{Space}", tree)
-    Sleep(300)
-    if (remote.Item(tree, item.h).image = wanted) {
-        Out("how`tspace`t0")
-        return
-    }
-    throw Error("the box of '" item.text "' could not be set (state image " remote.Item(tree, item.h).image ")")
+; The state image of a line (1 unticked, 2 ticked, 4 and 5 greyed): TVM_GETITEMSTATE answers the state in its return value, so no memory of the installer's is used.
+TreeState(tree, h) {
+    return (SendMessage(0x1127, h, 0xF000, tree) >> 12) & 0xF
 }
 
-; A buffer in the installer's process, for the messages of a tree view that carry a pointer (TVM_GETITEMW, TVM_GETITEMRECT). Layout of a TVITEMW: 32 bit program 40 bytes
-; (mask 0, item 4, state 8, state mask 12, text pointer 16, text size 20), 64 bit program 56 bytes (item 8, state 16, state mask 20, text pointer 24, text size 32). The text goes at +64.
+; the line's state image waited for up to `ms` milliseconds; true when it is the one wanted
+WaitState(tree, h, wanted, ms) {
+    until := A_TickCount + ms
+    while (true) {
+        if (TreeState(tree, h) = wanted)
+            return true
+        if (A_TickCount >= until)
+            return false
+        Sleep(100)
+    }
+}
+
+; Makes a line's box ticked or unticked by the keyboard (the installer decides a click by the real cursor, which a posted click does not move): the line is selected and the space bar goes
+; down and up on the tree, ONCE. The state is polled for a second; if it did not change, it is read again (a toggle that came late must not be undone) and the space character is posted, once;
+; it throws when that does not do it either.
+SetTreeBox(tree, item, wantTicked) {
+    wanted := wantTicked ? 2 : 1
+    if (TreeState(tree, item.h) = wanted)
+        return
+    SendMessage(0x110B, 9, item.h, tree)
+    Sleep(150)
+    PostMessage(0x100, 0x20, 0x00390001, tree)
+    PostMessage(0x101, 0x20, 0xC0390001, tree)
+    if (WaitState(tree, item.h, wanted, 1000)) {
+        Out("how`tkey`t0")
+        return
+    }
+    if (TreeState(tree, item.h) = wanted) {
+        Out("how`tkey`tlate")
+        return
+    }
+    PostMessage(0x102, 0x20, 0x00390001, tree)
+    if (WaitState(tree, item.h, wanted, 1000)) {
+        Out("how`tchar`t0")
+        return
+    }
+    throw Error("the box of '" item.text "' could not be set (state image " TreeState(tree, item.h) ")")
+}
+
+; A buffer in the installer's process, for the one message of a tree view that carries a pointer (TVM_GETITEMW, to read a line's text). Layout of a TVITEMW: 32 bit program 40 bytes
+; (mask 0, item 4, text pointer 16, text size 20), 64 bit program 56 bytes (item 8, text pointer 24, text size 32). The text goes at +64.
 class Remote {
     __New(hwnd, size) {
         pid := WinGetPID("ahk_id " hwnd)
@@ -318,30 +362,27 @@ class Remote {
     }
 
     Write(buf, offset := 0) {
-        DllCall("WriteProcessMemory", "Ptr", this.proc, "Ptr", this.addr + offset, "Ptr", buf, "UPtr", buf.Size, "UPtr*", 0)
+        DllCall("WriteProcessMemory", "Ptr", this.proc, "Ptr", this.addr + offset, "Ptr", buf, "UPtr", buf.Size, "Ptr", 0)
     }
 
     Read(buf, offset := 0) {
-        DllCall("ReadProcessMemory", "Ptr", this.proc, "Ptr", this.addr + offset, "Ptr", buf, "UPtr", buf.Size, "UPtr*", 0)
+        DllCall("ReadProcessMemory", "Ptr", this.proc, "Ptr", this.addr + offset, "Ptr", buf, "UPtr", buf.Size, "Ptr", 0)
     }
 
-    ; the line's text and state image
+    ; the line's text (read through the installer's memory) and its state image (by message)
     Item(tree, h) {
         pw := this.wow ? 4 : 8
         ptr := this.wow ? "UInt" : "Ptr"
         buf := Buffer(64, 0)
-        NumPut("UInt", 0x19, buf, 0)
+        NumPut("UInt", 0x11, buf, 0)
         NumPut(ptr, h, buf, pw)
-        NumPut("UInt", 0xF000, buf, pw + pw + 4)
         NumPut(ptr, this.addr + 64, buf, pw + pw + 8)
         NumPut("Int", 512, buf, pw + pw + 8 + pw)
         this.Write(buf)
         SendMessage(0x113E, 0, this.addr, tree)
-        this.Read(buf)
-        state := NumGet(buf, pw + pw, "UInt")
         text := Buffer(1024, 0)
         this.Read(text, 64)
-        return {h: h, image: (state >> 12) & 0xF, text: StrGet(text, "UTF-16")}
+        return {h: h, image: TreeState(tree, h), text: StrGet(text, "UTF-16")}
     }
 
     ; every line of the tree, top level, in order
@@ -355,30 +396,23 @@ class Remote {
         return found
     }
 
-    ; the rectangle of the line's text, in the tree's client coordinates
-    Rect(tree, h) {
-        buf := Buffer(16, 0)
-        NumPut(this.wow ? "UInt" : "Ptr", h, buf, 0)
-        this.Write(buf)
-        SendMessage(0x1104, 1, this.addr, tree)
-        this.Read(buf)
-        return {left: NumGet(buf, 0, "Int"), top: NumGet(buf, 4, "Int"), right: NumGet(buf, 8, "Int"), bottom: NumGet(buf, 12, "Int")}
-    }
 }
 
 ; ---- what an error leaves to read -----------------------------------------------------------------------------------------------------
 
-; every window of the installer, with every control's class, text and state
+; every window of each program named in `exe` (names separated by commas), with every control's class, text and state
 Dump() {
     try {
-        for hwnd in WinGetList("ahk_exe " ExeName) {
-            Out("dump`twindow`t" hwnd "`t" WinGetClass("ahk_id " hwnd) "`t" Flat(WinGetTitle("ahk_id " hwnd)))
-            for h in WinGetControlsHwnd("ahk_id " hwnd) {
-                cls := WinGetClass("ahk_id " h)
-                checked := ""
-                if (cls = "Button")
-                    try checked := ControlGetChecked(h)
-                Out("dump`tcontrol`t" cls "`t" Flat(SubStr(ControlGetText(h), 1, 200)) "`tchecked=" checked "`tenabled=" ControlGetEnabled(h))
+        for name in StrSplit(ExeName, ",") {
+            for hwnd in WinGetList("ahk_exe " name) {
+                Out("dump`twindow`t" hwnd "`t" WinGetClass("ahk_id " hwnd) "`t" Flat(WinGetTitle("ahk_id " hwnd)))
+                for h in WinGetControlsHwnd("ahk_id " hwnd) {
+                    cls := WinGetClass("ahk_id " h)
+                    checked := ""
+                    if (cls = "Button")
+                        try checked := ControlGetChecked(h)
+                    Out("dump`tcontrol`t" cls "`t" Flat(SubStr(ControlGetText(h), 1, 200)) "`tchecked=" checked "`tenabled=" ControlGetEnabled(h))
+                }
             }
         }
     }
@@ -398,8 +432,11 @@ ExeName := Opts.Get("exe", "")
 OnError(Uncaught)
 
 try {
-    if (Opts.Get("mode", "drive") = "close")
+    mode := Opts.Get("mode", "drive")
+    if (mode = "close")
         CloseWindows()
+    else if (mode = "dump")
+        Dump()
     else
         Drive()
 } catch Error as e {

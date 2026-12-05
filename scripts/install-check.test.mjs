@@ -655,9 +655,42 @@ describe('the drive script itself (scripts/install-check.ahk; it cannot run here
     assert.ok(script.includes('mode'), 'a mode to close the installer\'s windows');
   });
 
-  it('reads the tree through the installer\'s own process: the messages of a tree view, with the 32 bit layout of an NSIS installer', () => {
-    for (const message of ['0x110A', '0x113E', '0x110B', '0x1104']) assert.ok(script.includes(message), `TVM ${message}`);
+  it('reads the text of the tree\'s lines through the installer\'s own process (the 32 bit layout of an NSIS installer) and their state by a message that carries no pointer', () => {
+    for (const message of ['0x110A', '0x113E', '0x110B', '0x1127']) assert.ok(script.includes(message), `TVM ${message}`);
     assert.ok(script.includes('IsWow64Process'), 'the layout follows the installer\'s bitness');
+    assert.ok(!script.includes('0x1104'), 'no rectangle of a line is read: a box is not clicked');
+    assert.match(script, /SendMessage\(0x1127, h, 0xF000, tree\)/, 'the state of a line: TVM_GETITEMSTATE with the state image mask, no memory of the installer\'s');
+  });
+
+  it('passes a variable reference wherever a call takes a pointer to a value (a literal there is a TypeError in v2), and reads no v1 idiom', () => {
+    const typed = [...script.matchAll(/"[A-Za-z]+\*", (\S+)/g)].map((m) => m[1]);
+    assert.ok(typed.length > 0, 'the script has such a call');
+    for (const argument of typed) assert.ok(argument.startsWith('&'), `a Type* argument is a VarRef, not ${argument}`);
+    assert.ok(!/"UPtr\*", 0/.test(script), 'the bytes-transferred argument of a process-memory call is a plain pointer, 0');
+    assert.match(script, /"WriteProcessMemory"[^\n]*"Ptr", 0\)/);
+    assert.match(script, /"ReadProcessMemory"[^\n]*"Ptr", 0\)/);
+    const v1 = ['Loop,', 'If ', 'IfEqual', 'StringReplace', 'SendInput,', 'Gosub'];
+    const trimmed = script.split('\n').map((line) => line.trimStart());
+    assert.ok(!trimmed.some((line) => v1.some((start) => line.startsWith(start))), 'no v1 command syntax');
+  });
+
+  it('waits for a page\'s own control after its title matches (NSIS sets the caption before the controls exist): the tree, and the Run AIM box', () => {
+    assert.match(script, /WaitCtl\(main, "SysTreeView32", "", 10\)/);
+    assert.match(script, /WaitCtl\(finish, "Button", "Run AIM", 10\)/);
+    assert.ok(script.indexOf('WaitCtl(main') < script.indexOf('Statics("components"'), 'before the page\'s texts are read');
+    assert.ok(script.indexOf('WaitCtl(finish') < script.indexOf('Statics("finish"'), 'before the Finish page\'s texts and boxes are read');
+  });
+
+  it('flips a line\'s box by the keyboard only, once, then reads its state again before anything else is sent: no click on the tree', () => {
+    assert.ok(!/ControlClick\(tree/.test(script), 'the tree is never clicked (the installer hit-tests a click by the real cursor)');
+    assert.match(script, /SendMessage\(0x110B, 9, item\.h, tree\)\s+Sleep\(150\)\s+PostMessage\(0x100, 0x20, 0x00390001, tree\)\s+PostMessage\(0x101, 0x20, 0xC0390001, tree\)/, 'select, then the space bar down and up');
+    assert.match(script, /WaitState\(tree, item\.h, wanted, 1000\)/, 'the state is polled for a second after the toggle');
+    assert.ok(script.indexOf('TreeState(tree, item.h) = wanted', script.indexOf('WaitState(tree, item.h, wanted, 1000)') + 10) < script.indexOf('PostMessage(0x102'), 'the state is read again before the one fallback (the character)');
+  });
+
+  it('can dump the installer\'s and AIM\'s windows on request (mode=dump), for a failure that is not the drive\'s own', () => {
+    assert.match(script, /"dump"/);
+    assert.match(script, /StrSplit\(ExeName, ","\)/);
   });
 });
 
