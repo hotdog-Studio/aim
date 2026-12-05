@@ -42,7 +42,7 @@ describe('<DesktopAppSection> in the app window (D153)', () => {
       .then((labels) => [...labels].map((label) => label.textContent))
       .should('deep.equal', ['Start when I sign in', 'Show the window at sign-in', 'Open when a card is plugged in', 'Let other devices open AIM']);
     pane().find('section#other-devices').should('exist');
-    pane().find('h2').then((headings) => [...headings].map((heading) => heading.textContent)).should('deep.equal', ['Desktop app', 'Other devices']);
+    pane().find('h2, h3').then((headings) => [...headings].map((heading) => heading.textContent)).should('deep.equal', ['Desktop app', 'Other devices']);
     // The button comes after the switch for other devices, as the tray's "Open the log folder" comes after its "Other devices…".
     pane().find('section#other-devices + div').contains('button', 'Open the log folder').should('be.visible');
   });
@@ -215,5 +215,80 @@ describe('<DesktopAppSection> in the app window (D153)', () => {
     toggle('Open when a card is plugged in').should('not.be.checked');
     cy.then(() => shell.settings.pushRaw({ ...shell.settings.now(), openOnCard: true, revision: shell.settings.now().revision + 1 }));
     toggle('Open when a card is plugged in').should('be.checked');
+  });
+
+  it("ties the greyed switch's hint and each refusal sentence to their switch with aria-describedby", () => {
+    const shell = installBridge({ settings: { startAtSignIn: false } });
+    mount();
+    toggle('Show the window at sign-in')
+      .should('be.disabled')
+      .invoke('attr', 'aria-describedby')
+      .then((ids) => cy.get(`#${CSS.escape(String(ids))}`).should('have.text', 'Available while "Start when I sign in" is on.'));
+    toggle('Start when I sign in').should('not.have.attr', 'aria-describedby');
+    cy.then(() => shell.settings.refuseWith('Windows said no.'));
+    toggle('Start when I sign in').click();
+    toggle('Start when I sign in')
+      .invoke('attr', 'aria-describedby')
+      .then((ids) => cy.get(`#${CSS.escape(String(ids))}`).should('have.text', 'Windows said no.').and('have.attr', 'role', 'alert'));
+  });
+
+  it('says "Working…" in a polite status region while a change is out, and takes it away when the shell has answered', () => {
+    installBridge();
+    let finish: () => void = () => undefined;
+    cy.window().then((win) => {
+      const bridge = (win as unknown as { aimDesktop: { setSettings: (patch: unknown) => Promise<unknown> } }).aimDesktop;
+      const real = bridge.setSettings;
+      bridge.setSettings = (patch) =>
+        new Promise((resolve) => {
+          finish = () => resolve(real(patch));
+        });
+    });
+    mount();
+    toggle('Open when a card is plugged in').click();
+    pane().find('p[role="status"]').should('have.text', 'Working…');
+    cy.then(() => finish());
+    pane().find('p[role="status"]').should('not.exist');
+    toggle('Open when a card is plugged in').should('not.be.checked');
+    cy.get('section#desktop-app').should('be.visible');
+  });
+
+  it('takes away the sentence that the settings could not be read when a document arrives', () => {
+    const shell = installBridge();
+    cy.then(() => shell.settings.failReadWith('AIM could not read its settings'));
+    mount();
+    pane().find('p[role="alert"]').should('have.text', 'AIM could not read its settings');
+    cy.then(() => {
+      shell.settings.failReadWith(undefined);
+      shell.settings.change({ openOnCard: false });
+    });
+    pane().find('p[role="alert"]').should('not.exist');
+    toggle('Open when a card is plugged in').should('be.enabled').and('not.be.checked');
+    cy.get('@getSettings').should('have.been.calledOnce');
+  });
+
+  it("puts the Other devices heading one level under the pane's, as an h3", () => {
+    installBridge();
+    mount();
+    pane().find('section#other-devices h3').should('have.text', 'Other devices');
+    pane().find('section#other-devices h2').should('not.exist');
+    cy.contains('h2', 'Desktop app').should('be.visible');
+  });
+
+  it('reads once when the window is focused and the page becomes visible together', () => {
+    installBridge();
+    mount();
+    cy.get('@getSettings').its('callCount').should('equal', 1);
+    cy.window().then((win) => {
+      win.dispatchEvent(new Event('focus'));
+      win.document.dispatchEvent(new Event('visibilitychange'));
+    });
+    cy.get('@getSettings').its('callCount').should('equal', 2);
+    // A click that is answered is a point after which a second read would have been made.
+    pane().contains('button', 'Open the log folder').click();
+    cy.get('@openLogFolder').should('have.been.calledOnce');
+    cy.get('@getSettings').its('callCount').should('equal', 2);
+    // Once the first has ended, the next wake-up reads again.
+    cy.window().then((win) => win.dispatchEvent(new Event('focus')));
+    cy.get('@getSettings').its('callCount').should('equal', 3);
   });
 });

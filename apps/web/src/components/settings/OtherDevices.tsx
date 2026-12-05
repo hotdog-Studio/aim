@@ -16,12 +16,13 @@ import { useWindow } from '../WindowContext.tsx';
  * browser sign-in user exists the switch cannot be turned on. The state is asked for when the section appears, every `POLL_MS` while the switch is on, and
  * after each change; a call that fails shows its sentence and leaves the switch as the shell last said.
  */
-export function OtherDevices({ authDisabled = false }: Readonly<{ authDisabled?: boolean }>): ReactElement | null {
+export function OtherDevices({ authDisabled = false, headingLevel = 2 }: Readonly<{ authDisabled?: boolean; headingLevel?: 2 | 3 }>): ReactElement | null {
   const desktop = useDesktop();
-  return desktop === undefined ? null : <OtherDevicesSection desktop={desktop} authDisabled={authDisabled} />;
+  return desktop === undefined ? null : <OtherDevicesSection desktop={desktop} authDisabled={authDisabled} headingLevel={headingLevel} />;
 }
 
-function OtherDevicesSection({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDisabled: boolean }>): ReactElement {
+function OtherDevicesSection({ desktop, authDisabled, headingLevel }: Readonly<{ desktop: AimDesktop; authDisabled: boolean; headingLevel: 2 | 3 }>): ReactElement {
+  const Heading = headingLevel === 3 ? 'h3' : 'h2';
   const headingId = useId();
   const sectionRef = useRef<HTMLElement>(null);
   const inWindow = useWindow();
@@ -90,9 +91,9 @@ function OtherDevicesSection({ desktop, authDisabled }: Readonly<{ desktop: AimD
   const error = changeError ?? askError;
   return (
     <section id={OTHER_DEVICES_ANCHOR} ref={sectionRef} aria-labelledby={headingId} className="space-y-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-      <h2 id={headingId} className="font-semibold">
+      <Heading id={headingId} className="font-semibold">
         {OTHER_DEVICES_HEADING}
-      </h2>
+      </Heading>
       <label className="flex items-center gap-1.5">
         <input
           type="checkbox"

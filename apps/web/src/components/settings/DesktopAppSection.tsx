@@ -26,6 +26,7 @@ type Sentences = Partial<Record<PaneSwitch | 'read' | 'folder', string>>;
 
 function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDisabled: boolean }>): ReactElement {
   const headingId = useId();
+  const rows = useId();
   const sectionRef = useRef<HTMLElement>(null);
   const [settings, setSettings] = useState<PageSettings>();
   /** The sentence of the last call that failed, by what it was for; kept until the next call for the same. */
@@ -40,22 +41,38 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
   }, []);
 
   /** What the shell says is the document now (a push, or the answer of a read or a change): shown when it is newer than the one held. */
-  const adopt = useCallback((next: PageSettings): void => {
-    if (next.revision <= held.current) return;
-    held.current = next.revision;
-    setSettings(next);
-  }, []);
+  const adopt = useCallback(
+    (next: PageSettings): void => {
+      // Any document the shell gave proves the settings can be read now, newer than the one held or not.
+      say('read', undefined);
+      if (next.revision <= held.current) return;
+      held.current = next.revision;
+      setSettings(next);
+    },
+    [say],
+  );
 
   const read = useCallback(async (): Promise<void> => {
     try {
       const next = await desktop.getSettings();
       if (!alive.current) return;
       adopt(next);
-      say('read', undefined);
     } catch (error) {
       if (alive.current) say('read', sentenceOf(error));
     }
   }, [desktop, say, adopt]);
+
+  /** The wake-up read in flight: the window's focus and the page's visibility often come together, and one read answers both. */
+  const waking = useRef(false);
+  const wake = useCallback(async (): Promise<void> => {
+    if (waking.current) return;
+    waking.current = true;
+    try {
+      await read();
+    } finally {
+      waking.current = false;
+    }
+  }, [read]);
 
   useEffect(() => {
     alive.current = true;
@@ -68,7 +85,7 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
   useEffect(() => {
     void read();
     const again = (): void => {
-      if (document.visibilityState === 'visible') void read();
+      if (document.visibilityState === 'visible') void wake();
     };
     globalThis.addEventListener('focus', again);
     document.addEventListener('visibilitychange', again);
@@ -76,7 +93,7 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
       globalThis.removeEventListener('focus', again);
       document.removeEventListener('visibilitychange', again);
     };
-  }, [read]);
+  }, [read, wake]);
 
   // A change in the tray shows at once: the shell pushes the document.
   useEffect(() => desktop.onSettingsChanged((next) => alive.current && adopt(next)), [desktop, adopt]);
@@ -123,6 +140,11 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
       <ul className="space-y-2">
         {PANE_SWITCHES.map(({ key, label }) => {
           const enabled = settings !== undefined && changing !== key && switchEnabled(key, settings);
+          const hinted = settings !== undefined && !switchEnabled(key, settings);
+          const hintId = `${rows}-${key}-hint`;
+          const errorId = `${rows}-${key}-error`;
+          // The hint and the refusal are read with the switch they are about.
+          const describedBy = [hinted ? hintId : undefined, sentences[key] === undefined ? undefined : errorId].filter(Boolean).join(' ') || undefined;
           return (
             <li key={key} className="space-y-0.5">
               <label className="flex items-center gap-1.5">
@@ -131,14 +153,23 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
                   role="switch"
                   checked={settings?.[key] === true}
                   disabled={!enabled}
+                  aria-describedby={describedBy}
                   onChange={(event) => void change(key, event.target.checked)}
                 />
                 <span className={enabled ? undefined : MUTED}>{label}</span>
               </label>
-              {settings !== undefined && !switchEnabled(key, settings) && <p className={HINT}>{NEEDS_START_AT_SIGN_IN}</p>}
-              {changing === key && <p className={HINT}>Working…</p>}
+              {hinted && (
+                <p id={hintId} className={HINT}>
+                  {NEEDS_START_AT_SIGN_IN}
+                </p>
+              )}
+              {changing === key && (
+                <p role="status" className={HINT}>
+                  Working…
+                </p>
+              )}
               {sentences[key] !== undefined && (
-                <p role="alert" className={ERROR}>
+                <p id={errorId} role="alert" className={ERROR}>
                   {sentences[key]}
                 </p>
               )}
@@ -146,7 +177,7 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
           );
         })}
       </ul>
-      <OtherDevices authDisabled={authDisabled} />
+      <OtherDevices authDisabled={authDisabled} headingLevel={3} />
       <div className="space-y-1 border-t border-zinc-200 pt-3 dark:border-zinc-800">
         <Button onClick={() => void openLogFolder()}>{OPEN_LOG_FOLDER}</Button>
         {sentences.folder !== undefined && (
