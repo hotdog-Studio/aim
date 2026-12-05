@@ -8,7 +8,7 @@
 //   before      the user has no AIM installed (no program folder, no AIM uninstall entry under HKCU, no start entry); something left by an earlier failed check is removed first, and said
 //   refusal     the installer with /allusers and /S refuses (a non-zero exit, no elevation) and installs nothing
 //   new install the installer driven page by page: the components page (nine lines with their words, a description for each, dnglab unticked), the Finish page (Run AIM kept, Start when I
-//               sign in ticked); then the files, the left-out record's bytes, the start entry, per-user (no elevation), the uninstall entry's estimated size, AIM's first start and its quit
+//               sign in ticked); the installer's own process is waited for to end (an installer that finds another running quits at once, without a page); then the files, the left-out record's bytes, the start entry, per-user (no elevation), the uninstall entry's estimated size, AIM's first start and its quit
 //   upgrade     the same installer again: dnglab starts unticked and is ticked, Start when I sign in starts ticked and is unticked with Run AIM; the files, the record, the start entry
 //   uninstall   `Uninstall AIM.exe /S`: the program folder, the uninstall entry and the start entry are gone
 //   always      (a finally) windows closed, what the check started ended, what is left of the install, the start entry and the data folder it made removed
@@ -591,7 +591,8 @@ const startMenuLinkOf = (env) => (given(env.APPDATA) === undefined ? undefined :
  * The bounds, in seconds: every wait the check makes, in one table. An install extracts about 1.1 GB in 11,000 files on two cores with a virus scanner reading each; the upgrade first runs the old
  * version's uninstaller (the same files, going). The new install has 15 minutes and the upgrade 20 (estimates: the build that first runs this check measures them); AIM's first start has 3 minutes (the
  * brief's own bound). `reads` is the allowance for the registry, file and process-list calls of one phase (each of them is bounded by its own timeout, a minute or two, and takes milliseconds when it works);
- * `tail` the last list of the processes and the elevation read after a watched run (each bounded by a minute).
+ * `tail` the last list of the processes and the elevation read after a watched run (each bounded by a minute). `installerEnd` is how long an installer's own process may outlive its window, or another installer
+ * may run before the upgrade starts, or the uninstaller's own copy may run: each is waited for at most this long, and a process of the check's still there at the bound is a problem and is ended.
  */
 export const BOUNDS = Object.freeze({
   refusal: 120,
@@ -599,6 +600,7 @@ export const BOUNDS = Object.freeze({
   controlWait: 10,
   closeWait: 90,
   driveSlack: 60,
+  installerEnd: 120,
   newInstall: 900,
   upgradeInstall: 1200,
   appear: 15,
@@ -621,12 +623,15 @@ export const driveSeconds = (installWait) => BOUNDS.pageWait + installWait + BOU
 /** The removal of what is left of an install: AIM asked to quit, its uninstaller (one bound for the run and the wait for its work) and the reads. */
 const REMOVE_SECONDS = BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.reads;
 
-/** The worst case of each phase, from the table above: every wait of it taken to its bound. The installer's windows are dumped once per drive (a problem of the steps after the first drive, then the stop or the problem after the second): two dumps, one in `newInstall` and one in `cleanup`. */
+/**
+ * The worst case of each phase, from the table above: every wait of it taken to its bound. The installer's windows are dumped once per drive (a problem of the steps after the first drive, then the stop or the problem after the second): two dumps, one in `newInstall` and one in `cleanup`.
+ * Each drive is followed by one wait for its installer's process to end (`installerEnd`).
+ */
 export const PHASE_SECONDS = Object.freeze({
   before: REMOVE_SECONDS + BOUNDS.reads,
   refusal: BOUNDS.refusal + BOUNDS.tail + BOUNDS.reads,
-  newInstall: driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads,
-  upgrade: driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads,
+  newInstall: driveSeconds(BOUNDS.newInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads,
+  upgrade: driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads,
   uninstall: BOUNDS.uninstall + BOUNDS.reads,
   cleanup: BOUNDS.close + REMOVE_SECONDS + BOUNDS.dump + BOUNDS.reads,
 });
@@ -905,15 +910,54 @@ const boxesWords = (boxes) => boxes.map((box) => `'${box.text}' ${tickedWord(box
 const wordsOf = (line) => `${line.text} [${stateWords(line.image)}]`;
 const tickedWord = (flag) => (flag ? 'ticked' : 'unticked');
 
+/** The processes of `list` that are the installer a drive started: the pid the drive script was given AND the installer's own program (a pid is reused, a path is not the same program). */
+export const driveInstallerIn = (list, pid, installer) => list.filter((process) => process.pid === pid && (process.path ?? '').toLowerCase() === installer.toLowerCase());
+
 /** Ends the installer a stopped drive started, by the pid the drive script was given and only if that process is the installer's program: nothing else is touched. */
 async function endDriveInstaller(ctx, result) {
   if (!Number.isInteger(result.pid)) return;
   try {
-    const mine = (await ctx.deps.processes.list()).filter((process) => process.pid === result.pid && (process.path ?? '').toLowerCase() === ctx.deps.installer.toLowerCase());
+    const mine = driveInstallerIn(await ctx.deps.processes.list(), result.pid, ctx.deps.installer);
     await endProcesses(ctx, 'drive', mine, 'the installer this drive started, still open');
   } catch (error) {
     ctx.say(`drive: the installer of the drive could not be ended (${error.message})`);
   }
+}
+
+/** Seconds from `from` to now (the run's clock), with one decimal. */
+const secondsSince = (deps, from) => ((deps.now() - from) / 1000).toFixed(1);
+
+/**
+ * After a drive whose installer window closed: waits, for at most `BOUNDS.installerEnd` seconds, for the installer's own process (the pid the drive wrote and the installer's path) to end, and says how long after the
+ * window closed it did (`closedAt`, the time the drive script returned). A process still there at the bound is a problem, and is ended by its exact pid and path: the next installer must not start beside it
+ * (an installer that finds another running exits at once, without a page).
+ */
+async function waitForInstallerEnd(ctx, kind, result, closedAt) {
+  const { deps } = ctx;
+  if (!Number.isInteger(result.pid)) {
+    ctx.say(`${kind}: the installer's process was not waited for: the drive wrote no pid`);
+    return;
+  }
+  let alive = [];
+  let readError;
+  const ended = await waitUntil(ctx, BOUNDS.installerEnd, 1, async () => {
+    try {
+      alive = driveInstallerIn(await deps.processes.list(), result.pid, deps.installer);
+      readError = undefined;
+    } catch (error) {
+      readError = error.message;
+      return false;
+    }
+    return alive.length === 0;
+  });
+  const after = secondsSince(deps, closedAt);
+  if (ended) {
+    ctx.say(`${kind}: the installer's process ended ${after} s after its window closed`);
+    return;
+  }
+  const still = readError === undefined ? `the installer's process (${alive[0]?.name} pid ${result.pid}) was still running` : `it could not be told whether the installer's process (pid ${result.pid}) had ended (the process list: ${readError}); it may have been still running`;
+  await recordProblem(ctx, `${kind}: the installer's process`, `${still} ${after} s after its window closed, at the bound of ${BOUNDS.installerEnd} s: it is ended by its pid and path, so that no later installer starts beside it`, false);
+  await endProcesses(ctx, 'drive', alive, 'the installer this drive started, still running at the bound');
 }
 
 /** Says what the drive script saw: its window dump, its notes, the tree's raw facts, the components page's lines and descriptions, the tick, the Finish page's boxes. */
@@ -942,7 +986,15 @@ async function driveInstaller(ctx, drive) {
   await deps.fs.remove(resultFile);
   const args = driveArgs(drive, { installer: deps.installer, resultFile, pageWait: BOUNDS.pageWait, installWait });
   const timeoutMs = driveSeconds(installWait) * 1000;
-  const { run, facts } = await watched(ctx, deps.runAhk(args, { timeoutMs }));
+  // the drive script ends right after the installer's window closes: that moment is what "after its window closed" is counted from
+  let driveEnded = deps.now();
+  const { run, facts } = await watched(
+    ctx,
+    deps.runAhk(args, { timeoutMs }).then((ran) => {
+      driveEnded = deps.now();
+      return ran;
+    }),
+  );
   const result = parseDriveResult((await deps.fs.read(resultFile))?.toString('utf8'));
   ctx.lastDrive = result;
   sayDrive(ctx, drive, result);
@@ -959,6 +1011,8 @@ async function driveInstaller(ctx, drive) {
   if (run.timedOut) throw new Fatal(`the drive script did not finish within ${timeoutMs / 60_000} minutes${scriptSaid}${said}`);
   if (stop !== undefined) throw new Fatal(stop);
   if (run.exitCode !== 0) throw new Fatal(`the drive script exited ${run.exitCode} and wrote no error; ${ahkWords(run)}`);
+  // the installer's own process ends before anything else runs: the next installer finds another one running by a mutex and quits at once, without a page
+  await waitForInstallerEnd(ctx, kind, result, driveEnded);
   if (findings.length === 0) ctx.say(`${kind}: the pages showed what they should and the installer window closed ${result.closed} s after Finish`);
   return { result, facts };
 }

@@ -821,6 +821,9 @@ const ROAMING = String.raw`C:\Users\ci-agent\AppData\Roaming`;
 const TEMP_DIR = String.raw`C:\Users\ci-agent\AppData\Local\Temp`;
 const LINK = `${ROAMING}\\Microsoft\\Windows\\Start Menu\\Programs\\AIM.lnk`;
 
+/** The installer's own process, the pid the drive's `started` line gives, as it runs on after its window closed. */
+const LINGERING = Object.freeze({ pid: 4242, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER });
+
 const lower = (p) => p.toLowerCase();
 const DIR = Symbol('a folder');
 
@@ -843,6 +846,7 @@ function makeWorld(options = {}) {
     stateData: undefined,
     stateWrites: 0,
     calls: [],
+    driveStarts: [],
     deleted: [],
     options,
   };
@@ -860,6 +864,10 @@ function makeWorld(options = {}) {
   const sizeOf = (p) => [...world.files.values()].filter((entry) => lower(entry.path).startsWith(`${lower(p)}\\`) && entry.data !== DIR).reduce((sum, entry) => sum + entry.data.length, 0);
   Object.assign(world, { put, childrenOf, removeTree, sizeOf });
   world.at = (ms, action) => world.pending.push({ at: world.clock + ms, action });
+  world.end = (pid) => {
+    world.processes = world.processes.filter((p) => p.pid !== pid);
+    if (world.stray?.pid === pid) world.stray = undefined;
+  };
   world.sleep = async (ms) => {
     world.clock += ms;
     for (const item of world.pending.filter((p) => p.at <= world.clock)) {
@@ -931,6 +939,12 @@ function makeWorld(options = {}) {
     if (upgrade) world.removeTree(PROGRAM);
     installFiles(after, boxAfter.signin);
     options.afterInstall?.(world, upgrade ? 'upgrade' : 'new');
+    // the installer's process outliving its window (options.lingers: the milliseconds, per kind of drive; Infinity: for ever)
+    const lingers = options.lingers?.(upgrade ? 'upgrade' : 'new');
+    if (lingers !== undefined) {
+      world.processes.push(LINGERING);
+      if (lingers < Infinity) world.at(lingers, () => world.end(LINGERING.pid));
+    }
     if (boxAfter.run) {
       const aim = [{ pid: 500, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` }, { pid: 501, name: 'node.exe', path: `${PROGRAM}\\resources\\aim\\node.exe` }];
       if (options.aimAppearsAfterMs === undefined) world.processes.push(...aim);
@@ -996,8 +1010,7 @@ function makeWorld(options = {}) {
       ],
       end: async (pid) => {
         world.calls.push(`end ${pid}`);
-        world.processes = world.processes.filter((p) => p.pid !== pid);
-        if (world.stray?.pid === pid) world.stray = undefined;
+        world.end(pid);
       },
       elevationOf: async () => world.elevated,
     },
@@ -1008,6 +1021,7 @@ function makeWorld(options = {}) {
         world.installerRunning = false;
         return { exitCode: null, timedOut: true, output: options.timedOutOutput };
       }
+      world.driveStarts.push({ kind: installed() ? 'upgrade' : 'new', at: world.clock, lingering: world.processes.some((p) => p.pid === LINGERING.pid) });
       world.installerRunning = true;
       await world.sleep(1000);
       world.installerRunning = false;
@@ -2112,7 +2126,55 @@ describe('the windows are dumped once per drive', () => {
   });
 
   it('counts both dumps in the worst case', () => {
-    assert.equal(PHASE_SECONDS.newInstall, driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads);
+    assert.equal(PHASE_SECONDS.newInstall, driveSeconds(BOUNDS.newInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads);
     assert.ok(PHASE_SECONDS.cleanup >= BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump);
+  });
+});
+
+// ── the installer's own process ends before anything else runs ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe("the installer's own process, after its window closed", () => {
+  it('is waited for after each drive: the check says how long after the window closed it ended, and the next installer starts only after', async () => {
+    const { world, deps } = makeWorld({ lingers: (kind) => (kind === 'new' ? 4000 : 2000) });
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    const text = joined(world);
+    assert.match(text, /install check: new install: the installer's process ended 4\.0 s after its window closed/);
+    assert.match(text, /install check: upgrade: the installer's process ended 2\.0 s after its window closed/);
+    const upgrade = world.driveStarts.find((start) => start.kind === 'upgrade');
+    const first = world.driveStarts.find((start) => start.kind === 'new');
+    assert.equal(upgrade.lingering, false, 'the upgrade started with no installer of the check running');
+    assert.ok(upgrade.at - first.at >= 1000 + 4000, 'the upgrade started no sooner than the first installer ended');
+    assert.ok(text.indexOf("new install: the installer's process ended") < text.indexOf('new install: the record holds'), 'before anything else of the install is looked at');
+  });
+
+  it('says it too when the process was already gone at the first look (the watch\'s last sample comes first, so the fake clock shows a second), and goes on', async () => {
+    const { world, deps } = makeWorld();
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.match(joined(world), /new install: the installer's process ended [01]\.0 s after its window closed/);
+    assert.match(joined(world), /upgrade: the installer's process ended [01]\.0 s after its window closed/);
+  });
+
+  it('is a recorded problem when it never ends: it is ended by its exact pid and path at the bound, the line says so, and no second installer starts beside it', async () => {
+    const { world, deps } = makeWorld({ lingers: (kind) => (kind === 'new' ? Infinity : undefined) });
+    world.processes.push({ pid: 4243, name: 'AIM-1.19.18-win-x64-setup.exe', path: String.raw`C:\Other\AIM-1.19.18-win-x64-setup.exe` });
+    assert.equal(await runInstallCheck(deps), 1);
+    const text = joined(world);
+    assert.match(text, /PROBLEM at step 'new install: the installer's process': the installer's process \(AIM-1\.19\.18-win-x64-setup\.exe pid 4242\) was still running 12[01]\.\d s after its window closed, at the bound of 120 s: it is ended by its pid and path/);
+    assert.ok(text.includes('drive: ended AIM-1.19.18-win-x64-setup.exe pid 4242 (the installer this drive started, still running at the bound)'), text);
+    assert.ok(world.calls.includes('end 4242') && !world.calls.includes('end 4243'), 'by exact pid and path: another program with the installer\'s name is not touched');
+    assert.match(lastLine(world), /FAILED at step 'new install: the installer's process': .*still running/);
+    const upgrade = world.driveStarts.find((start) => start.kind === 'upgrade');
+    assert.equal(upgrade.lingering, false);
+    assert.ok(upgrade.at >= world.driveStarts[0].at + 1000 + BOUNDS.installerEnd * 1000, 'the upgrade waited for the bound');
+  });
+
+  it('keeps the bound arithmetic: each drive has one wait of installerEnd in its phase, and a run in which every installer lingers to the bound ends inside the check\'s worst case', async () => {
+    assert.equal(BOUNDS.installerEnd, 120);
+    assert.equal(PHASE_SECONDS.newInstall, driveSeconds(BOUNDS.newInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads);
+    assert.equal(PHASE_SECONDS.upgrade, driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads);
+    const { world, deps } = makeWorld({ lingers: () => Infinity });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.ok(world.clock <= WORST_CASE_SECONDS * 1000, `${world.clock / 1000} s is within the worst case of ${WORST_CASE_SECONDS} s`);
+    assert.equal([...joined(world).matchAll(/PROBLEM at step '(?:new install|upgrade): the installer's process'/g)].length, 2, 'both installers were ended at the bound');
   });
 });
