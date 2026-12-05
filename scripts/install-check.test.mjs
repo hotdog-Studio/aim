@@ -318,7 +318,7 @@ describe('what the check removes of AIM\'s data folder', () => {
   });
 });
 
-const REQUIRED = ['AIM 1.19.18 (with Electron 45.3.4)', 'Node.js 24.22.3', 'ExifTool 13.59.3', 'Microsoft Visual C++ Runtime 2015-2022'];
+const REQUIRED = ['AIM', 'Node.js', 'ExifTool', 'Visual C++ Runtime'];
 const OPTIONAL = [
   { id: 'ffmpeg', label: 'ffmpeg' },
   { id: 'rclone', label: 'rclone' },
@@ -348,7 +348,7 @@ describe('the components page\'s lines', () => {
 
   it('name a required line that can be unticked and an optional line in the wrong state, in words and with the image number', () => {
     const open = treeOf().map((line) => (line.index === 1 ? { ...line, image: 2 } : line));
-    assert.match(treeProblems(open, EXPECTED, []).join('\n'), /'Node\.js 24\.22\.3' is ticked, not ticked and greyed \(state image 2\)/);
+    assert.match(treeProblems(open, EXPECTED, []).join('\n'), /'Node\.js' is ticked, not ticked and greyed \(state image 2\)/);
     assert.match(treeProblems(treeOf(['dnglab']), EXPECTED, []).join('\n'), /'dnglab' is unticked, should be ticked \(state image 1\)/);
     assert.match(treeProblems(treeOf(), EXPECTED, ['dnglab']).join('\n'), /'dnglab' is ticked, should be unticked \(state image 2\)/);
   });
@@ -469,7 +469,7 @@ describe('the drive script\'s result', () => {
     assert.deepEqual(result.pages, [{ name: 'components', title: 'AIM Setup: Installation Options' }, { name: 'finish', title: 'AIM Setup: Completed' }]);
     assert.deepEqual(result.statics, { components: [COMPONENTS_HEADING], finish: [FINISH_HEADING] });
     assert.equal(result.tree.before.length, 9);
-    assert.deepEqual(result.tree.before[3], { index: 3, image: 5, text: 'Microsoft Visual C++ Runtime 2015-2022' });
+    assert.deepEqual(result.tree.before[3], { index: 3, image: 5, text: 'Visual C++ Runtime' });
     assert.deepEqual(result.tree.after[7], { index: 7, image: 1, text: 'dnglab' });
     assert.deepEqual(result.descriptions[0], { index: 0, needed: 40, boxHeight: 80, boxWidth: 220, font: 'control', text: `about ${REQUIRED[0]}` });
     assert.deepEqual(result.boxes.before, [{ text: 'Run AIM', checked: true }, { text: 'Start when I sign in', checked: false }]);
@@ -1232,8 +1232,7 @@ describe('the words of the components page, from the build\'s own facts', () => 
       await writeFile(path.join(serverDir, 'worker', 'node_modules', 'exiftool-vendored.exe', 'package.json'), JSON.stringify({ name: 'exiftool-vendored.exe', version: '13.59.3' }));
       const page = pageWordsOf({ version: '1.19.18', serverDir });
       assert.equal(page.required.length, 4);
-      assert.match(page.required[0], /^AIM 1\.19\.18 \(with Electron /);
-      assert.equal(page.required[2], 'ExifTool 13.59.3');
+      assert.deepEqual(page.required, ['AIM', 'Node.js', 'ExifTool', 'Visual C++ Runtime']);
       assert.deepEqual(page.optional.map((tool) => tool.id), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin']);
       assert.deepEqual(page.optional.map((tool) => tool.label), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'Hugin']);
     } finally {
