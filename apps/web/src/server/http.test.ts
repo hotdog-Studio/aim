@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z, ZodError } from 'zod';
 import { HttpError } from '@aim/core/events';
-import { WorkerDownError } from './errors.ts';
+import { DatabaseNotReadyError, WorkerDownError } from './errors.ts';
 import { MAX_BODY_BYTES, clientIp, handle, json, readJson } from './http.ts';
 
 const noParams = { params: Promise.resolve({}) };
@@ -111,6 +111,14 @@ describe('handle', () => {
     const res = await failWith(new WorkerDownError('connect ECONNREFUSED 127.0.0.1:8001'));
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: 'Import service restarting' });
+  });
+
+  it('maps DatabaseNotReadyError to 503 and logs nothing', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await failWith(new DatabaseNotReadyError('C:\AIM\config'));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'AIM is starting' });
+    expect(logged).not.toHaveBeenCalled();
   });
 
   it('logs anything else and answers 500 without leaking the message', async () => {

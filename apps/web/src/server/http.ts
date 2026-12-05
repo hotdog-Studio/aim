@@ -2,7 +2,7 @@ import { ZodError } from 'zod';
 import type { z } from 'zod';
 import { HttpError } from '@aim/core/events';
 import { sessionOf } from './auth.ts';
-import { WorkerDownError } from './errors.ts';
+import { DatabaseNotReadyError, WorkerDownError } from './errors.ts';
 
 export type RouteHandler = (
   req: Request,
@@ -30,6 +30,10 @@ function errorResponse(err: unknown): Response {
   }
   if (err instanceof WorkerDownError) {
     return json({ error: 'Import service restarting' }, { status: 503 });
+  }
+  // The first start of a fresh install: the worker has not made the database's folder yet. Nothing is logged: it is not a fault.
+  if (err instanceof DatabaseNotReadyError) {
+    return json({ error: 'AIM is starting' }, { status: 503 });
   }
   console.error(err);
   return json({ error: 'Internal error' }, { status: 500 });
