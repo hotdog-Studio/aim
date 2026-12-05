@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +21,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   resetDbForTests();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await rm(configDir, { recursive: true, force: true });
 });
@@ -81,6 +83,44 @@ describe('GET /api/health', () => {
     vi.stubEnv('NEXT_PUBLIC_APP_VERSION', '');
     migrateAsWorker();
     expect(await (await health()).json()).toMatchObject({ status: 'ok', version: 'dev' });
+  });
+});
+
+describe('GET /api/health before the worker has made the config folder', () => {
+  let missing: string;
+
+  beforeEach(() => {
+    // The first start of a fresh per-user install: the worker owns the folder and has not made it yet.
+    missing = path.join(configDir, 'not-yet', 'config');
+    vi.stubEnv('AIM_CONFIG_DIR', missing);
+  });
+
+  it('is 503 starting, logs nothing, and leaves the folder alone', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await health();
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ status: 'starting' });
+    expect(logged).not.toHaveBeenCalled();
+    expect(existsSync(path.dirname(missing))).toBe(false);
+    expect(existsSync(missing)).toBe(false);
+  });
+
+  it('asks again each time: once the folder is there it answers as before', async () => {
+    expect((await health()).status).toBe(503);
+    await mkdir(missing, { recursive: true });
+    expect(await (await health()).json()).toMatchObject({ status: 'migrating', schema: 0 });
+    migrateAsWorker(path.join(missing, 'aim.db'));
+    expect((await health()).status).toBe(200);
+  });
+
+  it('still logs a database that is there but cannot be opened, and answers 500', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await mkdir(path.join(missing, 'aim.db'), { recursive: true }); // a folder where the file should be
+    const res = await health();
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: 'Internal error' });
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged.mock.calls[0]![0]).toBeInstanceOf(Error);
   });
 });
 
