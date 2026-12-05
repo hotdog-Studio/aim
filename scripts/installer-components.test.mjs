@@ -11,6 +11,8 @@ import { ELECTRON_VERSION } from '../apps/desktop/packager-pins.mjs';
 import {
   COMPONENTS_FILE,
   INCLUDE_NAME,
+  MAX_DESCRIPTION_CHARS,
+  MAX_LABEL_CHARS,
   OPTIONAL_NAMES,
   TOOL_WORDS,
   exiftoolVersionOf,
@@ -56,15 +58,30 @@ describe('the components the installer lists', () => {
     );
     assert.deepEqual(
       list.required.map((c) => c.label),
-      ['AIM 1.19.18 (with Electron 45.3.4)', 'Node.js 24.22.3', 'ExifTool 13.59.3', 'Microsoft Visual C++ Runtime 2015-2022'],
+      ['AIM', 'Node.js', 'ExifTool', 'Visual C++ Runtime'],
     );
+  });
+
+  it('gives every line a short label (the tree is 98 dialog units wide and clips what does not fit) and a description that fits the description box with all four facts', () => {
+    for (const component of [...list.required, ...list.optional]) {
+      assert.ok(component.label.length <= MAX_LABEL_CHARS, `${component.id}: label of ${component.label.length} characters`);
+      assert.ok(component.description.length <= MAX_DESCRIPTION_CHARS, `${component.id}: description of ${component.description.length} characters`);
+    }
+    assert.equal(MAX_DESCRIPTION_CHARS, 190);
+    assert.equal(MAX_LABEL_CHARS, 24);
+  });
+
+  it('refuses a description over the box\'s cap, as the build would meet it, naming the line', () => {
+    const m = clone();
+    toolsOf(m, KEY).restic.builtBy = { ...toolsOf(m, KEY).restic.builtBy, name: 'the restic project and a name so long that the description box could not hold it with the version, the use, the licence and the builder' };
+    assert.throws(() => installerComponents({ ...inputs, manifest: m }), /the description of 'restic' is \d+ characters, over the box's 190/);
   });
 
   it('takes each optional one\'s version, licence and builder from the manifest', () => {
     for (const [name, tool] of shipped) {
       const component = list.optional.find((c) => c.id === name);
       assert.ok(component.description.startsWith(`${component.label} ${tool.version}`), `${name}: the description says the version`);
-      assert.ok(component.description.includes(`Licence: ${tool.licence}.`), `${name}: the licence`);
+      assert.ok(component.description.includes(`${tool.licence} licence.`), `${name}: the licence`);
       assert.ok(component.description.includes(`Built by ${tool.builtBy.name}`), `${name}: who built it`);
       assert.equal(component.description.includes('(a third party)'), tool.builtBy.thirdParty, `${name}: a third-party build says so`);
     }
@@ -77,25 +94,27 @@ describe('the components the installer lists', () => {
     assert.match(without.rclone, /rclone exporter and the rclone source \(and restic repositories reached through rclone\)/);
     assert.match(without.restic, /restic exporter/);
     assert.match(without.dnglab, /DNG transform/);
-    for (const component of list.optional) assert.match(component.description, /Without it:/, component.id);
+    for (const component of list.optional) assert.match(component.description, /without it (?:these|they) stop working/, component.id);
   });
 
-  it('names the provided programs of the ones that bring several (ffmpeg with ffprobe, Hugin\'s nine)', () => {
-    assert.match(list.optional.find((c) => c.id === 'ffmpeg').description, /ffmpeg, ffprobe/);
-    assert.match(list.optional.find((c) => c.id === 'hugin').description, /align_image_stack, enfuse, enblend, pto_gen, cpfind, cpclean, autooptimiser, pano_modify, hugin_executor/);
+  it('names the second program of the one that brings two (ffmpeg with ffprobe) and does not list Hugin\'s nine, which the box cannot hold', () => {
+    assert.match(list.optional.find((c) => c.id === 'ffmpeg').description, /^ffmpeg 9\.0\.2 with ffprobe\./);
+    assert.doesNotMatch(list.optional.find((c) => c.id === 'hugin').description, /align_image_stack/);
   });
 
-  it('gives the required ones the facts of the manifest and the notices: Node\'s version and licence, Electron\'s version, the runtime\'s licence page', () => {
+  it('gives the required ones the facts of the manifest and the notices: versions, licence, builder, and that they are always installed', () => {
     const [aim, node, exiftool, runtime] = list.required;
-    assert.match(aim.description, /Electron 45\.3\.4/);
-    assert.match(aim.description, /Licence: MIT/);
-    assert.match(node.description, /Licence: MIT\./);
+    assert.match(aim.description, /^AIM 1\.19\.18 with Electron 45\.3\.4/);
+    assert.match(aim.description, /MIT licence/);
+    assert.match(aim.description, /Built by Thomas Southcott and the Electron project/);
+    assert.match(node.description, /^Node\.js 24\.22\.3/);
+    assert.match(node.description, /MIT licence\./);
     assert.match(node.description, /Built by the Node\.js project/);
-    assert.match(exiftool.description, /exiftool-vendored\.exe 13\.59\.3/);
-    assert.match(exiftool.description, /cannot be left out/);
-    assert.ok(runtime.description.includes(toolsOf(manifest, KEY).hugin.runtime.licenceUrl));
-    assert.ok(runtime.description.includes(`Hugin ${toolsOf(manifest, KEY).hugin.version}`));
-    for (const component of list.required) assert.match(component.description, /cannot be left out/, component.id);
+    assert.match(exiftool.description, /^ExifTool 13\.59\.3 \(exiftool-vendored\.exe\)/);
+    assert.match(exiftool.description, /Built by Phil Harvey/);
+    assert.match(runtime.description, new RegExp(`^Microsoft Visual C\\+\\+ Runtime 2015-2022 \\(Hugin ${toolsOf(manifest, KEY).hugin.version.replaceAll('.', '\\.')}'s copy\\)`));
+    assert.match(runtime.description, /Microsoft's licence\. Built by Microsoft/);
+    for (const component of list.required) assert.match(component.description, /Always installed\.$/, component.id);
   });
 
   it('refuses a manifest tool it has no words for, instead of showing it with no explanation', () => {
@@ -171,7 +190,7 @@ describe('the NSIS text', () => {
 
   it('writes the record in the form w8left reads: the comment line, then one line per left-out tool in the manifest\'s order, each ended CRLF, in the platform\'s tools folder', () => {
     const block = /^!macro aimWriteLeftOut\n([\s\S]*?)^!macroend$/m.exec(text)?.[1] ?? '';
-    assert.ok(block.includes(`FileWrite $0 "# Written by AIM's installer: the tools left out at install, one per line.$\\r$\\n"`));
+    assert.ok(block.includes(String.raw`FileWrite $0 "# Written by AIM's installer: the tools left out at install, one per line.$\r$\n"`));
     const keys = [...block.matchAll(/StrCpy \$R9 "\$R9([a-z]+)\$\\r\$\\n"/g)].map((m) => m[1]);
     assert.deepEqual(keys, list.optional.map((c) => c.id));
     for (const component of list.optional) {
@@ -179,7 +198,36 @@ describe('the NSIS text', () => {
     }
     assert.ok(block.includes(String.raw`FileOpen $0 "$INSTDIR\${AIM_RECORD_PATH}" w`));
     assert.match(text, /^!define AIM_RECORD_PATH "resources\\aim\\tools\\win32-x64\\left-out-at-install\.txt"$/m);
-    assert.equal(/FileWrite \$0 "(?!#)[^"]*\r?\n/.test(block), false);
+  });
+
+  it('opens and writes the record before it removes any folder, checks that it did, and on a failure removes nothing, says so (a message that a silent run answers) and takes the record away', () => {
+    const lines = (/^!macro aimWriteLeftOut\n([\s\S]*?)^!macroend$/m.exec(text)?.[1] ?? '').split('\n').map((l) => l.trim());
+    const at = (needle) => lines.findIndex((l) => l.startsWith(needle));
+    const open = at('FileOpen $0');
+    const close = at('FileClose $0');
+    const failed = lines.indexOf('${if} ${Errors}');
+    const otherwise = lines.indexOf('${else}');
+    assert.ok(open > 0 && open === at('ClearErrors') + 1, 'the error flag is cleared just before the record is opened');
+    assert.ok(open < close && close < failed && failed < otherwise, 'opened, written and closed, then checked');
+    assert.ok(lines.slice(0, otherwise).every((l) => !l.startsWith('RMDir')), 'no folder is removed before the record is safely written, nor when it was not');
+    assert.deepEqual(lines.slice(failed + 1, otherwise).map((l) => l.split(' ')[0]), ['Delete', 'DetailPrint', 'MessageBox']);
+    assert.match(lines.slice(failed + 1, otherwise).join('\n'), /MessageBox MB_OK\|MB_ICONEXCLAMATION ".*kept installed.*" \/SD IDOK/);
+    assert.equal(lines.slice(otherwise).filter((l) => l.startsWith('RMDir /r')).length, list.optional.length, 'every folder removal is in the branch where the record was written');
+  });
+
+  it('corrects the Apps list\'s EstimatedSize after the removal, when sizes are known: the same value of the packager\'s uninstall key, less what was removed, and never below nothing', () => {
+    assert.equal(/EstimatedSize/.test(/^!macro aimWriteLeftOut\n([\s\S]*?)^!macroend$/m.exec(text)?.[1] ?? ''), false, 'no sizes given, nothing to correct');
+    const sized = renderComponentsInclude(installerComponents({ ...inputs, sizes: { ffmpeg: 100, rclone: 20, restic: 3, dnglab: 4, hugin: 500 } }));
+    const lines = (/^!macro aimWriteLeftOut\n([\s\S]*?)^!macroend$/m.exec(sized)?.[1] ?? '').split('\n').map((l) => l.trim());
+    for (const [name, kb] of [['ffmpeg', 100], ['hugin', 500]]) {
+      assert.ok(lines.includes(`StrCpy $R9 "$R9${name}$\\r$\\n"`) && lines.includes(`IntOp $R8 $R8 + ${kb}`), name);
+    }
+    const read = lines.indexOf('ReadRegDWORD $0 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" EstimatedSize');
+    assert.ok(read > lines.indexOf('${else}'), 'after the removals');
+    assert.ok(lines.indexOf('ClearErrors', lines.indexOf('${else}')) < read);
+    assert.ok(lines.includes('IntOp $0 $0 - $R8'));
+    assert.ok(lines.includes('WriteRegDWORD SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" EstimatedSize $0'));
+    assert.ok(lines.includes('${if} $0 > 0'));
   });
 
   it('sizes the sections from the folders when sizes are given, and leaves the packager\'s section the rest', () => {
@@ -270,7 +318,7 @@ describe('the file the build writes', () => {
       assert.equal(written, file);
       const body = readFileSync(file, 'utf8');
       assert.equal(body.includes('\r'), false);
-      assert.ok(body.includes('Section "ExifTool 13.59.3" AIM_SEC_EXIFTOOL'));
+      assert.ok(body.includes('Section "ExifTool" AIM_SEC_EXIFTOOL'));
       assert.ok(body.includes('SectionSetSize ${AIM_SEC_FFMPEG} 2'));
       writeComponentsInclude({ file, manifest, serverDir: server, aimVersion: '1.19.18', electronVersion: ELECTRON_VERSION });
       assert.equal(readFileSync(file, 'utf8'), body);

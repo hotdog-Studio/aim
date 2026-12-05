@@ -23,37 +23,27 @@ export const COMPONENTS_FILE = path.join(ROOT, 'apps', 'desktop', 'build', INCLU
 const WINDOWS_KEY = platformKey('win32', 'x64');
 
 /**
- * What the page says about each optional tool that the manifest cannot say: its name as a person writes it, what AIM uses it for, and what stops working without it. The version, the
- * licence and who built it come from the manifest. A shipped tool with no entry here makes the build stop (`installerComponents`): a tool must never appear on the page without its
- * explanation, nor an explanation stay for a tool that is gone (a test compares the keys).
+ * What the page says about each optional tool that the manifest cannot say: its name as a person writes it, and what AIM uses it for (which is also what stops working without it). The
+ * version, the licence and who built it come from the manifest. A shipped tool with no entry here makes the build stop (`installerComponents`): a tool must never appear on the page
+ * without its explanation, nor an explanation stay for a tool that is gone (a test compares the keys).
  */
 export const TOOL_WORDS = {
-  ffmpeg: {
-    name: 'ffmpeg',
-    usedFor: 'AIM uses it to make thumbnails of videos and to run the video and timelapse transforms.',
-    without: 'video thumbnails and the video and timelapse transforms stop working.',
-  },
-  rclone: {
-    name: 'rclone',
-    usedFor: 'AIM uses it to copy to cloud and network storage (the rclone exporter) and to read from it (the rclone source).',
-    without: 'the rclone exporter and the rclone source (and restic repositories reached through rclone) stop working.',
-  },
-  restic: {
-    name: 'restic',
-    usedFor: 'AIM uses it to back imports up into a restic repository (the restic exporter).',
-    without: 'the restic exporter stops working.',
-  },
-  dnglab: {
-    name: 'dnglab',
-    usedFor: 'AIM uses it to convert raw files to DNG (the DNG transform).',
-    without: 'the DNG transform stops working.',
-  },
-  hugin: {
-    name: 'Hugin',
-    usedFor: 'AIM uses its programs to merge bracketed shots into HDR, stack focus and stitch panoramas.',
-    without: 'the HDR, focus-stack and panorama transforms stop working.',
-  },
+  ffmpeg: { name: 'ffmpeg', feature: 'video thumbnails and the video and timelapse transforms' },
+  rclone: { name: 'rclone', feature: 'the rclone exporter and the rclone source (and restic repositories reached through rclone)' },
+  restic: { name: 'restic', feature: 'the restic exporter' },
+  dnglab: { name: 'dnglab', feature: 'the DNG transform' },
+  hugin: { name: 'Hugin', feature: 'the HDR, focus-stack and panorama transforms' },
 };
+
+/**
+ * What the page's boxes can hold, from the dialog the page is made of (the Modern UI's default, Contrib\UIs\modern.exe of the packager's NSIS, read from its dialog resource 104, components page).
+ * The description is a static text of 78 x 84 dialog units in MS Shell Dlg 8 pt: 117 x 136 pixels at 96 dpi (a unit is 1.5 x 1.625 pixels), which is ten lines of 13 pixels and, in Microsoft
+ * Sans Serif, about 20 characters a line; it does not scroll, so what does not fit is cut off. Measured with GDI (word-wrapped, 110 pixels wide to leave a margin): every description made here
+ * is at most ten lines, and the cap is the length that holds (the longest one made today is under it). The tree is 98 units (147 pixels) wide, check box and indent included, and has no
+ * horizontal scroll: a label is cut where it no longer fits, so a label is short and the version and the rest are in the description.
+ */
+export const MAX_DESCRIPTION_CHARS = 190;
+export const MAX_LABEL_CHARS = 24;
 
 /** The first line of the record the installer writes beside the tools (`left-out-at-install.txt`); every other line names one tool left out, by its manifest key. */
 export const RECORD_COMMENT = "# Written by AIM's installer: the tools left out at install, one per line.";
@@ -65,7 +55,7 @@ export const RECORD_COMMENT = "# Written by AIM's installer: the tools left out 
 export const OPTIONAL_NAMES = Object.freeze(Object.fromEntries(Object.entries(TOOL_WORDS).map(([id, words]) => [id, words.name])));
 
 /** What a required line ends with: the person is told why there is no box to untick. */
-const REQUIRED_NOTE = 'It cannot be left out.';
+const REQUIRED_NOTE = 'Always installed.';
 
 const text = (value, what) => {
   if (typeof value !== 'string' || value.trim() === '') throw new Error(`the installer's list needs ${what}`);
@@ -101,37 +91,41 @@ export function installerComponents({ manifest, key = WINDOWS_KEY, aimVersion, e
   const required = [
     {
       id: 'aim',
-      label: `AIM ${aimVersion} (with Electron ${electronVersion})`,
-      description: `AIM's window, its tray icon and its server, with Electron ${electronVersion} (Chromium inside) and AIM's own helper. Licence: MIT; Electron is MIT too, and Chromium and its dependencies carry others. Built by ${publisher} (AIM) and the Electron project (Electron). ${REQUIRED_NOTE}`,
+      label: 'AIM',
+      description: `AIM ${aimVersion} with Electron ${electronVersion} (Chromium inside). MIT licence; Chromium's parts carry others. Built by ${publisher} and the Electron project. ${REQUIRED_NOTE}`,
     },
     {
       id: 'node',
-      label: `Node.js ${node.version}`,
-      description: `AIM's own copy of Node.js, the program that runs AIM's server; nothing else on this PC uses it. Licence: ${node.licence}. ${builtBy(node.builtBy)} ${REQUIRED_NOTE}`,
+      label: 'Node.js',
+      description: `Node.js ${node.version}, the program that runs AIM's server. ${node.licence} licence. ${builtBy(node.builtBy)} ${REQUIRED_NOTE}`,
     },
     {
       id: 'exiftool',
-      label: `ExifTool ${exiftoolVersion}`,
-      description: `Reads and writes the dates, camera and place of your photos and videos. It is inside AIM, from the exiftool-vendored.exe ${exiftoolVersion} package. Licence: the same terms as Perl (Artistic License or GPL). Built by Phil Harvey (ExifTool), packaged for Windows by Oliver Betz. ${REQUIRED_NOTE}`,
+      label: 'ExifTool',
+      description: `ExifTool ${exiftoolVersion} (exiftool-vendored.exe) reads and writes photo and video metadata. Artistic or GPL licence (as Perl). Built by Phil Harvey and Oliver Betz. ${REQUIRED_NOTE}`,
     },
     {
       id: 'vcruntime',
-      label: runtime.name,
-      description: `Microsoft's runtime libraries (${runtime.files.join(', ')} and their kin), the ones in Hugin ${tools.hugin.version}'s installer. AIM's web password module, Hugin and dnglab need them, and they are kept beside the programs that do. Licence: Microsoft's, at ${runtime.licenceUrl}. Built by Microsoft. ${REQUIRED_NOTE}`,
+      label: 'Visual C++ Runtime',
+      description: `${runtime.name} (Hugin ${tools.hugin.version}'s copy), needed by the web's password module, Hugin and dnglab. Microsoft's licence. Built by Microsoft. ${REQUIRED_NOTE}`,
     },
   ];
 
   const optional = shipped.map(([id, tool]) => {
     const words = TOOL_WORDS[id];
-    if (words === undefined) throw new Error(`the installer's list has no words for the tool '${id}': add it to TOOL_WORDS in scripts/installer-components.mjs (what AIM uses it for, and what stops working without it)`);
-    const provides = tool.provides.length > 1 ? ` (${tool.provides.join(', ')})` : '';
+    if (words === undefined) throw new Error(`the installer's list has no words for the tool '${id}': add it to TOOL_WORDS in scripts/installer-components.mjs (what AIM uses it for, which is what stops working without it)`);
+    const second = tool.provides.length === 2 ? ` with ${tool.provides[1]}` : '';
     return {
       id,
       label: words.name,
-      description: `${words.name} ${tool.version}${provides}. ${words.usedFor} Without it: ${words.without} Licence: ${tool.licence}. ${builtBy(tool.builtBy)}`,
+      description: `${words.name} ${tool.version}${second}. Used for ${words.feature}; without it these stop working. ${tool.licence} licence. ${builtBy(tool.builtBy)}`,
       ...(sizes[id] === undefined ? {} : { sizeKb: sizes[id] }),
     };
   });
+  for (const component of [...required, ...optional]) {
+    if (component.label.length > MAX_LABEL_CHARS) throw new Error(`the label of '${component.id}' is ${component.label.length} characters, over the tree's ${MAX_LABEL_CHARS}`);
+    if (component.description.length > MAX_DESCRIPTION_CHARS) throw new Error(`the description of '${component.id}' is ${component.description.length} characters, over the box's ${MAX_DESCRIPTION_CHARS}: shorten the wording (the page cannot scroll and would cut the licence and the builder)`);
+  }
   return { key, required, optional };
 }
 
@@ -164,38 +158,83 @@ export function renderComponentsInclude({ key, required, optional }) {
   lines.push('  !insertmacro MUI_FUNCTION_DESCRIPTION_END', '!macroend', '');
 
   // $1 holds one line of the record, without its line end; a tool named there starts unticked.
-  lines.push('!macro aimUnselectLeftOut');
-  for (const component of optional) {
-    const name = sectionName(component.id);
-    lines.push(`  \${if} $1 == "${component.id}"`, `    SectionGetFlags \${${name}} $2`, '    IntOp $2 $2 & 0xFFFFFFFE', `    SectionSetFlags \${${name}} $2`, '  ${endif}');
-  }
-  lines.push('!macroend', '');
+  const unselect = optional.flatMap((component) => [
+    `  \${if} $1 == "${component.id}"`,
+    `    SectionGetFlags \${${sectionName(component.id)}} $2`,
+    '    IntOp $2 $2 & 0xFFFFFFFE',
+    `    SectionSetFlags \${${sectionName(component.id)}} $2`,
+    '  ${endif}',
+  ]);
+  lines.push('!macro aimUnselectLeftOut', ...unselect, '!macroend', '');
 
-  // Inside the install section, after the files: the folder of each unticked tool goes, and the record is written (its first line, then one per tool left out, every line ended CRLF).
-  lines.push('!macro aimWriteLeftOut', '  StrCpy $R9 ""');
-  for (const component of optional) {
-    lines.push(`  SectionGetFlags \${${sectionName(component.id)}} $0`, '  IntOp $0 $0 & 1', '  ${if} $0 == 0', `    RMDir /r "${toolFolder(key, component.id)}"`, `    StrCpy $R9 "$R9${component.id}${NSIS_CRLF}"`, '  ${endif}');
-  }
+  // Inside the install section, after the files. First the record: the unticked tools are listed (one per line after the comment line, every line ended CRLF) and the file is opened,
+  // written and closed. Only when that worked is the folder of each unticked tool removed (a tool is never removed without its record), and the Apps list's EstimatedSize, which the
+  // packager measured before any folder went, loses what was removed. When the record cannot be written nothing is removed: the person is told (a silent run answers the message by itself).
+  const list = optional.flatMap((component) => [
+    `  SectionGetFlags \${${sectionName(component.id)}} $0`,
+    '  IntOp $0 $0 & 1',
+    '  ${if} $0 == 0',
+    `    StrCpy $R9 "$R9${component.id}${NSIS_CRLF}"`,
+    ...(component.sizeKb === undefined ? [] : [`    IntOp $R8 $R8 + ${component.sizeKb}`]),
+    '  ${endif}',
+  ]);
+  const remove = optional.flatMap((component) => [
+    `    SectionGetFlags \${${sectionName(component.id)}} $0`,
+    '    IntOp $0 $0 & 1',
+    '    ${if} $0 == 0',
+    `      RMDir /r "${toolFolder(key, component.id)}"`,
+    '    ${endif}',
+  ]);
+  const estimate = optional.some((component) => component.sizeKb !== undefined)
+    ? [
+        '    ${if} $R8 > 0',
+        '      ClearErrors',
+        '      ReadRegDWORD $0 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" EstimatedSize',
+        '      ${ifNot} ${Errors}',
+        '        IntOp $0 $0 - $R8',
+        '        ${if} $0 > 0',
+        '          WriteRegDWORD SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" EstimatedSize $0',
+        '        ${endif}',
+        '      ${endif}',
+        '    ${endif}',
+      ]
+    : [];
   lines.push(
+    '!macro aimWriteLeftOut',
+    '  StrCpy $R9 ""',
+    '  StrCpy $R8 0',
+    ...list,
     `  CreateDirectory "$INSTDIR\\resources\\aim\\tools\\${key}"`,
     '  ClearErrors',
     String.raw`  FileOpen $0 "$INSTDIR\${AIM_RECORD_PATH}" w`,
     `  FileWrite $0 "${RECORD_COMMENT}${NSIS_CRLF}"`,
     '  FileWrite $0 $R9',
     '  FileClose $0',
+    '  ${if} ${Errors}',
+    String.raw`    Delete "$INSTDIR\${AIM_RECORD_PATH}"`,
+    '    DetailPrint "AIM could not write the record of the tools left out: no tool was removed."',
+    '    MessageBox MB_OK|MB_ICONEXCLAMATION "AIM could not write the record of the tools you left out, so no tool was removed: every tool is kept installed. Run the installer again to leave one out." /SD IDOK',
+    '  ${else}',
+    ...remove,
+    ...estimate,
+    '  ${endif}',
     '!macroend',
     '',
   );
 
   // The page's "space required" follows the boxes: each tool's section carries its folder's size and the packager's section (the files, whose size it sets for everything) the rest.
   const sized = optional.filter((component) => component.sizeKb !== undefined);
-  lines.push('!macro aimSectionSizes');
-  if (sized.length > 0) {
-    lines.push('  !ifdef APP_64_UNPACKED_SIZE');
-    for (const component of sized) lines.push(`    SectionSetSize \${${sectionName(component.id)}} ${component.sizeKb}`);
-    lines.push(`    !define /math AIM_CORE_KB \${APP_64_UNPACKED_SIZE} - ${sized.reduce((sum, component) => sum + component.sizeKb, 0)}`, '    SectionSetSize ${AIM_SECTION_COUNT} ${AIM_CORE_KB}', '  !endif');
-  }
-  lines.push('!macroend', '');
+  const sizes =
+    sized.length === 0
+      ? []
+      : [
+          '  !ifdef APP_64_UNPACKED_SIZE',
+          ...sized.map((component) => `    SectionSetSize \${${sectionName(component.id)}} ${component.sizeKb}`),
+          `    !define /math AIM_CORE_KB \${APP_64_UNPACKED_SIZE} - ${sized.reduce((sum, component) => sum + component.sizeKb, 0)}`,
+          '    SectionSetSize ${AIM_SECTION_COUNT} ${AIM_CORE_KB}',
+          '  !endif',
+        ];
+  lines.push('!macro aimSectionSizes', ...sizes, '!macroend', '');
   return lines.join('\n');
 }
 
