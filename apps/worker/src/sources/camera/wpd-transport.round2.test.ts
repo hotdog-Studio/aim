@@ -249,7 +249,7 @@ describe('the stat is a read of a path under the work folder only', () => {
     expect(helper.sent.some((s) => s.cmd === 'wpd.cancel')).toBe(false);
     helper.copies[0]!.done(0);
     await done;
-  });
+  }, 15_000); // one PowerShell start for the short name under the lane's load (measured 0.6 s at most)
 
   it('asks the disk about the .part and the finished file of the files in flight, and nothing outside the work folder', async () => {
     const asked: string[] = [];

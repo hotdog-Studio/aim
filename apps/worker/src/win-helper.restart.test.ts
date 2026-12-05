@@ -68,7 +68,7 @@ describe('restarting the device helper on request', () => {
     expect(helper.has('hello')).toBe(true);
     expect(reports).toEqual(['The Windows helper was restarted (requested).']);
     expect(await helper.request('echo', { value: 7 })).toEqual({ value: 7 });
-  });
+  }, 15_000); // two cold Node starts under the lane's load (measured 0.6 s at most)
 
   it('is not held to the once-a-minute rule, and a restart it made does not use up the rule: a crash right after is still restarted once', async () => {
     const helper = await start('once-a-minute');
@@ -80,7 +80,7 @@ describe('restarting the device helper on request', () => {
     children[2]!.kill();
     await vi.waitFor(() => expect(children).toHaveLength(4));
     await vi.waitFor(() => expect(helper.has('hello')).toBe(true));
-  });
+  }, 15_000); // four cold Node starts under the lane's load (measured 1.2 s at most)
 
   it.each([['never' as const], [undefined]])('never restarts a helper whose restart rule is %s (the helper that holds the worker’s job): false, the process untouched, nothing spawned', async (rule) => {
     const helper = await start(rule);
@@ -102,7 +102,7 @@ describe('restarting the device helper on request', () => {
     expect(ejected).toBe('pending');
     children[0]!.kill();
     await eject;
-  });
+  }, 15_000); // two cold Node starts under the lane's load (measured 0.6 s at most)
 
   it('restarts when only other requests are in flight', async () => {
     const helper = await start('once-a-minute', ['-e', STUB]);

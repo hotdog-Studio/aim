@@ -340,7 +340,7 @@ console.log(JSON.stringify({ relpath: manifest.files[1].relpath, status: 'failed
       ['failed', undefined, 'exit 3: broke'],
       ['failed', undefined, 'exit 3: broke'],
     ]);
-  });
+  }, 15_000); // two cold Node starts under the lane's load (measured 0.6 s at most)
 
   it('applies a line without a variant to the original and its derived files, and a line with one to that variant alone', async () => {
     const original: MediaFile = { ...first, fileRowId: 1 };
@@ -618,5 +618,5 @@ describe('a Node script needs no execute bit (R604)', () => {
     for (const name of ['a.mjs', 'b.cjs', 'c.js']) {
       expect((await run(name, { list: [third] })).map((r) => r.status)).toEqual(['done']);
     }
-  });
+  }, 15_000); // three cold Node starts under the lane's load (measured 0.5 s at most)
 });
