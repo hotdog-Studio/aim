@@ -191,7 +191,8 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke, subscribe: Su
       // Something that is not a function is nothing to call: the answer is an unsubscribe that does nothing, and the shell is not listened to for it.
       if (typeof listener !== 'function') return () => undefined;
       return subscribe(SETTINGS_CHANGED, (payload) => {
-        if (isRecord(payload)) listener(payload as unknown as PageSettings);
+        // A push without a finite sequence number is dropped like one that is not an object: it could not be ordered, and the page's held number must never become undefined.
+        if (isRecord(payload) && typeof payload.revision === 'number' && Number.isFinite(payload.revision)) listener(payload as unknown as PageSettings);
       });
     },
     openLogFolder: async () => {

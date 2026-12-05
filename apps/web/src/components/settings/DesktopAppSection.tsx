@@ -163,11 +163,10 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
                   {NEEDS_START_AT_SIGN_IN}
                 </p>
               )}
-              {changing === key && (
-                <p role="status" className={HINT}>
-                  Working…
-                </p>
-              )}
+              {/* Always there, so the text put into it is spoken: a live region that is mounted already holding its text may not be. */}
+              <p role="status" aria-live="polite" className={HINT}>
+                {changing === key ? 'Working…' : ''}
+              </p>
               {sentences[key] !== undefined && (
                 <p id={errorId} role="alert" className={ERROR}>
                   {sentences[key]}

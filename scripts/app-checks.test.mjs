@@ -116,7 +116,7 @@ describe('BRIDGE_KEYS', () => {
 describe('settingsPushLine', () => {
   it('says how many pushes the window heard and that none came after the unsubscribe', () => {
     assert.equal(settingsPushLine(goodReport().page.settingsPush), 'the window heard its settings change (2 pushes, none after the unsubscribe)');
-    assert.equal(settingsPushLine({ heard: [{}], late: 3 }), 'the window heard its settings change (1 pushes, 3 after the unsubscribe)');
+    assert.equal(settingsPushLine({ heard: [{}], late: 3 }), 'the window heard its settings change (1 push, 3 after the unsubscribe)');
   });
 });
 

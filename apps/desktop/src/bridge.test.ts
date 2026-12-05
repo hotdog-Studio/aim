@@ -224,7 +224,7 @@ describe('the subscription to the settings (D153)', () => {
     bridge.onSettingsChanged(seen);
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe.mock.calls[0]?.[0]).toBe(SETTINGS_CHANGED);
-    const document = { webPort: 8000, workerPort: 8001, startAtSignIn: true, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false };
+    const document = { webPort: 8000, workerPort: 8001, startAtSignIn: true, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, revision: 2 };
     push(SETTINGS_CHANGED, document);
     push('aim:something-else', { startAtSignIn: false });
     expect(seen).toHaveBeenCalledExactlyOnceWith(document);
@@ -239,7 +239,7 @@ describe('the subscription to the settings (D153)', () => {
     bridge.onSettingsChanged(second);
     expect(count(SETTINGS_CHANGED)).toBe(2);
     stop();
-    push(SETTINGS_CHANGED, { startAtSignIn: true });
+    push(SETTINGS_CHANGED, { startAtSignIn: true, revision: 2 });
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledTimes(1);
     expect(count(SETTINGS_CHANGED)).toBe(1);
@@ -251,6 +251,18 @@ describe('the subscription to the settings (D153)', () => {
     createBridge(INFO, vi.fn(), subscribe).onSettingsChanged(seen);
     for (const payload of [undefined, null, 'x', 4, [true]]) push(SETTINGS_CHANGED, payload);
     expect(seen).not.toHaveBeenCalled();
+  });
+
+  it('drops a push whose sequence number is not a finite number, so the page never loses its ordering', () => {
+    const { subscribe, push } = pushes();
+    const seen = vi.fn();
+    createBridge(INFO, vi.fn(), subscribe).onSettingsChanged(seen);
+    const base = { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false };
+    for (const revision of [undefined, null, 'x', '3', Number.NaN, Number.POSITIVE_INFINITY, {}, [3]]) push(SETTINGS_CHANGED, { ...base, revision });
+    push(SETTINGS_CHANGED, base);
+    expect(seen).not.toHaveBeenCalled();
+    push(SETTINGS_CHANGED, { ...base, revision: 3 });
+    expect(seen).toHaveBeenCalledExactlyOnceWith({ ...base, revision: 3 });
   });
 
   it('is installed with the bridge: the preload gives installBridge the subscribe it has', () => {

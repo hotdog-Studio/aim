@@ -244,10 +244,12 @@ describe('<DesktopAppSection> in the app window (D153)', () => {
         });
     });
     mount();
+    // The region is there before anything is said, empty, so the text put into it is spoken.
+    pane().find('p[role="status"]').should('have.length', 3).each(($region) => expect($region).to.have.attr('aria-live', 'polite').and.to.have.text(''));
     toggle('Open when a card is plugged in').click();
-    pane().find('p[role="status"]').should('have.text', 'Working…');
+    pane().contains('li', 'Open when a card is plugged in').find('p[role="status"]').should('have.text', 'Working…');
     cy.then(() => finish());
-    pane().find('p[role="status"]').should('not.exist');
+    pane().contains('li', 'Open when a card is plugged in').find('p[role="status"]').should('exist').and('have.text', '');
     toggle('Open when a card is plugged in').should('not.be.checked');
     cy.get('section#desktop-app').should('be.visible');
   });

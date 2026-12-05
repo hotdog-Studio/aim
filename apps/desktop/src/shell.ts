@@ -232,13 +232,13 @@ export function createShell(deps: ShellDeps): Shell {
 
   const autostart = createAutostartFollow({ autostart: deps.autostart, store, log: deps.log });
 
+  /** The newest document with the sequence number of the change that made it: both are read in one step, so the pair is never torn. */
+  const withRevision = (document: DesktopSettings): PageSettings => ({ ...document, revision });
+
   /**
    * The settings as the window's page reads and changes them (D146). A read asks the real start entry first, so a switch turned off in Task Manager shows as off; a change of
    * `startAtSignIn` answers only after the entry followed it, and a refusal of the system is a `SettingsRefusedError` (the switch is already back as the system has it).
    */
-  /** The newest document with the sequence number of the change that made it: both are read in one step, so the pair is never torn. */
-  const withRevision = (document: DesktopSettings): PageSettings => ({ ...document, revision });
-
   const pageSettings: SettingsAccess = {
     read: async () => {
       const read = await store.read();

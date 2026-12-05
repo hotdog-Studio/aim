@@ -69,7 +69,7 @@ export function settingsPushProblems(push) {
 
 /** The line the run prints when the push was heard right: how many pushes, and that none came after the unsubscribe. */
 export function settingsPushLine(push) {
-  return `the window heard its settings change (${push.heard.length} pushes, ${push.late === 0 ? 'none' : push.late} after the unsubscribe)`;
+  return `the window heard its settings change (${push.heard.length} ${push.heard.length === 1 ? 'push' : 'pushes'}, ${push.late === 0 ? 'none' : push.late} after the unsubscribe)`;
 }
 
 /** The problems of the page's side of the file: the window loaded the app signed in, the bridge, the tools. */
