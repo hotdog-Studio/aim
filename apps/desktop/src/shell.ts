@@ -59,8 +59,8 @@ export type { Shell, ShellDeps, ShellState, ShellWindow, WindowHandlers } from '
 export { OPEN_ON_CARD_GAP_MS } from './page-side.ts';
 export { MAX_ACTIVITY_CHARS, activityText } from './tray-side.ts';
 
-/** Where Settings shows the switch for other devices (Task 228 gives that section this id): the tray's "Other devices…" opens the app here. */
-export const OTHER_DEVICES_PATH = '/settings#other-devices';
+/** Where Settings shows the pane "Desktop app" (D153), which holds the switch for other devices: the tray's "Other devices…" opens the app here. The pane is the section whose id is this fragment. */
+export const OTHER_DEVICES_PATH = '/settings#desktop-app';
 
 /** A stop, and the app's quit, wait this long for an off that is being written again, no longer (design 6.7): a disk that never answers must not keep AIM from stopping. */
 export const OFF_WRITE_WAIT_MS = 2000;

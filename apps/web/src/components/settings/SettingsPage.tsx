@@ -40,7 +40,7 @@ import { EventChecklist } from './EventChecklist.tsx';
 import { FilePicker } from './FilePicker.tsx';
 import { ImportBehaviour } from './ImportBehaviour.tsx';
 import { NotifierInstanceForm } from './NotifierInstanceForm.tsx';
-import { OtherDevices } from './OtherDevices.tsx';
+import { DesktopAppSection } from './DesktopAppSection.tsx';
 import { PipelineList } from './PipelineList.tsx';
 import { RootPicker } from './RootPicker.tsx';
 import type { Widgets } from './SchemaForm.tsx';
@@ -452,6 +452,7 @@ export function SettingsPage({
           </ul>
         </output>
       )}
+      <DesktopAppSection authDisabled={authDisabled} />
       <SettingsSection
         title="Import behaviour"
         {...sectionProps('general', !sameJson(general, generalFormOf(doc.general)))}
@@ -561,7 +562,6 @@ export function SettingsPage({
       <div id={ACCOUNT_ANCHOR}>
         <AccountSection username={username} envUser={envUser} authDisabled={authDisabled} />
       </div>
-      <OtherDevices authDisabled={authDisabled} />
     </div>
   );
 }

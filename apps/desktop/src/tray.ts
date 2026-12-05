@@ -25,7 +25,7 @@ export interface TrayView {
 export interface TrayActions {
   /** Open AIM: the window is shown. */
   open: () => void;
-  /** Other devices…: the window is shown, at Settings' switch when the app is loaded. */
+  /** Other devices…: the window is shown, at Settings' pane "Desktop app" (where the switch is) when the app is loaded. */
   otherDevices: () => void;
   openLogFolder: () => Promise<void>;
   /** Quit AIM: with its question while an import runs. */

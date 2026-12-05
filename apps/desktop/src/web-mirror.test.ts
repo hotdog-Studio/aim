@@ -8,10 +8,13 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { FILE_KIND_EXTENSIONS, NOTICE_LIMITS, fileKindOf } from '../../web/src/lib/desktop.ts';
 import { appPath } from '../../web/src/lib/desktop-feed.ts';
+import { DESKTOP_APP_ANCHOR, NEEDS_START_AT_SIGN_IN, OPEN_LOG_FOLDER, OPEN_ON_CARD, OTHER_DEVICES_HEADING, PANE_SWITCHES, SHOW_WINDOW_AT_SIGN_IN, START_AT_SIGN_IN, switchEnabled } from '../../web/src/lib/desktop-pane.ts';
 import { LOGIN_OFF } from '../../web/src/lib/other-devices.ts';
+import { PAGE_SETTINGS } from './bridge.ts';
+import { OTHER_DEVICES_PATH } from './shell.ts';
 import { MAX_BODY_CHARS, MAX_HREF_CHARS, MAX_TITLE_CHARS, isAppPath } from './page-calls.ts';
 import { FILE_KINDS } from './pickers.ts';
-import { PROBLEM_LOGIN_OFF } from './texts.ts';
+import { PROBLEM_LOGIN_OFF, TRAY_LOG_FOLDER, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_START_AT_SIGN_IN } from './texts.ts';
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DESKTOP = path.resolve(SRC, '../../web/src/lib/desktop.ts');
@@ -162,5 +165,33 @@ describe('the web\'s mirror of the bridge', () => {
       expect(FILE_KIND_EXTENSIONS[kind as keyof typeof FILE_KINDS]).toBe(`.${extensions[0]}`);
       expect(fileKindOf(`.${extensions[0]}`)).toBe(kind);
     }
+  });
+});
+
+describe('the pane "Desktop app" and the tray menu (D153)', () => {
+  it("says the tray's words, character for character, in the tray's order", () => {
+    expect(START_AT_SIGN_IN).toBe(TRAY_START_AT_SIGN_IN);
+    expect(SHOW_WINDOW_AT_SIGN_IN).toBe(TRAY_SHOW_WINDOW_AT_SIGN_IN);
+    expect(OPEN_ON_CARD).toBe(TRAY_OPEN_ON_CARD);
+    expect(OPEN_LOG_FOLDER).toBe(TRAY_LOG_FOLDER);
+    expect(PANE_SWITCHES.map((item) => item.label)).toEqual([TRAY_START_AT_SIGN_IN, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_OPEN_ON_CARD]);
+  });
+
+  it("names the section the tray's \"Other devices…\" opens by the same words, without the ellipsis the menu item carries", () => {
+    expect(`${OTHER_DEVICES_HEADING}…`).toBe(TRAY_OTHER_DEVICES);
+  });
+
+  it('stores each switch under a key the page may change, and the tray opens the pane by its anchor', () => {
+    for (const { key } of PANE_SWITCHES) expect(PAGE_SETTINGS as readonly string[]).toContain(key);
+    expect(OTHER_DEVICES_PATH).toBe(`/settings#${DESKTOP_APP_ANCHOR}`);
+    expect(isAppPath(OTHER_DEVICES_PATH)).toBe(true);
+  });
+
+  it('greys "Show the window at sign-in" while "Start when I sign in" is off, as the tray does, and no other switch', () => {
+    expect(switchEnabled('showWindowAtSignIn', { startAtSignIn: false })).toBe(false);
+    expect(switchEnabled('showWindowAtSignIn', { startAtSignIn: true })).toBe(true);
+    expect(switchEnabled('startAtSignIn', { startAtSignIn: false })).toBe(true);
+    expect(switchEnabled('openOnCard', { startAtSignIn: false })).toBe(true);
+    expect(NEEDS_START_AT_SIGN_IN).toContain(TRAY_START_AT_SIGN_IN);
   });
 });

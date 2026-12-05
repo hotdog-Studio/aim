@@ -5,6 +5,7 @@ import type { ReactElement } from 'react';
 import { useDesktop } from '../../hooks/useDesktop.ts';
 import type { AimDesktop, OtherDevicesState } from '../../lib/desktop.ts';
 import { ACCOUNT_ANCHOR, FIREWALL, LOGIN_OFF, NEEDS_SIGN_IN, NOT_ENCRYPTED, OTHER_DEVICES_ANCHOR, POLL_MS, sentenceOf } from '../../lib/other-devices.ts';
+import { OTHER_DEVICES_HEADING } from '../../lib/desktop-pane.ts';
 import { ERROR, HINT, MUTED, WARNING } from '../ui/text.ts';
 import { useWindow } from '../WindowContext.tsx';
 
@@ -90,7 +91,7 @@ function OtherDevicesSection({ desktop, authDisabled }: Readonly<{ desktop: AimD
   return (
     <section id={OTHER_DEVICES_ANCHOR} ref={sectionRef} aria-labelledby={headingId} className="space-y-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
       <h2 id={headingId} className="font-semibold">
-        Other devices
+        {OTHER_DEVICES_HEADING}
       </h2>
       <label className="flex items-center gap-1.5">
         <input

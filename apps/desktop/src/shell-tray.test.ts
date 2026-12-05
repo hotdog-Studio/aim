@@ -472,8 +472,8 @@ describe('Open AIM, Other devices… and Open the log folder (design 6.6)', () =
     close(h);
     h.trayActions().otherDevices();
     expect(h.window.reveal).toHaveBeenCalledTimes(1);
-    expect(h.window.loadApp).toHaveBeenLastCalledWith('http://127.0.0.1:8000', '/settings#other-devices');
-    expect(OTHER_DEVICES_PATH).toBe('/settings#other-devices');
+    expect(h.window.loadApp).toHaveBeenLastCalledWith('http://127.0.0.1:8000', '/settings#desktop-app');
+    expect(OTHER_DEVICES_PATH).toBe('/settings#desktop-app');
   });
 
   it.each(['starting', 'stopping', 'failed, no server'] as const)('Other devices… in %s only shows the window', async (kind) => {
