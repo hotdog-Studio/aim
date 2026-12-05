@@ -140,7 +140,8 @@ describe('the Windows lane and the pieces it runs', () => {
   it('gives the install check and its --clean the minutes the check\'s own table of waits asks for, and puts the --clean after the desktop\'s clean-up', () => {
     assert.equal(minutesOf('Windows app: install check'), INSTALL_CHECK_MINUTES);
     assert.equal(minutesOf('Windows app: install check clean'), CLEAN_MINUTES);
-    assert.ok(desktop.indexOf("stage('Windows app: install check clean')") > desktop.indexOf("stage('Windows app: leave the desktop clean')"));
+    const finallyAt = desktop.indexOf('} finally {');
+    assert.ok(finallyAt > 0 && desktop.indexOf("stage('Windows app: install check clean')") > finallyAt && desktop.indexOf("stage('Windows app: install check clean')") < desktop.indexOf("stage('Windows app: leave the desktop clean')"));
     assert.ok(desktop.includes("script: 'node scripts/install-check.mjs --clean'") && desktop.includes("bat 'node scripts/install-check.mjs'"));
   });
 
