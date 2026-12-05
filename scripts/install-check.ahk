@@ -11,6 +11,8 @@
 ; An NSIS installer is a 32 bit program, so a tree line's text and state are read through its own process's memory (a tree view's messages carry pointers), laid out as its bitness says.
 ; A state image of the tree: 1 unticked, 2 ticked, 3 partly, 4 unticked and greyed, 5 ticked and greyed (the check-box bitmap has these five).
 ; It shows nothing of its own (no dialog, no tray icon), never ends a program and never sends keys to the desktop: only to the installer's tree, as a last way to flip a box.
+; Errors: the command line's /ErrorStdOut=UTF-8 (the driver always gives it) writes a LOAD-TIME error to the standard error, not into a dialog. A run-time error is kept off the desktop by the script itself:
+; a try around the whole run writes it to the result file, and OnError(Uncaught) writes any other and ends the program (a run-time error, OnError and ExitApp: no dialog).
 #Requires AutoHotkey v2.0
 #SingleInstance Off
 #NoTrayIcon
@@ -45,8 +47,14 @@ Flat(text) {
 
 CloseWindows() {
     for hwnd in WinGetList("ahk_exe " ExeName) {
-        Out("close`t" Flat(WinGetTitle("ahk_id " hwnd)))
-        WinClose("ahk_id " hwnd)
+        ; a window of the list may be gone before its title is read: that one is skipped, the clean-up goes on
+        try {
+            title := WinGetTitle("ahk_id " hwnd)
+            Out("close`t" Flat(title))
+            WinClose("ahk_id " hwnd)
+        } catch {
+            continue
+        }
     }
     Sleep(2000)
 }

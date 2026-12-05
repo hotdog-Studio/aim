@@ -59,6 +59,25 @@ describe('the install check script keeps its functions and classes out of its va
     .map((line) => line.trim().split(' := ')[0])
     .filter((name) => /^[A-Za-z_]\w*$/.test(name));
 
+  it('reads each window in CloseWindows inside a try that goes on to the next: a window that vanishes between the list and its title cannot fail the clean-up', () => {
+    const start = source.indexOf('CloseWindows() {');
+    const body = source.slice(start, source.indexOf('\n}\n', start));
+    const steps = body.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith(';'));
+    const wanted = ['for hwnd in WinGetList(', 'try {', 'title := WinGetTitle(', 'Out(', 'WinClose(', '} catch {', 'continue'];
+    let from = 0;
+    for (const step of wanted) {
+      const at = steps.findIndex((line, index) => index >= from && line.startsWith(step));
+      assert.ok(at >= 0, `${step} is there, in this order`);
+      from = at + 1;
+    }
+  });
+
+  it('says that /ErrorStdOut covers load-time errors only, and what keeps the run-time ones off the desktop', () => {
+    assert.match(source, /OnError\(Uncaught\)/);
+    assert.match(source, /ExitApp\(1\)/);
+    assert.match(source, /^; .*run-time error.*OnError.*ExitApp/m, 'a comment in the script says how a run-time error is kept off the desktop');
+  });
+
   it('defines the functions and the class it calls', () => {
     for (const name of ['drive', 'remote', 'waitpage', 'settreebox', 'closewindows']) assert.ok(defined.has(name), `${name} is not defined at the left margin`);
   });
