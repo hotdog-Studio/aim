@@ -3,21 +3,30 @@
 // nothing here needs Windows, AutoHotkey or an installer. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
   APPROVED_KEY,
+  DRIVES,
+  DRIVE_LINE_KINDS,
   COMPONENTS_HEADING,
   FINISH_HEADING,
   RUN_KEY,
   UNINSTALL_KEY,
   aimUninstallEntries,
+  createWatch,
   dataFolderRemoval,
+  descriptionLines,
   descriptionProblems,
+  driveArgs,
+  driveProblems,
   elevationScript,
   estimatedSizeProblems,
   finishProblems,
   leftoversBefore,
+  parseDriveResult,
   parseElevation,
   parseRegQuery,
   perUserProblems,
@@ -32,6 +41,7 @@ import {
   toolFolderProblems,
   treeProblems,
   valueIn,
+  watchWhile,
 } from './install-check.mjs';
 import { RECORD_COMMENT } from './installer-components.mjs';
 
@@ -398,5 +408,234 @@ describe('the estimated size the uninstall entry states', () => {
     assert.match(estimatedSizeProblems(undefined, 5 * MB).join('\n'), /no EstimatedSize/);
     assert.match(estimatedSizeProblems({ type: 'REG_SZ', data: 'big' }, 5 * MB).join('\n'), /cannot be read/);
     assert.match(estimatedSizeProblems({ type: 'REG_DWORD', data: '0x10' }, 0).join('\n'), /holds no bytes/);
+  });
+});
+
+// ── the drive: the AutoHotkey script's result, the plan it is given, and what is judged of it ─────────────────────────────────────────────────────────────────────────────────────
+
+/** A result file as scripts/install-check.ahk writes it: a kind, then tab-separated fields, a line each. */
+const resultText = (...lines) => `${lines.map((line) => (Array.isArray(line) ? line.join('\t') : line)).join('\n')}\n`;
+
+/** The result of a driven new install that went right, as a list of lines (a test changes what it needs). */
+function goodNewLines({ treeAfter = ['dnglab'] } = {}) {
+  const tree = (phase, unticked) => [...REQUIRED.map((text) => ({ text, image: 5 })), ...OPTIONAL.map(({ id, label }) => ({ text: label, image: unticked.includes(id) ? 1 : 2 }))].map((line, index) => ['tree', phase, index, line.image, line.text]);
+  return [
+    ['started', 4242],
+    ['page', 'components', 'AIM Setup: Installation Options'],
+    ['static', 'components', COMPONENTS_HEADING],
+    ['button', 'components', 1, '&Install', 1],
+    ...tree('before', []),
+    ...[...REQUIRED, ...OPTIONAL.map((line) => line.label)].map((label, index) => ['desc', index, 40, 80, 220, 'control', `about ${label}`]),
+    ['how', 'click', 10],
+    ...tree('after', treeAfter),
+    ['pressed', 'components', 1, '&Install'],
+    ['page', 'finish', 'AIM Setup: Completed'],
+    ['static', 'finish', FINISH_HEADING],
+    ['box', 'before', 'Run AIM', 1],
+    ['box', 'before', 'Start when I sign in', 0],
+    ['box', 'after', 'Run AIM', 1],
+    ['box', 'after', 'Start when I sign in', 1],
+    ['pressed', 'finish', 1, '&Finish'],
+    ['closed', 1.5],
+  ];
+}
+
+describe('the drive script\'s result', () => {
+  it('is read line by line: the pages, their texts, the tree before and after, the descriptions, the boxes, the buttons and when the window closed', () => {
+    const result = parseDriveResult(resultText(...goodNewLines()));
+    assert.equal(result.pid, 4242);
+    assert.deepEqual(result.pages, [{ name: 'components', title: 'AIM Setup: Installation Options' }, { name: 'finish', title: 'AIM Setup: Completed' }]);
+    assert.deepEqual(result.statics, { components: [COMPONENTS_HEADING], finish: [FINISH_HEADING] });
+    assert.equal(result.tree.before.length, 9);
+    assert.deepEqual(result.tree.before[3], { index: 3, image: 5, text: 'Microsoft Visual C++ Runtime 2015-2022' });
+    assert.deepEqual(result.tree.after[7], { index: 7, image: 1, text: 'dnglab' });
+    assert.deepEqual(result.descriptions[0], { index: 0, needed: 40, boxHeight: 80, boxWidth: 220, font: 'control', text: `about ${REQUIRED[0]}` });
+    assert.deepEqual(result.boxes.before, [{ text: 'Run AIM', checked: true }, { text: 'Start when I sign in', checked: false }]);
+    assert.deepEqual(result.boxes.after.map((box) => box.checked), [true, true]);
+    assert.deepEqual(result.buttons, [{ page: 'components', id: 1, text: '&Install', enabled: true }]);
+    assert.equal(result.closed, 1.5);
+    assert.deepEqual(result.how, [{ how: 'click', detail: '10' }]);
+    assert.equal(result.error, undefined);
+  });
+
+  it('keeps the error and the dump of a drive that stopped (the open window\'s title, and every control\'s text and state)', () => {
+    const result = parseDriveResult(resultText(['started', 7], ['error', 'no installer window with \'Completed\' in its title within 900 seconds (Error)'], ['dump', 'window', 99, '#32770', 'AIM Setup: Installing'], ['dump', 'control', 'Button', 'Cancel', 'checked=', 'enabled=1']));
+    assert.match(result.error, /within 900 seconds/);
+    assert.deepEqual(result.dump, ['window\t99\t#32770\tAIM Setup: Installing', 'control\tButton\tCancel\tchecked=\tenabled=1']);
+  });
+
+  it('keeps a text with a tab in it whole (the last field takes the rest of the line) and ignores lines it does not know, blank lines and a missing final line end', () => {
+    const result = parseDriveResult('page\tcomponents\ttitle\twith a tab\nunknown\tx\n\nstatic\tfinish\ta\tb');
+    assert.equal(result.pages[0].title, 'title\twith a tab');
+    assert.deepEqual(result.statics.finish, ['a\tb']);
+  });
+
+  it('is empty for an empty file (the script never ran far enough to write)', () => {
+    const result = parseDriveResult('');
+    assert.equal(result.pid, undefined);
+    assert.deepEqual(result.tree, { before: [], after: [] });
+    assert.deepEqual(result.descriptions, []);
+  });
+});
+
+describe('the plans of the two drives', () => {
+  it('say what each one does: the new install unticks dnglab and ticks Start when I sign in, the upgrade ticks dnglab and unticks both boxes', () => {
+    assert.deepEqual(DRIVES.new, { kind: 'new', treeBefore: [], tree: { id: 'dnglab', ticked: false }, treeAfter: ['dnglab'], finishBefore: { run: true, signin: false }, finishAfter: { run: true, signin: true }, leftOut: ['dnglab'], startEntry: 'on', aimRuns: true });
+    assert.deepEqual(DRIVES.upgrade, { kind: 'upgrade', treeBefore: ['dnglab'], tree: { id: 'dnglab', ticked: true }, treeAfter: [], finishBefore: { run: true, signin: true }, finishAfter: { run: false, signin: false }, leftOut: [], startEntry: 'off', aimRuns: false });
+  });
+
+  it('become the script\'s arguments: its mode, files and waits, the line to change and the two boxes', () => {
+    const waits = { pageWait: 120, installWait: 900 };
+    assert.deepEqual(driveArgs(DRIVES.new, { installer: String.raw`C:\w\AIM-1.19.18-win-x64-setup.exe`, resultFile: String.raw`C:\w\drive.txt`, ...waits }), [
+      String.raw`installer=C:\w\AIM-1.19.18-win-x64-setup.exe`,
+      'exe=AIM-1.19.18-win-x64-setup.exe',
+      String.raw`result=C:\w\drive.txt`,
+      'pageWait=120',
+      'installWait=900',
+      'untick=dnglab',
+      'run=on',
+      'signin=on',
+    ]);
+    const upgrade = driveArgs(DRIVES.upgrade, { installer: String.raw`C:\w\x.exe`, resultFile: String.raw`C:\w\d.txt`, ...waits });
+    assert.deepEqual(upgrade.slice(5), ['tick=dnglab', 'run=off', 'signin=off']);
+  });
+});
+
+describe('what is judged of a drive', () => {
+  it('is nothing for a drive that went right', () => {
+    assert.deepEqual(driveProblems(parseDriveResult(resultText(...goodNewLines())), DRIVES.new, EXPECTED), []);
+  });
+
+  it('is the error when the script stopped, with the open window\'s dump to read', () => {
+    const result = parseDriveResult(resultText(['error', 'the installer window did not close'], ['dump', 'window', 1, '#32770', 'AIM Setup: Completed']));
+    const problems = driveProblems(result, DRIVES.new, EXPECTED);
+    assert.match(problems.join('\n'), /the drive script stopped: the installer window did not close/);
+  });
+
+  it('names a tree that does not start as it should (an upgrade must open with dnglab unticked), one that was not changed, and a page without its heading', () => {
+    const lines = goodNewLines({ treeAfter: [] });
+    const problems = driveProblems(parseDriveResult(resultText(...lines)), DRIVES.new, EXPECTED).join('\n');
+    assert.match(problems, /after the click: 'dnglab' is ticked, should be unticked/);
+    assert.match(driveProblems(parseDriveResult(resultText(...goodNewLines())), DRIVES.upgrade, EXPECTED).join('\n'), /before the click: 'dnglab' is ticked, should be unticked/);
+    const noHeading = goodNewLines().filter((line) => line[0] !== 'static' || line[1] !== 'finish');
+    assert.match(driveProblems(parseDriveResult(resultText(...noHeading)), DRIVES.new, EXPECTED).join('\n'), /finish page does not show its heading/);
+  });
+
+  it('names a Finish page whose boxes start or end wrong', () => {
+    const lines = goodNewLines().map((line) => (line[0] === 'box' && line[1] === 'before' && line[2] === 'Start when I sign in' ? ['box', 'before', line[2], 1] : line));
+    assert.match(driveProblems(parseDriveResult(resultText(...lines)), DRIVES.new, EXPECTED).join('\n'), /on the Finish page before the click: 'Start when I sign in' is ticked, should be unticked/);
+    const after = goodNewLines().map((line) => (line[0] === 'box' && line[1] === 'after' && line[2] === 'Run AIM' ? ['box', 'after', line[2], 0] : line));
+    assert.match(driveProblems(parseDriveResult(resultText(...after)), DRIVES.new, EXPECTED).join('\n'), /on the Finish page after the click: 'Run AIM' is unticked, should be ticked/);
+  });
+
+  it('names an empty description, and a description box that was never found', () => {
+    const empty = goodNewLines().map((line) => (line[0] === 'desc' && line[1] === 4 ? ['desc', 4, 0, 80, 220, 'control', ''] : line));
+    assert.match(driveProblems(parseDriveResult(resultText(...empty)), DRIVES.new, EXPECTED).join('\n'), /'ffmpeg' shows no description/);
+    const none = goodNewLines().filter((line) => line[0] !== 'desc');
+    assert.match(driveProblems(parseDriveResult(resultText(...none)), DRIVES.new, EXPECTED).join('\n'), /description box was not found/);
+  });
+
+  it('names an installer window that did not close after Finish', () => {
+    const open = goodNewLines().filter((line) => line[0] !== 'closed');
+    assert.match(driveProblems(parseDriveResult(resultText(...open)), DRIVES.new, EXPECTED).join('\n'), /window did not close/);
+  });
+});
+
+describe('the description box, as the page printed it', () => {
+  it('is printed line by line with its size and whether the text fits, for the log', () => {
+    const lines = descriptionLines([
+      { index: 0, needed: 40, boxHeight: 80, boxWidth: 220, font: 'control', text: 'about it' },
+      { index: 1, needed: 120, boxHeight: 80, boxWidth: 220, font: 'default', text: 'a long one' },
+      { index: 2, needed: -1, boxHeight: 80, boxWidth: 220, font: 'none', text: 'unmeasured' },
+    ], ['one', 'two', 'three']);
+    assert.deepEqual(lines, [
+      "description of 'one': box 220x80 px, the text needs 40 px (fits, measured with the control's font): about it",
+      "description of 'two': box 220x80 px, the text needs 120 px (DOES NOT FIT, measured with the default GUI font): a long one",
+      "description of 'three': box 220x80 px, the text could not be measured: unmeasured",
+    ]);
+  });
+});
+
+describe('the watch over a run (consent.exe, the installer\'s elevation)', () => {
+  const INSTALLER = String.raw`C:\w\dist\desktop\AIM-1.19.18-win-x64-setup.exe`;
+
+  it('sees consent.exe and reads the installer\'s token once, when its process is first seen', async () => {
+    const lists = [[{ pid: 1, name: 'node.exe', path: 'x' }], [{ pid: 9, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER.toUpperCase() }], [{ pid: 9, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER }, { pid: 3, name: 'consent.exe', path: null }]];
+    const read = [];
+    const watch = createWatch({ listProcesses: async () => lists.shift() ?? [], elevationOf: async (pid) => (read.push(pid), false), installerPath: INSTALLER });
+    for (let i = 0; i < 3; i += 1) await watch.sample(); // NOSONAR S9382: the samples are one after another, as in the run
+    assert.deepEqual(watch.facts(), { consentSeen: true, elevation: { seen: true, elevated: false } });
+    assert.deepEqual(read, [9]);
+  });
+
+  it('says elevated when any read says so, and not seen when the installer never ran while it looked', async () => {
+    const watch = createWatch({ listProcesses: async () => [{ pid: 9, name: 'x.exe', path: INSTALLER }], elevationOf: async () => true, installerPath: INSTALLER });
+    await watch.sample();
+    assert.deepEqual(watch.facts().elevation, { seen: true, elevated: true });
+    const idle = createWatch({ listProcesses: async () => [], elevationOf: async () => false, installerPath: INSTALLER });
+    await idle.sample();
+    assert.deepEqual(idle.facts(), { consentSeen: false, elevation: { seen: false, elevated: null } });
+  });
+
+  it('is unreadable (null) when the token could not be read, and keeps going when a list or a read fails', async () => {
+    let calls = 0;
+    const watch = createWatch({
+      listProcesses: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error('powershell failed');
+        return [{ pid: 9, name: 'x.exe', path: INSTALLER }];
+      },
+      elevationOf: async () => null,
+      installerPath: INSTALLER,
+    });
+    await watch.sample();
+    await watch.sample();
+    assert.deepEqual(watch.facts().elevation, { seen: true, elevated: null });
+    assert.match(watch.facts().notes?.join('\n') ?? '', /powershell failed/);
+  });
+
+  it('samples until the task ends, then answers what the task answered (or throws what it threw)', async () => {
+    let sampled = 0;
+    let release;
+    const task = new Promise((resolve) => {
+      release = resolve;
+    });
+    const value = await watchWhile(task, {
+      sample: async () => {
+        sampled += 1;
+        if (sampled === 3) release('done');
+      },
+      sleep: async () => undefined,
+      intervalMs: 1,
+    });
+    assert.equal(value, 'done');
+    assert.equal(sampled, 3);
+    await assert.rejects(watchWhile(Promise.reject(new Error('boom')), { sample: async () => undefined, sleep: () => new Promise(() => undefined), intervalMs: 1 }), /boom/);
+  });
+});
+
+describe('the drive script itself (scripts/install-check.ahk; it cannot run here, so what is pinned is its shape)', () => {
+  const script = readFileSync(path.join(import.meta.dirname, 'install-check.ahk'), 'utf8');
+
+  it('is AutoHotkey v2, shows no dialog of its own and starts nothing but the installer', () => {
+    assert.match(script, /^#Requires AutoHotkey v2\.0$/m);
+    assert.ok(!/MsgBox|InputBox|FileSelect|DirSelect|ToolTip|TrayTip/.test(script), 'a script on the shared desktop shows nothing of its own');
+    assert.deepEqual([...script.matchAll(/\bRun\(/g)].length, 1, 'the one Run is the installer\'s');
+    assert.ok(!/RunWait|RunAs|Download|ComObject|WinKill|ProcessClose|ProcessWaitClose|Shutdown|WinHide|(?<![A-Za-z])Send\(/.test(script), 'it does not end processes, hide windows, send keys to the desktop or reach the network');
+  });
+
+  it('writes every kind of line the parser reads, and only those', () => {
+    const written = new Set([...script.matchAll(/Out\("([a-z]+)`t/g)].map((m) => m[1]));
+    assert.deepEqual([...written].toSorted(), [...DRIVE_LINE_KINDS].toSorted());
+  });
+
+  it('knows the installer\'s words by their one place: the pages\' title parts, the two boxes and the tree\'s class', () => {
+    for (const word of ['Installation Options', 'Completed', 'Run AIM', 'Start when I sign in', 'SysTreeView32']) assert.ok(script.includes(`"${word}"`), word);
+    assert.ok(script.includes('mode'), 'a mode to close the installer\'s windows');
+  });
+
+  it('reads the tree through the installer\'s own process: the messages of a tree view, with the 32 bit layout of an NSIS installer', () => {
+    for (const message of ['0x110A', '0x113E', '0x110B', '0x1104']) assert.ok(script.includes(message), `TVM ${message}`);
+    assert.ok(script.includes('IsWow64Process'), 'the layout follows the installer\'s bitness');
   });
 });

@@ -335,3 +335,187 @@ export function estimatedSizeProblems(value, bytes) {
   const difference = Math.abs(stated - actual) / actual;
   return difference <= SIZE_TOLERANCE ? [] : [`EstimatedSize says ${megabytes(stated)} MB and the program folder holds ${megabytes(actual)} MB: they differ by more than ${SIZE_TOLERANCE * 100} percent (${(difference * 100).toFixed(1)})`];
 }
+
+// ── the drive: scripts/install-check.ahk clicks through the installer's pages and writes what it read; this is the plan it is given and the judging of its result ──────────────────────
+
+/** The kinds of line the drive script writes (scripts/install-check.test.mjs compares this list with the script's own `Out` calls). */
+export const DRIVE_LINE_KINDS = ['started', 'page', 'static', 'button', 'tree', 'desc', 'how', 'pressed', 'box', 'closed', 'close', 'error', 'dump'];
+
+/**
+ * The two driven runs of the installer. `treeBefore`: the optional lines that are unticked when the components page opens; `tree`: the line the drive changes and to what; `treeAfter`: the unticked
+ * ones after the change; `finishBefore` and `finishAfter`: the Finish page's boxes when it opens and when Finish is pressed; `leftOut`: what the left-out record must name after the run;
+ * `startEntry`: whether the start entry is on after it; `aimRuns`: whether AIM was started by "Run AIM".
+ */
+export const DRIVES = {
+  new: { kind: 'new', treeBefore: [], tree: { id: 'dnglab', ticked: false }, treeAfter: ['dnglab'], finishBefore: { run: true, signin: false }, finishAfter: { run: true, signin: true }, leftOut: ['dnglab'], startEntry: 'on', aimRuns: true },
+  upgrade: { kind: 'upgrade', treeBefore: ['dnglab'], tree: { id: 'dnglab', ticked: true }, treeAfter: [], finishBefore: { run: true, signin: true }, finishAfter: { run: false, signin: false }, leftOut: [], startEntry: 'off', aimRuns: false },
+};
+
+const onOff = (flag) => (flag ? 'on' : 'off');
+
+/** The script's command-line arguments (`name=value`) for a drive of the installer at `installer`, writing `resultFile`; the waits are in seconds. */
+export function driveArgs(drive, { installer, resultFile, pageWait, installWait }) {
+  return [
+    `installer=${installer}`,
+    `exe=${path.win32.basename(installer)}`,
+    `result=${resultFile}`,
+    `pageWait=${pageWait}`,
+    `installWait=${installWait}`,
+    `${drive.tree.ticked ? 'tick' : 'untick'}=${drive.tree.id}`,
+    `run=${onOff(drive.finishAfter.run)}`,
+    `signin=${onOff(drive.finishAfter.signin)}`,
+  ];
+}
+
+/** The fields of a result line after the first `count` ones joined back (a text may hold a tab). */
+const restOf = (fields, count) => fields.slice(count).join('\t');
+
+/**
+ * What the drive script wrote (`text` is its result file): `{ pid, pages, statics, buttons, tree: { before, after }, descriptions, boxes: { before, after }, how, pressed, closed, error, dump }`.
+ * A line is a kind and tab-separated fields; the last field of a line that ends in a text takes the rest of the line. Lines of a kind it does not know are ignored.
+ */
+export function parseDriveResult(text) {
+  const result = { pid: undefined, pages: [], statics: { components: [], finish: [] }, buttons: [], tree: { before: [], after: [] }, descriptions: [], boxes: { before: [], after: [] }, how: [], pressed: [], closed: undefined, error: undefined, dump: [] };
+  for (const line of String(text ?? '').split('\n')) {
+    const fields = line.replace(/\r$/, '').split('\t');
+    switch (fields[0]) {
+      case 'started':
+        result.pid = Number(fields[1]);
+        break;
+      case 'page':
+        result.pages.push({ name: fields[1], title: restOf(fields, 2) });
+        break;
+      case 'static':
+        (result.statics[fields[1]] ??= []).push(restOf(fields, 2));
+        break;
+      case 'button':
+        result.buttons.push({ page: fields[1], id: Number(fields[2]), text: fields[3], enabled: fields[4] === '1' });
+        break;
+      case 'tree':
+        (result.tree[fields[1]] ??= []).push({ index: Number(fields[2]), image: Number(fields[3]), text: restOf(fields, 4) });
+        break;
+      case 'desc':
+        result.descriptions.push({ index: Number(fields[1]), needed: Number(fields[2]), boxHeight: Number(fields[3]), boxWidth: Number(fields[4]), font: fields[5], text: restOf(fields, 6) });
+        break;
+      case 'how':
+        result.how.push({ how: fields[1], detail: fields[2] });
+        break;
+      case 'pressed':
+        result.pressed.push({ page: fields[1], id: Number(fields[2]), text: fields[3] });
+        break;
+      case 'box':
+        (result.boxes[fields[1]] ??= []).push({ text: fields[2], checked: fields[3] === '1' });
+        break;
+      case 'closed':
+        result.closed = Number(fields[1]);
+        break;
+      case 'error':
+        result.error = restOf(fields, 1);
+        break;
+      case 'dump':
+        result.dump.push(restOf(fields, 1));
+        break;
+      default:
+        break;
+    }
+  }
+  return result;
+}
+
+/** The lines of a list `problems` with `prefix` put before each. */
+const prefixed = (prefix, problems) => problems.map((problem) => `${prefix}${problem}`);
+
+/**
+ * What is wrong with what a drive read, for the plan `drive` and the page's `expected` words (`installerComponents` of the build): the two pages' headings, the components tree as it opened and as it was
+ * left, every line's description (only that it shows some text), the Finish page's two boxes as they opened and as they were left, and that the installer window closed after Finish. A drive that stopped is only its error.
+ */
+export function driveProblems(result, drive, expected) {
+  if (result.error !== undefined) return [`the drive script stopped: ${result.error}`];
+  const count = expected.required.length + expected.optional.length;
+  const labelled = result.descriptions.map((line) => ({ ...line, label: result.tree.before[line.index]?.text ?? `line ${line.index + 1}` }));
+  return [
+    ...staticsProblems('components', result.statics.components),
+    ...prefixed('on the components page before the click: ', treeProblems(result.tree.before, expected, drive.treeBefore)),
+    ...prefixed('on the components page: ', descriptionProblems(labelled, count)),
+    ...prefixed('on the components page after the click: ', treeProblems(result.tree.after, expected, drive.treeAfter)),
+    ...staticsProblems('finish', result.statics.finish),
+    ...prefixed('on the Finish page before the click: ', finishProblems(result.boxes.before, drive.finishBefore)),
+    ...prefixed('on the Finish page after the click: ', finishProblems(result.boxes.after, drive.finishAfter)),
+    ...(result.closed === undefined ? ['the installer window did not close after Finish'] : []),
+  ];
+}
+
+const FONT_WORDS = { control: "the control's font", default: 'the default GUI font' };
+const CAP = 300;
+
+/** The log's lines for the description box: each line's text, the box's size and whether the text fits (`labels` are the page's lines in order). The text is cut at 300 characters. */
+export function descriptionLines(descriptions, labels) {
+  return descriptions.map((line) => {
+    const label = labels[line.index] ?? `line ${line.index + 1}`;
+    const box = `box ${line.boxWidth}x${line.boxHeight} px`;
+    const flat = line.text.replaceAll(/\s+/g, ' ').trim();
+    const text = flat.length > CAP ? `${flat.slice(0, CAP)}...` : flat;
+    if (!Number.isFinite(line.needed) || line.needed < 0) return `description of '${label}': ${box}, the text could not be measured: ${text}`;
+    const fit = line.needed <= line.boxHeight ? 'fits' : 'DOES NOT FIT';
+    return `description of '${label}': ${box}, the text needs ${line.needed} px (${fit}, measured with ${FONT_WORDS[line.font] ?? line.font}): ${text}`;
+  });
+}
+
+/**
+ * A watch over a run of the installer: `sample()` lists the processes, notes a `consent.exe` (the UAC prompt) and reads the token of the installer's process (the process whose program is
+ * `installerPath`) the first time each is seen; `facts()` says what was seen. A list or a read that fails is kept in `notes`, never thrown: the watch must not end the run it watches.
+ */
+export function createWatch({ listProcesses, elevationOf, installerPath }) {
+  const wanted = installerPath.toLowerCase();
+  const seen = new Set();
+  const reads = [];
+  const notes = [];
+  let consentSeen = false;
+  return {
+    async sample() {
+      let list;
+      try {
+        list = await listProcesses();
+      } catch (error) {
+        notes.push(`the process list could not be read: ${error.message}`);
+        return;
+      }
+      if (list.some((process) => process.name?.toLowerCase() === 'consent.exe')) consentSeen = true;
+      for (const process of list.filter((p) => p.path?.toLowerCase() === wanted && !seen.has(p.pid))) {
+        seen.add(process.pid);
+        try {
+          reads.push(await elevationOf(process.pid)); // NOSONAR S9382: one read per new process, in order
+        } catch (error) {
+          notes.push(`the installer's token could not be read: ${error.message}`);
+          reads.push(null);
+        }
+      }
+    },
+    facts() {
+      let elevated = null;
+      if (reads.includes(true)) elevated = true;
+      else if (reads.includes(false) && !reads.includes(null)) elevated = false;
+      return { consentSeen, elevation: { seen: seen.size > 0, elevated }, ...(notes.length > 0 ? { notes: [...notes] } : {}) };
+    },
+  };
+}
+
+/** Runs `sample` again and again, `intervalMs` apart, for as long as `task` (a promise) is running, then answers what it answered or throws what it threw. */
+export async function watchWhile(task, { sample, sleep, intervalMs }) {
+  let settled = false;
+  const outcome = task.then(
+    (value) => ({ value }),
+    (error) => ({ error }),
+  );
+  outcome.then(() => {
+    settled = true;
+  });
+  while (!settled) {
+    await sample(); // NOSONAR S9382: one sample after another, while the task runs
+    if (settled) break;
+    await Promise.race([sleep(intervalMs), outcome]); // NOSONAR S9382: the pause between two samples
+  }
+  const done = await outcome;
+  if ('error' in done) throw done.error;
+  return done.value;
+}
