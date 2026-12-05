@@ -939,6 +939,12 @@ function makeWorld(options = {}) {
       elevationOf: async () => world.elevated,
     },
     runAhk: async (args) => {
+      if (options.timedOutOutput !== undefined && !args.some((arg) => arg.startsWith('mode='))) {
+        world.installerRunning = true;
+        await world.sleep(1000);
+        world.installerRunning = false;
+        return { exitCode: null, timedOut: true, output: options.timedOutOutput };
+      }
       world.installerRunning = true;
       await world.sleep(1000);
       world.installerRunning = false;
@@ -1434,6 +1440,15 @@ describe('a drive script that AutoHotkey could not load', () => {
     assert.match(text, /the windows could not be dumped \(the script exited 2; AutoHotkey said: .*reserved word/);
   });
 
+  it('keeps what AutoHotkey had said in the line of a drive that ran out of its bound, and adds nothing when it had said nothing', async () => {
+    const said = makeWorld({ timedOutOutput: 'Error: a run-time error in the script\r\n    Line 77\r\n' });
+    assert.equal(await runInstallCheck(said.deps), 1);
+    assert.match(lastLine(said.world), /FAILED at step 'new install: the drive': the drive script did not finish within \d+(\.\d+)? minutes; AutoHotkey said: Error: a run-time error in the script Line 77$/);
+    const silent = makeWorld({ timedOutOutput: '' });
+    assert.equal(await runInstallCheck(silent.deps), 1);
+    assert.match(lastLine(silent.world), /the drive script did not finish within \d+(\.\d+)? minutes$/);
+  });
+
   it('says so when AutoHotkey printed nothing', async () => {
     const { world, deps } = makeWorld({ scriptLoadError: '' });
     assert.equal(await runInstallCheck(deps), 1);
@@ -1461,7 +1476,7 @@ describe('the real AutoHotkey run', () => {
     return { asked, deps: realDeps({ env: {}, installer: INSTALLER, workDir: WORK, expected: EXPECTED, execute }) };
   };
 
-  it("starts AutoHotkey with /ErrorStdOut=UTF-8 first, so no error dialog can come up on the build desktop, and the script's own arguments after it", async () => {
+  it("starts AutoHotkey with /ErrorStdOut=UTF-8 first, so a load-time error is written out and no dialog for it comes up on the build desktop (a run-time error is kept off it by the script's own OnError and try), and the script's own arguments after it", async () => {
     const { asked, deps } = withExecute(() => ({ stdout: '', stderr: '' }));
     const run = await deps.runAhk(['mode=drive', 'result=r.txt'], { timeoutMs: 5000 });
     assert.deepEqual(run, { exitCode: 0, timedOut: false, output: '' });

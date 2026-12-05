@@ -885,7 +885,8 @@ async function driveInstaller(ctx, drive) {
   ctx.say(`${kind}: ${tickedWord(drive.tree.ticked)} ${drive.tree.id}${by}; the lines now: ${result.tree.after.map((line) => wordsOf(line)).join('; ')}`);
   ctx.say(`${kind}: the Finish page opened with ${boxesWords(result.boxes.before)} and was left with ${boxesWords(result.boxes.after)}`);
   const scriptSaid = result.error === undefined ? '' : ` (${result.error})`;
-  if (run.timedOut) throw new CheckFailure(`the drive script did not finish within ${timeoutMs / 60_000} minutes${scriptSaid}`);
+  const said = (run.output ?? '').trim() === '' ? '' : `; ${ahkWords(run)}`;
+  if (run.timedOut) throw new CheckFailure(`the drive script did not finish within ${timeoutMs / 60_000} minutes${scriptSaid}${said}`);
   if (run.exitCode !== 0 && result.error === undefined) throw new CheckFailure(`the drive script exited ${run.exitCode} and wrote no error; ${ahkWords(run)}`);
   judged(ctx, driveProblems(result, drive, deps.expected), `${kind}: the pages showed what they should and the installer window closed ${result.closed} s after Finish`);
   return { result, facts };
@@ -1249,7 +1250,7 @@ function ahkEnded(run) {
   return `the script ${ended}; ${ahkWords(run)}`;
 }
 
-/** The arguments of an AutoHotkey run: `/ErrorStdOut=UTF-8` first (a load-time or run-time error goes to the standard output, never into a dialog on the build desktop), then the script, then its own. */
+/** The arguments of an AutoHotkey run: `/ErrorStdOut=UTF-8` first (a LOAD-TIME error is written to the standard error instead of a dialog on the build desktop; a run-time error is kept off the desktop by the script itself: its OnError and ExitApp, and the try around its run), then the script, then its own. */
 export const ahkArguments = (args) => ['/ErrorStdOut=UTF-8', AHK_SCRIPT, ...args];
 
 /** How long a rename that Windows refused (a virus scanner or an indexer holds the file) waits before its one retry. */
