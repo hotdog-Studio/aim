@@ -680,6 +680,8 @@ export function makeContext(deps) {
     lastDrive: undefined,
     recorded: [],
     dumped: false,
+    stopped: false,
+    logTailed: false,
   };
 }
 
@@ -1077,6 +1079,43 @@ async function uninstall(ctx) {
   judged(ctx, [...installedWords(facts), ...startEntryProblems(facts.startEntry, paths.exe, 'off')].filter((word, index, all) => all.indexOf(word) === index), 'uninstall: the program folder, the uninstall entry and the start entry are gone');
 }
 
+/** The most lines of AIM's log the check prints when something went wrong, the most characters of each, and the most bytes of the file it looks at (the end of it). */
+export const LOG_TAIL_LINES = 80;
+export const LOG_LINE_CHARS = 300;
+const LOG_TAIL_BYTES = 128 * 1024;
+const LOG_FILE_PARTS = ['logs', 'aim.log'];
+
+/** The last `lines` lines of `text` (a partial first line is dropped when `cut` says the text starts mid-file), each cut to `chars` characters. */
+export function logTailOf(text, { lines = LOG_TAIL_LINES, chars = LOG_LINE_CHARS, cut = false } = {}) {
+  const all = text.split(/\r?\n/);
+  if (cut) all.shift();
+  while (all.length > 0 && all.at(-1) === '') all.pop();
+  return all.slice(-lines).map((line) => (line.length > chars ? `${line.slice(0, chars)}... (cut, ${line.length} characters)` : line));
+}
+
+/**
+ * Prints the end of AIM's own log (`%LOCALAPPDATA%\AIM\logs\aim.log`) when the check found something wrong: the clean-up removes the data folder the check made, and with it the only record of why AIM did what it did.
+ * At most `LOG_TAIL_LINES` lines, each prefixed `AIM's log: `, or one line saying the log is not there (or cannot be read). Once per run, and only when a problem was recorded or a step stopped the check.
+ */
+async function sayLogTail(ctx) {
+  if (ctx.logTailed || (ctx.recorded.length === 0 && !ctx.stopped)) return;
+  ctx.logTailed = true;
+  const file = win32.join(ctx.paths.data, ...LOG_FILE_PARTS);
+  try {
+    const bytes = await ctx.deps.fs.read(file);
+    if (bytes === undefined) {
+      ctx.say(`AIM's log: is not there (${file})`);
+      return;
+    }
+    const cut = bytes.length > LOG_TAIL_BYTES;
+    const lines = logTailOf(bytes.subarray(Math.max(0, bytes.length - LOG_TAIL_BYTES)).toString('utf8'), { cut });
+    if (lines.length === 0) ctx.say(`AIM's log: is empty (${file})`);
+    for (const line of lines) ctx.say(`AIM's log: ${line}`);
+  } catch (error) {
+    ctx.say(`AIM's log: could not be read (${error.message})`);
+  }
+}
+
 /** The clean-up, whatever happened: windows closed, what the check started ended, the install removed, the data folder the check made removed. Answers the problems left. */
 async function cleanup(ctx) {
   const { deps, paths } = ctx;
@@ -1092,6 +1131,7 @@ async function cleanup(ctx) {
     await endProcesses(ctx, 'cleanup', installers, 'the installer the check started');
   });
   problems.push(...(await removeInstall(ctx, 'cleanup')));
+  await sayLogTail(ctx);
   if (ctx.dataBefore !== undefined) {
     await attempt('the data folder could not be cleaned', async () => {
       const after = await deps.fs.list(paths.data);
@@ -1180,6 +1220,7 @@ export async function runInstallCheck(deps) {
     await sayOpenWindows(ctx).catch(() => undefined);
     if (!ctx.dumped) await dumpWindows(ctx);
   }
+  ctx.stopped = failure !== undefined;
   ctx.step = 'cleanup';
   const cleanupProblems = await cleanupSafely(ctx);
   if (cleanupProblems.length === 0) {
