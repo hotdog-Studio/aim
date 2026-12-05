@@ -11,6 +11,10 @@ import { URL } from 'node:url';
 import { describe, it } from 'node:test';
 
 import {
+  AHK_OUTPUT_LIMIT,
+  AHK_SCRIPT,
+  AUTOHOTKEY,
+  ahkWords,
   APPROVED_KEY,
   STATE_FILE,
   writeAtomic,
@@ -847,6 +851,7 @@ function makeWorld(options = {}) {
 
   const drive = (args) => {
     const given = Object.fromEntries(args.map((arg) => [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]));
+    if (options.scriptLoadError !== undefined) return 2; // AutoHotkey could not load the script: no result file, exit 2, in every mode
     if (given.mode === 'close') {
       world.calls.push('close windows');
       return 0;
@@ -937,7 +942,8 @@ function makeWorld(options = {}) {
       world.installerRunning = true;
       await world.sleep(1000);
       world.installerRunning = false;
-      return { exitCode: drive(args), timedOut: false };
+      const exitCode = drive(args);
+      return { exitCode, timedOut: false, output: exitCode === 0 ? '' : (options.scriptLoadError ?? '') };
     },
     run: async (file, args) => {
       world.calls.push(`run ${path.win32.basename(file)} ${args.join(' ')}`);
@@ -1409,6 +1415,84 @@ describe('the bounds', () => {
   it('are sampled every 15 seconds on the lane, so the process list costs little while the files are extracted', () => {
     assert.equal(BOUNDS.watchEvery, 15);
     assert.equal(realDeps({ env: {}, installer: INSTALLER, workDir: WORK, expected: EXPECTED }).sampleMs, 15_000);
+  });
+});
+
+describe('a drive script that AutoHotkey could not load', () => {
+  const LOAD_ERROR = `${AHK_SCRIPT} (105) : ==> The following reserved word must not be used as a variable name:\r\n"until"\r\n`;
+
+  it("puts AutoHotkey's own message in the failure line instead of 'wrote no error'", async () => {
+    const { world, deps } = makeWorld({ scriptLoadError: LOAD_ERROR });
+    assert.equal(await runInstallCheck(deps), 1);
+    const line = lastLine(world);
+    assert.match(line, /FAILED at step 'new install: the drive': the drive script exited 2 and wrote no error; AutoHotkey said: /);
+    assert.ok(line.includes('(105) : ==> The following reserved word must not be used as a variable name: "until"'), line);
+    assert.ok(!line.includes('wrote no error (a script error'), 'the old claim that AutoHotkey shows the error on the desktop is gone');
+    assert.ok(!line.includes('\n') && !line.includes('\r'), 'one line');
+    const text = joined(world);
+    assert.ok(text.includes("cleanup: left: the installer's windows could not be closed (the script exited 2; AutoHotkey said: "), text);
+    assert.match(text, /the windows could not be dumped \(the script exited 2; AutoHotkey said: .*reserved word/);
+  });
+
+  it('says so when AutoHotkey printed nothing', async () => {
+    const { world, deps } = makeWorld({ scriptLoadError: '' });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(lastLine(world), /the drive script exited 2 and wrote no error; AutoHotkey printed nothing/);
+  });
+
+  it("keeps AutoHotkey's words on one line and cuts them to a sane length", () => {
+    assert.equal(ahkWords({ output: '  a\r\n\tb  \n' }), 'AutoHotkey said: a b');
+    assert.equal(ahkWords({ output: '' }), 'AutoHotkey printed nothing');
+    assert.equal(ahkWords({}), 'AutoHotkey printed nothing');
+    const long = ahkWords({ output: 'x'.repeat(5000) });
+    assert.ok(long.length <= 'AutoHotkey said: '.length + AHK_OUTPUT_LIMIT + 3, `${long.length}`);
+    assert.ok(long.endsWith('...'));
+  });
+});
+
+describe('the real AutoHotkey run', () => {
+  /** realDeps over a fake program runner that records what it was asked and answers like execFile (a result, or an error with code, stdout and stderr). */
+  const withExecute = (answer) => {
+    const asked = [];
+    const execute = async (file, args, options) => {
+      asked.push({ file, args, options });
+      return answer();
+    };
+    return { asked, deps: realDeps({ env: {}, installer: INSTALLER, workDir: WORK, expected: EXPECTED, execute }) };
+  };
+
+  it("starts AutoHotkey with /ErrorStdOut=UTF-8 first, so no error dialog can come up on the build desktop, and the script's own arguments after it", async () => {
+    const { asked, deps } = withExecute(() => ({ stdout: '', stderr: '' }));
+    const run = await deps.runAhk(['mode=drive', 'result=r.txt'], { timeoutMs: 5000 });
+    assert.deepEqual(run, { exitCode: 0, timedOut: false, output: '' });
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].file, AUTOHOTKEY);
+    assert.deepEqual(asked[0].args, ['/ErrorStdOut=UTF-8', AHK_SCRIPT, 'mode=drive', 'result=r.txt']);
+    assert.equal(asked[0].options.timeout, 5000);
+  });
+
+  it("captures AutoHotkey's message from stdout and stderr when it exits non-zero", async () => {
+    const { deps } = withExecute(() => {
+      throw Object.assign(new Error('Command failed'), { code: 2, stdout: 'x.ahk (105) : ==> reserved word\r\n', stderr: 'and more\r\n' });
+    });
+    const run = await deps.runAhk([], { timeoutMs: 5000 });
+    assert.equal(run.exitCode, 2);
+    assert.equal(run.timedOut, false);
+    assert.match(run.output, /x\.ahk \(105\) : ==> reserved word/);
+    assert.match(run.output, /and more/);
+  });
+
+  it('reports a run that outlived its bound as timed out, with what it had said', async () => {
+    const { deps } = withExecute(() => {
+      throw Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM', code: null, stdout: 'partial', stderr: '' });
+    });
+    const run = await deps.runAhk([], { timeoutMs: 5000 });
+    assert.deepEqual(run, { exitCode: null, timedOut: true, output: 'partial' });
+  });
+
+  it("gives every other program's run its output too", async () => {
+    const { deps } = withExecute(() => ({ stdout: 'out', stderr: 'err' }));
+    assert.deepEqual(await deps.run(INSTALLER, [], { timeoutMs: 1 }), { exitCode: 0, timedOut: false, output: 'outerr' });
   });
 });
 

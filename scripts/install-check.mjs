@@ -886,7 +886,7 @@ async function driveInstaller(ctx, drive) {
   ctx.say(`${kind}: the Finish page opened with ${boxesWords(result.boxes.before)} and was left with ${boxesWords(result.boxes.after)}`);
   const scriptSaid = result.error === undefined ? '' : ` (${result.error})`;
   if (run.timedOut) throw new CheckFailure(`the drive script did not finish within ${timeoutMs / 60_000} minutes${scriptSaid}`);
-  if (run.exitCode !== 0 && result.error === undefined) throw new CheckFailure(`the drive script exited ${run.exitCode} and wrote no error (a script error before it began: AutoHotkey shows it on the desktop)`);
+  if (run.exitCode !== 0 && result.error === undefined) throw new CheckFailure(`the drive script exited ${run.exitCode} and wrote no error; ${ahkWords(run)}`);
   judged(ctx, driveProblems(result, drive, deps.expected), `${kind}: the pages showed what they should and the installer window closed ${result.closed} s after Finish`);
   return { result, facts };
 }
@@ -1010,7 +1010,8 @@ async function cleanup(ctx) {
   const attempt = attempting(problems);
   await attempt('the installer\'s windows could not be closed', async () => {
     if (deps.installer === '') return;
-    await deps.runAhk([`mode=close`, `exe=${ctx.installerName}`, `result=${win32.join(deps.workDir, 'install-check-close.txt')}`], { timeoutMs: BOUNDS.close * 1000 });
+    const closing = await deps.runAhk([`mode=close`, `exe=${ctx.installerName}`, `result=${win32.join(deps.workDir, 'install-check-close.txt')}`], { timeoutMs: BOUNDS.close * 1000 });
+    if (closing.timedOut || closing.exitCode !== 0) throw new Error(ahkEnded(closing));
   });
   await attempt('the installer\'s processes could not be ended', async () => {
     const installers = (await deps.processes.list()).filter((process) => (deps.installer === '' ? isInstallerName(process.name ?? '') : (process.path ?? '').toLowerCase() === deps.installer.toLowerCase()));
@@ -1042,7 +1043,8 @@ async function dumpWindows(ctx) {
   try {
     const resultFile = win32.join(deps.workDir, 'install-check-dump.txt');
     await deps.fs.remove(resultFile);
-    await deps.runAhk(['mode=dump', `exe=${ctx.installerName},AIM.exe`, `result=${resultFile}`], { timeoutMs: BOUNDS.dump * 1000 });
+    const dumping = await deps.runAhk(['mode=dump', `exe=${ctx.installerName},AIM.exe`, `result=${resultFile}`], { timeoutMs: BOUNDS.dump * 1000 });
+    if (dumping.timedOut || dumping.exitCode !== 0) throw new Error(ahkEnded(dumping));
     for (const line of parseDriveResult((await deps.fs.read(resultFile))?.toString('utf8')).dump) ctx.say(`drive dump: ${line}`);
   } catch (error) {
     ctx.say(`the windows could not be dumped (${error.message})`);
@@ -1111,6 +1113,7 @@ export async function runInstallCheck(deps) {
     ctx.say('cleanup: nothing of the install, the start entry or the data folder the check made is left');
     await deps.state.clear();
   }
+  for (const problem of cleanupProblems) ctx.say(`cleanup: left: ${problem}`);
   failure ??= cleanupProblems.length > 0 ? { step: 'cleanup', message: cleanupProblems.join('; ') } : undefined;
   if (failure === undefined) {
     deps.log(`install check PASSED in ${Math.round((deps.now() - started) / 1000)} s`);
@@ -1212,16 +1215,42 @@ export function pageWordsOf({ version, serverDir }) {
   return { required: required.map((component) => component.label), optional: optional.map(({ id, label }) => ({ id, label })) };
 }
 
-/** The real run of a program to its end, with a bound: `{ exitCode, timedOut }`. A program that was killed for running out of the bound is timed out; a program that exits non-zero has its code. */
-async function runProgram(file, args, { timeoutMs }) {
+/** What a program said, from its standard output and its standard error (an error of execFile carries both). */
+const saidBy = (result) => `${result?.stdout ?? ''}${result?.stderr ?? ''}`;
+
+/**
+ * The real run of a program to its end, with a bound: `{ exitCode, timedOut, output }`. A program that was killed for running out of the bound is timed out; a program that exits non-zero
+ * has its code. `output` is what it wrote to its standard output and standard error (AutoHotkey's own error message is there). `execute` is execFile, promisified; tests give a fake.
+ */
+async function runProgram(file, args, { timeoutMs, execute = exec }) {
   try {
-    await exec(file, args, { windowsHide: false, timeout: timeoutMs });
-    return { exitCode: 0, timedOut: false };
+    const result = await execute(file, args, { windowsHide: false, timeout: timeoutMs });
+    return { exitCode: 0, timedOut: false, output: saidBy(result) };
   } catch (error) {
-    if (error.killed === true || (error.signal !== undefined && error.signal !== null)) return { exitCode: null, timedOut: true };
-    return { exitCode: typeof error.code === 'number' ? error.code : null, timedOut: false };
+    if (error.killed === true || (error.signal !== undefined && error.signal !== null)) return { exitCode: null, timedOut: true, output: saidBy(error) };
+    return { exitCode: typeof error.code === 'number' ? error.code : null, timedOut: false, output: saidBy(error) };
   }
 }
+
+/** How much of AutoHotkey's own message a failure line carries. */
+export const AHK_OUTPUT_LIMIT = 600;
+
+/** AutoHotkey's own words for a run that ended badly, on one line and cut to `AHK_OUTPUT_LIMIT` characters: `AutoHotkey said: ...`, or that it printed nothing. */
+export function ahkWords(run) {
+  const text = (run?.output ?? '').replaceAll(/\s+/g, ' ').trim();
+  if (text === '') return 'AutoHotkey printed nothing';
+  const shown = text.length > AHK_OUTPUT_LIMIT ? `${text.slice(0, AHK_OUTPUT_LIMIT)}...` : text;
+  return `AutoHotkey said: ${shown}`;
+}
+
+/** How an AutoHotkey run that did not end well is told: how it ended, then its own words. */
+function ahkEnded(run) {
+  const ended = run.timedOut ? 'did not finish' : `exited ${run.exitCode}`;
+  return `the script ${ended}; ${ahkWords(run)}`;
+}
+
+/** The arguments of an AutoHotkey run: `/ErrorStdOut=UTF-8` first (a load-time or run-time error goes to the standard output, never into a dialog on the build desktop), then the script, then its own. */
+export const ahkArguments = (args) => ['/ErrorStdOut=UTF-8', AHK_SCRIPT, ...args];
 
 /** How long a rename that Windows refused (a virus scanner or an indexer holds the file) waits before its one retry. */
 export const RENAME_RETRY_MS = 500;
@@ -1261,7 +1290,7 @@ function longTempFolder(env, realpath, log) {
 }
 
 /** The real dependencies of `runInstallCheck` for `{ env, installer, workDir, expected }`. */
-export function realDeps({ env, installer, workDir, expected, root = ROOT, realpath = realpathSync.native, log = (line) => console.log(line) }) {
+export function realDeps({ env, installer, workDir, expected, root = ROOT, realpath = realpathSync.native, log = (line) => console.log(line), execute = exec }) {
   const stateFile = path.join(root, STATE_FILE);
   return {
     env,
@@ -1284,8 +1313,8 @@ export function realDeps({ env, installer, workDir, expected, root = ROOT, realp
         return parseElevation(answer.stdout);
       },
     },
-    runAhk: (args, { timeoutMs }) => runProgram(AUTOHOTKEY, [AHK_SCRIPT, ...args], { timeoutMs }),
-    run: runProgram,
+    runAhk: (args, { timeoutMs }) => runProgram(AUTOHOTKEY, ahkArguments(args), { timeoutMs, execute }),
+    run: (file, args, { timeoutMs }) => runProgram(file, args, { timeoutMs, execute }),
     windows: () => listWindowsWindows(),
     state: {
       // undefined: no file; `{ unreadable: true }`: a file that is there and is not the state (a kill left it half written, or something else wrote it): --clean then does not take it for "nothing to clean"
