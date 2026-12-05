@@ -60,9 +60,9 @@ Drive() {
     tree := WaitCtl(main, "SysTreeView32", "", 10)
     Statics("components", main)
     Buttons("components", main)
-    remote := Remote(tree, 4096)
+    store := Remote(tree, 4096)
     try {
-        items := remote.Items(tree)
+        items := store.Items(tree)
         for i, item in items
             Out("tree`tbefore`t" (i - 1) "`t" item.image "`t" Flat(item.text))
         Descriptions(main, tree, items)
@@ -74,10 +74,10 @@ Drive() {
         }
         if (name != "")
             SetTreeBox(tree, items[IndexOf(items, name)], wantTicked)
-        for i, item in remote.Items(tree)
+        for i, item in store.Items(tree)
             Out("tree`tafter`t" (i - 1) "`t" item.image "`t" Flat(item.text))
     } finally {
-        remote.Free()
+        store.Free()
     }
     Press(main, 1, "components")
 
@@ -102,8 +102,8 @@ Drive() {
 
 ; the installer's main window whose title holds `part`, waited for up to `secs` seconds
 WaitPage(part, secs) {
-    until := A_TickCount + secs * 1000
-    while (A_TickCount < until) {
+    deadline := A_TickCount + secs * 1000
+    while (A_TickCount < deadline) {
         for hwnd in WinGetList("ahk_exe " ExeName " ahk_class #32770") {
             if (InStr(WinGetTitle("ahk_id " hwnd), part))
                 return hwnd
@@ -115,12 +115,12 @@ WaitPage(part, secs) {
 
 ; the page's own control, waited for up to `secs` seconds after the page's title matched (the installer sets the caption of a page before its controls exist)
 WaitCtl(win, cls, text, secs) {
-    until := A_TickCount + secs * 1000
+    deadline := A_TickCount + secs * 1000
     while (true) {
         h := FindCtl(win, cls, text)
         if (h)
             return h
-        if (A_TickCount >= until)
+        if (A_TickCount >= deadline)
             break
         Sleep(250)
     }
@@ -197,11 +197,11 @@ BoxIs(h, want) {
 }
 
 WaitBox(h, want, ms) {
-    until := A_TickCount + ms
+    deadline := A_TickCount + ms
     while (true) {
         if (BoxIs(h, want))
             return true
-        if (A_TickCount >= until)
+        if (A_TickCount >= deadline)
             return false
         Sleep(100)
     }
@@ -299,11 +299,11 @@ TreeState(tree, h) {
 
 ; the line's state image waited for up to `ms` milliseconds; true when it is the one wanted
 WaitState(tree, h, wanted, ms) {
-    until := A_TickCount + ms
+    deadline := A_TickCount + ms
     while (true) {
         if (TreeState(tree, h) = wanted)
             return true
-        if (A_TickCount >= until)
+        if (A_TickCount >= deadline)
             return false
         Sleep(100)
     }

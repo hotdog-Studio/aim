@@ -475,6 +475,12 @@
       "cases": 3
     },
     {
+      "file": "scripts/install-check-load.test.mjs",
+      "title": "the install check script loads",
+      "group": "windows-real-os",
+      "cases": 2
+    },
+    {
       "file": "scripts/dev.test.mjs",
       "title": "stops both on Ctrl-C (SIGINT) and exits 0",
       "group": "posix-signals",
