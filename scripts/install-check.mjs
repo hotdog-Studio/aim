@@ -9,8 +9,8 @@
 //   refusal     the installer with /allusers and /S refuses (a non-zero exit, no elevation) and installs nothing
 //   new install the installer driven page by page: the components page (nine lines with their words, a description for each, dnglab unticked), the Finish page (Run AIM kept, Start when I
 //               sign in ticked); the installer's own process is waited for to end (an installer that finds another running quits at once, without a page); then the files, the left-out record's bytes, the start entry, per-user (no elevation), the uninstall entry's estimated size, AIM's first start and its quit
-//   upgrade     the same installer again: dnglab starts unticked and is ticked, Start when I sign in starts ticked and is unticked with Run AIM; the files, the record, the start entry
-//   uninstall   `Uninstall AIM.exe /S`: the program folder, the uninstall entry and the start entry are gone
+//   upgrade     no other AIM installer runs (it is waited for); the same installer again: dnglab starts unticked and is ticked, Start when I sign in starts ticked and is unticked with Run AIM; the files, the record, the start entry
+//   uninstall   `Uninstall AIM.exe /S`: the program folder, the uninstall entry and the start entry are gone, and the copy of the uninstaller NSIS runs from the temp folder has ended
 //   always      (a finally) windows closed, what the check started ended, what is left of the install, the start entry and the data folder it made removed
 //
 // The facts it reads (the registry's text, the files, the processes, what the AutoHotkey script saw) come in as parameters, so scripts/install-check.test.mjs drives every judgement and
@@ -571,15 +571,28 @@ export function processesIn(list, folder) {
   return list.filter((process) => (process.path ?? '').toLowerCase().startsWith(prefix));
 }
 
-/** The programs the uninstaller left running from its own copy: NSIS copies it to `<temp>\~nsu*.tmp\Un_*.exe` and runs that. Compared as Windows does; without a temp folder, none. */
+/** The programs the uninstaller left running from its own copy: NSIS copies it to `<temp>\~nsu*.tmp\` and runs that, as `Un_*.exe` (older NSIS) or `Au_.exe`. Compared as Windows does; without a temp folder, none. */
 export function uninstallerCopiesOf(list, temp) {
   if (!temp) return [];
   const prefix = `${(temp.endsWith(path.win32.sep) ? temp.slice(0, -1) : temp).toLowerCase()}${path.win32.sep}~nsu`;
   return list.filter((process) => {
     const lowered = (process.path ?? '').toLowerCase();
     const name = lowered.slice(lowered.lastIndexOf('\\') + 1);
-    return lowered.startsWith(prefix) && name.startsWith('un_') && name.endsWith('.exe');
+    return lowered.startsWith(prefix) && ((name.startsWith('un_') && name.endsWith('.exe')) || name === 'au_.exe');
   });
+}
+
+/** The temp folder the uninstaller's copy lives under (the long form `realDeps` worked out, else the environment's). */
+const tempFolderOf = (deps) => deps.tempFolder ?? deps.env.TEMP ?? deps.env.TMP;
+
+/**
+ * The programs of `list` that are an AIM installer or uninstaller, of any version: an installer by its file name (`AIM-<version>-win-x64-setup.exe`), this install's own uninstaller by its path (`uninstaller`), and
+ * the copy NSIS runs an uninstaller from, in `temp`. An installer that starts beside one of these finds it running and quits at once, so the upgrade waits for none to be left.
+ */
+export function installersIn(list, { uninstaller, temp }) {
+  const own = uninstaller.toLowerCase();
+  const copies = new Set(uninstallerCopiesOf(list, temp));
+  return list.filter((process) => isInstallerName(process.name ?? '') || (process.path ?? '').toLowerCase() === own || copies.has(process));
 }
 
 /** The Start menu link the installer makes (`AIM.lnk` in the user's Programs folder), or undefined without %APPDATA%. */
@@ -625,14 +638,14 @@ const REMOVE_SECONDS = BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.reads;
 
 /**
  * The worst case of each phase, from the table above: every wait of it taken to its bound. The installer's windows are dumped once per drive (a problem of the steps after the first drive, then the stop or the problem after the second): two dumps, one in `newInstall` and one in `cleanup`.
- * Each drive is followed by one wait for its installer's process to end (`installerEnd`).
+ * Each drive is followed by one wait for its installer's process to end (`installerEnd`); the upgrade is also preceded by one wait for any other AIM installer to end, and the uninstall followed by one for the uninstaller's own copy.
  */
 export const PHASE_SECONDS = Object.freeze({
   before: REMOVE_SECONDS + BOUNDS.reads,
   refusal: BOUNDS.refusal + BOUNDS.tail + BOUNDS.reads,
   newInstall: driveSeconds(BOUNDS.newInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads,
-  upgrade: driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads,
-  uninstall: BOUNDS.uninstall + BOUNDS.reads,
+  upgrade: BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads,
+  uninstall: BOUNDS.uninstall + BOUNDS.installerEnd + BOUNDS.reads,
   cleanup: BOUNDS.close + REMOVE_SECONDS + BOUNDS.dump + BOUNDS.reads,
 });
 
@@ -816,7 +829,7 @@ async function removeInstall(ctx, tag) {
     await deps.run(paths.uninstaller, UNINSTALL_ARGS, { timeoutMs: BOUNDS.cleanupUninstall * 1000 });
     const gone = await waitUntil(ctx, remainingSeconds(deps, until), BOUNDS.poll, async () => !(await deps.fs.exists(paths.program)));
     ctx.say(`${tag}: uninstalled AIM with its own uninstaller${gone ? '' : ' (the program folder was still there at the bound)'}`);
-    if (!gone) await endProcesses(ctx, tag, uninstallerCopiesOf(await deps.processes.list(), deps.tempFolder ?? deps.env.TEMP ?? deps.env.TMP), "the uninstaller's own copy, still running at the bound");
+    if (!gone) await endProcesses(ctx, tag, uninstallerCopiesOf(await deps.processes.list(), tempFolderOf(deps)), "the uninstaller's own copy, still running at the bound");
   });
   await attempt('the program folder could not be removed', async () => {
     if (await deps.fs.exists(paths.program)) {
@@ -928,6 +941,79 @@ async function endDriveInstaller(ctx, result) {
 const secondsSince = (deps, from) => ((deps.now() - from) / 1000).toFixed(1);
 
 /**
+ * Looks (`find` answers the processes of interest) every second, for at most `BOUNDS.installerEnd` seconds, until none is left: `{ ended, alive, readError }`, `alive` what the last look found. A look that fails
+ * (the process list could not be read) counts as "not known to have ended" and is told in `readError`; it is never thrown.
+ */
+async function waitForNone(ctx, find) {
+  let alive = [];
+  let readError;
+  const ended = await waitUntil(ctx, BOUNDS.installerEnd, 1, async () => {
+    try {
+      alive = await find();
+      readError = undefined;
+    } catch (error) {
+      readError = error.message;
+      return false;
+    }
+    return alive.length === 0;
+  });
+  return { ended, alive, readError };
+}
+
+/** The AIM installers and uninstallers running now (`installersIn`, with this install's uninstaller and the temp folder). */
+async function installersRunning(ctx) {
+  return installersIn(await ctx.deps.processes.list(), { uninstaller: ctx.paths.uninstaller, temp: tempFolderOf(ctx.deps) });
+}
+
+/** The words for some processes: `name pid N`, joined with commas. */
+const processWords = (list) => list.map((process) => `${process.name} pid ${process.pid}`).join(', ');
+
+/**
+ * Before an installer starts (the upgrade): no installer or uninstaller of AIM runs. Any that does is named, waited for (the same bound as an installer's own end) and its end said; at the bound the check stops
+ * (a Fatal), for it does not end a program it did not start, and an installer started beside a running one quits at once.
+ */
+async function noInstallerRuns(ctx, label) {
+  const { deps } = ctx;
+  const running = await installersRunning(ctx);
+  if (running.length === 0) {
+    ctx.say(`${label}: no AIM installer or uninstaller is running`);
+    return;
+  }
+  const words = processWords(running);
+  const from = deps.now();
+  ctx.say(`${label}: an AIM installer is running before the ${label} starts (${words}): waiting up to ${BOUNDS.installerEnd} s for it to end; the check did not start it and does not end it`);
+  const { ended, alive, readError } = await waitForNone(ctx, () => installersRunning(ctx));
+  if (!ended) {
+    const read = readError === undefined ? '' : ` (the process list could not be read: ${readError})`;
+    throw new Fatal(`${processWords(alive.length > 0 ? alive : running)} was still running ${secondsSince(deps, from)} s later${read}: the ${label} does not start beside another installer (it would quit at once, without a page)`);
+  }
+  ctx.say(`${label}: ${words} ended ${secondsSince(deps, from)} s later`);
+}
+
+/**
+ * After the uninstaller returned: NSIS runs the real uninstall from a copy of itself in the temp folder, which goes on after the original is gone. A copy that was not running before (`known`, the pids then) is
+ * waited for, by its path (`~nsu*.tmp\Au_.exe` or `Un_*.exe`), for at most `BOUNDS.installerEnd` seconds; one still there at the bound is a problem and is ended.
+ */
+async function waitForUninstallerCopy(ctx, known, returnedAt) {
+  const { deps } = ctx;
+  const find = async () => uninstallerCopiesOf(await deps.processes.list(), tempFolderOf(deps)).filter((process) => !known.has(process.pid));
+  const first = await find().catch(() => []);
+  if (first.length === 0) {
+    ctx.say(`uninstall: no copy of the uninstaller was running when the check looked, ${secondsSince(deps, returnedAt)} s after the uninstaller returned`);
+    return;
+  }
+  const { ended, alive, readError } = await waitForNone(ctx, find);
+  const after = secondsSince(deps, returnedAt);
+  if (ended) {
+    ctx.say(`uninstall: the uninstaller's own copy (${processWords(first)}) ended ${after} s after the uninstaller returned`);
+    return;
+  }
+  const read = readError === undefined ? '' : ` (the last look at the process list failed: ${readError})`;
+  await recordProblem(ctx, "uninstall: the uninstaller's own copy", `the uninstaller's own copy (${processWords(alive.length > 0 ? alive : first)}) was still running ${after} s after the uninstaller returned, at the bound of ${BOUNDS.installerEnd} s${read}: it is ended by its path`, false);
+  await endProcesses(ctx, 'uninstall', alive, "the uninstaller's own copy, still running at the bound");
+}
+
+/**
  * After a drive whose installer window closed: waits, for at most `BOUNDS.installerEnd` seconds, for the installer's own process (the pid the drive wrote and the installer's path) to end, and says how long after the
  * window closed it did (`closedAt`, the time the drive script returned). A process still there at the bound is a problem, and is ended by its exact pid and path: the next installer must not start beside it
  * (an installer that finds another running exits at once, without a page).
@@ -938,18 +1024,7 @@ async function waitForInstallerEnd(ctx, kind, result, closedAt) {
     ctx.say(`${kind}: the installer's process was not waited for: the drive wrote no pid`);
     return;
   }
-  let alive = [];
-  let readError;
-  const ended = await waitUntil(ctx, BOUNDS.installerEnd, 1, async () => {
-    try {
-      alive = driveInstallerIn(await deps.processes.list(), result.pid, deps.installer);
-      readError = undefined;
-    } catch (error) {
-      readError = error.message;
-      return false;
-    }
-    return alive.length === 0;
-  });
+  const { ended, alive, readError } = await waitForNone(ctx, async () => driveInstallerIn(await deps.processes.list(), result.pid, deps.installer));
   const after = secondsSince(deps, closedAt);
   if (ended) {
     ctx.say(`${kind}: the installer's process ended ${after} s after its window closed`);
@@ -1108,6 +1183,8 @@ async function newInstall(ctx) {
 /** Step 4: the same installer again, over the install. */
 async function upgrade(ctx) {
   const drive = DRIVES.upgrade;
+  // no installer of AIM runs when the upgrade starts: a second one finds the first by its mutex and quits at once, without a page (a Fatal: nothing is started beside it)
+  await inStep(ctx, 'upgrade: no other installer runs', () => noInstallerRuns(ctx, 'upgrade'));
   await inStep(ctx, 'upgrade: the drive', () => driveInstaller(ctx, drive));
   await inStep(ctx, 'upgrade: the files', () => filesStep(ctx, drive));
   await inStep(ctx, 'upgrade: the record', () => recordStep(ctx, drive));
@@ -1123,13 +1200,16 @@ async function upgrade(ctx) {
 async function uninstall(ctx) {
   const { deps, paths } = ctx;
   const until = deps.now() + BOUNDS.uninstall * 1000;
+  const copiesBefore = new Set(uninstallerCopiesOf(await deps.processes.list().catch(() => []), tempFolderOf(deps)).map((process) => process.pid));
   const run = await deps.run(paths.uninstaller, UNINSTALL_ARGS, { timeoutMs: BOUNDS.uninstall * 1000 });
+  const returnedAt = deps.now();
   if (run.timedOut) throw new CheckFailure(`the uninstaller did not finish within ${BOUNDS.uninstall} s`);
   let facts;
   await waitUntil(ctx, remainingSeconds(deps, until), BOUNDS.poll, async () => {
     facts = await installFacts(ctx);
     return !facts.programFolderExists && facts.userEntries.length === 0;
   });
+  await waitForUninstallerCopy(ctx, copiesBefore, returnedAt);
   judged(ctx, [...installedWords(facts), ...startEntryProblems(facts.startEntry, paths.exe, 'off')].filter((word, index, all) => all.indexOf(word) === index), 'uninstall: the program folder, the uninstall entry and the start entry are gone');
 }
 

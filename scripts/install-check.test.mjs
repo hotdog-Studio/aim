@@ -24,6 +24,7 @@ import {
   PHASE_SECONDS,
   driveSeconds,
   realDeps,
+  installersIn,
   uninstallerCopiesOf,
   ENTRY_NAME,
   INSTALL_CHECK_MINUTES,
@@ -824,6 +825,9 @@ const LINK = `${ROAMING}\\Microsoft\\Windows\\Start Menu\\Programs\\AIM.lnk`;
 /** The installer's own process, the pid the drive's `started` line gives, as it runs on after its window closed. */
 const LINGERING = Object.freeze({ pid: 4242, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER });
 
+/** The copy NSIS runs the uninstaller from, as it runs on after the uninstaller itself returned. */
+const COPY = Object.freeze({ pid: 710, name: 'Au_.exe', path: `${TEMP_DIR}\\~nsu.tmp\\Au_.exe` });
+
 const lower = (p) => p.toLowerCase();
 const DIR = Symbol('a folder');
 
@@ -1021,7 +1025,7 @@ function makeWorld(options = {}) {
         world.installerRunning = false;
         return { exitCode: null, timedOut: true, output: options.timedOutOutput };
       }
-      world.driveStarts.push({ kind: installed() ? 'upgrade' : 'new', at: world.clock, lingering: world.processes.some((p) => p.pid === LINGERING.pid) });
+      if (!args.some((arg) => arg.startsWith('mode='))) world.driveStarts.push({ kind: installed() ? 'upgrade' : 'new', at: world.clock, lingering: world.processes.some((p) => p.pid === LINGERING.pid) });
       world.installerRunning = true;
       await world.sleep(1000);
       world.installerRunning = false;
@@ -1043,6 +1047,10 @@ function makeWorld(options = {}) {
       }
       if (file === UNINSTALLER) {
         if (options.leavesCopy === true) world.processes.push({ pid: 700, name: 'Un_A.exe', path: `${TEMP_DIR}\\~nsuA.tmp\\Un_A.exe` });
+        if (options.copyLingersMs !== undefined) {
+          world.processes.push(COPY);
+          if (options.copyLingersMs < Infinity) world.at(options.copyLingersMs, () => world.end(COPY.pid));
+        }
         if (options.uninstallDoesNothing !== true) {
           world.at(15_000, () => {
             world.removeTree(PROGRAM);
@@ -1647,12 +1655,12 @@ describe('the bounds', () => {
   });
 
   it('count each wait once: the uninstall step\'s run and its poll share one bound, as the clean-up\'s do, and the drive\'s overhead is the script\'s waits', () => {
-    assert.equal(PHASE_SECONDS.uninstall, BOUNDS.uninstall + BOUNDS.reads, 'one bound for the uninstaller and the wait for its work, not two');
+    assert.equal(PHASE_SECONDS.uninstall, BOUNDS.uninstall + BOUNDS.installerEnd + BOUNDS.reads, 'one bound for the uninstaller and the wait for its work, not two, and one for its own copy to end');
     assert.equal(driveSeconds(900), BOUNDS.pageWait + 900 + BOUNDS.controlWait + BOUNDS.closeWait + BOUNDS.driveSlack, 'the components page, the tree\'s lines, the install and the Finish page, the close, slack');
     assert.ok(PHASE_SECONDS.newInstall >= driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle);
     assert.ok(PHASE_SECONDS.before >= BOUNDS.quit + BOUNDS.cleanupUninstall, 'the removal of what an earlier check left is counted');
     assert.ok(PHASE_SECONDS.cleanup >= BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump);
-    assert.ok(WORST_CASE_SECONDS / 60 > 80 && WORST_CASE_SECONDS / 60 < 95, `about 88 minutes, not the 67.5 that counted only the first wait of each step: ${WORST_CASE_SECONDS / 60}`);
+    assert.ok(WORST_CASE_SECONDS / 60 > 80 && WORST_CASE_SECONDS / 60 < 100, `about 97 minutes, not the 67.5 that counted only the first wait of each step: ${WORST_CASE_SECONDS / 60}`);
   });
 
   it('are the bounds a run really keeps: an uninstaller that does nothing is waited for once, in the step and in the clean-up', async () => {
@@ -2156,12 +2164,12 @@ describe("the installer's own process, after its window closed", () => {
 
   it('is a recorded problem when it never ends: it is ended by its exact pid and path at the bound, the line says so, and no second installer starts beside it', async () => {
     const { world, deps } = makeWorld({ lingers: (kind) => (kind === 'new' ? Infinity : undefined) });
-    world.processes.push({ pid: 4243, name: 'AIM-1.19.18-win-x64-setup.exe', path: String.raw`C:\Other\AIM-1.19.18-win-x64-setup.exe` });
+    world.processes.push({ pid: 4243, name: 'setup.exe', path: String.raw`C:\Other\setup.exe` });
     assert.equal(await runInstallCheck(deps), 1);
     const text = joined(world);
     assert.match(text, /PROBLEM at step 'new install: the installer's process': the installer's process \(AIM-1\.19\.18-win-x64-setup\.exe pid 4242\) was still running 12[01]\.\d s after its window closed, at the bound of 120 s: it is ended by its pid and path/);
     assert.ok(text.includes('drive: ended AIM-1.19.18-win-x64-setup.exe pid 4242 (the installer this drive started, still running at the bound)'), text);
-    assert.ok(world.calls.includes('end 4242') && !world.calls.includes('end 4243'), 'by exact pid and path: another program with the installer\'s name is not touched');
+    assert.ok(world.calls.includes('end 4242') && !world.calls.includes('end 4243'), 'by exact pid and path: another program is not touched');
     assert.match(lastLine(world), /FAILED at step 'new install: the installer's process': .*still running/);
     const upgrade = world.driveStarts.find((start) => start.kind === 'upgrade');
     assert.equal(upgrade.lingering, false);
@@ -2171,10 +2179,103 @@ describe("the installer's own process, after its window closed", () => {
   it('keeps the bound arithmetic: each drive has one wait of installerEnd in its phase, and a run in which every installer lingers to the bound ends inside the check\'s worst case', async () => {
     assert.equal(BOUNDS.installerEnd, 120);
     assert.equal(PHASE_SECONDS.newInstall, driveSeconds(BOUNDS.newInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads);
-    assert.equal(PHASE_SECONDS.upgrade, driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads);
+    assert.equal(PHASE_SECONDS.upgrade, BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads);
     const { world, deps } = makeWorld({ lingers: () => Infinity });
     assert.equal(await runInstallCheck(deps), 1);
     assert.ok(world.clock <= WORST_CASE_SECONDS * 1000, `${world.clock / 1000} s is within the worst case of ${WORST_CASE_SECONDS} s`);
     assert.equal([...joined(world).matchAll(/PROBLEM at step '(?:new install|upgrade): the installer's process'/g)].length, 2, 'both installers were ended at the bound');
+  });
+});
+
+describe('no AIM installer runs when the upgrade starts', () => {
+  const FOREIGN = { pid: 321, name: 'AIM-1.18.0-win-x64-setup.exe', path: String.raw`C:\Users\ci-agent\Downloads\AIM-1.18.0-win-x64-setup.exe` };
+
+  it('is said when none runs (the usual case), and the upgrade goes on', async () => {
+    const { world, deps } = makeWorld();
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.match(joined(world), /install check: upgrade: no AIM installer or uninstaller is running/);
+  });
+
+  it('waits for another AIM installer that is running, names it, says when it ended, never ends it, and starts the upgrade only after', async () => {
+    const { world, deps } = makeWorld({
+      afterInstall: (w, kind) => {
+        if (kind !== 'new') return;
+        w.stray = FOREIGN;
+        w.at(40_000, () => w.end(FOREIGN.pid)); // AIM's first start and its quit take about 22 s of the fake clock: it is still there when the upgrade is about to start
+      },
+    });
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    const text = joined(world);
+    assert.match(text, /install check: upgrade: an AIM installer is running before the upgrade starts \(AIM-1\.18\.0-win-x64-setup\.exe pid 321\): waiting up to 120 s for it to end; the check did not start it and does not end it/);
+    assert.match(text, /install check: upgrade: AIM-1\.18\.0-win-x64-setup\.exe pid 321 ended \d+\.\d s later/);
+    assert.ok(!world.calls.includes('end 321'), 'a program the check did not start is not ended');
+    const upgrade = world.driveStarts.find((start) => start.kind === 'upgrade');
+    assert.ok(upgrade.at >= world.driveStarts[0].at + 1000 + 40_000, 'the upgrade started after the other installer ended');
+  });
+
+  it('stops the check when it does not end within the bound: no upgrade starts beside it, the installer is not ended, the problem is named', async () => {
+    const { world, deps } = makeWorld({
+      afterInstall: (w, kind) => {
+        if (kind === 'new') w.stray = FOREIGN;
+      },
+    });
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.match(lastLine(world), /^install check FAILED at step 'upgrade: no other installer runs': AIM-1\.18\.0-win-x64-setup\.exe pid 321 was still running 12\d\.\d s later: the upgrade does not start beside another installer/);
+    assert.equal(world.driveStarts.filter((start) => start.kind === 'upgrade').length, 0, 'the upgrade\'s installer never started');
+    assert.ok(!world.calls.includes('end 321'));
+    assert.ok(!world.files.has(lower(PROGRAM)), 'the clean-up still removed the install');
+  });
+
+  it('counts an uninstaller as an installer: this install\'s own, and the copy NSIS runs from the temp folder (Au_.exe or Un_*.exe), but not an AIM that runs or another program', () => {
+    const uninstaller = UNINSTALLER;
+    const list = [
+      { pid: 1, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER },
+      { pid: 2, name: 'Uninstall AIM.exe', path: uninstaller },
+      { pid: 3, name: 'Au_.exe', path: String.raw`${TEMP_DIR}\~nsu.tmp\Au_.exe` },
+      { pid: 4, name: 'Un_A.exe', path: String.raw`${TEMP_DIR}\~nsuA.tmp\Un_A.exe` },
+      { pid: 5, name: 'AIM.exe', path: EXE },
+      { pid: 6, name: 'Au_.exe', path: String.raw`C:\Other\~nsu.tmp\Au_.exe` },
+      { pid: 7, name: 'AIM-setup.exe', path: null },
+      { pid: 8, name: 'Uninstall Other.exe', path: String.raw`C:\Other\Uninstall Other.exe` },
+    ];
+    assert.deepEqual(installersIn(list, { uninstaller, temp: TEMP_DIR }).map((process) => process.pid), [1, 2, 3, 4]);
+    assert.deepEqual(installersIn(list, { uninstaller, temp: undefined }).map((process) => process.pid), [1, 2]);
+  });
+
+  it('counts the bound once more in the upgrade\'s phase, and once in the uninstall\'s, and the stage has the minutes of the sum', () => {
+    assert.equal(PHASE_SECONDS.upgrade, BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads);
+    assert.equal(WORST_CASE_SECONDS, 5830);
+    assert.equal(INSTALL_CHECK_MINUTES, 99);
+  });
+});
+
+describe("the uninstaller's own copy, after the uninstaller returned", () => {
+  it('is waited for by its path: the check says how long after the uninstaller returned it ended, and then judges the uninstall', async () => {
+    const { world, deps } = makeWorld({ copyLingersMs: 20_000 });
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.match(joined(world), /install check: uninstall: the uninstaller's own copy \(Au_\.exe pid 710\) ended 20\.0 s after the uninstaller returned/);
+    assert.match(joined(world), /uninstall: the program folder, the uninstall entry and the start entry are gone/);
+  });
+
+  it('says so when no copy ran when the check looked', async () => {
+    const { world, deps } = makeWorld();
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.match(joined(world), /install check: uninstall: no copy of the uninstaller was running when the check looked, \d+\.\d s after the uninstaller returned/);
+  });
+
+  it('is a recorded problem when it never ends: ended by its path at the bound, and a program of another path is not touched', async () => {
+    const { world, deps } = makeWorld({ copyLingersMs: Infinity });
+    world.processes.push({ pid: 711, name: 'Au_.exe', path: String.raw`C:\Other\~nsu.tmp\Au_.exe` });
+    assert.equal(await runInstallCheck(deps), 1);
+    const text = joined(world);
+    assert.match(text, /PROBLEM at step 'uninstall: the uninstaller's own copy': the uninstaller's own copy \(Au_\.exe pid 710\) was still running 1[23]\d\.\d s after the uninstaller returned, at the bound of 120 s: it is ended by its path/);
+    assert.ok(text.includes("uninstall: ended Au_.exe pid 710 (the uninstaller's own copy, still running at the bound)"), text);
+    assert.ok(world.calls.includes('end 710') && !world.calls.includes('end 711'));
+  });
+
+  it('is not waited for when it was running before the uninstaller started (another uninstall of the user\'s)', async () => {
+    const { world, deps } = makeWorld({ afterInstall: (w, kind) => kind === 'upgrade' && w.processes.push(COPY) });
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.match(joined(world), /uninstall: no copy of the uninstaller was running when the check looked/);
   });
 });
