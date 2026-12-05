@@ -25,6 +25,8 @@ import {
   RUN_KEY,
   UNINSTALL_KEY,
   aimUninstallEntries,
+  laneProblems,
+  runClean,
   createFs,
   createRegistry,
   pageWordsOf,
@@ -763,6 +765,8 @@ function makeWorld(options = {}) {
     consent: options.consent ?? false,
     installerRunning: false,
     log: [],
+    stateData: undefined,
+    stateWrites: 0,
     calls: [],
     deleted: [],
     options,
@@ -944,6 +948,16 @@ function makeWorld(options = {}) {
       throw new Error(`unexpected run of ${file}`);
     },
     windows: async () => options.windows ?? [],
+    state: {
+      read: async () => world.stateData,
+      write: async (data) => {
+        world.stateWrites += 1;
+        world.stateData = JSON.parse(JSON.stringify(data));
+      },
+      clear: async () => {
+        world.stateData = undefined;
+      },
+    },
   };
   return { world, deps };
 }
@@ -982,6 +996,7 @@ describe('the whole check', () => {
     }
     assert.ok(!world.files.has(lower(PROGRAM)) && !world.files.has(lower(DATA)), 'no program folder, no data folder');
     assert.deepEqual([world.uninstall, world.run, world.approved, world.processes], [[], undefined, undefined, []]);
+    assert.ok(world.stateWrites >= 1 && world.stateData === undefined, 'the state the check keeps for a clean-up after a kill is written, and removed when the check ends clean');
   });
 
   it('removes what an earlier failed check left, says so, and goes on', async () => {
@@ -1131,6 +1146,7 @@ describe('the whole check', () => {
     };
     assert.equal(await runInstallCheck(deps), 1);
     assert.match(lastLine(world), /FAILED at step 'cleanup': .*data folder/);
+    assert.deepEqual(world.stateData?.dataBefore, null, 'a clean-up that failed keeps its state, so `--clean` can try again');
   });
 });
 
@@ -1208,6 +1224,8 @@ describe('the words of the components page, from the build\'s own facts', () => 
   });
 });
 
+const LANE_ENV = { AIM_INSTALL_CHECK: 'lane', JENKINS_URL: 'https://jenkins.example/', NODE_NAME: 'the-windows-agent' };
+
 describe('the command', () => {
   const quiet = () => {
     const lines = [];
@@ -1217,11 +1235,11 @@ describe('the command', () => {
 
   it('does not start on a machine that is not Windows, without VERSION or with a bad one, without the installer or without AutoHotkey (exit 2, and says why)', async () => {
     for (const [env, extra, why] of [
-      [{ VERSION: '1.19.18' }, { platform: 'linux' }, /runs only on the Windows build agent/],
-      [{}, {}, /needs VERSION/],
-      [{ VERSION: 'one' }, {}, /not MAJOR\.MINOR\.PATCH/],
-      [{ VERSION: '1.19.18' }, { exists: async (file) => !file.endsWith('setup.exe') }, /is not there \(corepack pnpm build:desktop makes it\)/],
-      [{ VERSION: '1.19.18' }, { exists: async (file) => !file.endsWith('AutoHotkey64.exe') }, /AutoHotkey64\.exe is not there/],
+      [{ VERSION: '1.19.18', ...LANE_ENV }, { platform: 'linux' }, /runs only on the Windows build agent/],
+      [{ ...LANE_ENV }, {}, /needs VERSION/],
+      [{ VERSION: 'one', ...LANE_ENV }, {}, /not MAJOR\.MINOR\.PATCH/],
+      [{ VERSION: '1.19.18', ...LANE_ENV }, { exists: async (file) => !file.endsWith('setup.exe') }, /is not there \(corepack pnpm build:desktop makes it\)/],
+      [{ VERSION: '1.19.18', ...LANE_ENV }, { exists: async (file) => !file.endsWith('AutoHotkey64.exe') }, /AutoHotkey64\.exe is not there/],
     ]) {
       const { lines, log } = quiet();
       assert.equal(await runCommand(env, io({ ...extra, log })), 2);
@@ -1233,11 +1251,105 @@ describe('the command', () => {
     let given;
     for (const code of [0, 1]) {
       const { log } = quiet();
-      const exit = await runCommand({ VERSION: '1.19.18', LOCALAPPDATA: LOCAL }, io({ log, makeDeps: (parts) => ((given = parts), { made: true }), run: async (deps) => (deps.made ? code : 9) }));
+      const exit = await runCommand({ VERSION: '1.19.18', LOCALAPPDATA: LOCAL, ...LANE_ENV }, io({ log, makeDeps: (parts) => ((given = parts), { made: true }), run: async (deps) => (deps.made ? code : 9) }));
       assert.equal(exit, code);
     }
     assert.equal(given.installer, String.raw`C:\ws\aim\dist\desktop\AIM-1.19.18-win-x64-setup.exe`);
     assert.equal(given.expected, EXPECTED);
     assert.equal(given.env.LOCALAPPDATA, LOCAL);
+  });
+});
+
+// ── the guard: the check runs only on the lane, and --clean (the clean-up alone, for a stage that was killed) ──────────────────────────────────────────────────────────────────────
+
+describe('the guard that keeps the check on the build agent', () => {
+  const quiet = () => {
+    const lines = [];
+    return { lines, log: (line) => lines.push(line) };
+  };
+
+  it('names what the lane has: the opt-in the stage sets and the two variables Jenkins sets', () => {
+    assert.deepEqual(laneProblems(LANE_ENV), []);
+    assert.match(laneProblems({ ...LANE_ENV, AIM_INSTALL_CHECK: undefined }).join('\n'), /AIM_INSTALL_CHECK=lane/);
+    assert.match(laneProblems({ ...LANE_ENV, AIM_INSTALL_CHECK: 'yes' }).join('\n'), /AIM_INSTALL_CHECK=lane/);
+    assert.match(laneProblems({ ...LANE_ENV, JENKINS_URL: '' }).join('\n'), /JENKINS_URL/);
+    assert.match(laneProblems({ ...LANE_ENV, NODE_NAME: undefined }).join('\n'), /NODE_NAME/);
+    assert.equal(laneProblems({}).length, 3);
+  });
+
+  it('refuses with exit 2, one line and nothing touched when any of the three is missing, for the check and for --clean', async () => {
+    for (const clean of [false, true]) {
+      for (const missing of ['AIM_INSTALL_CHECK', 'JENKINS_URL', 'NODE_NAME']) {
+        const env = { VERSION: '1.19.18', ...LANE_ENV, [missing]: undefined };
+        const { lines, log } = quiet();
+        let touched = false;
+        const exit = await runCommand(env, { platform: 'win32', root: String.raw`C:\ws\aim`, exists: async () => ((touched = true), true), expected: EXPECTED, makeDeps: () => ((touched = true), {}), run: async () => ((touched = true), 0), runClean: async () => ((touched = true), 0), clean, log });
+        assert.equal(exit, 2, `${missing} ${clean}`);
+        assert.equal(lines.length, 1);
+        assert.match(lines[0], new RegExp(`refused.*${missing}.*nothing was touched`));
+        assert.equal(touched, false, 'not a file looked at, no dependency made');
+      }
+    }
+  });
+});
+
+describe('the clean-up alone (--clean)', () => {
+  /** A PC a killed check left behind: the install, the start entry, AIM running, a data folder the check made, and the state file. */
+  function leftBehind(options = {}, dataBefore = null) {
+    const made = makeWorld(options);
+    const { world } = made;
+    world.put(PROGRAM);
+    world.put(`${PROGRAM}\\AIM.exe`, Buffer.alloc(100));
+    world.put(UNINSTALLER, Buffer.alloc(10));
+    world.put(`${TOOLS}\\ffmpeg\\ffmpeg.exe`, Buffer.alloc(100));
+    world.uninstall = [{ keyName: GUID, values: [{ name: 'DisplayName', type: 'REG_SZ', data: 'AIM 1.19.18' }, { name: 'UninstallString', type: 'REG_SZ', data: `"${UNINSTALLER}" /currentuser` }] }];
+    world.run = `"${PROGRAM}\\AIM.exe" --hidden`;
+    world.approved = '020000000000000000000000';
+    world.processes.push({ pid: 500, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` });
+    world.put(`${DATA}\\desktop.json`, Buffer.from('{}'));
+    if (dataBefore !== null) for (const name of dataBefore) world.put(`${DATA}\\${name}`, Buffer.from('mine'));
+    world.stateData = { installer: INSTALLER, dataBefore };
+    return made;
+  }
+
+  it('does nothing and says so when no check was left running (no state)', async () => {
+    const { world, deps } = makeWorld();
+    assert.equal(await runClean(deps), 0);
+    assert.match(joined(world), /install check: clean: no install check was left running here/);
+    assert.deepEqual(world.calls, [], 'no program was run, no window closed');
+    assert.deepEqual(world.deleted, []);
+  });
+
+  it('cleans up what a killed check left (the install, the start entry, AIM, the data folder it made), and removes its state', async () => {
+    const { world, deps } = leftBehind();
+    assert.equal(await runClean(deps), 0, joined(world));
+    assert.ok(!world.files.has(lower(PROGRAM)) && !world.files.has(lower(DATA)));
+    assert.deepEqual([world.uninstall, world.run, world.approved, world.processes, world.stateData], [[], undefined, undefined, [], undefined]);
+    assert.match(joined(world), /clean: a check was left unfinished/);
+  });
+
+  it('removes only what the check made of a data folder that was there before it', async () => {
+    const { world, deps } = leftBehind({}, ['mine.txt']);
+    assert.equal(await runClean(deps), 0, joined(world));
+    assert.deepEqual(world.childrenOf(DATA), ['mine.txt']);
+  });
+
+  it('answers 1 and keeps its state when it cannot leave the PC clean', async () => {
+    const { world, deps } = leftBehind();
+    const remove = deps.fs.remove;
+    deps.fs.remove = async (p) => {
+      if (lower(p) === lower(DATA)) throw new Error('EBUSY');
+      return remove(p);
+    };
+    assert.equal(await runClean(deps), 1);
+    assert.ok(world.stateData !== undefined);
+  });
+
+  it('is what the command runs for --clean, with the lane\'s env, without needing VERSION or the installer', async () => {
+    const lines = [];
+    let ran;
+    const exit = await runCommand({ ...LANE_ENV }, { platform: 'win32', root: String.raw`C:\ws\aim`, exists: async () => true, makeDeps: () => ({ made: true }), runClean: async (deps) => ((ran = deps), 0), log: (line) => lines.push(line), clean: true });
+    assert.equal(exit, 0);
+    assert.deepEqual(ran, { made: true });
   });
 });

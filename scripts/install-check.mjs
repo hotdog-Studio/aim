@@ -18,7 +18,7 @@
 import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import console from 'node:console';
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -744,6 +744,7 @@ async function removeInstall(ctx, tag) {
 async function before(ctx) {
   const { deps, paths } = ctx;
   ctx.dataBefore = await deps.fs.list(paths.data);
+  await deps.state.write({ installer: deps.installer, dataBefore: ctx.dataBefore });
   const facts = await installFacts(ctx);
   if (facts.machineEntries.length > 0) throw new CheckFailure(`an AIM uninstall entry is under HKLM (${facts.machineEntries.map((entry) => entry.key).join(', ')}): this user cannot remove it`);
   const strays = await aimProcesses(ctx);
@@ -758,6 +759,7 @@ async function before(ctx) {
   if (ctx.dataBefore !== null) {
     await deps.fs.remove(paths.data);
     ctx.dataBefore = null;
+    await deps.state.write({ installer: deps.installer, dataBefore: null });
   }
   const after = await installFacts(ctx);
   judged(ctx, [...problems, ...installedWords(after)], 'before: what an earlier check left is gone');
@@ -954,6 +956,39 @@ async function cleanup(ctx) {
   return problems;
 }
 
+/** The clean-up, with its own failure kept as a problem instead of thrown. */
+async function cleanupSafely(ctx) {
+  try {
+    return await cleanup(ctx);
+  } catch (error) {
+    return [`the clean-up itself failed (${error.message})`];
+  }
+}
+
+/**
+ * The clean-up alone, for a stage that ended before its own clean-up could (a stage expiry, an abort, a killed node: an AIM started by "Run AIM" through the shell survives that). It reads the
+ * state the check kept (the installer's path, what the data folder held before), and with none there was nothing left running here. Answers 0 when the PC is clean, 1 when it is not.
+ */
+export async function runClean(deps) {
+  const state = await deps.state.read();
+  if (state === undefined) {
+    deps.log('install check: clean: no install check was left running here, nothing to clean');
+    return 0;
+  }
+  const ctx = makeContext({ ...deps, installer: state.installer });
+  ctx.dataBefore = state.dataBefore;
+  ctx.say('clean: a check was left unfinished (its stage ended before its clean-up): cleaning up');
+  const problems = await cleanupSafely(ctx);
+  if (problems.length > 0) {
+    for (const problem of problems) ctx.say(`clean: left: ${problem}`);
+    deps.log(`install check clean FAILED: ${problems.join('; ')}`);
+    return 1;
+  }
+  await deps.state.clear();
+  deps.log('install check clean: the install, the start entry and the data folder the check made are gone');
+  return 0;
+}
+
 /**
  * The whole check over `deps` (the registry, the files, the processes, the AutoHotkey run and the run of a program, all injectable; see `realDeps`): returns the exit code, 0 passed, 1 failed. Every
  * step says one line `install check: ...`; the last line is `install check PASSED in <n> s` or `install check FAILED at step '<step>': <why>`. The clean-up runs whatever happened.
@@ -975,13 +1010,11 @@ export async function runInstallCheck(deps) {
     for (const line of ctx.lastDrive?.dump ?? []) ctx.say(`drive dump: ${line}`);
   }
   ctx.step = 'cleanup';
-  let cleanupProblems;
-  try {
-    cleanupProblems = await cleanup(ctx);
-  } catch (error) {
-    cleanupProblems = [`the clean-up itself failed (${error.message})`];
+  const cleanupProblems = await cleanupSafely(ctx);
+  if (cleanupProblems.length === 0) {
+    ctx.say('cleanup: nothing of the install, the start entry or the data folder the check made is left');
+    await deps.state.clear();
   }
-  if (cleanupProblems.length === 0) ctx.say('cleanup: nothing of the install, the start entry or the data folder the check made is left');
   failure ??= cleanupProblems.length > 0 ? { step: 'cleanup', message: cleanupProblems.join('; ') } : undefined;
   if (failure === undefined) {
     deps.log(`install check PASSED in ${Math.round((deps.now() - started) / 1000)} s`);
@@ -1002,6 +1035,10 @@ export const AUTOHOTKEY = String.raw`C:\Program Files\AutoHotkey\v2\AutoHotkey64
 export const AHK_SCRIPT = path.join(import.meta.dirname, 'install-check.ahk');
 const NOT_FOUND = /unable to find/i;
 const VERSION_FORM = /^\d+\.\d+\.\d+$/;
+/** What the Jenkinsfile's stage sets in AIM_INSTALL_CHECK: the check removes AIM from the PC it runs on, so it runs only where this says it is the lane. */
+export const LANE_MARK = 'lane';
+/** The state the check keeps in the workspace while it runs, for `--clean`. */
+export const STATE_FILE = '.aim-install-check.json';
 const ROOT = path.join(import.meta.dirname, '..');
 
 /** Runs a program and answers its exit code and what it wrote, whatever the code (`reg` answers 1 for a key that is not there). */
@@ -1091,7 +1128,8 @@ async function runProgram(file, args, { timeoutMs }) {
 }
 
 /** The real dependencies of `runInstallCheck` for `{ env, installer, workDir, expected }`. */
-export function realDeps({ env, installer, workDir, expected }) {
+export function realDeps({ env, installer, workDir, expected, root = ROOT }) {
+  const stateFile = path.join(root, STATE_FILE);
   return {
     env,
     installer,
@@ -1115,7 +1153,28 @@ export function realDeps({ env, installer, workDir, expected }) {
     runAhk: (args, { timeoutMs }) => runProgram(AUTOHOTKEY, [AHK_SCRIPT, ...args], { timeoutMs }),
     run: runProgram,
     windows: () => listWindowsWindows(),
+    state: {
+      read: async () => {
+        const text = await readFile(stateFile, 'utf8').catch(() => undefined);
+        try {
+          return text === undefined ? undefined : JSON.parse(text);
+        } catch {
+          return undefined;
+        }
+      },
+      write: (data) => writeFile(stateFile, `${JSON.stringify(data)}\n`),
+      clear: () => rm(stateFile, { force: true }),
+    },
   };
+}
+
+/** What is missing for the check to run as the lane runs it: the opt-in the Jenkinsfile's stage sets, and the two variables Jenkins sets for every step. Empty when it is the lane. */
+export function laneProblems(env) {
+  const missing = [];
+  if (env.AIM_INSTALL_CHECK !== LANE_MARK) missing.push(`AIM_INSTALL_CHECK=${LANE_MARK} (the stage sets it)`);
+  if (!env.JENKINS_URL) missing.push('JENKINS_URL (Jenkins sets it)');
+  if (!env.NODE_NAME) missing.push('NODE_NAME (Jenkins sets it)');
+  return missing;
 }
 
 /**
@@ -1128,7 +1187,13 @@ export async function runCommand(env, io = {}) {
     log(`install check: cannot start: ${why}`);
     return 2;
   };
+  const notLane = laneProblems(env);
+  if (notLane.length > 0) {
+    log(`install check: refused: it uninstalls AIM and removes its data, so it runs only on the Jenkins build agent's lane; missing ${notLane.join(', ')}; nothing was touched`);
+    return 2;
+  }
   if ((io.platform ?? process.platform) !== 'win32') return cannot("the install check runs only on the Windows build agent (this machine is not Windows)");
+  if (io.clean === true) return cleanCommand(env, io, io.root ?? ROOT);
   if (!env.VERSION) return cannot('it needs VERSION (the release\'s number, as the lane\'s stamp step has it)');
   if (!VERSION_FORM.test(env.VERSION)) return cannot(`VERSION '${env.VERSION}' is not MAJOR.MINOR.PATCH`);
   const root = io.root ?? ROOT;
@@ -1144,12 +1209,23 @@ export async function runCommand(env, io = {}) {
   }
   const workDir = io.workDir ?? (await mkdtemp(path.join(tmpdir(), 'aim-install-check-')));
   try {
-    return await (io.run ?? runInstallCheck)((io.makeDeps ?? realDeps)({ env, installer, workDir, expected }));
+    return await (io.run ?? runInstallCheck)((io.makeDeps ?? realDeps)({ env, installer, workDir, expected, root }));
+  } finally {
+    if (io.workDir === undefined) await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** `--clean`: the clean-up alone, with no VERSION and no installer needed (the state the check kept says which installer it ran). */
+async function cleanCommand(env, io, root) {
+  const workDir = io.workDir ?? (await mkdtemp(path.join(tmpdir(), 'aim-install-check-')));
+  try {
+    const deps = (io.makeDeps ?? realDeps)({ env, installer: '', workDir, expected: { required: [], optional: [] }, root });
+    return await (io.runClean ?? runClean)(deps);
   } finally {
     if (io.workDir === undefined) await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = await runCommand(process.env);
+  process.exitCode = await runCommand(process.env, { clean: process.argv.includes('--clean') });
 }
