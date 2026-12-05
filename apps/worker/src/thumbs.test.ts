@@ -17,6 +17,7 @@ import { endExiftool, getExiftool } from './dates.ts';
 import { SysError, commandExists, run, setRunner } from './sys.ts';
 import type { RunOptions } from './sys.ts';
 import { clearThumbs, makeThumb, thumbsForJob } from './thumbs.ts';
+import { forgetSaid, setToolResolver } from './tools.ts';
 import type { ThumbInput } from './thumbs.ts';
 
 // A pass-through spy, so a test can tell whether a file was read whole.
@@ -448,6 +449,20 @@ describe('makeThumb failure reasons', () => {
     expect(reasons).toEqual([expect.stringMatching(/^cannot decode the embedded preview: ./)]);
   });
 
+  it('says a video’s ffmpeg was left out at install, in the words of the record, when the installer left it out', async () => {
+    const src = path.join(dir, 'MOV00006.MP4');
+    await writeTinyMp4(src);
+    const empty = path.join(dir, 'no-bin');
+    await mkdir(empty);
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['ffmpeg', 'ffprobe']) });
+    try {
+      const clip = { path: src, kind: 'video' as const, ext: 'mp4' };
+      expect(await withPath([empty], () => reasonsOf(clip, path.join(dir, 'clip.webp')))).toEqual({ made: false, reasons: ['ffmpeg was left out when AIM was installed'] });
+    } finally {
+      setToolResolver(null);
+    }
+  });
+
   it('gives one for a video without ffmpeg, and passes ffmpeg’s own failure on', async () => {
     const src = path.join(dir, 'MOV00005.MP4');
     await writeTinyMp4(src);
@@ -682,6 +697,28 @@ describe('thumbsForJob', () => {
 
     expect(made).toBe(6);
     expect(peak).toBe(2);
+  });
+
+  it('says nothing per file for a video when ffmpeg was left out at install, and one line per worker run', async () => {
+    forgetSaid();
+    const { db, jobId } = memoryDb();
+    const said: string[] = [];
+    const leftOut = async (_input: unknown, _out: string, _size?: number, warn?: (reason: string) => void): Promise<boolean> => {
+      warn?.('ffmpeg was left out when AIM was installed');
+      return false;
+    };
+    const clips = ['A.MP4', 'B.MP4', 'C.MP4'].map((name) => ({ rowid: addRow(db, jobId, name), relpath: name, path: path.join(dir, name), kind: 'video' as const, ext: 'mp4' }));
+    const deps = { db, configDir: dir, size: 160, bus: new Bus(), makeThumb: leftOut, say: (line: string) => said.push(line) };
+
+    expect(await thumbsForJob(deps, jobId, clips)).toBe(0);
+    expect(linesOf(db, jobId)).toEqual(['info: Made 0 of 3 thumbnails']);
+    expect(said).toEqual(['Video thumbnails are skipped: ffmpeg was left out when AIM was installed']);
+
+    // A second job of the same worker run says nothing more.
+    const second = memoryDb();
+    const again = [{ rowid: addRow(second.db, second.jobId, 'D.MP4'), relpath: 'D.MP4', path: path.join(dir, 'D.MP4'), kind: 'video' as const, ext: 'mp4' }];
+    await thumbsForJob({ ...deps, db: second.db }, second.jobId, again);
+    expect(said).toHaveLength(1);
   });
 
   it('hands makeThumb each file, its thumb path and the size, and logs the reason it gives', async () => {

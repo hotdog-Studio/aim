@@ -1732,6 +1732,13 @@ describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', (
     expect(streamed.message).toBe('definitely-not-here not found');
   });
 
+  it('a tool the installer left out says so instead of "not found" (stream), and one the record does not name keeps "not found"', async () => {
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined, leftOut: () => new Set(['ffmpeg', 'ffprobe']) });
+    expect(((await stream('ffmpeg', []).catch((e: unknown) => e)) as Error).message).toBe('ffmpeg was left out when AIM was installed');
+    expect(((await stream('ffprobe', []).catch((e: unknown) => e)) as Error).message).toBe('ffprobe was left out when AIM was installed');
+    expect(((await stream('definitely-not-here', []).catch((e: unknown) => e)) as Error).message).toBe('definitely-not-here not found');
+  });
+
   it.each(['linux', 'win32'] as const)('%s: a name the resolver does not find is never handed to the system by its bare name, even one the system could find', async (platform) => {
     // `node` is on this machine's PATH, so a bare-name spawn would run it; the resolver says it is nowhere, so nothing starts.
     resolverFor(platform, undefined);

@@ -13,6 +13,7 @@ import { jobLogger } from './context.ts';
 import { messageOf } from './errors.ts';
 import { extractPreview, orientationOf, UPRIGHT } from './previews.ts';
 import { commandExists, run } from './sys.ts';
+import { leftOutMessage, leftOutWords, sayOnce } from './tools.ts';
 
 export interface ThumbInput {
   path: string;
@@ -39,6 +40,8 @@ export interface ThumbsDeps {
   signal?: AbortSignal;
   /** Test seam. */
   makeThumb?: typeof makeThumb;
+  /** Where the one line a worker run says about video thumbnails skipped because ffmpeg was left out at install goes. Default `console.warn`. */
+  say?: (line: string) => void;
 }
 
 const DEFAULT_SIZE = 160;
@@ -152,7 +155,7 @@ async function fromPreview(src: string, out: string, size: number): Promise<void
 
 /** One frame at 1 s as PNG on stdout, read as latin1 so the bytes come back intact. */
 async function fromVideo(src: string, out: string, size: number): Promise<void> {
-  if (!(await commandExists('ffmpeg'))) throw new Error('ffmpeg not found');
+  if (!(await commandExists('ffmpeg'))) throw new Error(leftOutWords('ffmpeg') ?? 'ffmpeg not found');
   const args = [
     '-hide_banner', '-loglevel', 'error', '-ss', '1', '-i', src, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-',
   ];
@@ -233,6 +236,11 @@ interface ThumbRun {
  */
 async function explainMissing(run: ThumbRun, file: ThumbFile, reason: string | undefined): Promise<void> {
   if (reason === undefined) return;
+  // ffmpeg was left out at install: every video would say the same, so the job log says nothing per file and the worker says it once.
+  if (reason === leftOutMessage('ffmpeg')) {
+    sayOnce('thumbs:ffmpeg-left-out', `Video thumbnails are skipped: ${reason}`, run.deps.say);
+    return;
+  }
   if (await folderGone(file.path)) run.vanished = true;
   else run.log('warn', `No thumbnail for ${file.relpath}: ${reason}`);
 }
