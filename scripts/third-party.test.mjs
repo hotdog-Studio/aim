@@ -378,11 +378,15 @@ describe('the desktop app\'s section (design 6.10, Task 221): Electron, Node and
     assert.ok(cells[2].startsWith('the same terms as Perl itself'), cells[2]);
     assert.ok(cells[3].includes('resources/aim/worker/node_modules/exiftool-vendored.exe/LICENSE'), cells[3]);
     assert.ok(cells[4].includes('Phil Harvey') && cells[4].includes('Oliver Betz') && cells[4].includes('Strawberry Perl'), cells[4]);
+    assert.ok(cells[4].includes('"Strawberry Perl" section of the same `LICENSE`') && cells[4].includes('Licenses_Strawberry_Perl.zip'), cells[4]);
+    assert.doesNotMatch(cells[4], /not carried/, 'the package carries Strawberry Perl\'s licence: the row must not say it does not');
     const licenceFile = path.join(root, 'node_modules', '.pnpm', `exiftool-vendored.exe@${version}`, 'node_modules', 'exiftool-vendored.exe', 'LICENSE');
     if (existsSync(licenceFile)) {
       const licence = readFileSync(licenceFile, 'utf8');
       assert.match(licence, /under the same\s+terms as Perl itself/);
       assert.match(licence, /Windows packaging of ExifTool/);
+      assert.match(licence, /^# Strawberry Perl$/m);
+      assert.ok(existsSync(path.join(path.dirname(licenceFile), 'bin', 'exiftool_files', 'Licenses_Strawberry_Perl.zip')), 'the zip the row names is in the package');
     }
     assert.equal(exiftoolVersionOf('no such package'), undefined);
   });
