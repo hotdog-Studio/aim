@@ -414,7 +414,7 @@ node {
                                 // The installer just made is run on this desktop, its pages driven with AutoHotkey, what it did judged and everything removed again (scripts/install-check.mjs; a red check fails the build, so a release never carries an installer the check refused).
                                 // 90: the worst case of the script's own waits, from its one table of bounds (BOUNDS and PHASE_SECONDS in scripts/install-check.mjs): the removal of what an earlier check left 9 minutes, the /allusers refusal 5, a new install 28.6
                                 // (its 15 minute wait for the files, AIM's first start 3, its quit 2.5), the upgrade 27.9 (a 20 minute wait: the old version's uninstaller runs first), the uninstall 7 and a clean-up that has to quit AIM and uninstall 11: 88.5 minutes,
-                                // and a minute over, rounded up. The stage must outlast them, or its expiry would end the clean-up too (and then the next stage, install check clean, does it). The waits are estimates for two cores with a virus scanner reading
+                                // and a minute over, rounded up. The stage must outlast them, or its expiry would end the clean-up too (and then the first stage of the finally, install check clean, does it). The waits are estimates for two cores with a virus scanner reading
                                 // each of 11,000 files; the first platform build that runs this measures them. AIM_INSTALL_CHECK=lane is the opt-in the script requires beside the JENKINS_URL and NODE_NAME Jenkins sets: it uninstalls AIM and removes its data
                                 stageTimeout('Windows app: install check', 90) {
                                     withEnv(['AIM_INSTALL_CHECK=lane']) {
@@ -486,6 +486,28 @@ node {
                         }
                     }
                 } finally {
+                    try {
+                        stage('Windows app: install check clean') {
+                            // It runs FIRST in the finally, so a leftover AIM's windows are gone before ci-desktop judges the desktop, and in its own try, so that a failure of the clean-up that follows can never skip it and a failure of this one never skips that. A stage that ended before its own clean-up (its expiry, an abort, a killed node) leaves AIM, which "Run AIM" started through the shell, and its install, Run entry and data folder: this ends them (scripts/install-check.mjs --clean,
+                            // from the state the check kept; nothing to do when none is there). 11: the closing of the windows and the removal of an install, 10 minutes of waits, and a minute over
+                            stageTimeout('Windows app: install check clean', 11) {
+                                if (fileExists('scripts/install-check.mjs')) {
+                                    withEnv(['AIM_INSTALL_CHECK=lane']) {
+                                        def cleanStatus = bat(returnStatus: true, script: 'node scripts/install-check.mjs --clean')
+                                        if (cleanStatus != 0) {
+                                            leftover = "the Windows app's install check left AIM, its install, its start entry or its data folder on the shared desktop's user (exit ${cleanStatus}); the console says what could not be removed. That is a failure of the lane"
+                                            currentBuild.description = leftover
+                                        }
+                                    }
+                                } else {
+                                    echo 'nothing was checked out on the Windows agent, so no install check can have left anything'
+                                }
+                            }
+                        }
+                    } catch (cleanError) {
+                        leftover = "the Windows app's install check clean-up itself failed (${cleanError}): AIM, its install, its start entry or its data folder may still be on the shared desktop's user. That is a failure of the lane"
+                        currentBuild.description = leftover
+                    }
                     stage('Windows app: leave the desktop clean') {
                         stageTimeout('Windows app: leave the desktop clean', 5) {
                             if (fileExists('scripts/ci-desktop.mjs')) {
@@ -499,23 +521,6 @@ node {
                                 }
                             } else {
                                 echo 'nothing was checked out on the Windows agent, so nothing of this workspace can be running'
-                            }
-                        }
-                    }
-                    stage('Windows app: install check clean') {
-                        // A stage that ended before its own clean-up (its expiry, an abort, a killed node) leaves AIM, which "Run AIM" started through the shell, and its install, Run entry and data folder: this ends them (scripts/install-check.mjs --clean,
-                        // from the state the check kept; nothing to do when none is there). 11: the closing of the windows and the removal of an install, 10 minutes of waits, and a minute over
-                        stageTimeout('Windows app: install check clean', 11) {
-                            if (fileExists('scripts/install-check.mjs')) {
-                                withEnv(['AIM_INSTALL_CHECK=lane']) {
-                                    def cleanStatus = bat(returnStatus: true, script: 'node scripts/install-check.mjs --clean')
-                                    if (cleanStatus != 0) {
-                                        leftover = "the Windows app's install check left AIM, its install, its start entry or its data folder on the shared desktop's user (exit ${cleanStatus}); the console says what could not be removed. That is a failure of the lane"
-                                        currentBuild.description = leftover
-                                    }
-                                }
-                            } else {
-                                echo 'nothing was checked out on the Windows agent, so no install check can have left anything'
                             }
                         }
                     }

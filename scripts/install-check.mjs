@@ -18,7 +18,8 @@
 import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import console from 'node:console';
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -633,6 +634,13 @@ const win32 = path.win32;
 const SETTINGS_NAME = 'desktop.json';
 const TOOLS_PLATFORM = 'win32-x64';
 const UNINSTALL_ARGS = ['/currentuser', '/S'];
+/** Is `name` an installer's file name, `AIM-<version>-win-x64-setup.exe`? For a clean-up that does not know which installer ran. */
+const SETUP_TAIL = '-win-x64-setup.exe';
+const isInstallerName = (name) => {
+  const lowered = name.toLowerCase();
+  const parts = lowered.slice(4, -SETUP_TAIL.length).split('.');
+  return lowered.startsWith('aim-') && lowered.endsWith(SETUP_TAIL) && parts.length === 3 && parts.every((part) => part !== '' && [...part].every((char) => char >= '0' && char <= '9'));
+};
 const ALL_USERS_ARGS = ['/allusers', '/S'];
 
 class CheckFailure extends Error {}
@@ -765,7 +773,7 @@ async function removeInstall(ctx, tag) {
     await deps.run(paths.uninstaller, UNINSTALL_ARGS, { timeoutMs: BOUNDS.cleanupUninstall * 1000 });
     const gone = await waitUntil(ctx, remainingSeconds(deps, until), BOUNDS.poll, async () => !(await deps.fs.exists(paths.program)));
     ctx.say(`${tag}: uninstalled AIM with its own uninstaller${gone ? '' : ' (the program folder was still there at the bound)'}`);
-    if (!gone) await endProcesses(ctx, tag, uninstallerCopiesOf(await deps.processes.list(), deps.env.TEMP ?? deps.env.TMP), "the uninstaller's own copy, still running at the bound");
+    if (!gone) await endProcesses(ctx, tag, uninstallerCopiesOf(await deps.processes.list(), deps.tempFolder ?? deps.env.TEMP ?? deps.env.TMP), "the uninstaller's own copy, still running at the bound");
   });
   await attempt('the program folder could not be removed', async () => {
     if (await deps.fs.exists(paths.program)) {
@@ -1001,10 +1009,11 @@ async function cleanup(ctx) {
   const problems = [];
   const attempt = attempting(problems);
   await attempt('the installer\'s windows could not be closed', async () => {
+    if (deps.installer === '') return;
     await deps.runAhk([`mode=close`, `exe=${ctx.installerName}`, `result=${win32.join(deps.workDir, 'install-check-close.txt')}`], { timeoutMs: BOUNDS.close * 1000 });
   });
   await attempt('the installer\'s processes could not be ended', async () => {
-    const installers = (await deps.processes.list()).filter((process) => (process.path ?? '').toLowerCase() === deps.installer.toLowerCase());
+    const installers = (await deps.processes.list()).filter((process) => (deps.installer === '' ? isInstallerName(process.name ?? '') : (process.path ?? '').toLowerCase() === deps.installer.toLowerCase()));
     await endProcesses(ctx, 'cleanup', installers, 'the installer the check started');
   });
   problems.push(...(await removeInstall(ctx, 'cleanup')));
@@ -1059,9 +1068,11 @@ export async function runClean(deps) {
     deps.log('install check: clean: no install check was left running here, nothing to clean');
     return 0;
   }
-  const ctx = makeContext({ ...deps, installer: state.installer });
-  ctx.dataBefore = state.dataBefore;
-  ctx.say('clean: a check was left unfinished (its stage ended before its clean-up): cleaning up');
+  const unreadable = state.unreadable === true;
+  const ctx = makeContext({ ...deps, installer: unreadable ? '' : state.installer });
+  ctx.dataBefore = unreadable ? null : state.dataBefore;
+  if (unreadable) ctx.say('clean: the state file is there but cannot be read: it cleans up by the known paths and names (the installer is found by its file name, the whole data folder is removed)');
+  else ctx.say('clean: a check was left unfinished (its stage ended before its clean-up): cleaning up');
   const problems = await cleanupSafely(ctx);
   if (problems.length > 0) {
     for (const problem of problems) ctx.say(`clean: left: ${problem}`);
@@ -1212,11 +1223,33 @@ async function runProgram(file, args, { timeoutMs }) {
   }
 }
 
+/** Writes `text` to `file` whole or not at all: to a temp file in the same folder first, then renamed over it (a kill in the middle leaves the old file and a temp file, never half of the new one). */
+export async function writeAtomic(file, text, io = { writeFile, rename }) {
+  const temp = `${file}.${process.pid}.tmp`;
+  await io.writeFile(temp, text);
+  await io.rename(temp, file);
+}
+
+/** Is `state` what the check writes: the installer's path and what the data folder held (the names in it, or null when there was none)? */
+const isState = (state) => state !== null && typeof state === 'object' && typeof state.installer === 'string' && (state.dataBefore === null || (Array.isArray(state.dataBefore) && state.dataBefore.every((name) => typeof name === 'string')));
+
+/** The temp folder in its long form (`TEMP` is often the 8.3 short form, `C:\Users\JENKIN~1\...`, while a process's program path is the long one); the folder as given when it cannot be resolved. */
+function longTempFolder(env, realpath) {
+  const temp = given(env.TEMP) ?? given(env.TMP);
+  if (temp === undefined) return undefined;
+  try {
+    return realpath(temp);
+  } catch {
+    return temp;
+  }
+}
+
 /** The real dependencies of `runInstallCheck` for `{ env, installer, workDir, expected }`. */
-export function realDeps({ env, installer, workDir, expected, root = ROOT }) {
+export function realDeps({ env, installer, workDir, expected, root = ROOT, realpath = realpathSync.native }) {
   const stateFile = path.join(root, STATE_FILE);
   return {
     env,
+    tempFolder: longTempFolder(env, realpath),
     installer,
     workDir,
     expected,
@@ -1239,15 +1272,18 @@ export function realDeps({ env, installer, workDir, expected, root = ROOT }) {
     run: runProgram,
     windows: () => listWindowsWindows(),
     state: {
+      // undefined: no file; `{ unreadable: true }`: a file that is there and is not the state (a kill left it half written, or something else wrote it): --clean then does not take it for "nothing to clean"
       read: async () => {
-        const text = await readFile(stateFile, 'utf8').catch(() => undefined);
+        const text = await readFile(stateFile, 'utf8').catch((error) => (error.code === 'ENOENT' ? undefined : ''));
+        if (text === undefined) return undefined;
         try {
-          return text === undefined ? undefined : JSON.parse(text);
+          const state = JSON.parse(text);
+          return isState(state) ? state : { unreadable: true };
         } catch {
-          return undefined;
+          return { unreadable: true };
         }
       },
-      write: (data) => writeFile(stateFile, `${JSON.stringify(data)}\n`),
+      write: (data) => writeAtomic(stateFile, `${JSON.stringify(data)}\n`),
       clear: () => rm(stateFile, { force: true }),
     },
   };
