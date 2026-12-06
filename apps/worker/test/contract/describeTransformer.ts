@@ -102,7 +102,7 @@ export function describeTransformer(name: string, setup: () => Promise<Transform
           expect(times).toEqual(sources.map(() => 1));
         }
       }
-    });
+    }, 15_000); // a real tool per transformer under the lane's load (1.5 s measured, the share transform)
 
     it('yields at least one derived file for a group (R538)', async (t) => {
       if (fixture.groups !== true) return t.skip();
