@@ -44,7 +44,7 @@ describe('embeddedPreviews', () => {
     const preview = await solid(2000, 1200);
     const file = await writeRawWithPreview('IMG_1.dng', preview);
     expect(await embeddedPreviews(file)).toEqual([{ tag: 'PreviewImage', bytes: preview.length }]);
-  });
+  }, 20_000); // a real exiftool and libvips under the lane's load (1.6 s measured)
 
   it('lists a ThumbnailImage too, biggest first', async () => {
     const thumb = path.join(dir, 'thumb.jpg');

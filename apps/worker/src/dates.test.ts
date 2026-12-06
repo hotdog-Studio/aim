@@ -31,7 +31,7 @@ describe('readDates', () => {
       make: 'FUJIFILM',
       suspicious: false,
     });
-  });
+  }, 15_000); // a real exiftool under the lane's load (1.3 s measured)
 
   it('falls back to mtime when there is no EXIF', async () => {
     const p = join(dir, 'b.jpg');
@@ -114,7 +114,7 @@ describe('readDates', () => {
     expect(out.map((r) => r.taken?.second)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(max).toBeLessThanOrEqual(4);
     expect(max).toBeGreaterThanOrEqual(2);
-  });
+  }, 15_000); // a real exiftool under the lane's load (0.8 s measured)
 });
 
 describe('readDates zones and tag choice', () => {
@@ -296,7 +296,7 @@ describe('endExiftool', () => {
     const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0 });
     expect(r?.source).toBe('exif');
     expect(r?.taken?.hour).toBe(14);
-  });
+  }, 20_000); // two real exiftool starts under the lane's load (1.7 s measured)
 });
 
 describe('bracketOf (Task 109)', () => {
@@ -397,7 +397,7 @@ describe('bracketOf (Task 109)', () => {
     const evs = read.map((r) => r.bracket?.ev);
     expect(evs).toHaveLength(stops.length);
     stops.forEach((stop, i) => expect(evs[i]).toBeCloseTo(stop, 3));
-  });
+  }, 15_000); // a real exiftool under the lane's load (1.4 s measured)
 
   it('puts the bracket on the dates a read returns, and nothing when the file has none', async () => {
     expect(await bracketRead({ DateTimeOriginal: '2026:10:23 14:30:12', BracketMode: 'AEB', BracketShotNumber: 1, AEBBracketValue: -2 })).toEqual({

@@ -252,7 +252,7 @@ describe('makeThumb', () => {
 
     expect(await makeThumb({ path: src, kind: 'photo', ext: 'jpg' }, out)).toBe(false);
     expect(existsSync(out)).toBe(false);
-  });
+  }, 15_000); // real exiftool and libvips under the lane's load (0.8 s measured)
 
   it('is false, never a throw, for a file that is not there', async () => {
     const out = path.join(dir, 'gone.webp');
@@ -307,7 +307,7 @@ describe('makeThumb for a RAW file', () => {
     // 4:3 like the embedded preview, not square like the 1x1 JPEG body.
     expect(await metaOf(out)).toMatchObject({ format: 'webp', width: 160, height: 120 });
     expect(await readdir(path.dirname(out))).toEqual(['3.webp']);
-  });
+  }, 15_000); // real exiftool and libvips under the lane's load (0.8 s measured)
 
   it('is false with neither preview tag and leaves nothing behind', async () => {
     const src = path.join(dir, 'DSC00004.ARW');
@@ -352,7 +352,7 @@ describe('makeThumb for a RAW file', () => {
         red: await redCorner(expected),
       });
     }
-  });
+  }, 15_000); // real exiftool and libvips under the lane's load (1.2 s measured)
 
   it('uses the ThumbnailImage when sharp cannot decode the PreviewImage', async () => {
     const preview = path.join(dir, 'preview.jpg');
@@ -960,7 +960,7 @@ describe('thumbnails after an import, through the worker', () => {
     expect(job.status).toBe('success');
     expect(existsSync(path.join(worker.configDir, 'thumbs'))).toBe(false);
     expect(rowsOf(job.id).map((r) => r.thumb)).toEqual([0, 0, 0, 0]);
-  });
+  }, 15_000); // a whole import under the lane's load (0.6 s measured)
 
   it('makes a thumb_size WebP for each imported photo it can read and flags its row', async () => {
     configure(path.join(worker.configDir, 'nas-on'), { thumbnails: true, thumb_size: 64 });
@@ -977,5 +977,5 @@ describe('thumbnails after an import, through the worker', () => {
       expect(Math.max(meta.width ?? 0, meta.height ?? 0)).toBe(64);
     }
     expect(await readdir(path.join(worker.configDir, 'thumbs', String(job.id)))).toHaveLength(2);
-  });
+  }, 15_000); // a whole import with real libvips under the lane's load (0.6 s measured)
 });
