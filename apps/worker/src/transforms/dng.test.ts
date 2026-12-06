@@ -167,7 +167,7 @@ describe('dng transformer', () => {
     expect(dng).toMatchObject({ relpath: file.relpath, variant: 'dng' });
     expect(dng!.path).toBe(derivedPath(ctx, 'dng', 'dng-1', { relpath: 'DCIM/100MSDCF/DSC00001.ARW' }, '.dng'));
     expect((await stat(dng!.path!)).size).toBe(dng!.size);
-  });
+  }, 15_000); // a real exiftool under the lane's load (1.0 s measured)
 
   it('runs dnglab convert with the instance\'s options, the source and the output last', async () => {
     const file = await photo('DCIM/100/IMG_1.CR3');
@@ -420,7 +420,7 @@ describe('dng transformer: the original\'s metadata', () => {
     expect(await cameraOf(file.path)).toMatchObject({ Make: 'SONY', Model: 'ZV-E10' });
     expect(dng!.size).toBe((await stat(dng!.path!)).size);
     expect(ctx.logs).toEqual([]);
-  });
+  }, 15_000); // a real exiftool under the lane's load (0.7 s measured)
 
   it('takes the original\'s metadata but not its embedded preview images: the DNG keeps its own preview setting (R685)', async () => {
     convert = dnglabOfSony;
@@ -440,7 +440,7 @@ describe('dng transformer: the original\'s metadata', () => {
     expect(bytesOf(original.PreviewImage)).toBeGreaterThan(300);
     expect(bytesOf(tags.PreviewImage)).not.toBe(bytesOf(original.PreviewImage));
     expect(ctx.logs).toEqual([]);
-  });
+  }, 15_000); // a real exiftool under the lane's load (0.5 s measured)
 
   it('asks exiftool for all the original\'s tags except its four embedded image tags', async () => {
     convert = dnglabOfSony;

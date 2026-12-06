@@ -94,5 +94,5 @@ describe.each([
     // The track still geotags the originals (gpx_overwrite is on, so it replaces the camera's 10 N): the sidecar or the stamped copy.
     const others = out.files.filter((f) => !f.variant?.startsWith('share'));
     expect((await Promise.all(others.map(latitudesOf))).flat().some((lat) => Math.abs(lat - 51.2) < 0.01)).toBe(true);
-  });
+  }, 20_000); // the real share (libvips) and stamp (exiftool) transforms under the lane's load (1.6 s measured)
 });

@@ -225,7 +225,7 @@ describe('a sidecar stamp', () => {
     expect(filesOf(outputs)).toHaveLength(1);
     expect(await sha(file.path)).toBe(before);
     expect(ctx.progressCalls).toEqual([[file.size, file.relpath]]);
-  });
+  }, 15_000); // a real exiftool under the lane's load (0.9 s measured)
 
   it('writes the artist, the copyright and the keywords, rendered per file, into the sidecar', async () => {
     const file = await photo();
@@ -791,7 +791,7 @@ describe('the best metadata of the shot (R687)', () => {
     expect(tags['XMP-tiff:Orientation']).toBeUndefined();
     expect(tags['XMP-exif:PixelXDimension']).toBeUndefined();
     expect(tags['XMP-exif:ExifImageWidth']).toBeUndefined();
-  });
+  }, 15_000); // a real exiftool under the lane's load (0.9 s measured)
 
   it('lets the camera\'s own .xmp win over the RAW\'s tags, and fills what it lacks from the RAW', async () => {
     const nef = await raw();
@@ -945,7 +945,7 @@ describe('the best metadata of the shot (R687)', () => {
     for await (const out of transformer.transform([structuredClone(jpg)], { ...ctx, sameShot: [nef] })) void out;
     expect(ctx.logs).toHaveLength(2);
     expect(ctx.logs[1]).toContain('Another error');
-  });
+  }, 15_000); // a real exiftool under the lane's load (1.0 s measured)
 });
 
 describe('validate and create (R533)', () => {

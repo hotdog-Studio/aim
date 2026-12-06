@@ -122,7 +122,7 @@ describe('the HEIC/HEIF transform with the built-in decoder, over real HEVC file
       expect(path.extname(made[0]!.path!)).toBe('.jpg');
       expect(made[0]!.variant).toBe('jpeg');
       expect(path.basename(made[0]!.path!)).toBe(`${path.parse(heics[name]).name}.jpg`);
-    });
+    }, 30_000); // the real HEIF decoder and libvips under the lane's load (2.3 s measured)
 
     it('keeps the capture time, the camera, the position (south and west), the exposure, the UTC offset, the copyright and the XMP', async () => {
       const jpeg = await deriveOne('exifRotated');
@@ -144,23 +144,23 @@ describe('the HEIC/HEIF transform with the built-in decoder, over real HEVC file
       });
       expect(copy.GPSLatitude).toBeCloseTo(LANE_PLACE_SIGNED.latitude, 3);
       expect(copy.GPSLongitude).toBeCloseTo(LANE_PLACE_SIGNED.longitude, 3);
-    });
+    }, 15_000); // the real HEIF decoder and libvips under the lane's load (0.8 s measured)
 
     it('keeps the ICC profile', async () => {
       expect(await tagsOf(await deriveOne('icc'))).toMatchObject({ ProfileClass: 'mntr', ProfileCopyright: 'AIM' });
-    });
+    }, 15_000); // the real HEIF decoder and libvips under the lane's load (0.6 s measured)
 
     it('makes a JPEG with no camera tags from a file that has none', async () => {
       const jpeg = await deriveOne('bare');
       expect(await datesOf(jpeg)).toMatchObject({ source: 'mtime' });
       expect((await tagsOf(jpeg)).Make).toBeUndefined();
       expect(await pictureOf(jpeg)).toEqual(UPRIGHT);
-    });
+    }, 15_000); // the real HEIF decoder and libvips under the lane's load (0.7 s measured)
 
     it('leaves no .part and no scratch file beside the JPEG', async () => {
       const jpeg = await deriveOne('collection');
       expect(await readdir(path.dirname(jpeg))).toEqual(['collection.jpg']);
-    });
+    }, 15_000); // the real HEIF decoder and libvips under the lane's load (0.6 s measured)
   });
 
   describe('orientation, applied once', () => {
@@ -168,19 +168,19 @@ describe('the HEIC/HEIF transform with the built-in decoder, over real HEVC file
       const jpeg = await deriveOne('rotated');
       expect((await tagsOf(jpeg)).Orientation).toBe(1);
       expect(await pictureOf(jpeg)).toEqual(TURNED);
-    });
+    }, 15_000); // the real HEIF decoder and libvips under the lane's load (0.7 s measured)
 
     it('shows a file with only an EXIF turn as the HEIF standard does, which ignores it', async () => {
       const jpeg = await deriveOne('exifRotated');
       expect((await tagsOf(heics.exifRotated)).Orientation).toBe(6);
       expect((await tagsOf(jpeg)).Orientation).toBe(1);
       expect(await pictureOf(jpeg)).toEqual(UPRIGHT);
-    });
+    }, 15_000); // the real HEIF decoder and libvips under the lane's load (0.9 s measured)
 
     it('leaves an upright file upright, a grid of tiles too', async () => {
       expect(await pictureOf(await deriveOne('plain'))).toEqual(UPRIGHT);
       expect(await pictureOf(await deriveOne('grid'))).toEqual({ width: 2048, height: 1536, quarters: UPRIGHT.quarters });
-    });
+    }, 15_000); // the real HEIF decoder and libvips under the lane's load (1.4 s measured)
   });
 
   describe('files with other parts', () => {
@@ -188,11 +188,11 @@ describe('the HEIC/HEIF transform with the built-in decoder, over real HEVC file
       const before = ctx.logs.length;
       expect(await pictureOf(await deriveOne('collection'))).toEqual(UPRIGHT);
       expect(ctx.logs.slice(before)).toEqual([expect.stringContaining('holds 2 images; converting the primary one (1)')]);
-    });
+    }, 15_000); // the real HEIF decoder and libvips under the lane's load (0.7 s measured)
 
     it('accepts the lowest and the highest quality', async () => {
       for (const quality of [1, 100]) expect((await pictureOf(await deriveOne('plain', { quality }))).width).toBe(320);
-    });
+    }, 20_000); // two real HEIF decodes under the lane's load (1.5 s measured)
   });
 
   describe('files it must not convert wrongly', () => {
@@ -216,13 +216,13 @@ describe('the HEIC/HEIF transform with the built-in decoder, over real HEVC file
       };
       await expect(attempt()).rejects.toThrow(/outside of file bounds|Unexpected end of file/);
       expect(seen).toEqual([cut]);
-    });
+    }, 15_000); // the real HEIF decoder under the lane's load (0.6 s measured)
 
     it('fails a file that is no picture, in the decoder\'s words', async () => {
       const junk = path.join(dir, 'card', 'junk.heic');
       await writeFile(junk, 'not a picture');
       await expect(derive(junk)).rejects.toThrow('the file is not a HEIC/HEIF file libheif can read');
-    });
+    }, 15_000); // the real HEIF decoder under the lane's load (0.7 s measured)
   });
 
   describe('the owner\'s own files', () => {

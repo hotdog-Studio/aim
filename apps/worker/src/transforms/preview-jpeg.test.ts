@@ -293,7 +293,7 @@ describe('a RAW, with fake previews', () => {
       });
     }
     expect(await filesUnder(ctx.workDir)).toHaveLength(8); // no .preview temp files
-  });
+  }, 15_000); // real exiftool and libvips under the lane's load (0.7 s measured)
 
   it("applies a preview's own Orientation when the RAW has none, and writes Orientation 1", async () => {
     const plain = await quadrantJpeg();
@@ -516,7 +516,7 @@ describe('a RAW and an MPO, with the real exiftool', () => {
     const tags = await tagsOf(jpeg!.path!);
     expect(tags).toMatchObject({ Make: 'SONY', Model: 'ILCE-7M3', Copyright: 'AIM test' });
     expect(await embeddedPreviews(jpeg!.path!)).toEqual([]);
-  });
+  }, 20_000); // real exiftool and libvips under the lane's load (1.9 s measured)
 
   it('turns the pixels upright by the RAW\'s Orientation and writes Orientation 1', async () => {
     const preview = await quadrantJpeg();

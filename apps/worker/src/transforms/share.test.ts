@@ -169,7 +169,7 @@ describe('a Display P3 photo from a phone', () => {
     expect(tags['IFD0:Artist']).toBe('Ada Photographer');
     expect(tags['IFD0:Copyright']).toBe('2026 Ada Photographer');
     expect(tags['ExifIFD:OffsetTimeOriginal']).toBe('+01:00');
-  });
+  }, 20_000); // real exiftool and libvips under the lane's load (1.9 s measured)
 
   it('loses the place from the XMP and the IPTC too, and keeps the rest of them', async () => {
     const file = await phonePhoto(await p3Jpeg());
