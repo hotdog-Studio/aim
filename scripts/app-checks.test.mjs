@@ -11,7 +11,7 @@ import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/deskt
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
   BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
-  processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
+  previousRunDecision, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
@@ -548,8 +548,8 @@ describe('previousRunProblems (a start right after the shell was killed waits fo
     assert.equal(previousRunProblems(PREVIOUS_RUN_WAITING_LINE).length, 1, 'a start that began waiting and never said it stopped');
   });
 
-  describe('when the old tree had already stopped before the start began (nothing to wait for)', () => {
-    const gone = { oldTreeAliveAtStart: false };
+  describe('when the old worker had already ended before the start worker could try the lock (nothing to wait for)', () => {
+    const gone = { waitDemanded: false };
 
     it('does not demand the waiting lines: a start that found the folder free says nothing of a wait', () => {
       assert.deepEqual(previousRunProblems('aim: something else', gone), []);
@@ -566,8 +566,9 @@ describe('previousRunProblems (a start right after the shell was killed waits fo
       assert.match(nothing[0], /more than 0 ms, observed 0/);
     });
 
-    it('is the default that the old tree was alive: the lines are demanded when nothing is said', () => {
-      assert.equal(previousRunProblems('aim: something else', { oldTreeAliveAtStart: true }).length, 2);
+    it('is the default that the wait is demanded: the lines are demanded when nothing is said', () => {
+      assert.equal(previousRunProblems('aim: something else', { waitDemanded: true }).length, 2);
+      assert.equal(previousRunProblems('aim: something else').length, 2);
     });
   });
 
@@ -575,6 +576,102 @@ describe('previousRunProblems (a start right after the shell was killed waits fo
     const problems = previousRunProblems(`${PREVIOUS_RUN_WAITING_LINE}\n${previousRunStoppedLine(0)}`);
     assert.equal(problems.length, 1);
     assert.match(problems[0], /more than 0 ms, observed 0/);
+  });
+});
+
+// Jenkins build 57 (the Windows agent): the killed shell's AIM.exe stayed listed for 60 s, the old worker (the config folder's lock) ended 17.7 s into its stop, the restart's web came up and the restart's worker found
+// the folder free, and the old servers' last lines ("the web was killed", "start: stopped, exit 0") came after the restart's web was up. These are the lines of that run's own log (b57logs/main-aim.log), in their order
+// (the two long "process list could not be read" lines shortened).
+const B57_FIRST_START = ['▲ Next.js 16.4.5', '- Local:         http://127.0.0.1:52192', '✓ Ready in 0ms', 'aim v1.19.23 starting', 'rclone rcd answered on 127.0.0.1:5572 after 1223 ms (pid 348)'];
+const B57_OLD_STOP = [
+  'start: stop: stdin closed: the parent is gone',
+  "start: stop: the parent's stop received; asking the worker to stop (POST /shutdown)",
+  'POST /shutdown received; shutting down',
+  'start: stop: the worker took the stop request (1315 ms)',
+  'The process list could not be read (Command failed: ...Get-WmiObject...): only the tool itself is ended, what it started may be left running.',
+  'The process list could not be read (Command failed: ...Get-WmiObject...): only the tool itself is ended, what it started may be left running.',
+];
+const B57_OLD_WORKER_END = 'start: stop: the worker exited with 0 (17709 ms)';
+const B57_RESTART_WEB = ['▲ Next.js 16.4.5', '- Local:         http://127.0.0.1:52194', '- Network:       http://127.0.0.1:52194', '✓ Ready in 0ms'];
+const B57_OLD_END = ['start: stop: the web was killed by SIGTERM (18740 ms)', "start: stop: every child has ended (18741 ms); letting the helper's job go, exit 0", 'start: stopped, exit 0'];
+const B57_RESTART_WORKER = ['aim v1.19.23 starting'];
+const joined = (...parts) => parts.flat().join('\n');
+
+describe("previousRunDecision (whether the start right after the kill had a previous run to wait for: the ORDER of two lines of AIM's log, not a process listing)", () => {
+  const own = joined(B57_OLD_STOP, B57_OLD_WORKER_END, B57_RESTART_WEB, B57_OLD_END, B57_RESTART_WORKER);
+  const earlier = joined(B57_FIRST_START, own);
+
+  it("(a) build 57's order: the old worker's end line, then the restart's banner, then the old stop's last lines and the restart's worker: nothing to wait for, and the sentence names both lines", () => {
+    const decision = previousRunDecision(own, earlier);
+    assert.equal(decision.demanded, false);
+    assert.match(decision.how, /the old run's "start: stop: the worker exited with 0 \(17709 ms\)" \(line 7 of the restart's log\) and the restart's "▲ Next\.js 16\.4\.5" \(line 8\), in that order/);
+    // The old "stopped" line being after the restart's web does not matter, and no wait lines are demanded.
+    assert.deepEqual(previousRunProblems('aim smoke: something else', { waitDemanded: decision.demanded }), []);
+  });
+
+  it("(a) the same when the old worker's end line is from before the restart began (it is in the earlier part of the log only)", () => {
+    const restartOnly = joined(B57_RESTART_WEB, B57_OLD_END, B57_RESTART_WORKER);
+    const decision = previousRunDecision(restartOnly, joined(B57_FIRST_START, B57_OLD_STOP, B57_OLD_WORKER_END, restartOnly));
+    assert.equal(decision.demanded, false);
+    assert.match(decision.how, /from before the restart began: nothing to wait for/);
+  });
+
+  it("(b) the old worker's end line AFTER the restart's first line (the lock was still held when the restart's worker came): the wait is demanded, and red without its lines", () => {
+    const heldLog = joined(B57_OLD_STOP, B57_RESTART_WEB, B57_OLD_WORKER_END, B57_OLD_END);
+    const decision = previousRunDecision(heldLog, joined(B57_FIRST_START, heldLog));
+    assert.equal(decision.demanded, true);
+    assert.match(decision.how, /the old worker had not ended when the restart began, so the shell had a previous run to wait for/);
+    assert.equal(previousRunProblems('aim smoke: something else', { waitDemanded: decision.demanded }).length, 2);
+  });
+
+  it('(c) the wait lines present and well-formed are green, whichever way it was decided', () => {
+    const said = `aim smoke: x\n${PREVIOUS_RUN_WAITING_LINE}\n${previousRunStoppedLine(6400)}\nmore`;
+    assert.deepEqual(previousRunProblems(said, { waitDemanded: true }), []);
+    assert.deepEqual(previousRunProblems(said, { waitDemanded: false }), []);
+  });
+
+  it('(d) a malformed wait is red whichever way it was decided: the "free" line missing, or 0 ms', () => {
+    for (const waitDemanded of [true, false]) {
+      const unfinished = previousRunProblems(PREVIOUS_RUN_WAITING_LINE, { waitDemanded });
+      assert.equal(unfinished.length, 1, `waitDemanded ${waitDemanded}`);
+      assert.match(unfinished[0], /config folder is free \(waited N ms\)/);
+      const nothing = previousRunProblems(`${PREVIOUS_RUN_WAITING_LINE}\n${previousRunStoppedLine(0)}`, { waitDemanded });
+      assert.equal(nothing.length, 1, `waitDemanded ${waitDemanded}`);
+      assert.match(nothing[0], /more than 0 ms, observed 0/);
+    }
+  });
+
+  describe('(e) not known: the wait is not demanded, and the sentence says why', () => {
+    it('a log that could not be read', () => {
+      for (const unread of [[undefined, undefined], [own, undefined], [undefined, earlier]]) {
+        const decision = previousRunDecision(...unread);
+        assert.equal(decision.demanded, undefined);
+        assert.match(decision.how, /could not be read.*its wait is not demanded/);
+      }
+    });
+
+    it("the old worker's end line is nowhere in the log (a worker that was ended outright says none)", () => {
+      const noEnd = joined(B57_RESTART_WEB, B57_RESTART_WORKER);
+      const decision = previousRunDecision(noEnd, joined(B57_FIRST_START, noEnd));
+      assert.equal(decision.demanded, undefined);
+      assert.match(decision.how, /no "start: stop: the worker exited with" line of the old run.*not demanded/);
+    });
+
+    it("the restart's first line is not in its part of the log", () => {
+      const noBanner = joined(B57_OLD_STOP, B57_OLD_WORKER_END, B57_OLD_END);
+      const decision = previousRunDecision(noBanner, joined(B57_FIRST_START, noBanner));
+      assert.equal(decision.demanded, undefined);
+      assert.match(decision.how, /no first line of the restart \(Next's banner\).*not demanded/);
+    });
+
+    it('an empty log holds neither line', () => {
+      assert.equal(previousRunDecision('', '').demanded, undefined);
+    });
+
+    it('a worker that was ended by a signal is a worker that ended', () => {
+      const killed = joined(['start: stop: the worker was killed by SIGTERM (2000 ms)'], B57_RESTART_WEB);
+      assert.equal(previousRunDecision(killed, killed).demanded, false);
+    });
   });
 });
 

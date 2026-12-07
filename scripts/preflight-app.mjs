@@ -50,7 +50,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, PROGRAM_NAME, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
+  readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
@@ -607,7 +607,9 @@ export async function runApp(deps) {
 
   /**
    * The shell killed outright during a real encode: nothing left of the tree, the stop in the log. And the app is started again RIGHT AFTER the kill, while the old supervisor is still
-   * stopping the encode and holds the config folder (D1): the start must wait for it, say so in its output, and load the app signed in. Returns that start.
+   * stopping the encode and may hold the config folder (D1): a start that finds the folder held waits for it, says so in its output, and loads the app signed in. Whether it had anything to wait for is decided from
+   * the ORDER of two lines of AIM's log (`previousRunDecision`: the old worker's end, and the restart's first line), and never from a process listing, which is information only (Jenkins build 57: the old worker had
+   * ended, the shell rightly found the folder free and said nothing, and the check demanded a wait because the old servers, which die slowly on the agent, were still listed). Returns that start.
    */
   async function killedDuringEncode(run) {
     const { proc, report } = await startAndWait(run, 'kill run', checkedOrFailed, LIMITS.startMs);
@@ -632,12 +634,12 @@ export async function runApp(deps) {
     const restart = { ...run, fakeDir: run.noDevicesDir };
     const began = await beginStart(restart, 'start right after the kill');
     const startedAfter = began.at - killedAt;
-    // Whether the old servers are still alive as the restart begins decides whether it has a previous run to wait for when the lock was free (see previousRunProblems).
+    // The listings of the old servers (one beside the start, one when the launch's lock-taken line is seen) are information only: whether the restart had a previous run to wait for is decided from AIM's log (see
+    // previousRunDecision), because on the Windows agent dead processes stay listed for a minute and a listing then says "alive" of a run that had ended (Jenkins build 57).
     const serversListedBesideStart = async () => survivors(serversOf(tree), await listed()).length > 0;
     const aliveBesideStart = serversListedBesideStart();
     aliveBesideStart.catch(() => undefined);
-    // For a launch that waited for the lock it is one listing, taken when its lock-taken line is first seen: the shell looks at the config folder after that, not at the killed AIM.exe's exit. The wait for the exit asks for it
-    // at every round too: the exit can be seen a minute after the lock was taken, and a listing taken only once the wait is over would say the old servers were gone when the restart looked.
+    // For a launch that waited for the lock it is one listing, taken when its lock-taken line is first seen. The wait for the exit asks for it at every round too: the exit can be seen a minute after the lock was taken.
     const taken = { listed: false, alive: undefined };
     const lookForLockTaken = async () => {
       if (taken.listed) return;
@@ -653,23 +655,37 @@ export async function runApp(deps) {
     check(gone.left.length === 0, `kill run: expected nothing of the app's ${tree.length} processes to run ${seconds(LIMITS.killGoneMs)} after the shell was killed, observed ${describeAll(gone.left)}`);
     // What the supervisor said after the shell was killed, from this start only (the new start's lines follow it in the same file). On Windows a shell that is killed takes its non-detached children with it (libuv's job), so
     // the supervisor may be ended before it can stop in order: that is a defect of the shell's spawn, and it must show here (the rest of the run does not depend on it).
-    const said = killedShellProblems(await d.readLog(run, killFrom));
+    // Both reads of the log are made now, the longer one first: the restart's part is then a part of it, and a line in the longer one only was written before the restart began.
+    const earlierLog = await readLogOf(run, killFrom);
+    const restartLog = await readLogOf(restart, restart.logFrom ?? 0);
+    const said = killedShellProblems(earlierLog ?? '');
     later('kill run: the stop in the log', said);
     const output = (await d.appOutput(run)).slice(began.outputFrom ?? 0);
     demand('start right after the kill: the lock wait', relaunchProblems(output, { what: 'its own output', waits: false }));
-    // A launch that waited for the lock looked at the config folder after it took the lock, so the listing taken when its lock-taken line was seen says whether it had a previous run to wait for (one taken now, when the line
-    // was not seen while waiting); one that found the lock free looked at once, and the listing beside its start says it.
     const waitedForLock = launchWaitSteps(splitSmokeOutput(output).smokeLines).includes('refused');
     if (waitedForLock && !taken.listed) taken.alive = await serversListedWhenTaken(tree);
     const aliveWhenLooked = waitedForLock ? taken.alive : await aliveBesideStart;
-    if (aliveWhenLooked === false) d.log(`preflight:app: kill run: the previous run had stopped before the restart looked at the config folder (it was seen gone ${gone.at - killedAt} ms after the kill): there was nothing to wait for`);
-    if (aliveWhenLooked === undefined) d.log('preflight:app: kill run: the listing taken when the launch took the lock could not be read, so whether the previous run had stopped when the restart looked at the config folder is not known: its wait is not demanded');
-    demand('start right after the kill: the wait for the previous run', previousRunProblems(output, { killToStartMs: startedAfter, killToGoneMs: gone.at - killedAt, oldTreeAliveAtStart: aliveWhenLooked === true }));
+    // The decision: the shell waits for the previous run only when its worker was refused the config folder's lock as "already running", so what says whether it had a run to wait for is whether the old run's worker had
+    // ended (its line in the supervisor's log) before the restart's worker could try the lock (the restart's first line is written before that try). Build 57: the old worker had ended, the shell found the folder free
+    // and rightly said nothing, while the old servers were still listed (they stay listed for a minute on the agent); the listing is read as information.
+    const decision = previousRunDecision(restartLog, earlierLog);
+    const listing = aliveWhenLooked === true ? 'listed the old servers when the restart looked' : aliveWhenLooked === false ? 'did not list the old servers when the restart looked' : 'could not be read when the restart looked';
+    d.log(`preflight:app: kill run: the wait for the previous run is ${decision.demanded === true ? 'demanded' : 'not demanded'}: ${decision.how}; the process listing (information only, not what decides) ${listing}; the old tree was seen gone ${gone.at - killedAt} ms after the kill`);
+    demand('start right after the kill: the wait for the previous run', previousRunProblems(output, { killToStartMs: startedAfter, killToGoneMs: gone.at - killedAt, waitDemanded: decision.demanded === true }));
     demand('start right after the kill: the shell\'s file', loadedAppProblems(next.report, run.expect));
     const lockSaid = waitedForLock ? `its launch was refused the single-instance lock, said it waited, and took the lock ${lockTakenMsOf(splitSmokeOutput(output).smokeLines)} ms later` : 'its launch found the single-instance lock free at once';
     d.log(`preflight:app: kill run: the shell was killed with an encode running: all ${tree.length} processes gone after ${took} s${said.length === 0 ? ', and the log says the parent was gone and the stop was orderly' : '; the log does NOT show the orderly stop (see the failures below)'}; the app started ${startedAfter} ms after the kill, ${lockSaid}, ${waitedSaid(output)}, and loaded ${next.report.page.url} signed in`);
     await d.removeLongCard(run);
     return { ...next, run: restart };
+  }
+
+  /** A part of the supervisor's log from byte `from`; undefined when it cannot be read (the decision then says so and does not demand the wait). */
+  async function readLogOf(run, from) {
+    try {
+      return await d.readLog(run, from);
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -703,7 +719,7 @@ export async function runApp(deps) {
     }
   }
 
-  /** One listing: whether any server of `tree` is still listed now; undefined when the listing cannot be read (information only: the wait for the previous run is then not demanded). */
+  /** One listing: whether any server of `tree` is still listed now; undefined when the listing cannot be read (information only: it does not decide whether the wait for the previous run is demanded). */
   async function serversListedWhenTaken(tree) {
     try {
       return survivors(serversOf(tree), await listed()).length > 0;
