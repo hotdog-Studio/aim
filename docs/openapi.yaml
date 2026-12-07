@@ -212,7 +212,11 @@ paths:
       summary: Liveness and schema version
       description: |
         No session needed (the container's health check calls it). 503 while the worker has not yet
-        migrated the database to the schema this web build expects.
+        migrated the database to the schema this web build expects (`migrating`), and 503 `starting`
+        before that, at the first start of a fresh per-user install (the desktop app), while the worker
+        has not yet made the database's folder: the web never makes that folder, and it logs nothing for
+        it. The desktop app's wait counts only a 200, so it waits on both alike. Any other route that
+        reads the database in that window answers 503 `{error: "AIM is starting"}`.
       security: []
       responses:
         '200':
@@ -227,16 +231,21 @@ paths:
                   version: {type: string, description: The release number, or `dev`.}
                   schema: {type: integer, description: The database schema version.}
         '503':
-          description: Migrating.
+          description: Starting (the database's folder is not there yet) or migrating (the schema is behind).
           content:
             application/json:
               schema:
-                type: object
-                required: [status, schema, expected]
-                properties:
-                  status: {type: string, enum: [migrating]}
-                  schema: {type: [integer, 'null']}
-                  expected: {type: integer}
+                oneOf:
+                  - type: object
+                    required: [status]
+                    properties:
+                      status: {type: string, enum: [starting]}
+                  - type: object
+                    required: [status, schema, expected]
+                    properties:
+                      status: {type: string, enum: [migrating]}
+                      schema: {type: [integer, 'null']}
+                      expected: {type: integer}
   /api/desktop/proof:
     get:
       operationId: getDesktopProof

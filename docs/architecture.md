@@ -56,7 +56,7 @@ The two processes open `<AIM_CONFIG_DIR>/aim.db` (WAL mode, a 5 s busy timeout),
 - The **web app** writes `users`, `sessions` and `settings` only. After a settings save it calls the worker's `POST /settings/reload`.
 - The web app **reads** the catalogue (jobs, files, cards, notifications) straight from SQLite for its pages, and asks the worker for everything live:
   the device list, a running job, a command.
-- `/api/health` of the web app answers 503 until the schema version the worker migrated to matches.
+- `/api/health` of the web app answers 503 until the schema version the worker migrated to matches (`migrating`), and, since `1.19.22`, 503 `starting` before that while the worker has not yet made the database's folder at a first start (the web never makes it; other routes answer 503 `AIM is starting`).
 
 The schema is in `packages/core/src/db/schema.ts` (drizzle); each change is a numbered SQL file in `packages/core/migrations`.
 

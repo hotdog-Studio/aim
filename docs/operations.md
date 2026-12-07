@@ -1071,7 +1071,11 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   needs no backfill.
 - The worker migrates the database at start.
 - Until it has, `/api/health` answers 503 with `"status": "migrating"`, so the image's Docker health
-  check fails.
+  check fails. Since `1.19.22` it answers 503 with `"status": "starting"` (and logs nothing) while the database's
+  folder does not exist yet, which only happens at the first start of a fresh per-user install (the desktop app: the worker
+  makes the folder a moment after the web server is up); the web server never makes that folder. Before `1.19.22` that
+  moment answered 500 and logged `TypeError: Cannot open database because the directory does not exist`. Another route
+  that reads the database in that moment answers 503 `AIM is starting`.
 
 ### The Jobs page and a job's page
 
