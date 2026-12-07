@@ -492,7 +492,7 @@ describe('device and volume routes', () => {
     const refused = await worker.send('DELETE', '/volumes/drop-phone');
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({ error: 'Remove or disable its folder first' });
-  }, 20_000);
+  }, 70_000); // a worker with a drop folder under the lane's load (6.2 s measured)
 });
 
 describe('settings routes', () => {

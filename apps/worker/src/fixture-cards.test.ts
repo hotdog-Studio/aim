@@ -133,7 +133,7 @@ describe('ensureCards', () => {
     expect(await readdir(path.join(root, '.cards-spec'))).toEqual([NAME]);
     expect(await readFile(path.join(root, '.cards-spec', NAME), 'utf8')).toBe(cardSpecHash(NAME));
     expect(await ensureCards(root, [NAME])).toEqual([]);
-  });
+  }, 40_000); // two concurrent builds of a card under the lane's load (3.2 s measured)
 
   it('replaces an out-of-date card once when two runs find it at the same time', async () => {
     await ensureCards(root, [NAME]);
@@ -144,7 +144,7 @@ describe('ensureCards', () => {
     expect(await contents()).toBe('two');
     expect((await readdir(root)).sort()).toEqual(['.cards-spec', NAME]);
     expect(await ensureCards(root, [NAME])).toEqual([]);
-  });
+  }, 40_000); // two concurrent builds of a card under the lane's load (3.2 s measured)
 
   describe('the final rename into place, which Windows refuses while a scanner still holds a fresh file (R717)', () => {
     /** A rename that fails with `code` for the first `failures` moves of a build directory, then moves for real. */
