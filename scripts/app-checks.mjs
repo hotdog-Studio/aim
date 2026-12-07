@@ -673,7 +673,7 @@ export function previousRunProblems(output, { killToStartMs, killToGoneMs, waitD
 /**
  * Whether the web port the start right after the kill SERVED is the one the run expected (the saved port the first start served, `savedPort`), and if it is not, whether the shell remembered the move. The shell steps
  * around a web port that is still held (an old web that is still dying: on the Windows agent it takes a minute, Jenkins build 57) and saves the pair it took in desktop.json (portsForStart in
- * apps/desktop/src/shell.ts), so the check accepts another port ONLY when the stored desktop.json (`settingsText`, the file as it is on disk) records the web port that was served and a worker port: then `pair`
+ * apps/desktop/src/shell.ts), so the check accepts another port ONLY when the stored desktop.json (`settingsText`, the file as it is on disk) records the web port that was served and a worker port (an integer from 1 to 65535 that is not the web port): then `pair`
  * is the pair the run goes on with (its origin is the restart's from then on). A moved port that desktop.json does not record is a problem, worded as such. `servedPort` is the port of the page the window loaded
  * (a string or a number; undefined when the shell's file does not say, which is no move).
  */
@@ -686,7 +686,8 @@ export function movedPortOf({ savedPort, servedPort, settingsText }) {
   } catch {
     settings = undefined;
   }
-  const recorded = settings?.webPort === served && Number.isInteger(settings?.workerPort);
+  const port = (value) => Number.isInteger(value) && value >= 1 && value <= 65_535;
+  const recorded = settings?.webPort === served && port(settings?.workerPort) && settings.workerPort !== served;
   if (recorded) return { moved: true, recorded, pair: { webPort: settings.webPort, workerPort: settings.workerPort }, problems: [] };
   const found = settings === undefined || settings === null ? 'a desktop.json that cannot be read' : `desktop.json with "webPort": ${json(settings.webPort)}, "workerPort": ${json(settings.workerPort)}`;
   return {

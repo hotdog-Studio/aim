@@ -694,6 +694,7 @@ describe('movedPortOf (the restart may serve another web port only when desktop.
 
   it("is a recorded move when desktop.json holds the served web port and a worker port: the pair is what the run goes on with (build 57: 52194 and 52195)", () => {
     const moved = movedPortOf({ savedPort: 52192, servedPort: '52194', settingsText: file() });
+    for (const workerPort of [1, 65_535]) assert.equal(movedPortOf({ savedPort: 52192, servedPort: '52194', settingsText: file({ workerPort }) }).recorded, true, `worker port ${workerPort}`);
     assert.deepEqual(moved, { moved: true, recorded: true, pair: { webPort: 52194, workerPort: 52195 }, problems: [] });
   });
 
@@ -706,7 +707,7 @@ describe('movedPortOf (the restart may serve another web port only when desktop.
   });
 
   it('is a problem when desktop.json cannot be read or is not an object with a web port and a worker port', () => {
-    for (const settingsText of ['', 'not json', 'null', file({ workerPort: 'x' }), file({ webPort: 52196 })]) {
+    for (const settingsText of ['', 'not json', 'null', file({ workerPort: 'x' }), file({ webPort: 52196 }), file({ workerPort: 0 }), file({ workerPort: 65_536 }), file({ workerPort: -1 }), file({ workerPort: 52195.5 }), file({ workerPort: 52194 }), file({ workerPort: null })]) {
       const moved = movedPortOf({ savedPort: 52192, servedPort: '52194', settingsText });
       assert.equal(moved.recorded, false, settingsText);
       assert.equal(moved.problems.length, 1, settingsText);
