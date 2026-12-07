@@ -672,6 +672,9 @@ export async function runApp(deps) {
     const listing = aliveWhenLooked === true ? 'listed the old servers when the restart looked' : aliveWhenLooked === false ? 'did not list the old servers when the restart looked' : 'could not be read when the restart looked';
     d.log(`preflight:app: kill run: the wait for the previous run is ${decision.demanded === true ? 'demanded' : 'not demanded'}: ${decision.how}; the process listing (information only, not what decides) ${listing}; the old tree was seen gone ${gone.at - killedAt} ms after the kill`);
     demand('start right after the kill: the wait for the previous run', previousRunProblems(output, { killToStartMs: startedAfter, killToGoneMs: gone.at - killedAt, waitDemanded: decision.demanded === true }));
+    const portBefore = servedPortOf(report);
+    const portAfter = servedPortOf(next.report);
+    if (portBefore !== undefined && portAfter !== undefined && portBefore !== portAfter) d.log(`preflight:app: kill run: the restart's web is served on port ${portAfter}, not on the first start's port ${portBefore} (information only: a port still held by a dying old server is stepped around)`);
     demand('start right after the kill: the shell\'s file', loadedAppProblems(next.report, run.expect));
     const lockSaid = waitedForLock ? `its launch was refused the single-instance lock, said it waited, and took the lock ${lockTakenMsOf(splitSmokeOutput(output).smokeLines)} ms later` : 'its launch found the single-instance lock free at once';
     d.log(`preflight:app: kill run: the shell was killed with an encode running: all ${tree.length} processes gone after ${took} s${said.length === 0 ? ', and the log says the parent was gone and the stop was orderly' : '; the log does NOT show the orderly stop (see the failures below)'}; the app started ${startedAfter} ms after the kill, ${lockSaid}, ${waitedSaid(output)}, and loaded ${next.report.page.url} signed in`);
@@ -683,6 +686,15 @@ export async function runApp(deps) {
   async function readLogOf(run, from) {
     try {
       return await d.readLog(run, from);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The port the web of a start was loaded from (its shell file's page), undefined when the file does not say. */
+  function servedPortOf(report) {
+    try {
+      return new URL(report?.page?.url ?? '').port || undefined;
     } catch {
       return undefined;
     }

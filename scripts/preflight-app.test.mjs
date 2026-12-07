@@ -1313,6 +1313,31 @@ describe('runApp', () => {
     assert.match(decided(logLines).join('\n'), /is not demanded: .*; the process listing \(information only, not what decides\) could not be read when the restart looked/);
   });
 
+  it("says, as information, that the restart's web is on another port than the first start's (both ports)", async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 2000, oldWorkerEndedFirst: true });
+    const report = world.report;
+    const kill = world.kill;
+    let afterKill = false;
+    world.kill = (pid) => {
+      afterKill = true;
+      return kill(pid);
+    };
+    world.report = (run) => {
+      const shown = report(run);
+      return afterKill && run.name === 'main' && shown?.page !== undefined ? { ...shown, page: { ...shown.page, url: shown.page.url.replace(/:\d+\//, ':8999/') } } : shown;
+    };
+    await runApp(world);
+    const said = logLines.filter((l) => l.includes("the restart's web is served on port"));
+    assert.equal(said.length, 1, said.join('\n'));
+    assert.match(said[0], /^preflight:app: kill run: the restart's web is served on port 8999, not on the first start's port 8123 \(information only: /);
+  });
+
+  it('says nothing of a port when the restart is on the first start\'s port', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 2000 });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(!logLines.some((l) => l.includes("the restart's web is served on port")));
+  });
+
   it('is red when the old tree was still stopping after the restart began and the restart printed a waiting line without its "free" line', async () => {
     const { world, logLines } = fakeWorld({ noFreeLine: true });
     assert.equal(await runApp(world), 1);
