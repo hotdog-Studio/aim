@@ -330,6 +330,18 @@ describe('the real process list and the real end of a process (Windows only)', {
     return { child, program };
   }
 
+  /**
+   * The real list with `pid`'s parent link cut: a pid that is in no process now. That is what the decision is for: a cut-off step's orphan (its monitor and cmd are gone). The test's own child is otherwise a child of this
+   * runner, and when the runner is itself inside a Jenkins step (an ancestor names `@tmp\durable-<id>`) the decision rightly never ends anything of that step's tree, so it would not report the child. What is read
+   * (the program, the command line, the current folder) is still the real list's; only who started the process is not.
+   */
+  const orphaned = (list, pid) => {
+    const used = new Set(list.flatMap((p) => [p.pid, p.ppid]));
+    let gone = 4;
+    while (used.has(gone)) gone += 4;
+    return list.map((p) => (p.pid === pid ? { ...p, ppid: gone } : p));
+  };
+
   it('lists a real child started from such a folder, its path whole (no U+FFFD), and the decision finds it by the folder', { timeout: 30_000 }, async () => {
     const folder = await mkdtemp(path.join(tmpdir(), 'aim ci ünï '));
     const { child, program } = await startChild(folder);
@@ -339,7 +351,7 @@ describe('the real process list and the real end of a process (Windows only)', {
       assert.ok(mine, 'the child is in the list');
       assert.ok(!String(mine.path).includes('\uFFFD'), `the path came back garbled: ${mine.path}`);
       assert.equal(mine.path.toLowerCase(), program.toLowerCase());
-      assert.ok(leftoversOf(list, { workspace: folder, ownPid: process.pid }).some((l) => l.pid === child.pid && l.why === 'its program is inside this workspace'), 'found by its program');
+      assert.ok(leftoversOf(orphaned(list, child.pid), { workspace: folder, ownPid: process.pid }).some((l) => l.pid === child.pid && l.why === 'its program is inside this workspace'), 'found by its program');
     } finally {
       child.kill();
       await once(child, 'exit');
@@ -357,7 +369,7 @@ describe('the real process list and the real end of a process (Windows only)', {
       const mine = list.find((p) => p.pid === child.pid);
       assert.ok(mine, 'the child is in the list');
       assert.ok(String(mine.commandLine).toLowerCase().includes(zip.toLowerCase()), `the command line came back whole: ${mine.commandLine}`);
-      assert.ok(leftoversOf(list, { workspace: folder, ownPid: process.pid }).some((l) => l.pid === child.pid && l.why === 'its command line names this workspace'), 'found by its command line');
+      assert.ok(leftoversOf(orphaned(list, child.pid), { workspace: folder, ownPid: process.pid }).some((l) => l.pid === child.pid && l.why === 'its command line names this workspace'), 'found by its command line');
     } finally {
       child.kill();
       await once(child, 'exit');
@@ -379,7 +391,7 @@ describe('the real process list and the real end of a process (Windows only)', {
       assert.ok(mine, 'the child is in the list');
       assert.equal(path.win32.normalize(mine.cwd ?? '').replace(/\\$/, '').toLowerCase(), path.win32.normalize(inner).toLowerCase(), 'its current folder came back whole');
       assert.ok(!String(mine.commandLine).toLowerCase().includes(folder.toLowerCase()), 'nothing in its command line names the folder');
-      assert.ok(leftoversOf(list, { workspace: folder, ownPid: process.pid }).some((l) => l.pid === child.pid && l.why === 'its current folder is inside this workspace'), 'found by its current folder');
+      assert.ok(leftoversOf(orphaned(list, child.pid), { workspace: folder, ownPid: process.pid }).some((l) => l.pid === child.pid && l.why === 'its current folder is inside this workspace'), 'found by its current folder');
     } finally {
       child.kill();
       await once(child, 'exit');
@@ -411,6 +423,7 @@ describe('the real process list and the real end of a process (Windows only)', {
       await endWindowsProcess(child.pid);
       await exited;
       const list = await listWindowsProcesses();
+      assert.ok(!list.some((p) => p.pid === child.pid), 'the child is not in the list');
       assert.deepEqual(leftoversOf(list, { workspace: folder, ownPid: process.pid }), [], 'nothing of the folder is running any more');
     } finally {
       await rm(folder, { recursive: true, force: true });
