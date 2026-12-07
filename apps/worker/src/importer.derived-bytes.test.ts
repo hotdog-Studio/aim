@@ -73,7 +73,7 @@ afterAll(async () => {
   await worker?.stop();
 });
 
-describe('the bytes an exporter owes for the sidecars a transform made (291)', () => {
+describe('the bytes an exporter owes for the sidecars a transform made (291)', { timeout: 15_000 }, () => { // a whole-worker import with a real exiftool under the lane's load (1.1 s measured)
   it('count the .xmp of an exporter that sends it as sidecar data, and none for one that neither copies nor sends sidecars', async () => {
     const doc = {
       version: 1,

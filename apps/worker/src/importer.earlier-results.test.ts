@@ -161,7 +161,7 @@ describe('earlierResults for a derived file', () => {
   });
 });
 
-describe('earlierResults in a Retry (final review I-1)', () => {
+describe('earlierResults in a Retry (final review I-1)', { timeout: 15_000 }, () => { // a whole-worker import with a real exiftool under the lane's load (0.7 s measured)
   it("shows the retried instance the chain's results for the original and for the derived file, each apart", async () => {
     configure(
       [
@@ -193,7 +193,7 @@ describe('earlierResults in a Retry (final review I-1)', () => {
   });
 });
 
-describe('earlierResults in a Retry that derives a different set of variants (R636 b, migration 0014)', () => {
+describe('earlierResults in a Retry that derives a different set of variants (R636 b, migration 0014)', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (0.5 s measured)
   const FIRST_ORIGINAL = { exporter_id: 'first', status: 'done', location: 'first://original/DSC00001.JPG', verified: true };
 
   /** An import with the proxies transform in which `second` fails every file, original and proxy alike. */

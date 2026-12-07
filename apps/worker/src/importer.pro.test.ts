@@ -93,7 +93,7 @@ async function tree(root: string): Promise<string[]> {
 
 const CARDS = ['sony-xavc', 'sony-xavc-off', 'p2', 'p2-default', 'p2-space', 'p2-lost', 'braw', 'action-cams'];
 
-describe('pro cards through the worker', () => {
+describe('pro cards through the worker', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (0.6 s measured)
   let worker: TestWorker;
 
   beforeAll(async () => {

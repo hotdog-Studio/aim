@@ -78,7 +78,7 @@ async function tree(root: string): Promise<string[]> {
 
 const partFiles = async (root: string): Promise<string[]> => (await tree(root)).filter((f) => f.endsWith('.part'));
 
-describe('edge cases of an import', () => {
+describe('edge cases of an import', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (1.4 s measured)
   const CARDS = ['full', 'shared', 'unusable', 'big', 'noexif', 'twin', 'retry'];
   let worker: TestWorker;
 
@@ -328,7 +328,7 @@ describe('two connected cards with the same volume id', () => {
   });
 });
 
-describe('start-up after a crash', () => {
+describe('start-up after a crash', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (1.0 s measured)
   let worker: TestWorker | undefined;
 
   afterEach(async () => {

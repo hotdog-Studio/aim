@@ -210,7 +210,7 @@ describe('retry failed files', () => {
     await worker?.stop();
   });
 
-  describe('a job whose backup instance failed 2 of 5 files', () => {
+  describe('a job whose backup instance failed 2 of 5 files', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (0.5 s measured)
     let original: JobRow;
     let retry: JobRow;
 

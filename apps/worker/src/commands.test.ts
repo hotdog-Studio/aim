@@ -1233,7 +1233,7 @@ describe('POST /devices/:id/unmount follows the source\'s capabilities (R490)', 
   });
 });
 
-describe('Unmount and the commands of a card whose source can eject (Task 192)', () => {
+describe('Unmount and the commands of a card whose source can eject (Task 192)', { timeout: 30_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (2.0 s measured)
   let scratch: string;
   let worker: TestWorker | undefined;
   /** What the stand-in volume does: the card is listed until it is ejected, the way Windows drops a volume's letter. */
@@ -1346,7 +1346,7 @@ describe('Unmount and the commands of a card whose source can eject (Task 192)',
   });
 });
 
-describe('settings reload and POST /test/reset', () => {
+describe('settings reload and POST /test/reset', { timeout: 15_000 }, () => { // a whole-worker import with a real exiftool under the lane's load (0.6 s measured)
   let scratch: string;
   let worker: TestWorker;
 
@@ -1412,7 +1412,7 @@ describe('settings reload and POST /test/reset', () => {
   });
 });
 
-describe('upload commands (R238, R244, R248a)', () => {
+describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (1.0 s measured)
   /** One sending browser per test, so no test sees another's card, job or history. */
   const BROWSERS = {
     check: 'f'.repeat(32),

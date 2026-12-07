@@ -99,7 +99,7 @@ const warnings = (jobId: number): string[] =>
     .filter((r) => r.level === 'warn')
     .map((r) => r.line!);
 
-describe('a media-server instance in a job', () => {
+describe('a media-server instance in a job', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (1.0 s measured)
   it('takes only the clip by default: the photos are skipped as not_taken, and the server is asked to rescan once', async () => {
     msw.use(...fake.handlers);
     configure();

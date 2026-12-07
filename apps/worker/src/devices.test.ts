@@ -2838,7 +2838,7 @@ describe('what a source declares decides what the manager does (capabilities)', 
   });
 });
 
-describe('a drop-in source (dir-source.mjs) through a real worker', () => {
+describe('a drop-in source (dir-source.mjs) through a real worker', { timeout: 15_000 }, () => { // a whole-worker import with a real exiftool under the lane's load (1.1 s measured)
   const FIXTURE = fileURLToPath(new URL('../test/fixtures/plugins/dir-source.mjs', import.meta.url));
 
   /** Starts a worker whose stored settings hold one `dir-source` instance over `<tmp>/studio`, no fake cards. */

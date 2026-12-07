@@ -101,7 +101,7 @@ const stub = (typeId: string): ExporterType<z.ZodObject<{ refuse: z.ZodDefault<z
   }),
 });
 
-describe('a camera download that fails for a file that landed elsewhere (R232, R233, SW-B-04)', () => {
+describe('a camera download that fails for a file that landed elsewhere (R232, R233, SW-B-04)', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (0.5 s measured)
   let worker: TestWorker;
   let cards: string;
   let cam: Camera;

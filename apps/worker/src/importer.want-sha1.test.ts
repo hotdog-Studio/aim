@@ -63,7 +63,7 @@ afterAll(async () => {
   await worker?.stop();
 });
 
-describe('the sha1 rule (R657)', () => {
+describe('the sha1 rule (R657)', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (0.9 s measured)
   it('is on for every instance of a job when one enabled instance declares wantsSha1', async () => {
     const job = await importWith([['plain', 'probe-plain'], ['reader', 'probe-sha1']]);
     expect(job.status).toBe('success');
