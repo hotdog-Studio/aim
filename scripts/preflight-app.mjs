@@ -669,7 +669,8 @@ export async function runApp(deps) {
     // ended (its line in the supervisor's log) before the restart's worker could try the lock (the restart's first line is written before that try). Build 57: the old worker had ended, the shell found the folder free
     // and rightly said nothing, while the old servers were still listed (they stay listed for a minute on the agent); the listing is read as information.
     const decision = previousRunDecision(restartLog, earlierLog);
-    const listing = aliveWhenLooked === true ? 'listed the old servers when the restart looked' : aliveWhenLooked === false ? 'did not list the old servers when the restart looked' : 'could not be read when the restart looked';
+    const listings = { true: 'listed the old servers when the restart looked', false: 'did not list the old servers when the restart looked' };
+    const listing = listings[String(aliveWhenLooked)] ?? 'could not be read when the restart looked';
     d.log(`preflight:app: kill run: the wait for the previous run is ${decision.demanded === true ? 'demanded' : 'not demanded'}: ${decision.how}; the process listing (information only, not what decides) ${listing}; the old tree was seen gone ${gone.at - killedAt} ms after the kill`);
     demand('start right after the kill: the wait for the previous run', previousRunProblems(output, { killToStartMs: startedAfter, killToGoneMs: gone.at - killedAt, waitDemanded: decision.demanded === true }));
     const portBefore = servedPortOf(report);
