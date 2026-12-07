@@ -298,6 +298,10 @@ function fakeWorld(fail = {}) {
     return Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8123'), { code: 'ECONNREFUSED' }) }));
   };
   const OLD_STOP_MS = 8000;
+  /** The origin every read of the web of a run was made on (`[run name, origin]`): after the restart moved to another port, no read of the main run may use the first start's. */
+  const readOrigins = [];
+  /** The web port the restart serves when it steps around the old web (`fail.restartWebPort`): its shell file says it, and desktop.json records the pair unless `fail.settingsStale` leaves the old one. */
+  const isRestart = (run) => run.name === 'main' && fail.restartWebPort !== undefined && run.fakeDir === run.noDevicesDir;
   /** Whether the old run's worker still held the config folder's lock when the restart's worker came (the old supervisor was still stopping; `oldWorkerEndedFirst`: it had ended, though the old servers still run and are listed, as in Jenkins build 57). */
   let restartMetHeldLock = false;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
@@ -462,6 +466,7 @@ function fakeWorld(fail = {}) {
         const failed = `file:///C:/x/failed.html?reason=${encodeURIComponent(fail.reason ?? portTakenText(run.webPort, [{ pid: OWN, name: 'node.exe' }]))}`;
         return shellFile(run, { stage: 'starting', loads: ['file:///C:/x/starting.html', failed], shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }, { url: failed, bridge: 'undefined', shown: fail.reason ?? portTakenText(run.webPort, [{ pid: OWN, name: 'node.exe' }]) }], page: undefined });
       }
+      if (isRestart(run) && calls.filter((c) => c === 'start main').length >= 3) return shellFile({ ...run, origin: `http://127.0.0.1:${fail.restartWebPort}` }, { secondInstances: calls.filter((c) => c === 'launch second').length, ...(fail.report ?? {}) });
       return shellFile(run, { secondInstances: calls.filter((c) => c === 'launch second').length, ...(fail.report ?? {}) });
     },
     removeReport: () => {},
@@ -549,7 +554,8 @@ function fakeWorld(fail = {}) {
       if (fail.restartLogUnreadable === true && inKillPhase() && run.fakeDir === run.noDevicesDir) return Promise.reject(new Error('EBUSY: the log is locked'));
       return Promise.resolve((fail.thirdLog !== undefined && calls.filter((c) => c === 'start main').length === 3 ? fail.thirdLog : undefined) ?? (fail.killLog !== undefined && inKillPhase() ? fail.killLog : undefined) ?? fail.log ?? (inKillPhase() ? killPhaseLog() : standardLog().join('\n')));
     },
-    jobs: async () => {
+    jobs: async (run) => {
+      readOrigins.push([run?.name, run?.origin]);
       await reachWeb('jobs');
       const killed = fail.jobs ?? [{ id: 7, volume_id: 'fake-long', status: 'failed', message: fail.jobMessage ?? 'interrupted' }];
       const ended = bigJob === 'stopped' || fail.bigJobFails !== undefined;
@@ -558,7 +564,7 @@ function fakeWorld(fail = {}) {
       const stopped = calls.includes('plug big') ? [{ id: 8, volume_id: 'fake-big', status: ended ? endedStatus : 'running', message: ended ? endedMessage : null }] : [];
       return Promise.resolve([...stopped, ...killed]);
     },
-    visit: (run, paths) => reachWeb('visit').then(() => paths.map((p) => ({ path: p, status: fail.visit ?? 200, html: true }))),
+    visit: (run, paths) => (readOrigins.push([run?.name, run?.origin]), reachWeb('visit')).then(() => paths.map((p) => ({ path: p, status: fail.visit ?? 200, html: true }))),
     partFiles: () => Promise.resolve(fail.parts ?? (bigJob === 'copying' ? [path.join(APP, 'import', '.BIG00001.JPG.0123456789ab.part')] : [])),
     ownName: 'node.exe',
     placeImpostor: () => Promise.resolve(fail.impostorLate !== true),
@@ -580,6 +586,7 @@ function fakeWorld(fail = {}) {
       return Promise.resolve(fail.standinLate !== true);
     },
     readSettings: (run) => {
+      if (run.name === 'main' && fail.restartWebPort !== undefined && fail.settingsStale !== true && calls.filter((c) => c === 'start main').length >= 3) return Promise.resolve(JSON.stringify({ webPort: fail.restartWebPort, workerPort: fail.restartWebPort + 1 }));
       const moved = fail.portMoved === true && calls.includes(`start ${run.name}`);
       return Promise.resolve(JSON.stringify({ webPort: run.webPort + (moved ? 2 : 0), workerPort: run.workerPort + (moved ? 2 : 0) }));
     },
@@ -630,7 +637,7 @@ function fakeWorld(fail = {}) {
   };
   world.removedPart = removedPart;
   world.refusedReads = refusedReads;
-  return { world, calls, logLines, limits, sampled, held, defenderAsked };
+  return { world, calls, logLines, limits, sampled, held, defenderAsked, readOrigins };
 }
 
 describe('runApp', () => {
@@ -1313,29 +1320,46 @@ describe('runApp', () => {
     assert.match(decided(logLines).join('\n'), /is not demanded: .*; the process listing \(information only, not what decides\) could not be read when the restart looked/);
   });
 
-  it("says, as information, that the restart's web is on another port than the first start's (both ports)", async () => {
-    const { world, logLines } = fakeWorld({ shellLingersMs: 2000, oldWorkerEndedFirst: true });
-    const report = world.report;
-    const kill = world.kill;
-    let afterKill = false;
-    world.kill = (pid) => {
-      afterKill = true;
-      return kill(pid);
-    };
-    world.report = (run) => {
-      const shown = report(run);
-      return afterKill && run.name === 'main' && shown?.page !== undefined ? { ...shown, page: { ...shown.page, url: shown.page.url.replace(/:\d+\//, ':8999/') } } : shown;
-    };
-    await runApp(world);
+  // The shell steps around a web port that is still held (the old web, dying) and saves the pair it took in desktop.json (the stored file, `readSettings`): the restart may serve another port ONLY when that file records
+  // it, and the run then goes on with the restart's address.
+  const MAIN_ORIGINS = (readOrigins) => readOrigins.filter(([name]) => name === 'main').map(([, origin]) => origin);
+
+  it("(#57) the restart is on another port and desktop.json records the pair: green, says both ports and that desktop.json records the new pair, and every read of the web after it is on the new origin", async () => {
+    const { world, logLines, readOrigins } = fakeWorld({ shellLingersMs: 2000, noWait: true, oldWorkerEndedFirst: true, restartWebPort: 8999 });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
     const said = logLines.filter((l) => l.includes("the restart's web is served on port"));
     assert.equal(said.length, 1, said.join('\n'));
-    assert.match(said[0], /^preflight:app: kill run: the restart's web is served on port 8999, not on the first start's port 8123 \(information only: /);
+    assert.equal(said[0], "preflight:app: kill run: the restart's web is served on port 8999, not on the first start's port 8123 (information only: a port still held by a dying old server is stepped around); desktop.json now records the new pair (web 8999, worker 9000), so the run goes on with that address");
+    const origins = MAIN_ORIGINS(readOrigins);
+    const from = origins.indexOf('http://127.0.0.1:8999');
+    assert.ok(from >= 0, `reads of the new origin: ${origins.join(' ')}`);
+    assert.ok(origins.slice(from).every((origin) => origin === 'http://127.0.0.1:8999'), `no read after the restart is on the first start's origin: ${origins.join(' ')}`);
+    assert.ok(origins.slice(0, from).every((origin) => origin === 'http://127.0.0.1:8123'));
+    assert.match(logLines.find((l) => l.includes('the app started') && l.includes('after the kill')), /loaded http:\/\/127\.0\.0\.1:8999\/ signed in/);
   });
 
-  it('says nothing of a port when the restart is on the first start\'s port', async () => {
-    const { world, logLines } = fakeWorld({ shellLingersMs: 2000 });
+  it('(#57) the same through the relaunch during a quit and the quit that follows, which run on the restart\'s address and say nothing of a port themselves', async () => {
+    const { world, logLines, readOrigins } = fakeWorld({ shellLingersMs: 2000, oldWorkerEndedFirst: true, restartWebPort: 8999 });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(logLines.some((l) => l.startsWith('preflight:app: relaunch during a quit:')), 'the relaunch ran');
+    assert.ok(logLines.some((l) => l.startsWith('preflight:app: quit right after a kill:')), 'the quit that follows ran');
+    assert.equal(logLines.filter((l) => l.includes("the restart's web is served on port")).length, 1);
+    assert.ok(MAIN_ORIGINS(readOrigins).includes('http://127.0.0.1:8999'));
+  });
+
+  it('is red when the restart is on another port and desktop.json still holds the old pair: the problem says the shell moved and did not remember it', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true, oldWorkerEndedFirst: true, restartWebPort: 8999, settingsStale: true });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /start right after the kill: the web port:\n {2}- the web port the start right after the kill served: expected the saved port 8123, or another one that the shell remembered in desktop\.json \(it was served on 8999\), observed desktop\.json with "webPort": 8123, "workerPort": 8124: the shell moved to another port and did not remember it/);
+    assert.ok(logLines.some((l) => l.includes("the restart's web is served on port 8999, not on the first start's port 8123") && l.includes('desktop.json does not record it (a problem)')));
+  });
+
+  it("(#55) the restart on the first start's port: no port line, every read on the first origin, unchanged", async () => {
+    const { world, logLines, readOrigins } = fakeWorld({ shellLingersMs: 2000 });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     assert.ok(!logLines.some((l) => l.includes("the restart's web is served on port")));
+    assert.ok(MAIN_ORIGINS(readOrigins).every((origin) => origin === 'http://127.0.0.1:8123'), MAIN_ORIGINS(readOrigins).join(' '));
   });
 
   it('is red when the old tree was still stopping after the restart began and the restart printed a waiting line without its "free" line', async () => {

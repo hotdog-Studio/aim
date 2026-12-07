@@ -659,6 +659,32 @@ export function previousRunProblems(output, { killToStartMs, killToGoneMs, waitD
 }
 
 /**
+ * Whether the web port the start right after the kill SERVED is the one the run expected (the saved port the first start served, `savedPort`), and if it is not, whether the shell remembered the move. The shell steps
+ * around a web port that is still held (an old web that is still dying: on the Windows agent it takes a minute, Jenkins build 57) and saves the pair it took in desktop.json (portsForStart in
+ * apps/desktop/src/shell.ts), so the check accepts another port ONLY when the stored desktop.json (`settingsText`, the file as it is on disk) records the web port that was served and a worker port: then `pair`
+ * is the pair the run goes on with (its origin is the restart's from then on). A moved port that desktop.json does not record is a problem, worded as such. `servedPort` is the port of the page the window loaded
+ * (a string or a number; undefined when the shell's file does not say, which is no move).
+ */
+export function movedPortOf({ savedPort, servedPort, settingsText }) {
+  const served = servedPort === undefined || servedPort === '' ? undefined : Number(servedPort);
+  if (served === undefined || Number.isNaN(served) || served === Number(savedPort)) return { moved: false, recorded: false, problems: [] };
+  let settings;
+  try {
+    settings = JSON.parse(settingsText);
+  } catch {
+    settings = undefined;
+  }
+  const recorded = settings?.webPort === served && Number.isInteger(settings?.workerPort);
+  if (recorded) return { moved: true, recorded, pair: { webPort: settings.webPort, workerPort: settings.workerPort }, problems: [] };
+  const found = settings === undefined || settings === null ? 'a desktop.json that cannot be read' : `desktop.json with "webPort": ${json(settings.webPort)}, "workerPort": ${json(settings.workerPort)}`;
+  return {
+    moved: true,
+    recorded,
+    problems: [`the web port the start right after the kill served: expected the saved port ${savedPort}, or another one that the shell remembered in desktop.json (it was served on ${served}), observed ${found}: the shell moved to another port and did not remember it`],
+  };
+}
+
+/**
  * The account a deny entry is made for: the account of this process's TOKEN, in icacls's SID form (`*S-1-5-21-...`), read from what `whoami /user /fo csv /nh` printed. The session's
  * environment describes the session (an ssh session names another domain than the account's) and is not the token; no name is guessed: output with no SID in it throws.
  */

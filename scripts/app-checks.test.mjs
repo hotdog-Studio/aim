@@ -11,7 +11,7 @@ import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/deskt
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
   BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
-  previousRunDecision, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
+  movedPortOf, previousRunDecision, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
@@ -672,6 +672,38 @@ describe("previousRunDecision (whether the start right after the kill had a prev
       const killed = joined(['start: stop: the worker was killed by SIGTERM (2000 ms)'], B57_RESTART_WEB);
       assert.equal(previousRunDecision(killed, killed).demanded, false);
     });
+  });
+});
+
+describe('movedPortOf (the restart may serve another web port only when desktop.json records the pair it took)', () => {
+  const file = (over = {}) => JSON.stringify({ webPort: 52194, workerPort: 52195, startAtSignIn: false, ...over });
+
+  it("is no move when the restart served the saved port (as a string or a number), or the shell's file does not say", () => {
+    for (const servedPort of ['52192', 52192]) assert.deepEqual(movedPortOf({ savedPort: 52192, servedPort, settingsText: file({ webPort: 52192 }) }), { moved: false, recorded: false, problems: [] });
+    for (const servedPort of [undefined, '']) assert.equal(movedPortOf({ savedPort: 52192, servedPort, settingsText: '' }).moved, false);
+  });
+
+  it("is a recorded move when desktop.json holds the served web port and a worker port: the pair is what the run goes on with (build 57: 52194 and 52195)", () => {
+    const moved = movedPortOf({ savedPort: 52192, servedPort: '52194', settingsText: file() });
+    assert.deepEqual(moved, { moved: true, recorded: true, pair: { webPort: 52194, workerPort: 52195 }, problems: [] });
+  });
+
+  it('is a problem, worded as a port the shell moved to and did not remember, when desktop.json holds the old pair', () => {
+    const moved = movedPortOf({ savedPort: 52192, servedPort: '52194', settingsText: file({ webPort: 52192, workerPort: 52193 }) });
+    assert.equal(moved.moved, true);
+    assert.equal(moved.recorded, false);
+    assert.equal(moved.pair, undefined);
+    assert.deepEqual(moved.problems, ['the web port the start right after the kill served: expected the saved port 52192, or another one that the shell remembered in desktop.json (it was served on 52194), observed desktop.json with "webPort": 52192, "workerPort": 52193: the shell moved to another port and did not remember it']);
+  });
+
+  it('is a problem when desktop.json cannot be read or is not an object with a web port and a worker port', () => {
+    for (const settingsText of ['', 'not json', 'null', file({ workerPort: 'x' }), file({ webPort: 52196 })]) {
+      const moved = movedPortOf({ savedPort: 52192, servedPort: '52194', settingsText });
+      assert.equal(moved.recorded, false, settingsText);
+      assert.equal(moved.problems.length, 1, settingsText);
+      assert.match(moved.problems[0], /the shell moved to another port and did not remember it$/);
+    }
+    assert.match(movedPortOf({ savedPort: 52192, servedPort: '52194', settingsText: 'not json' }).problems[0], /observed a desktop.json that cannot be read/);
   });
 });
 

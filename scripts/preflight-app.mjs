@@ -50,7 +50,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, PROGRAM_NAME, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
+  readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, movedPortOf, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
@@ -609,7 +609,9 @@ export async function runApp(deps) {
    * The shell killed outright during a real encode: nothing left of the tree, the stop in the log. And the app is started again RIGHT AFTER the kill, while the old supervisor is still
    * stopping the encode and may hold the config folder (D1): a start that finds the folder held waits for it, says so in its output, and loads the app signed in. Whether it had anything to wait for is decided from
    * the ORDER of two lines of AIM's log (`previousRunDecision`: the old worker's end, and the restart's first line), and never from a process listing, which is information only (Jenkins build 57: the old worker had
-   * ended, the shell rightly found the folder free and said nothing, and the check demanded a wait because the old servers, which die slowly on the agent, were still listed). Returns that start.
+   * ended, the shell rightly found the folder free and said nothing, and the check demanded a wait because the old servers, which die slowly on the agent, were still listed). The restart may serve another web
+   * port than the first start's, because the old web, still dying, holds it and the shell steps around it by design: that is accepted only when the stored desktop.json records the pair (\`movedPortOf\`), and the
+   * returned run (the restart) then carries the new origin and ports, so every later step (the job list, the relaunch during a quit, the quit after it) reads the address the app really serves. Returns that start.
    */
   async function killedDuringEncode(run) {
     const { proc, report } = await startAndWait(run, 'kill run', checkedOrFailed, LIMITS.startMs);
@@ -673,10 +675,18 @@ export async function runApp(deps) {
     const listing = listings[String(aliveWhenLooked)] ?? 'could not be read when the restart looked';
     d.log(`preflight:app: kill run: the wait for the previous run is ${decision.demanded === true ? 'demanded' : 'not demanded'}: ${decision.how}; the process listing (information only, not what decides) ${listing}; the old tree was seen gone ${gone.at - killedAt} ms after the kill`);
     demand('start right after the kill: the wait for the previous run', previousRunProblems(output, { killToStartMs: startedAfter, killToGoneMs: gone.at - killedAt, waitDemanded: decision.demanded === true }));
-    const portBefore = servedPortOf(report);
-    const portAfter = servedPortOf(next.report);
-    if (portBefore !== undefined && portAfter !== undefined && portBefore !== portAfter) d.log(`preflight:app: kill run: the restart's web is served on port ${portAfter}, not on the first start's port ${portBefore} (information only: a port still held by a dying old server is stepped around)`);
-    demand('start right after the kill: the shell\'s file', loadedAppProblems(next.report, run.expect));
+    // The shell steps around a web port that is still held (the old web, dying) and saves the pair it took in desktop.json: another port than the first start's is accepted only when the stored desktop.json records it,
+    // and the restart's `run` then carries it (origin, ports, expectations), so that nothing after this reads the first start's address (the visits, the job list, the relaunch during a quit and the quit that follows).
+    const savedWeb = run.webPort;
+    const servedWeb = servedPortOf(next.report);
+    const moved = movedPortOf({ savedPort: savedWeb, servedPort: servedWeb, settingsText: await readSettingsOf(restart) });
+    if (moved.moved) {
+      const words = moved.recorded ? `desktop.json now records the new pair (web ${moved.pair.webPort}, worker ${moved.pair.workerPort}), so the run goes on with that address` : 'desktop.json does not record it (a problem)';
+      d.log(`preflight:app: kill run: the restart's web is served on port ${servedWeb}, not on the first start's port ${savedWeb} (information only: a port still held by a dying old server is stepped around); ${words}`);
+    }
+    demand('start right after the kill: the web port', moved.problems);
+    if (moved.recorded) Object.assign(restart, { webPort: moved.pair.webPort, workerPort: moved.pair.workerPort, origin: `http://127.0.0.1:${moved.pair.webPort}`, expect: { ...restart.expect, origin: `http://127.0.0.1:${moved.pair.webPort}` } });
+    demand("start right after the kill: the shell's file", loadedAppProblems(next.report, restart.expect));
     const lockSaid = waitedForLock ? `its launch was refused the single-instance lock, said it waited, and took the lock ${lockTakenMsOf(splitSmokeOutput(output).smokeLines)} ms later` : 'its launch found the single-instance lock free at once';
     d.log(`preflight:app: kill run: the shell was killed with an encode running: all ${tree.length} processes gone after ${took} s${said.length === 0 ? ', and the log says the parent was gone and the stop was orderly' : '; the log does NOT show the orderly stop (see the failures below)'}; the app started ${startedAfter} ms after the kill, ${lockSaid}, ${waitedSaid(output)}, and loaded ${next.report.page.url} signed in`);
     await d.removeLongCard(run);
@@ -689,6 +699,15 @@ export async function runApp(deps) {
       return await d.readLog(run, from);
     } catch {
       return undefined;
+    }
+  }
+
+  /** The text of the stored desktop.json of `run` (what the shell remembered), '' when it cannot be read. */
+  async function readSettingsOf(run) {
+    try {
+      return String(await d.readSettings(run));
+    } catch {
+      return '';
     }
   }
 
