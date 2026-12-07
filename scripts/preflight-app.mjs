@@ -45,6 +45,7 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { URL, pathToFileURL } from 'node:url';
 import { RELAUNCH_WAIT_MS } from '../apps/desktop/src/relaunch.ts';
+import { PREVIOUS_RUN_WAITING_LINE } from '../apps/desktop/src/previous-run.ts';
 import { NAV_ACTIONS, SMOKE_VARIABLE, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
@@ -608,9 +609,9 @@ export async function runApp(deps) {
   /**
    * The shell killed outright during a real encode: nothing left of the tree, the stop in the log. And the app is started again RIGHT AFTER the kill, while the old supervisor is still
    * stopping the encode and may hold the config folder (D1): a start that finds the folder held waits for it, says so in its output, and loads the app signed in. Whether it had anything to wait for is decided from
-   * the ORDER of two lines of AIM's log (`previousRunDecision`: the old worker's end, and the restart's first line), and never from a process listing, which is information only (Jenkins build 57: the old worker had
-   * ended, the shell rightly found the folder free and said nothing, and the check demanded a wait because the old servers, which die slowly on the agent, were still listed). The restart may serve another web
-   * port than the first start's, because the old web, still dying, holds it and the shell steps around it by design: that is accepted only when the stored desktop.json records the pair (\`movedPortOf\`), and the
+   * whether AIM's log holds the restart's worker's refusal of the lock (`previousRunDecision`: the line that makes the shell wait), and never from a process listing, which is information only (Jenkins build 57: the old
+   * worker had ended, the shell rightly found the folder free and said nothing, and the check demanded a wait because the old servers, which die slowly on the agent, were still listed). The restart may serve another web
+   * port than the first start's, because the old web, still dying, holds it and the shell steps around it by design: that is accepted only when the stored desktop.json records the pair (`movedPortOf`), and the
    * returned run (the restart) then carries the new origin and ports, so every later step (the job list, the relaunch during a quit, the quit after it) reads the address the app really serves. Returns that start.
    */
   async function killedDuringEncode(run) {
@@ -667,13 +668,15 @@ export async function runApp(deps) {
     const waitedForLock = launchWaitSteps(splitSmokeOutput(output).smokeLines).includes('refused');
     if (waitedForLock && !taken.listed) taken.alive = await serversListedWhenTaken(tree);
     const aliveWhenLooked = waitedForLock ? taken.alive : await aliveBesideStart;
-    // The decision: the shell waits for the previous run only when its worker was refused the config folder's lock as "already running", so what says whether it had a run to wait for is whether the old run's worker had
-    // ended (its line in the supervisor's log) before the restart's worker could try the lock (the restart's first line is written before that try). Build 57: the old worker had ended, the shell found the folder free
-    // and rightly said nothing, while the old servers were still listed (they stay listed for a minute on the agent); the listing is read as information.
+    // The decision: the shell waits for the previous run only when its worker was refused the config folder's lock as "already running", and the worker's refusal line is in the supervisor's log (its error output is the log
+    // file), so the wait is demanded exactly when the restart's part of the log holds it. Build 57: the old worker had ended, the restart's worker found the folder free (no refusal), the shell rightly said nothing, while the old
+    // servers were still listed (they stay listed for a minute on the agent); the listing, and the order of the old worker's end line against the restart's banner, are information.
     const decision = previousRunDecision(restartLog, earlierLog);
     const listings = { true: 'listed the old servers when the restart looked', false: 'did not list the old servers when the restart looked' };
     const listing = listings[String(aliveWhenLooked)] ?? 'could not be read when the restart looked';
     d.log(`preflight:app: kill run: the wait for the previous run is ${decision.demanded === true ? 'demanded' : 'not demanded'}: ${decision.how}; the process listing (information only, not what decides) ${listing}; the old tree was seen gone ${gone.at - killedAt} ms after the kill`);
+    // The shell said it waited but the log holds no refusal of the worker: the marker did not land (the line is not what the log says, or the worker's error output did not reach it). Information, not a problem.
+    if (decision.demanded === false && output.includes(PREVIOUS_RUN_WAITING_LINE)) d.log("preflight:app: kill run: the shell said it waited for the previous run, but AIM's log holds no refusal line of the restart's worker: the marker did not land (information only, not a problem)");
     demand('start right after the kill: the wait for the previous run', previousRunProblems(output, { killToStartMs: startedAfter, killToGoneMs: gone.at - killedAt, waitDemanded: decision.demanded === true }));
     // The shell steps around a web port that is still held (the old web, dying) and saves the pair it took in desktop.json: another port than the first start's is accepted only when the stored desktop.json records it,
     // and the restart's `run` then carries it (origin, ports, expectations), so that nothing after this reads the first start's address (the visits, the job list, the relaunch during a quit and the quit that follows).

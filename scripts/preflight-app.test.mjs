@@ -11,6 +11,7 @@ import { afterEach, describe, it } from 'node:test';
 import { setImmediate as nextTurn, setTimeout as sleepMs } from 'node:timers/promises';
 import { LOCK_REFUSED_LINE, SMOKE_VARIABLE, SMOKE_FORMAT, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
 import { RELAUNCH_WAIT_MS, launchWaitLine } from '../apps/desktop/src/relaunch.ts';
+import { AlreadyRunning } from '../apps/worker/src/config-dir.ts';
 import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/desktop/src/previous-run.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
@@ -413,13 +414,15 @@ function fakeWorld(fail = {}) {
     'Created the import folder ' + (runs.get('main')?.importDir ?? ''), fail.workerLine ?? 'aim v1.19.0 starting', 'start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', 'start: stop: the worker took the stop request (5 ms)', ...(fail.noStopCount === true ? [] : [`start: stop: every child has ended (${fail.quitStopMs ?? OLD_STOP_MS} ms); letting the helper's job go, exit 0`]), 'start: stopped, exit 0',
   ].filter((line) => !(fail.noQuitStopLine === true && calls.includes('start quit') && line.includes('the line "stop" on stdin')));
   /**
-   * The supervisor's log as the kill run reads it (the restart's part of it, and the part before): the old stop's lines, and the two that say what the restart met: the old worker's end line and the restart's first
-   * line (Next's banner), in the order of what happened (the old worker was already gone when the restart came, or it was not: `restartMetHeldLock`). `noOldWorkerLine` and `noRestartBanner` leave one of them out.
+   * The supervisor's log as the kill run reads it (the restart's part of it, and the part before): the old stop's lines, the old worker's end line and the restart's first line (Next's banner: information only), and,
+   * when the restart's worker met the lock held (`restartMetHeldLock`), the worker's refusal (the worker starts first: its refusal comes before the banner, and the old worker ends after both). `noOldWorkerLine`,
+   * `noRestartBanner` and `noRefusalLine` leave one of them out.
    */
   const killPhaseLog = () => {
     const ended = fail.noOldWorkerLine === true ? [] : ['start: stop: the worker exited with 0 (1315 ms)'];
     const banner = fail.noRestartBanner === true ? [] : ['▲ Next.js 16.4.5', '- Local:         http://127.0.0.1:8123'];
-    const mid = restartMetHeldLock ? [...banner, ...ended] : [...ended, ...banner];
+    const refusal = fail.noRefusalLine === true ? [] : [new AlreadyRunning(21_392).message];
+    const mid = restartMetHeldLock ? [...refusal, ...banner, ...ended] : [...ended, ...banner];
     const lines = standardLog();
     const at = lines.findIndex((l) => l.includes('the worker took the stop request'));
     return [...lines.slice(0, at + 1), ...mid, ...lines.slice(at + 1)].join('\n');
@@ -552,6 +555,8 @@ function fakeWorld(fail = {}) {
     readLog: (run) => {
       // `restartLogUnreadable`: the read of the restart's own part of the log fails (the restart's run is the main run with no card folder).
       if (fail.restartLogUnreadable === true && inKillPhase() && run.fakeDir === run.noDevicesDir) return Promise.reject(new Error('EBUSY: the log is locked'));
+      // `restartLogEmpty`: the restart's own part holds nothing (the file was truncated or the read came back empty).
+      if (fail.restartLogEmpty === true && inKillPhase() && run.fakeDir === run.noDevicesDir) return Promise.resolve('');
       return Promise.resolve((fail.thirdLog !== undefined && calls.filter((c) => c === 'start main').length === 3 ? fail.thirdLog : undefined) ?? (fail.killLog !== undefined && inKillPhase() ? fail.killLog : undefined) ?? fail.log ?? (inKillPhase() ? killPhaseLog() : standardLog().join('\n')));
     },
     jobs: async (run) => {
@@ -1209,17 +1214,18 @@ describe('runApp', () => {
     });
   });
 
-  // The previous run's wait is demanded only when there was something to wait for, and that is decided from the ORDER of two lines of AIM's log (the old run's worker's end, and the restart's first line), not from a process
-  // listing: on the Windows agent the old servers die slowly and stay listed after the old worker (the config folder's lock) has ended, and the shell then finds the folder free and says nothing (Jenkins build 57).
+  // The previous run's wait is demanded only when there was something to wait for, and that is whether AIM's log holds the restart's worker's refusal of the lock (the line that makes the shell wait), not a process
+  // listing and not the order of lines: on the Windows agent the old servers die slowly and stay listed after the old worker (the config folder's lock) has ended, and the shell then finds the folder free and says
+  // nothing (Jenkins build 57); the worker starts before the web, so the restart's banner says nothing about when the worker tried the lock.
   const WAIT_RED = /start right after the kill: the wait for the previous run:\n {2}- the shell's own output of the start right after the kill: expected the line "aim: another run of AIM still uses the config folder/;
   const decided = (logLines) => logLines.filter((l) => l.startsWith('preflight:app: kill run: the wait for the previous run is '));
 
-  it("(a) build 57's shape: the old worker's end line is before the restart's first line, no wait lines, and the old servers are still listed: green, and the line says why and that the listing did not decide", async () => {
+  it("(a) build 57's shape: the restart's worker was never refused (no refusal line), no wait lines, and the old servers are still listed: green, and the line says why and that the listing did not decide", async () => {
     const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true, oldWorkerEndedFirst: true });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     const said = decided(logLines);
     assert.equal(said.length, 1, said.join('\n'));
-    assert.match(said[0], /^preflight:app: kill run: the wait for the previous run is not demanded: AIM's log has the old run's "start: stop: the worker exited with 0 \(1315 ms\)" \(line \d+ of the restart's log\) and the restart's "▲ Next\.js 16\.4\.5" \(line \d+\), in that order: the old worker had ended before the restart's worker could try the lock, so there was nothing to wait for; the process listing \(information only, not what decides\) listed the old servers when the restart looked; the old tree was seen gone \d+ ms after the kill$/);
+    assert.match(said[0], /^preflight:app: kill run: the wait for the previous run is not demanded: AIM's log holds no refusal of the restart's worker \("AIM is already running on this config folder \\\(process \\d\+\\\)" as the worker words it\), so it found the config folder's lock free and there was nothing to wait for; the old worker's end line "start: stop: the worker exited with 0 \(1315 ms\)" \(line \d+\) is before the restart's first Next banner \(line \d+\) \(information only\); the process listing \(information only, not what decides\) listed the old servers when the restart looked; the old tree was seen gone \d+ ms after the kill$/);
     assert.ok(logLines.indexOf(said[0]) < logLines.findIndex((l) => l.includes('the shell was killed with an encode running')), "the line comes before the kill run's summary");
     assert.ok(!logLines.some((l) => l.includes('waited undefined')), 'the summary does not print a wait that did not happen');
   });
@@ -1227,7 +1233,7 @@ describe('runApp', () => {
   it('(a) the same when the old servers had stopped too and the lock was free at once', async () => {
     const { world, logLines } = fakeWorld({ oldStopMs: 1, noWait: true });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
-    assert.match(decided(logLines).join('\n'), /is not demanded: AIM's log has the old run's .* in that order/);
+    assert.match(decided(logLines).join('\n'), /is not demanded: AIM's log holds no refusal/);
     assert.match(decided(logLines).join('\n'), /did not list the old servers when the restart looked/);
   });
 
@@ -1239,23 +1245,23 @@ describe('runApp', () => {
     assert.match(decided(gone.logLines).join('\n'), /is not demanded/);
   });
 
-  it("(b) the old worker's end line is after the restart's first line (the lock was still held when the restart's worker came) and the restart said nothing of a wait: red, and the line says it was demanded", async () => {
+  it("(b) the restart's worker was refused the lock (its refusal line is in the log) and the restart said nothing of a wait: red, and the line says it was demanded and which line it read", async () => {
     const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true });
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.includes('FAILED at')), WAIT_RED);
     const said = decided(logLines);
     assert.equal(said.length, 1, said.join('\n'));
-    assert.match(said[0], /is demanded: AIM's log has the old run's "start: stop: the worker exited with 0 \(1315 ms\)" \(line \d+ of the restart's log\) and the restart's "▲ Next\.js 16\.4\.5" \(line \d+\), in that order: the old worker had not ended when the restart began, so the shell had a previous run to wait for/);
+    assert.match(said[0], /is demanded: AIM's log holds the restart's worker refusal "AIM is already running on this config folder \(process \d+\)" \(line \d+ of the restart's log\), so the shell had a previous run to wait for; /);
     assert.ok(logLines.indexOf(said[0]) < logLines.findIndex((l) => l.includes('FAILED at')), 'the line comes before the failure');
   });
 
-  it("(b) the same when the restart found the lock free at once (the old worker's end line after the restart's first line)", async () => {
+  it('(b) the same when the restart began with the lock free at once', async () => {
     const { world, logLines } = fakeWorld({ noWait: true });
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.includes('FAILED at')), WAIT_RED);
   });
 
-  it('(b) and the wait must be demanded when the old servers were listed, the decision is not made by the listing: gone from the listing, the order still demands it', async () => {
+  it('(b) the listing does not decide: the old servers gone from the listing, the refusal still demands the wait', async () => {
     const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true });
     const list = world.list;
     world.list = async () => {
@@ -1267,17 +1273,22 @@ describe('runApp', () => {
     assert.match(decided(logLines).join('\n'), /did not list the old servers when the restart looked/);
   });
 
-  it('(c) the wait lines present and well-formed are green with the old worker ended first and with it ended after', async () => {
-    const first = fakeWorld({ shellLingersMs: 2000, oldWorkerEndedFirst: true });
-    assert.equal(await runApp(first.world), 0, first.logLines.join('\n'));
-    assert.match(decided(first.logLines).join('\n'), /is not demanded/);
-    const after = fakeWorld({ shellLingersMs: 2000 });
-    assert.equal(await runApp(after.world), 0, after.logLines.join('\n'));
-    assert.match(decided(after.logLines).join('\n'), /is demanded/);
+  it('(c) a refusal and well-formed wait lines are green', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 2000 });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.match(decided(logLines).join('\n'), /is demanded/);
+    assert.ok(!logLines.some((l) => l.includes('the marker did not land')));
   });
 
-  it('(d) a wait with no "free" line is red with the old worker ended first and with it ended after', async () => {
-    for (const oldWorkerEndedFirst of [true, false]) {
+  it('(c) wait lines with no refusal line in the log are green, and the marker not landing is said as information', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 2000, oldWorkerEndedFirst: true });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.match(decided(logLines).join('\n'), /is not demanded/);
+    assert.ok(logLines.includes("preflight:app: kill run: the shell said it waited for the previous run, but AIM's log holds no refusal line of the restart's worker: the marker did not land (information only, not a problem)"), logLines.join('\n'));
+  });
+
+  it('(d) a refusal with a wait that has no "free" line is red; so is one with no refusal', async () => {
+    for (const oldWorkerEndedFirst of [false, true]) {
       const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noFreeLine: true, oldWorkerEndedFirst });
       assert.equal(await runApp(world), 1, `oldWorkerEndedFirst ${oldWorkerEndedFirst}`);
       const failed = logLines.find((l) => l.includes('FAILED at'));
@@ -1286,30 +1297,32 @@ describe('runApp', () => {
     }
   });
 
-  it('(d) a wait of 0 ms is red with the old worker ended first and with it ended after', async () => {
-    for (const oldWorkerEndedFirst of [true, false]) {
+  it('(d) a wait of 0 ms is red with a refusal and without one', async () => {
+    for (const oldWorkerEndedFirst of [false, true]) {
       const { world, logLines } = fakeWorld({ shellLingersMs: 2000, waitedMs: 0, oldWorkerEndedFirst });
       assert.equal(await runApp(world), 1, `oldWorkerEndedFirst ${oldWorkerEndedFirst}`);
       assert.match(logLines.find((l) => l.includes('FAILED at')), /the time the shell waited for the previous run: expected more than 0 ms, observed 0/);
     }
   });
 
-  it("(e) the old worker's end line is not in the log: not demanded, said as information, the run goes on", async () => {
-    const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true, noOldWorkerLine: true });
+  it("(e) the restart's part of the log is empty: not demanded, said as information, the run goes on", async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true, restartLogEmpty: true });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
-    assert.match(decided(logLines).join('\n'), /is not demanded: AIM's log has no "start: stop: the worker exited with" line of the old run, so whether it had ended when the restart began is not known: its wait is not demanded; the process listing/);
+    assert.match(decided(logLines).join('\n'), /is not demanded: the restart's part of AIM's log holds no line at all, so whether its worker was refused the config folder's lock is not known: its wait is not demanded; the process listing/);
   });
 
-  it("(e) the restart's first line is not in the log: not demanded, said as information", async () => {
-    const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true, noRestartBanner: true });
-    assert.equal(await runApp(world), 0, logLines.join('\n'));
-    assert.match(decided(logLines).join('\n'), /is not demanded: AIM's log has the old run's .* but no first line of the restart \(Next's banner\), so the order is not known: its wait is not demanded/);
-  });
-
-  it('(e) the restart\'s part of the log cannot be read: not demanded, said as information', async () => {
+  it("(e) the restart's part of the log cannot be read: not demanded, said as information", async () => {
     const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true, restartLogUnreadable: true });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
-    assert.match(decided(logLines).join('\n'), /is not demanded: AIM's log could not be read, so whether the previous run had ended when the restart began is not known: its wait is not demanded/);
+    assert.match(decided(logLines).join('\n'), /is not demanded: AIM's log could not be read, so whether the restart's worker was refused the config folder's lock is not known: its wait is not demanded/);
+  });
+
+  it("the old worker's end line and the restart's banner are information only: with either missing the refusal still decides", async () => {
+    const noEnd = fakeWorld({ shellLingersMs: 2000, noWait: true, noOldWorkerLine: true });
+    assert.equal(await runApp(noEnd.world), 1, 'a refusal with no wait lines is red whatever else the log lacks');
+    const noBanner = fakeWorld({ shellLingersMs: 2000, noWait: true, noRestartBanner: true, oldWorkerEndedFirst: true });
+    assert.equal(await runApp(noBanner.world), 0, noBanner.logLines.join('\n'));
+    assert.match(decided(noBanner.logLines).join('\n'), /the restart's first Next banner is not \(information only\)|is in the log, the restart's first Next banner is not/);
   });
 
   it('(e) the listing that could not be read changes nothing: it is information only', async () => {

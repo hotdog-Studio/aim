@@ -4,6 +4,7 @@ import path from 'node:path';
 import { URL } from 'node:url';
 import { LOCK_REFUSED_LINE, SMOKE_FORMAT, STATE_WAIT_MS, probeProblems } from '../apps/desktop/src/smoke.ts';
 import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
+import { AlreadyRunning } from '../apps/worker/src/config-dir.ts';
 import { REFUSED } from '../apps/desktop/src/ipc.ts';
 import { PREVIOUS_RUN_WAITING_LINE } from '../apps/desktop/src/previous-run.ts';
 import { STARTING_HEADING, portTakenText } from '../apps/desktop/src/texts.ts';
@@ -598,42 +599,54 @@ export function waitedMsOf(output) {
   return found === null ? undefined : Number(found[1]);
 }
 
-/** The line of the OLD supervisor's log that says its worker ended (the worker holds the config folder's lock, `aim.lock`): `exited with 0 (N ms)`, or `was killed by SIGTERM (N ms)`. */
+/** The line of the OLD supervisor's log that says its worker ended (the worker holds the config folder's lock, `aim.lock`): `exited with 0 (N ms)`, or `was killed by SIGTERM (N ms)`. Information only (see `previousRunDecision`). */
 export const OLD_WORKER_ENDED = /start: stop: the worker (?:exited with \d+|was killed by \w+) \(\d+ ms\)/;
 
 /**
- * The first line a start's own web writes into the supervisor's log (Next's banner). A start spawns its web first and its worker after it, and the worker writes nothing when it takes `aim.lock` (it logs
- * "aim vX starting" only after the lock, the helper and the database), and a refused one writes its refusal only to its stderr, so the banner is the earliest line of a start that is known to come before the
- * worker's first try at the lock. It is the stricter marker: a worker that ended after the banner but before the try is called late.
+ * The first line a start's own web writes into the supervisor's log (Next's banner). Information only: the supervisor starts the worker FIRST and the web after it (scripts/start.mjs, `start(workerCmd, webCmds)`), so
+ * this line says nothing about when the worker tried the lock.
  */
 export const RESTART_FIRST_LINE = /▲ Next\.js[^\n]*/;
+
+/**
+ * The refusal of a worker that finds the config folder's lock held, as the worker builds it (`AlreadyRunning`, apps/worker/src/config-dir.ts: "AIM is already running on this config folder (process N)"), printed by its
+ * `main.ts` to standard error with exit 3 and so into the supervisor's log file (the worker's output and error are the log file's descriptor, `childStdio` in scripts/start.mjs). It is exactly what makes the shell wait
+ * (the supervisor reports "already running", `apps/desktop/src/shell.ts`). The text comes from the class itself: a sentinel pid stands for the number, so a change of the wording cannot drift from this check.
+ */
+const REFUSAL_PID = 2_147_483_646;
+export const WORKER_REFUSAL = new RegExp(new AlreadyRunning(REFUSAL_PID).message.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`).replace(String(REFUSAL_PID), String.raw`\d+`));
 
 const lineOf = (text, at) => text.slice(0, at).split('\n').length;
 
 /**
- * Whether the start made right after the kill had a previous run to wait for, decided from the ORDER of two lines of AIM's own log (information from the process listing is not used: on the Windows agent dead
- * processes stay listed for a minute). The config folder's lock is the worker's, and the shell waits only when its server start was refused as "already running" (shell.ts), so the question is whether the
- * old run's worker had ended (`OLD_WORKER_ENDED`) before the restart's worker could try the lock; the restart's first line (`RESTART_FIRST_LINE`) is written before that try. `own` is the log from where the
- * restart began, `earlier` the log from where the kill run's first start began (read BEFORE `own`; it holds `own`, and the old run's stop lines that came before the restart began). Jenkins build 57: the old worker's
- * line came before the restart's banner, the shell found the folder free and rightly said nothing, and the old servers and their stop (the web, then "start: stopped, exit 0") ended after the restart's web was up.
- * `{ demanded, how }`: `demanded` is true (the old worker's line is after the restart's first line, so the lock may have been held: the wait lines are demanded, as they were), false (before: nothing to wait for),
- * or undefined (a log that could not be read, or a line that is not in it: not demanded); `how` says which, and from which two lines.
+ * Whether the start made right after the kill had a previous run to wait for: whether the restart's part of AIM's own log holds the worker's refusal (`WORKER_REFUSAL`). The shell waits for the previous run only when its
+ * server start is refused as "already running", and that refusal is the worker's line, written when the worker finds `aim.lock` held; a worker that finds it free writes nothing about it. Process listings do not decide
+ * (on the Windows agent dead processes stay listed for a minute, Jenkins build 57), and neither does the order of the old run's lines against the restart's web banner: the worker starts before the web, so a
+ * banner says nothing about when the worker tried the lock. `own` is the log from where the restart began, `earlier` the log from where the kill run's first start began (read BEFORE `own`; it holds `own`, and the
+ * old run's stop lines that came before the restart began); `earlier` only adds the old worker's end line, as information, to the sentence.
+ * `{ demanded, how }`: `demanded` is true (the refusal is in the restart's part: the wait lines are demanded, as they were), false (it is not: the restart's worker found the lock free, so there was nothing to wait
+ * for), or undefined (the log could not be read, or holds no line at all: not demanded); `how` says which, and from what.
  */
 export function previousRunDecision(own, earlier) {
-  if (typeof own !== 'string' || typeof earlier !== 'string') return { demanded: undefined, how: "AIM's log could not be read, so whether the previous run had ended when the restart began is not known: its wait is not demanded" };
+  if (typeof own !== 'string') return { demanded: undefined, how: "AIM's log could not be read, so whether the restart's worker was refused the config folder's lock is not known: its wait is not demanded" };
+  if (own.trim() === '') return { demanded: undefined, how: "the restart's part of AIM's log holds no line at all, so whether its worker was refused the config folder's lock is not known: its wait is not demanded" };
+  const order = orderWords(own, typeof earlier === 'string' ? earlier : own);
+  const refusal = WORKER_REFUSAL.exec(own);
+  if (refusal === null) return { demanded: false, how: `AIM's log holds no refusal of the restart's worker ("${WORKER_REFUSAL.source}" as the worker words it), so it found the config folder's lock free and there was nothing to wait for; ${order}` };
+  return { demanded: true, how: `AIM's log holds the restart's worker refusal "${refusal[0]}" (line ${lineOf(own, refusal.index)} of the restart's log), so the shell had a previous run to wait for; ${order}` };
+}
+
+/** Where the old worker's end line stands against the restart's first banner, as information only. */
+function orderWords(own, earlier) {
   const old = OLD_WORKER_ENDED.exec(own);
   const first = RESTART_FIRST_LINE.exec(own);
   if (old === null) {
-    // Not in the restart's part: if it is in the part before (`earlier`, read first), it was written before the restart began, and the old worker had ended before the restart began.
     const before = OLD_WORKER_ENDED.exec(earlier);
-    if (before !== null) return { demanded: false, how: `AIM's log has the old run's "${before[0]}" from before the restart began: nothing to wait for` };
-    return { demanded: undefined, how: `AIM's log has no "start: stop: the worker exited with" line of the old run, so whether it had ended when the restart began is not known: its wait is not demanded` };
+    return before === null ? "the old worker's end line is not in the log (information only)" : `the old worker's end line "${before[0]}" is from before the restart began (information only)`;
   }
-  if (first === null) return { demanded: undefined, how: `AIM's log has the old run's "${old[0]}" but no first line of the restart (Next's banner), so the order is not known: its wait is not demanded` };
-  const words = `the old run's "${old[0]}" (line ${lineOf(own, old.index)} of the restart's log) and the restart's "${first[0]}" (line ${lineOf(own, first.index)})`;
-  return old.index < first.index
-    ? { demanded: false, how: `AIM's log has ${words}, in that order: the old worker had ended before the restart's worker could try the lock, so there was nothing to wait for` }
-    : { demanded: true, how: `AIM's log has ${words}, in that order: the old worker had not ended when the restart began, so the shell had a previous run to wait for` };
+  if (first === null) return `the old worker's end line "${old[0]}" is in the log, the restart's first Next banner is not (information only)`;
+  const place = old.index < first.index ? 'before' : 'after';
+  return `the old worker's end line "${old[0]}" (line ${lineOf(own, old.index)}) is ${place} the restart's first Next banner (line ${lineOf(own, first.index)}) (information only)`;
 }
 
 /**
@@ -641,10 +654,9 @@ export function previousRunDecision(own, earlier) {
  * (`output`, from where this start began) must say it waited for the previous run and that the run had stopped, how long it waited (the wait is above zero: it did wait), and that it then started.
  * `killToStartMs` and `killToGoneMs` (when the old tree was seen gone) are in the message when the line is missing, so a red says whether the old run ended before the start could find it.
  *
- * Whether those lines are DEMANDED is `waitDemanded` (`previousRunDecision`, from the order of two lines of AIM's log; the default is demanded). A launch that found the config folder free has nothing to wait
+ * Whether those lines are DEMANDED is `waitDemanded` (`previousRunDecision`: the restart's worker was refused the lock, which AIM's log holds; the default is demanded). A launch that found the config folder free has nothing to wait
  * for and says nothing, and a process LISTING does not say whether the folder was held: dead processes stay listed on the Windows agent for a minute (Jenkins build 57 called a correct start red on it). A wait the output
- * does say it began is well-formed either way: its "free" line, above 0 ms. The window that remains: the old worker can end between the restart's first log line and its worker's try at the lock, and the start is
- * then red for a wait that never began.
+ * does say it began is well-formed either way: its "free" line, above 0 ms.
  */
 export function previousRunProblems(output, { killToStartMs, killToGoneMs, waitDemanded = true } = {}) {
   const problems = [];
