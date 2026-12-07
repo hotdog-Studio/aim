@@ -342,7 +342,7 @@ describe('the real process list and the real end of a process (Windows only)', {
     return list.map((p) => (p.pid === pid ? { ...p, ppid: gone } : p));
   };
 
-  it('lists a real child started from such a folder, its path whole (no U+FFFD), and the decision finds it by the folder', { timeout: 30_000 }, async () => {
+  it('lists a real child started from such a folder, its path whole (no U+FFFD), and the decision finds it by the folder (as an orphan), and guards it as a child of the runner\'s own step when the runner is in one', { timeout: 30_000 }, async () => {
     const folder = await mkdtemp(path.join(tmpdir(), 'aim ci ünï '));
     const { child, program } = await startChild(folder);
     try {
@@ -352,6 +352,17 @@ describe('the real process list and the real end of a process (Windows only)', {
       assert.ok(!String(mine.path).includes('\uFFFD'), `the path came back garbled: ${mine.path}`);
       assert.equal(mine.path.toLowerCase(), program.toLowerCase());
       assert.ok(leftoversOf(orphaned(list, child.pid), { workspace: folder, ownPid: process.pid }).some((l) => l.pid === child.pid && l.why === 'its program is inside this workspace'), 'found by its program');
+      // The rule the orphan above steps round: with its parent link as it is (a child of this runner), the same child is never reported when the runner is inside a Jenkins step (an ancestor's command line,
+      // as Windows gave it, names an `@tmp\durable-<id>` folder: what a `bat` step's cmd does), and is reported when it is in none. So this holds inside and outside a step.
+      const byPid = new Map(list.map((p) => [p.pid, p]));
+      let inStep = false;
+      for (let pid = process.pid, seen = new Set(); byPid.has(pid) && !seen.has(pid); pid = byPid.get(pid).ppid) {
+        seen.add(pid);
+        if (/@tmp[\\/]durable-[a-z0-9]+/i.test(String(byPid.get(pid).commandLine ?? ''))) inStep = true;
+      }
+      assert.equal(mine.ppid, process.pid, 'it is a child of this runner');
+      const reported = leftoversOf(list, { workspace: folder, ownPid: process.pid }).some((l) => l.pid === child.pid);
+      assert.equal(reported, !inStep, inStep ? 'the runner is inside a step: what it started belongs to that step and is never ended' : 'the runner is in no step: its child is a holder of the folder');
     } finally {
       child.kill();
       await once(child, 'exit');
