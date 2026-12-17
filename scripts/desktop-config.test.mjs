@@ -356,7 +356,7 @@ describe('the installer script', () => {
   // the progress bar can, and it shows the last line printed in `textonly` mode. Each line is printed in `textonly` and the mode put back (`lastused`) at once: the wait itself runs in the packager's mode, `none`
   // in the installer, so ExecWait's own "Execute: …AIM.exe --quit" does not write over the line (the owner saw it do that in 1.19.25, F11). None of this is compiled or run until Jenkins builds the installer.
   it('says on the installer\'s status text, in one line, that AIM is being closed and that the installer waits for a file AIM is finishing and goes on by itself', () => {
-    assert.match(code, /aimAskToQuit:\s+ClearErrors\s+SetDetailsPrint textonly\s+DetailPrint "AIM is being closed\. If it is finishing a file, setup waits for it and goes on by itself\."\s+SetDetailsPrint lastused\s+\$\{if\} \$\{Silent\}/);
+    assert.match(code, /aimAskToQuit:\s+ClearErrors\s+SetDetailsPrint textonly\s+DetailPrint "AIM is being closed\. If it is finishing a file, setup waits for it and goes on by itself\."\s+SetDetailsPrint lastused\s+SetDetailsPrint none\s+\$\{if\} \$\{Silent\}/);
   });
 
   it('says "AIM is closed." when AIM has gone, so the line does not still say it is being closed while the files are replaced (F11)', () => {
@@ -370,12 +370,16 @@ describe('the installer script', () => {
     assert.doesNotMatch(script, /before its page exists \(un\.onInit\)/);
   });
 
-  it('puts the details mode back right after each line, so the wait, the failure box and the rest of the installer run in the packager\'s mode (F11)', () => {
+  it('puts the details mode back right after each line, so the failure box and the rest of the installer run in the packager\'s mode (F11)', () => {
     assert.equal(code.match(/SetDetailsPrint textonly/g)?.length, 2);
-    assert.equal(code.match(/SetDetailsPrint lastused/g)?.length, 2);
     assert.equal(code.match(/SetDetailsPrint textonly\s+DetailPrint "[^"]*"\s+SetDetailsPrint lastused/g)?.length, 2, 'each line between textonly and lastused, nothing else between them');
-    assert.equal(code.match(/SetDetailsPrint /g)?.length, 4, 'no other mode: a second set before lastused would make lastused give back textonly');
-    assert.ok(code.indexOf('SetDetailsPrint lastused') < code.indexOf('ExecWait'), 'the wait runs in the packager\'s mode');
+    assert.equal(code.match(/SetDetailsPrint lastused/g)?.length, 3, 'the two lines and the wait, each a pair');
+    assert.equal(code.match(/SetDetailsPrint /g)?.length, 6, 'no other mode: a second set before lastused would make lastused give back the one before it');
+  });
+
+  it('waits with the details mode set to none, in the uninstaller as in the installer, so ExecWait\'s own "Execute:" line is printed nowhere (F11, and the review\'s Minor 1: the uninstaller sets no mode)', () => {
+    assert.match(code, /SetDetailsPrint lastused\s+SetDetailsPrint none\s+\$\{if\} \$\{Silent\}\s+ExecWait [^\n]+\s+\$\{else\}\s+ExecWait [^\n]+\s+\$\{endif\}\s+SetDetailsPrint lastused\s+\$\{if\} \$\{Errors\}/);
+    assert.equal(code.match(/SetDetailsPrint none/g)?.length, 1);
   });
 
   it('goes on at exit code 0 and, for any other code or a program that did not start, lets the person retry or cancel, with what to do in plain words', () => {

@@ -18,11 +18,11 @@
 # What the person reads. The packager hides the installer's details list while the assisted installer runs (`SetDetailsPrint none` in its installSection.nsh, `ShowInstDetails nevershow` in
 # common.nsh), so a plain DetailPrint is never seen: the one status text above the progress bar is the only place, and it holds the last line printed in `textonly` mode. The line (AIM's own, in English,
 # in place of the packager's "Closing running AIM...") says both things: AIM is being closed, and if it is finishing a file the installer waits and goes on by itself. The mode is put back (`lastused`) right
-# after the line, BEFORE the wait: ExecWait prints its own "Execute: ...AIM.exe --quit" in the mode it runs in, and in `textonly` that wrote over the line at once (the owner's screenshots of
-# 1.19.25, F11); in the installer's own mode, `none`, it prints nothing and the line stays. When AIM has gone a second line, "AIM is closed.", printed the same way, takes its place, so the status
-# does not still say AIM is being closed while the files are replaced. A Retry says the first line again. Each line is set and put back as a pair: `lastused` gives back only the mode before the
-# last change, so a second change before it would leave `textonly` on. The interactive uninstaller sets no mode of its own (the default prints to the status text too), so there ExecWait's line
-# still shows during the wait. The macro runs in the uninstaller too (the packager's uninstaller.nsh): a silent uninstall runs it in `un.onInit`, before any page exists, so the line has
+# after the line, and the wait runs in `none`: ExecWait prints its own "Execute: ...AIM.exe --quit" in the mode it runs in, and in `textonly` that wrote over the line at once (the owner's
+# screenshots of 1.19.25, F11); in `none` it prints nothing and the line stays. The wait sets `none` itself because the interactive uninstaller sets no mode of its own (the default prints to the
+# status text too); in the installer the packager's mode is `none` already. When AIM has gone a second line, "AIM is closed.", printed the same way, takes its place, so the status does not still
+# say AIM is being closed while the files are replaced. A Retry says the first line again. Every change is a pair, set and put back before the next: `lastused` gives back only the mode before the
+# last change, so a second change before it would leave the first one on. The macro runs in the uninstaller too (the packager's uninstaller.nsh): a silent uninstall runs it in `un.onInit`, before any page exists, so the line has
 # no place there; the assisted, interactive uninstaller runs it inside its Uninstall section "to show progress", where the line is shown as it is in the installer, which is why it says "setup" and not "installer". The stopping window brought to the front is what the person sees in both. The failure box is AIM's too. A silent run (/S) answers Cancel: it stops with
 # exit code 1 and leaves the old version as it was. This script is not compiled or run until the build on Jenkins makes the installer.
 
@@ -35,11 +35,13 @@
     SetDetailsPrint textonly
     DetailPrint "AIM is being closed. If it is finishing a file, setup waits for it and goes on by itself."
     SetDetailsPrint lastused
+    SetDetailsPrint none
     ${if} ${Silent}
       ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit --bounded' $R0
     ${else}
       ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit' $R0
     ${endif}
+    SetDetailsPrint lastused
     ${if} ${Errors}
     ${orIf} $R0 != 0
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "AIM did not close.$\n$\nClose AIM yourself: choose Quit AIM in its tray menu, then wait until its window has gone. AIM finishes the file it is copying first, which can take a while.$\n$\nClick Retry when AIM has gone, or Cancel to stop the installation." /SD IDCANCEL IDRETRY aimAskToQuit
