@@ -42,7 +42,7 @@ import type { PortPair } from './ports.ts';
 import { ProofError, proofMatches } from './proof.ts';
 import { createQuitFlow } from './quit-flow.ts';
 import { waitForAck, waitForLock } from './relaunch.ts';
-import { isQuitRequest } from './quit-request.ts';
+import { isBoundedQuit, isQuitRequest } from './quit-request.ts';
 import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } from './server.ts';
 import type { ServerHandle } from './server.ts';
 import { createSeenLaunches } from './seen-launches.ts';
@@ -915,7 +915,8 @@ export function createShell(deps: ShellDeps): Shell {
   function onSecondLaunch(argv: readonly string[]): void {
     if (isQuitRequest(argv)) {
       // The installer's quit: the window is brought to the front when a file is being finished, so the person sees why it waits (and may press Quit now).
-      stoppingSide.frontWhenFinishing();
+      // (The silent installer's quit, `--bounded`, has nobody to look at it: it raises nothing.)
+      if (!isBoundedQuit(argv)) stoppingSide.frontWhenFinishing();
       requestStop();
     } else if (!isHiddenStart(argv)) visibility.reveal();
   }

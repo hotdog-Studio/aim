@@ -116,6 +116,17 @@ describe('a launch that asked for the stop (`AIM.exe --quit`)', () => {
     expect(m.events.filter((event) => event === 'reveal')).toHaveLength(1);
   });
 
+  it('is brought to the front once for the whole stop, however often the launch asks again (it asks twice a second) and however many lines come', () => {
+    const m = made();
+    for (let round = 0; round < 4; round++) {
+      m.side.frontWhenFinishing();
+      m.side.onFinishing(line());
+      m.side.frontWhenFinishing();
+      m.side.onFinishing(line());
+    }
+    expect(m.events.filter((event) => event === 'reveal')).toHaveLength(1);
+  });
+
   it('is not brought to the front for a stop nobody asked it to', () => {
     const m = made();
     m.side.onFinishing(line());

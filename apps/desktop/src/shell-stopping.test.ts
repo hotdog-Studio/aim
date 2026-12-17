@@ -130,6 +130,27 @@ describe('a launch that asked for the stop (`AIM.exe --quit`, the installer)', (
     expect(reveals()).toBe(1);
   });
 
+  it('brings it forward once for the whole wait, however often the installer\'s quit asks again around the reports', async () => {
+    const h = await running();
+    const reveals = () => h.events.filter((event) => event === 'reveal').length;
+    for (let ask = 0; ask < 4; ask++) {
+      h.shell.secondInstance(['AIM.exe', '--quit']);
+      await flush();
+      h.say(finishing({ bytesDone: 1_000_000_000 * (ask + 1) }));
+    }
+    expect(reveals()).toBe(1);
+  });
+
+  it('does not bring it forward for the silent installer\'s quit (`--quit --bounded`), which nobody watches', async () => {
+    const h = await running();
+    h.shell.secondInstance(['AIM.exe', '--quit', '--bounded']);
+    await flush();
+    expect(h.shell.state()).toBe('stopping');
+    h.say(finishing());
+    h.say(finishing());
+    expect(h.events.filter((event) => event === 'reveal')).toHaveLength(0);
+  });
+
   it('leaves the window where it is when nobody asked it to come forward: the tray\'s Quit, the window\'s close, a signal', async () => {
     const h = await stopping();
     h.say(finishing());

@@ -34,7 +34,7 @@ export interface StoppingSide {
   trayText: () => string | undefined;
   /** A file is being finished: the supervisor has reported one in this stop. */
   finishing: () => boolean;
-  /** A launch asked for the stop (`AIM.exe --quit`, the installer): the window comes to the front once, when a file is first reported as being finished, so the person sees why it waits. */
+  /** A launch asked for the stop (`AIM.exe --quit`, the installer): the window comes to the front once for the stop, when a file is first reported as being finished, so the person sees why it waits. */
   frontWhenFinishing: () => void;
 }
 
@@ -47,6 +47,8 @@ export function createStoppingSide(deps: StoppingSideDeps): StoppingSide {
   let trayShown: string | undefined;
   let quitAsked = false;
   let front = false;
+  /** The window was brought forward for this stop: it is done once, however often the launch that asked for the stop asks again. */
+  let fronted = false;
   /** The view the window shows now, once there is one. */
   let current: StoppingView | undefined;
 
@@ -71,6 +73,7 @@ export function createStoppingSide(deps: StoppingSideDeps): StoppingSide {
     }
     if (front) {
       front = false;
+      fronted = true;
       attempt(deps.reveal);
     }
   }
@@ -99,7 +102,7 @@ export function createStoppingSide(deps: StoppingSideDeps): StoppingSide {
     trayText,
     finishing: () => last !== undefined,
     frontWhenFinishing: () => {
-      front = true;
+      if (!fronted) front = true;
     },
   };
 }
