@@ -7,10 +7,12 @@ function folder(options: { writeFails?: boolean } = {}) {
   let time = 1_000_000;
   const files = new Map<string, number>();
   const writes: string[] = [];
+  const texts: string[] = [];
   const io: MarkIo = {
-    writeFile: (file) => {
+    writeFile: (file, text) => {
       if (options.writeFails === true) return Promise.reject(new Error('the folder is read-only'));
       writes.push(file);
+      texts.push(text);
       files.set(file, time);
       return Promise.resolve();
     },
@@ -27,6 +29,7 @@ function folder(options: { writeFails?: boolean } = {}) {
     io,
     files,
     writes,
+    texts,
     advance: (ms: number) => {
       time += ms;
     },
@@ -53,6 +56,28 @@ describe('the mark an AIM that is finishing a file leaves for the installer', ()
     expect(await mark.fresh()).toBe(true);
     f.advance(1);
     expect(await mark.fresh()).toBe(false);
+  });
+
+  it('is not fresh when it is dated in the future by more than two seconds (the clock was set back after a killed AIM left it), and is fresh within the two seconds of two clocks', async () => {
+    const f = folder();
+    const mark = f.mark();
+    await mark.touch();
+    f.advance(-2000);
+    expect(await mark.fresh()).toBe(true);
+    f.advance(-1);
+    expect(await mark.fresh()).toBe(false);
+    f.advance(-60 * 60_000);
+    expect(await mark.fresh()).toBe(false);
+  });
+
+  it('writes a different content each time it is written, so that its time changes on any file system', async () => {
+    const f = folder();
+    const mark = f.mark();
+    await mark.touch();
+    f.advance(MARK_WRITE_GAP_MS);
+    await mark.touch();
+    expect(f.texts).toHaveLength(2);
+    expect(f.texts[0]).not.toBe(f.texts[1]);
   });
 
   it('is written at most once in the write gap, however often the AIM is told it is finishing', async () => {
