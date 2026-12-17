@@ -92,6 +92,77 @@ describe('CancelToken', () => {
   });
 });
 
+describe('CancelToken: a soft interruption and a hard cancel', () => {
+  it('a hard cancel (the default) aborts both signals: the job and what is in flight', () => {
+    const token = new CancelToken();
+    expect(token.hardCancelled).toBe(false);
+    token.cancel('Device removed');
+    expect(token.cancelled).toBe(true);
+    expect(token.hardCancelled).toBe(true);
+    expect(token.hardSignal.aborted).toBe(true);
+  });
+
+  it('an interruption stops the job at its next file and aborts the job signal, but not the hard one: the files in flight land', () => {
+    const token = new CancelToken();
+    const seen: Array<string | undefined> = [];
+    token.onCancel((r) => seen.push(r));
+    token.interrupt('interrupted');
+    expect(token.cancelled).toBe(true);
+    expect(token.reason).toBe('interrupted');
+    expect(token.signal.aborted).toBe(true);
+    expect(seen).toEqual(['interrupted']);
+    expect(token.hardCancelled).toBe(false);
+    expect(token.hardSignal.aborted).toBe(false);
+  });
+
+  it('a cancel after an interruption hardens it and keeps the first reason', () => {
+    const token = new CancelToken();
+    token.interrupt('interrupted');
+    token.cancel('Cancelled');
+    expect(token.reason).toBe('interrupted');
+    expect(token.hardCancelled).toBe(true);
+    expect(token.hardSignal.aborted).toBe(true);
+  });
+});
+
+describe('JobQueue: interrupting and hardening the running jobs', () => {
+  it('interrupt(): a running job is stopped softly, and hardStop() then ends what is in flight', async () => {
+    const t = setup(2);
+    const a = await t.queue.enqueue('v1', 'auto');
+    await settle();
+    await t.queue.cancel(a, INTERRUPTED, { soft: true });
+    const token = t.started[0]!.token;
+    expect(token).toMatchObject({ cancelled: true, reason: INTERRUPTED, hardCancelled: false });
+    t.queue.hardStop();
+    expect(token.hardCancelled).toBe(true);
+    t.started[0]?.resolve('failed');
+    await t.queue.drain();
+  });
+
+  it('a user cancel of a job running under a soft stop is hard', async () => {
+    const t = setup(2);
+    const a = await t.queue.enqueue('v1', 'auto');
+    await settle();
+    await t.queue.cancel(a, INTERRUPTED, { soft: true });
+    await t.queue.cancel(a);
+    expect(t.started[0]?.token.hardCancelled).toBe(true);
+    expect(t.started[0]?.token.reason).toBe(INTERRUPTED);
+    t.started[0]?.resolve('failed');
+    await t.queue.drain();
+  });
+
+  it('a queued job cancelled with { soft: true } ends as it always did: it never ran', async () => {
+    const t = setup(1);
+    await t.queue.enqueue('v1', 'auto');
+    const b = await t.queue.enqueue('v2', 'auto');
+    await settle();
+    await t.queue.cancel(b, INTERRUPTED, { soft: true });
+    expect(t.row(b)).toMatchObject({ status: 'failed', message: INTERRUPTED });
+    t.started[0]?.resolve('success');
+    await t.queue.drain();
+  });
+});
+
 describe('JobQueue', () => {
   it('runs up to maxConcurrent jobs and starts the third when one finishes', async () => {
     const t = setup(2);

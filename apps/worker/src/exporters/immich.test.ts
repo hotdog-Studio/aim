@@ -624,9 +624,11 @@ describe('export', () => {
         if (new Headers(init?.headers).get('x-immich-checksum') === null) return send(input, init);
         ctx.cancel();
         const { signal } = init!;
+        // As fetch does: a request whose signal is aborted already fails at once.
+        if (signal!.aborted) throw signal!.reason as Error;
         return new Promise<Response>((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason as Error)));
       });
-      // The job's own cancel does not abort the exporter's signal by itself: the cancel's abort reaches the upload through finish().
+      // The job's hard cancel aborts the upload in flight by itself; finish() ends whatever else is left.
       const run = new ImmichExport(ImmichConfigSchema.parse({ url: BASE, api_key: KEY }), ctx);
       const gen = run.results([file!]);
       const pending = gen.next();
@@ -648,6 +650,107 @@ describe('export', () => {
       defaults.baseUrl = saved.baseUrl;
       defaults.headers = saved.headers;
     }
+  });
+});
+
+describe('an orderly stop (soft) and a cancel (hard) with uploads in flight (D154)', () => {
+  interface HeldUpload {
+    name: string;
+    signal: AbortSignal;
+    release(): void;
+  }
+
+  /** Holds every upload the exporter sends at the network, until it is released or aborted, as fetch would be by its signal. */
+  function holdUploads(): HeldUpload[] {
+    const held: HeldUpload[] = [];
+    const send = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (new Headers(init?.headers).get('x-immich-checksum') === null) return send(input, init);
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const signal = init!.signal!;
+      const body = (init!.body as FormData).get('assetData') as File;
+      held.push({ name: body.name, signal, release: resolve });
+      const aborted = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason as Error)));
+      await Promise.race([promise, aborted]);
+      return send(input, init);
+    });
+    return held;
+  }
+
+  async function withHashes(count: number): Promise<MediaFile[]> {
+    const files = await cardFiles(count);
+    await Promise.all(files.map(async (f) => (f.sha1 = await sha1Of(f))));
+    return files;
+  }
+
+  const collect = async (files: MediaFile[], config: Partial<ImmichConfig> = {}): Promise<FileResult[]> => {
+    const out: FileResult[] = [];
+    for await (const r of exporterWith(config).export(files, ctx)) out.push(r);
+    return out;
+  };
+
+  it('a soft stop lets every upload in flight land: each result is reported and each file joins its album, and the file queued behind them is not started', async () => {
+    const files = await withHashes(3);
+    const held = holdUploads();
+    const finished = collect(files, { concurrency: 2, album_template: '{date}' });
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+
+    ctx.interrupt();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(held.map((h) => h.signal.aborted)).toEqual([false, false]);
+    for (const h of held) h.release();
+    const results = await finished;
+
+    expect(results.filter((r) => r.status === 'done').map((r) => nameOf(r.file.relpath)).toSorted()).toEqual(['DSC00001.JPG', 'DSC00002.JPG']);
+    expect(results.filter((r) => r.status === 'failed')).toMatchObject([{ error: 'Cancelled', aborted: true }]);
+    expect(state.uploads.map((u) => u.filename).toSorted()).toEqual(['DSC00001.JPG', 'DSC00002.JPG']);
+    expect(state.albums.get('2026-10-23')!.assetIds).toHaveLength(2);
+  });
+
+  it('a hard cancel ends the uploads in flight at once: nothing lands, nothing is reported as done', async () => {
+    const files = await withHashes(2);
+    const held = holdUploads();
+    const finished = collect(files, { concurrency: 2 });
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+
+    ctx.cancel();
+    const results = await finished;
+
+    expect(held.map((h) => h.signal.aborted)).toEqual([true, true]);
+    expect(results.filter((r) => r.status === 'done')).toEqual([]);
+    expect(state.uploads).toEqual([]);
+  });
+
+  it('Quit now after a soft stop turns it hard for what is still in flight', async () => {
+    const files = await withHashes(2);
+    const held = holdUploads();
+    const finished = collect(files, { concurrency: 2 });
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+
+    ctx.interrupt();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(held.map((h) => h.signal.aborted)).toEqual([false, false]);
+    ctx.cancel();
+    await finished;
+
+    expect(held.map((h) => h.signal.aborted)).toEqual([true, true]);
+    expect(state.uploads).toEqual([]);
+  });
+
+  it('a soft stop after one upload has landed reports it, and the one still in flight lands after it', async () => {
+    const files = await withHashes(2);
+    const held = holdUploads();
+    const finished = collect(files, { concurrency: 2 });
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+
+    held[0]!.release();
+    await vi.waitFor(() => expect(state.uploads).toHaveLength(1));
+    ctx.interrupt();
+    held[1]!.release();
+    const results = await finished;
+
+    expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+    expect(state.uploads).toHaveLength(2);
   });
 });
 

@@ -10,12 +10,13 @@ import { exportResults, importedFiles, jobFiles, jobLog, jobs, notificationLog, 
 import type { Db, JobRow } from '@aim/core/db';
 import type { JobView } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
-import type { ExporterType, NotifierType, Source } from '@aim/core/plugins';
+import type { ExporterType, FileResult, NotifierType, Source } from '@aim/core/plugins';
 import { uploadVolumeId } from '@aim/core/upload';
 import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import { createWorker } from './app.ts';
+import { asCompleted } from './arrivals.ts';
 import type { WorkerHandle } from './app.ts';
 import { NotFoundError } from './errors.ts';
 import { folderExporter } from './exporters/folder.ts';
@@ -438,6 +439,105 @@ describe('an orderly stop finishes the file in flight, however long it takes (D1
     await vi.waitFor(() => expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted' }), { timeout: 15_000 });
     expect(hasDirtyShutdown(configDir)).toBe(true);
     state.release();
+    await vi.waitFor(() => expect(worker.db.sqlite.open).toBe(false), { timeout: 20_000 });
+    workers = workers.filter((w) => w !== worker);
+  }, 30_000);
+});
+
+describe('an orderly stop is soft, a cancel and Quit now are hard (D154)', () => {
+  /**
+   * A card of two files and an exporter that sends both at once, like Immich or rclone: each file ends when its own gate opens (`gates[i]()`) or, aborted, when the
+   * job's hard signal fires. `ends` counts the files the hard signal cut off; `returned` is set when the importer stopped reading the exporter before it ended.
+   */
+  async function sendingTwo() {
+    const state = { started: 0, ends: 0, returned: false, gates: [] as Array<() => void> };
+    const pair: ExporterType = {
+      pluginKind: 'exporter',
+      typeId: 'pair',
+      displayName: 'Pair',
+      config: z.object({}),
+      create: () => ({
+        validate: async () => [],
+        export: async function* (files, ctx) {
+          const sending = files.map(async (file, i): Promise<FileResult> => {
+            ctx.progress(PARTIAL_BYTES, file.relpath);
+            const landed = new Promise<boolean>((resolve) => {
+              state.gates[i] = () => resolve(true);
+            });
+            const cut = new Promise<boolean>((resolve) => ctx.hardSignal!.addEventListener('abort', () => resolve(false), { once: true }));
+            state.started += 1;
+            if (await Promise.race([landed, cut])) return { file, status: 'done' };
+            state.ends += 1;
+            return { file, status: 'failed', error: 'Cancelled', aborted: true };
+          });
+          let finished = false;
+          try {
+            for await (const r of asCompleted(sending)) yield r;
+            finished = true;
+          } finally {
+            state.returned = !finished;
+          }
+        },
+      }),
+    };
+    const configDir = await tempDir();
+    const fakeDir = path.join(configDir, 'fake');
+    await mkdir(path.join(fakeDir, 'card', DCIM), { recursive: true });
+    for (const name of ['DSC01.JPG', 'DSC02.JPG']) {
+      await writeTinyJpeg(path.join(fakeDir, 'card', DCIM, name), { DateTimeOriginal: `2026:10:23 14:30:0${name.charAt(4)}` });
+    }
+    const worker = await createWorker({ configDir, port: 0, log: () => {}, env: { TZ: 'UTC', AIM_FAKE_DEVICES: fakeDir } });
+    workers.push(worker);
+    worker.plugins.register(pair);
+    await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
+    const doc = { version: 1, general: { auto_import: false }, exporters: [{ id: 'nas', type: 'pair', name: 'NAS', order: 0, enabled: true, config: {} }] };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+    const jobId = await worker.queue.enqueue('fake-card', 'manual');
+    await until(worker, () => state.started === 2);
+    return { worker, configDir, jobId, state };
+  }
+
+  it('a stop lets both files in flight land, whichever comes first, and records both; the importer stays with the exporter until it ends', async () => {
+    const { worker, configDir, jobId, state } = await sendingTwo();
+    const stopping = worker.stop(NO_TIME_LIMIT);
+    await delay(200);
+
+    state.gates[1]!();
+    await delay(300);
+    expect(state.returned).toBe(false);
+    expect(state.ends).toBe(0);
+    expect(readJob(configDir, jobId).status).toBe('running');
+    state.gates[0]!();
+    await stopping;
+    workers = workers.filter((w) => w !== worker);
+
+    expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted', files_done: 2 });
+    expect(fileStatuses(configDir, jobId)).toEqual(['imported', 'imported']);
+    // In the dedupe index, so the next import of the card does not send either again.
+    expect(readDb(configDir, (db) => db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-card')).all())).toHaveLength(2);
+    expect(state.ends).toBe(0);
+  }, 30_000);
+
+  it("a person's cancel ends both in flight at once: neither is waited for, and the job is cancelled", async () => {
+    const { worker, configDir, jobId, state } = await sendingTwo();
+    await worker.queue.cancel(jobId);
+    await vi.waitFor(() => expect(readJob(configDir, jobId).status).toBe('cancelled'), { timeout: 15_000 });
+    expect(state.ends).toBe(2);
+    expect(fileStatuses(configDir, jobId)).not.toContain('imported');
+  }, 30_000);
+
+  it('Quit now after the stop began ends both in flight at once, and the job is interrupted', async () => {
+    const { worker, configDir, jobId, state } = await sendingTwo();
+    const base = `http://127.0.0.1:${worker.port}`;
+    const auth = { Authorization: `Bearer ${worker.token}`, 'Content-Type': 'application/json' };
+    expect((await fetch(`${base}/shutdown`, { method: 'POST', headers: auth, body: '{}' })).status).toBe(202);
+    await delay(300);
+    expect(state.ends).toBe(0);
+
+    expect((await fetch(`${base}/shutdown`, { method: 'POST', headers: auth, body: JSON.stringify({ now: true }) })).status).toBe(202);
+    await vi.waitFor(() => expect(state.ends).toBe(2), { timeout: 15_000 });
+    expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted' });
     await vi.waitFor(() => expect(worker.db.sqlite.open).toBe(false), { timeout: 20_000 });
     workers = workers.filter((w) => w !== worker);
   }, 30_000);

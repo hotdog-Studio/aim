@@ -100,6 +100,12 @@ export interface ExportContext {
    */
   signal?: AbortSignal;
   /**
+   * Set by the worker: aborts when the job is cancelled hard (a person's cancel, a pulled card, a forced stop, Quit now) but NOT when the worker only stops in an
+   * orderly way (`signal` and `cancelled()` turn on both). An orderly stop starts no new file and lets the files already being sent land and be reported; an
+   * exporter that can do that watches this signal for what it has in flight, and `cancelled()` for what it has yet to start. Absent: every cancel is hard.
+   */
+  hardSignal?: AbortSignal;
+  /**
    * What the instances that ran before this one reported for `file` (R591), in the order they ran: in a Retry, first what the jobs it
    * retries did or skipped for the file (oldest job first), then this job's earlier instances; this instance's own results are not
    * included. Empty for the first instance of a job that retries nothing, and for a file no earlier instance took. A context a drop-in

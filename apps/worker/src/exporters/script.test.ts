@@ -379,6 +379,15 @@ describe('the script exporter: cancel', () => {
     expect(await running).toEqual([]);
   }, 20_000);
 
+  it('an orderly stop (soft) ends the call made for the whole job as a cancel does: one call holds every file, so there is no file to let land', async () => {
+    await addScript('hang.mjs', `import { writeFileSync } from 'node:fs'; writeFileSync('started', ''); setTimeout(() => {}, 60000);`);
+    const ctx = contextOf();
+    const running = run('hang.mjs', { ctx });
+    await vi.waitFor(() => expect(existsSync(path.join(scripts, 'started'))).toBe(true), { timeout: 10_000 });
+    ctx.interrupt();
+    expect(await running).toEqual([]);
+  }, 20_000);
+
   it('stops yielding when cancelled between files', async () => {
     await addScript('ok.mjs', 'process.exit(0);');
     const ctx = contextOf();

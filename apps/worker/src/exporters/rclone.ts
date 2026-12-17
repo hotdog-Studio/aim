@@ -17,6 +17,7 @@ import { DestinationClaims, foldCase } from './claims.ts';
 import { sidecarFolderSegments } from './sidecar-beside.ts';
 import { SIDECAR_SUFFIXES, collisionSuffix, existingSource, sidecarName, sidecarSources, suffixOfCopy } from './sidecar-paths.ts';
 import { withSuffix } from './folder.ts';
+import { hardCancelled } from './hard.ts';
 
 /**
  * A remote's bare name, never a connection string: rc builds a `:backend,opt=…` backend on the
@@ -346,8 +347,14 @@ export class RcloneExport {
     this.claims.release();
   }
 
+  /** No new file or copy starts: the job was stopped, softly (an orderly stop of the worker) or hard, or this export was finished. */
   private isStopped(): boolean {
     return this.stopped || this.ctx.cancelled();
+  }
+
+  /** What is in flight ends now: a hard cancel (a person's, a pulled card, Quit now) or this export was finished. A soft stop lets a copy in flight land (D154). */
+  private isHardStopped(): boolean {
+    return this.stopped || hardCancelled(this.ctx);
   }
 
   /** Starts rcd and reads the destination's hashes and modtime precision; the problem when it cannot. */
@@ -438,7 +445,8 @@ export class RcloneExport {
   /** A sidecar a transform made (R537), from the work dir to beside the clip under the clip's stem; its failure is a warning. */
   private async copyDerivedSidecar(file: MediaFile, from: string, remote: string, suffix: string): Promise<void> {
     try {
-      if (this.isStopped()) return;
+      // The file is in flight (its clip landed): a soft stop lets its sidecars follow it.
+      if (this.isHardStopped()) return;
       const source = await existingSource([from]);
       if (source === undefined) throw new SidecarProblem('not found in the work folder');
       const named = path.posix.join(path.posix.dirname(remote), sidecarName(file.relpath, path.basename(from), path.posix.basename(remote), suffix));
@@ -475,7 +483,7 @@ export class RcloneExport {
    * under that name is never overwritten; the same one is left as it is. True when this run copied it.
    */
   private async copySidecar(file: MediaFile, relpath: string, remote: string, suffix: string): Promise<boolean> {
-    if (this.isStopped()) return false;
+    if (this.isHardStopped()) return false;
     const from = await existingSource(sidecarSources(file, relpath));
     if (from === undefined) throw new SidecarProblem('not found on the card');
     // Beside the clip, unless the layout keeps the card's tree (`{card_path}`): then the sidecar lands at its own folder on the card.
@@ -578,7 +586,7 @@ export class RcloneExport {
     const found = await this.rcd.stat(this.dstFs, candidate);
     if (found === null) {
       // A cancel that landed while this claimant waited for another's outcome, or during the stat, starts no copy.
-      if (this.isStopped()) throw new SidecarProblem(CANCELLED);
+      if (this.isHardStopped()) throw new SidecarProblem(CANCELLED);
       await copy(candidate);
       claim.settle(true);
       return 'placed';
@@ -630,7 +638,7 @@ export class RcloneExport {
    */
   private async waitJob(id: number, polls: number): Promise<JobStatus> {
     if (this.abandoned) return { finished: true, success: false, error: CANCELLED };
-    if (this.isStopped() && !(await this.stopJob(id))) return { finished: true, success: false, error: CANCELLED };
+    if (this.isHardStopped() && !(await this.stopJob(id))) return { finished: true, success: false, error: CANCELLED };
     const status = await this.rcd.jobStatus(id);
     if (status.finished) return status;
     await sleep(Math.min(POLL_MS, FIRST_POLL_MS * 2 ** polls));
@@ -730,16 +738,16 @@ async function placeSidecarBesideRclone(cfg: RcloneConfig, request: SidecarBesid
   }
 }
 
-/** `results` until the job is cancelled: nothing more is yielded once `ctx.cancelled()` holds. */
+/** `results` until the job is cancelled hard: nothing more is yielded once `hardCancelled(ctx)` holds. A soft stop (D154) reports what lands and what it did not start. */
 async function* untilCancelled(
   results: AsyncIterable<FileResult> | Iterable<FileResult>,
   ctx: ExportContext,
 ): AsyncGenerator<FileResult> {
   for await (const r of results) {
-    if (ctx.cancelled()) return;
+    if (hardCancelled(ctx)) return;
     yield r;
-    // Checked again here so a cancel stops the jobs in flight now, not when the next file lands.
-    if (ctx.cancelled()) return;
+    // Checked again here so a hard cancel stops the jobs in flight now, not when the next file lands.
+    if (hardCancelled(ctx)) return;
   }
 }
 

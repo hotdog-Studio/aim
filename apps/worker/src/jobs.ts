@@ -71,16 +71,30 @@ export function cancelOutcome(reason: string | undefined): { status: 'cancelled'
   return { status: message === USER_CANCEL ? 'cancelled' : 'failed', message };
 }
 
-/** Cooperative cancellation: the importer polls it between files, copies watch its signal. */
+/**
+ * Cooperative cancellation: the importer polls it between files, copies watch its signal. It has two strengths. An interruption (`interrupt`: an orderly
+ * stop of the worker) is soft: no new file starts and the job ends at its file boundary, but the files already being sent land and are recorded. A cancel
+ * (`cancel`: a person's, a pulled card, a forced stop, Quit now) is hard: `hardSignal` aborts too, and what is in flight ends at once. `signal` aborts on both
+ * (destination claims are keyed by it, so it stays one object per job); an exporter that lets a file in flight land watches `hardSignal` instead.
+ */
 export class CancelToken {
   readonly signal: AbortSignal;
+  /** Aborts on a hard cancel only. */
+  readonly hardSignal: AbortSignal;
   private readonly controller = new AbortController();
+  private readonly hardController = new AbortController();
   private readonly listeners: Array<(reason?: string) => void> = [];
   private isCancelled = false;
   private cancelReason: string | undefined;
 
   constructor() {
     this.signal = this.controller.signal;
+    this.hardSignal = this.hardController.signal;
+  }
+
+  /** True once the cancel is hard: what is in flight ends now, not at its own end. */
+  get hardCancelled(): boolean {
+    return this.hardController.signal.aborted;
   }
 
   get cancelled(): boolean {
@@ -91,8 +105,14 @@ export class CancelToken {
     return this.cancelReason;
   }
 
-  /** Idempotent: the first call wins and later reasons are ignored. */
+  /** A hard cancel. The first reason wins; a cancel after an interruption keeps its reason and makes it hard. */
   cancel(reason?: string): void {
+    this.interrupt(reason);
+    this.hardController.abort(reason);
+  }
+
+  /** A soft cancel: the job stops at its next file and the files in flight land. Idempotent: the first call wins and later reasons are ignored. */
+  interrupt(reason?: string): void {
     if (this.isCancelled) return;
     this.isCancelled = true;
     this.cancelReason = reason;
@@ -185,9 +205,9 @@ export class JobQueue {
 
   /**
    * A queued job ends here and never runs; a running one is only asked to stop (the importer
-   * finishes its row). `reason` other than `USER_CANCEL` (a pulled card) fails the job (R6).
+   * finishes its row). `reason` other than `USER_CANCEL` (a pulled card) fails the job (R6). `soft` (an orderly stop) lets the files in flight land.
    */
-  async cancel(jobId: number, reason = USER_CANCEL): Promise<void> {
+  async cancel(jobId: number, reason = USER_CANCEL, { soft = false }: { soft?: boolean } = {}): Promise<void> {
     const index = this.waiting.findIndex((j) => j.id === jobId);
     const queued = this.waiting[index];
     if (queued) {
@@ -206,12 +226,18 @@ export class JobQueue {
     }
     const running = this.active.get(jobId);
     if (running) {
-      running.token.cancel(reason);
+      if (soft) running.token.interrupt(reason);
+      else running.token.cancel(reason);
       return;
     }
     const row = this.deps.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.id, jobId)).get();
     if (!row) throw new NotFoundError(`Unknown job ${jobId}`);
     throw new ConflictError('Job is not running');
+  }
+
+  /** Makes the cancel of every running job hard, whatever it was: the files they have in flight end now (Quit now, a stop that ran out of time). */
+  hardStop(): void {
+    for (const { token } of this.active.values()) token.cancel(token.reason);
   }
 
   isBusy(volumeId: string): boolean {

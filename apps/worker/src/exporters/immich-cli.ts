@@ -320,7 +320,12 @@ async function uploadChunk(cfg: ImmichConfig, chunk: MediaFile[], album: string,
   try {
     if (staged.uploads.length === 0) return staged.failed;
     const resultOf = await chunkOutcome(cliArgs(cfg, staged.uploads.map((u) => u.from), album), cliEnv(cfg), ctx.signal);
-    return [...staged.failed, ...staged.uploads.map((u) => resultOf(u.file, path.resolve(u.from)))];
+    const results = staged.uploads.map((u) => resultOf(u.file, path.resolve(u.from)));
+    // A chunk is the unit: an orderly stop ends it as a cancel does (D154), and the files it had uploaded are skipped by the next run.
+    if (results.some((r) => r.aborted === true)) {
+      ctx.log('info', `the Immich CLI was ended by the stop in the middle of a chunk of ${CHUNK} files; the files it had already uploaded are skipped at the next run, which asks the server for each checksum first`);
+    }
+    return [...staged.failed, ...results];
   } finally {
     await staged.cleanup();
   }

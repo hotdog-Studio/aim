@@ -519,6 +519,21 @@ describe('a cancel (D8, C3-03)', () => {
     expect(ctx.progressCalls).toEqual([]);
   });
 
+  it('an orderly stop (soft) ends the running chunk at once too, and the job log says the next run skips the files already uploaded (D154)', async () => {
+    const calls = hangsUntilAborted();
+    const running = exportAll(cardFiles(250));
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    ctx.interrupt();
+    const results = await running;
+
+    expect(calls).toHaveLength(1);
+    expect(results).toHaveLength(100);
+    expect(results.every((r) => r.status === 'failed' && r.aborted === true)).toBe(true);
+    expect(ctx.logs).toEqual([
+      'info: the Immich CLI was ended by the stop in the middle of a chunk of 100 files; the files it had already uploaded are skipped at the next run, which asks the server for each checksum first',
+    ]);
+  });
+
   it('asks nothing and runs nothing for a job that was cancelled before it started', async () => {
     const calls = stubCli();
     ctx.cancel();

@@ -641,6 +641,51 @@ describe('export through a stand-in rcd', () => {
     expect(fake.copiedTo().map((r) => path.posix.basename(r))).toEqual(['SMALL.JPG', 'BIG.MP4']);
   });
 
+  describe('an orderly stop (soft) lets the copy in flight land; a cancel and Quit now stop it (D154)', () => {
+    /** BIG is in flight when the stop comes (it takes some polls, rcd has it); LATER waits behind it for a transfer slot. */
+    async function copying() {
+      const files = [media('DCIM/BIG.MP4', 10_000), media('DCIM/LATER.JPG', 10)];
+      const fake = installed().serve(...files);
+      fake.polls = (remote) => (remote.endsWith('BIG.MP4') ? 6 : 0);
+      const ctx = context();
+      const done = collect(exporterFor({ transfers: 1 }).export(files, ctx));
+      await vi.waitFor(() => expect(fake.copyFile).toHaveBeenCalled());
+      return { fake, ctx, done };
+    }
+
+    it('a soft stop: the copy in flight finishes and is reported done, the one behind it never starts, and no job is stopped', async () => {
+      const { fake, ctx, done } = await copying();
+      ctx.interrupt();
+      const results = await done;
+      expect(results.map((r) => [path.posix.basename(r.file.relpath), r.status])).toEqual([
+        ['BIG.MP4', 'done'],
+        ['LATER.JPG', 'failed'],
+      ]);
+      expect(results[1]).toMatchObject({ error: 'Cancelled', aborted: true });
+      expect(fake.stopJob).not.toHaveBeenCalled();
+      expect(fake.copiedTo().map((r) => path.posix.basename(r))).toEqual(['BIG.MP4']);
+      expect(fake.objects.size).toBe(1);
+    });
+
+    it("a person's cancel stops the copy in flight at once, and nothing is reported", async () => {
+      const { fake, ctx, done } = await copying();
+      ctx.cancel();
+      expect(await done).toEqual([]);
+      expect(fake.stopJob).toHaveBeenCalledWith(1);
+      expect(fake.objects.size).toBe(0);
+    });
+
+    it('Quit now after a soft stop turns it hard: the copy still in flight is stopped', async () => {
+      const { fake, ctx, done } = await copying();
+      ctx.interrupt();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(fake.stopJob).not.toHaveBeenCalled();
+      ctx.cancel();
+      expect(await done).toEqual([]);
+      expect(fake.stopJob).toHaveBeenCalledWith(1);
+    });
+  });
+
   it('stops a long copy within a poll once the job is cancelled', async () => {
     const file = media('DCIM/BIG.MP4', 10_000);
     const fake = installed().serve(file);

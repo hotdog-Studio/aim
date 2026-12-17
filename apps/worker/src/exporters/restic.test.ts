@@ -494,6 +494,22 @@ describe('restic backup', () => {
     expect(failed.map((r) => r.error)).toEqual(Array(3).fill('boom ***'));
   });
 
+  it('an orderly stop (soft) and a cancel both end the snapshot at once, and the job log says the next run reuses what restic already stored (D154)', async () => {
+    for (const stop of ['interrupt', 'cancel'] as const) {
+      const ctx = contextOf();
+      setStreamRunner(async (cmd, args, opts) => {
+        expect(opts?.signal).toBe(ctx.signal);
+        ctx[stop]();
+        expect(opts?.signal?.aborted).toBe(true);
+        throw new SysError(cmd, args, null, '', 'restic backup aborted', 'aborted');
+      });
+      expect(await exportFiles(configOf(), files, ctx)).toEqual([]);
+      expect(ctx.logs).toEqual([
+        'info: restic was ended by the stop in the middle of its snapshot; what it had already stored stays in the repository, and the next run of this card sends only what is missing',
+      ]);
+    }
+  });
+
   it('gives the backup stream a note that lands in the job log as a warning: how restic was ended, what was left running (final review N2)', async () => {
     const ctx = contextOf();
     setStreamRunner(async (_cmd, _args, opts = {}): Promise<StreamResult> => {

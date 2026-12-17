@@ -445,7 +445,8 @@ async function consume(
       results.push(r);
       recordResult(st, card, instance, item, r, ready.local);
     }
-    if (st.token.cancelled) break;
+    // An orderly stop (a soft cancel) lets the exporter end by itself: it starts no new file and reports the ones in flight. A hard cancel stops reading here.
+    if (st.token.hardCancelled) break;
   }
 }
 

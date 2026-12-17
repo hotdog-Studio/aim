@@ -31,6 +31,7 @@ import { httpUrl, scrubUserinfo } from '../http-url.ts';
 import { hashFile } from '../hash.ts';
 import { HeaderValueSchema } from '../notifiers/http.ts';
 import { albumOf, immichApiUrl } from './immich-shared.ts';
+import { hardCancelled, hardSignalOf } from './hard.ts';
 
 export const ImmichConfigSchema = z.object({
   url: httpUrl(),
@@ -545,7 +546,8 @@ export class ImmichExport {
   private async upload({ file, sha1 }: Hashed): Promise<FileResult> {
     if (this.stopped()) return cancelled(file);
     const { body, signal, readError, release } = uploadBody(file);
-    const opts = { ...this.opts, signal: AbortSignal.any([this.abort.signal, signal]) };
+    // A hard cancel ends the upload in flight now; an orderly stop only starts nothing new (`stopped()`): what is in flight lands and joins its album.
+    const opts = { ...this.opts, signal: AbortSignal.any([this.abort.signal, signal, ...hardSignalOf(this.ctx)]) };
     const sidecarData = await this.sidecarOf(file);
     const sent = await uploadAsset({ xImmichChecksum: sha1, assetMediaCreateDto: this.dto(file, body, sidecarData) }, opts).then(
       (res) => ({ res }),
@@ -662,7 +664,8 @@ async function* exportFiles(cfg: ImmichConfig, files: MediaFile[], ctx: ExportCo
   const run = new ImmichExport(cfg, ctx);
   try {
     for await (const r of run.results(files)) {
-      if (ctx.cancelled()) return;
+      // An orderly stop reports what landed and what it did not start (those are marked aborted, so the importer leaves them unreported).
+      if (hardCancelled(ctx)) return;
       yield r;
     }
   } finally {

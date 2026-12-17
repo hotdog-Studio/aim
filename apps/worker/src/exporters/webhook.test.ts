@@ -203,6 +203,25 @@ describe('the webhook exporter: the receiver\'s answer', () => {
     await vi.waitFor(() => expect(aborted).toBe(true));
   });
 
+  it('an orderly stop (soft) aborts the request made for the whole job as a cancel does: one request holds every file', async () => {
+    let aborted = false;
+    server.use(
+      http.post(URL_, ({ request }) => {
+        posted.push({ body: '', headers: request.headers });
+        request.signal.addEventListener('abort', () => {
+          aborted = true;
+        });
+        return delay('infinite');
+      }),
+    );
+    const ctx = contextOf();
+    const running = run({}, ctx);
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    ctx.interrupt();
+    expect(await running).toEqual([]);
+    await vi.waitFor(() => expect(aborted).toBe(true));
+  });
+
   it('sends nothing for no files', async () => {
     expect(await run({}, contextOf(), [])).toEqual([]);
     expect(posted).toHaveLength(0);

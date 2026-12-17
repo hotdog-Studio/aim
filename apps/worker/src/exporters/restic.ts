@@ -516,7 +516,11 @@ async function backupRun(config: ResticConfig, files: readonly MediaFile[], ctx:
     });
     return { code, tail: stderrTail };
   } catch (e) {
-    if (e instanceof SysError && e.kind === 'aborted') return { failed: 'Cancelled' };
+    if (e instanceof SysError && e.kind === 'aborted') {
+      // A snapshot is the unit: an orderly stop ends it as a cancel does (D154). What restic stored before that is deduplicated by the next run.
+      ctx.log('info', 'restic was ended by the stop in the middle of its snapshot; what it had already stored stays in the repository, and the next run of this card sends only what is missing');
+      return { failed: 'Cancelled' };
+    }
     return { failed: messageOf(e) };
   }
 }

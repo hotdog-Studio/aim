@@ -142,9 +142,14 @@ describe('makeExportContext', () => {
     // The job's cancel signal is the context's (R531): a plugin can hand it to a child process.
     expect(ctx.signal).toBe(token.signal);
     expect(ctx.signal?.aborted).toBe(false);
-    token.cancel();
+    // An orderly stop is soft: the job's signal aborts and cancelled() holds, but the hard signal (what is in flight) does not, until a cancel makes it hard (D154).
+    expect(ctx.hardSignal).toBe(token.hardSignal);
+    token.interrupt('interrupted');
     expect(ctx.cancelled()).toBe(true);
     expect(ctx.signal?.aborted).toBe(true);
+    expect(ctx.hardSignal?.aborted).toBe(false);
+    token.cancel();
+    expect(ctx.hardSignal?.aborted).toBe(true);
     ctx.progress(512, 'DCIM/A.JPG');
     expect(progress).toEqual([[512, 'DCIM/A.JPG']]);
     ctx.log('info', 'hello');

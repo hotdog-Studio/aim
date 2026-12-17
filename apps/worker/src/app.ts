@@ -231,9 +231,12 @@ function onPausedChange(settings: SettingsStore, changed: () => void): () => voi
   });
 }
 
-/** Cancels every running job with the reason `interrupted`; each ends at its next file boundary. */
+/**
+ * Stops every running job with the reason `interrupted`, softly: no new file starts and each ends at its next file boundary, but the files already being sent
+ * land and are recorded (D154). `failRunning` (Quit now, or a stop that ran out of time) is what makes it hard.
+ */
 async function interruptRunning(queue: JobQueue): Promise<void> {
-  await Promise.all(queue.running().map((v) => queue.cancel(v.id, INTERRUPTED).catch(() => undefined)));
+  await Promise.all(queue.running().map((v) => queue.cancel(v.id, INTERRUPTED, { soft: true }).catch(() => undefined)));
 }
 
 /** True when nothing is running within `ms` (`NO_TIME_LIMIT`: whenever it ends); the timer never outlives the wait. */
@@ -745,6 +748,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       },
       failRunning: (message) => {
         finishing.stop();
+        // What is still in flight ends now: the stop was soft until here, and the process is about to go.
+        queue.hardStop();
         const now = new Date();
         const views = queue.running();
         // Those jobs may have copies in flight that will never be unlinked: the next start sweeps for them (C1-06). Marked first, so a
