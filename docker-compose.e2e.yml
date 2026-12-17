@@ -23,7 +23,8 @@
 services:
   aim:
     image: ${APP_IMAGE:-aim}
-    # Docker's 10 s default would SIGKILL the worker inside its 30 s grace.
+    # A stop lets a running import finish its file with no time limit of its own; Docker's 10 s default would SIGKILL the worker first.
+    # The suite's cards and files are small, so 40 s is plenty here and a stuck worker is still ended; the shipped stacks give a stop 10 m.
     stop_grace_period: 40s
     ports: ["127.0.0.1:${AIM_E2E_PORT:-8000}:8000"]
     # No AIM_USERNAME/AIM_PASSWORD, so the login is created on /setup; no TZ, so dates are UTC.
