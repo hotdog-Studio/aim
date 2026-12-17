@@ -1,6 +1,6 @@
 // A drop folder's job whose only listed file was imported before and is sent again (Task w10empty): it finds nothing new, yet it stays,
 // because the after-import step reads the job's rows to take the file out of the folder. A job removed at its finish would leave the file where it is.
-import { copyFile, mkdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { count, eq } from 'drizzle-orm';
 import { jobFiles, jobLog, jobs } from '@aim/core/db';
@@ -77,7 +77,6 @@ describe.each(['move', 'delete'] as const)('an already imported file sent again 
 describe('a failure of the after-import step for a job that found nothing and was removed', () => {
   let worker: TestWorker;
   let dropDir: string;
-  let skew = 0;
   const workerLog: string[] = [];
 
   async function walk(): Promise<void> {
@@ -87,7 +86,7 @@ describe('a failure of the after-import step for a job that found nothing and wa
   }
 
   beforeAll(async () => {
-    worker = await startWorker({ dropDir: true, sources: [], dropNow: () => Date.now() + skew, log: (line) => workerLog.push(line) });
+    worker = await startWorker({ dropDir: true, sources: [], log: (line) => workerLog.push(line) });
     dropDir = worker.dropDir!;
     worker.writeSettings({
       version: 1,

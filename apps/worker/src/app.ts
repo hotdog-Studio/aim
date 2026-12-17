@@ -169,16 +169,19 @@ export interface WorkerHandle extends Stoppable {
 
 const DEFAULT_GRACE_MS = 30_000;
 
+/** What the card's row says of a finished job: a job that found nothing was removed at its finish, so the row says it was checked, in place of a job's message. */
+function messageOfFinished(db: Db, job: QueuedJob): string | undefined {
+  if (job.removed !== true) return db.select({ message: jobs.message }).from(jobs).where(eq(jobs.id, job.id)).get()?.message ?? undefined;
+  return job.noFiles === true ? NO_FILES_MESSAGE : NOTHING_NEW_MESSAGE;
+}
+
 /**
  * Reports a finished job to its card, with the job it retries (R350), unless the card has moved
  * on: a late callback after a re-plug must not mark the new card done.
  */
 async function reportToDevice(db: Db, devices: DeviceManager, job: QueuedJob, status: JobStatus): Promise<void> {
   if (devices.get(job.volumeId)?.jobId !== job.id) return;
-  // A job that found nothing was removed at its finish: the card's row says it was checked, in place of a job's message.
-  const row = job.removed === true ? undefined : db.select({ message: jobs.message }).from(jobs).where(eq(jobs.id, job.id)).get();
-  const message = job.removed === true ? (job.noFiles === true ? NO_FILES_MESSAGE : NOTHING_NEW_MESSAGE) : (row?.message ?? undefined);
-  await devices.jobFinished(job.volumeId, status, message, { retryOf: job.retryOf, removed: job.removed });
+  await devices.jobFinished(job.volumeId, status, messageOfFinished(db, job), { retryOf: job.retryOf, removed: job.removed });
 }
 
 /**
