@@ -1,4 +1,4 @@
-import { trueWithin } from './timing.ts';
+import { NO_TIME_LIMIT, trueWithin } from './timing.ts';
 
 describe('trueWithin', () => {
   afterEach(() => {
@@ -26,5 +26,16 @@ describe('trueWithin', () => {
 
   it('is false when the wait rejects', async () => {
     expect(await trueWithin(Promise.reject(new Error('hung share')), 1000)).toBe(false);
+  });
+
+  it('with no time limit it is the wait itself and starts no timer, however long it takes', async () => {
+    vi.useFakeTimers();
+    let land!: (ok: boolean) => void;
+    const answer = trueWithin(new Promise<boolean>((resolve) => (land = resolve)), NO_TIME_LIMIT);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000);
+    land(true);
+    expect(await answer).toBe(true);
+    expect(await trueWithin(Promise.reject(new Error('hung share')), NO_TIME_LIMIT)).toBe(false);
   });
 });

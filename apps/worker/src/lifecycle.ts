@@ -15,7 +15,7 @@ import { setWorkDirCaseInsensitive } from './transforms/paths.ts';
 import { isPartFile } from './hash.ts';
 import { dedupeRoots } from './root-compare.ts';
 import { workRootOf } from './work-dir.ts';
-import { DAY_MS, trueWithin } from './timing.ts';
+import { DAY_MS, NO_TIME_LIMIT, trueWithin } from './timing.ts';
 
 export const INTERRUPTED = 'interrupted';
 
@@ -337,35 +337,67 @@ export interface Stoppable {
   close(): Promise<void>;
 }
 
+/** What Quit now is: a promise that settles once, and the call that settles it (`shutdown` races the wait for the file against it). */
+export function quitSignal(): { promise: Promise<void>; fire(): void } {
+  let fire!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    fire = resolve;
+  });
+  return { promise, fire };
+}
+
 /**
  * The one shutdown sequence: stop taking work, give running jobs `graceMs` to end, give the
  * notifications they raised what is left of it (at most 5 s), then close. Jobs that outlive the
- * grace are failed, and their notifications get 5 s of their own (R223).
+ * grace are failed, and their notifications get 5 s of their own (R223). An orderly stop passes `NO_TIME_LIMIT`: the file in flight
+ * is waited for however long it takes (D154), and only the other steps keep their short bounds; the crash passes its short grace.
+ * `quitNow` ends the wait at once: the jobs are failed as interrupted, as the grace's end does.
  */
-export async function shutdown(target: Stoppable, graceMs: number): Promise<void> {
+export async function shutdown(target: Stoppable, graceMs: number, quitNow?: Promise<void>): Promise<void> {
   const deadline = Date.now() + graceMs;
   target.stopAccepting();
-  const forced = target.runningJobs() > 0 && !(await trueWithin(target.waitForFileBoundary(graceMs), graceMs));
+  const forced = target.runningJobs() > 0 && !(await fileLanded(target, graceMs, quitNow));
   if (forced) await target.failRunning(INTERRUPTED);
   const drainMs = forced ? NOTIFY_DRAIN_FLOOR_MS : Math.min(NOTIFY_DRAIN_MS, Math.max(0, deadline - Date.now()));
   await trueWithin(target.drainNotifications(drainMs), drainMs);
   await target.close();
 }
 
+/** True when the running jobs ended within `graceMs` and no Quit now came first. */
+function fileLanded(target: Stoppable, graceMs: number, quitNow: Promise<void> | undefined): Promise<boolean> {
+  const landed = trueWithin(target.waitForFileBoundary(graceMs), graceMs);
+  return quitNow === undefined ? landed : Promise.race([landed, quitNow.then(() => false)]);
+}
+
+/** What a stop request may carry: `now` is Quit now (D154), which ends the wait for the file in flight. */
+export interface StopOptions {
+  now?: boolean;
+}
+
+/** Starts the worker's shutdown (or, with `now`, ends the wait of the one under way); true when this request started the shutdown. */
+export type StopRequest = (source: string, options?: StopOptions) => boolean;
+
 /**
  * The stop request a worker without a process around it answers (`WorkerOptions.requestStop` left out): the first request starts
  * `begin()`, any later one is logged and ignored. True when this request started it.
  */
-export function stopOnceOf(log: (line: string) => void, begin: () => Promise<void>): (source: string) => boolean {
+export function stopOnceOf(log: (line: string) => void, begin: (quitNow: Promise<void>) => Promise<void>): StopRequest {
   let requested = false;
-  return (source) => {
+  const quit = quitSignal();
+  return (source, options) => {
     if (requested) {
-      log(`${source} received during shutdown; ignored`);
+      if (options?.now === true) {
+        log(`${source} received during shutdown: quitting now`);
+        quit.fire();
+      } else log(`${source} received during shutdown; ignored`);
       return false;
     }
     requested = true;
-    log(`${source} received; shutting down`);
-    begin().catch((e: unknown) => log(`shutdown failed: ${messageOf(e)}`));
+    if (options?.now === true) {
+      log(`${source} received; shutting down, and quitting now`);
+      quit.fire();
+    } else log(`${source} received; shutting down`);
+    begin(quit.promise).catch((e: unknown) => log(`shutdown failed: ${messageOf(e)}`));
     return true;
   };
 }
@@ -396,8 +428,11 @@ export interface SignalSeam {
 /** What `installStopHandlers` hands back: the way to remove its handlers, and the way a route starts the same shutdown. */
 export interface StopHandlers {
   off(): void;
-  /** Starts the shutdown a signal starts (then exit 0, or 1 when it throws). False when one is already under way: the request is logged and ignored. */
-  requestStop(source: string): boolean;
+  /**
+   * Starts the shutdown a signal starts (then exit 0, or 1 when it throws). False when one is already under way: the request is logged and ignored, except
+   * `{ now: true }` (Quit now, D154): that ends the wait for the file in flight, whether it began the stop or came during one.
+   */
+  requestStop: StopRequest;
 }
 
 /**
@@ -408,7 +443,7 @@ export interface StopHandlers {
  */
 export function installStopHandlers(
   target: Stoppable,
-  graceMs = 30_000,
+  graceMs = NO_TIME_LIMIT,
   signals: NodeJS.Signals[] = ['SIGTERM', 'SIGINT'],
   seam: SignalSeam = {},
 ): StopHandlers {
@@ -418,15 +453,21 @@ export function installStopHandlers(
   const log = seam.log ?? ((line: string) => console.log(line));
   const error = seam.error ?? ((line: string) => console.error(line));
   let shuttingDown = false;
+  const quit = quitSignal();
 
-  const requestStop = (source: string): boolean => {
+  const requestStop: StopRequest = (source, options) => {
+    const now = options?.now === true;
     if (shuttingDown) {
-      log(`${source} received during shutdown; ignored`);
+      if (now) {
+        log(`${source} received during shutdown: quitting now`);
+        quit.fire();
+      } else log(`${source} received during shutdown; ignored`);
       return false;
     }
     shuttingDown = true;
-    log(`${source} received; shutting down`);
-    shutdown(target, graceMs).then(
+    log(now ? `${source} received; shutting down, and quitting now` : `${source} received; shutting down`);
+    if (now) quit.fire();
+    shutdown(target, graceMs, quit.promise).then(
       () => exit(0),
       (e: unknown) => {
         log(`shutdown failed: ${messageOf(e)}`);
@@ -474,7 +515,7 @@ export function installStopHandlers(
 /** `installStopHandlers` for a caller that has no route to stop through; returns the function that removes the handlers. */
 export function installSignalHandlers(
   target: Stoppable,
-  graceMs = 30_000,
+  graceMs = NO_TIME_LIMIT,
   signals: NodeJS.Signals[] = ['SIGTERM', 'SIGINT'],
   seam: SignalSeam = {},
 ): () => void {
@@ -493,7 +534,7 @@ export type ParentPipe = Pick<NodeJS.ReadableStream, 'on' | 'resume'>;
  * pipe is thrown away. Without the variable standard input is not even touched, for `inputOf` is not called (a worker started by hand, in a container or by a test never takes a closed standard input
  * as a stop). Returns whether the watch is on.
  */
-export function watchParentPipe(env: NodeJS.ProcessEnv, inputOf: () => ParentPipe, requestStop: (source: string) => boolean): boolean {
+export function watchParentPipe(env: NodeJS.ProcessEnv, inputOf: () => ParentPipe, requestStop: StopRequest): boolean {
   if (env[PARENT_WATCH_ENV] !== '1') return false;
   const input = inputOf();
   let asked = false;

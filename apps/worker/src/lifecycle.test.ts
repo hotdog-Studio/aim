@@ -7,6 +7,8 @@ import { eq } from 'drizzle-orm';
 import { exportResults, jobFiles, jobLog, jobs, migrateDb, notificationLog, openDb, sidecarCopies, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import {
+  CRASH_GRACE_MS,
+  quitSignal,
   cleanWorkDirs,
   clearDirtyShutdown,
   hasDirtyShutdown,
@@ -27,6 +29,7 @@ import {
   watchParentPipe,
 } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
+import { NO_TIME_LIMIT } from './timing.ts';
 import { isWorkDirCaseInsensitive, setWorkDirCaseInsensitive } from './transforms/paths.ts';
 
 const NOW = new Date('2026-10-25T10:00:00.000Z');
@@ -655,6 +658,174 @@ describe('shutdown and signal handlers', () => {
     expect([...handlers.keys()]).toEqual(['SIGTERM', 'SIGINT', 'unhandledRejection', 'uncaughtException']);
     uninstall();
     expect(handlers.size).toBe(0);
+  });
+});
+
+describe('an orderly stop waits for the file in flight with no time limit (D154)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const HOUR = 3_600_000;
+
+  it('a wait with no limit is never failed by time: the job that ends after an hour is not interrupted', async () => {
+    const { calls, target } = stub({
+      waitForFileBoundary: () => new Promise((resolve) => setTimeout(() => resolve(true), HOUR)),
+    });
+    const done = shutdown(target, NO_TIME_LIMIT);
+    await vi.advanceTimersByTimeAsync(HOUR - 1);
+    expect(calls).toEqual(['stopAccepting']);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    // The notifications still get their own short bound, the file's wait none.
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000', 'close']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('is told that the wait has no limit (the worker must not start a timer for it)', async () => {
+    const asked: number[] = [];
+    const { target } = stub({
+      waitForFileBoundary: (ms) => {
+        asked.push(ms);
+        return Promise.resolve(true);
+      },
+    });
+    await shutdown(target, NO_TIME_LIMIT);
+    expect(asked).toEqual([NO_TIME_LIMIT]);
+  });
+
+  it('keeps the short bounds of everything that is not the file: a drain that never settles ends after 5 s', async () => {
+    const { calls, target } = stub({
+      runningJobs: () => 0,
+      drainNotifications: (ms) => {
+        calls.push(`drainNotifications:${ms}`);
+        return new Promise<boolean>(() => {});
+      },
+    });
+    const done = shutdown(target, NO_TIME_LIMIT);
+    await vi.advanceTimersByTimeAsync(5000);
+    await done;
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000', 'close']);
+  });
+
+  it('Quit now ends the wait at once: the jobs are failed as interrupted, the notifications get their 5 s, then it closes', async () => {
+    const { calls, target } = stub({ waitForFileBoundary: () => new Promise<boolean>(() => {}) });
+    const quit = quitSignal();
+    const done = shutdown(target, NO_TIME_LIMIT, quit.promise);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(calls).toEqual(['stopAccepting']);
+    quit.fire();
+    await vi.advanceTimersByTimeAsync(5000);
+    await done;
+    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:5000', 'close']);
+  });
+
+  it('a Quit now that comes after the file has landed changes nothing', async () => {
+    const { calls, target } = stub({ waitForFileBoundary: () => Promise.resolve(true) });
+    const quit = quitSignal();
+    await shutdown(target, NO_TIME_LIMIT, quit.promise);
+    quit.fire();
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000', 'close']);
+  });
+
+  it('a Quit now that came first ends the wait without asking the jobs for anything', async () => {
+    const { calls, target } = stub({ waitForFileBoundary: () => new Promise<boolean>(() => {}) });
+    const quit = quitSignal();
+    quit.fire();
+    const done = shutdown(target, NO_TIME_LIMIT, quit.promise);
+    await vi.advanceTimersByTimeAsync(5000);
+    await done;
+    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:5000', 'close']);
+  });
+
+  function installNoLimit(target: Stoppable) {
+    const exit = vi.fn<(code: number) => void>();
+    const handlers = new Map<string, (reason?: unknown) => void>();
+    const lines: string[] = [];
+    const stop = installStopHandlers(target, NO_TIME_LIMIT, ['SIGTERM', 'SIGINT'], {
+      exit,
+      log: (line) => lines.push(line),
+      error: () => {},
+      on: (s, fn) => handlers.set(s, fn),
+      off: (s) => handlers.delete(s),
+    });
+    return { exit, handlers, lines, stop };
+  }
+
+  it('a second signal is still ignored: it never ends the wait', async () => {
+    const { calls, target } = stub({ waitForFileBoundary: () => new Promise<boolean>(() => {}) });
+    const { handlers, lines, exit } = installNoLimit(target);
+    handlers.get('SIGTERM')!();
+    handlers.get('SIGTERM')!();
+    handlers.get('SIGINT')!();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(calls).toEqual(['stopAccepting']);
+    expect(lines).toEqual(['SIGTERM received; shutting down', 'SIGTERM received during shutdown; ignored', 'SIGINT received during shutdown; ignored']);
+    expect(exit).not.toHaveBeenCalled();
+  });
+
+  it('requestStop with now during an orderly stop is Quit now: the jobs fail as interrupted and the worker exits 0', async () => {
+    const { calls, target } = stub({ waitForFileBoundary: () => new Promise<boolean>(() => {}) });
+    const { stop, lines, exit } = installNoLimit(target);
+    expect(stop.requestStop('POST /shutdown')).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toEqual(['stopAccepting']);
+    // It did not start the stop, so it answers false, but it acted.
+    expect(stop.requestStop('POST /shutdown (quit now)', { now: true })).toBe(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:5000', 'close']);
+    expect(exit.mock.calls).toEqual([[0]]);
+    expect(lines).toEqual(['POST /shutdown received; shutting down', 'POST /shutdown (quit now) received during shutdown: quitting now']);
+  });
+
+  it('requestStop with now when nothing was asked before is a stop that does not wait', async () => {
+    const { calls, target } = stub({ waitForFileBoundary: () => new Promise<boolean>(() => {}) });
+    const { stop, lines, exit } = installNoLimit(target);
+    expect(stop.requestStop('POST /shutdown (quit now)', { now: true })).toBe(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:5000', 'close']);
+    expect(exit.mock.calls).toEqual([[0]]);
+    expect(lines).toEqual(['POST /shutdown (quit now) received; shutting down, and quitting now']);
+  });
+
+  it('the crash keeps its 5 s: a job that never ends is failed after CRASH_GRACE_MS', async () => {
+    const { calls, target } = stub({ waitForFileBoundary: () => new Promise<boolean>(() => {}) });
+    const exit = vi.fn<(code: number) => void>();
+    const handlers = new Map<string, (reason?: unknown) => void>();
+    installStopHandlers(target, NO_TIME_LIMIT, ['SIGTERM'], {
+      exit,
+      log: () => {},
+      error: () => {},
+      on: (s, fn) => handlers.set(s, fn),
+      off: (s) => handlers.delete(s),
+    });
+    handlers.get('uncaughtException')!(new Error('boom'));
+    await vi.advanceTimersByTimeAsync(CRASH_GRACE_MS);
+    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:5000', 'close']);
+    expect(exit.mock.calls).toEqual([[1]]);
+  });
+});
+
+describe('stopOnceOf with Quit now', () => {
+  it('hands the shutdown a Quit now that a later request fires, and says so', async () => {
+    const lines: string[] = [];
+    let quitHeard = false;
+    const request = stopOnceOf(
+      (line) => lines.push(line),
+      (quit) => {
+        void quit.then(() => {
+          quitHeard = true;
+        });
+        return new Promise<void>(() => {});
+      },
+    );
+    expect(request('POST /shutdown')).toBe(true);
+    expect(request('POST /shutdown (quit now)', { now: true })).toBe(false);
+    await vi.waitFor(() => expect(quitHeard).toBe(true));
+    expect(lines).toEqual(['POST /shutdown received; shutting down', 'POST /shutdown (quit now) received during shutdown: quitting now']);
   });
 });
 
