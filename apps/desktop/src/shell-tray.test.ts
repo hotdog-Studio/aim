@@ -776,8 +776,10 @@ describe('Quit AIM (design 6.6)', () => {
     await flush();
     h.answer(true);
     await quitting;
-    expect(Object.keys(h.server.handle).toSorted()).toEqual(['exited', 'lan', 'ready', 'stop']);
+    expect(Object.keys(h.server.handle).toSorted()).toEqual(['exited', 'lan', 'quitNow', 'ready', 'stop']);
     expect(h.server.stop).toHaveBeenCalledTimes(1);
+    // Quit now is the window's button while a file is finished, never part of the tray's Quit.
+    expect(h.server.quitNow).not.toHaveBeenCalled();
     expect(h.quits()).toBe(0);
   });
 

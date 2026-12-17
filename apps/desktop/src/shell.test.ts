@@ -282,7 +282,7 @@ describe('closing the window stops AIM, visibly (design 6.2)', () => {
     const h = await running();
     expect(h.handlers().mayClose()).toBe(false);
     expect(h.shell.state()).toBe('stopping');
-    expect(h.window.showStatus).toHaveBeenLastCalledWith(STOPPING_HEADING, expect.stringContaining('half a minute'));
+    expect(h.window.showStatus).toHaveBeenLastCalledWith(STOPPING_HEADING, expect.stringContaining('however long that takes'));
     expect(h.server.stop).toHaveBeenCalledTimes(1);
     await flush();
     expect(h.quits()).toBe(0);

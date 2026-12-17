@@ -116,6 +116,17 @@ describe('the words of the switch for other devices (design 6.7)', () => {
     expect(t.STOPPING_UNASKED_DETAIL).not.toContain('closes by itself');
     expect(t.STOPPING_UNASKED_DETAIL).toContain('ended in order');
   });
+
+  it('say, in the Stopping window, that a file is finished first and no file is lost, with no time of 30 seconds, and what Quit now costs in a few words (D154, D155)', async () => {
+    const t = await import('./texts.ts');
+    for (const text of [t.STOPPING_DETAIL, t.STOPPING_UNASKED_DETAIL]) {
+      expect(text).toContain('however long that takes');
+      expect(text).not.toMatch(/half a minute|30 s/);
+    }
+    expect(t.QUIT_NOW_LABEL).toBe('Quit now');
+    expect(t.QUIT_NOW_COST).toBe('Stops AIM at once. The file being copied is not finished: AIM removes the half copy and copies the file again next time.');
+    expect(t.QUIT_NOW_ASKED).toContain('Stopping now');
+  });
 });
 
 const SENTENCE = 'Close that program and start AIM again; if it is still running then, AIM moves to the next free ports.';

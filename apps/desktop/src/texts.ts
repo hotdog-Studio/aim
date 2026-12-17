@@ -11,7 +11,12 @@ export const STARTING_DETAIL = 'The first start takes a little longer: AIM is pr
 export const PREVIOUS_RUN_DETAIL = 'Another run of AIM is still using this settings folder, most likely the previous run, still stopping. AIM waits up to a minute and starts by itself when the folder is free.';
 
 export const STOPPING_HEADING = 'Stopping AIM…';
-export const STOPPING_DETAIL = 'AIM is finishing what it is doing. An import that is running is ended in order, which can take up to half a minute. This window closes by itself.';
+export const STOPPING_DETAIL = 'AIM is stopping. A file that is being copied is finished first, however long that takes, so that no file is lost. This window closes by itself.';
+
+/** Quit now (D155): the button the Stopping window offers while a file is being finished, what it costs in a few words, and what the window says once it was pressed. */
+export const QUIT_NOW_LABEL = 'Quit now';
+export const QUIT_NOW_COST = 'Stops AIM at once. The file being copied is not finished: AIM removes the half copy and copies the file again next time.';
+export const QUIT_NOW_ASKED = 'Stopping now. This window closes by itself.';
 
 export const FAILED_HEADING = 'AIM could not start';
 export const UNEXPECTED_EXIT_HEADING = 'AIM has stopped';
@@ -119,15 +124,15 @@ export const TRAY_HINT_TITLE = 'AIM is still running';
 export const TRAY_HINT_BODY = "AIM stays in the tray so imports keep going. To stop it, choose Quit AIM from the tray icon's menu.";
 
 /**
- * The question Quit asks while an import runs (design 6.6). What the detail says is what the worker does: a stop gives a running import
- * until its next file boundary, up to 30 seconds (`shutdown` in apps/worker/src/lifecycle.ts), and a job still running is then marked
- * failed with the message `interrupted` (`failUnfinished`, lifecycle.ts); at the next start a card or camera still plugged in imports
- * again with `auto_import` on, and the files the interrupted job finished are skipped (docs/operations.md, "Start-up"; the card gate, apps/worker/src/devices-gate.ts).
+ * The question Quit asks while an import runs (design 6.6). What the detail says is what the worker does: a stop waits for the file in flight to land, however long
+ * that takes (D154: `shutdown` in apps/worker/src/lifecycle.ts), and the job is then marked failed with the message `interrupted` (`failUnfinished`, lifecycle.ts); at the next
+ * start a card or camera still plugged in imports again with `auto_import` on, and the files the interrupted job finished are skipped (docs/operations.md, "Start-up"; the card
+ * gate, apps/worker/src/devices-gate.ts). Quit now, which the Stopping window offers (D155), is the way out of a long wait.
  */
 export const QUIT_QUESTION_TITLE = 'AIM';
 export const QUIT_QUESTION_MESSAGE = 'An import is running';
 export const QUIT_QUESTION_DETAIL =
-  'Quitting ends the import after the file AIM is copying now, which can take up to half a minute, and the import is recorded as failed (interrupted). The files already copied stay copied. The next time AIM starts, a card or camera that is still plugged in imports again if automatic import is on, and skips the files already imported; otherwise start the import yourself.';
+  'Quitting first finishes the file AIM is copying now, however long that takes, and then ends the import, which is recorded as failed (interrupted). The files already copied stay copied. The next time AIM starts, a card or camera that is still plugged in imports again if automatic import is on, and skips the files already imported; otherwise start the import yourself. While AIM finishes the file, its window offers Quit now, which stops at once.';
 export const QUIT_QUESTION_QUIT = 'Quit AIM';
 export const QUIT_QUESTION_CANCEL = 'Cancel';
 
@@ -179,11 +184,11 @@ export const OTHER_DEVICES_FAILED = 'AIM could not change that just now.';
 export const warningAnotherProgram = (url: string): string => `Another program is answering at ${url}. Do not sign in there.`;
 
 /** The detail of the page shown while an unasked stop (a signal, the worker's end) runs: the window is not closed by the shell then. */
-export const STOPPING_UNASKED_DETAIL = 'AIM is ending and finishing what it is doing. An import that is running is ended in order, which can take up to half a minute.';
+export const STOPPING_UNASKED_DETAIL = 'AIM is being ended in order. A file that is being copied is finished first, however long that takes, so that no file is lost.';
 
 /**
  * What the failed page says when AIM's web part ended and the supervisor ended AIM with it (design 6.7). It is shown when the line arrives, while the worker may
- * still be finishing the file it is copying (up to 30 seconds), so it speaks in the present. What the worker does with the import is what the quit question says
+ * still be finishing the file it is copying, so it speaks in the present. What the worker does with the import is what the quit question says
  * (`QUIT_QUESTION_DETAIL`): a stop gives it until its file boundary, then it is recorded as failed (interrupted), and the next start imports a card or camera that is
  * still plugged in again when automatic import is on, skipping the files already imported; otherwise the person starts the import.
  */

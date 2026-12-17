@@ -23,7 +23,9 @@ describe('the question Quit asks while an import runs (design 6.6)', () => {
   });
 
   it('says what quitting does to the import and what the next start does with it, in words from the worker\'s own code', () => {
-    expect(QUIT_QUESTION_DETAIL).toContain('half a minute');
+    expect(QUIT_QUESTION_DETAIL).toContain('first finishes the file AIM is copying now, however long that takes');
+    expect(QUIT_QUESTION_DETAIL).not.toContain('half a minute');
+    expect(QUIT_QUESTION_DETAIL).toContain('offers Quit now, which stops at once');
     expect(QUIT_QUESTION_DETAIL).toContain('failed (interrupted)');
     expect(QUIT_QUESTION_DETAIL).toContain('The next time AIM starts');
     expect(QUIT_QUESTION_DETAIL).toContain('skips the files already imported');
