@@ -346,10 +346,12 @@ describe('a camera through the source and the real client', { timeout: 30_000 },
     await mkdir(work);
     const results = await collect(session.materializeMany(files, work));
     expect(results.map((r) => ('path' in r ? 'landed' : r.error))).toEqual([
-      expect.stringContaining('locked or in use'),
+      expect.stringContaining('the camera could not read this file'),
       'landed',
-      expect.stringContaining('no longer connected'),
+      expect.stringContaining('the camera could not read this file'),
     ]);
+    // Plain words on the page: nothing of Windows's text, and no claim that a camera that is still there was disconnected.
+    expect(results.map((r) => ('path' in r ? '' : r.error)).join()).not.toMatch(/0x8007|no longer connected|disconnected/);
   });
 
   it('refuses a file the core refuses before the helper is asked, and shows a file the helper refuses as that file’s failure', async () => {
@@ -429,7 +431,7 @@ describe('a camera through the source and the real client', { timeout: 30_000 },
     const work = path.join(dir, 'work');
     await mkdir(work);
     const results = await collect(session.materializeMany(files, work));
-    expect(results.map((r) => ('path' in r ? 'landed' : r.error))).toEqual(['landed', 'Download failed: the device was disconnected', 'Download failed: The camera was disconnected']);
+    expect(results.map((r) => ('path' in r ? 'landed' : r.error))).toEqual(['landed', 'Download failed: The camera was disconnected', 'Download failed: The camera was disconnected']);
   });
 
   it('a busy device is BusyError at the listing, and listed busy; once it is free it is listed again after the back-off', async () => {
