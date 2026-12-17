@@ -8,6 +8,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SETTINGS_CHANGED, infoArgument } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
+import { attachContextMenu } from './context-menu.ts';
+import type { MenuContents, MenuItem } from './context-menu.ts';
 import { classifyLink, createOpenBudget, originOf } from './external-link.ts';
 import { createHandlers, registerHandlers } from './ipc.ts';
 import type { IpcMainLike, SettingsAccess } from './ipc.ts';
@@ -321,7 +323,7 @@ export interface WindowLike {
     getURL: () => string;
     /** Sends `args` over `channel` to the page's main frame (`ipcRenderer.on` there); never to another window or a frame inside it. */
     send: (channel: string, ...args: unknown[]) => void;
-  };
+  } & MenuContents;
   on(event: 'close', listener: (event: { preventDefault: () => void }) => void): unknown;
   on(event: 'query-session-end', listener: (event: { preventDefault: () => void; reasons?: readonly string[] }) => void): unknown;
   on(event: 'session-end', listener: (event: { preventDefault: () => void; reasons?: readonly string[] }) => void): unknown;
@@ -341,6 +343,10 @@ export interface ShellWindowDeps {
   staticDir: string;
   /** Electron's `shell.openExternal`. */
   openExternal: (url: string) => void;
+  /** Builds a native menu from the template and shows it at the pointer, on this window (`Menu.buildFromTemplate(template).popup({ window })`): the right-click menu (`context-menu.ts`). */
+  popupMenu: (template: MenuItem[]) => void;
+  /** Electron's `clipboard.writeText`: what "Copy link" writes, as plain text. */
+  writeText: (text: string) => void;
   /** Electron's `ipcMain`. */
   ipc: IpcMainLike;
   settings: SettingsAccess;
@@ -391,6 +397,20 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
     if (!isMainFrame || errorCode === ERR_ABORTED || appOrigin === undefined) return;
     if (originOf(validatedURL) === appOrigin) pageLost();
   });
+  // The one budget of links that open in the system's browser: a clicked link (`guardNavigation`) and the right-click menu's "Open in browser" draw on it together.
+  const open = createOpenBudget(deps.openExternal, deps.now);
+  // Electron shows no menu on a right-click (or the menu key, which it reports the same way) unless the app makes one; the window has no application menu.
+  attachContextMenu({
+    contents: win.webContents,
+    origin: () => appOrigin,
+    distrusted: trust.distrusted,
+    open,
+    writeText: deps.writeText,
+    popup: (template) => {
+      if (!win.isDestroyed()) deps.popupMenu(template);
+    },
+    log: (error) => deps.log?.(error),
+  });
 
   return {
     showStatus: (heading, detail) => load(pageUrl(deps.staticDir, { kind: 'status', heading, detail })),
@@ -408,7 +428,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       attachSecret(session, origin, secret, trust);
       refuseAfterDistrust(session, origin, trust);
       refusePermissions(session);
-      guardNavigation(win.webContents, origin, deps.openExternal, deps.now);
+      guardNavigation(win.webContents, origin, deps.openExternal, deps.now, open);
       const isOwnContents = (sender: unknown): boolean => typeof sender === 'object' && sender !== null && (sender as { id?: unknown }).id === win.webContents.id;
       const rule = { origin, isOwnContents, distrusted: trust.distrusted };
       registerHandlers(

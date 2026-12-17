@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, writeFileSync, writeSync } from 'node:fs';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
+import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
 import { autostartFor, isHiddenStart } from './autostart.ts';
 import { planBoot, readKnownFolders } from './boot.ts';
 import type { BootPlan } from './boot.ts';
@@ -130,6 +130,9 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
         openExternal: chooseOpener(smoke, (url) => {
           void electronShell.openExternal(url);
         }),
+        // The right-click menu (D159; `context-menu.ts` makes the template): a native menu at the pointer, on this window. The link's address goes to the clipboard as plain text.
+        popupMenu: (template) => Menu.buildFromTemplate(template).popup({ window: win }),
+        writeText: (text) => clipboard.writeText(text),
         ipc: ipcMain,
         settings: pageSettings,
         // The system's dialogs open on the app's window (design 6.5); what they may ask is `pickers.ts`'s.

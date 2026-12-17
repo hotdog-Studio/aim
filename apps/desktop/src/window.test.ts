@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS, INFO_ARGUMENT, SETTINGS_CHANGED, parseInfo } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
+import type { ContextParams, MenuContents, MenuItem } from './context-menu.ts';
 import type { InvokeEventLike } from './ipc.ts';
 import { NO_PAGE_CALLS } from './page-calls.ts';
 import type { PageCalls } from './page-calls.ts';
@@ -8,6 +9,7 @@ import type { PickerDialog } from './pickers.ts';
 import type { QuestionDialog } from './quit-question.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import type { WindowHandlers } from './shell.ts';
+import { MENU_BACK, MENU_COPY, MENU_COPY_LINK, MENU_FORWARD, MENU_OPEN_IN_BROWSER, MENU_RELOAD } from './texts.ts';
 import { NO_OTHER_DEVICES } from './network.ts';
 import type { OtherDevicesAccess } from './network.ts';
 import { ALLOWED_PERMISSIONS, CLEARED_STORAGES, EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, SECRET_HEADER, attachSecret, createDistrust, createShellWindow, declineClientCertificate, guardNavigation, pageUrl, refusePermissions, refuseAfterDistrust, windowOptions } from './window.ts';
@@ -255,7 +257,7 @@ function fakeContents() {
   /** The same listeners as `on` was given them, for the events whose arguments are not a navigation's. */
   const raw = new Map<string, (...args: unknown[]) => void>();
   let openHandler: ((details: { url: string }) => { action: 'deny' }) | undefined;
-  const contents: ContentsLike = {
+  const contents: ContentsLike & Pick<MenuContents, 'on'> = {
     on: (event: string, listener: (...args: never[]) => void) => {
       listeners.set(event, listener as Listener);
       raw.set(event, listener as (...args: unknown[]) => void);
@@ -501,6 +503,10 @@ function fakeWindow() {
   /** The address of the page now: the last one loaded (a load that was refused would not change it, but the fake loads at once). */
   let current = 'about:blank';
   let loadResult: Promise<void> = Promise.resolve();
+  /** The page's history as Chromium keeps it: a load of an address adds an entry after the current one (and drops the ones that were ahead). */
+  const history = { entries: [] as string[], at: -1 };
+  /** What the right-click menu did to the page: edit commands, the reload and the moves in its history. */
+  const menuCalls: string[] = [];
   const win: WindowLike = {
     webContents: {
       id: 7,
@@ -508,9 +514,25 @@ function fakeWindow() {
       loadURL: (url: string) => {
         loaded.push(url);
         current = url;
+        history.entries.splice(history.at + 1);
+        history.entries.push(url);
+        history.at = history.entries.length - 1;
         return loadResult;
       },
       getURL: () => current,
+      reload: () => menuCalls.push('reload'),
+      undo: () => menuCalls.push('undo'),
+      cut: () => menuCalls.push('cut'),
+      copy: () => menuCalls.push('copy'),
+      paste: () => menuCalls.push('paste'),
+      selectAll: () => menuCalls.push('selectAll'),
+      navigationHistory: {
+        getActiveIndex: () => history.at,
+        length: () => history.entries.length,
+        getEntryAtIndex: (index: number) => ({ url: history.entries[index] ?? '' }),
+        goBack: () => menuCalls.push('goBack'),
+        goForward: () => menuCalls.push('goForward'),
+      },
       send: (channel: string, ...args: unknown[]) => {
         sent.push({ channel, args });
       },
@@ -535,6 +557,7 @@ function fakeWindow() {
     loaded,
     sent,
     state,
+    menuCalls,
     failLoads: () => {
       loadResult = Promise.reject(new Error('ERR_ABORTED'));
     },
@@ -546,25 +569,30 @@ function fakeWindow() {
   };
 }
 
-function shellWindow(handlers: Partial<WindowHandlers> = {}) {
+function shellWindow(handlers: Partial<WindowHandlers> = {}, now?: () => number) {
   const fake = fakeWindow();
   const showOpenDialog = vi.fn<PickerDialog['showOpenDialog']>(async () => ({ canceled: false, filePaths: [String.raw`D:\Photos`] }));
   const registered = new Map<string, (event: InvokeEventLike, ...args: unknown[]) => unknown>();
   const showMessageBox = vi.fn<QuestionDialog['showMessageBox']>(async () => ({ response: 0 }));
   const openExternal = vi.fn();
+  const popped: MenuItem[][] = [];
+  const clipboard: string[] = [];
   let stored = { ...DEFAULT_SETTINGS, revision: 1 };
   const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, pageLost: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, logFolder: () => Promise.resolve(), ...handlers };
   const shell = createShellWindow({
     win: fake.win,
     staticDir: process.platform === 'win32' ? String.raw`C:\app\static` : '/app/static',
     openExternal,
+    now,
+    popupMenu: (template) => popped.push(template),
+    writeText: (text) => clipboard.push(text),
     ipc: { handle: (channel, listener) => registered.set(channel, listener), removeHandler: (channel) => registered.delete(channel) },
     settings: { read: async () => ({ ...stored }), update: async (patch) => (stored = { ...stored, ...patch }) },
     dialog: { showOpenDialog },
     questionDialog: { showMessageBox },
     handlers: full,
   });
-  return { ...fake, shell, registered, openExternal, showOpenDialog, showMessageBox };
+  return { ...fake, shell, registered, openExternal, showOpenDialog, showMessageBox, popped, clipboard };
 }
 
 describe('a page that dies or does not load', () => {
@@ -620,6 +648,138 @@ describe('a page that dies or does not load', () => {
       },
     });
     expect(() => w.nav.emit('render-process-gone', {}, { reason: 'crashed' })).not.toThrow();
+  });
+});
+
+describe('the right-click menu of the window (D159)', () => {
+  const NO_FLAGS = { canUndo: false, canCut: false, canCopy: false, canPaste: false, canSelectAll: false };
+  /** A window as it is after a start: the Starting page, then the app (the history is `[starting, app]`). */
+  const running = (handlers: Partial<WindowHandlers> = {}) => {
+    const w = shellWindow(handlers);
+    w.shell.showStatus('Starting AIM…', 'wait');
+    w.shell.secure(ORIGIN, SECRET);
+    w.shell.loadApp(ORIGIN);
+    return w;
+  };
+  const rightClick = (w: ReturnType<typeof shellWindow>, params: Partial<ContextParams> = {}): void => {
+    w.nav.emit('context-menu', {}, { linkURL: '', selectionText: '', isEditable: false, formControlType: 'none', editFlags: NO_FLAGS, ...params });
+  };
+  const shown = (w: ReturnType<typeof shellWindow>): MenuItem[] => w.popped.at(-1) ?? [];
+  const labelsOf = (items: MenuItem[]): string[] => items.flatMap((one) => (one.label === undefined ? [] : [one.label]));
+  const click = (items: MenuItem[], label: string): void => items.find((one) => one.label === label)?.click?.();
+
+  it('shows Back, Forward and Reload on the app\'s page, and after a start Back is greyed: the history is [the Starting page, the app]', () => {
+    const w = running();
+    rightClick(w);
+    expect(labelsOf(shown(w))).toEqual([MENU_BACK, MENU_FORWARD, MENU_RELOAD]);
+    expect(shown(w).find((one) => one.label === MENU_BACK)?.enabled).toBe(false);
+    click(shown(w), MENU_BACK);
+    expect(w.menuCalls).toEqual([]);
+  });
+
+  it('goes Back to the app\'s own earlier page once the page has gone somewhere inside the app', () => {
+    const w = running();
+    w.shell.loadApp(ORIGIN, '/jobs');
+    rightClick(w);
+    expect(shown(w).find((one) => one.label === MENU_BACK)?.enabled).toBe(true);
+    click(shown(w), MENU_BACK);
+    expect(w.menuCalls).toEqual(['goBack']);
+  });
+
+  it('reloads the page itself: it loads nothing by the shell, and the shell is told of no loss', () => {
+    const pageLost = vi.fn();
+    const w = running({ pageLost });
+    const loadsBefore = w.loaded.length;
+    rightClick(w);
+    click(shown(w), MENU_RELOAD);
+    expect(w.menuCalls).toEqual(['reload']);
+    expect(w.loaded).toHaveLength(loadsBefore);
+    expect(pageLost).not.toHaveBeenCalled();
+  });
+
+  it('a reload of the menu does not use up the bounded reload of a lost page (the menu\'s own reload is not counted by the shell)', () => {
+    const pageLost = vi.fn();
+    const w = running({ pageLost });
+    rightClick(w);
+    for (let n = 0; n < 5; n++) click(shown(w), MENU_RELOAD);
+    expect(w.menuCalls).toEqual(['reload', 'reload', 'reload', 'reload', 'reload']);
+    expect(pageLost).not.toHaveBeenCalled();
+  });
+
+  it('shows nothing on the Starting page, before the window is secured, and nothing on the failed page after', () => {
+    const w = shellWindow();
+    w.shell.showStatus('Starting AIM…', 'wait');
+    rightClick(w);
+    expect(w.popped).toEqual([]);
+    w.shell.secure(ORIGIN, SECRET);
+    w.shell.showFailure({ heading: 'AIM could not start', reason: 'why', log: ['a line'] });
+    rightClick(w);
+    expect(w.popped).toEqual([]);
+  });
+
+  it('copies selected text on the shell\'s own pages (the log of the failed page), through the page\'s copy command', () => {
+    const w = shellWindow();
+    w.shell.showFailure({ heading: 'AIM could not start', reason: 'why', log: ['a line'] });
+    rightClick(w, { selectionText: 'a line', editFlags: { ...NO_FLAGS, canCopy: true } });
+    expect(labelsOf(shown(w))).toEqual([MENU_COPY]);
+    click(shown(w), MENU_COPY);
+    expect(w.menuCalls).toEqual(['copy']);
+  });
+
+  it('shows no menu on the app\'s address once the web is no longer trusted, and a menu that was open cannot reload it', () => {
+    const w = running();
+    rightClick(w);
+    const open = shown(w);
+    w.shell.distrust();
+    click(open, MENU_RELOAD);
+    expect(w.menuCalls).toEqual([]);
+    w.popped.length = 0;
+    rightClick(w);
+    expect(w.popped).toEqual([]);
+  });
+
+  it('opens a link in the browser through the same budget as a clicked link: three a minute between them', () => {
+    let clock = 5_000_000;
+    const w = shellWindow({}, () => clock);
+    w.shell.secure(ORIGIN, SECRET);
+    w.shell.loadApp(ORIGIN);
+    w.nav.fire('will-frame-navigate', 'https://example.com/1', { isMainFrame: true });
+    rightClick(w, { linkURL: 'https://example.com/2' });
+    click(shown(w), MENU_OPEN_IN_BROWSER);
+    rightClick(w, { linkURL: 'https://example.com/3' });
+    click(shown(w), MENU_OPEN_IN_BROWSER);
+    expect(w.openExternal.mock.calls).toEqual([['https://example.com/1'], ['https://example.com/2'], ['https://example.com/3']]);
+    // The budget is used up: neither a click nor the menu opens a fourth.
+    rightClick(w, { linkURL: 'https://example.com/4' });
+    click(shown(w), MENU_OPEN_IN_BROWSER);
+    w.nav.fire('will-frame-navigate', 'https://example.com/5', { isMainFrame: true });
+    expect(w.openExternal).toHaveBeenCalledTimes(EXTERNAL_OPEN_LIMIT);
+    clock += EXTERNAL_OPEN_WINDOW_MS;
+    rightClick(w, { linkURL: 'https://example.com/6' });
+    click(shown(w), MENU_OPEN_IN_BROWSER);
+    expect(w.openExternal).toHaveBeenLastCalledWith('https://example.com/6');
+  });
+
+  it('copies a link as plain text through the clipboard it was given, and never opens or offers a file: javascript: or data: address', () => {
+    const w = running();
+    rightClick(w, { linkURL: 'https://example.com/docs' });
+    expect(labelsOf(shown(w))).toEqual([MENU_COPY_LINK, MENU_OPEN_IN_BROWSER]);
+    click(shown(w), MENU_COPY_LINK);
+    expect(w.clipboard).toEqual(['https://example.com/docs']);
+    w.popped.length = 0;
+    for (const linkURL of ['file:///C:/Windows/System32/calc.exe', 'javascript:alert(1)', 'data:text/html,x']) rightClick(w, { linkURL });
+    expect(w.popped).toEqual([]);
+    expect(w.clipboard).toHaveLength(1);
+    expect(w.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('adds no permission: a paste in a field is the page\'s edit command, and the window\'s permissions stay as they were', () => {
+    const w = running();
+    rightClick(w, { isEditable: true, formControlType: 'input-text', editFlags: { ...NO_FLAGS, canPaste: true } });
+    click(shown(w), 'Paste');
+    expect(w.menuCalls).toEqual(['paste']);
+    expect(w.session.request('clipboard-read')).toBe(false);
+    expect(w.session.request('clipboard-sanitized-write')).toBe(true);
   });
 });
 
