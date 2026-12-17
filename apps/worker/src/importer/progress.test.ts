@@ -292,28 +292,52 @@ describe('JobProgress.filesInFlight: the files being finished, each with its own
     expect(progress.filesInFlight()).toEqual([{ file: 'DCIM/C.JPG', bytesDone: 50, bytesTotal: null }]);
   });
 
-  it('is nothing once the phase changes or the transforms end: the file is no longer being fetched or sent', () => {
+  it('a download, a transform or a file only named is not a file being finished: the soft stop aborts them, so they are never reported to the supervisor as one (D154)', () => {
     const progress = flying();
-    progress.instances([{ id: 'nas', name: 'NAS' }], 1);
-    progress.received(10, 'DCIM/A.JPG');
-    progress.phase('transforming');
+    progress.received(10, 'DCIM/B.MP4');
+    progress.downloaded(5, 'DCIM/B.MP4');
     expect(progress.filesInFlight()).toEqual([]);
+    progress.phase('transforming');
     progress.beginTransforms(1000);
     progress.transformed(250, 'DCIM/A.JPG');
-    expect(progress.filesInFlight()).toMatchObject([{ file: 'DCIM/A.JPG' }]);
+    progress.current('DCIM/A.JPG');
+    expect(progress.filesInFlight()).toEqual([]);
     progress.endTransforms();
     expect(progress.filesInFlight()).toEqual([]);
   });
 
-  it('follows a download, a transform and a file named without bytes the same way', () => {
+  it('what a download or a transform names does not become the file of an exporter report that names none', () => {
     const progress = flying();
-    progress.beginTransforms(1000);
-    progress.transformed(250, 'DCIM/A.JPG');
-    expect(progress.filesInFlight()).toEqual([{ file: 'DCIM/A.JPG', bytesDone: 250, bytesTotal: 400 }]);
+    progress.instances([{ id: 'nas', name: 'NAS' }], 1);
     progress.received(10, 'DCIM/B.MP4');
-    expect(progress.filesInFlight()).toEqual([{ file: 'DCIM/B.MP4', bytesDone: 10, bytesTotal: 8_000 }]);
-    progress.current('DCIM/A.JPG');
-    expect(progress.filesInFlight()).toEqual([{ file: 'DCIM/A.JPG', bytesDone: 0, bytesTotal: 400 }]);
+    progress.bytes('nas', 40);
+    expect(progress.filesInFlight()).toEqual([]);
+  });
+
+  it('is nothing once the phase changes: the exporter\'s file is no longer being sent', () => {
+    const progress = flying();
+    progress.instances([{ id: 'nas', name: 'NAS' }], 1);
+    progress.bytes('nas', 10, 'DCIM/A.JPG');
+    expect(progress.filesInFlight()).toHaveLength(1);
+    progress.phase('finishing');
+    expect(progress.filesInFlight()).toEqual([]);
+  });
+
+  it('gives whole, non-negative numbers of bytes whatever an exporter reports: a fraction is floored, a negative or a number that is no number is none (D154)', () => {
+    const progress = flying();
+    progress.instances([{ id: 'nas', name: 'NAS' }], 3);
+    progress.bytes('nas', 0, 'DCIM/B.MP4');
+    progress.bytes('nas', 100.7, 'DCIM/B.MP4');
+    progress.bytes('nas', 0, 'DCIM/C.JPG');
+    progress.bytes('nas', -50, 'DCIM/C.JPG');
+    progress.bytes('nas', 0, 'DCIM/D.JPG');
+    progress.bytes('nas', Number.NaN, 'DCIM/D.JPG');
+    expect(progress.filesInFlight()).toEqual([
+      { file: 'DCIM/B.MP4', bytesDone: 100, bytesTotal: 8_000 },
+      { file: 'DCIM/C.JPG', bytesDone: 0, bytesTotal: null },
+      { file: 'DCIM/D.JPG', bytesDone: 0, bytesTotal: null },
+    ]);
+    for (const { bytesDone } of progress.filesInFlight()) expect(Number.isInteger(bytesDone) && bytesDone >= 0).toBe(true);
   });
 
   it('an exporter that sends several files at once has them all in flight, each with its own bytes; a reported file leaves, the others stay', () => {
@@ -343,13 +367,5 @@ describe('JobProgress.filesInFlight: the files being finished, each with its own
     expect(progress.filesInFlight().map((f) => f.file)).toEqual(['DCIM/A.JPG']);
     progress.reported('nas', 400, true, 'DCIM/A.JPG');
     expect(progress.filesInFlight()).toEqual([]);
-  });
-
-  it('a transform or a download works on one file at a time: the next file replaces the last, which was never reported', () => {
-    const progress = flying();
-    progress.beginTransforms(1000);
-    progress.transformed(100, 'DCIM/A.JPG');
-    progress.transformed(100, 'DCIM/B.MP4');
-    expect(progress.filesInFlight()).toEqual([{ file: 'DCIM/B.MP4', bytesDone: 100, bytesTotal: 8_000 }]);
   });
 });
