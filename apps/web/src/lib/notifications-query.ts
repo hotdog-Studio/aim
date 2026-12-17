@@ -96,31 +96,16 @@ export function notificationsApiHref({ show, event, page, per_page }: Notificati
  * ids held when it was sent, does not, and the answer lacks them: a frame can outrun the answer)
  * stay on top. Everything else `items` held is replaced, so an empty answer empties the list. The
  * result stops at the page size.
- *
- * `opened` holds the ids this visit marked read on opening (the page reads what it shows and leaves
- * it looking as it did): the entries of it that `items` still shows unread stay, and look unread,
- * although the server now answers them read (or, on Unread, leaves them out), so the list does not
- * change under the reader. The result is then newest first.
  */
 export function resynced(
   items: readonly NotificationView[],
   fetched: readonly NotificationView[],
   query: NotificationsQuery,
   askedWith: ReadonlySet<number>,
-  opened: ReadonlySet<number> = new Set(),
 ): NotificationView[] {
   const answered = new Set(fetched.map((n) => n.id));
-  const kept = new Map(items.filter((n) => opened.has(n.id) && !n.read).map((n) => [n.id, n]));
-  const arrived =
-    query.page === 1
-      ? items.filter((n) => !askedWith.has(n.id) && !answered.has(n.id) && !kept.has(n.id))
-      : [];
-  if (kept.size === 0) return [...arrived, ...fetched].slice(0, query.per_page);
-  const asOpened = fetched.map((n) => (kept.has(n.id) ? { ...n, read: false } : n));
-  const missing = [...kept.values()].filter((n) => !answered.has(n.id));
-  return [...arrived, ...asOpened, ...missing]
-    .toSorted((a, b) => b.id - a.id)
-    .slice(0, query.per_page);
+  const arrived = query.page === 1 ? items.filter((n) => !askedWith.has(n.id) && !answered.has(n.id)) : [];
+  return [...arrived, ...fetched].slice(0, query.per_page);
 }
 
 /** `items` with the entries `ids` (or, with `upTo`, every entry up to that id) marked read. */

@@ -1,6 +1,6 @@
 // Flow 16 (spec "E2E", core flows): a finished import raises a toast, counts on the bell and puts the
-// red dot on the tab, all live; opening the Notifications page reads the entry (it stays on the page, looking
-// unread, until the next visit) and clears the count and the dot, a reload included.
+// red dot on the tab, all live; the Notifications page keeps the entry and "Mark all read" clears the
+// count and the dot, a reload included.
 import { exportRoot } from '../support/stack.ts';
 
 const out = exportRoot('16-notifications');
@@ -17,7 +17,7 @@ describe('notifications', () => {
     cy.setupAndLogin();
   });
 
-  it('shows a finished import as a toast, a count on the bell and a dot on the tab, then reads it when the page is opened and keeps it there for that visit', () => {
+  it('shows a finished import as a toast, a count on the bell and a dot on the tab, then keeps it on the page until it is marked read', () => {
     // No notifier is configured in the stack, so the entry has no deliveries.
     cy.addFolderExporter('nas', `${out.stack}/nas`);
     cy.visit('/');
@@ -49,15 +49,17 @@ describe('notifications', () => {
       cy.get('@entry').contains('[data-tone]', 'info').should('be.visible');
       cy.get('@entry').contains('5 files (').should('be.visible');
       cy.get('@entry').contains('Shown here only').should('be.visible');
-      // Opening the page read the entry: the count empties and the site icon is back, but the entry
-      // still looks as it did when the page opened, and has nothing left to mark.
+      cy.get('@entry').should('have.attr', 'data-read', 'false');
+      cy.get(BELL).should('have.attr', 'title', 'Notifications, 1 unread');
+
+      // "Mark all read" greys the entry, empties the count and puts the site icon back.
+      cy.contains('button', 'Mark all read').click();
+      cy.contains('button', 'Mark all read').should('not.exist');
+      cy.get('@entry').should('have.attr', 'data-read', 'true');
       cy.get(BELL).should('have.attr', 'title', 'Notifications');
       cy.get(TAB_ICON).should('have.attr', 'href').and('not.include', UNREAD_ICON);
-      cy.get('@entry').should('have.attr', 'data-read', 'false');
-      cy.contains('button', 'Mark all read').should('not.exist');
-      cy.contains('button', 'Mark read').should('not.exist');
 
-      // A reload keeps it: the server renders the count, and nothing is unread any more.
+      // A reload keeps both: the server renders the count, and nothing is unread any more.
       cy.reload();
       cy.contains('p', 'No unread notifications').should('be.visible');
       cy.get(BELL).should('have.attr', 'title', 'Notifications');

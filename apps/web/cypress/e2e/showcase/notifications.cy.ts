@@ -22,9 +22,9 @@ describe('showcase: notifications', () => {
     cy.visit('/notifications');
     cy.contains('li', 'basic imported').contains('[data-tone]', 'info').should('be.visible');
     cy.contains('Shown here only').should('be.visible');
-    // Opening the page reads the entry; it stays as it was for the visit, and has nothing left to mark.
-    cy.contains('button', 'Mark all read').should('not.exist');
     shoot('notifications/unread-entry', { base: true });
+    cy.contains('button', 'Mark all read').click();
+    cy.contains('button', 'Mark all read').should('not.exist');
     cy.visit('/notifications');
     cy.contains('nav[aria-label=Show] a', 'All').click();
     cy.contains('li', 'basic imported').should('have.attr', 'data-read', 'true');

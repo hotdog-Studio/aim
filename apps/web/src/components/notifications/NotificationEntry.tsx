@@ -79,32 +79,26 @@ function Deliveries({
 
 /**
  * One kept notification: its level, title, body, the time (exact, then how long ago), the link, "Mark read"
- * while unread, and the deliveries under "Deliveries". A read entry is greyed. An entry the page marked
- * read on opening (`readOnOpen`) keeps the look it had, unread, for this visit, but is read: it has
- * no "Mark read" and following its link marks nothing again.
+ * while unread, and the deliveries under "Deliveries". A read entry is greyed.
  */
 export function NotificationEntry({
   entry,
   tz,
   busy,
-  readOnOpen,
   onMarkRead,
   onFollow,
 }: Readonly<{
   entry: NotificationView;
   tz: string;
   busy: boolean;
-  /** The page marked this entry read when it opened; it is still shown as it was. */
-  readOnOpen: boolean;
   onMarkRead(id: number): void;
   /** The entry's link was followed (a click or a middle-click): the entry counts as read. */
   onFollow(id: number): void;
 }>): ReactElement {
   const grey = entry.read ? MUTED : '';
   // A middle-click opens a new tab without a `click`; it reads the entry the same way, and the browser is left to open the tab.
-  const settled = entry.read || readOnOpen;
-  const follow = settled ? undefined : () => onFollow(entry.id);
-  const followAux = settled
+  const follow = entry.read ? undefined : () => onFollow(entry.id);
+  const followAux = entry.read
     ? undefined
     : (e: MouseEvent) => {
         if (e.button === 1) onFollow(entry.id);
@@ -136,7 +130,7 @@ export function NotificationEntry({
             <span className="sr-only"> for {entry.title}</span>
           </Link>
         )}
-        {!settled && (
+        {!entry.read && (
           <Button size="sm" loading={busy} onClick={() => onMarkRead(entry.id)}>
             Mark read<span className="sr-only"> {entry.title}</span>
           </Button>
