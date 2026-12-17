@@ -340,8 +340,6 @@ describe('stop() with a job that outlives the grace', () => {
 });
 
 describe('an orderly stop finishes the file in flight, however long it takes (D154)', () => {
-  const REL = 'DCIM/100MSDCF/DSC01.JPG';
-
   /** A worker with a card of one file and an exporter whose first file ends only on `release()`, having moved PARTIAL_BYTES of it. */
   async function holdingOne(reports: FinishingReport[]) {
     const state = { stuck: false, release: (): void => {} };
