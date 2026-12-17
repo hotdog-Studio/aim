@@ -194,8 +194,8 @@ const KEYS_SENT = ['f5', 'ctrl+r', 'ctrl+shift+i'];
 /** The only items the window's right-click menu may hold (apps/desktop/src/context-menu.ts): never developer tools, a new window, Save as, search, share or a spelling list. */
 const MENU_LABELS = [MENU_UNDO, MENU_CUT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL, MENU_COPY_LINK, MENU_OPEN_IN_BROWSER, MENU_BACK, MENU_FORWARD, MENU_RELOAD];
 
-/** The problems of the right-click the smoke sent the app's page: the window made a menu, and it holds the menu's own items only. */
-function contextMenuProblems(report) {
+/** The problems of the right-click the smoke sent the app's page: the window made a menu, and it holds the menu's own items only. Judged apart from the file (like `navigationProblems`): its premise is a guess about a real run, so a red here is one finding and does not stop the checks that follow. */
+export function contextMenuProblems(report) {
   const menu = report.contextMenu;
   if (menu === undefined) return ['the right-click menu: expected a result, observed none'];
   const problems = [];
@@ -211,7 +211,6 @@ export function windowReadProblems(report) {
   const problems = [];
   need(problems, report.menuIsNull === true, 'the application menu (Menu.getApplicationMenu())', 'null: no menu, so no accelerator of one', json(report.menuIsNull));
   need(problems, typeof report.windowTitle === 'string' && report.windowTitle.includes('AIM'), 'the window\'s title', 'one that says AIM', json(report.windowTitle));
-  problems.push(...contextMenuProblems(report));
   const inputs = report.inputs;
   if (inputs === undefined) {
     problems.push('the keys Ctrl+R, F5 and Ctrl+Shift+I sent to the page: expected a result, observed none');

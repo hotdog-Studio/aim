@@ -11,7 +11,7 @@ import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/deskt
 import { AlreadyRunning } from '../apps/worker/src/config-dir.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, contextMenuProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
   movedPortOf, previousRunDecision, WORKER_REFUSAL, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -128,6 +128,14 @@ describe('reportProblems', () => {
     assert.deepEqual(navigationProblems(goodReport()), []);
   });
 
+  it('keeps the right-click menu out of the file\'s own judgement, and judges it apart', () => {
+    assert.deepEqual(contextMenuProblems(goodReport()), []);
+    const report = goodReport();
+    delete report.contextMenu;
+    assert.deepEqual(reportProblems(report, EX), []);
+    assert.deepEqual(contextMenuProblems(report), ['the right-click menu: expected a result, observed none']);
+  });
+
   it('keeps the attempts to leave the origin out of the file\'s own judgement', () => {
     const report = goodReport();
     delete report.navigation;
@@ -226,11 +234,19 @@ describe('reportProblems', () => {
   ];
   /** The attempts of the page to leave its origin are judged apart from the rest of the file: a red there does not stop the run. */
   const NAVIGATION = /^(a link nobody asked for|a link that was not asked to open|a frame that asked to open a link|a window that left its origin|an attempt that was not made|a main-frame attempt that fired no will-frame-navigate|no attempts at all|a page with no address|a navigation event for the shell's own load)$/;
+  /** The right-click menu is judged apart too: its premise (a synthetic right-click makes Chromium raise the menu) is a guess about a real run. */
+  const CONTEXT_MENU = /^(no result of the right-click|a right-click that made no menu|an item that is not one of the ten)$/;
+  /** The judge a named case is run through: the navigation and menu ones are judged apart from the file. */
+  const judged = (name) => {
+    if (NAVIGATION.test(name)) return navigationProblems;
+    if (CONTEXT_MENU.test(name)) return contextMenuProblems;
+    return (r) => reportProblems(r, EX);
+  };
   for (const [name, change, expected] of wrong) {
     it(`names ${name}`, () => {
       const report = goodReport();
       change(report);
-      const problems = NAVIGATION.test(name) ? navigationProblems(report) : reportProblems(report, EX);
+      const problems = judged(name)(report);
       assert.ok(problems.some((p) => expected.test(p)), `${expected} not in ${JSON.stringify(problems)}`);
     });
   }
@@ -305,8 +321,8 @@ function world(over = {}) {
 }
 
 describe('windowReadProblems of an empty file', () => {
-  it('is red four ways when the file has none of the reads', () => {
-    assert.equal(windowReadProblems({}).length, 4);
+  it('is red three ways when the file has none of the reads', () => {
+    assert.equal(windowReadProblems({}).length, 3);
   });
 });
 
