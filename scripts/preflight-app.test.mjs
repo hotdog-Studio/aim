@@ -443,7 +443,11 @@ function fakeWorld(fail = {}) {
     return { code: timedOut ? null : (fail[`launch ${what}${during}`] ?? 0), ms: Math.min(took, limit), output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : [...says, ...lockLines(what)], engineLines: fail.engineLines ?? [], timedOut };
   };
   /** What a launch says of the single-instance lock: one made while a live AIM runs is refused it and acknowledged by that AIM (`secondLines`: what it said instead). */
-  const lockLines = (what) => (what === 'second' ? ((calls.includes('start quit') ? fail.quitSecondLines : fail.secondLines) ?? [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'acknowledged' })]) : []);
+  const lockLines = (what) => {
+    if (what !== 'second') return [];
+    const said = calls.includes('start quit') ? fail.quitSecondLines : fail.secondLines;
+    return said ?? [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'acknowledged' })];
+  };
   const world = {
     platform: 'win32',
     ownPid: OWN,
@@ -983,7 +987,6 @@ describe('runApp', () => {
   // launch, which ends by itself with exit 0 and starts nothing (one AIM); the old AIM ends with exit 0, and an app started after it loads signed in and reads the import the stop interrupted as failed (interrupted).
   describe('the relaunch during a quit', () => {
     const STEP = 'relaunch during a quit';
-    const lockWait = (what) => new RegExp(`${STEP}: the lock wait:\\n {2}- its own output: expected ${what}`);
 
     it('quits the running AIM while it imports, launches at once, and finds the launch acknowledged and ended by itself; the old AIM ends with exit 0 and the app started after it loads signed in; the job reads failed (interrupted)', async () => {
       const { world, calls, logLines } = fakeWorld();
