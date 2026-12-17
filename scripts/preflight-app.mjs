@@ -51,7 +51,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, PROGRAM_NAME, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, contextMenuProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, movedPortOf, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
+  readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, movedPortOf, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopLaunchHow, stopLaunchProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
@@ -150,6 +150,12 @@ export const LIMITS = {
   rmRetryMs: 500,
   /** The tree after a quit. */
   goneMs: 20_000,
+  /**
+   * The end of the old AIM that the launch made at once met while it stopped: it ends when the 4 GiB file it is copying has landed and been hashed, with no time limit of its own (D154); the copy has already run for the time it took to see its `.part`,
+   * start `AIM.exe --quit`, see the stop begin and make the launch. What the step allowed for the old AIM before the launch was acknowledged was the shell's whole relaunch wait and then the tree's `goneMs`, and that is the figure kept: the copy on a slow
+   * two-core agent must fit in it.
+   */
+  oldAimEndsMs: RELAUNCH_WAIT_MS + 20_000,
   /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import's file in flight lands first, with no time limit, D154) and the shell's children end with it. */
   killGoneMs: 60_000,
   /**
@@ -895,17 +901,18 @@ export async function runApp(deps) {
     // (the job list is read only for the sentence of a failure: a check's message is built before it is judged)
     if (part === undefined) check(false, `${step}: expected a copy in flight (a .part file in the import folder) within ${seconds(LIMITS.copyBeginsMs)} of plugging the big card, observed none; the jobs: ${json(jobLines(await jobsOf(run, step)))}`);
     const stopSeenAt = await quitBegun(run, step, logFrom);
-    // The launch made at once meets an AIM that is stopping in order: it is refused the lock and acknowledged (one AIM, D157), and ends with exit 0 by itself. It starts no AIM.
+    // The launch made at once meets an AIM that is stopping in order and finishing a file: it is refused the lock and acknowledged (one AIM, D157), at its first ask or, when the first report of the file came after it, at a later one,
+    // and ends with exit 0 by itself. It starts no AIM. A launch that waited and was never acknowledged met an AIM that finished no file (the copy had already landed).
     const launchedAt = d.now();
     const second = await d.launch(run, [], LIMITS.secondLaunchMs);
-    const acked = ackedLaunchProblems(second, 'its own output');
+    const acked = stopLaunchProblems(second, 'its own output');
     const said = acked.length === 0 ? '' : `; ${acked.join('; ')}`;
     check(exitedZero(second), `${step}: expected the launch made while AIM stops to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}${said}`);
     demand(`${step}: the launch`, acked);
     // Nothing reads the old app's web from here until the app started after it has loaded: the stop ends that web within milliseconds (the job list is read at the end, from that app's, which serves the same folder).
-    const result = await endedWithin(proc, LIMITS.goneMs);
+    const result = await endedWithin(proc, LIMITS.oldAimEndsMs);
     open.delete(proc);
-    check(result?.code === 0, `${step}: expected the AIM that was quit to exit 0, observed ${resultOf(result)}`);
+    check(result?.code === 0, `${step}: expected the AIM that was quit to exit 0 within ${seconds(LIMITS.oldAimEndsMs)} of the acknowledged launch (the copy of the big file lands first, however long it takes), observed ${resultOf(result)}`);
     const left = await goneWithin(tree, LIMITS.goneMs);
     check(left.length === 0, `${step}: expected nothing of the quit app's ${tree.length} processes to run ${seconds(LIMITS.goneMs)} after the AIM that was quit exited, observed ${describeAll(left)}`);
     // The 4 GiB card and the finished copy of it (the one the stop waited for) are not needed any more, nothing of the old app runs: both go before the rest of the run, so the 8 GiB is free again while the run goes on.
@@ -923,7 +930,7 @@ export async function runApp(deps) {
     if (ended === undefined) check(false, `${step}: expected a job of the big card besides the ${known.size} that ended, observed ${json(jobLines(jobs))}`);
     demand(`${step}: the job the stop interrupted`, interruptedJobProblems(ended, ended.id, jobLines(jobs), 'big'));
     await saysWindows(relaunch, next.proc, step);
-    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${ended.id} of the big card was copying a file of ${BIG_FILE_BYTES / 2 ** 20} MiB; the supervisor's log showed the stop began, and the launch made at once, ${launchedAt - stopSeenAt} ms later, was refused the single-instance lock and acknowledged by the stopping AIM, and ended with exit 0 after ${second.ms} ms; the old AIM ended with exit 0, and the app started after it loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message}); ${await stopTookWords(run, logFrom)}`);
+    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${ended.id} of the big card was copying a file of ${BIG_FILE_BYTES / 2 ** 20} MiB; the supervisor's log showed the stop began, and the launch made at once, ${launchedAt - stopSeenAt} ms later, was refused the single-instance lock and acknowledged by the stopping AIM ${stopLaunchHow(second)}, and ended with exit 0 after ${second.ms} ms; the old AIM ended with exit 0, and the app started after it loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message}); ${await stopTookWords(run, logFrom)}`);
     return { run: relaunch, proc: next.proc };
   }
 

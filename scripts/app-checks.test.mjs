@@ -11,7 +11,7 @@ import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/deskt
 import { AlreadyRunning } from '../apps/worker/src/config-dir.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, contextMenuProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, stopLaunchHow, stopLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, contextMenuProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
   movedPortOf, previousRunDecision, WORKER_REFUSAL, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -1038,6 +1038,31 @@ describe('the lines a refused launch says (launchWaitSteps, ackedLaunchProblems,
 
     it('says what it judges in the words it is given', () => {
       assert.match(ackedLaunchProblems({ smokeLines: [], output: '' }, 'a third launch')[0], /^a third launch: expected the lock-refused line/);
+    });
+  });
+
+  describe('stopLaunchProblems: a launch made while AIM stops is refused the lock and acknowledged, at once or at a later ask once a file is being finished', () => {
+    it('has nothing to say for the lock-refused line and the acknowledged line, and calls it "at once"', () => {
+      const launch = { smokeLines: [ON, refused, acknowledged], output: '' };
+      assert.deepEqual(stopLaunchProblems(launch, 'its own output'), []);
+      assert.equal(stopLaunchHow(launch), 'at once, while a file was being finished');
+    });
+
+    it('has nothing to say for an acknowledgement at a later ask (the waiting line, then the late line), and says that a file was reported after the launch asked', () => {
+      const launch = { smokeLines: [ON, refused, waiting, late], output: '' };
+      assert.deepEqual(stopLaunchProblems(launch, 'its own output'), []);
+      assert.equal(stopLaunchHow(launch), 'late, 4100 ms after it was refused, once a file was reported as being finished');
+    });
+
+    it('names a launch that waited and was never acknowledged: no file was being finished while it asked', () => {
+      const problems = stopLaunchProblems({ smokeLines: [ON, refused, waiting], output: '' }, 'its own output');
+      assert.equal(problems.length, 1);
+      assert.match(problems[0], /^its own output: expected the acknowledged line or the late-acknowledged line \(a stopping AIM acknowledges a launch only while it is finishing a file\), observed none; the launch's smoke-mode lines were 3 printed: /);
+    });
+
+    it('names a launch that was not refused the lock at all (the old AIM had ended and the launch started a second AIM)', () => {
+      const problems = stopLaunchProblems({ smokeLines: [ON], output: '' }, 'its own output');
+      assert.match(problems[0], /^its own output: expected the lock-refused line/);
     });
   });
 

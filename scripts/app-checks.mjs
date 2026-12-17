@@ -519,6 +519,29 @@ export function ackedLaunchProblems(launch, what = 'the second launch') {
 }
 
 /**
+ * The problems of a launch made while AIM stops in order and is finishing a file (one AIM, D157): it is refused the lock (the refused line) and the stopping AIM tells it it was told, which ends it with exit 0. A
+ * stopping AIM does that only while it is finishing a file, so the acknowledgement is at the first ask (the acknowledged line) or, when the first `finishing` line came after the launch asked, at a later one (the waiting
+ * line, then the late-acknowledged line). A launch that waited and was never acknowledged met an AIM that was finishing no file; one that was not refused the lock started a second AIM. `launch` is `{ smokeLines, output }`.
+ */
+export function stopLaunchProblems(launch, what = 'the launch') {
+  const steps = launchWaitSteps(launch.smokeLines);
+  const other = launch.output ? `; its other output was ${json(launch.output)}` : '';
+  const said = `the launch's smoke-mode lines were ${printedLines(launch.smokeLines)}${other}`;
+  const problems = [];
+  need(problems, steps.includes('refused'), what, `the lock-refused line (a live AIM holds the single-instance lock: ${json(LOCK_REFUSED_LINE)})`, `none; ${said}`);
+  need(problems, steps.includes('acknowledged') || steps.includes('acknowledged-late'), what, 'the acknowledged line or the late-acknowledged line (a stopping AIM acknowledges a launch only while it is finishing a file)', `none; ${said}`);
+  return problems;
+}
+
+/** How a launch that `stopLaunchProblems` accepted was acknowledged, in words for the log. */
+export function stopLaunchHow(launch) {
+  const late = launch.smokeLines.find((line) => isWaitLine(line, 'acknowledged-late'));
+  if (late === undefined) return 'at once, while a file was being finished';
+  const [head, tail] = launchWaitLine({ kind: 'acknowledged-late', waitedMs: MARKER_MS }).split(String(MARKER_MS));
+  return `late, ${late.slice(head.length, late.length - tail.length)} ms after it was refused, once a file was reported as being finished`;
+}
+
+/**
  * The problems of the import that an orderly stop (`AIM.exe --quit` with a card importing) interrupted, as the relaunched app lists it: `job` is the entry of the job list with `id` (undefined when it is not there), `listed`
  * the list as `jobLines` says it, `card` what the sentence calls the card (the long card, the big card). It must have ended failed, and its message must say the stop ended it ("interrupted"), not another failure.
  */
