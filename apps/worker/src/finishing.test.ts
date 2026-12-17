@@ -1,4 +1,4 @@
-import { FINISHING_EVERY_MS, FlightBoard, finishingReporter, finishingSender } from './finishing.ts';
+import { FINISHING_EVERY_MS, FINISHING_QUIET_MS as QUIET_MS, FlightBoard, finishingReporter, finishingSender, quietFor } from './finishing.ts';
 import type { FinishingReport } from './finishing.ts';
 
 describe('FlightBoard: what the stop reports while the jobs finish their files (D154)', () => {
@@ -141,5 +141,84 @@ describe('finishingSender: the report as the message of the supervisor channel',
 
   it('is nothing for a process with no channel (started by hand, or in a test): there is nobody to tell', () => {
     expect(finishingSender({})).toBeUndefined();
+  });
+});
+
+describe('quietFor: the worker ends a stop that has nothing to finish (D154)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The wait is over (resolved) or not, as far as the clock has gone. */
+  async function endedAfter(ms: number, inFlight: () => number, quietMs = QUIET_MS): Promise<boolean> {
+    const watch = quietFor(inFlight, quietMs);
+    let ended = false;
+    void watch.quiet.then(() => {
+      ended = true;
+    });
+    await vi.advanceTimersByTimeAsync(ms);
+    watch.stop();
+    return ended;
+  }
+
+  it('ends once no file has been in flight for 30 s in a row, and not before', async () => {
+    vi.useFakeTimers();
+    expect(await endedAfter(29_000, () => 0)).toBe(false);
+    expect(await endedAfter(30_000, () => 0)).toBe(true);
+  });
+
+  it('never ends while a file is in flight, however long', async () => {
+    vi.useFakeTimers();
+    expect(await endedAfter(60 * 60_000, () => 1)).toBe(false);
+  });
+
+  it('a file in flight starts the 30 s again: one that lands after 25 s leaves 30 s more', async () => {
+    vi.useFakeTimers();
+    let now = 0;
+    const watch = quietFor(() => (now < 25_000 ? 1 : 0), QUIET_MS);
+    let ended = false;
+    void watch.quiet.then(() => {
+      ended = true;
+    });
+    // A file in flight to second 25, then nothing: 30 quiet seconds after it, not 30 seconds after the stop.
+    for (let t = 0; t < 54_000; t += 1000) {
+      now = t;
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(ended).toBe(true);
+    watch.stop();
+  });
+
+  it('a file seen again after 29 s of quiet starts the count over', async () => {
+    vi.useFakeTimers();
+    let flying = 0;
+    const watch = quietFor(() => flying, QUIET_MS);
+    let ended = false;
+    void watch.quiet.then(() => {
+      ended = true;
+    });
+    await vi.advanceTimersByTimeAsync(29_000);
+    flying = 1;
+    await vi.advanceTimersByTimeAsync(2000);
+    flying = 0;
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(ended).toBe(true);
+    watch.stop();
+  });
+
+  it('after stop() it never ends', async () => {
+    vi.useFakeTimers();
+    const watch = quietFor(() => 0, QUIET_MS);
+    let ended = false;
+    void watch.quiet.then(() => {
+      ended = true;
+    });
+    watch.stop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(ended).toBe(false);
   });
 });

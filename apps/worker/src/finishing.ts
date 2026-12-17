@@ -110,3 +110,33 @@ export function finishingSender(proc: IpcProcess): ((report: FinishingReport) =>
     send.call(proc, { type: 'finishing', ...report }, () => undefined);
   };
 }
+
+/**
+ * How long an orderly stop waits with no file in flight before the worker ends it itself: the jobs are failed, as the stop did before it waited for the file (30 s),
+ * so the worker's bound stays under the supervisor's kill delay (38 s), its own (43 s) and the shell's (50 s), whoever asked for the stop.
+ */
+export const FINISHING_QUIET_MS = 30_000;
+
+/**
+ * Resolves (with false: not landed) once `inFlight()` has been 0 at every look for `quietMs` in a row; a look that finds a file starts the count again. It looks
+ * every `everyMs` (a second, or a tenth of `quietMs` when that is less), the first one after `everyMs`, and `stop()` ends it: the timer never keeps the process alive.
+ */
+export function quietFor(inFlight: () => number, quietMs: number, everyMs = Math.min(FINISHING_EVERY_MS, Math.max(5, quietMs / 10))): { quiet: Promise<false>; stop(): void } {
+  const quiet = Promise.withResolvers<false>();
+  let empty = 0;
+  const timer = setInterval(() => {
+    let flying = 1;
+    try {
+      flying = inFlight();
+    } catch {
+      // A board that cannot say is read as a file in flight: the stop is not cut short on a guess.
+    }
+    empty = flying > 0 ? 0 : empty + 1;
+    if (empty * everyMs >= quietMs) {
+      clearInterval(timer);
+      quiet.resolve(false);
+    }
+  }, everyMs);
+  timer.unref();
+  return { quiet: quiet.promise, stop: () => clearInterval(timer) };
+}

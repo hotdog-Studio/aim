@@ -48,7 +48,7 @@ import {
   sweepPartRoots,
 } from './lifecycle.ts';
 import type { StopRequest, Stoppable } from './lifecycle.ts';
-import { FlightBoard, finishingReporter } from './finishing.ts';
+import { FINISHING_QUIET_MS, FlightBoard, finishingReporter, quietFor } from './finishing.ts';
 import type { FinishingReport } from './finishing.ts';
 import { NO_TIME_LIMIT } from './timing.ts';
 import { countUnread } from './notifiers/inbox.ts';
@@ -143,6 +143,8 @@ export interface WorkerOptions {
    * to the supervisor, which counts its kill bounds from the last one; a worker started with no supervisor leaves it out.
    */
   reportFinishing?: (report: FinishingReport) => void;
+  /** How long an orderly stop (no time limit) waits with no file in flight before the worker fails the jobs itself (30 s; a test shortens it). */
+  finishingQuietMs?: number;
 }
 
 /**
@@ -239,11 +241,18 @@ async function interruptRunning(queue: JobQueue): Promise<void> {
   await Promise.all(queue.running().map((v) => queue.cancel(v.id, INTERRUPTED, { soft: true }).catch(() => undefined)));
 }
 
-/** True when nothing is running within `ms` (`NO_TIME_LIMIT`: whenever it ends); the timer never outlives the wait. */
-async function drainedWithin(queue: JobQueue, ms: number): Promise<boolean> {
+/**
+ * True when nothing is running within `ms`. With `NO_TIME_LIMIT` the wait is for the file in flight, however long it takes, but not for a job with none: once
+ * `filesInFlight()` has been 0 for `quietMs` in a row the wait ends as "not landed" and the shutdown fails the jobs, as it did before it waited for the file. The timers never outlive the wait.
+ */
+async function drainedWithin(queue: JobQueue, ms: number, filesInFlight: () => number, quietMs: number): Promise<boolean> {
   if (!Number.isFinite(ms)) {
-    await queue.drain();
-    return true;
+    const watch = quietFor(filesInFlight, quietMs);
+    try {
+      return await Promise.race([queue.drain().then(() => true), watch.quiet]);
+    } finally {
+      watch.stop();
+    }
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<boolean>((resolve) => {
@@ -739,7 +748,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           await interruptRunning(queue);
           // While the file lands the worker says so: the supervisor counts its bounds from the last of these, so a worker that is alive and finishing is never ended (D154).
           finishing.start();
-          return await drainedWithin(queue, ms);
+          return await drainedWithin(queue, ms, () => flights.report().files, opts.finishingQuietMs ?? FINISHING_QUIET_MS);
         } catch {
           return false;
         } finally {

@@ -580,10 +580,13 @@ describe('node start.mjs stop', () => {
     assert.ok(w.clock() >= 45_000 && w.clock() < 46_000, String(w.clock()));
   });
 
+  /** A job that is copying a file it names: what `stop` takes for a file being finished. */
+  const COPYING = { id: 7, phase: 'copying', current_file: 'DCIM/CLIP0001.MP4' };
+  const STOPPING_SAID = 'AIM is still stopping a running import. Ctrl+C stops waiting here; AIM goes on stopping.';
   const FINISHING_SAID = 'AIM is finishing the file it is copying, which can take a while. Ctrl+C stops waiting here; AIM goes on stopping.';
 
   it('while a job is running it goes on waiting past 45 s, says so once, and ends with "AIM stopped" when the lock goes (D154)', async () => {
-    const w = world({ lock: LOCK, alive: [4321], releasedAfterPolls: 1500, state: () => ({ jobs: [{ id: 7 }] }) });
+    const w = world({ lock: LOCK, alive: [4321], releasedAfterPolls: 1500, state: () => ({ jobs: [COPYING] }) });
     assert.equal(await stopCommand(w.deps), 0);
     assert.deepEqual(w.out, [FINISHING_SAID, 'AIM stopped']);
     assert.deepEqual(w.err, []);
@@ -592,8 +595,24 @@ describe('node start.mjs stop', () => {
     assert.ok(w.gets.every((get) => get.url === 'http://127.0.0.1:8001/state' && get.auth === 'Bearer tok'), JSON.stringify(w.gets));
   });
 
+  it('a job that names no file being copied (it is scanning, or has the last file it touched) is not "finishing the file": it says the import is still stopping, and the 45 s are not extended (the worker ends it itself after 30 s)', async () => {
+    for (const job of [{ id: 7 }, { id: 7, phase: 'scanning', current_file: 'DCIM/A.JPG' }, { id: 7, phase: 'copying' }, { id: 7, phase: 'copying', current_file: '' }]) {
+      const w = world({ lock: LOCK, alive: [4321], state: () => ({ jobs: [job] }) });
+      assert.equal(await stopCommand(w.deps), 1, JSON.stringify(job));
+      assert.deepEqual(w.out, [STOPPING_SAID], JSON.stringify(job));
+      assert.deepEqual(w.err, ['AIM did not stop within 45 s']);
+      assert.ok(w.clock() >= 45_000 && w.clock() < 46_000, String(w.clock()));
+    }
+  });
+
+  it('says AIM stopped without a word about files when the lock goes while a job with no file is still listed', async () => {
+    const w = world({ lock: LOCK, alive: [4321], releasedAfterPolls: 100, state: () => ({ jobs: [{ id: 7, phase: 'mounting' }] }) });
+    assert.equal(await stopCommand(w.deps), 0);
+    assert.deepEqual(w.out, [STOPPING_SAID, 'AIM stopped']);
+  });
+
   it('gives up 45 s after the last time it saw a job running, and says what it said', async () => {
-    const w = world({ lock: LOCK, alive: [4321], state: (clock) => ({ jobs: clock < 100_000 ? [{ id: 7 }] : [] }) });
+    const w = world({ lock: LOCK, alive: [4321], state: (clock) => ({ jobs: clock < 100_000 ? [COPYING] : [] }) });
     assert.equal(await stopCommand(w.deps), 1);
     assert.deepEqual(w.out, [FINISHING_SAID]);
     assert.deepEqual(w.err, ['AIM did not stop within 45 s']);
@@ -601,7 +620,7 @@ describe('node start.mjs stop', () => {
   });
 
   it('does not ask for the state before a stop has taken 2 s, then every 5 s: a stop that is quick is as it was', async () => {
-    const quick = world({ lock: LOCK, alive: [4321], releasedAfterPolls: 3, state: () => ({ jobs: [{ id: 7 }] }) });
+    const quick = world({ lock: LOCK, alive: [4321], releasedAfterPolls: 3, state: () => ({ jobs: [COPYING] }) });
     assert.equal(await stopCommand(quick.deps), 0);
     assert.deepEqual(quick.gets, []);
     assert.deepEqual(quick.out, ['AIM stopped']);

@@ -969,8 +969,8 @@ export async function requestWorkerStop({ platform, env, now = false, readFile: 
 }
 
 /**
- * How long `node start.mjs stop` waits for the lock to go while nothing is seen to be finishing: the worker's close and the supervisor's own kill delay (38 s), with room to spare.
- * It counts from the last time a job was seen running (D154), so an AIM that is finishing a file is waited for however long it takes.
+ * How long `node start.mjs stop` waits for the lock to go while nothing is seen to be finishing: the worker's own end of a stop with no file in flight (30 s, then the jobs failed, 5 s for notifications and the close) and the supervisor's kill delay (38 s), with room to spare.
+ * It counts from the last time a file was seen being finished (D154), so an AIM that is finishing a file is waited for however long it takes.
  */
 const STOP_WAIT_MS = 45_000;
 const STOP_POLL_MS = 200;
@@ -979,21 +979,43 @@ const STOP_PROBE_AFTER_MS = 2000;
 const STOP_PROBE_EVERY_MS = 5000;
 /** What `stop` says, once, when it sees AIM finishing the file in flight. */
 const STOP_FINISHING_LINE = 'AIM is finishing the file it is copying, which can take a while. Ctrl+C stops waiting here; AIM goes on stopping.';
+/** What `stop` says, once, when a job is running but no file is known to be in flight: the worker ends such a stop itself, after 30 s. */
+const STOP_STOPPING_LINE = 'AIM is still stopping a running import. Ctrl+C stops waiting here; AIM goes on stopping.';
+
+/** True for a listed job that is copying or sending a file it names. */
+function copyingFile(job) {
+  return (job?.phase === 'copying' || job?.phase === 'uploading') && typeof job.current_file === 'string' && job.current_file !== '';
+}
 
 /**
- * Whether the worker has a job running: its `GET /state` lists them (`jobs`). False for anything else: no answer within 3 s, an error, a body that is not a state; a worker that cannot
+ * One look at the worker's jobs while `stop` waits: says once what AIM is doing (`said` holds what was said), and tells whether a file is being finished, which is waited for however long it takes.
+ */
+async function noteJobs(seams, out, said) {
+  const { running, file } = await jobsOf(seams);
+  if (file && !said.finishing) out(STOP_FINISHING_LINE);
+  // No file is known: the worker fails such a job itself after 30 s, inside the 45, so the wait is not extended.
+  else if (running && !file && !said.stopping) out(STOP_STOPPING_LINE);
+  said.finishing ||= file;
+  said.stopping ||= running && !file;
+  return file;
+}
+
+/**
+ * What the worker says of its jobs: its `GET /state` lists them (`jobs`). `running`: one is listed; `file`: one of them is copying or sending a file it names (a job in another phase
+ * names the last file it touched, which is no file being finished). Both false for anything else: no answer within 3 s, an error, a body that is not a state; a worker that cannot
  * say is not one that is finishing a file, so the wait for it is the 45 s it always was.
  */
-async function jobRunning({ platform, env, readFile: read, fetchFn }) {
+async function jobsOf({ platform, env, readFile: read, fetchFn }) {
   try {
     const tokenFile = pathOf(platform).join(defaultConfigDir(platform, env), 'worker.token');
     const token = (await read(tokenFile, 'utf8')).trim();
     const res = await fetchFn(`${workerUrlOf(env)}/state`, { method: 'GET', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000) });
-    if (res.status !== 200) return false;
+    if (res.status !== 200) return { running: false, file: false };
     const state = await res.json();
-    return Array.isArray(state?.jobs) && state.jobs.length > 0;
+    const jobs = Array.isArray(state?.jobs) ? state.jobs : [];
+    return { running: jobs.length > 0, file: jobs.some((job) => copyingFile(job)) };
   } catch {
-    return false;
+    return { running: false, file: false };
   }
 }
 
@@ -1022,7 +1044,7 @@ async function textOrUndefined(read, file) {
 
 /**
  * `node start.mjs stop` (design 5.6): finds the running AIM through `aim.lock` in the config folder, asks the worker to stop through
- * its route and waits for the lock to go (or its process to be gone): 45 s, counted from the last time it saw a job running (D154), so while AIM is finishing the file in flight it waits
+ * its route and waits for the lock to go (or its process to be gone): 45 s, counted from the last time it saw a file being finished (D154), so while AIM is finishing the file in flight it waits
  * on, and says so once. Prints "AIM stopped" and returns 0; returns 1 with
  * "AIM is not running" (no lock, a lock whose process is dead, a refused connection) or "AIM did not stop within 45 s". Everything
  * that touches the system is a seam: `readFile`, `fetchFn`, `isAlive(pid)`, `sleep(ms)`, `now()`, `out(line)` and `err(line)`.
@@ -1049,7 +1071,7 @@ export async function stopCommand({ platform, env, readFile: read = readFile, fe
   const asked = now();
   let deadline = asked + STOP_WAIT_MS;
   let nextProbe = asked + STOP_PROBE_AFTER_MS;
-  let said = false;
+  const said = { finishing: false, stopping: false };
   while (now() < deadline) {
     await sleep(STOP_POLL_MS); // NOSONAR S9382: a poll, each round depends on the last
     const held = lockPidOf((await textOrUndefined(read, lockFile)) ?? '');
@@ -1059,11 +1081,8 @@ export async function stopCommand({ platform, env, readFile: read = readFile, fe
     }
     if (now() >= nextProbe) {
       nextProbe = now() + STOP_PROBE_EVERY_MS;
-      if (await jobRunning({ platform, env, readFile: read, fetchFn })) { // NOSONAR S9382: one look every few seconds
-        deadline = now() + STOP_WAIT_MS;
-        if (!said) out(STOP_FINISHING_LINE);
-        said = true;
-      }
+      // A file being finished is waited for however long it takes (D154).
+      if (await noteJobs({ platform, env, readFile: read, fetchFn }, out, said)) deadline = now() + STOP_WAIT_MS; // NOSONAR S9382: one look every few seconds
     }
   }
   err('AIM did not stop within 45 s');

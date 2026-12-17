@@ -342,7 +342,7 @@ describe('stop() with a job that outlives the grace', () => {
 
 describe('an orderly stop finishes the file in flight, however long it takes (D154)', () => {
   /** A worker with a card of one file and an exporter whose first file ends only on `release()`, having moved PARTIAL_BYTES of it. */
-  async function holdingOne(reports: FinishingReport[], movesBytes = true) {
+  async function holdingOne(reports: FinishingReport[], movesBytes = true, finishingQuietMs?: number) {
     const state = { stuck: false, release: (): void => {} };
     const held: ExporterType = {
       pluginKind: 'exporter',
@@ -373,6 +373,7 @@ describe('an orderly stop finishes the file in flight, however long it takes (D1
       log: () => {},
       env: { TZ: 'UTC', AIM_FAKE_DEVICES: fakeDir },
       reportFinishing: (report) => reports.push(report),
+      finishingQuietMs,
     });
     workers.push(worker);
     worker.plugins.register(held);
@@ -421,6 +422,36 @@ describe('an orderly stop finishes the file in flight, however long it takes (D1
     state.release();
     await stopping;
     workers = workers.filter((w) => w !== worker);
+  }, 30_000);
+
+  it('a stop asked over the route with a job that never ends and names no file ends after the quiet time: the jobs are failed in order, the dirty mark is written, the worker closes', async () => {
+    const { worker, configDir, jobId } = await holdingOne([], false, 600);
+    const base = `http://127.0.0.1:${worker.port}`;
+    const auth = { Authorization: `Bearer ${worker.token}`, 'Content-Type': 'application/json' };
+
+    expect((await fetch(`${base}/shutdown`, { method: 'POST', headers: auth, body: '{}' })).status).toBe(202);
+    await delay(300);
+    expect(readJob(configDir, jobId).status).toBe('running');
+
+    await vi.waitFor(() => expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted' }), { timeout: 15_000 });
+    expect(hasDirtyShutdown(configDir)).toBe(true);
+    await vi.waitFor(() => expect(worker.db.sqlite.open).toBe(false), { timeout: 20_000 });
+    workers = workers.filter((w) => w !== worker);
+  }, 30_000);
+
+  it('a file in flight is waited for however long, the quiet time notwithstanding: the worker is still stopping long after it, and the file lands', async () => {
+    const reports: FinishingReport[] = [];
+    const { worker, configDir, jobId, state } = await holdingOne(reports, true, 600);
+    const stopping = worker.stop(NO_TIME_LIMIT);
+    const early = await Promise.race([stopping.then(() => 'stopped' as const), delay(3000).then(() => 'waiting' as const)]);
+    expect(early).toBe('waiting');
+    expect(readJob(configDir, jobId).status).toBe('running');
+
+    state.release();
+    await stopping;
+    workers = workers.filter((w) => w !== worker);
+    expect(fileStatuses(configDir, jobId)).toEqual(['imported']);
+    expect(hasDirtyShutdown(configDir)).toBe(false);
   }, 30_000);
 
   it('Quit now (the route with { "now": true }) ends the wait: the job is interrupted, the half copy is marked for the sweep, and the worker closes', async () => {
