@@ -97,11 +97,26 @@ async function runAfterExport(st: JobState): Promise<void> {
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /**
- * R6: a user cancel ends `cancelled`; any other cancel reason fails the job with that reason.
+ * Whether the orderly stop found nothing left to do (D154): every file the job listed has its final result and the last ones landed while the stop waited for them.
+ * ALL of this must hold, and in any doubt the job ends `failed` / "interrupted" as it always did: the reason is the orderly stop's and it never became hard (no Quit now, no
+ * person's cancel, no pulled card); the scan ran to its end; no file is cancelled (an unfinished file, a file of an exporter that did not run, one a stop during the download, the
+ * dates or the transforms left, all read cancelled); no step the job still owed was left out (an exporter that did not run, an exporter's end-of-job hook); the job had no fatal
+ * error; and this job imported at least one file, so a stop never turns a job that did nothing into a success.
+ */
+function endedWholeUnderStop(st: JobState, counts: Counts): boolean {
+  return st.token.orderlyStop && st.fatal === undefined && st.scanFinished && !st.stopSkipped && counts.cancelled === 0 && counts.imported > 0;
+}
+
+/** The one line of the job's log for a job that ended that way: what the stop still left out. */
+const STOP_LEFT_OUT_LINE = 'The stop came while the last files landed, and every file is imported; the stop left out the second read for the checksum a later import compares by, and the thumbnails';
+
+/**
+ * R6: a user cancel ends `cancelled`; any other cancel reason fails the job with that reason, except an orderly stop that found
+ * nothing left to do (`endedWholeUnderStop`): that job ends as what its files say.
  * Otherwise the message names the transform failures and the suspicious dates, if any.
  */
-function outcomeOf(st: JobState, counts: Counts): Outcome {
-  const cancel = st.token.cancelled ? cancelOutcome(st.token.reason) : undefined;
+function outcomeOf(st: JobState, counts: Counts, whole: boolean): Outcome {
+  const cancel = st.token.cancelled && !whole ? cancelOutcome(st.token.reason) : undefined;
   const fatal = st.fatal ?? (cancel?.status === 'failed' ? cancel.message : undefined);
   const status = finalStatus(counts, fatal, cancel?.status === 'cancelled', st.transformFailures);
   if (fatal !== undefined) return { status, message: fatal };
@@ -238,7 +253,9 @@ export async function finishPhase(st: JobState): Promise<JobStatus> {
   const { rows, counts } = settledCounts(st);
   if (leavesNoJob(st, rows)) return 'success';
   await recordChecksums(st);
-  const outcome = outcomeOf(st, counts);
+  const whole = endedWholeUnderStop(st, counts);
+  const outcome = outcomeOf(st, counts, whole);
+  if (whole) st.log('info', STOP_LEFT_OUT_LINE);
   // R120: every file has settled, so the outcome is fixed before the after-export step; a cancel
   // or a pulled card while it runs stops it and leaves the job as its files determined.
   await runAfterExport(st);

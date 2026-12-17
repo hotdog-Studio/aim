@@ -7,6 +7,7 @@ import { promised } from '@aim/core/util';
 import type { Bus, LogLevel } from './bus.ts';
 import { jobLogger } from './context.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
+import { INTERRUPTED } from './lifecycle.ts';
 import { holdClaimsUntilJobEnds, releaseJobClaims } from './exporters/claims.ts';
 
 export interface QueuedJob {
@@ -17,6 +18,8 @@ export interface QueuedJob {
   retryOf?: number;
   /** Set by the importer when the job found nothing and was removed at its finish: its row, rows and log are gone (`removeJob`). */
   removed?: boolean;
+  /** Set when the job ended under an orderly stop (`CancelToken.orderlyStop`): the source's after-import step does not run for it, whatever its status, and the next start's job takes the files. */
+  stopped?: boolean;
   /** With `removed`: the scan listed no file at all, so the card's row says there are no photos or videos, not that nothing is new. */
   noFiles?: boolean;
 }
@@ -103,6 +106,11 @@ export class CancelToken {
 
   get reason(): string | undefined {
     return this.cancelReason;
+  }
+
+  /** True when the job was stopped by the orderly stop of the worker (reason `interrupted`) and the stop never became hard (no Quit now, no person's cancel, no pulled card). */
+  get orderlyStop(): boolean {
+    return this.isCancelled && this.cancelReason === INTERRUPTED && !this.hardCancelled;
   }
 
   /** A hard cancel. The first reason wins; a cancel after an interruption keeps its reason and makes it hard. */
@@ -394,6 +402,7 @@ export class JobQueue {
     let status: JobStatus;
     try {
       status = await this.runJob(job, token);
+      job.stopped = token.orderlyStop;
       await this.finish(job, status);
     } finally {
       releaseJobClaims(token.signal);

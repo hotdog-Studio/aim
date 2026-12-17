@@ -942,7 +942,7 @@ export class DeviceManager {
   }
 
   /** `retryOf`: the job a retry job retries, as the queue holds it (R350); absent for any other job. */
-  async jobFinished(volumeId: string, status: JobStatus, message?: string, opts: { retryOf?: number; removed?: boolean } = {}): Promise<void> {
+  async jobFinished(volumeId: string, status: JobStatus, message?: string, opts: { retryOf?: number; removed?: boolean; stopped?: boolean } = {}): Promise<void> {
     const device = this.get(volumeId); // the runner reports 'Device removed' after the entry is gone
     if (!device) return;
     let state: DeviceState;
@@ -957,7 +957,7 @@ export class DeviceManager {
       return;
     }
     if (device.entry.flow === 'drop') {
-      await this.drops.finish(device, { state, status, message, retried: opts.retryOf, jobId: device.jobId, removed: opts.removed });
+      await this.drops.finish(device, { state, status, message, retried: opts.retryOf, jobId: device.jobId, removed: opts.removed, stopped: opts.stopped });
       return;
     }
     device.jobId = undefined;

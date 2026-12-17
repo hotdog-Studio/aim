@@ -91,6 +91,8 @@ export interface DropJobEnd {
   jobId?: number;
   /** The job found nothing and was removed at its finish: it has no log, so what the step says goes to the worker's log. */
   removed?: boolean;
+  /** The job ended under an orderly stop: the after-import step does not run for it and no fingerprint says the folder was imported, so the next start's job takes the files (D154). */
+  stopped?: boolean;
 }
 
 /** What the drop folders use of the add-time gate (`AdmissionGate`). */
@@ -401,14 +403,15 @@ export class DropFolders {
     const memory = this.memoryOf(device);
     let revision = this.jobRevisionOf(device, retried, status);
     if (retried === undefined) memory.actedRevision = memory.jobRevision ?? device.info.revision;
-    const moved = await this.afterImport(device, end, revision);
+    const moved = end.stopped === true ? undefined : await this.afterImport(device, end, revision);
     if (moved?.cardRemoved === true) revision = undefined;
     else if (revision !== undefined && moved?.revision !== undefined) {
       // The source vouches that nothing arrived during the job or the step (R703, R721): the folder as it is now is what the job imported.
       revision = moved.revision;
       this.followStep(device, revision);
     }
-    if (status === 'success' || status === 'partial') this.storeFingerprint(device.info.id, revision, 'imported');
+    // A job that ended under a stop did not run the step: the folder is not stored as imported, so the next start's job takes the files the step would have moved or deleted.
+    if ((status === 'success' || status === 'partial') && end.stopped !== true) this.storeFingerprint(device.info.id, revision, 'imported');
     else if (status === 'cancelled' && retried === undefined) this.storeFingerprint(device.info.id, memory.actedRevision, 'cancelled');
     memory.jobRevision = undefined;
     memory.annotated = undefined;

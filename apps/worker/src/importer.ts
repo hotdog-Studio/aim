@@ -440,6 +440,8 @@ async function scanPhase(st: JobState, card: MountedCard): Promise<void> {
   // A retry inventories only the files it re-runs.
   const pending = card.retry === undefined ? await scanCard(st, card) : await retryInventory(st, card, card.retry);
   st.pending = pending;
+  // A cancel before this point may have cut the listing short: only one that is not there yet means the job knows all its files.
+  st.scanFinished = !st.token.cancelled;
   // The sidecars the exporters will copy count too: their room is checked against this total (R517).
   const extra = sidecarCounter(st, card);
   const bytes = pending.reduce((sum, p) => sum + p.scanned.size + extra(p), 0);
@@ -832,6 +834,8 @@ export function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken
     unlistedSkipped: 0,
     scanNoted: false,
     listedNothing: false,
+    scanFinished: false,
+    stopSkipped: false,
   };
   return st;
 }

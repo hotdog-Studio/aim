@@ -191,7 +191,7 @@ function messageOfFinished(db: Db, job: QueuedJob): string | undefined {
  */
 async function reportToDevice(db: Db, devices: DeviceManager, job: QueuedJob, status: JobStatus): Promise<void> {
   if (devices.get(job.volumeId)?.jobId !== job.id) return;
-  await devices.jobFinished(job.volumeId, status, messageOfFinished(db, job), { retryOf: job.retryOf, removed: job.removed });
+  await devices.jobFinished(job.volumeId, status, messageOfFinished(db, job), { retryOf: job.retryOf, removed: job.removed, stopped: job.stopped });
 }
 
 /**

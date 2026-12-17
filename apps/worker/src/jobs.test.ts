@@ -31,6 +31,8 @@ function setup(initialMax = 2) {
   let max = initialMax;
   const started: Deferred[] = [];
   const finished: Array<[number, JobStatus]> = [];
+  /** What `onFinished` saw of each job's `stopped`, in the order the jobs ended. */
+  const stoppedSeen: Array<[number, boolean | undefined]> = [];
   const notified: NotifyEvent[] = [];
   const queue = new JobQueue({
     db,
@@ -42,13 +44,14 @@ function setup(initialMax = 2) {
       }),
     onFinished: (job, status) => {
       finished.push([job.id, status]);
+      stoppedSeen.push([job.id, job.stopped]);
       return Promise.resolve();
     },
     notify: (ev) => notified.push(ev),
     now: () => NOW,
   });
   const row = (id: number) => db.select().from(jobs).where(eq(jobs.id, id)).get();
-  return { db, bus, events, queue, started, finished, notified, row, setMax: (n: number) => (max = n) };
+  return { db, bus, events, queue, started, finished, stoppedSeen, notified, row, setMax: (n: number) => (max = n) };
 }
 
 /** Lets scheduled picks and promise continuations run. */
@@ -122,6 +125,39 @@ describe('CancelToken: a soft interruption and a hard cancel', () => {
     expect(token.reason).toBe('interrupted');
     expect(token.hardCancelled).toBe(true);
     expect(token.hardSignal.aborted).toBe(true);
+  });
+});
+
+describe('CancelToken.orderlyStop and QueuedJob.stopped (D154)', () => {
+  it('is true only for the orderly stop that never became hard', () => {
+    const fresh = new CancelToken();
+    expect(fresh.orderlyStop).toBe(false);
+    const soft = new CancelToken();
+    soft.interrupt(INTERRUPTED);
+    expect(soft.orderlyStop).toBe(true);
+    soft.cancel(); // a person's cancel (or Quit now) after it
+    expect(soft.orderlyStop).toBe(false);
+    const person = new CancelToken();
+    person.cancel();
+    expect(person.orderlyStop).toBe(false);
+    const pulled = new CancelToken();
+    pulled.interrupt('Device removed');
+    expect(pulled.orderlyStop).toBe(false);
+    const hard = new CancelToken();
+    hard.cancel(INTERRUPTED);
+    expect(hard.orderlyStop).toBe(false);
+  });
+
+  it('the queue marks a job that ended under an orderly stop before it tells the device, and not one that ended any other way', async () => {
+    const t = setup(2);
+    const stopped = await t.queue.enqueue('v1', 'auto');
+    const plain = await t.queue.enqueue('v2', 'auto');
+    await settle();
+    await t.queue.cancel(stopped, INTERRUPTED, { soft: true });
+    t.started[0]?.resolve('success');
+    t.started[1]?.resolve('success');
+    await t.queue.drain();
+    expect(t.stoppedSeen).toEqual([[stopped, true], [plain, false]]);
   });
 });
 

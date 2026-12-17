@@ -176,7 +176,11 @@ export async function exportPhase(st: JobState, card: MountedCard): Promise<void
 async function runInOrder(st: JobState, card: MountedCard, prepared: Prepared[]): Promise<void> {
   let recheck = false;
   for (const next of prepared) {
-    if (st.token.cancelled) return;
+    if (st.token.cancelled) {
+      // An instance that owes files did not run: they stay unreported, and the job is not one the stop found with nothing left to do.
+      st.stopSkipped = true;
+      return;
+    }
     // In turn by design, so S9382 (await in a loop) is waived: one that ran may have filled a disk the next shares.
     await runInstance(st, card, next, recheck); // NOSONAR
     recheck ||= typeof next.ready !== 'string';
@@ -227,7 +231,11 @@ async function runInstance(st: JobState, card: MountedCard, { instance, ready }:
   // writes by now, so a card sidecar it reported is what its destination holds. Recorded for a cancelled job too: the bytes are there.
   for (const r of results) recordSidecars(st, instance, r);
   // Under a cancel, an abort the exporter raised is the cancel itself, and unreported files are cancelled.
-  if (st.token.cancelled) return;
+  if (st.token.cancelled) {
+    // The end-of-job hook is a step the job owed (a snapshot, a manifest): left out, the job is not one that ended whole.
+    if (ready.exporter.afterJob !== undefined) st.stopSkipped = true;
+    return;
+  }
   if (thrown !== undefined) st.log('error', `Exporter "${instance.name}" (${instance.id}) stopped: ${thrown}`);
   const unreported = items.filter((i) => !reported.has(i.file));
   recordFailures(st, card, instance, unreported, thrown ?? 'No result from exporter');

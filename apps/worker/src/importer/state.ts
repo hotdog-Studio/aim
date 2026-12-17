@@ -192,6 +192,10 @@ export interface JobState {
   scanNoted: boolean;
   /** The scan listed no file at all (`scanCard`): the card says so when the check leaves no job. */
   listedNothing: boolean;
+  /** The scan (or a retry's inventory) ran to its end with no cancel: every file of the job is listed. A stop during it leaves this false. */
+  scanFinished: boolean;
+  /** A step the job still owed was left out because of the stop: an exporter that had not run, or the end-of-job hook of one that had. */
+  stopSkipped: boolean;
 }
 
 export function updateJob(st: JobState, values: Partial<JobRow>): void {

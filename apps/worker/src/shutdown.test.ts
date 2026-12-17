@@ -391,6 +391,7 @@ describe('an orderly stop finishes the file in flight, however long it takes (D1
     const { worker, configDir, jobId, state } = await holdingOne(reports);
     const size = (await stat(path.join(configDir, 'fake', 'card', DCIM, 'DSC01.JPG'))).size;
 
+    const dispatch = vi.spyOn(worker.notify, 'dispatch');
     const stopping = worker.stop(NO_TIME_LIMIT);
     const early = await Promise.race([stopping.then(() => 'stopped' as const), delay(1300).then(() => 'waiting' as const)]);
     expect(early).toBe('waiting');
@@ -403,8 +404,13 @@ describe('an orderly stop finishes the file in flight, however long it takes (D1
     await stopping;
     workers = workers.filter((w) => w !== worker);
 
-    expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted', files_done: 1 });
+    // The last file landed while the stop waited for it, and nothing is left to do: the job reads as what its files say, and tells what the stop left out.
+    expect(readJob(configDir, jobId)).toMatchObject({ status: 'success', message: null, files_done: 1 });
     expect(fileStatuses(configDir, jobId)).toEqual(['imported']);
+    const sentEvents = dispatch.mock.calls.map(([ev]) => [ev.name, ev.job?.id]);
+    expect(sentEvents).toContainEqual(['job.finished', jobId]);
+    expect(sentEvents.filter(([name]) => name === 'job.problem')).toEqual([]);
+    expect(readDb(configDir, (db) => db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((l) => l.line ?? ''))).toContainEqual(expect.stringContaining('the stop left out'));
     // Nothing was cut off: no copy to sweep.
     expect(hasDirtyShutdown(configDir)).toBe(false);
     const sent = reports.length;
@@ -553,7 +559,8 @@ describe('an orderly stop is soft, a cancel and Quit now are hard (D154)', () =>
     await stopping;
     workers = workers.filter((w) => w !== worker);
 
-    expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted', files_done: 2 });
+    // Both landed, nothing is left: the job reads as what its files say.
+    expect(readJob(configDir, jobId)).toMatchObject({ status: 'success', message: null, files_done: 2 });
     expect(fileStatuses(configDir, jobId)).toEqual(['imported', 'imported']);
     // In the dedupe index, so the next import of the card does not send either again.
     expect(readDb(configDir, (db) => db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-card')).all())).toHaveLength(2);
@@ -943,6 +950,123 @@ describe('a drop folder across a restart (review focus 2)', () => {
   });
 });
 
+describe('a drop folder\'s originals under an orderly stop: the after-import step stays off, and the next start\'s job takes the files (D154)', () => {
+  let skew = 0;
+
+  async function startDrop(configDir: string, dropDir: string): Promise<WorkerHandle> {
+    const worker = await createWorker({
+      configDir,
+      port: 0,
+      log: () => {},
+      env: { TZ: 'UTC', AIM_DROP_DIR: dropDir },
+      sources: [],
+      dropNow: () => Date.now() + skew,
+    });
+    workers.push(worker);
+    return worker;
+  }
+
+  async function walk(worker: WorkerHandle): Promise<void> {
+    await worker.drop!.walkNow();
+    await worker.drop!.walkNow();
+    await worker.devices.pollNow();
+  }
+
+  function configure(worker: WorkerHandle, configDir: string, type: string): void {
+    const doc = {
+      version: 1,
+      general: { drop_settle_s: 5 },
+      exporters: [{ id: 'nas', type, name: 'NAS', enabled: true, order: 0, config: { root: path.join(configDir, 'nas') } }],
+    };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+  }
+
+  const deleteRule = JSON.stringify({ after_import: 'delete' });
+
+  it('jobFinished with stopped runs no step and stores no state of the folder; the same call without it runs the step', { timeout: 20_000 }, async () => {
+    const configDir = await tempDir();
+    const dropDir = await tempDir();
+    await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'phone'));
+    const worker = await startDrop(configDir, dropDir);
+    configure(worker, configDir, 'folder');
+    await walk(worker);
+    worker.db.update(volumes).set({ rules: deleteRule }).where(eq(volumes.id, 'drop-phone')).run();
+    const asked = vi.spyOn(worker.settings, 'droppedDestinations').mockReturnValue([]);
+    const device = worker.devices.get('drop-phone')!;
+
+    const stateOf = () => worker.db.select().from(volumes).where(eq(volumes.id, 'drop-phone')).get()?.source_state;
+    const before = stateOf();
+    device.jobId = 9001;
+    await worker.devices.jobFinished('drop-phone', 'success', undefined, { stopped: true });
+    expect(asked).not.toHaveBeenCalled();
+    expect(stateOf()).toBe(before);
+
+    device.jobId = 9002;
+    await worker.devices.jobFinished('drop-phone', 'success', undefined, {});
+    expect(asked).toHaveBeenCalled();
+  });
+
+  /** An exporter that sends the one file of the card, names it and moves PARTIAL_BYTES of it, and ends it only on `release()`. */
+  function holding(state: { stuck: boolean; release: () => void }): ExporterType {
+    return {
+      pluginKind: 'exporter',
+      typeId: 'held-drop',
+      displayName: 'Held',
+      config: z.object({}).passthrough(),
+      create: () => ({
+        validate: async () => [],
+        export: async function* (files, ctx) {
+          for (const file of files) {
+            ctx.progress(PARTIAL_BYTES, file.relpath);
+            state.stuck = true;
+            await new Promise<void>((resolve) => {
+              state.release = resolve;
+            });
+            yield { file, status: 'done' as const };
+          }
+        },
+      }),
+    };
+  }
+
+  it('a stop while the last file lands ends the job success, deletes no original, and the next start runs a job for the folder', { timeout: 40_000 }, async () => {
+    const configDir = await tempDir();
+    const dropDir = await tempDir();
+    await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'phone'));
+    const clip = path.join(dropDir, 'phone', 'REC001.MP4');
+    const first = await startDrop(configDir, dropDir);
+    const state = { stuck: false, release: (): void => {} };
+    first.plugins.register(holding(state));
+    configure(first, configDir, 'held-drop');
+    await walk(first);
+    first.db.update(volumes).set({ rules: deleteRule }).where(eq(volumes.id, 'drop-phone')).run();
+    skew += 5000;
+    await first.drop!.walkNow();
+    await first.devices.pollNow();
+    await until(first, () => state.stuck);
+
+    const stopping = first.stop(NO_TIME_LIMIT);
+    await delay(300);
+    state.release();
+    await stopping;
+    workers = workers.filter((w) => w !== first);
+
+    const ended = readDb(configDir, (db) => db.select().from(jobs).orderBy(jobs.id).all());
+    expect(ended).toMatchObject([{ volume_id: 'drop-phone', status: 'success', files_done: 1 }]);
+    // The delete rule is on, the job succeeded, and the original is still where it was.
+    expect(existsSync(clip)).toBe(true);
+
+    const second = await startDrop(configDir, dropDir);
+    configure(second, configDir, 'folder');
+    await walk(second);
+    skew += 5000;
+    await walk(second);
+    await second.queue.drain();
+    expect(second.db.select().from(jobs).orderBy(jobs.id).all()).toHaveLength(2);
+  });
+});
+
 describe('stop() and the event stream', () => {
   it('closes /events before it resolves', async () => {
     const worker = await startWorker();
@@ -967,4 +1091,143 @@ describe('stop() and the event stream', () => {
     await expect(worker.queue.enqueue('fake-x', 'manual')).rejects.toThrow('Worker is stopping');
     await worker.stop();
   });
+});
+
+describe('what an orderly stop makes of a job that has nothing left to do, and of one that has (D154)', () => {
+  /** A worker over a card of two photos, a folder exporter, and a stop (soft, as the shutdown makes it) the moment the job enters `phase`. */
+  async function stoppedAt(phase: string) {
+    const configDir = await tempDir();
+    const fakeDir = path.join(configDir, 'fake');
+    await mkdir(path.join(fakeDir, 'card', DCIM), { recursive: true });
+    for (const sec of ['01', '02']) {
+      await writeTinyJpeg(path.join(fakeDir, 'card', DCIM, `DSC${sec}.JPG`), { DateTimeOriginal: `2026:10:23 14:30:${sec}` });
+    }
+    const worker = await startRaw(configDir, { AIM_FAKE_DEVICES: fakeDir });
+    await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
+    const doc = {
+      version: 1,
+      general: { auto_import: false },
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(configDir, 'nas') } }],
+    };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+    const update = worker.queue.updateView.bind(worker.queue);
+    let stopped = false;
+    vi.spyOn(worker.queue, 'updateView').mockImplementation((id, patch) => {
+      if (patch.phase === phase && !stopped) {
+        stopped = true;
+        void worker.queue.cancel(id, INTERRUPTED, { soft: true });
+      }
+      return update(id, patch);
+    });
+    const dispatch = vi.spyOn(worker.notify, 'dispatch');
+    const jobId = await worker.queue.enqueue('fake-card', 'manual');
+    await worker.queue.drain();
+    expect(stopped).toBe(true);
+    const names = dispatch.mock.calls.map(([ev]) => ev.name);
+    return { configDir, jobId, names, worker };
+  }
+
+  it.each(['scanning', 'reading_dates', 'copying'])('a stop as the %s phase begins is neither a success nor an empty job: the job is kept, failed, "interrupted", with no file imported', async (phase) => {
+    const { configDir, jobId, names } = await stoppedAt(phase);
+    expect(readDb(configDir, (db) => db.select().from(jobs).where(eq(jobs.id, jobId)).get())).toMatchObject({ status: 'failed', message: 'interrupted', files_done: 0 });
+    expect(fileStatuses(configDir, jobId)).not.toContain('imported');
+    expect(names).not.toContain('job.finished');
+    expect(names).toContain('job.problem');
+  }, 30_000);
+
+  it('a stop as the finish begins, every file landed: the job reads as what its files say, success, and sends job.finished', async () => {
+    const { configDir, jobId, names } = await stoppedAt('finishing');
+    expect(readJob(configDir, jobId)).toMatchObject({ status: 'success', message: null, files_done: 2 });
+    expect(names).toContain('job.finished');
+    expect(names).not.toContain('job.problem');
+  }, 30_000);
+
+  /** An exporter that lands every file, then the stop comes (as it would during the last file), before its end-of-job hook. */
+  let current: WorkerHandle | undefined;
+  function landsThenStopped(typeId: string, stops: boolean, afterJob?: () => Promise<void>): ExporterType {
+    return {
+      pluginKind: 'exporter',
+      typeId,
+      displayName: typeId,
+      config: z.object({}).passthrough(),
+      create: () => ({
+        validate: async () => [],
+        export: async function* (files, ctx) {
+          for (const file of files) yield { file, status: 'done' as const };
+          // The stop comes now: every file landed.
+          if (stops) void current!.queue.cancel(ctx.jobId, INTERRUPTED, { soft: true });
+        },
+        ...(afterJob === undefined ? {} : { afterJob }),
+      }),
+    };
+  }
+
+  async function withExporters(types: ExporterType[]) {
+    const configDir = await tempDir();
+    const fakeDir = path.join(configDir, 'fake');
+    await mkdir(path.join(fakeDir, 'card', DCIM), { recursive: true });
+    await writeTinyJpeg(path.join(fakeDir, 'card', DCIM, 'DSC01.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+    const worker = await startRaw(configDir, { AIM_FAKE_DEVICES: fakeDir });
+    for (const type of types) worker.plugins.register(type);
+    await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
+    const doc = {
+      version: 1,
+      general: { auto_import: false },
+      exporters: types.map((type, order) => ({ id: type.typeId, type: type.typeId, name: type.typeId, order, enabled: true, config: {} })),
+    };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+    current = worker;
+    const jobId = await worker.queue.enqueue('fake-card', 'manual');
+    await worker.queue.drain();
+    return { configDir, jobId };
+  }
+
+  it('a step the job still owed, left out by the stop (an exporter\'s end-of-job hook), keeps it failed "interrupted" though its file landed', async () => {
+    let afterJobRan = false;
+    const type = landsThenStopped('hooked', true, async () => {
+      afterJobRan = true;
+    });
+    const { configDir, jobId } = await withExporters([type]);
+    expect(afterJobRan).toBe(false);
+    expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted' });
+  }, 30_000);
+
+  it('an exporter that did not run because of the stop leaves the job failed "interrupted"', async () => {
+    const { configDir, jobId } = await withExporters([landsThenStopped('first', true), landsThenStopped('second', false)]);
+    expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted' });
+  }, 30_000);
+
+  it('a person\'s cancel that follows the stop makes it hard: the job is not a success even when its files all landed', async () => {
+    const { configDir, jobId } = await stoppedAtHard();
+    expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted' });
+  }, 30_000);
+
+  async function stoppedAtHard() {
+    const configDir = await tempDir();
+    const fakeDir = path.join(configDir, 'fake');
+    await mkdir(path.join(fakeDir, 'card', DCIM), { recursive: true });
+    await writeTinyJpeg(path.join(fakeDir, 'card', DCIM, 'DSC01.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+    const worker = await startRaw(configDir, { AIM_FAKE_DEVICES: fakeDir });
+    await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
+    const doc = {
+      version: 1,
+      general: { auto_import: false },
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(configDir, 'nas') } }],
+    };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+    const update = worker.queue.updateView.bind(worker.queue);
+    vi.spyOn(worker.queue, 'updateView').mockImplementation((id, patch) => {
+      if (patch.phase === 'finishing') {
+        void worker.queue.cancel(id, INTERRUPTED, { soft: true });
+        void worker.queue.cancel(id);
+      }
+      return update(id, patch);
+    });
+    const jobId = await worker.queue.enqueue('fake-card', 'manual');
+    await worker.queue.drain();
+    return { configDir, jobId };
+  }
 });
