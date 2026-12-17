@@ -332,6 +332,19 @@ describe('JobProgress.filesInFlight: the files being finished, each with its own
     expect(progress.filesInFlight()).toEqual([]);
   });
 
+  it('two files that share a name (a derived file and its original) are both in flight, and one reported leaves the other still named', () => {
+    const progress = flying();
+    progress.instances([{ id: 'nas', name: 'NAS' }], 2);
+    progress.bytes('nas', 0, 'DCIM/A.JPG');
+    progress.bytes('nas', 0, 'DCIM/A.JPG');
+    progress.bytes('nas', 100, 'DCIM/A.JPG');
+    expect(progress.filesInFlight().map((f) => f.file)).toEqual(['DCIM/A.JPG', 'DCIM/A.JPG']);
+    progress.reported('nas', 400, true, 'DCIM/A.JPG');
+    expect(progress.filesInFlight().map((f) => f.file)).toEqual(['DCIM/A.JPG']);
+    progress.reported('nas', 400, true, 'DCIM/A.JPG');
+    expect(progress.filesInFlight()).toEqual([]);
+  });
+
   it('a transform or a download works on one file at a time: the next file replaces the last, which was never reported', () => {
     const progress = flying();
     progress.beginTransforms(1000);

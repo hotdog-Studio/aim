@@ -56,9 +56,10 @@ export class JobProgress {
 
   /**
    * The files being fetched, transformed or sent and the bytes moved of each (`filesInFlight`), by the name progress reports them with. A download or a transform
-   * works on one file at a time, so its next file replaces the last; an exporter may send several at once, and each stays until it is reported (`reported`).
+   * works on one file at a time, so its next file replaces the last; an exporter may send several at once, and each stays until it is reported (`reported`). Files that
+   * share a name (a derived file and its original) are counted apart: an exporter says a file begins by reporting no byte of it (`bytes(id, 0, name)`), and each file reported takes one away.
    */
-  private readonly flight = new Map<string, number>();
+  private readonly flight = new Map<string, { moved: number; count: number }>();
   /** The file the last bytes were reported for: where a report that names none counts. */
   private lastFlight: string | undefined;
   private readonly sizeOf: (relpath: string) => number | undefined;
@@ -75,10 +76,10 @@ export class JobProgress {
    * stop reads while it waits for the files to land (D154); empty before any file has been reported, and again once its file is reported or its phase ends.
    */
   filesInFlight(): Array<{ file: string; bytesDone: number; bytesTotal: number | null }> {
-    return [...this.flight].map(([file, moved]) => {
+    return [...this.flight].flatMap(([file, { moved, count }]) => {
       const size = this.sizeOf(file);
       const bytesTotal = size === undefined ? null : size;
-      return { file, bytesDone: bytesTotal === null ? moved : Math.min(bytesTotal, moved), bytesTotal };
+      return Array.from({ length: count }, () => ({ file, bytesDone: bytesTotal === null ? moved : Math.min(bytesTotal, moved), bytesTotal }));
     });
   }
 
@@ -87,6 +88,11 @@ export class JobProgress {
     if (file === undefined) {
       this.flight.clear();
       this.lastFlight = undefined;
+      return;
+    }
+    const held = this.flight.get(file);
+    if (held !== undefined && held.count > 1) {
+      held.count -= 1;
       return;
     }
     this.flight.delete(file);
@@ -99,7 +105,13 @@ export class JobProgress {
     if (name === undefined) return;
     if (!together && name !== this.lastFlight) this.flight.clear();
     this.lastFlight = name;
-    this.flight.set(name, (this.flight.get(name) ?? 0) + bytes);
+    const held = this.flight.get(name);
+    if (held === undefined) this.flight.set(name, { moved: bytes, count: 1 });
+    else {
+      held.moved += bytes;
+      // A report of no byte, by name, is a file beginning: a second one of the same name is another file.
+      if (together && bytes === 0 && current !== undefined) held.count += 1;
+    }
   }
 
   phase(phase: JobPhase): void {
