@@ -585,6 +585,9 @@ class FolderExport {
 
   /** Never throws: any per-file error becomes a `failed` result; a source read error says so. */
   async exportFile(file: MediaFile): Promise<FileResult> {
+    // No byte moved yet: the file is named from the start of its export to its recorded result, through the checks of the destination and of the source,
+    // the folder and the claim, so a stop that waits for it can say which file it is finishing (D154).
+    this.ctx.progress(0, file.relpath);
     try {
       return await this.place(file);
     } catch (err) {
@@ -990,7 +993,10 @@ class FolderExport {
         {
           sha1: this.ctx.wantSha1,
           mtime: file.mtime,
-          onBytes: how.report && attempt === 1 ? (n) => this.ctx.progress(n, file.relpath) : undefined,
+          onBytes: how.report && attempt === 1 ? (n) => {
+            // A report of no byte would be read as another file of this name beginning.
+            if (n > 0) this.ctx.progress(n, file.relpath);
+          } : undefined,
           verify,
           place: how.place,
         },

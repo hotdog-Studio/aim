@@ -376,6 +376,9 @@ export class RcloneExport {
 
   /** Never throws: a layout or rc error becomes a `failed` result. */
   private async exportFile(file: MediaFile): Promise<FileResult> {
+    // No byte moved yet: the file is named from the start of its export to its recorded result (the look at the destination, the copy, the sidecars that follow
+    // it), so a stop that waits for it can say which one it is waiting for (D154). A file that never starts has its result reported all the same.
+    this.ctx.progress(0, file.relpath);
     if (this.isStopped()) return cancelled(file);
     let remote: string;
     try {
@@ -625,8 +628,6 @@ export class RcloneExport {
     });
     const job: InFlight = { file, reported: 0 };
     this.jobs.set(id, job);
-    // No byte moved yet: it names the file being copied, so a stop that waits for it can say which one it is waiting for (D154).
-    this.ctx.progress(0, file.relpath);
     const status = await this.waitJob(id, 0).finally(() => this.jobs.delete(id));
     // A job this export stopped ends with rclone's own words ("context canceled"): it is the cancel's end of the file, marked as such, not a failure of its own.
     if (!status.success) return status.error === CANCELLED || this.stops.has(id) ? cancelled(file) : failure(file, status.error || COPY_FAILED);

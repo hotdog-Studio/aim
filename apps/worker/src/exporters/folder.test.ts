@@ -244,6 +244,20 @@ describe('export', () => {
       expect(result).toMatchObject({ status: 'done', location: dated('DSC04512_1.ARW') });
     });
 
+    it('names the file from the moment its export begins, so the checks of the destination and of the source (two hashes of a big file) are a file being finished (D154)', async () => {
+      const ctx = context();
+      const named: Array<Array<[number, string | undefined]>> = [];
+      const real = vi.mocked(hashFile).getMockImplementation()!;
+      vi.mocked(hashFile).mockImplementation(async (file, ...rest) => {
+        named.push(ctx.progressCalls.slice());
+        return real(file, ...rest);
+      });
+      await runExport({}, [await cardFile(ARW, 'FIRST')], ctx);
+      // Every read of a hash came after the file was named (no byte moved yet).
+      expect(named.length).toBeGreaterThanOrEqual(2);
+      expect(named.every((calls) => calls[0]?.[0] === 0 && calls[0]?.[1] === ARW)).toBe(true);
+    });
+
     it('fails, leaving the existing file alone, under collision skip (R39)', async () => {
       const file = await cardFile(ARW, 'second, longer');
       const src = file.path;

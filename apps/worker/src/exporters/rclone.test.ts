@@ -671,6 +671,21 @@ describe('export through a stand-in rcd', () => {
       expect(fake.objects.size).toBe(1);
     });
 
+    it('names a file from the start of its export, before the destination is looked at: the stat of a slow remote is a file being finished (D154)', async () => {
+      const file = media('DCIM/SLOW.MP4', 100);
+      const fake = installed().serve(file);
+      const ctx = context();
+      const named: Array<Array<[number, string | undefined]>> = [];
+      const statNow = fake.stat.getMockImplementation()!;
+      fake.stat.mockImplementation(async (fs, remote) => {
+        named.push(ctx.progressCalls.slice());
+        return statNow(fs, remote);
+      });
+      await collect(exporterFor().export([file], ctx));
+      expect(named.length).toBeGreaterThanOrEqual(1);
+      expect(named.every((calls) => calls[0]?.[0] === 0 && calls[0]?.[1] === 'DCIM/SLOW.MP4')).toBe(true);
+    });
+
     it("a person's cancel stops the copy in flight at once, and nothing is reported", async () => {
       const { fake, ctx, done } = await copying();
       ctx.cancel();

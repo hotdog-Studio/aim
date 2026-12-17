@@ -391,9 +391,11 @@ export class ImmichExport {
   private readonly abort = new AbortController();
   private readonly limit: LimitFunction;
   private readonly started: Array<Promise<unknown>> = [];
+  /** A file that joined an album: named again while the albums are filled, so a stop that waits for it knows it is still being finished. */
+  private albumFile: string | undefined;
   /** Album name → ids of the assets that belong in it, duplicates included. */
   private readonly albums = new Map<string, Set<string>>();
-  /** Without the abort signal: the albums are filled after a cancel too. */
+  /** Without the abort signal of finish(): the albums are filled after an orderly stop and after the uploads were aborted; only a hard cancel ends them (its signal is in here). */
   private readonly albumOpts: RequestOpts;
   private readonly opts: RequestOpts;
   private readonly cfg: ImmichConfig;
@@ -405,7 +407,8 @@ export class ImmichExport {
     this.cfg = cfg;
     this.ctx = ctx;
     this.limit = pLimit(cfg.concurrency);
-    this.albumOpts = requestOpts(cfg);
+    // The album calls end at once on a hard cancel, and run on at a soft stop and after the uploads were aborted by finish(): what landed joins its album.
+    this.albumOpts = { ...requestOpts(cfg), ...(ctx.hardSignal === undefined ? {} : { signal: ctx.hardSignal }) };
     this.opts = { ...this.albumOpts, signal: this.abort.signal };
   }
 
@@ -503,13 +506,15 @@ export class ImmichExport {
     if (file.sha1 !== undefined) return { file, sha1: file.sha1 };
     if (this.stopped()) return cancelled(file);
     try {
-      const hashes = await hashFile(file.path, { sha1: true, signal: this.abort.signal });
+      // Nothing is sent yet, so a hash ends with any stop, soft or hard (the job's signal): the file stays to be imported next time.
+      const hashes = await hashFile(file.path, { sha1: true, signal: AbortSignal.any([this.abort.signal, ...(this.ctx.signal === undefined ? [] : [this.ctx.signal])]) });
       const sha1 = hashes.sha1!;
       file.sha1 = sha1;
       // The same read gives the xxh128 the dedupe index keeps (Decision 5), so the finish need not read the file again.
       file.checksum ??= hashes.xxh128;
       return { file, sha1 };
     } catch (err) {
+      if (this.stopped() && isAbortError(err)) return cancelled(file);
       return failure(file, READ_ERROR_PREFIX + messageOf(err));
     }
   }
@@ -612,6 +617,7 @@ export class ImmichExport {
   private joinAlbum(file: MediaFile, assetId: string): void {
     const name = albumOf(this.cfg.album_template, file, this.ctx);
     if (name === '') return;
+    this.albumFile = file.relpath;
     const ids = this.albums.get(name) ?? new Set<string>();
     ids.add(assetId);
     this.albums.set(name, ids);
@@ -622,15 +628,33 @@ export class ImmichExport {
    * Failures are logged and never fail a file.
    */
   private async fillAlbums(): Promise<void> {
-    if (this.albums.size === 0) return;
+    if (this.albums.size === 0 || hardCancelled(this.ctx)) return;
+    // The files are out of flight as their results were reported, but they are not finished until they are in their album: a stop waits for this, naming one
+    // of them for as long as it takes (D154). A hard stop ends it at once.
+    if (this.albumFile !== undefined) this.ctx.progress(0, this.albumFile);
     // A URL holds no space, so the key reads one way.
     const key = `${this.albumOpts.baseUrl} ${this.cfg.api_key}`;
-    const ids = await inAlbumQueue(key, () => this.albumIds());
+    const ids = await this.untilHard(inAlbumQueue(key, () => this.albumIds()));
     if (ids === undefined) return;
     for (const [name, assets] of this.albums) {
       const id = ids.get(name);
+      if (hardCancelled(this.ctx)) return;
       if (id !== undefined) await this.addToAlbum(name, id, [...assets]); // NOSONAR S9382: the adds go one at a time, as the log lines are read in order
     }
+  }
+
+  /** `work`'s answer, or undefined once the cancel is hard first (the work is left to end on its own: its calls carry the hard signal). */
+  private untilHard<T>(work: Promise<T>): Promise<T | undefined> {
+    const hard = this.ctx.hardSignal;
+    if (hard === undefined) return work;
+    if (hard.aborted) {
+      work.catch(noop);
+      return Promise.resolve(undefined);
+    }
+    return new Promise<T | undefined>((resolve, reject) => {
+      hard.addEventListener('abort', () => resolve(undefined), { once: true });
+      work.then(resolve, reject);
+    });
   }
 
   /** Album name → id for every album this call needs that exists or could be created; undefined when the albums cannot be listed. */

@@ -16,6 +16,7 @@ import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { immichHandlers, immichState } from '../../test/msw/immich.ts';
 import type { ImmichState } from '../../test/msw/immich.ts';
+import { JobProgress } from '../importer/progress.ts';
 import { hashFile } from '../hash.ts';
 import { builtinRegistry } from '../plugins/load.ts';
 import {
@@ -36,6 +37,12 @@ const KEY = 'test-key';
 const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
 const MTIME = Date.UTC(2026, 9, 24, 8, 15, 0);
 
+// A pass-through spy, so a test can hold a hash in flight.
+vi.mock('../hash.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../hash.ts')>();
+  return { ...actual, hashFile: vi.fn(actual.hashFile) };
+});
+
 const server = setupServer();
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterAll(() => server.close());
@@ -53,6 +60,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.mocked(hashFile).mockReset();
   await Promise.all([rm(dir, { recursive: true, force: true }), ctx.cleanup()]);
   expect(state.violations).toEqual([]);
 });
@@ -739,6 +747,74 @@ describe('an orderly stop (soft) and a cancel (hard) with uploads in flight (D15
     await finished;
 
     expect(held.map((h) => h.signal.aborted)).toEqual([true, true]);
+    expect(state.uploads).toEqual([]);
+  });
+
+  it('names a landed file again while its album is filled, so the stop keeps waiting for it, and the album is filled (D154)', async () => {
+    const files = await withHashes(2);
+    const progress = new JobProgress(() => undefined, () => 0);
+    progress.instances([{ id: 'nas', name: 'NAS' }], 2);
+    const base = ctx.progress;
+    ctx.progress = (bytes, current) => {
+      base(bytes, current);
+      progress.bytes('nas', bytes, current);
+    };
+    const inFlightAtAlbumCalls: number[] = [];
+    server.use(
+      http.get('*/api/albums', () => {
+        inFlightAtAlbumCalls.push(progress.filesInFlight().length);
+        return HttpResponse.json([]);
+      }),
+    );
+    // As the importer does: a result reported takes its file out of flight.
+    const results: FileResult[] = [];
+    for await (const r of exporterWith({ album_template: '{date}' }).export(files, ctx)) {
+      results.push(r);
+      progress.reported('nas', r.file.size, r.status !== 'failed', r.file.relpath);
+    }
+
+    expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+    expect(inFlightAtAlbumCalls).toEqual([1]);
+    expect(state.albums.get('2026-10-23')!.assetIds).toHaveLength(2);
+  });
+
+  it('a hard cancel ends the album step at once: a call held on the server is let go and no album is made', async () => {
+    const files = await withHashes(1);
+    let listed!: () => void;
+    const asked = new Promise<void>((resolve) => {
+      listed = resolve;
+    });
+    server.use(
+      http.get('*/api/albums', async () => {
+        listed();
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        return HttpResponse.json([]);
+      }),
+    );
+    const finished = collect(files, { album_template: '{date}' });
+    await asked;
+    const cancelledAt = Date.now();
+    ctx.cancel();
+    await finished;
+
+    expect(Date.now() - cancelledAt).toBeLessThan(2000);
+    expect(state.albumCreates).toEqual([]);
+  });
+
+  it('a hash in flight when the stop comes ends with it: its file is neither read nor sent, and is left unreported to be imported next time (D154)', async () => {
+    const files = await cardFiles(2);
+    const started = Promise.withResolvers<void>();
+    vi.mocked(hashFile).mockImplementation((_file, opts) => {
+      started.resolve();
+      return new Promise((_, reject) => opts!.signal!.addEventListener('abort', () => reject(opts!.signal!.reason as Error), { once: true }));
+    });
+    const finished = collect(files, { concurrency: 2 });
+    await started.promise;
+
+    ctx.interrupt();
+    const results = await finished;
+
+    expect(results).toMatchObject([{ status: 'failed', error: 'Cancelled', aborted: true }, { status: 'failed', error: 'Cancelled', aborted: true }]);
     expect(state.uploads).toEqual([]);
   });
 
