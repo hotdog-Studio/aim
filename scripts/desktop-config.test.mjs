@@ -352,16 +352,25 @@ describe('the installer script', () => {
     assert.equal(code.match(/--bounded/g)?.length, 1, 'only the silent run is bounded');
   });
 
-  it('says, in the installer\'s details, that AIM may be finishing a file and that the installer goes on by itself', () => {
-    assert.match(code, /DetailPrint "If AIM is finishing a file, this installer waits for it and goes on by itself\."/);
+  // The packager hides the details list while an assisted installer runs (installSection.nsh: `SetDetailsPrint none`, and common.nsh: `ShowInstDetails nevershow`), so a DetailPrint shows nothing: only the one status text above
+  // the progress bar can, and it shows the last line printed in `textonly` mode. The mode is put back after the wait, on every path. None of this is compiled or run until Jenkins builds the installer.
+  it('says on the installer\'s status text, in one line, that AIM is being closed and that the installer waits for a file AIM is finishing and goes on by itself', () => {
+    assert.match(code, /aimAskToQuit:\s+ClearErrors\s+SetDetailsPrint textonly\s+DetailPrint "AIM is being closed\. If it is finishing a file, this installer waits for it and goes on by itself\."\s+\$\{if\} \$\{Silent\}/);
+    assert.equal(code.match(/DetailPrint /g)?.length, 1, 'one line, not two');
+  });
+
+  it('puts the details mode back right after the wait, before the failure box and on the way out too', () => {
+    assert.match(code, /\$\{endif\}\s+SetDetailsPrint lastused\s+\$\{if\} \$\{Errors\}/);
+    assert.equal(code.match(/SetDetailsPrint lastused/g)?.length, 1, 'once, on the one path every outcome passes through');
+    assert.equal(code.match(/SetDetailsPrint textonly/g)?.length, 1);
+    assert.ok(code.indexOf('SetDetailsPrint textonly') < code.indexOf('ExecWait') && code.indexOf('ExecWait') < code.indexOf('SetDetailsPrint lastused') && code.indexOf('SetDetailsPrint lastused') < code.indexOf('MessageBox MB_RETRYCANCEL'));
   });
 
   it('goes on at exit code 0 and, for any other code or a program that did not start, lets the person retry or cancel, with what to do in plain words', () => {
     assert.match(code, /\$\{if\} \$\{Errors\}\s+\$\{orIf\} \$R0 != 0/);
     assert.match(code, /MessageBox MB_RETRYCANCEL\|MB_ICONEXCLAMATION "AIM did not close\.[^"]*Quit[^"]*Retry[^"]*Cancel[^"]*" \/SD IDCANCEL IDRETRY aimAskToQuit/);
-    assert.match(code, /aimAskToQuit:\s+ClearErrors\s+\$\{if\} \$\{Silent\}/, 'a retry asks again');
+    assert.match(code, /aimAskToQuit:\s+ClearErrors\s+SetDetailsPrint textonly/, 'a retry asks again, and says so again');
     assert.match(code, /IDRETRY aimAskToQuit\s+SetErrorLevel 1\s+Quit/, 'cancel (and a silent run) stops the installer with a failure code');
-    assert.match(code, /\$\(appClosing\)/);
   });
 
   it('ends no process: none of the words, programs and calls that end one by force', () => {

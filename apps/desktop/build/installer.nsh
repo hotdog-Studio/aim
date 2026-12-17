@@ -15,22 +15,27 @@
 # program yet, and there is nothing to ask. The packager runs the step in the installer, before it replaces the files, and in the uninstaller, both
 # for an uninstall and for the old version's uninstaller that an install over it starts; $INSTDIR is the installed folder in each.
 #
-# $(appClosing) is the packager's own message, in every language it has ("Closing running AIM..."). The two lines after it and the failure box are AIM's, in English. A silent run (/S) answers
-# Cancel: it stops with exit code 1 and leaves the old version as it was.
+# What the person reads. The packager hides the installer's details list while the assisted installer runs (`SetDetailsPrint none` in its installSection.nsh, `ShowInstDetails nevershow` in
+# common.nsh), so a plain DetailPrint is never seen: the one status text above the progress bar is the only place, and it holds the last line printed in `textonly` mode. The line (AIM's own, in English,
+# in place of the packager's "Closing running AIM...") says both things: AIM is being closed, and if it is finishing a file the installer waits and goes on by itself. The mode is put back (`lastused`) right
+# after the wait, which every outcome passes through, the failure box's included; a Retry says the line again. In the uninstaller the same macro runs before its page exists (un.onInit), so the line has
+# no place there and the two mode changes change nothing; the stopping window brought to the front is what the person sees. The failure box is AIM's too. A silent run (/S) answers Cancel: it stops with
+# exit code 1 and leaves the old version as it was. This script is not compiled or run until the build on Jenkins makes the installer.
 
 !macro customCheckAppRunning
   ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
     Push $R0
-    DetailPrint "$(appClosing)"
-    DetailPrint "If AIM is finishing a file, this installer waits for it and goes on by itself."
 
     aimAskToQuit:
     ClearErrors
+    SetDetailsPrint textonly
+    DetailPrint "AIM is being closed. If it is finishing a file, this installer waits for it and goes on by itself."
     ${if} ${Silent}
       ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit --bounded' $R0
     ${else}
       ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit' $R0
     ${endif}
+    SetDetailsPrint lastused
     ${if} ${Errors}
     ${orIf} $R0 != 0
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "AIM did not close.$\n$\nClose AIM yourself: choose Quit AIM in its tray menu, then wait until its window has gone. AIM finishes the file it is copying first, which can take a while.$\n$\nClick Retry when AIM has gone, or Cancel to stop the installation." /SD IDCANCEL IDRETRY aimAskToQuit
