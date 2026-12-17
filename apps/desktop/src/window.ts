@@ -8,6 +8,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SETTINGS_CHANGED, infoArgument } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
+import { EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, classifyLink, createOpenBudget, originOf } from './external-link.ts';
 import { createHandlers, registerHandlers } from './ipc.ts';
 import type { IpcMainLike, SettingsAccess } from './ipc.ts';
 import { askAllowOtherDevices } from './network.ts';
@@ -49,15 +50,6 @@ export interface SessionLike {
   setPermissionRequestHandler: (handler: (contents: unknown, permission: string, callback: (granted: boolean) => void) => void) => void;
   setPermissionCheckHandler: (handler: (contents: unknown, permission: string) => boolean) => void;
   setDevicePermissionHandler: (handler: () => boolean) => void;
-}
-
-/** The true origin of a URL, or `undefined` when it is not one. */
-function originOf(url: string): string | undefined {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return undefined;
-  }
 }
 
 /** The Location of a response, whatever the case of the header's name. */
@@ -186,56 +178,33 @@ export interface ContentsLike {
   setWindowOpenHandler: (handler: (details: { url: string }) => { action: 'deny' }) => void;
 }
 
-/** The budget of links that open in the system's browser: at most this many in any window of this many milliseconds, so a page that is not trusted cannot open them without end. */
-export const EXTERNAL_OPEN_LIMIT = 3;
-export const EXTERNAL_OPEN_WINDOW_MS = 60_000;
-
-/** `inside` the origin, `external` (an http or https address elsewhere, to open in the system's browser) or `refused`. */
-function classify(url: string, origin: string): { kind: 'inside' } | { kind: 'external'; href: string } | { kind: 'refused' } {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return { kind: 'refused' };
-  }
-  if (parsed.origin === origin) return { kind: 'inside' };
-  const web = parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  if (web && parsed.username === '' && parsed.password === '') return { kind: 'external', href: parsed.href };
-  return { kind: 'refused' };
-}
+export { EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS };
 
 /**
  * Keeps the window inside `origin` (design 6.4). A navigation of the page, a frame in it or a redirect to anywhere else is stopped. A
  * link that goes to an http or https address elsewhere is opened by `openExternal`, within a budget (`EXTERNAL_OPEN_LIMIT` a minute); a redirect
  * or a frame that goes elsewhere opens nothing (a server or an embedded page did that, not the user), and anything but http and https
- * (`file:`, a custom scheme, `javascript:`, an address with a password) is refused outright. Every new window is denied.
+ * (`file:`, a custom scheme, `javascript:`, an address with a password) is refused outright. Every new window is denied. `open` is the budgeted opener (made from `openExternal`
+ * and `now` unless one is given): the window gives the right-click menu's "Open in browser" the same one, so both draw on one budget.
  */
-export function guardNavigation(contents: ContentsLike, origin: string, openExternal: (url: string) => void, now: () => number = Date.now): void {
-  let opened: number[] = [];
-  const open = (href: string): void => {
-    const time = now();
-    opened = opened.filter((at) => time - at < EXTERNAL_OPEN_WINDOW_MS);
-    if (opened.length >= EXTERNAL_OPEN_LIMIT) return;
-    opened.push(time);
-    openExternal(href);
-  };
+export function guardNavigation(contents: ContentsLike, origin: string, openExternal: (url: string) => void, now: () => number = Date.now, open: (href: string) => void = createOpenBudget(openExternal, now)): void {
   // Electron 45 tells a navigation of the main frame to `will-frame-navigate` first, and when that is prevented `will-navigate` is not fired at all (the first real run of the
   // app smoke showed it: a link to another site opened nothing while the open lived in `will-navigate`). So the open is made here, once, for the main frame only: a frame inside
   // the page that goes elsewhere is refused and opens nothing. `will-navigate` stays as a guard that only prevents, for an Electron that fires it.
   contents.on('will-frame-navigate', (details) => {
-    const where = classify(details.url, origin);
+    const where = classifyLink(details.url, origin);
     if (where.kind === 'inside') return;
     details.preventDefault();
     if (details.isMainFrame === true && where.kind === 'external') open(where.href);
   });
   contents.on('will-navigate', (details) => {
-    if (classify(details.url, origin).kind !== 'inside') details.preventDefault();
+    if (classifyLink(details.url, origin).kind !== 'inside') details.preventDefault();
   });
   contents.on('will-redirect', (details) => {
-    if (classify(details.url, origin).kind !== 'inside') details.preventDefault();
+    if (classifyLink(details.url, origin).kind !== 'inside') details.preventDefault();
   });
   contents.setWindowOpenHandler((details) => {
-    const where = classify(details.url, origin);
+    const where = classifyLink(details.url, origin);
     if (where.kind === 'external') open(where.href);
     return { action: 'deny' };
   });
