@@ -346,14 +346,16 @@ export function childKill({ ending, platform, link, waitExit, log, end = endTree
  * read: a child that inherited it could read the `stop` line); else inherited, as always. Output and error: the log file `logFd` when there is one, else inherited; under the
  * parent link without a log file both go to the supervisor's standard ERROR (descriptor 2): its standard output carries the status lines (`statusLine`) and nothing else.
  * The door (`door`) always has a pipe for its standard input, Windows too (it ends itself when that pipe ends), and its standard output is a pipe the supervisor reads: its report.
+ * With `ipc` (the worker's, and only the worker's) a fourth entry opens Node's own channel between the two processes: the worker tells the supervisor, while a stop waits for the file
+ * in flight, that it is alive and what it is finishing (D154). It carries nothing else, and nothing the worker starts inherits it (Node removes its variable from the worker's environment).
  */
-export function childStdio({ link = false, watch = false, logFd, door = false } = {}) {
+export function childStdio({ link = false, watch = false, logFd, door = false, ipc = false } = {}) {
   let input = 'inherit';
   if (watch || door) input = 'pipe';
   else if (link) input = 'ignore';
   let output = logFd ?? 'inherit';
   if (logFd === undefined && link) output = 2;
-  return [input, door ? 'pipe' : output, output];
+  return [input, door ? 'pipe' : output, output, ...(ipc ? ['ipc'] : [])];
 }
 
 /**
@@ -362,7 +364,7 @@ export function childStdio({ link = false, watch = false, logFd, door = false } 
  * every start; a console run (stdio inherited) is not changed by it.
  */
 export function childSpawnOptions({ cwd, link = false, watch = false, logFd, role, env }) {
-  return { cwd, stdio: childStdio({ link, watch, logFd, door: role === 'door' }), env, windowsHide: true };
+  return { cwd, stdio: childStdio({ link, watch, logFd, door: role === 'door', ipc: role === 'worker' }), env, windowsHide: true };
 }
 
 /**
@@ -704,9 +706,10 @@ export function createLineSplitter(maxBytes) {
 /**
  * Reads the parent's lines from `input`: `onStop(reason)` once, when the line `stop` arrives, or when `input` ends or fails (the parent that holds its other end is gone);
  * `onLine(text)` for every other line, trimmed and not empty, until the stop (a line during a stop is ignored); `onDropped()` for a line longer than `maxBytes`, which is
- * dropped whole and never acts, whatever it said.
+ * dropped whole and never acts, whatever it said. The line `stop now` is Quit now (D154): `onQuitNow()` each time it comes, before or after the line `stop`, and it is a stop (`onStop`) if none
+ * came before.
  */
-export function watchParentLines(input, { onStop, onLine = () => undefined, onDropped = () => undefined, maxBytes = PARENT_LINE_MAX_BYTES }) {
+export function watchParentLines(input, { onStop, onLine = () => undefined, onQuitNow = () => undefined, onDropped = () => undefined, maxBytes = PARENT_LINE_MAX_BYTES }) {
   const splitter = createLineSplitter(maxBytes);
   let done = false;
   const fire = (reason) => {
@@ -727,7 +730,10 @@ export function watchParentLines(input, { onStop, onLine = () => undefined, onDr
     for (const line of lines) {
       const text = line.trim();
       if (text === 'stop') fire('the line "stop" on stdin');
-      else if (!done && text !== '') onLine(text);
+      else if (text === 'stop now') {
+        fire('the line "stop now" on stdin');
+        onQuitNow();
+      } else if (!done && text !== '') onLine(text);
     }
   });
   input.on('end', () => fire('stdin closed: the parent is gone'));
@@ -769,6 +775,22 @@ export function doorCommandOf(env, bin, execPath = process.execPath) {
     return undefined;
   }
   return Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string' && item !== '') ? value : undefined;
+}
+
+/** The most often a `finishing` status line is written: twice a second, so a worker that reports faster is not passed on faster (D154). */
+export const FINISHING_MIN_GAP_MS = 500;
+
+/**
+ * What the worker's channel message says, when it is a report that the worker is finishing the file in flight (D154): `{ type: 'finishing', file, bytesDone, bytesTotal, files }` with the
+ * counts whole numbers (`bytesTotal` null when unknown), rebuilt member by member; anything else is undefined and not a sign of life. The file name is cut at 255 characters.
+ */
+export function finishingOf(message) {
+  if (message === null || typeof message !== 'object' || message.type !== 'finishing') return undefined;
+  const { file, bytesDone, bytesTotal, files } = message;
+  const count = (n) => Number.isSafeInteger(n) && n >= 0;
+  const totalKnown = bytesTotal === null || count(bytesTotal);
+  if (typeof file === 'string' && count(bytesDone) && totalKnown && count(files)) return { file: file.slice(0, 255), bytesDone, bytesTotal, files };
+  return undefined;
 }
 
 /** What a status line starts with (`statusLine`). */
@@ -929,14 +951,15 @@ class WorkerRefused extends Error {
 /**
  * Asks the running worker to stop: reads the token from the config folder and posts `/shutdown` (token-protected, answers 202). Rejects
  * when the token cannot be read, the worker cannot be reached, or it answers anything but 202. The supervisor's Ctrl+C and
- * `node start.mjs stop` both use it. `readFile` and `fetchFn` are test seams.
+ * `node start.mjs stop` both use it. With `now` the body is `{"now":true}`: Quit now, which ends the worker's wait for the file in flight (D154). `readFile` and `fetchFn` are test seams.
  */
-export async function requestWorkerStop({ platform, env, readFile: read = readFile, fetchFn = fetch }) {
+export async function requestWorkerStop({ platform, env, now = false, readFile: read = readFile, fetchFn = fetch }) {
   const tokenFile = pathOf(platform).join(defaultConfigDir(platform, env), 'worker.token');
   const token = (await read(tokenFile, 'utf8')).trim();
   const res = await fetchFn(`${workerUrlOf(env)}/shutdown`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
+    headers: now ? { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } : { Authorization: `Bearer ${token}` },
+    ...(now ? { body: '{"now":true}' } : {}),
     signal: AbortSignal.timeout(10_000),
   });
   if (res.status !== 202) throw new WorkerRefused(res.status);
@@ -1077,6 +1100,7 @@ export function createSupervisor({
   stopBoundMs,
   askWaitMs = ASK_WAIT_MS,
   askPollMs = ASK_POLL_MS,
+  askWorkerToQuitNow = () => Promise.resolve(),
   link = false,
   doorArgvOf = () => undefined,
   doorRefusal = () => undefined,
@@ -1091,6 +1115,12 @@ export function createSupervisor({
   // (143 for SIGTERM), so after that signal it is a clean stop like 0.
   const forwardedCodes = new Set();
   let killTimer;
+  /** The kill delay has run out and the children were ended by force: nothing the worker says changes that. */
+  let forced = false;
+  /** Quit now was asked (D154): the bounds count from then and the worker's reports no longer move them. */
+  let quitting = false;
+  /** When the last `finishing` status line was written, for the pace of at most two a second. */
+  let finishingSentAt;
   /**
    * The supervisor's own bound once a stop has begun. It belongs to the parent link: `link` decides whether there is one, and `stopBoundMs` (how long, from the first stop)
    * is read only under it, so the two cannot disagree (`supervise` passes the number only under the link as well).
@@ -1163,13 +1193,32 @@ export function createSupervisor({
     restarts.clear();
   }
 
+  const killRanOut = () => {
+    forced = true;
+    stopLog(`start: stop: the kill delay (${killAfterMs} ms) ran out: ending ${running.size} child(ren) by force`);
+    for (const child of running) child.kill('SIGKILL');
+    for (const child of endingDoors.keys()) child.kill('SIGKILL');
+  };
+
   /** The first stop arms the SIGKILL escalation. */
   function armKill() {
-    killTimer ??= setTimer(() => {
-      stopLog(`start: stop: the kill delay (${killAfterMs} ms) ran out: ending ${running.size} child(ren) by force`);
-      for (const child of running) child.kill('SIGKILL');
-      for (const child of endingDoors.keys()) child.kill('SIGKILL');
-    }, killAfterMs);
+    killTimer ??= setTimer(killRanOut, killAfterMs);
+  }
+
+  /**
+   * The worker's last sign of life, or Quit now, is the moment the bounds count from (D154): the kill delay and the supervisor's own bound, whichever are armed, start again. A stop that
+   * has begun has them armed, so a worker that keeps saying it is finishing the file in flight is never ended, and one that goes quiet is ended after the same time as before.
+   */
+  function restartBounds() {
+    if (forced) return;
+    if (killTimer !== undefined) {
+      clearTimer(killTimer);
+      killTimer = setTimer(killRanOut, killAfterMs);
+    }
+    if (boundTimer !== undefined) {
+      clearTimer(boundTimer);
+      boundTimer = setTimer(boundRanOut, boundMs);
+    }
   }
 
   /**
@@ -1178,12 +1227,14 @@ export function createSupervisor({
    * itself is gone within it, with exit 1 (the status lines already sent told the shell why). `hardExit` leaves the helper's job armed, so what is left is ended with the supervisor;
    * `exit` would let the job go first.
    */
+  const boundRanOut = () => {
+    stopLog(`start: stop: the supervisor's own bound (${boundMs} ms) ran out with ${childrenAlive()} child(ren) still running: ending now, exit 1`);
+    hardExit(1);
+  };
+
   function armBound() {
     if (boundMs === undefined) return;
-    boundTimer ??= setTimer(() => {
-      stopLog(`start: stop: the supervisor's own bound (${boundMs} ms) ran out with ${childrenAlive()} child(ren) still running: ending now, exit 1`);
-      hardExit(1);
-    }, boundMs);
+    boundTimer ??= setTimer(boundRanOut, boundMs);
   }
 
   /** Sends `signal` to every child still running (the parent's stop is SIGTERM to them); the first call arms the SIGKILL escalation. */
@@ -1280,6 +1331,48 @@ export function createSupervisor({
     }
     if (forwardedCodes.size > 0 && exitCodes.every((code) => stoppedCleanly(code))) exit(0);
     else exit(ownCode(exitCodes.find((code) => code !== null && !stoppedCleanly(code)) ?? 1));
+  }
+
+  // ---- a stop that waits for the file in flight (D154) ----
+
+  /**
+   * A message of the worker on the channel it was started with. A `finishing` report is the worker's sign of life: the bounds count from it (unless Quit now was asked), and under the
+   * parent link it is passed on as the status line `finishing`, after the line `stopping` and at most twice a second. Anything else is ignored.
+   */
+  function workerMessage(message) {
+    const report = finishingOf(message);
+    if (report === undefined) return;
+    if (!quitting) restartBounds();
+    if (!link) return;
+    announceStop(false);
+    if (finishingSentAt !== undefined && now() - finishingSentAt < FINISHING_MIN_GAP_MS) return;
+    finishingSentAt = now();
+    status({ type: 'finishing', ...report });
+  }
+
+  /** The parent's stop: every child is stopped in order (the door first), as for a signal. */
+  function forwardStop(signal, code) {
+    announceStop(signal === PARENT_STOP);
+    forwardedCodes.add(code);
+    if (pendingStop !== undefined) return;
+    beginStop(() => (windows ? stopWindows(signal) : stopAll(signal)));
+  }
+
+  /**
+   * Quit now (the parent's line `stop now`): the worker ends the wait for the file in flight and marks the job interrupted, and the bounds count from this moment whatever the worker
+   * says after it. It is a stop if none began before. Said once, however many lines come. The worker is asked through its route; one that cannot be asked keeps the bounds.
+   */
+  function quitNow() {
+    if (quitting) return;
+    quitting = true;
+    if (!stopped()) forwardStop(PARENT_STOP, stopCodeOf(PARENT_STOP));
+    restartBounds();
+    if (workerChild === undefined) return;
+    stopLog('start: stop: Quit now: asking the worker to end the file in flight');
+    askWorkerToQuitNow().then(
+      () => stopLog('start: stop: the worker took Quit now'),
+      (err) => log(`start: could not tell the worker to quit now (${err.message}); its bounds still hold`),
+    );
   }
 
   // ---- the door (design 6.7) ----
@@ -1438,7 +1531,10 @@ export function createSupervisor({
     const startedAt = now();
     const child = spawnChild(argv, role);
     running.add(child);
-    if (role === 'worker') workerChild = child;
+    if (role === 'worker') {
+      workerChild = child;
+      child.on('message', workerMessage);
+    }
     let ended = false;
     const onEnd = (code, how) => {
       if (ended) return;
@@ -1507,12 +1603,8 @@ export function createSupervisor({
       for (const argv of webCmds) startWeb(argv);
     },
     /** A SIGTERM or SIGINT came in; `code` is 128 + its number. */
-    forward(signal, code) {
-      announceStop(signal === PARENT_STOP);
-      forwardedCodes.add(code);
-      if (pendingStop !== undefined) return;
-      beginStop(() => (windows ? stopWindows(signal) : stopAll(signal)));
-    },
+    forward: forwardStop,
+    quitNow,
     lan,
   };
 }
@@ -1597,7 +1689,11 @@ async function supervise() {
         log(`start: stop: ${reason}`);
         fn();
       };
-      watchParentLines(process.stdin, { onStop, onLine: onParentLine, onDropped: () => log(`start: dropped a line of the parent longer than ${PARENT_LINE_MAX_BYTES} bytes`) });
+      const onQuitNow = () => {
+        log('start: stop: the line "stop now" on stdin: Quit now');
+        supervisorRef?.quitNow();
+      };
+      watchParentLines(process.stdin, { onStop, onLine: onParentLine, onQuitNow, onDropped: () => log(`start: dropped a line of the parent longer than ${PARENT_LINE_MAX_BYTES} bytes`) });
     }
   };
   const stops = bufferStopSignals(link ? [...stopSignals, PARENT_STOP] : stopSignals, listen, stopCodeOf);
@@ -1663,6 +1759,7 @@ async function supervise() {
     stableMs: ms('AIM_START_WEB_STABLE_MS', 60_000),
     platform,
     askWorkerToStop: () => requestWorkerStop({ platform, env: process.env }),
+    askWorkerToQuitNow: () => requestWorkerStop({ platform, env: process.env, now: true }),
     stopLog: link ? log : undefined,
     link,
     ...(link ? { doorArgvOf: () => doorCommandOf(process.env, import.meta.dirname), doorRefusal: () => doorRefusalOf(process.env), status } : {}),
