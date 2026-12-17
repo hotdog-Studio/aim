@@ -277,6 +277,12 @@
       "cases": 7
     },
     {
+      "file": "apps/worker/src/sys-ipc.test.ts",
+      "title": "holds no socket and no channel of its own, while the worker holds the channel (POSIX only: reads /proc/self/fd; Windows has no /proc)",
+      "group": "posix-processes",
+      "cases": 1
+    },
+    {
       "file": "apps/worker/src/sys.test.ts",
       "title": "and what the tool started, on Windows (Task 187) (Windows only: taskkill and real process trees)",
       "group": "windows-real-os",
