@@ -34,7 +34,8 @@ describe('a job that found nothing (findsNothing)', () => {
     ['a file to import', { pending: 1 }],
     ['a transform that failed', { transformFailures: 1 }],
     ['a file the scan could not read', { rows: [skipped, { status: 'failed', reason: 'read_error' }] }],
-    ['a file no exporter takes, which the row alone explains', { rows: [skipped, { status: 'skipped', reason: 'not_taken' }] }],
+    ['a file no exporter takes that no earlier job of the card listed, which the row alone explains', { rows: [skipped, { status: 'skipped', reason: 'not_taken' }] }],
+    ['a file no exporter takes, one of the files an earlier job listed and one that none did', { rows: [{ status: 'skipped', reason: 'not_taken', listed: true }, { status: 'skipped', reason: 'not_taken' }] }],
     ['a file that failed', { rows: [{ status: 'failed', reason: null }] }],
     ['a file imported', { rows: [{ status: 'imported', reason: null }] }],
     ['a file left partial', { rows: [{ status: 'partial', reason: null }] }],
@@ -44,6 +45,10 @@ describe('a job that found nothing (findsNothing)', () => {
     ['a line in the scan\'s log worth keeping (files recognised after a clock change, support files left)', { scanNoted: true, rows: [skipped] }],
   ])('is not %s', (_what, change) => {
     expect(findsNothing({ ...nothing, ...change })).toBe(false);
+  });
+
+  it('is a card whose files no exporter takes were all listed by an earlier job: the first job said why, a later one has nothing to add', () => {
+    expect(findsNothing({ ...nothing, rows: [{ status: 'skipped', reason: 'not_taken', listed: true }, skipped, ignored('support')] })).toBe(true);
   });
 
   describe('a drop folder', () => {

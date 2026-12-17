@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, notificationLog, notifications, sidecarCopies } from '@aim/core/db';
 import type { Db, JobFileRow } from '@aim/core/db';
 import { reached } from '../sources/after-import.ts';
+import { dedupeKey, loadListedIgnored } from '../scan.ts';
 import type { JobState } from './state.ts';
 
 /** What a manual or automatic check that found nothing tells the card's row, in place of a job's message. */
@@ -28,8 +29,8 @@ export interface Findings {
   pending: number;
   /** Files whose transform failed. */
   transformFailures: number;
-  /** The job's rows, as the scan and the finish left them. */
-  rows: ReadonlyArray<Pick<JobFileRow, 'status' | 'reason'>>;
+  /** The job's rows, as the scan and the finish left them; `listed`: an earlier job of the card already listed the file (as not taken or ignored). */
+  rows: ReadonlyArray<Pick<JobFileRow, 'status' | 'reason'> & { listed?: boolean }>;
   /** The scan wrote a log line worth keeping: files recognised by their content after a clock change, or support files left that a later job says no more. */
   scanNoted: boolean;
 }
@@ -38,8 +39,9 @@ export interface Findings {
  * Whether a finished job found nothing: the scan succeeded, nothing was to import, retry or export, nothing failed. When in doubt it did
  * not, because a job kept by mistake is an annoyance and a failure hidden by mistake is a lie.
  *
- * A file no exporter takes (`skipped` / `not_taken`) keeps the job: the row is what tells a person why the file was left, and the dedupe
- * index has no row for it. Rows that later scans read stay a reason to keep the job too, so that deleting them cannot change a later
+ * A file no exporter takes (`skipped` / `not_taken`) that no earlier job of the card listed keeps the job: the row is what tells a person why
+ * the file was left, once, and the dedupe index has no row for it; at the next plug the same file is listed already and the check is as empty
+ * as any other. Rows that later scans read stay a reason to keep the job too, so that deleting them cannot change a later
  * import. A drop folder's job lists an ignored file once, and the next job leaves it out: the job that lists it first is kept (`loadListedIgnored`).
  * Any other card lists them at every scan, and the one thing a later job reads of them is that the left-over support files were said
  * once (`logLeftSupport`). A drop folder's file the after-import step is to move or delete is a row the job reached: that job is kept
@@ -50,10 +52,18 @@ export function findsNothing(f: Findings): boolean {
   if (f.scanNoted) return false;
   return f.rows.every((row) => {
     if (row.status !== 'skipped' && row.status !== 'ignored') return false;
-    // A file no exporter takes was left on the card on purpose of the settings, and its row is what says why.
-    if (row.status === 'skipped' && row.reason === 'not_taken') return false;
+    // A file no exporter takes was left on the card on purpose of the settings, and its row is what says why, the first time.
+    if (row.status === 'skipped' && row.reason === 'not_taken' && row.listed !== true) return false;
     return !f.drop || (!reached(row) && row.status !== 'ignored');
   });
+}
+
+/** The rows, each told whether an earlier job of the card already listed its file (`loadListedIgnored`: the history floor applies). */
+function withListed(st: JobState, rows: readonly JobFileRow[]): Findings['rows'] {
+  if (!rows.some((r) => r.status === 'skipped' && r.reason === 'not_taken')) return rows;
+  const { volumeId, id } = st.job;
+  const listedEarlier = loadListedIgnored(st.deps.db, volumeId, id);
+  return rows.map((r) => ({ status: r.status, reason: r.reason, listed: listedEarlier.has(dedupeKey(volumeId, r.relpath ?? '', r.size ?? 0, r.mtime ?? 0)) }));
 }
 
 /** The facts `findsNothing` reads, from the job's state and its settled rows. */
@@ -68,7 +78,7 @@ export function findingsOf(st: JobState, rows: readonly JobFileRow[]): Findings 
     drop: card?.session.kind === 'drop',
     pending: st.pending.length,
     transformFailures: st.transformFailures,
-    rows,
+    rows: withListed(st, rows),
     scanNoted: st.scanNoted,
   };
 }

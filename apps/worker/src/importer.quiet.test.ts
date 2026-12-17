@@ -91,6 +91,13 @@ describe('a card whose files no exporter takes', () => {
     expect(sent).toEqual([]);
   });
 
+  it('leaves no job at the next plug, when no file is new: the files were listed once', async () => {
+    const { job } = await importCard('fake-zoom-only');
+    expect(job).toBeUndefined();
+    expect(sent).toEqual([]);
+    expect((await worker.state()).devices.find((d) => d.id === 'fake-zoom-only')).toMatchObject({ state: 'done', message: NOTHING_NEW_MESSAGE });
+  });
+
   it('keeps a job again when a file no exporter takes is new on the card, and says nothing then either', async () => {
     await mkdir(path.join(fakeDir, 'zoom-only', 'FOLDER03'), { recursive: true });
     await writeTinyWav(path.join(fakeDir, 'zoom-only', 'FOLDER03', 'ZOOM0003.WAV'), { bext: { date: '2026-10-23', time: '10:00:03' } });
