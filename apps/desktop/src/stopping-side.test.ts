@@ -39,7 +39,7 @@ describe('the view of a stop that is finishing a file (D155)', () => {
     m.side.onFinishing(line());
     m.side.onFinishing(line({ bytesDone: 4_000_000_000 }));
     expect(m.shown.map((view) => view.n)).toEqual([1, 2]);
-    expect(m.shown[1]).toEqual({ n: 2, progress: 'Finishing BIG_0001.MOV (4 of 8 GB)', announce: 'Finishing BIG_0001.MOV.', quit: { state: 'offered', label: 'Quit now', cost: expect.stringContaining('Stops AIM at once') as string } });
+    expect(m.shown[1]).toEqual({ n: 2, progress: 'Finishing BIG_0001.MOV (4 GB of 8 GB)', announce: 'Finishing BIG_0001.MOV.', quit: { state: 'offered', label: 'Quit now', cost: expect.stringContaining('Stops AIM at once') as string } });
     expect(m.side.view()).toEqual(m.shown[1]);
   });
 

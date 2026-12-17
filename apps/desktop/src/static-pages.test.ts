@@ -82,7 +82,7 @@ describe('what the pages do with what they are given', () => {
 describe('the Stopping page: progress and Quit now (D155)', () => {
   const VIEW = (n: number, patch: Record<string, unknown> = {}) => ({
     n,
-    progress: `Finishing BIG_0001.MOV (${n} of 8 GB)`,
+    progress: `Finishing BIG_0001.MOV (${n} GB of 8 GB)`,
     announce: 'Finishing BIG_0001.MOV.',
     quit: { state: 'offered', label: 'Quit now', cost: 'Stops AIM at once.' },
     ...patch,
@@ -146,16 +146,16 @@ describe('the Stopping page: progress and Quit now (D155)', () => {
   it('shows the view the shell holds when it loads, and the ones pushed after it, in order: an older one is dropped', async () => {
     const page = runStopping({ first: VIEW(2) });
     await settle();
-    expect(page.text('progress')).toBe('Finishing BIG_0001.MOV (2 of 8 GB)');
+    expect(page.text('progress')).toBe('Finishing BIG_0001.MOV (2 GB of 8 GB)');
     expect(page.hidden('progress')).toBe(false);
     page.push(VIEW(1));
-    expect(page.text('progress')).toBe('Finishing BIG_0001.MOV (2 of 8 GB)');
+    expect(page.text('progress')).toBe('Finishing BIG_0001.MOV (2 GB of 8 GB)');
     page.push(VIEW(3));
-    expect(page.text('progress')).toBe('Finishing BIG_0001.MOV (3 of 8 GB)');
+    expect(page.text('progress')).toBe('Finishing BIG_0001.MOV (3 GB of 8 GB)');
     page.push(VIEW(3, { progress: 'again' }));
     page.push(null);
     page.push('x');
-    expect(page.text('progress')).toBe('Finishing BIG_0001.MOV (3 of 8 GB)');
+    expect(page.text('progress')).toBe('Finishing BIG_0001.MOV (3 GB of 8 GB)');
   });
 
   it('offers Quit now with what it costs beside it, and says AIM is stopping once it was asked', async () => {

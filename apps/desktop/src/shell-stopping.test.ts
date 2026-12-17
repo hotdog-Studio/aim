@@ -25,8 +25,8 @@ describe('the progress the Stopping window shows (D155)', () => {
     h.say(finishing());
     h.say(finishing({ bytesDone: 4_000_000_000 }));
     expect(views(h).map((view) => [view.n, view.progress])).toEqual([
-      [1, 'Finishing BIG_0001.MOV (3.2 of 8 GB)'],
-      [2, 'Finishing BIG_0001.MOV (4 of 8 GB)'],
+      [1, 'Finishing BIG_0001.MOV (3.2 GB of 8 GB)'],
+      [2, 'Finishing BIG_0001.MOV (4 GB of 8 GB)'],
     ]);
     expect(h.window.showStatus.mock.calls).toHaveLength(loads);
   });

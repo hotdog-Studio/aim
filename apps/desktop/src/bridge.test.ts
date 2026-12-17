@@ -215,7 +215,7 @@ describe('installBridge (what the preload does)', () => {
 });
 
 describe('the Stopping bridge (D155)', () => {
-  const VIEW: StoppingView = { n: 2, progress: 'Finishing a.mov (1 of 2 GB)', announce: 'Finishing a.mov.', quit: { state: 'offered', label: 'Quit now', cost: 'It costs.' } };
+  const VIEW: StoppingView = { n: 2, progress: 'Finishing a.mov (1 GB of 2 GB)', announce: 'Finishing a.mov.', quit: { state: 'offered', label: 'Quit now', cost: 'It costs.' } };
 
   it('asks the shell for the view and for Quit now over channels of their own, carrying nothing the page chose', async () => {
     const invoke = vi.fn((channel: string) => Promise.resolve(channel === STOPPING_CHANNELS.getView ? VIEW : true));

@@ -14,7 +14,7 @@ const OWN = { id: 'own contents' };
 const rule = { isOwnContents: (sender: unknown) => sender === OWN, pagePath: stoppingPagePath(STATIC_DIR) };
 const fromPage = (url: string, parent: unknown = null): InvokeEventLike => ({ sender: OWN, senderFrame: { url, parent } });
 
-const VIEW: StoppingView = { n: 3, progress: 'Finishing BIG_0001.MOV (3.2 of 8 GB)', announce: 'Finishing BIG_0001.MOV.', quit: { state: 'offered', label: 'Quit now', cost: 'cost' } };
+const VIEW: StoppingView = { n: 3, progress: 'Finishing BIG_0001.MOV (3.2 GB of 8 GB)', announce: 'Finishing BIG_0001.MOV.', quit: { state: 'offered', label: 'Quit now', cost: 'cost' } };
 
 describe('isStoppingPageCall: only the shell\'s own Stopping page, in the window\'s own top frame', () => {
   it('accepts the page whatever its query and fragment say, and in any case of its path (Windows paths are not case-sensitive)', () => {

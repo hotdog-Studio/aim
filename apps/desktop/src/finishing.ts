@@ -25,23 +25,18 @@ export function formatBytes(n: number): string {
   return `${text} ${UNITS[unit]}`;
 }
 
-/** The unit of a written size (`3.2 GB` gives `GB`). */
-const unitOf = (size: string): string => size.slice(size.lastIndexOf(' ') + 1);
-
 /**
- * How far a file is: "3.2 of 8 GB" (the unit once when both are in it), "950 MB of 8 GB", and with no total known what is done, "3.2 GB done". More done than the whole is the whole.
+ * How far a file is: "3.2 GB of 8 GB" (the unit on both values, also when it is the same one, D163), "950 MB of 8 GB", and with no total known what is done, "3.2 GB done". More done than the whole is the whole.
  */
 export function sizesText(done: number, total: number | null): string {
   if (total === null) return `${formatBytes(done)} done`;
-  const have = formatBytes(Math.min(done, total));
-  const whole = formatBytes(total);
-  return unitOf(have) === unitOf(whole) ? `${have.slice(0, have.lastIndexOf(' '))} of ${whole}` : `${have} of ${whole}`;
+  return `${formatBytes(Math.min(done, total))} of ${formatBytes(total)}`;
 }
 
 /** The file as the window names it: its name, or "a file" when no name is left of it. */
 const nameOf = (line: FinishingLine): string => (line.file === '' ? 'a file' : line.file);
 
-/** The window's progress line: "Finishing BIG_0001.MOV (3.2 of 8 GB)", and with several files in flight how many, and the one with the most left. */
+/** The window's progress line: "Finishing BIG_0001.MOV (3.2 GB of 8 GB)", and with several files in flight how many, and the one with the most left. */
 export function finishingText(line: FinishingLine): string {
   const how = `${nameOf(line)} (${sizesText(line.bytesDone, line.bytesTotal)})`;
   return line.files > 1 ? `Finishing ${line.files} files. The one with most left is ${how}` : `Finishing ${how}`;

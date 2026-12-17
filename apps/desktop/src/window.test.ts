@@ -1288,7 +1288,7 @@ describe('a web that is no longer trusted (design 6.7: the web ended, or a stop 
 });
 
 describe('the Stopping page of the window (D155)', () => {
-  const VIEW: StoppingView = { n: 4, progress: 'Finishing BIG_0001.MOV (3.2 of 8 GB)', announce: 'Finishing BIG_0001.MOV.', quit: { state: 'offered', label: 'Quit now', cost: 'It costs.' } };
+  const VIEW: StoppingView = { n: 4, progress: 'Finishing BIG_0001.MOV (3.2 GB of 8 GB)', announce: 'Finishing BIG_0001.MOV.', quit: { state: 'offered', label: 'Quit now', cost: 'It costs.' } };
   const stoppingPage = (w: ReturnType<typeof shellWindow>): InvokeEventLike => ({ sender: { id: 7 }, senderFrame: { url: w.loaded.at(-1) ?? '', parent: null } });
 
   it('has its two channels from the start, before the window is secured, and the app\'s calls only after it', () => {

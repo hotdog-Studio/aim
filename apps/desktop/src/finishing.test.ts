@@ -13,11 +13,11 @@ describe('formatBytes writes sizes the way the app does', () => {
 });
 
 describe('sizesText: how far a file is', () => {
-  it('says "3.2 of 8 GB" when both are in one unit, and both units when they are not', () => {
-    expect(sizesText(3_200_000_000, 8_000_000_000)).toBe('3.2 of 8 GB');
+  it('names the unit on both values, also when it is the same one (D163)', () => {
+    expect(sizesText(3_200_000_000, 8_000_000_000)).toBe('3.2 GB of 8 GB');
     expect(sizesText(950_000_000, 8_000_000_000)).toBe('950 MB of 8 GB');
     expect(sizesText(0, 8_000_000_000)).toBe('0 B of 8 GB');
-    expect(sizesText(0, 0)).toBe('0 of 0 B');
+    expect(sizesText(0, 0)).toBe('0 B of 0 B');
   });
 
   it('says what is done when the total is not known', () => {
@@ -26,23 +26,23 @@ describe('sizesText: how far a file is', () => {
   });
 
   it('never says more done than the whole', () => {
-    expect(sizesText(9_000_000_000, 8_000_000_000)).toBe('8 of 8 GB');
+    expect(sizesText(9_000_000_000, 8_000_000_000)).toBe('8 GB of 8 GB');
   });
 });
 
 describe('finishingText: the line the Stopping window shows (D155)', () => {
   it('names the file and how far it is', () => {
-    expect(finishingText(line())).toBe('Finishing BIG_0001.MOV (3.2 of 8 GB)');
+    expect(finishingText(line())).toBe('Finishing BIG_0001.MOV (3.2 GB of 8 GB)');
     expect(finishingText(line({ bytesTotal: null }))).toBe('Finishing BIG_0001.MOV (3.2 GB done)');
   });
 
   it('says how many files there are when there are several, and names the one with the most left', () => {
-    expect(finishingText(line({ files: 3 }))).toBe('Finishing 3 files. The one with most left is BIG_0001.MOV (3.2 of 8 GB)');
+    expect(finishingText(line({ files: 3 }))).toBe('Finishing 3 files. The one with most left is BIG_0001.MOV (3.2 GB of 8 GB)');
   });
 
   it('says "a file" when no name is left of it', () => {
-    expect(finishingText(line({ file: '' }))).toBe('Finishing a file (3.2 of 8 GB)');
-    expect(finishingText(line({ file: '', files: 2 }))).toBe('Finishing 2 files. The one with most left is a file (3.2 of 8 GB)');
+    expect(finishingText(line({ file: '' }))).toBe('Finishing a file (3.2 GB of 8 GB)');
+    expect(finishingText(line({ file: '', files: 2 }))).toBe('Finishing 2 files. The one with most left is a file (3.2 GB of 8 GB)');
   });
 });
 
