@@ -107,7 +107,7 @@ describe('a click on a notification (design 6.6)', () => {
     clickOn(h);
     expect(h.window.reveal).toHaveBeenCalledTimes(1);
     expect(h.shell.windowHidden()).toBe(false);
-    expect(h.window.loadApp).toHaveBeenCalledExactlyOnceWith(ORIGIN, '/jobs/12');
+    expect(h.window.loadApp).toHaveBeenCalledExactlyOnceWith(ORIGIN, '/jobs/12?aim_read=12');
   });
 
   it('opens only the path it was given: the origin is the app\'s own, whatever the page said', async () => {

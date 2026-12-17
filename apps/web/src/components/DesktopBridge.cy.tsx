@@ -159,3 +159,106 @@ describe('<DesktopBridge> in a browser', () => {
     cy.wrap(FakeEventSource).its('instances').should('have.length', 1);
   });
 });
+
+describe('<DesktopBridge> after a click on a notification (the address names the entry)', () => {
+  installFakeEventSource();
+  holdStateFetches();
+  const READ = { method: 'POST', pathname: '/api/notifications/read' };
+  let original = '';
+
+  /** The address the shell opens: the page's own location carries the query, as a loaded page's does. */
+  const openedAt = (search: string, hash = ''): Cypress.Chainable =>
+    cy.window().then((win) => {
+      win.history.replaceState(null, '', `${win.location.pathname}${search}${hash}`);
+    });
+
+  beforeEach(() => {
+    cy.intercept('GET', '/api/state', { body: emptyState });
+    cy.intercept(READ, { body: { unread: 0 } }).as('read');
+    cy.document().then((doc) => {
+      const meta = doc.createElement('meta');
+      meta.name = 'aim-csrf';
+      meta.content = 'csrf-token';
+      doc.head.append(meta);
+    });
+    cy.window().then((win) => {
+      original = win.location.href;
+    });
+  });
+
+  afterEach(() => {
+    cy.document().then((doc) => doc.head.querySelector('meta[name="aim-csrf"]')?.remove());
+    cy.window().then((win) => win.history.replaceState(null, '', original));
+  });
+
+  it('marks the named entry read, with the CSRF header, and takes the word out of the address', () => {
+    installBridge();
+    openedAt('?show=all&aim_read=7', '#top');
+    cy.mount(<Page />);
+    cy.wait('@read').then(({ request }) => {
+      expect(request.headers['x-aim-csrf']).to.equal('csrf-token');
+      expect(request.body).to.deep.equal({ ids: [7] });
+    });
+    cy.location('search').should('equal', '?show=all');
+    cy.location('hash').should('equal', '#top');
+    cy.get('@read.all').should('have.length', 1);
+  });
+
+  it('marks nothing the second time: a page loaded from the cleaned address carries no word', () => {
+    installBridge();
+    openedAt('?aim_read=7');
+    cy.mount(<Page />);
+    cy.wait('@read');
+    cy.mount(<Page />);
+    cy.contains('p', 'a page').should('be.visible');
+    cy.get('@read.all').should('have.length', 1);
+  });
+
+  const NAMES_NO_ENTRY: ReadonlyArray<readonly [string, string]> = [
+    ['text', '?aim_read=abc'],
+    ['zero', '?aim_read=0'],
+    ['a negative number', '?aim_read=-4'],
+    ['a fraction', '?aim_read=1.5'],
+    ['a list', '?aim_read=1,2'],
+    ['the word twice', '?aim_read=1&aim_read=2'],
+    ['nothing', '?aim_read='],
+  ];
+  for (const [name, search] of NAMES_NO_ENTRY) {
+    it(`marks nothing for ${name}, and still takes the word out of the address`, () => {
+      installBridge();
+      openedAt(search);
+      cy.mount(<Page />);
+      cy.location('search').should('equal', '');
+      cy.get('@read.all').should('have.length', 0);
+    });
+  }
+
+  it('marks nothing in a browser (no bridge): an address from another site cannot mark an entry, and the address is left alone', () => {
+    removeBridge();
+    openedAt('?aim_read=7');
+    cy.mount(<Page />);
+    cy.contains('p', 'a page').should('be.visible');
+    cy.location('search').should('equal', '?aim_read=7');
+    cy.get('@read.all').should('have.length', 0);
+  });
+
+  it('marks nothing when the address names no entry', () => {
+    installBridge();
+    openedAt('?show=all');
+    cy.mount(<Page />);
+    cy.contains('p', 'a page').should('be.visible');
+    cy.location('search').should('equal', '?show=all');
+    cy.get('@read.all').should('have.length', 0);
+  });
+
+  it('leaves the page as it is when the mark is refused', () => {
+    installBridge();
+    cy.intercept(READ, { statusCode: 503, body: { error: 'Import service restarting' } }).as('refused');
+    openedAt('?aim_read=7');
+    cy.mount(<Page />);
+    cy.wait('@refused');
+    cy.contains('p', 'a page').should('be.visible');
+    cy.location('search').should('equal', '');
+    cy.get('[role=alert]').should('not.exist');
+  });
+});

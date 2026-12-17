@@ -3,7 +3,9 @@
 import { useEffect } from 'react';
 import { useEventHub } from '../hooks/EventsProvider.tsx';
 import { useDesktop } from '../hooks/useDesktop.ts';
+import { api } from '../lib/api.ts';
 import { connectDesktop } from '../lib/desktop-feed.ts';
+import { clickedEntry, withoutClickedEntry } from '../lib/desktop-read.ts';
 
 /**
  * Tells the desktop app's shell what is going on (design 6.6, D109): the unread count (what the tab's icon reads), each new notification, a device
@@ -11,10 +13,26 @@ import { connectDesktop } from '../lib/desktop-feed.ts';
  * unread icon, the window opening on a card, and the tray menu's status line. It reads only the tab's one event stream, which the layout's
  * `EventsProvider` already has, and renders nothing. In a browser, and on a page the shell gave no bridge, there is no `window.aimDesktop`: it
  * subscribes to nothing and does nothing at all.
+ *
+ * A click on a notification opens the page with the entry's id in the address (`desktop-read.ts`): in the app's window, where there is a bridge,
+ * this marks that one entry read and takes the word out of the address, so a reload or a copied address carries nothing. Without the bridge (a browser,
+ * a link from another site) the address is left alone and nothing is marked. A refused mark changes nothing the person sees.
  */
 export function DesktopBridge(): null {
   const bridge = useDesktop();
   const hub = useEventHub();
   useEffect(() => connectDesktop(hub, bridge), [bridge, hub]);
+  useEffect(() => {
+    if (bridge === undefined) return;
+    const { pathname, search, hash } = window.location;
+    const cleaned = withoutClickedEntry({ pathname, search, hash });
+    if (cleaned === undefined) return;
+    // The state is kept: it is the router's own.
+    window.history.replaceState(window.history.state, '', cleaned);
+    const id = clickedEntry(search);
+    if (id !== undefined) {
+      api('/api/notifications/read', { method: 'POST', json: { ids: [id] }, keepalive: true }).catch(() => undefined);
+    }
+  }, [bridge]);
   return null;
 }

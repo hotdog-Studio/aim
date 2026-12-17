@@ -8,11 +8,13 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { FILE_KIND_EXTENSIONS, NOTICE_LIMITS, fileKindOf } from '../../web/src/lib/desktop.ts';
 import { appPath } from '../../web/src/lib/desktop-feed.ts';
+import { READ_PARAM as WEB_READ_PARAM, clickedEntry, withoutClickedEntry } from '../../web/src/lib/desktop-read.ts';
 import { DESKTOP_APP_ANCHOR, NEEDS_START_AT_SIGN_IN, OPEN_LOG_FOLDER, OPEN_ON_CARD, OTHER_DEVICES_HEADING, PANE_SWITCHES, SHOW_WINDOW_AT_SIGN_IN, START_AT_SIGN_IN, switchEnabled } from '../../web/src/lib/desktop-pane.ts';
 import { LOGIN_OFF } from '../../web/src/lib/other-devices.ts';
 import { PAGE_SETTINGS } from './bridge.ts';
 import { OTHER_DEVICES_PATH } from './shell.ts';
 import { MAX_BODY_CHARS, MAX_HREF_CHARS, MAX_TITLE_CHARS, isAppPath } from './page-calls.ts';
+import { READ_PARAM, openingPath } from './page-notices.ts';
 import { FILE_KINDS } from './pickers.ts';
 import { PROBLEM_LOGIN_OFF, TRAY_LOG_FOLDER, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_START_AT_SIGN_IN } from './texts.ts';
 
@@ -121,6 +123,15 @@ describe('the web\'s mirror of the bridge', () => {
       expect(diagnostics.some((text) => text.includes("not assignable to type 'false'")), `${name}: ${diagnostics.join(' | ')}`).toBe(true);
     }
   }, 120_000);
+
+  it('names the clicked entry by the same query word, and the page reads what the shell writes (and takes it out again)', () => {
+    expect(WEB_READ_PARAM).toBe(READ_PARAM);
+    for (const href of ['/jobs/3', '/notifications?show=all&page=2', '/settings?x=1#other-devices', '/']) {
+      const opened = new URL(openingPath(href, 41), 'http://aim.invalid');
+      expect(clickedEntry(opened.search)).toBe(41);
+      expect(withoutClickedEntry(opened)).toBe(href);
+    }
+  });
 
   it('limits a notice to the same sizes in the web\'s table as in the shell\'s checks', () => {
     expect(NOTICE_LIMITS).toEqual({ title: MAX_TITLE_CHARS, body: MAX_BODY_CHARS, href: MAX_HREF_CHARS });

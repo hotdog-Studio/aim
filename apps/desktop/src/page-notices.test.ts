@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MAX_REMEMBERED_IDS, MAX_SHOWN, SHOWN_WINDOW_MS, createPageNotices } from './page-notices.ts';
+import { MAX_REMEMBERED_IDS, MAX_SHOWN, READ_PARAM, SHOWN_WINDOW_MS, createPageNotices, openingPath } from './page-notices.ts';
+import { MAX_HREF_CHARS } from './page-calls.ts';
 import type { PageNotice } from './page-calls.ts';
 
 const notice = (id: number, over: Partial<PageNotice> = {}): PageNotice => ({ id, title: `Card ${id} imported`, body: '340 files', href: `/jobs/${id}`, ...over });
@@ -134,11 +135,20 @@ describe('at most a few in a minute', () => {
 });
 
 describe('a click', () => {
-  it('opens the notice\'s own page: the path the page gave, and no other', () => {
+  it('opens the notice\'s own page: the path the page gave, and no other, with the entry\'s id for the page to read', () => {
     const h = made();
     h.notices.accept(notice(3, { href: '/jobs/3' }));
     h.show.mock.calls[0]?.[1]();
-    expect(h.open).toHaveBeenCalledExactlyOnceWith('/jobs/3');
+    expect(h.open).toHaveBeenCalledExactlyOnceWith(`/jobs/3?${READ_PARAM}=3`);
+  });
+
+  it('names the clicked entry for each notice, not one for all', () => {
+    const h = made();
+    h.notices.accept(notice(3, { href: '/jobs/3' }));
+    h.notices.accept(notice(8, { href: '/cards' }));
+    h.show.mock.calls[1]?.[1]();
+    h.show.mock.calls[0]?.[1]();
+    expect(h.open.mock.calls.map(([href]) => href)).toEqual([`/cards?${READ_PARAM}=8`, `/jobs/3?${READ_PARAM}=3`]);
   });
 
   it.each([
@@ -153,5 +163,31 @@ describe('a click', () => {
     h.notices.accept(notice(1, { href }));
     expect(h.show).not.toHaveBeenCalled();
     expect(h.open).not.toHaveBeenCalled();
+  });
+});
+
+describe('the path a click opens (openingPath)', () => {
+  it.each([
+    ['a plain path', '/jobs/3', 3, `/jobs/3?${READ_PARAM}=3`],
+    ['a path with a query', '/notifications?show=all&page=2', 12, `/notifications?show=all&page=2&${READ_PARAM}=12`],
+    ['a path with a fragment', '/settings#other-devices', 4, `/settings?${READ_PARAM}=4#other-devices`],
+    ['a query and a fragment', '/settings?x=1#other-devices', 4, `/settings?x=1&${READ_PARAM}=4#other-devices`],
+    ['the root', '/', 9, `/?${READ_PARAM}=9`],
+    ['a path that already names an entry (the page\'s word is replaced)', `/jobs/3?${READ_PARAM}=99`, 3, `/jobs/3?${READ_PARAM}=3`],
+  ])('adds the id to %s', (_name, href, id, expected) => {
+    expect(openingPath(href, id)).toBe(expected);
+  });
+
+  it('leaves a path that the id would take past the length limit as it was', () => {
+    const near = `/${'a'.repeat(MAX_HREF_CHARS - 5)}`;
+    expect(openingPath(near, 123_456)).toBe(near);
+  });
+
+  it('leaves a path as it was when resolving it would turn it into another host\'s (dot segments before a double slash)', () => {
+    expect(openingPath('/..//host', 5)).toBe('/..//host');
+  });
+
+  it('adds no id that is not a whole positive number', () => {
+    for (const id of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) expect(openingPath('/jobs/3', id)).toBe('/jobs/3');
   });
 });
