@@ -291,6 +291,8 @@ export function startServer(deps: ServerDeps): ServerHandle {
   let endedByHandle = false;
   /** The timer of the bound that is armed now, if any: a sign of life replaces it. */
   let bound: AbortController | undefined;
+  // The exit disarms whatever bound is armed then: one reaction, however often the bound is armed again (a sign of life twice a second must not add one each time).
+  void exit.promise.then(() => bound?.abort());
 
   const finish = (code: number): void => {
     if (exitCode !== undefined) return;
@@ -402,7 +404,6 @@ export function startServer(deps: ServerDeps): ServerHandle {
     if (exitCode !== undefined || endedByHandle) return;
     const disarm = new AbortController();
     bound = disarm;
-    void exit.promise.then(() => disarm.abort());
     deps.clock.sleep(STOP_WAIT_MS, disarm.signal).then(endByHandle, ignore);
   }
 
