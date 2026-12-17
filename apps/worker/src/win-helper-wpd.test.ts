@@ -63,6 +63,8 @@ interface FileEvent {
   path?: string;
   size?: number;
   error?: string;
+  detail?: string;
+  gone?: boolean;
 }
 
 /** A copy request that collects the per-file events. */
