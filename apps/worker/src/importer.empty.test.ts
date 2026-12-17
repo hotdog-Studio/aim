@@ -25,10 +25,8 @@ describe('an import that finds nothing', { timeout: 30_000 }, () => {
     return id;
   };
   const jobRow = (id: number): JobRow | undefined => worker.db.select().from(jobs).where(eq(jobs.id, id)).get();
-  const rowsOf = (table: typeof jobFiles | typeof jobLog | typeof exportResults | typeof notifications | typeof notificationLog, id: number): number => {
-    const column = table === notifications || table === notificationLog || table === jobLog || table === jobFiles || table === exportResults ? table.job_id : jobFiles.job_id;
-    return worker.db.select({ n: count() }).from(table).where(eq(column, id)).get()?.n ?? 0;
-  };
+  const rowsOf = (table: typeof jobFiles | typeof jobLog | typeof exportResults | typeof notifications | typeof notificationLog, id: number): number =>
+    worker.db.select({ n: count() }).from(table).where(eq(table.job_id, id)).get()?.n ?? 0;
   const indexSize = (): number => (worker.db.select({ n: count() }).from(importedFiles).get()?.n ?? 0) + (worker.db.select({ n: count() }).from(importedFileExporters).get()?.n ?? 0);
 
   beforeAll(async () => {

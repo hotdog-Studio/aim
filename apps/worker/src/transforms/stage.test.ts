@@ -15,6 +15,7 @@ import { copyCard, fixtureCard } from '../../../../test/helpers/cards.ts';
 import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
+import { importFindingNothing } from '../../test/helpers/empty-check.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { tree } from '../../test/helpers/tree.ts';
 import { runImport } from '../importer.ts';
@@ -1407,13 +1408,6 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     });
   }
 
-  /** An import that finds nothing leaves no job (Task w10empty): true when the job it was given is gone, with its rows. */
-  async function findsNoJob(volumeId: string): Promise<boolean> {
-    const id = await worker.queue.enqueue(volumeId, 'manual', {});
-    await worker.queue.drain();
-    return worker.db.select().from(jobs).where(eq(jobs.id, id)).get() === undefined && worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, id)).all().length === 0;
-  }
-
   async function importCard(volumeId: string): Promise<JobRow> {
     const id = await worker.queue.enqueue(volumeId, 'manual', {});
     await worker.queue.drain();
@@ -1824,7 +1818,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     expect(logOf(job.id).some((l) => l.includes(`group of 3, ${DCIM}/DSC00001.JPG to ${DCIM}/DSC00003.JPG`))).toBe(true);
     // The merged members count as imported in the dedupe index once the first file's row landed: a second job has nothing new.
     // That check finds nothing, so it leaves no job.
-    expect(await findsNoJob('fake-merged')).toBe(true);
+    expect((await importFindingNothing(worker, 'fake-merged')).left).toBe(0);
   });
 
   it('keeps every original beside the merged file when keep_original is on', async () => {
@@ -1920,7 +1914,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     expect(holders('fake-merge-retry', 'DSC00002.JPG')).toEqual([['nas', retryId], ['other', retryId]]);
     expect(holders('fake-merge-retry', 'DSC00003.JPG')).toEqual([['nas', retryId], ['other', retryId]]);
     // So the card has nothing new for a later import, and the next import does not offer the members to `other`.
-    expect(await findsNoJob('fake-merge-retry')).toBe(true);
+    expect((await importFindingNothing(worker, 'fake-merge-retry')).left).toBe(0);
     expect(await tree(other)).toEqual(otherBefore);
   });
 

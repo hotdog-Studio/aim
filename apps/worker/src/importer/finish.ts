@@ -209,23 +209,25 @@ function keepEnd(st: JobState, ended: JobStatus): JobStatus {
 }
 
 /**
- * A check that found nothing (`findsNothing`) leaves no job: the card is released, then the row is removed with everything that hangs on it
- * in one transaction, and nothing is sent. What a finish stores besides the job is stored by the caller as for any job that succeeded
- * (the drop folder's fingerprint, the card's state), so the same check does not run again. There is no await between the check of the row's
- * end and the removal, so a job a forced shutdown failed meanwhile is never removed. True when the job was removed.
+ * A check that found nothing (`findsNothing`) leaves no job: the row is removed with everything that hangs on it in one transaction, the card is
+ * released once the removal is certain (a job that is kept goes on to its own release, after its finish reads), and nothing is sent. What a finish
+ * stores besides the job is stored by the caller as for any job that succeeded (the drop folder's fingerprint, the card's state), so the same
+ * check does not run again. There is no await between the check of the row's end and the removal, so a job a forced shutdown failed
+ * meanwhile is never removed. True when the job was removed.
  */
 function leavesNoJob(st: JobState, rows: readonly JobFileRow[]): boolean {
   if (st.card === undefined || !findsNothing(findingsOf(st, rows))) return false;
-  releaseCard(st, st.card, true);
   if (!removeJob(st.deps.db, st.job.id)) return false;
+  releaseCard(st, st.card, true);
   st.job.removed = true;
   st.job.noFiles = st.listedNothing;
   return true;
 }
 
 /**
- * Settles every file, derives the counters and the outcome from the rows, runs the after-export
- * step (thumbnails), then writes the terminal row and notifies. The work dir is removed by the caller.
+ * Settles every file and derives the counters from the rows. A check that finds nothing (`leavesNoJob`) ends there: its job is removed and the
+ * caller learns of it from `job.removed`. Any other job gets its outcome, runs the after-export step (thumbnails), then writes the terminal
+ * row and notifies (a success that imported a file sends `job.finished`, a failed or partial one `job.problem`). The work dir is removed by the caller.
  * A job whose row has already ended (a forced shutdown failed it while this run went on, R209)
  * keeps that end: its files settle and its counters follow them, nothing else is written or sent.
  */

@@ -11,6 +11,7 @@ import type { ExporterType, MediaFile, Source } from '@aim/core/plugins';
 import { z } from 'zod';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
+import { importFindingNothing } from '../test/helpers/empty-check.ts';
 import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { planRetry, requestRetry } from './retry.ts';
@@ -71,14 +72,6 @@ async function importCard(worker: TestWorker, volumeId: string): Promise<JobRow>
   const id = await worker.queue.enqueue(volumeId, 'manual', {});
   await worker.queue.drain();
   return worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
-}
-
-/** An import of a card with nothing new leaves no job (Task w10empty): the number it was given, and how many rows of it are left. */
-async function importFindingNothing(worker: TestWorker, volumeId: string): Promise<{ id: number; left: number }> {
-  const id = await worker.queue.enqueue(volumeId, 'manual', {});
-  await worker.queue.drain();
-  const left = worker.db.select().from(jobs).where(eq(jobs.id, id)).all().length + worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, id)).all().length;
-  return { id, left };
 }
 
 const filesOf = (worker: TestWorker, jobId: number) => worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();

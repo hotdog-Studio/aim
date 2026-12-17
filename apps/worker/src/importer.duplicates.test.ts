@@ -11,6 +11,7 @@ import type { JobRow } from '@aim/core/db';
 import type { ExporterType, MediaFile, Source, SourceFile, SourceSession, TransformerType } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
+import { importFindingNothing } from '../test/helpers/empty-check.ts';
 import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { planRetry, requestRetry } from './retry.ts';
@@ -54,14 +55,6 @@ async function importCard(worker: TestWorker, volumeId: string): Promise<JobRow>
 const filesOf = (worker: TestWorker, jobId: number) => worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
 const rowOf = (worker: TestWorker, jobId: number, relpath: string) => filesOf(worker, jobId).find((f) => f.relpath === relpath)!;
 const stateOf = (f: { status: string | null; reason: string | null }): string => (f.reason ? `${f.status}/${f.reason}` : String(f.status));
-
-/** An import that finds nothing leaves no job (Task w10empty): the number it was given, and whether any row of it is left. */
-async function importFindingNothing(worker: TestWorker, volumeId: string): Promise<{ id: number; rows: number }> {
-  const id = await worker.queue.enqueue(volumeId, 'manual', {});
-  await worker.queue.drain();
-  const left = worker.db.select().from(jobs).where(eq(jobs.id, id)).all().length + filesOf(worker, id).length;
-  return { id, rows: left };
-}
 
 async function tree(root: string): Promise<string[]> {
   const entries = await readdir(root, { recursive: true, withFileTypes: true }).catch(() => []);
@@ -297,7 +290,7 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
 
     it('is not imported again by the next job: the card finds all three already imported and leaves no job', async () => {
       const again = await importFindingNothing(worker, 'fake-dual');
-      expect(again.rows).toBe(0);
+      expect(again.left).toBe(0);
       expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-dual')).all()).toHaveLength(3);
     });
   });
@@ -629,7 +622,7 @@ describe('a camera whose two slots hold one name and size with different content
     expect(await tree(path.join(worker.configDir, 'nas'))).toEqual(['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-23/IMG_0001_1.JPG']);
     // Their one name-and-size key is indexed once, and it counts both as imported from then on.
     expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'cam-slots')).all()).toHaveLength(1);
-    expect((await importFindingNothing(worker, 'cam-slots')).rows).toBe(0);
+    expect((await importFindingNothing(worker, 'cam-slots')).left).toBe(0);
   });
 });
 
