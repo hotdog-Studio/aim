@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { SETTINGS_CHANGED, infoArgument } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import { attachContextMenu } from './context-menu.ts';
-import type { MenuContents, MenuItem } from './context-menu.ts';
+import type { MenuContents, MenuItem, PopupContext } from './context-menu.ts';
 import { classifyLink, createOpenBudget, originOf } from './external-link.ts';
 import { createHandlers, registerHandlers } from './ipc.ts';
 import type { IpcMainLike, SettingsAccess } from './ipc.ts';
@@ -343,8 +343,8 @@ export interface ShellWindowDeps {
   staticDir: string;
   /** Electron's `shell.openExternal`. */
   openExternal: (url: string) => void;
-  /** Builds a native menu from the template and shows it at the pointer, on this window (`Menu.buildFromTemplate(template).popup({ window })`): the right-click menu (`context-menu.ts`). */
-  popupMenu: (template: MenuItem[]) => void;
+  /** Builds a native menu from the template and shows it at the pointer, on this window (`Menu.buildFromTemplate(template).popup({ window, ...context })`): the right-click menu (`context-menu.ts`). */
+  popupMenu: (template: MenuItem[], context: PopupContext) => void;
   /** Electron's `clipboard.writeText`: what "Copy link" writes, as plain text. */
   writeText: (text: string) => void;
   /** Electron's `ipcMain`. */
@@ -406,8 +406,8 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
     distrusted: trust.distrusted,
     open,
     writeText: deps.writeText,
-    popup: (template) => {
-      if (!win.isDestroyed()) deps.popupMenu(template);
+    popup: (template, context) => {
+      if (!win.isDestroyed()) deps.popupMenu(template, context);
     },
     log: (error) => deps.log?.(error),
   });

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { attachContextMenu, contextMenuTemplate } from './context-menu.ts';
-import type { ContextParams, MenuActions, MenuItem } from './context-menu.ts';
+import type { ContextParams, MenuActions, MenuItem, PopupContext } from './context-menu.ts';
 import { MENU_BACK, MENU_COPY, MENU_COPY_LINK, MENU_CUT, MENU_FORWARD, MENU_OPEN_IN_BROWSER, MENU_PASTE, MENU_RELOAD, MENU_SELECT_ALL, MENU_UNDO } from './texts.ts';
 
 const ORIGIN = 'http://127.0.0.1:8000';
@@ -93,6 +93,13 @@ describe('the menu on a link', () => {
     item(m.items, MENU_COPY_LINK).click?.();
     item(m.items, MENU_OPEN_IN_BROWSER).click?.();
     expect(m.calls).toEqual(['copyLink https://example.com/docs?a=1', 'openLink https://example.com/docs?a=1']);
+  });
+
+  it('writes Copy link as the normalised address, the one Open in browser uses', () => {
+    const m = build(onPage({ linkURL: 'HTTPS://Example.COM:443/a b' }));
+    item(m.items, MENU_COPY_LINK).click?.();
+    item(m.items, MENU_OPEN_IN_BROWSER).click?.();
+    expect(m.calls).toEqual(['copyLink https://example.com/a%20b', 'openLink https://example.com/a%20b']);
   });
 
   it('offers only Copy link for an address inside the app', () => {
@@ -230,7 +237,7 @@ function attached(fake: ReturnType<typeof fakeContents>, over: { origin?: string
   const open = vi.fn<(href: string) => void>();
   const writeText = vi.fn<(text: string) => void>();
   const log = vi.fn<(error: unknown) => void>();
-  const popup = vi.fn((items: MenuItem[]) => {
+  const popup = vi.fn((items: MenuItem[], _options: PopupContext) => {
     shown.push(items);
   });
   attachContextMenu({ contents: fake.contents, origin: () => ('origin' in over ? over.origin : ORIGIN), distrusted: over.distrusted ?? (() => false), open, writeText, popup, log });
@@ -411,5 +418,58 @@ describe('attachContextMenu: a click is judged again when it is made', () => {
     fake.state.url = SHELL_PAGE;
     item(m.last(), MENU_RELOAD).click?.();
     expect(fake.state.calls).toEqual([]);
+  });
+});
+
+describe('attachContextMenu: what the popup is handed (Electron 45 PopupOptions)', () => {
+  it('hands on the frame and the source of the menu (a mouse click or the menu key) that the event named', () => {
+    const fake = fakeContents([`${ORIGIN}/`], 0);
+    const m = attached(fake);
+    const frame = { routingId: 3 } as unknown as NonNullable<ContextParams['frame']>;
+    fake.fire(onPage({ frame, menuSourceType: 'keyboard' }));
+    expect(m.popup.mock.calls[0]?.[1]).toEqual({ frame, sourceType: 'keyboard' });
+  });
+
+  it('leaves the frame out when the event has none (it may be null after a navigation), and computes no position', () => {
+    const fake = fakeContents([`${ORIGIN}/`], 0);
+    const m = attached(fake);
+    fake.fire(onPage({ frame: null, menuSourceType: 'mouse' }));
+    const options = m.popup.mock.calls[0]?.[1] ?? {};
+    expect(options).toEqual({ sourceType: 'mouse' });
+    expect(Object.keys(options)).not.toContain('x');
+    expect(Object.keys(options)).not.toContain('y');
+  });
+});
+
+describe('attachContextMenu: Copy link and Open in browser are judged again at the click', () => {
+  it('Copy link writes nothing once the web is no longer trusted', () => {
+    const fake = fakeContents([`${ORIGIN}/a`], 0);
+    let distrusted = false;
+    const m = attached(fake, { distrusted: () => distrusted });
+    fake.fire(onPage({ linkURL: 'https://example.com/x' }));
+    distrusted = true;
+    item(m.last(), MENU_COPY_LINK).click?.();
+    expect(m.writeText).not.toHaveBeenCalled();
+  });
+
+  it('Open in browser opens nothing once the web is no longer trusted', () => {
+    const fake = fakeContents([`${ORIGIN}/a`], 0);
+    let distrusted = false;
+    const m = attached(fake, { distrusted: () => distrusted });
+    fake.fire(onPage({ linkURL: 'https://example.com/x' }));
+    distrusted = true;
+    item(m.last(), MENU_OPEN_IN_BROWSER).click?.();
+    expect(m.open).not.toHaveBeenCalled();
+  });
+
+  it('neither acts when the window shows one of the shell\'s own pages by then', () => {
+    const fake = fakeContents([`${ORIGIN}/a`], 0);
+    const m = attached(fake);
+    fake.fire(onPage({ linkURL: 'https://example.com/x' }));
+    fake.state.url = SHELL_PAGE;
+    item(m.last(), MENU_COPY_LINK).click?.();
+    item(m.last(), MENU_OPEN_IN_BROWSER).click?.();
+    expect(m.writeText).not.toHaveBeenCalled();
+    expect(m.open).not.toHaveBeenCalled();
   });
 });

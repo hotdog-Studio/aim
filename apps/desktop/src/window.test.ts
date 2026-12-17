@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS, INFO_ARGUMENT, SETTINGS_CHANGED, parseInfo } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
-import type { ContextParams, MenuContents, MenuItem } from './context-menu.ts';
+import type { ContextParams, MenuContents, MenuItem, PopupContext } from './context-menu.ts';
 import type { InvokeEventLike } from './ipc.ts';
 import { NO_PAGE_CALLS } from './page-calls.ts';
 import type { PageCalls } from './page-calls.ts';
@@ -576,6 +576,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}, now?: () => number)
   const showMessageBox = vi.fn<QuestionDialog['showMessageBox']>(async () => ({ response: 0 }));
   const openExternal = vi.fn();
   const popped: MenuItem[][] = [];
+  const poppedWith: PopupContext[] = [];
   const clipboard: string[] = [];
   let stored = { ...DEFAULT_SETTINGS, revision: 1 };
   const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, pageLost: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, logFolder: () => Promise.resolve(), ...handlers };
@@ -584,7 +585,10 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}, now?: () => number)
     staticDir: process.platform === 'win32' ? String.raw`C:\app\static` : '/app/static',
     openExternal,
     now,
-    popupMenu: (template) => popped.push(template),
+    popupMenu: (template, options) => {
+      popped.push(template);
+      poppedWith.push(options);
+    },
     writeText: (text) => clipboard.push(text),
     ipc: { handle: (channel, listener) => registered.set(channel, listener), removeHandler: (channel) => registered.delete(channel) },
     settings: { read: async () => ({ ...stored }), update: async (patch) => (stored = { ...stored, ...patch }) },
@@ -592,7 +596,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}, now?: () => number)
     questionDialog: { showMessageBox },
     handlers: full,
   });
-  return { ...fake, shell, registered, openExternal, showOpenDialog, showMessageBox, popped, clipboard };
+  return { ...fake, shell, registered, openExternal, showOpenDialog, showMessageBox, popped, poppedWith, clipboard };
 }
 
 describe('a page that dies or does not load', () => {
@@ -771,6 +775,20 @@ describe('the right-click menu of the window (D159)', () => {
     expect(w.popped).toEqual([]);
     expect(w.clipboard).toHaveLength(1);
     expect(w.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('pops nothing and throws nothing for a right-click whose window is destroyed', () => {
+    const w = running();
+    w.state.destroyed = true;
+    expect(() => rightClick(w)).not.toThrow();
+    expect(w.popped).toEqual([]);
+  });
+
+  it('hands the frame and the source of the menu to the native popup', () => {
+    const w = running();
+    const frame = { routingId: 9 } as unknown as NonNullable<ContextParams['frame']>;
+    rightClick(w, { frame, menuSourceType: 'keyboard' });
+    expect(w.poppedWith).toEqual([{ frame, sourceType: 'keyboard' }]);
   });
 
   it('adds no permission: a paste in a field is the page\'s edit command, and the window\'s permissions stay as they were', () => {

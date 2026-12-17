@@ -132,8 +132,10 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
         }),
         // The right-click menu (D159; `context-menu.ts` makes the template): a native menu at the pointer, on this window. The link's address goes to the clipboard as plain text.
         // In smoke mode the menu is only recorded (the labels of its items): a native menu waits for a person, and nobody is there.
-        popupMenu: (template) => {
-          if (smoke === undefined) Menu.buildFromTemplate(template).popup({ window: win });
+        // The frame and the source of the menu are handed on as Electron's popup asks (`context`). Smoke mode builds the menu (so Electron's own check of the template runs) but never pops it up.
+        popupMenu: (template, context) => {
+          const menu = Menu.buildFromTemplate(template);
+          if (smoke === undefined) menu.popup({ window: win, ...context });
           else smoke.menuPopped(template.flatMap((one) => (one.label === undefined ? [] : [one.label])));
         },
         writeText: (text) => clipboard.writeText(text),

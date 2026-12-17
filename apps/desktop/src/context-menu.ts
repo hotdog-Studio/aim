@@ -9,6 +9,7 @@
 // A link with selected text gets both groups (the link's first), a line between them; a menu that would be empty is not shown. On the shell's own pages (Starting, Stopping, failed),
 // and on the app's own address once the web is no longer trusted, there is no navigation and no link or field menu: selected text can still be copied.
 // There is never a developer tools, new window, Save as, search, share or spelling item: the template is built from the ten labels of `texts.ts` and nothing the page says.
+import type { ContextMenuParams } from 'electron';
 import { classifyLink, originOf } from './external-link.ts';
 import { MENU_BACK, MENU_COPY, MENU_COPY_LINK, MENU_CUT, MENU_FORWARD, MENU_OPEN_IN_BROWSER, MENU_PASTE, MENU_RELOAD, MENU_SELECT_ALL, MENU_UNDO } from './texts.ts';
 
@@ -23,6 +24,15 @@ export interface ContextParams {
   isEditable: boolean;
   formControlType: string;
   editFlags: { canUndo: boolean; canCut: boolean; canCopy: boolean; canPaste: boolean; canSelectAll: boolean };
+  /** The frame the menu was invoked from (null after it navigated or was destroyed) and what raised the menu (`mouse`, `keyboard`, ...): handed on to the native popup, never judged. */
+  frame?: ContextMenuParams['frame'];
+  menuSourceType?: ContextMenuParams['menuSourceType'];
+}
+
+/** What the native popup is told of the right-click (Electron 45's `PopupOptions`: `frame` and `sourceType`; no position is computed, the menu opens where the system puts it). */
+export interface PopupContext {
+  frame?: NonNullable<ContextMenuParams['frame']>;
+  sourceType?: ContextMenuParams['menuSourceType'];
 }
 
 /** An item of the menu, in the shape Electron's `Menu.buildFromTemplate` takes (the part the menu uses). */
@@ -91,7 +101,8 @@ function linkGroup(linkURL: string, origin: string, actions: MenuActions): MenuI
     return [];
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return [];
-  const group = [item(MENU_COPY_LINK, () => actions.copyLink(linkURL))];
+  // The normalised address, the one Open in browser uses.
+  const group = [item(MENU_COPY_LINK, () => actions.copyLink(parsed.href))];
   const where = classifyLink(linkURL, origin);
   if (where.kind === 'external') group.push(item(MENU_OPEN_IN_BROWSER, () => actions.openLink(where.href)));
   return group;
@@ -155,7 +166,7 @@ export interface ContextMenuDeps {
   /** Electron's `clipboard.writeText`. */
   writeText: (text: string) => void;
   /** Builds the native menu from the template and shows it at the pointer. */
-  popup: (template: MenuItem[]) => void;
+  popup: (template: MenuItem[], context: PopupContext) => void;
   /** Where a failed popup or click is reported (the main process's log). */
   log: (error: unknown) => void;
 }
@@ -199,8 +210,15 @@ export function attachContextMenu(deps: ContextMenuDeps): void {
     copy: guarded(() => contents.copy()),
     paste: guarded(() => contents.paste()),
     selectAll: guarded(() => contents.selectAll()),
-    copyLink: (url) => guarded(() => deps.writeText(url))(),
-    openLink: (href) => guarded(() => deps.open(href))(),
+    // Judged again at the click, as Back, Forward and Reload are: after the distrust, or on one of the shell's own pages, they do nothing.
+    copyLink: (url) =>
+      guarded(() => {
+        if (appOrigin() !== undefined) deps.writeText(url);
+      })(),
+    openLink: (href) =>
+      guarded(() => {
+        if (appOrigin() !== undefined) deps.open(href);
+      })(),
     back: guarded(() => go(-1, () => contents.navigationHistory.goBack())),
     forward: guarded(() => go(1, () => contents.navigationHistory.goForward())),
     // The page's own reload, never the shell's bounded reload of a lost page (`page-loss.ts`): it uses none of that budget and is not a loss. Not once the web is no longer trusted.
@@ -211,7 +229,7 @@ export function attachContextMenu(deps: ContextMenuDeps): void {
   contents.on('context-menu', (_event, params) => {
     try {
       const template = contextMenuTemplate({ params, origin: appOrigin(), back: neighbour(-1), forward: neighbour(1), actions });
-      if (template.length > 0) deps.popup(template);
+      if (template.length > 0) deps.popup(template, { ...(params.frame ? { frame: params.frame } : {}), sourceType: params.menuSourceType });
     } catch (error) {
       deps.log(error);
     }
