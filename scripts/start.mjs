@@ -13,14 +13,16 @@
 // On Windows (design 5.6) there is no SIGTERM and a signal sent to a process ends it outright, so a stop (Ctrl+C, Ctrl+Break) asks
 // the worker through its token-protected `POST /shutdown` instead and waits for it; the web server exits on the interrupt by itself
 // (it shares the console) and is ended once the worker is down. `node start.mjs stop`, from another console, does the same for a
-// running AIM found through `aim.lock` in the config folder and waits up to 45 s for it to be gone. The supervisor puts itself in the
+// running AIM found through `aim.lock` in the config folder and waits for it to be gone: 45 s, counted from the last time a job was seen running. The supervisor puts itself in the
 // Windows helper's kill-on-close job first (design 5.4), so a killed supervisor leaves nothing running. The children run with this
 // Node (`process.execPath`); the web server listens on 127.0.0.1 unless HOSTNAME says otherwise (the image sets 0.0.0.0).
 // A parent that owns this process (the desktop app, design 6.2) sets `AIM_PARENT_LINK=stdin`: the supervisor then reads its standard input, and the line
 // "stop", or the end of the input (the parent is gone), is a stop in order, counted as SIGTERM's (`underParentLink`). Without the variable nothing reads
 // standard input (a container's is closed from the start). Off Windows every child also gets a pipe as its standard input and `AIM_PARENT_WATCH=1`: the
 // worker and `web-entry.mjs` (which starts the web) end when that pipe ends, which is when this supervisor dies, however it dies. On Windows the job does
-// that. `AIM_LOG_FILE=<path>` sends this supervisor's lines and both children's output to that file (rotated at the start when it is over 5 MiB).
+// that. A stop waits for the file in flight with no time limit (D154): the worker tells this supervisor over a channel it opens to it (Node's `ipc`, the worker's alone) that it is
+// finishing it, once a second, and the kill delay (`AIM_START_KILL_AFTER_MS`) and the bound under the link count from its LAST report; a worker that says nothing is ended as before. The
+// parent's line "stop now" is Quit now: the worker ends the wait, the job is interrupted, and the bounds count from then. `AIM_LOG_FILE=<path>` sends this supervisor's lines and both children's output to that file (rotated at the start when it is over 5 MiB).
 //
 //   node start.mjs                                        # in the image
 //   node start.mjs stop                                   # stops a running AIM, from another console

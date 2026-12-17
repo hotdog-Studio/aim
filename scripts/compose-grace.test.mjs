@@ -7,7 +7,14 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 const ROOT = join(import.meta.dirname, '..');
-const graceOf = (file) => [...readFileSync(join(ROOT, file), 'utf8').matchAll(/^\s*stop_grace_period:\s*(\S+)/gm)].map((match) => match[1]);
+const KEY = 'stop_grace_period:';
+/** The values of every `stop_grace_period:` line of `file` (a comment after the value is not part of it). */
+const graceOf = (file) =>
+  readFileSync(join(ROOT, file), 'utf8')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith(KEY))
+    .map((line) => line.slice(KEY.length).trim().split(' ')[0]);
 
 describe('the stop grace period of the compose files and samples', () => {
   for (const file of ['docker-compose.yml', 'docker-compose.demo.yml', 'README.md', 'AIM — Automatic Import Machine Spec.md']) {
