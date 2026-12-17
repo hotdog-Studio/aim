@@ -305,7 +305,8 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       const { events, reply } = await copy(helper, { device: CAMERA_ID, handles: ['o1', 'o2', 'o3'], dir: work });
       await expect(reply).rejects.toMatchObject({ code: 'BUSY', message: expect.stringContaining('1 copied') });
       expect(events.map((e) => e.handle)).toEqual(['o1', 'o2']);
-      expect(events[1]?.error).toBeDefined();
+      expect(events[1]?.error).toBe('the camera is locked or in use by another program');
+      expect(events[1]?.detail).toContain('0x80070005');
       expect(await readdir(path.join(work, 'store1', 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG']);
     });
 
@@ -320,6 +321,9 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       // Plain words on the page, and what Windows said (the HRESULT) as detail for the log; the device is there, so no gone flag.
       expect([events[1]?.error, events[2]?.error].join()).not.toMatch(/0x8007/);
       expect([events[1]?.detail, events[2]?.detail]).toEqual([expect.stringContaining('0x80070490'), expect.stringContaining('0x80070005')]);
+      // A protected file (the helper's BUSY answer) is the camera locked or in use by another program, something a person can act on.
+      expect(events[2]?.error).toMatch(/^the camera is locked or in use by another program/);
+      expect(events[1]?.error).toMatch(/^the camera could not read this file/);
       expect([events[1]?.gone, events[2]?.gone]).toEqual([undefined, undefined]);
       expect(await readdir(path.join(work, 'store1', 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG', 'IMG_0005.JPG']);
     });

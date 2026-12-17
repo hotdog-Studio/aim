@@ -608,6 +608,7 @@ namespace AimHelper
             events = new List<Dictionary<string, object>>();
             result = CopyBatch.Run(session, new string[] { "a", "b", "c" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
             Check("a device that turns BUSY at the open of a file ends the copy as busy, with the files so far, and no .part is left", result.Ended == "busy" && result.Copied == 1 && !session.Opened.Contains("c") && files.Existing.Count == 1 && !files.Joined().Contains("b.jpg.part"), result.Ended + " " + result.Copied + " " + files.Joined());
+            Check("the file a BUSY device refused says the camera is locked or in use by another program, in plain words, with what Windows said in detail", events[1].ContainsKey("error") && ((string)events[1]["error"]).StartsWith("the camera is locked or in use by another program") && !((string)events[1]["error"]).Contains("0x") && events[1].ContainsKey("detail") && !events[1].ContainsKey("gone"), events[1].ContainsKey("error") ? (string)events[1]["error"] : "no error");
 
             // a failure of one file stays that file's: NOT_FOUND from Describe, FAILED from Open
             files = new FakeFiles();
@@ -661,6 +662,7 @@ namespace AimHelper
             events = new List<Dictionary<string, object>>();
             result = RunThree(session, files, events);
             Check("an access-denied on ONE object with the device usable is that file's error, and the later files are copied", result.Ended == CopyBatch.EndedDone && result.Copied == 2 && result.Failed == 1 && session.Opened.Contains("c") && !files.Joined().Contains("b.jpg.part"), result.Ended + " " + result.Copied + "/" + result.Failed);
+            Check("that protected file's error says the camera is locked or in use by another program, with no Windows text; the text is in detail", events[1].ContainsKey("error") && ((string)events[1]["error"]).StartsWith("the camera is locked or in use by another program") && !((string)events[1]["error"]).Contains("0x") && ((string)events[1]["detail"]).Contains("0x80070005"), events[1].ContainsKey("error") ? (string)events[1]["error"] : "no error");
 
             // a device that is busy as a whole: the same refusal and the device-level read says BUSY too
             files = new FakeFiles();

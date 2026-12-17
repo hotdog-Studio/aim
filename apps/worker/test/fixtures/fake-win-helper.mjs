@@ -338,19 +338,23 @@ function wpdRefusal(file, target) {
   return undefined;
 }
 
-/** The failure the script gives a file, as its error event text, or undefined. */
+/** The plain words the real helper gives a file that a BUSY answer failed (Windows's own text is the event's `detail`). */
+const LOCKED = 'the camera is locked or in use by another program';
 const STILL_THERE = ' (the device itself is still connected and answering, so only this file failed)';
 
+/** The failure the script gives a file, as its error event text, or undefined. */
 function wpdScriptedFailure(file) {
-  if (file.stale === true || file.denied === true) return `the camera could not read this file${STILL_THERE}`;
+  if (file.stale === true) return `the camera could not read this file${STILL_THERE}`;
+  if (file.denied === true) return `${LOCKED}${STILL_THERE}`;
   if (file.unplug === true) return 'the device was disconnected';
-  if (file.busy === true) return file.error ?? 'The device is locked or in use by another program';
+  if (file.busy === true) return file.error ?? LOCKED;
   return file.error;
 }
 
 /** What Windows said about a file the script made fail, as the event's `detail` (the real helper's text, for the worker's log), or undefined. */
 function wpdScriptedDetail(file) {
   if (file?.stale === true) return "The device is no longer connected (reading an object's properties, 0x80070490)";
+  if (file?.busy === true) return 'The device is locked or in use by another program, so Windows would not let AIM read it (opening the file, 0x80070005)';
   if (file?.denied === true) return 'The device is locked or in use by another program (opening the file, 0x80070005)';
   return undefined;
 }

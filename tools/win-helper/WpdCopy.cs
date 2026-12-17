@@ -669,7 +669,9 @@ namespace AimHelper
                 // (M8), and when the device answers it is this file's error as before.
                 if (e.Code == ErrorCodes.DeviceGone || e.Code == ErrorCodes.Busy || e.Code == ErrorCodes.Failed)
                 {
-                    return new CopyResult(CopyKinds.Device, "the camera could not read this file", 0, e.Code, e.Message);
+                    // BUSY is something a person can act on: its own plain words (another program has the camera, or it is locked).
+                    string plain = e.Code == ErrorCodes.Busy ? "the camera is locked or in use by another program" : "the camera could not read this file";
+                    return new CopyResult(CopyKinds.Device, plain, 0, e.Code, e.Message);
                 }
                 return new CopyResult(CopyKinds.Error, e.Message, 0);
             }
