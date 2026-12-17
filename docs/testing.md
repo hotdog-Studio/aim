@@ -867,7 +867,7 @@ The owner tested the `1.19.24` installer (build 59's, [above](#what-builds-58-an
 | F7, F9 | An empty job and a "0 files" notification for a camera replugged with nothing new. | D161, D162 (task w10empty). |
 | F8 | A pulled camera cable gave a raw Windows error. | Plain words and a flag in the helper's event (task w10poll). |
 
-The owner also decided D154 to D157 (a stop waits for the file with no time limit, shows progress, has Quit now, and a second launch raises the window and ends), D158 (opening the Notifications page marks entries read) and D160 (a sticky top bar). The seven tasks: w10stop and w10quit (D154 to D157, the installer), w10empty, w10poll, w10look, w10read and w10menu.
+The owner also decided D154 to D157 (a stop waits for the file with no time limit, shows progress, has Quit now, and a second launch raises the window and ends), D158 (opening the Notifications page marks entries read, and a click on a Windows notification marks its entry read; the first half was withdrawn at the re-check, D164) and D160 (a sticky top bar). The seven tasks: w10stop and w10quit (D154 to D157, the installer), w10empty, w10poll, w10look, w10read and w10menu.
 
 **What was not run, and why.**
 
@@ -885,7 +885,7 @@ The owner also decided D154 to D157 (a stop waits for the file with no time limi
 
 **Steps that were wrong as written, and what `1.19.25` changes in them.**
 
-- **Sitting 6 step 2**: "Open the Notifications page: the icon goes back to the plain picture" was **not true of `1.19.24`**; the dot did not clear on opening the page. In `1.19.25` it is true (D158): opening the page marks what it lists as read, and a click on the notification marks its own entry.
+- **Sitting 6 step 2**: "Open the Notifications page: the icon goes back to the plain picture" was **not true of `1.19.24`**; the dot did not clear on opening the page. `1.19.25` made it true (D158: opening the page marked what it listed as read), and the owner took that back (D164), so it is not true of `1.19.26` either: opening the page reads nothing. What clears the dot is a click on the notification, which marks its own entry (D158 kept that half), following an entry's link, or **Mark all read**.
 - **Sitting 8 step 4**: the PC's Ethernet adapter was on Windows' **Public** profile (a virtual adapter of the PC was Private), so "Allow for private networks" would not let a phone on the LAN in. Set the Ethernet connection to Private first. No Windows Firewall rule named AIM's `node.exe` existed yet.
 - **Sitting 2 step 9 and sitting 3 steps 2, 5 and 6**: the quit question and the Stopping window read differently (below).
 - **Sitting 9 steps 1 to 3**: the installer's page and the "did not close" box read differently (below).
@@ -903,7 +903,7 @@ The owner also decided D154 to D157 (a stop waits for the file with no time limi
 7. **A pulled camera cable**: the job says "The camera was disconnected" (the new helper), and one file the camera refuses reads "the camera would not give this file: it may be protected, or in use by another program".
 8. **A camera plugged in again with nothing new**: no job, no notification; the card's row says "Checked: nothing new to import".
 9. **Click a notification**, let an import end, then reload the page: the entry is read, the address is clean and the counts are right.
-10. **Open Notifications, close the window to the tray, cause a notification**: the tray's dot lights (a window with no focus reads nothing); bring the window back and the entry is read.
+10. **Open Notifications, close the window to the tray, cause a notification**: the tray's dot lights. (The owner checked this on `1.19.25`, where the page read what it listed once the window was back; **D164 withdrew that**: since `1.19.26` the page reads nothing, so bringing the window back and opening Notifications leaves the entry unread and the dot lit until the entry is followed, its notification is clicked or **Mark all read** is pressed.)
 11. **The right-click menu by hand**, also with the keyboard's menu key.
 12. **The sticky top bar, the scroll bar and the gap between a card row's buttons.**
 
@@ -965,7 +965,7 @@ Still unseen from the test above (not part of the list): sitting 7 step 3 (the o
 #### Sitting 6. Notifications and the unread icon
 
 1. Make the window hidden (close it). Run a small import (a few files from a card or the drop folder). When it ends, a Windows notification appears with AIM's name and icon and a text like `SONY-1 imported` / `340 files (6.4 GB) in 4 min 12 s.`; the tray icon shows AIM's **dot picture** (unread). Look at that icon at 100 % and 150 % scaling, on a light and a dark taskbar: does it still read as "unread"?
-2. Click the notification: the window comes to the front **at that job's page**. Open the Notifications page: the icon goes back to the plain picture. **(`1.19.24` did not do that, the owner found: the dot stayed. Since `1.19.25`, D158, opening the page marks what it lists as read, in the app only while the window is in front and has the focus, and the click on the notification marks its own entry read.)**
+2. Click the notification: the window comes to the front **at that job's page**, and the icon goes back to the plain picture when that was the only unread entry. **(`1.19.24` did not do that, the owner found: the dot stayed, also after the Notifications page was opened. Since `1.19.25`, D158, the click on the notification marks its own entry read. D164 withdrew the other half of D158: opening the Notifications page marks nothing, so the icon does not change when the page is opened.)**
 3. With the window **in front and focused**, run another import: **no** Windows notification is shown (AIM's own pop-up is on the page). Minimise the window: the next one is shown. Put another program's window in front of AIM's (AIM visible but behind): the next one is shown.
 4. Give a card the nickname `<b>x</b> & y` (Cards, the card's name) and import it with the window hidden: the notification shows the text **literally** (no bold, no `&amp;`).
 5. **The limit.** With the window hidden, make more than five notices within a minute (six small imports in a row): at most five Windows notifications are shown, and a notice is never shown twice; all six are in the Notifications list.

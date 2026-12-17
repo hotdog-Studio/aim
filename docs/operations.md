@@ -749,20 +749,17 @@ fields of its type. **Send test** sends a fixed test message and shows the answe
   `job.problem` and `system.error`. The page needs no notifier: with none configured, each entry
   says `Shown here only`. A new entry also pops up as a toast in every open AIM tab; entries that
   were already unread when a tab opened raise none, but the bell counts them.
-- An entry is unread until you open the Notifications page while it is listed there (since `1.19.25`, below), press `Mark read`,
+- An entry is unread until you press `Mark read`,
   press `Mark all read` (which marks every unread
   entry up to the newest one shown, on any page; under an event filter it marks only that event's entries, and the other
   events' unread entries stay unread and the bell keeps counting them) or follow its link,
   or the link of its toast, with a click or a middle-click. Read entries stay, greyed.
   The state is shared by everyone who signs in.
-- **Opening the page reads what it lists** (since `1.19.25`, D158). While the page is in view, AIM marks each unread entry in its
-  list as read, once. A browser tab that is hidden marks nothing until it is seen. In the desktop app the window must also have the focus (a hidden window still counts as visible to the page, because the app keeps its pages running in the background, which is a reading of the app's settings and not seen): a window hidden to the tray, or in front but not the active one, marks nothing, and does when it is brought forward or gets the focus. An entry that arrives while the page is
-  in view is marked as it arrives (that mark does not extend a browser's session). The entries keep their unread look for that
-  visit and the **Unread** list does not empty under you; they lose their `Mark read` button. The bell's count, the tab's dot and,
-  in the app, the tray's dot clear at once. The next visit shows them read: gone from Unread, grey under All. Entries on other
-  pages, or hidden by the event filter, are not in the list, so they stay unread and counted. **Mark all read** is offered while
-  the list holds an unread entry that was not marked on opening, or, on page 1 with no event filter, while the bell still counts.
-  A mark that is refused shows no error: the entry stays unread, with its button. In the app, an entry that arrives while the page is in view but the window has not the focus stays unread (the Windows pop-up shows for it as for any notice) and is read when the window gets the focus.
+- **Opening the page reads nothing** (D164). `1.19.25` marked every unread entry on the page read as the page opened; the owner took
+  that back, so opening the page changes no entry: it keeps its unread look and its `Mark read` button, the bell keeps its count, the
+  tab's icon its red dot and, in the app, the tray its dot, until an entry is followed (its link), marked with `Mark read` or
+  `Mark all read`, or its Windows notification is clicked (below). **Mark all read** is offered while the list holds an unread entry,
+  as before `1.19.25`.
 - **A click on a desktop notification reads its entry** (the app: a Windows notification, or the zip's tray balloon). The click
   opens the entry's page with `aim_read=<id>` in the address. The page, only inside the app's window, marks that one entry read
   and takes the word out of the address. A link from another site marks nothing. A notification left over from an earlier run of
