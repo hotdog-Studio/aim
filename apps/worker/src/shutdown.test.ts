@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -19,12 +19,14 @@ import { createWorker } from './app.ts';
 import type { WorkerHandle } from './app.ts';
 import { NotFoundError } from './errors.ts';
 import { folderExporter } from './exporters/folder.ts';
+import type { FinishingReport } from './finishing.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
 import { CancelToken } from './jobs.ts';
 import { INTERRUPTED, failUnfinished, hasDirtyShutdown } from './lifecycle.ts';
 import { UploadSource } from './sources/upload.ts';
+import { NO_TIME_LIMIT } from './timing.ts';
 
 // A pass-through spy, so a test can look at the world at the moment the shutdown fails the running jobs.
 vi.mock('./lifecycle.ts', async (importOriginal) => {
@@ -335,6 +337,100 @@ describe('stop() with a job that outlives the grace', () => {
     });
     expect(events).toEqual([]);
   }, 60_000);
+});
+
+describe('an orderly stop finishes the file in flight, however long it takes (D154)', () => {
+  const REL = 'DCIM/100MSDCF/DSC01.JPG';
+
+  /** A worker with a card of one file and an exporter whose first file ends only on `release()`, having moved PARTIAL_BYTES of it. */
+  async function holdingOne(reports: FinishingReport[]) {
+    const state = { stuck: false, release: (): void => {} };
+    const held: ExporterType = {
+      pluginKind: 'exporter',
+      typeId: 'held',
+      displayName: 'Held',
+      config: z.object({}),
+      create: () => ({
+        validate: async () => [],
+        export: async function* (files, ctx) {
+          for (const file of files) {
+            ctx.progress(PARTIAL_BYTES, file.relpath);
+            state.stuck = true;
+            await new Promise<void>((resolve) => {
+              state.release = resolve;
+            });
+            yield { file, status: 'done' as const };
+          }
+        },
+      }),
+    };
+    const configDir = await tempDir();
+    const fakeDir = path.join(configDir, 'fake');
+    await mkdir(path.join(fakeDir, 'card', DCIM), { recursive: true });
+    await writeTinyJpeg(path.join(fakeDir, 'card', DCIM, 'DSC01.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+    const worker = await createWorker({
+      configDir,
+      port: 0,
+      log: () => {},
+      env: { TZ: 'UTC', AIM_FAKE_DEVICES: fakeDir },
+      reportFinishing: (report) => reports.push(report),
+    });
+    workers.push(worker);
+    worker.plugins.register(held);
+    await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
+    const doc = { version: 1, general: { auto_import: false }, exporters: [{ id: 'nas', type: 'held', name: 'NAS', order: 0, enabled: true, config: {} }] };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+    const jobId = await worker.queue.enqueue('fake-card', 'manual');
+    await until(worker, () => state.stuck);
+    return { worker, configDir, jobId, state };
+  }
+
+  it('waits for a file that lands long after the old 30 s grace would have (here: after any bound), says it is finishing it, and ends the job interrupted with the file imported', async () => {
+    const reports: FinishingReport[] = [];
+    const { worker, configDir, jobId, state } = await holdingOne(reports);
+    const size = (await stat(path.join(configDir, 'fake', 'card', DCIM, 'DSC01.JPG'))).size;
+
+    const stopping = worker.stop(NO_TIME_LIMIT);
+    const early = await Promise.race([stopping.then(() => 'stopped' as const), delay(1300).then(() => 'waiting' as const)]);
+    expect(early).toBe('waiting');
+    // At once, and again a second later: the sign of life the supervisor's bounds count from.
+    expect(reports.length).toBeGreaterThanOrEqual(2);
+    expect(reports[0]).toEqual({ file: 'DSC01.JPG', bytesDone: PARTIAL_BYTES, bytesTotal: size, files: 1 });
+    expect(readJob(configDir, jobId).status).toBe('running');
+
+    state.release();
+    await stopping;
+    workers = workers.filter((w) => w !== worker);
+
+    expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted', files_done: 1 });
+    expect(fileStatuses(configDir, jobId)).toEqual(['imported']);
+    // Nothing was cut off: no copy to sweep.
+    expect(hasDirtyShutdown(configDir)).toBe(false);
+    const sent = reports.length;
+    await delay(1200);
+    expect(reports).toHaveLength(sent);
+  }, 30_000);
+
+  it('Quit now (the route with { "now": true }) ends the wait: the job is interrupted, the half copy is marked for the sweep, and the worker closes', async () => {
+    const { worker, configDir, jobId, state } = await holdingOne([]);
+    const base = `http://127.0.0.1:${worker.port}`;
+    const auth = { Authorization: `Bearer ${worker.token}`, 'Content-Type': 'application/json' };
+
+    const orderly = await fetch(`${base}/shutdown`, { method: 'POST', headers: auth, body: '{}' });
+    expect(orderly.status).toBe(202);
+    await delay(300);
+    expect(readJob(configDir, jobId).status).toBe('running');
+
+    const now = await fetch(`${base}/shutdown`, { method: 'POST', headers: auth, body: JSON.stringify({ now: true }) });
+    expect(now.status).toBe(202);
+    // failRunning wrote the end at once, the file still held: it is let go now, and the worker closes its database.
+    await vi.waitFor(() => expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted' }), { timeout: 15_000 });
+    expect(hasDirtyShutdown(configDir)).toBe(true);
+    state.release();
+    await vi.waitFor(() => expect(worker.db.sqlite.open).toBe(false), { timeout: 20_000 });
+    workers = workers.filter((w) => w !== worker);
+  }, 30_000);
 });
 
 describe('stop() and notifications still going out (R116)', () => {

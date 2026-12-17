@@ -47,7 +47,10 @@ import {
   stopOnceOf,
   sweepPartRoots,
 } from './lifecycle.ts';
-import type { Stoppable } from './lifecycle.ts';
+import type { StopRequest, Stoppable } from './lifecycle.ts';
+import { FlightBoard, finishingReporter } from './finishing.ts';
+import type { FinishingReport } from './finishing.ts';
+import { NO_TIME_LIMIT } from './timing.ts';
 import { countUnread } from './notifiers/inbox.ts';
 import { NotifyQueue } from './notifiers/queue.ts';
 import { pruneNotifications } from './notifiers/retention.ts';
@@ -132,9 +135,14 @@ export interface WorkerOptions {
   /**
    * What `POST /shutdown` calls once its answer is sent (`main.ts` passes the signal handlers' stopper, so the route, SIGTERM, SIGINT and
    * SIGBREAK share one "already stopping" state and the process exits when the shutdown is done). False means one was under way. Default:
-   * the first call runs `shutdown(handle, 30 s)` and later ones are ignored; the process is left running.
+   * the first call runs the orderly shutdown (no limit on the file in flight) and later ones are ignored unless they are Quit now; the process is left running.
    */
-  requestStop?: (source: string) => boolean;
+  requestStop?: StopRequest;
+  /**
+   * Told what the stop is waiting for while it waits for the file in flight (D154), at once and then every second: the file, its bytes, how many files. `main.ts` sends it
+   * to the supervisor, which counts its kill bounds from the last one; a worker started with no supervisor leaves it out.
+   */
+  reportFinishing?: (report: FinishingReport) => void;
 }
 
 /**
@@ -163,7 +171,7 @@ export interface WorkerHandle extends Stoppable {
   drop?: DropSource;
   /** Notification delivery; `drain()` waits for every queued message. */
   notify: NotifyQueue;
-  /** The whole shutdown: running jobs get `graceMs` (default 30 s) to end, then everything closes. */
+  /** The whole shutdown: running jobs get `graceMs` (default 30 s; `NO_TIME_LIMIT` for the orderly stop of the process) to end, then everything closes. */
   stop(graceMs?: number): Promise<void>;
 }
 
@@ -228,8 +236,12 @@ async function interruptRunning(queue: JobQueue): Promise<void> {
   await Promise.all(queue.running().map((v) => queue.cancel(v.id, INTERRUPTED).catch(() => undefined)));
 }
 
-/** True when nothing is running within `ms`; the timer never outlives the wait. */
+/** True when nothing is running within `ms` (`NO_TIME_LIMIT`: whenever it ends); the timer never outlives the wait. */
 async function drainedWithin(queue: JobQueue, ms: number): Promise<boolean> {
+  if (!Number.isFinite(ms)) {
+    await queue.drain();
+    return true;
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<boolean>((resolve) => {
     timer = setTimeout(() => resolve(false), ms);
@@ -602,7 +614,13 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       notify: (ev) => notify.dispatch(ev),
       log,
     });
+    // The file each running job is finishing, for the reports of a stop that waits for it (D154); a worker with nobody to tell sends none.
+    const flights = new FlightBoard();
+    const { reportFinishing } = opts;
+    const finishing =
+      reportFinishing === undefined ? { start: () => undefined, stop: () => undefined } : finishingReporter(() => flights.report(), reportFinishing);
     const importDeps: ImportDeps = {
+      flights,
       db,
       bus,
       devices,
@@ -655,7 +673,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     undo.push(() => health.stop(), onPausedChange(settings, pushState));
 
     const configDir = opts.configDir;
-    const stopOnce = stopOnceOf(log, () => shutdown(handle, DEFAULT_GRACE_MS));
+    const stopOnce = stopOnceOf(log, (quitNow) => shutdown(handle, NO_TIME_LIMIT, quitNow));
     const api = buildApi({
       token,
       version,
@@ -689,7 +707,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       dropDir,
       log,
       pingMs: opts.pingMs ?? 15000,
-      requestStop: opts.requestStop ?? ((source) => stopOnce(source)),
+      requestStop: opts.requestStop ?? stopOnce,
     });
     undo.push(() => api.close());
     await api.listen({ port: opts.port ?? 8001, host: opts.host ?? '127.0.0.1' });
@@ -716,12 +734,17 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       waitForFileBoundary: async (ms) => {
         try {
           await interruptRunning(queue);
+          // While the file lands the worker says so: the supervisor counts its bounds from the last of these, so a worker that is alive and finishing is never ended (D154).
+          finishing.start();
           return await drainedWithin(queue, ms);
         } catch {
           return false;
+        } finally {
+          finishing.stop();
         }
       },
       failRunning: (message) => {
+        finishing.stop();
         const now = new Date();
         const views = queue.running();
         // Those jobs may have copies in flight that will never be unlinked: the next start sweeps for them (C1-06). Marked first, so a

@@ -121,6 +121,34 @@ describe('POST /shutdown (Task 189)', () => {
     await vi.waitFor(() => expect(asked).toEqual(['POST /shutdown', 'POST /shutdown']));
   });
 
+  it('with the body { "now": true } it is Quit now: the stop is asked with now (D154); without a body, or with now false, it is the orderly stop', async () => {
+    const asked: Array<[string, unknown]> = [];
+    worker = await startWorker({ requestStop: (source, options) => asked.push([source, options]) > 0 });
+    for (const body of [undefined, {}, { now: false }]) {
+      const res = await worker.post('/shutdown', body);
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ stopping: true });
+    }
+    await vi.waitFor(() => expect(asked).toHaveLength(3));
+    expect(asked).toEqual([['POST /shutdown', undefined], ['POST /shutdown', undefined], ['POST /shutdown', undefined]]);
+
+    const now = await worker.post('/shutdown', { now: true });
+    expect(now.status).toBe(202);
+    expect(await now.json()).toEqual({ stopping: true });
+    await vi.waitFor(() => expect(asked).toHaveLength(4));
+    expect(asked[3]).toEqual(['POST /shutdown (quit now)', { now: true }]);
+  });
+
+  it('refuses a body that is not { now: boolean } with 400 and stops nothing', async () => {
+    const asked: string[] = [];
+    worker = await startWorker({ requestStop: (source) => asked.push(source) > 0 });
+    for (const body of [{ now: 'yes' }, { now: 1 }, [true], 'now']) {
+      const res = await worker.post('/shutdown', body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+    }
+    expect(asked).toEqual([]);
+  });
+
   it('with nothing wired it runs the worker shutdown itself: the answer arrives whole, then the listener is gone', async () => {
     worker = await startWorker();
     const { url } = worker;

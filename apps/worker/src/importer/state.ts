@@ -10,6 +10,7 @@ import type { ExporterInstance } from '@aim/core/settings';
 import type { Bus } from '../bus.ts';
 import type { JobLogger } from '../context.ts';
 import { fileStatusFrom } from '../counters.ts';
+import type { FlightBoard } from '../finishing.ts';
 import type { FinalFileStatus } from '../counters.ts';
 import type { DeviceManager } from '../devices.ts';
 import { messageOf } from '../errors.ts';
@@ -21,6 +22,8 @@ import type { SettingsStore } from '../settings-store.ts';
 import type { JobProgress } from './progress.ts';
 
 export interface ImportDeps {
+  /** Where each running job says which file it is finishing (the worker's stop reports it, D154). */
+  flights?: FlightBoard;
   db: Db;
   bus: Bus;
   devices: DeviceManager;

@@ -26,6 +26,7 @@ import {
   messageOf,
 } from './errors.ts';
 import type { FieldError } from '@aim/core/util';
+import type { StopOptions } from './lifecycle.ts';
 import type { PluginDescription, PluginLoadError, PluginRegistry } from './plugins/registry.ts';
 import type { SettingsStore } from './settings-store.ts';
 import { registerTestHooks } from './test-hooks.ts';
@@ -62,9 +63,10 @@ export interface ApiDeps {
   pingMs: number;
   /**
    * Starts the worker's shutdown (the one a SIGTERM starts) for `POST /shutdown`; called once the 202 has gone out, and again for each
-   * further request, which the stopper ignores. Its answer (false: one was already under way) does not change the response.
+   * further request, which the stopper ignores unless it is Quit now (`{ now: true }`, from the body `{ "now": true }`, D154). Its answer (false: one
+   * was already under way) does not change the response.
    */
-  requestStop: (source: string) => unknown;
+  requestStop: (source: string, options?: StopOptions) => unknown;
 }
 
 interface IdParams {
@@ -83,6 +85,8 @@ const JobParamsSchema = z.object({ id: wholeNumber('Job id') });
 const UploadParamsSchema = z.object({ job: wholeNumber('Job id') });
 const ChunkParamsSchema = UploadParamsSchema.extend({ n: wholeNumber('File number') });
 const DirsQuerySchema = z.object({ path: z.string().optional() });
+/** The body `POST /shutdown` may carry: `{ "now": true }` is Quit now. No body is the orderly stop. */
+const ShutdownBodySchema = z.object({ now: z.boolean().optional() });
 
 const jobIdOf = (params: unknown): number => JobParamsSchema.parse(params).id;
 const uploadJobOf = (params: unknown): number => UploadParamsSchema.parse(params).job;
@@ -340,8 +344,9 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   });
 
   // The stop starts only when the answer has been sent: the shutdown closes this listener.
-  app.post('/shutdown', (_request, reply) => {
-    reply.raw.once('close', () => deps.requestStop('POST /shutdown'));
+  app.post('/shutdown', (request, reply) => {
+    const { now } = ShutdownBodySchema.parse(request.body ?? {});
+    reply.raw.once('close', () => (now === true ? deps.requestStop('POST /shutdown (quit now)', { now: true }) : deps.requestStop('POST /shutdown')));
     return reply.code(202).send({ stopping: true });
   });
 

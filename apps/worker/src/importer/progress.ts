@@ -54,9 +54,35 @@ export class JobProgress {
   private transformedBytes = 0;
   private totalBeforeTransforms = 0;
 
-  constructor(push: (patch: Partial<JobView>) => void, clock: () => number) {
+  /** The file last reported on and the bytes moved of it so far (`fileInFlight`); a new file, or a file reported, starts the count over. */
+  private flightFile: string | undefined;
+  private flightMoved = 0;
+  private readonly sizeOf: (relpath: string) => number | undefined;
+
+  /** `sizeOf` is the size of a file by the path progress names it with (a file it does not know has no total in `fileInFlight`). */
+  constructor(push: (patch: Partial<JobView>) => void, clock: () => number, sizeOf: (relpath: string) => number | undefined = () => undefined) {
     this.push = push;
     this.clock = clock;
+    this.sizeOf = sizeOf;
+  }
+
+  /**
+   * The file this job is working on and how far it is: its name as progress reports it, the bytes moved of THAT file and its size (null when unknown). What the
+   * stop reads while it waits for the file to land (D154); undefined before any file has been reported.
+   */
+  fileInFlight(): { file: string; bytesDone: number; bytesTotal: number | null } | undefined {
+    if (this.flightFile === undefined) return undefined;
+    const size = this.sizeOf(this.flightFile);
+    const bytesTotal = size === undefined ? null : size;
+    return { file: this.flightFile, bytesDone: bytesTotal === null ? this.flightMoved : Math.min(bytesTotal, this.flightMoved), bytesTotal };
+  }
+
+  private moving(current: string | undefined, bytes: number): void {
+    if (current !== undefined && current !== this.flightFile) {
+      this.flightFile = current;
+      this.flightMoved = 0;
+    }
+    this.flightMoved += bytes;
   }
 
   phase(phase: JobPhase): void {
@@ -77,6 +103,7 @@ export class JobProgress {
    * `downloaded`; `downloaded` for an upload session's file then adds no bytes (the chunks did).
    */
   received(bytes: number, current: string): void {
+    this.moving(current, bytes);
     this.downloadedBytes += bytes;
     this.pushPhaseBytes(this.downloadedBytes, current);
   }
@@ -100,6 +127,7 @@ export class JobProgress {
    * rate and ETA from the phase's start.
    */
   transformed(bytes: number, current?: string): void {
+    this.moving(current, bytes);
     this.transformedBytes += bytes;
     this.pushPhaseBytes(this.transformedBytes, current);
   }
@@ -174,6 +202,7 @@ export class JobProgress {
     const tally = this.tallies.get(id);
     if (tally === undefined) return;
     this.startedAt ??= this.clock();
+    this.moving(current, n);
     this.inFlight += n;
     this.moved += n;
     tally.entry.bytes_done = tally.committed + this.inFlight;
@@ -182,6 +211,7 @@ export class JobProgress {
 
   /** The file a transform is working on, when it reports no bytes of its own (`transformed` does both). */
   current(file: string): void {
+    this.moving(file, 0);
     this.push({ current_file: file });
   }
 
@@ -190,6 +220,8 @@ export class JobProgress {
     const tally = this.tallies.get(id);
     if (tally === undefined) return;
     this.inFlight = 0;
+    this.flightFile = undefined;
+    this.flightMoved = 0;
     tally.processed += size;
     if (ok) {
       tally.committed += size;

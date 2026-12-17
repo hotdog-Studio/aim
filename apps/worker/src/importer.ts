@@ -812,7 +812,7 @@ async function runPhases(st: JobState): Promise<void> {
 
 export function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken): JobState {
   const now = deps.now ?? (() => new Date());
-  return {
+  const st: JobState = {
     deps,
     job,
     token,
@@ -823,6 +823,8 @@ export function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken
     progress: new JobProgress(
       (patch) => deps.queue.updateView(job.id, patch),
       () => now().getTime(),
+      // The size of the file progress names, for what a stop that waits for it reports (D154).
+      (relpath) => st.pending.find((p) => p.scanned.relpath === relpath)?.scanned.size,
     ),
     pending: [],
     sidecarSources: new Map(),
@@ -831,6 +833,7 @@ export function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken
     scanNoted: false,
     listedNothing: false,
   };
+  return st;
 }
 
 /**
@@ -842,6 +845,7 @@ export function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken
  */
 export async function runImport(deps: ImportDeps, job: QueuedJob, token: CancelToken): Promise<JobStatus> {
   const st = newJobState(deps, job, token);
+  deps.flights?.track(job.id, () => st.progress.fileInFlight());
   try {
     await runPhases(st);
   } catch (e) {
@@ -854,6 +858,7 @@ export async function runImport(deps: ImportDeps, job: QueuedJob, token: CancelT
   try {
     return await finishPhase(st);
   } finally {
+    deps.flights?.untrack(job.id);
     await rm(st.workDir, { recursive: true, force: true }).catch((e: unknown) => {
       const line = `Could not remove ${st.workDir}: ${messageOf(e)}`;
       // A job removed at its finish has no log to hold the line: the worker's log does.
