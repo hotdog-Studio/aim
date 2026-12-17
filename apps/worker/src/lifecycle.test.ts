@@ -29,7 +29,7 @@ import {
   sweepPartRoots,
   watchParentPipe,
 } from './lifecycle.ts';
-import type { Stoppable } from './lifecycle.ts';
+import type { ParentWatchOptions, StopRequest, Stoppable } from './lifecycle.ts';
 import { NO_TIME_LIMIT } from './timing.ts';
 import { isWorkDirCaseInsensitive, setWorkDirCaseInsensitive } from './transforms/paths.ts';
 
@@ -982,6 +982,57 @@ describe('the parent-death watch (design 6.2)', () => {
     expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000', 'close']);
     expect(exit.mock.calls).toEqual([[0]]);
     expect(lines).toEqual(['stdin end (the supervisor is gone) received; shutting down']);
+  });
+
+  describe('with a bound (the supervisor is gone, nobody counts the wait for the file in flight)', () => {
+    /** A stop request that records what it was asked and when; the first one starts the stop, as the real one does. */
+    function bounded(options: ParentWatchOptions) {
+      const asked: Array<[number, string, boolean]> = [];
+      let began = false;
+      let clock = 0;
+      const request: StopRequest = (source, opts) => {
+        asked.push([clock, source, opts?.now === true]);
+        const first = !began;
+        began = true;
+        return first;
+      };
+      const input = new PassThrough();
+      const lines: string[] = [];
+      watchParentPipe({ AIM_PARENT_WATCH: '1' }, () => input, request, { log: (line) => lines.push(line), ...options });
+      return { asked, input, lines, advance: async (ms: number) => { clock += ms; await vi.advanceTimersByTimeAsync(ms); } };
+    }
+
+    it('the end of the pipe is the stop, and 30 s later the Quit now one: not before, once, with the bound in the log', async () => {
+      const { asked, input, lines, advance } = bounded({ quitNowAfterMs: 30_000 });
+      input.end();
+      await advance(0);
+      expect(asked).toEqual([[0, 'stdin end (the supervisor is gone)', false]]);
+      expect(lines).toEqual(['the supervisor is gone: the file in flight gets 30 s, then Quit now']);
+      await advance(29_999);
+      expect(asked).toHaveLength(1);
+      await advance(1);
+      expect(asked).toEqual([[0, 'stdin end (the supervisor is gone)', false], [30_000, 'the supervisor has been gone for 30 s', true]]);
+      await advance(120_000);
+      expect(asked).toHaveLength(2);
+    });
+
+    it('a pipe that says it ended three ways starts one bound', async () => {
+      const { asked, input, advance } = bounded({ quitNowAfterMs: 30_000 });
+      input.emit('error', new Error('EPIPE'));
+      input.destroy();
+      await advance(0);
+      await advance(60_000);
+      expect(asked.filter(([, , now]) => now)).toHaveLength(1);
+    });
+
+    it('with no bound given the end of the pipe is the stop and nothing more, however long the file takes', async () => {
+      const { asked, input, lines, advance } = bounded({});
+      input.end();
+      await advance(0);
+      await advance(10 * 60_000);
+      expect(asked).toEqual([[0, 'stdin end (the supervisor is gone)', false]]);
+      expect(lines).toEqual([]);
+    });
   });
 
   it.each([{}, { AIM_PARENT_WATCH: '' }, { AIM_PARENT_WATCH: '0' }, { AIM_PARENT_WATCH: 'true' }])('without the variable (%j) a closed standard input stops nothing and is not even read', async (env) => {

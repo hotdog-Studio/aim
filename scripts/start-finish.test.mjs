@@ -3,11 +3,14 @@
 // (Quit now). On fake children and a fake clock; the real supervisor over real processes is in scripts/start-finish-real.test.mjs. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setImmediate } from 'node:timers';
 import { describe, it } from 'node:test';
 import {
   FINISHING_MIN_GAP_MS,
+  PARENT_GONE_QUIT_MS,
   PARENT_STOP,
   STOP_BOUND_MARGIN_MS,
   childSpawnOptions,
@@ -447,4 +450,128 @@ describe('requestWorkerStop with now: the route is asked with the body { "now": 
     assert.equal(calls[0].init.body, undefined);
     assert.deepEqual(Object.keys(calls[0].init.headers), ['Authorization']);
   });
+});
+
+describe('the parent is gone (its pipe ended): the stop keeps a bound, counted from the end of the pipe', () => {
+  /** `watchParentLines` on a stream with a fake clock: what it calls, and when. */
+  function watched(options = {}) {
+    let clock = 0;
+    const timers = [];
+    const input = new PassThrough();
+    const got = { stops: [], gone: [], bound: [], quits: [] };
+    watchParentLines(input, {
+      onStop: (reason) => got.stops.push([clock, reason]),
+      onQuitNow: () => got.quits.push(clock),
+      onGone: () => got.gone.push(clock),
+      onGoneBound: () => got.bound.push(clock),
+      setTimer: (fn, ms) => {
+        const timer = { at: clock + ms, fn, live: true, unref: () => timer };
+        timers.push(timer);
+        return timer;
+      },
+      ...options,
+    });
+    const advance = (ms) => {
+      const end = clock + ms;
+      for (;;) {
+        const due = timers.filter((t) => t.live && t.at <= end).toSorted((a, b) => a.at - b.at)[0];
+        if (!due) break;
+        due.live = false;
+        clock = due.at;
+        due.fn();
+      }
+      clock = end;
+    };
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+    return { input, got, advance, tick };
+  }
+
+  it('an input that ends with no stop before it is a stop and the 30 s start: Quit now comes at 30 s and not before', async () => {
+    const w = watched({ goneMs: 30_000 });
+    w.input.end();
+    await w.tick();
+    assert.deepEqual(w.got.stops, [[0, 'stdin closed: the parent is gone']]);
+    assert.deepEqual(w.got.gone, [0]);
+    w.advance(29_999);
+    assert.deepEqual(w.got.bound, []);
+    w.advance(1);
+    assert.deepEqual(w.got.bound, [30_000]);
+    w.advance(60_000);
+    assert.deepEqual(w.got.bound, [30_000], 'once');
+  });
+
+  it('the line "stop" and then the end of the input: the 30 s count from the end of the input, nobody is left to press Quit now', async () => {
+    const w = watched({ goneMs: 30_000 });
+    w.input.write('stop\n');
+    await w.tick();
+    w.advance(100_000);
+    assert.deepEqual(w.got.bound, [], 'an orderly stop with the parent there has no limit');
+    w.input.end();
+    await w.tick();
+    assert.deepEqual(w.got.stops.map(([, reason]) => reason), ['the line "stop" on stdin'], 'a stop is not made twice');
+    assert.deepEqual(w.got.gone, [100_000]);
+    w.advance(29_999);
+    assert.deepEqual(w.got.bound, []);
+    w.advance(1);
+    assert.deepEqual(w.got.bound, [130_000]);
+  });
+
+  it('the worker, which keeps the same bound when only its own pipe ends, has the same number (apps/worker/src/timing.ts)', () => {
+    const text = readFileSync(join(import.meta.dirname, '..', 'apps', 'worker', 'src', 'timing.ts'), 'utf8');
+    assert.equal(Number(/PARENT_GONE_QUIT_MS = ([\d_]+);/.exec(text)?.[1].replaceAll('_', '')), PARENT_GONE_QUIT_MS);
+    assert.equal(PARENT_GONE_QUIT_MS, 30_000);
+    assert.ok(PARENT_GONE_QUIT_MS < KILL_AFTER && KILL_AFTER < BOUND && BOUND < 60_000, '30 < 38 < 43 < the 60 s the app\'s next start waits');
+  });
+
+  it('an input that fails is the same as one that ends', async () => {
+    const w = watched({ goneMs: 30_000 });
+    w.input.destroy(new Error('read ECONNRESET'));
+    await w.tick();
+    assert.deepEqual(w.got.stops.map(([, reason]) => reason), ['stdin failed (read ECONNRESET): the parent is gone']);
+    w.advance(30_000);
+    assert.deepEqual(w.got.bound, [30_000]);
+  });
+
+  it('without goneMs the end of the input is a stop and nothing more: no timer, no bound', async () => {
+    const w = watched();
+    w.input.end();
+    await w.tick();
+    assert.equal(w.got.stops.length, 1);
+    w.advance(10 * 60_000);
+    assert.deepEqual(w.got.bound, []);
+  });
+
+  it('the line "stop" alone, a signal or a person quitting has no bound of its own', async () => {
+    const w = watched({ goneMs: 30_000 });
+    w.input.write('stop\n');
+    await w.tick();
+    w.advance(10 * 60_000);
+    assert.deepEqual(w.got.bound, []);
+    assert.deepEqual(w.got.gone, []);
+  });
+
+  for (const platform of PLATFORMS) {
+    it(`${platform}: once the parent is gone the worker's signs of life no longer move the bounds, and Quit now at 30 s does not either: the stop is over 43 s after the pipe ended`, async () => {
+      const w = world({ platform });
+      w.supervisor.forward(PARENT_STOP, 143);
+      w.advance(10_000);
+      w.worker().emit('message', REPORT);
+      w.supervisor.parentGone();
+      for (let t = 0; t < 30_000; t += 1000) {
+        w.advance(1000);
+        w.worker().emit('message', REPORT);
+      }
+      w.supervisor.quitNow();
+      await Promise.resolve();
+      assert.deepEqual(w.quitAsks, [40_000], 'the worker is told to quit now 30 s after the pipe ended');
+      w.worker().emit('message', REPORT);
+      w.advance(KILL_AFTER - 30_000 - 1);
+      assert.deepEqual(w.worker().signals.filter((s) => s === 'SIGKILL'), [], '38 s after the pipe ended, not before');
+      w.advance(1);
+      assert.deepEqual(w.worker().signals.filter((s) => s === 'SIGKILL'), ['SIGKILL']);
+      w.advance(STOP_BOUND_MARGIN_MS);
+      assert.deepEqual(w.hardExits, [1], '43 s after the pipe ended');
+      assert.equal(w.now(), 40_000 + BOUND - 30_000);
+    });
+  }
 });

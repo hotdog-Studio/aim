@@ -6,7 +6,7 @@ import { stopSignalsOf, workerPortOf } from './entry-config.ts';
 import { finishingSender } from './finishing.ts';
 import { installStopHandlers, watchParentPipe } from './lifecycle.ts';
 import type { StopHandlers } from './lifecycle.ts';
-import { NO_TIME_LIMIT } from './timing.ts';
+import { NO_TIME_LIMIT, PARENT_GONE_QUIT_MS } from './timing.ts';
 import { bundledDirOf, checkoutHasFetch, configureTools } from './tools.ts';
 import { appDirOf, helperPathOf } from './win-helper.ts';
 
@@ -50,4 +50,5 @@ try {
 stopper.handlers = installStopHandlers(worker, NO_TIME_LIMIT, stopSignalsOf(platform));
 // Off Windows the supervisor gives its children a pipe as standard input and sets AIM_PARENT_WATCH=1: when that pipe ends the supervisor is gone (even
 // killed outright) and the worker stops in order, as it does for a signal (design 6.2).
-watchParentPipe(process.env, () => process.stdin, stopper.handlers.requestStop);
+// Nobody counts the wait for the file in flight then, so the worker gives it 30 s and then does what Quit now does (the app's next start waits 60 s for this run).
+watchParentPipe(process.env, () => process.stdin, stopper.handlers.requestStop, { quitNowAfterMs: PARENT_GONE_QUIT_MS, log: (line) => console.log(line) });

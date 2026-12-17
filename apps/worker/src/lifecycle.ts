@@ -538,13 +538,23 @@ export const PARENT_WATCH_ENV = 'AIM_PARENT_WATCH';
 /** What `watchParentPipe` needs of standard input. */
 export type ParentPipe = Pick<NodeJS.ReadableStream, 'on' | 'resume'>;
 
+/** What a caller of `watchParentPipe` may add: the supervisor that is gone cannot count the wait for the file in flight, so the worker bounds it itself. */
+export interface ParentWatchOptions {
+  /** After this long a stop that began with the end of the pipe becomes Quit now (the file in flight has this long; with none given the stop has no limit, as for a signal). */
+  quitNowAfterMs?: number;
+  /** Where the line goes that says the bound of that stop. */
+  log?: (line: string) => void;
+  /** `setTimeout`, for a test with a clock of its own; the timer never keeps the process alive. */
+  setTimer?: (fn: () => void, ms: number) => { unref?: () => unknown } | undefined;
+}
+
 /**
  * The parent-death watch (design 6.2): with `AIM_PARENT_WATCH=1` the end of `input` (it closes or fails: the supervisor that held the other end of the pipe
  * is gone, however it went, even SIGKILL) is a stop request, the one a signal makes (`requestStop`, the shutdown of `installStopHandlers`). Whatever arrives on the
  * pipe is thrown away. Without the variable standard input is not even touched, for `inputOf` is not called (a worker started by hand, in a container or by a test never takes a closed standard input
  * as a stop). Returns whether the watch is on.
  */
-export function watchParentPipe(env: NodeJS.ProcessEnv, inputOf: () => ParentPipe, requestStop: StopRequest): boolean {
+export function watchParentPipe(env: NodeJS.ProcessEnv, inputOf: () => ParentPipe, requestStop: StopRequest, options: ParentWatchOptions = {}): boolean {
   if (env[PARENT_WATCH_ENV] !== '1') return false;
   const input = inputOf();
   let asked = false;
@@ -553,6 +563,11 @@ export function watchParentPipe(env: NodeJS.ProcessEnv, inputOf: () => ParentPip
     if (asked) return;
     asked = true;
     requestStop('stdin end (the supervisor is gone)');
+    const { quitNowAfterMs, log, setTimer = setTimeout } = options;
+    if (quitNowAfterMs === undefined) return;
+    // Nobody counts for this worker any more and no person can press Quit now: the file in flight has `quitNowAfterMs`, then the stop is the Quit now one, whoever began it.
+    log?.(`the supervisor is gone: the file in flight gets ${quitNowAfterMs / 1000} s, then Quit now`);
+    setTimer(() => requestStop(`the supervisor has been gone for ${quitNowAfterMs / 1000} s`, { now: true }), quitNowAfterMs)?.unref?.();
   };
   input.on('end', ended);
   input.on('close', ended);

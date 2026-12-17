@@ -27,3 +27,9 @@ export async function trueWithin(wait: Promise<boolean>, ms: number): Promise<bo
     clearTimeout(timer);
   }
 }
+
+/**
+ * How long the file in flight gets when nobody is left to press Quit now (the supervisor's pipe ended: the app was killed or crashed): 30 s, as before the stop waited without a limit, then the stop is
+ * the Quit now one. The same number is `PARENT_GONE_QUIT_MS` in scripts/start.mjs; a test holds them together.
+ */
+export const PARENT_GONE_QUIT_MS = 30_000;

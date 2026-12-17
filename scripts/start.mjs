@@ -658,6 +658,13 @@ export const PARENT_STOP = 'the parent\'s stop';
 export const stopCodeOf = (signal) => 128 + (constants.signals[signal] ?? constants.signals.SIGTERM);
 
 /** The longest line the parent may send, in bytes, the newline not counted: a longer one is dropped without being buffered (`createLineSplitter`). */
+/**
+ * How long the file in flight gets when the parent is gone (its pipe ended or failed): there is no window and nobody to press Quit now, so after this the supervisor does what `stop now` does.
+ * The stop is then over within the supervisor's bound from the end of the pipe (38 s kill delay + 5 s margin = 43 s), inside the 60 s the app's next start waits for the previous run
+ * (apps/desktop/src/previous-run.ts, `PREVIOUS_RUN_WAIT_MS`). 30 s of waiting for the file and at most 13 s to end the rest: 30 < 38 < 43 < 60.
+ */
+export const PARENT_GONE_QUIT_MS = 30_000;
+
 export const PARENT_LINE_MAX_BYTES = 256;
 
 /**
@@ -710,10 +717,23 @@ export function createLineSplitter(maxBytes) {
  * `onLine(text)` for every other line, trimmed and not empty, until the stop (a line during a stop is ignored); `onDropped()` for a line longer than `maxBytes`, which is
  * dropped whole and never acts, whatever it said. The line `stop now` is Quit now (D154): `onQuitNow()` each time it comes, before or after the line `stop`, and it is a stop (`onStop`) if none
  * came before.
+ *
+ * When `input` ends or fails nobody is left to press Quit now (the app was killed or crashed): `onGone()` is called once, after the stop (a `stop` line that came before is a stop already), and
+ * `onGoneBound()` once `goneMs` later (`setTimer`, `clearTimer`: the timer never keeps the process alive), the moment the stop goes from waiting for the file to quitting now. Both are for a caller that gives
+ * them; without `goneMs` the end of the input is a stop and nothing more.
  */
-export function watchParentLines(input, { onStop, onLine = () => undefined, onQuitNow = () => undefined, onDropped = () => undefined, maxBytes = PARENT_LINE_MAX_BYTES }) {
+export function watchParentLines(input, { onStop, onLine = () => undefined, onQuitNow = () => undefined, onDropped = () => undefined, maxBytes = PARENT_LINE_MAX_BYTES, goneMs, onGone = () => undefined, onGoneBound = () => undefined, setTimer = setTimeout }) {
   const splitter = createLineSplitter(maxBytes);
   let done = false;
+  let gone = false;
+  const parentGone = (reason) => {
+    fire(reason);
+    if (gone) return;
+    gone = true;
+    onGone();
+    if (goneMs === undefined) return;
+    setTimer(onGoneBound, goneMs)?.unref?.();
+  };
   const fire = (reason) => {
     if (done) return;
     done = true;
@@ -738,8 +758,8 @@ export function watchParentLines(input, { onStop, onLine = () => undefined, onQu
       } else if (!done && text !== '') onLine(text);
     }
   });
-  input.on('end', () => fire('stdin closed: the parent is gone'));
-  input.on('error', (error) => fire(`stdin failed (${error.message}): the parent is gone`));
+  input.on('end', () => parentGone('stdin closed: the parent is gone'));
+  input.on('error', (error) => parentGone(`stdin failed (${error.message}): the parent is gone`));
 }
 
 /** The rule by which the web decides that its login is off (apps/web/src/server/env.ts, `authDisabled`; a script test holds the two texts together). */
@@ -1178,6 +1198,8 @@ export function createSupervisor({
   let forced = false;
   /** Quit now was asked (D154): the bounds count from then and the worker's reports no longer move them. */
   let quitting = false;
+  /** The parent's pipe ended: from then no sign of life of the worker and no Quit now moves the bounds, they count from this moment (see `parentGone`). */
+  let parentIsGone = false;
   /** When the last `finishing` status line was written, for the pace of at most two a second. */
   let finishingSentAt;
   /** Quit now asks a worker that is not up yet again until this time, and the timer of the next ask. */
@@ -1272,6 +1294,12 @@ export function createSupervisor({
    * has begun has them armed, so a worker that keeps saying it is finishing the file in flight is never ended, and one that goes quiet is ended after the same time as before.
    */
   function restartBounds() {
+    if (parentIsGone) return;
+    rearmBounds();
+  }
+
+  /** The kill delay and the bound, whichever are armed, start again from now. */
+  function rearmBounds() {
     if (forced) return;
     if (killTimer !== undefined) {
       clearTimer(killTimer);
@@ -1419,6 +1447,17 @@ export function createSupervisor({
     forwardedCodes.add(code);
     if (pendingStop !== undefined) return;
     beginStop(() => (windows ? stopWindows(signal) : stopAll(signal)));
+  }
+
+  /**
+   * The parent is gone (its pipe ended or failed: the app was killed or crashed, so there is no window, no progress and no Quit now). The bounds start again from this moment and are
+   * frozen: a worker that goes on saying it is finishing its file does not move them, nor does the Quit now that follows the 30 s the file in flight gets (`PARENT_GONE_QUIT_MS`), so the
+   * whole stop is over within the supervisor's bound (43 s) from here, and the kill delay (38 s) is after the Quit now.
+   */
+  function parentGone() {
+    if (parentIsGone) return;
+    rearmBounds();
+    parentIsGone = true;
   }
 
   /**
@@ -1680,6 +1719,7 @@ export function createSupervisor({
     /** A SIGTERM or SIGINT came in; `code` is 128 + its number. */
     forward: forwardStop,
     quitNow,
+    parentGone,
     lan,
   };
 }
@@ -1745,6 +1785,8 @@ async function supervise() {
   const stopSignals = platform === 'win32' ? ['SIGTERM', 'SIGINT', 'SIGBREAK', 'SIGHUP'] : ['SIGTERM', 'SIGINT'];
   /** The supervisor, once it exists: a `lan` line that comes before that (the helper handshake) has nothing to act on. */
   let supervisorRef;
+  /** The parent's pipe ended before the supervisor existed: it is told once it does. */
+  let parentWentAway = false;
   const unknownLines = new Set();
   /** A line of the parent that is not `stop`: `lan on` and `lan off`, else said once per distinct text (at most five) and ignored. */
   const onParentLine = (text) => {
@@ -1768,7 +1810,16 @@ async function supervise() {
         log('start: stop: the line "stop now" on stdin: Quit now');
         supervisorRef?.quitNow();
       };
-      watchParentLines(process.stdin, { onStop, onLine: onParentLine, onQuitNow, onDropped: () => log(`start: dropped a line of the parent longer than ${PARENT_LINE_MAX_BYTES} bytes`) });
+      const onGone = () => {
+        log(`start: stop: the parent is gone: the file in flight gets ${PARENT_GONE_QUIT_MS / 1000} s, then Quit now; the bounds count from now`);
+        parentWentAway = true;
+        supervisorRef?.parentGone();
+      };
+      const onGoneBound = () => {
+        log(`start: stop: the parent has been gone for ${PARENT_GONE_QUIT_MS / 1000} s: Quit now`);
+        supervisorRef?.quitNow();
+      };
+      watchParentLines(process.stdin, { onStop, onLine: onParentLine, onQuitNow, goneMs: PARENT_GONE_QUIT_MS, onGone, onGoneBound, onDropped: () => log(`start: dropped a line of the parent longer than ${PARENT_LINE_MAX_BYTES} bytes`) });
     }
   };
   const stops = bufferStopSignals(link ? [...stopSignals, PARENT_STOP] : stopSignals, listen, stopCodeOf);
@@ -1840,6 +1891,7 @@ async function supervise() {
     ...(link ? { doorArgvOf: () => doorCommandOf(process.env, import.meta.dirname), doorRefusal: () => doorRefusalOf(process.env), status } : {}),
   });
   supervisorRef = supervisor;
+  if (parentWentAway) supervisor.parentGone();
   // A stop that came during the handshake: nothing has been started, so there is nothing to stop. The job is let go and AIM ends.
   const early = stops.attach((signal, code) => supervisor.forward(signal, code));
   if (early !== undefined) {
