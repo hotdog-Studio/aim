@@ -42,6 +42,27 @@ describe('a launch whose lock was refused to a running AIM that was told', () =>
     expect(h.shell.state()).toBe('ended');
   });
 
+  it('leaves the finishing mark alone: it is the mark of the AIM that holds the lock, which this launch never was', async () => {
+    const h = harness({ lock: false, ack: true, launchWait: true });
+    await h.shell.start();
+    expect(h.shell.state()).toBe('ended');
+    expect(h.deps.clearFinishing).not.toHaveBeenCalled();
+  });
+
+  it('leaves the finishing mark alone when it gives up too, and clears it when an AIM that took the lock ends', async () => {
+    const gaveUp = await waiting({ launchWait: true });
+    await waitLooks(gaveUp.h, BOUND_LOOKS);
+    await gaveUp.started;
+    expect(gaveUp.h.deps.exit).toHaveBeenCalledWith(1);
+    expect(gaveUp.h.deps.clearFinishing).not.toHaveBeenCalled();
+    const ran = await running();
+    vi.mocked(ran.deps.clearFinishing).mockClear();
+    ran.shell.requestStop();
+    ran.server.exit(0);
+    await flush();
+    expect(ran.deps.clearFinishing).toHaveBeenCalledTimes(1);
+  });
+
   it('is acknowledged by an ack that comes within the wait, not only by one that is there at the first look', async () => {
     const h = harness({ lock: false, ack: false, launchWait: true });
     const started = h.shell.start();

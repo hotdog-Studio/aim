@@ -309,12 +309,14 @@ export function createShell(deps: ShellDeps): Shell {
    */
   function finish(exitCode?: number): void {
     if (state === 'ended') return;
+    // A launch that was refused the lock never held it (its state is still `idle`): the finishing mark is the mark of the AIM that does, and is left alone.
+    const heldTheLock = state !== 'idle';
     previousRunWait?.abort();
     refusal?.box.abort();
     refusal?.wait.abort();
     setState('ended');
     traySide.remove();
-    attempt(() => deps.clearFinishing());
+    if (heldTheLock) attempt(() => deps.clearFinishing());
     attempt(() => (exitCode === undefined ? deps.quit() : deps.exit(exitCode)));
   }
 
