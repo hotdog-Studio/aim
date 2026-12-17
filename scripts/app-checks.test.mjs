@@ -73,6 +73,7 @@ function goodReport() {
     menuIsNull: true,
     windowTitle: 'Dashboard · AIM',
     inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2, loadStartsBefore: 1, loadStartsAfter: 1 },
+    contextMenu: { at: [470, 470], popups: [['Back', 'Forward', 'Reload']] },
     navigation: {
       actions: [
         { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${ORIGIN}/` },
@@ -219,6 +220,9 @@ describe('reportProblems', () => {
     ['a reload that wiped what the page recorded', (r) => { r.inputs.delivered = []; r.inputs.loadStartsAfter = 2; }, /the page reloaded: .*expected none/],
     ['a main-frame attempt that fired no will-frame-navigate', (r) => { r.navigation.actions[0].events = []; }, /the events of "location to an https address": expected will-frame-navigate for https:\/\/example\.com\/aim-smoke-location \(Electron 45 fires that one for a main-frame navigation\), observed \[\]/],
     ['the developer tools opened', (r) => { r.inputs.devToolsOpened = true; }, /the developer tools after Ctrl\+Shift\+I: expected shut, observed open/],
+    ['no result of the right-click', (r) => { delete r.contextMenu; }, /the right-click menu: expected a result, observed none/],
+    ['a right-click that made no menu', (r) => { r.contextMenu.popups = []; }, /menus a right-click on the app's page made: expected at least one, observed 0/],
+    ['an item that is not one of the ten', (r) => { r.contextMenu.popups = [['Back', 'Inspect', 'Save image as…']]; }, /items in the right-click menu: expected only Undo, Cut, Copy, Paste, Select all, Copy link, Open in browser, Back, Forward, Reload, observed Inspect, Save image as…/],
   ];
   /** The attempts of the page to leave its origin are judged apart from the rest of the file: a red there does not stop the run. */
   const NAVIGATION = /^(a link nobody asked for|a link that was not asked to open|a frame that asked to open a link|a window that left its origin|an attempt that was not made|a main-frame attempt that fired no will-frame-navigate|no attempts at all|a page with no address|a navigation event for the shell's own load)$/;
@@ -301,8 +305,8 @@ function world(over = {}) {
 }
 
 describe('windowReadProblems of an empty file', () => {
-  it('is red three ways when the file has none of the reads', () => {
-    assert.equal(windowReadProblems({}).length, 3);
+  it('is red four ways when the file has none of the reads', () => {
+    assert.equal(windowReadProblems({}).length, 4);
   });
 });
 

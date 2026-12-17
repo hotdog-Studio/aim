@@ -131,7 +131,11 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
           void electronShell.openExternal(url);
         }),
         // The right-click menu (D159; `context-menu.ts` makes the template): a native menu at the pointer, on this window. The link's address goes to the clipboard as plain text.
-        popupMenu: (template) => Menu.buildFromTemplate(template).popup({ window: win }),
+        // In smoke mode the menu is only recorded (the labels of its items): a native menu waits for a person, and nobody is there.
+        popupMenu: (template) => {
+          if (smoke === undefined) Menu.buildFromTemplate(template).popup({ window: win });
+          else smoke.menuPopped(template.flatMap((one) => (one.label === undefined ? [] : [one.label])));
+        },
         writeText: (text) => clipboard.writeText(text),
         ipc: ipcMain,
         settings: pageSettings,

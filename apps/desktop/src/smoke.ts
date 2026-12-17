@@ -140,6 +140,8 @@ export interface SmokeReport {
   windowTitle?: string;
   /** Ctrl+R, F5 and Ctrl+Shift+I sent to the page: what the page saw arrive, whether DevTools opened, and how many loads the window made meanwhile. */
   inputs?: { delivered: string[]; devToolsOpened: boolean; loadsBefore: number; loadsAfter: number; loadStartsBefore: number; loadStartsAfter: number };
+  /** A right-click sent to the app's page: where, and the menus the window made for it (each as its item labels; the smoke shows none). */
+  contextMenu?: { at: [number, number]; popups: string[][] };
   /** The links the shell would have opened in the system's browser (the smoke opens none). */
   openedExternal: string[];
   /** How often a second launch reached this instance. */
@@ -153,7 +155,7 @@ export interface SmokeContents {
   getURL: () => string;
   executeJavaScript: (code: string, userGesture?: boolean) => Promise<unknown>;
   isDevToolsOpened: () => boolean;
-  sendInputEvent: (event: { type: 'keyDown' | 'keyUp'; keyCode: string; modifiers?: Array<'control' | 'shift'> }) => void;
+  sendInputEvent: (event: { type: 'keyDown' | 'keyUp'; keyCode: string; modifiers?: Array<'control' | 'shift'> } | { type: 'mouseDown' | 'mouseUp'; button: 'right'; x: number; y: number; clickCount: number }) => void;
   on(event: 'did-finish-load' | 'did-start-loading', listener: () => void): unknown;
   on(event: NavigationEventName, listener: (details: { url: string }) => void): unknown;
 }
@@ -247,6 +249,8 @@ export interface Smoke {
   launchWait: (event: LaunchWaitEvent) => void;
   /** Stands in for the system's browser: records the address. */
   openExternal: (url: string) => void;
+  /** Stands in for the native right-click menu: records the labels of its items (the smoke shows none, which would wait for a person). */
+  menuPopped: (labels: string[]) => void;
   /** The report as it stands now (for a test). */
   report: () => SmokeReport;
 }
@@ -547,6 +551,8 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     await tryToLeave(contents, report.navigation.actions);
     // The keys come after the attempts to leave: input the page is sent is trusted input, and a key can give it a user activation, which the attempts must not have had.
     report.inputs = await sendKeys(contents);
+    // The right-click comes after the keys, so what the keys did is not mixed with a menu's.
+    report.contextMenu = await rightClick(contents);
     report.stage = 'checked';
     flush();
   }
@@ -569,6 +575,19 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     // A page that reloaded has lost what it recorded: it answers nothing, which is "none arrived", and the starts of loads (counted at once, not when they end) say it reloaded.
     const delivered = ((await contents.executeJavaScript('window.__aimSmokeKeys')) as string[] | undefined) ?? [];
     return { delivered, devToolsOpened: contents.isDevToolsOpened(), loadsBefore, loadsAfter: report.loads.length, loadStartsBefore, loadStartsAfter: loadStarts };
+  }
+
+  /** The menus the window made, as the labels of their items, in order. */
+  const popups: string[][] = [];
+
+  /** Right-clicks the app's page at `MENU_POINT` and records the menus the window made for it, waiting up to `MENU_WAIT_MS` for the first. */
+  async function rightClick(contents: SmokeContents): Promise<NonNullable<SmokeReport['contextMenu']>> {
+    const before = popups.length;
+    const [x, y] = MENU_POINT;
+    for (const type of ['mouseDown', 'mouseUp'] as const) contents.sendInputEvent({ type, button: 'right', x, y, clickCount: 1 });
+    const end = deps.now().getTime() + MENU_WAIT_MS;
+    while (popups.length === before && deps.now().getTime() < end) await deps.sleep(NAV_POLL_MS); // NOSONAR S9382: a poll
+    return { at: [x, y], popups: popups.slice(before) };
   }
 
   /** Runs each of `NAV_ACTIONS` in the app's page and records what the shell did about it. */
@@ -628,6 +647,9 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
       report.openedExternal.push(url);
       flush();
     },
+    menuPopped: (labels) => {
+      popups.push(labels);
+    },
     report: () => report,
   };
 }
@@ -662,6 +684,12 @@ const KEYS: ReadonlyArray<{ keyCode: string; modifiers: Array<'control' | 'shift
   { keyCode: 'R', modifiers: ['control'] },
   { keyCode: 'I', modifiers: ['control', 'shift'] },
 ];
+
+/** Where the smoke right-clicks the app's page: inside the smallest window the shell makes (480 by 480). Whatever is there, the menu it makes must hold only the menu's own items. */
+export const MENU_POINT: readonly [number, number] = [470, 470];
+
+/** How long the right-click is given to make a menu. */
+export const MENU_WAIT_MS = 1500;
 
 /** How long the keys are given to show an effect (a reload would add a load; DevTools would open). */
 export const KEYS_SETTLE_MS = 700;

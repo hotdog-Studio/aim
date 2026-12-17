@@ -7,7 +7,7 @@ import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { AlreadyRunning } from '../apps/worker/src/config-dir.ts';
 import { REFUSED } from '../apps/desktop/src/ipc.ts';
 import { PREVIOUS_RUN_WAITING_LINE } from '../apps/desktop/src/previous-run.ts';
-import { STARTING_HEADING, portTakenText } from '../apps/desktop/src/texts.ts';
+import { MENU_BACK, MENU_COPY, MENU_COPY_LINK, MENU_CUT, MENU_FORWARD, MENU_OPEN_IN_BROWSER, MENU_PASTE, MENU_RELOAD, MENU_SELECT_ALL, MENU_UNDO, STARTING_HEADING, portTakenText } from '../apps/desktop/src/texts.ts';
 import { NATIVE_TOOLS } from './smoke-options.mjs';
 
 const win = path.win32;
@@ -191,11 +191,27 @@ export function navigationProblems(report) {
 /** The keys the smoke sends the page, as the page names them when they arrive. */
 const KEYS_SENT = ['f5', 'ctrl+r', 'ctrl+shift+i'];
 
+/** The only items the window's right-click menu may hold (apps/desktop/src/context-menu.ts): never developer tools, a new window, Save as, search, share or a spelling list. */
+const MENU_LABELS = [MENU_UNDO, MENU_CUT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL, MENU_COPY_LINK, MENU_OPEN_IN_BROWSER, MENU_BACK, MENU_FORWARD, MENU_RELOAD];
+
+/** The problems of the right-click the smoke sent the app's page: the window made a menu, and it holds the menu's own items only. */
+function contextMenuProblems(report) {
+  const menu = report.contextMenu;
+  if (menu === undefined) return ['the right-click menu: expected a result, observed none'];
+  const problems = [];
+  const popups = menu.popups ?? [];
+  need(problems, popups.length >= 1, 'menus a right-click on the app\'s page made', 'at least one', popups.length);
+  const stray = popups.flat().filter((label) => !MENU_LABELS.includes(label));
+  need(problems, stray.length === 0, 'items in the right-click menu', `only ${MENU_LABELS.join(', ')}`, stray.join(', ') || 'none');
+  return problems;
+}
+
 /** The problems of what the shell's own window shows of itself: no menu, its title, and keys that reached the page and did nothing (no reload, DevTools shut). */
 export function windowReadProblems(report) {
   const problems = [];
   need(problems, report.menuIsNull === true, 'the application menu (Menu.getApplicationMenu())', 'null: no menu, so no accelerator of one', json(report.menuIsNull));
   need(problems, typeof report.windowTitle === 'string' && report.windowTitle.includes('AIM'), 'the window\'s title', 'one that says AIM', json(report.windowTitle));
+  problems.push(...contextMenuProblems(report));
   const inputs = report.inputs;
   if (inputs === undefined) {
     problems.push('the keys Ctrl+R, F5 and Ctrl+Shift+I sent to the page: expected a result, observed none');

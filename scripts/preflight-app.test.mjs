@@ -231,6 +231,7 @@ function shellFile(run, over = {}) {
     menuIsNull: true,
     windowTitle: 'AIM',
     inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2, loadStartsBefore: 1, loadStartsAfter: 1 },
+    contextMenu: { at: [470, 470], popups: [['Back', 'Forward', 'Reload']] },
     navigation: {
       actions: [
         { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${run.origin}/` },
