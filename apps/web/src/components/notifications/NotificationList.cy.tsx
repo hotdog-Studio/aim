@@ -6,10 +6,9 @@ import {
   installFakeEventSource,
   streamsOpened,
 } from '../../../cypress/support/fake-event-source.ts';
-import { installBridge, removeBridge } from '../../../cypress/support/desktop-bridge.ts';
 import { WithRouter, stubRouter } from '../../../cypress/support/router.tsx';
 import { emptyState } from '../../hooks/applyEvent.ts';
-import { EventsProvider } from '../../hooks/EventsProvider.tsx';
+import { EventsProvider, useUnreadCount } from '../../hooks/EventsProvider.tsx';
 import { NotificationList } from './NotificationList.tsx';
 
 const READ = { method: 'POST', pathname: '/api/notifications/read' };
@@ -60,28 +59,16 @@ function mountList(items: NotificationView[], q: NotificationsQuery = query(), t
   );
 }
 
+/** The bell's number, as the hub holds it: what a page that reads nothing must leave alone. */
+function BellCount(): number {
+  return useUnreadCount();
+}
+
 const emit = (event: AimEvent) => cy.then(() => FakeEventSource.latest().emit(event));
 const openStream = () => streamsOpened(1).then(() => FakeEventSource.latest().open());
 
 /** The list items, by the entry's title. */
 const row = (title: string): string => `li:has(span.font-semibold:contains("${title}"))`;
-
-/**
- * Says what `document.visibilityState` is and tells the page it changed. The specs of the list's other
- * behaviours run on a hidden document (the page marks nothing then), so a mark they click is the only one.
- */
-const visibility = (state: 'visible' | 'hidden') =>
-  cy.document().then((doc) => {
-    Object.defineProperty(doc, 'visibilityState', { configurable: true, get: () => state });
-    doc.dispatchEvent(new Event('visibilitychange'));
-  });
-
-/** Says whether the document has the focus (`document.hasFocus()`); with `true` the window is also told it got it, as the browser does when the focus comes back. */
-const focus = (has: boolean) =>
-  cy.window().then((win) => {
-    Object.defineProperty(win.document, 'hasFocus', { configurable: true, value: () => has });
-    if (has) win.dispatchEvent(new Event('focus'));
-  });
 
 /** Keeps a clicked link from leaving the component spec's page (the stub router has no pages to go to). */
 const holdNavigation = () =>
@@ -94,7 +81,6 @@ describe('<NotificationList>', () => {
   holdStateFetches();
 
   beforeEach(() => {
-    visibility('hidden');
     cy.intercept('GET', '/api/state', { body: emptyState satisfies StateSnapshot });
     cy.document().then((doc) => {
       const meta = doc.createElement('meta');
@@ -305,15 +291,12 @@ describe('<NotificationList>', () => {
     it('"Mark all read" posts the newest id shown and greys every entry up to it', () => {
       cy.intercept(READ, { body: { unread: 0 } }).as('read');
       mountList([entry(7), entry(5, { read: true }), entry(3)]);
-      openStream();
       cy.contains('button', 'Mark all read').click();
       cy.wait('@read').then(({ request }) => {
         expect(request.headers['x-aim-csrf']).to.equal('csrf-token');
         expect(request.body).to.deep.equal({ up_to: 7 });
       });
       cy.get('span.font-semibold').should('have.length', 3).and('have.class', 'text-zinc-600');
-      // The worker's answer reaches the bell as this frame; with nothing unread left the button goes.
-      emit({ type: 'notifications_read', unread: 0 });
       cy.contains('button', 'Mark all read').should('not.exist');
       cy.contains('button', 'Mark read').should('not.exist');
     });
@@ -391,263 +374,6 @@ describe('<NotificationList>', () => {
       holdNavigation();
       cy.contains('a', 'View job').click();
       cy.get('@read.all').should('have.length', 0);
-    });
-  });
-
-  describe('opening the page reads what it shows', () => {
-    beforeEach(() => {
-      visibility('visible');
-    });
-
-    it('marks the unread entries it shows read, once, with the CSRF header, and leaves them looking as they did', () => {
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      mountList([entry(3), entry(2, { read: true }), entry(1)]);
-      cy.wait('@read').then(({ request }) => {
-        expect(request.headers['x-aim-csrf']).to.equal('csrf-token');
-        expect(request.body).to.deep.equal({ ids: [3, 1] });
-      });
-      // Not greyed: the person still sees the unread entry they came to read.
-      cy.get(`${row('Card 3 imported')} span.font-semibold`).should('not.have.class', 'text-zinc-600');
-      cy.get(row('Card 3 imported')).should('have.attr', 'data-read', 'false');
-      cy.get(`${row('Card 1 imported')} span.font-semibold`).should('not.have.class', 'text-zinc-600');
-      cy.get('@read.all').should('have.length', 1);
-    });
-
-    it('offers no Mark read for entries it has marked', () => {
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      mountList([entry(2), entry(1)]);
-      cy.wait('@read');
-      cy.contains('button', 'Mark read').should('not.exist');
-    });
-
-    it('keeps "Mark all read" on page 1 while the bell counts, sends the newest id shown, and drops it when the count reaches 0', () => {
-      cy.intercept(READ, { body: { unread: 3 } }).as('read');
-      mountList([entry(2), entry(1)]);
-      openStream();
-      cy.wait('@read');
-      // The marks on opening went through, but 3 more are unread elsewhere: the bell says so, and so does the button.
-      emit({ type: 'notifications_read', unread: 3 });
-      cy.contains('button', 'Mark all read').should('be.visible');
-      cy.contains('button', 'Mark all read').click();
-      cy.wait('@read').its('request.body').should('deep.equal', { up_to: 2 });
-      cy.get('span.font-semibold').should('have.class', 'text-zinc-600');
-      // Still counted: the button stays until the count says nothing is unread.
-      cy.contains('button', 'Mark all read').should('be.visible');
-      emit({ type: 'notifications_read', unread: 0 });
-      cy.contains('button', 'Mark all read').should('not.exist');
-    });
-
-    it('offers no "Mark all read" once the bell counts nothing and every entry shown was marked', () => {
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      mountList([entry(2), entry(1)]);
-      openStream();
-      cy.wait('@read');
-      emit({ type: 'notifications_read', unread: 0 });
-      cy.contains('button', 'Mark all read').should('not.exist');
-    });
-
-    it('offers "Mark all read" on page 2 and under an event filter only for an entry the list itself holds unread', () => {
-      cy.intercept(READ, { body: { unread: 5 } }).as('read');
-      mountList([entry(2), entry(1)], query({ page: 2 }));
-      openStream();
-      cy.wait('@read');
-      emit({ type: 'notifications_read', unread: 5 });
-      cy.contains('li', 'Card 2 imported').should('be.visible');
-      cy.contains('button', 'Mark all read').should('not.exist');
-    });
-
-    it('offers "Mark all read" under an event filter only for an entry the list itself holds unread', () => {
-      cy.intercept(READ, { body: { unread: 5 } }).as('read');
-      mountList([entry(2), entry(1)], query({ event: 'job.finished' }));
-      openStream();
-      cy.wait('@read');
-      emit({ type: 'notifications_read', unread: 5 });
-      cy.contains('li', 'Card 2 imported').should('be.visible');
-      cy.contains('button', 'Mark all read').should('not.exist');
-    });
-
-    it('sends nothing when everything shown is read, or nothing is shown', () => {
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      mountList([entry(2, { read: true })]);
-      cy.contains('li', 'Card 2 imported').should('be.visible');
-      cy.get('@read.all').should('have.length', 0);
-    });
-
-    it('does not empty an Unread list under the reader', () => {
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      mountList([entry(2), entry(1)], query({ show: 'unread' }));
-      cy.wait('@read');
-      cy.get('ul.space-y-1 > li').should('have.length', 2);
-      cy.contains('No unread notifications').should('not.exist');
-    });
-
-    it('marks an entry that arrives live while the page is in view', () => {
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      mountList([entry(1)]);
-      openStream();
-      cy.wait('@read').its('request.body').should('deep.equal', { ids: [1] });
-      emit(frame(entry(9)));
-      cy.wait('@read').its('request.body').should('deep.equal', { ids: [9] });
-      cy.get(`${row('Card 9 imported')} span.font-semibold`).should('not.have.class', 'text-zinc-600');
-      cy.get('@read.all').should('have.length', 2);
-    });
-
-    it('sends the mark for an entry that arrives live as an automatic request (it must not slide a session), and the marks on opening and on becoming seen as the person\'s', () => {
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      visibility('hidden');
-      mountList([entry(1)]);
-      openStream();
-      visibility('visible');
-      cy.wait('@read').its('request.headers').should('not.have.property', 'x-aim-automatic');
-      emit(frame(entry(9)));
-      cy.wait('@read').then(({ request }) => {
-        expect(request.body).to.deep.equal({ ids: [9] });
-        expect(request.headers['x-aim-automatic']).to.equal('1');
-      });
-    });
-
-    it('marks an entry the event filter hides never: it is not in the list', () => {
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      mountList([entry(1)], query({ event: 'job.finished' }));
-      openStream();
-      cy.wait('@read').its('request.body').should('deep.equal', { ids: [1] });
-      emit(frame(entry(2, { event: 'system.error', level: 'error', title: 'System error' })));
-      emit(frame(entry(3)));
-      cy.contains('li', 'Card 3 imported').should('be.visible');
-      cy.wait('@read').its('request.body').should('deep.equal', { ids: [3] });
-      cy.contains('li', 'System error').should('not.exist');
-      cy.get('@read.all').should('have.length', 2);
-    });
-
-    it('does not send an entry again when a delivery outcome changes the list', () => {
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      const sending = entry(2, { deliveries: [delivery({ ok: null, ts: undefined })] });
-      mountList([sending]);
-      openStream();
-      cy.wait('@read');
-      emit(frame({ ...sending, deliveries: [delivery()] }, true));
-      cy.contains('summary', 'Deliveries').click();
-      cy.get('details li').should('contain.text', 'sent 14:02:11');
-      cy.get('@read.all').should('have.length', 1);
-    });
-
-    it('marks nothing while the document is hidden, and the entries shown when it is seen', () => {
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      visibility('hidden');
-      mountList([entry(2), entry(1)]);
-      openStream();
-      emit(frame(entry(3)));
-      cy.contains('li', 'Card 3 imported').should('be.visible');
-      cy.get('@read.all').should('have.length', 0);
-      cy.contains('button', 'Mark read').should('exist');
-      visibility('visible');
-      cy.wait('@read').its('request.body').should('deep.equal', { ids: [3, 2, 1] });
-      cy.get('@read.all').should('have.length', 1);
-    });
-
-    // The app's window is made with backgroundThrottling off, so a window hidden to the tray very likely still says `visible`: in the app, "seen" also needs the focus.
-    describe('in the desktop app (the bridge is there)', () => {
-      beforeEach(() => {
-        installBridge();
-      });
-
-      afterEach(() => {
-        removeBridge();
-      });
-
-      it('marks nothing while the window says visible but has no focus (hidden to the tray), and marks what it shows when the focus comes', () => {
-        cy.intercept(READ, { body: { unread: 0 } }).as('read');
-        focus(false);
-        mountList([entry(2), entry(1)]);
-        openStream();
-        emit(frame(entry(3)));
-        cy.contains('li', 'Card 3 imported').should('be.visible');
-        cy.get('@read.all').should('have.length', 0);
-        cy.contains('button', 'Mark read').should('exist');
-        focus(true);
-        cy.wait('@read').its('request.body').should('deep.equal', { ids: [3, 2, 1] });
-        cy.get('@read.all').should('have.length', 1);
-      });
-
-      it('marks what it shows on opening when the window is in front: visible and focused', () => {
-        cy.intercept(READ, { body: { unread: 0 } }).as('read');
-        focus(true);
-        mountList([entry(1)]);
-        cy.wait('@read').its('request.body').should('deep.equal', { ids: [1] });
-      });
-    });
-
-    it('in a browser tab the focus does not matter: a visible document marks what it shows, as it always did', () => {
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      focus(false);
-      mountList([entry(1)]);
-      cy.wait('@read').its('request.body').should('deep.equal', { ids: [1] });
-    });
-
-    it('leaves an entry unread, with its button, when the mark is refused, and says nothing', () => {
-      cy.intercept(READ, { statusCode: 503, body: { error: 'Import service restarting' } }).as('read');
-      mountList([entry(1)]);
-      cy.wait('@read');
-      cy.contains('button', 'Mark read').should('be.enabled');
-      cy.contains('button', 'Mark all read').should('be.visible');
-      cy.get('[role=alert]').should('not.exist');
-      cy.get(`${row('Card 1 imported')} span.font-semibold`).should('not.have.class', 'text-zinc-600');
-    });
-
-    it('does not send an entry whose link is followed after it was marked on opening', () => {
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      mountList([entry(4)]);
-      cy.wait('@read');
-      holdNavigation();
-      cy.contains('a', 'View job').click();
-      cy.get('@read.all').should('have.length', 1);
-    });
-
-    it('"Mark all read" stays for an entry whose mark did not go through, and greys the rest as asked', () => {
-      cy.intercept(READ, (req) => {
-        const body = req.body as { ids?: number[] };
-        if (body.ids !== undefined) req.reply({ statusCode: 503, body: { error: 'down' } });
-        else req.reply({ body: { unread: 0 } });
-      }).as('read');
-      mountList([entry(2), entry(1)]);
-      cy.wait('@read');
-      cy.contains('button', 'Mark all read').click();
-      cy.wait('@read').its('request.body').should('deep.equal', { up_to: 2 });
-      cy.get('span.font-semibold').should('have.class', 'text-zinc-600');
-    });
-
-    it('after a reconnect keeps an entry whose mark was answered while the list was being fetched', () => {
-      const LIST = { method: 'GET', pathname: '/api/notifications' };
-      const markAnswered = Promise.withResolvers<void>();
-      const listAnswered = Promise.withResolvers<void>();
-      cy.intercept(READ, (req) => markAnswered.promise.then(() => req.reply({ body: { unread: 0 } }))).as('read');
-      cy.intercept(LIST, (req) => listAnswered.promise.then(() => req.reply({ body: { items: [], total: 0, page: 1, per_page: 50 } }))).as('list');
-      mountList([entry(2), entry(1)], query({ show: 'unread' }));
-      openStream();
-      cy.then(() => FakeEventSource.latest().fail());
-      streamsOpened(2).then(() => FakeEventSource.latest().open());
-      // The list is asked for while the mark is still out; the mark is answered, then the list says the server holds nothing unread.
-      cy.then(() => markAnswered.resolve());
-      cy.wait('@read');
-      cy.contains('button', 'Mark read').should('not.exist');
-      cy.then(() => listAnswered.resolve());
-      cy.wait('@list');
-      cy.get('ul.space-y-1 > li').should('have.length', 2);
-      cy.contains('No unread notifications').should('not.exist');
-    });
-
-    it('after a reconnect keeps the entries it marked on Unread, although the server holds none now', () => {
-      const LIST = { method: 'GET', pathname: '/api/notifications' };
-      cy.intercept(READ, { body: { unread: 0 } }).as('read');
-      cy.intercept(LIST, { body: { items: [], total: 0, page: 1, per_page: 50 } }).as('list');
-      mountList([entry(2), entry(1)], query({ show: 'unread' }));
-      openStream();
-      cy.wait('@read');
-      cy.then(() => FakeEventSource.latest().fail());
-      streamsOpened(2).then(() => FakeEventSource.latest().open());
-      cy.wait('@list');
-      cy.get('ul.space-y-1 > li').should('have.length', 2);
-      cy.contains('No unread notifications').should('not.exist');
     });
   });
 
@@ -777,6 +503,31 @@ describe('<NotificationList>', () => {
         cy.contains('li', 'Card 1 imported').should('be.visible');
         cy.get('[role=alert]').should('not.exist');
       });
+    });
+
+    it('opening the page marks nothing read: the entries stay unread, the bell count stays, and "Mark all read" still clears them (D164)', () => {
+      cy.intercept(READ, { body: { unread: 0 } }).as('read');
+      cy.mount(
+        <WithRouter router={stubRouter()}>
+          <EventsProvider initialUnread={2}>
+            <output data-testid="bell">
+              <BellCount />
+            </output>
+            <NotificationList items={[entry(2), entry(1)]} query={query()} tz="UTC" />
+          </EventsProvider>
+        </WithRouter>,
+      );
+      cy.get('[data-testid=bell]').should('have.text', '2');
+      cy.get('li[data-read=false]').should('have.length', 2);
+      cy.get('span.font-semibold').should('not.have.class', 'text-zinc-600');
+      cy.get('button').filter(':contains("Mark read")').should('have.length', 2);
+      cy.contains('button', 'Mark all read').should('be.visible');
+      // Nothing was sent by the page opening: the one request below is the person's own.
+      cy.get('@read.all').should('have.length', 0);
+      cy.contains('button', 'Mark all read').click();
+      cy.wait('@read').its('request.body').should('deep.equal', { up_to: 2 });
+      cy.get('@read.all').should('have.length', 1);
+      cy.get('li[data-read=true]').should('have.length', 2);
     });
 
     it('leaves the list as it is on a notifications_read frame (the bell counts it, the list greys by its own actions)', () => {

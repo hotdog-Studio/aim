@@ -251,41 +251,4 @@ describe('resynced', () => {
     const fetched = [entry(5), entry(4), entry(3)];
     expect(resynced([entry(6)], fetched, query({ show: 'all', per_page: 3 }), held()).map((n) => n.id)).toEqual([6, 5, 4]);
   });
-
-  describe('with the entries this visit read on opening (the list looks as it did when it opened)', () => {
-    it('keeps such an entry on Unread although the server holds it as read now', () => {
-      const shown = [entry(3), entry(2)];
-      expect(resynced(shown, [entry(1)], query(), held(3, 2), held(3, 2)).map((n) => [n.id, n.read])).toEqual([
-        [3, false],
-        [2, false],
-        [1, false],
-      ]);
-    });
-
-    it('shows such an entry unread under All, where the server answers it as read', () => {
-      const answer = [entry(3, { read: true }), entry(2, { read: true })];
-      expect(resynced([entry(3), entry(2)], answer, query({ show: 'all' }), held(3, 2), held(3)).map((n) => [n.id, n.read])).toEqual([
-        [3, false],
-        [2, true],
-      ]);
-    });
-
-    it('does not take back an entry the person greyed since (it is no longer shown unread)', () => {
-      const answer = [entry(3, { read: true })];
-      expect(resynced([entry(3, { read: true })], answer, query({ show: 'all' }), held(3), held(3)).map((n) => n.read)).toEqual([true]);
-    });
-
-    it('gives the newest first and lists a kept entry once', () => {
-      const result = resynced([entry(9), entry(4)], [entry(6), entry(4, { read: true })], query({ show: 'all' }), held(9, 4), held(9, 4));
-      expect(result.map((n) => n.id)).toEqual([9, 6, 4]);
-    });
-
-    it('stops at the page size', () => {
-      expect(resynced([entry(9), entry(8)], [entry(2)], query({ per_page: 2 }), held(9, 8), held(9, 8)).map((n) => n.id)).toEqual([9, 8]);
-    });
-
-    it('keeps nothing beyond what it was asked to keep', () => {
-      expect(resynced([entry(3)], [], query(), held(3), held())).toEqual([]);
-    });
-  });
 });
