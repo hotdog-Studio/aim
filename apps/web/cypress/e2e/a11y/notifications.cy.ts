@@ -55,29 +55,15 @@ describe('accessibility: notifications', () => {
     cy.get('ul.space-y-1 > li [data-tone]').should('have.text', 'info');
     cy.contains('Shown here only').should('be.visible');
     cy.get('ul.space-y-1 > li time').first().should('have.attr', 'datetime');
-    // The entry was there when the page loaded, so no toast shows for it; the bell counts it, on the page it opens.
+    // The entry was there when the page loaded, so no toast shows for it.
     cy.get('[data-toast]').should('not.exist');
-    cy.get('header a[href="/notifications"]').should('have.attr', 'title', 'Notifications, 1 unread').and('have.attr', 'aria-current', 'page');
-    checkEveryLook();
-    cy.get('ul.space-y-1 > li span.font-semibold')
-      .invoke('text')
-      .then((title) => {
-        tabThroughBothSizes({ atLeast: 17 }).should('deep.equal', [
-          ...topBar('Notifications, 1 unread'),
-          ...FILTERS,
-          'Mark all read',
-          `View job for ${title}`,
-          `Mark read ${title}`,
-        ]);
-      });
-
-    // Read: the entry stays, greyed, with nothing left to mark.
-    cy.contains('button', 'Mark all read').click();
+    // Opening the page read it: the count follows through the stream, so the bell has its plain name, on the page it opens.
+    cy.get('header a[href="/notifications"]').should('have.attr', 'title', 'Notifications').and('have.attr', 'aria-current', 'page');
+    // The entry stays as it was for this visit (not greyed), with nothing left to mark.
     cy.contains('button', 'Mark all read').should('not.exist');
     cy.contains('button', 'Mark read').should('not.exist');
-    cy.get('ul.space-y-1 > li span.font-semibold').should('have.class', 'text-zinc-600');
-    // The count follows through the stream: nothing unread, so the plain name.
-    cy.get('header a[href="/notifications"]').should('have.attr', 'title', 'Notifications');
+    cy.get('ul.space-y-1 > li').should('have.attr', 'data-read', 'false');
+    cy.get('ul.space-y-1 > li span.font-semibold').should('not.have.class', 'text-zinc-600');
     checkEveryLook();
     cy.get('ul.space-y-1 > li span.font-semibold')
       .invoke('text')
@@ -89,7 +75,7 @@ describe('accessibility: notifications', () => {
         ]);
       });
 
-    // Reloaded, Unread has nothing and All keeps the entry; both look right.
+    // Reloaded, Unread has nothing and All keeps the entry, now greyed; both look right.
     cy.visit('/notifications');
     cy.contains('p', 'No unread notifications').should('be.visible');
     cy.contains('a', 'All').click();

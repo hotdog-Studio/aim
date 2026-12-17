@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { NotificationsQuery } from '@aim/core/events';
 import type { NotificationView } from '@aim/core/notifications';
@@ -34,6 +34,15 @@ const sendRead = (body: MarkBody): Promise<{ unread: number }> =>
  * reconnect or reload. "Mark all read" sends the newest id shown (R319), and under an event filter
  * the event too, so only that event's entries are marked (C5-04, D11). The page keys this
  * component by its query, so a filter or page change starts from the new server list.
+ *
+ * Opening the page reads what it shows: every unread entry in the list is marked read (the entries
+ * of other pages and the ones an event filter hides are not on it, so they stay unread), as soon as
+ * the document is visible, and an entry that arrives live while it is visible the same. The entries
+ * keep the look they had (they are not greyed and the Unread list does not empty under the reader,
+ * also not after a reconnect); they lose their "Mark read", and "Mark all read" stays for what is
+ * still unread. A mark that is refused changes nothing the person sees: the entry stays unread
+ * with its button. A page nobody has open marks nothing: this is an effect of the browser (a
+ * server render or a prefetch never runs it), and a hidden tab or window waits until it is seen.
  */
 export function NotificationList({
   items: initial,
@@ -44,6 +53,27 @@ export function NotificationList({
   /** What is being marked, by entry id or 'all': a set, so one answer ending never clears another's busy state. */
   const [working, setWorking] = useState<ReadonlySet<number | 'all'>>(new Set());
   const [error, setError] = useState<string>();
+  /** The ids the page marked read on opening: shown as they were, and no more offered "Mark read". */
+  const [opened, setOpened] = useState<ReadonlySet<number>>(new Set());
+  /** The ids sent on opening and not refused: one entry is sent once however often the list changes. */
+  const sentOnOpen = useRef(new Set<number>());
+
+  useEffect(() => {
+    const readWhatIsSeen = (): void => {
+      if (document.visibilityState !== 'visible') return;
+      const ids = items.filter((n) => !n.read && !sentOnOpen.current.has(n.id)).map((n) => n.id);
+      if (ids.length === 0) return;
+      for (const id of ids) sentOnOpen.current.add(id);
+      sendRead({ ids })
+        .then(() => setOpened((was) => new Set([...was, ...ids])))
+        .catch(() => {
+          for (const id of ids) sentOnOpen.current.delete(id);
+        });
+    };
+    readWhatIsSeen();
+    document.addEventListener('visibilitychange', readWhatIsSeen);
+    return () => document.removeEventListener('visibilitychange', readWhatIsSeen);
+  }, [items]);
 
   useEventFrames((event) => {
     if (event.type === 'notification')
@@ -56,7 +86,7 @@ export function NotificationList({
     // The ids held now: an entry the list gains before the answer comes is a live one, and stays.
     const askedWith = new Set(items.map((n) => n.id));
     api<{ items: NotificationView[] }>(notificationsApiHref(query), { automatic: true })
-      .then((page) => setItems((current) => resynced(current, page.items, query, askedWith)))
+      .then((page) => setItems((current) => resynced(current, page.items, query, askedWith, opened)))
       .catch(() => undefined);
   });
 
@@ -83,7 +113,7 @@ export function NotificationList({
   }
 
   const newest = newestId(items);
-  const anyUnread = items.some((n) => !n.read);
+  const anyUnread = items.some((n) => !n.read && !opened.has(n.id));
   return (
     <>
       {error && (
@@ -118,6 +148,7 @@ export function NotificationList({
               entry={entry}
               tz={tz}
               busy={working.has(entry.id)}
+              readOnOpen={opened.has(entry.id)}
               onMarkRead={(id) =>
                 void mark(id, { ids: [id] }, (list) => markedRead(list, { ids: [id] }))
               }
