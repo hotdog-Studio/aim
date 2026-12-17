@@ -544,7 +544,7 @@ const silentLock = (free) => {
 };
 
 /**
- * The problems of a launch that may meet the lock held by an AIM that is ending (killed outright, or stopping in order): such an AIM writes no acknowledgement, so the launch says it waits, takes the lock when the
+ * The problems of a launch that may meet the lock held by an AIM that is ending (killed outright; an AIM stopping in order acknowledges the launch, so `ackedLaunchProblems` judges that one): such an AIM writes no acknowledgement, so the launch says it waits, takes the lock when the
  * old AIM has ended, and starts. `text` is everything the launch printed (undefined when it could not be read). With `waits` false the lock may also have been free at once: the launch then says nothing of the lock;
  * with `waits` true it must have been held, and the wait is what is judged. A launch acknowledged by a running AIM, or one that gave up, is named; the first of the three lines that is missing is named with the
  * launch's last output lines. `free`, when the caller has it, is what the caller knows of the old AIM's stop: it is added to the sentence of a launch that found the lock free, which says how long the lock was held.

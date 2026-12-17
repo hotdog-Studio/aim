@@ -18,8 +18,8 @@
 //   3  the shell killed outright during a real encode: nothing left, the stop in the log; the app started again AT ONCE, without waiting for the killed AIM.exe's exit: its own output shows either
 //      a normal start (the lock was free) or the shell's lock-refused, waiting and lock-taken lines (the killed AIM.exe still held the lock); either way it waits for the old supervisor that still
 //      stops (the shell says so in its output), loads signed in, and recovers the job; then that app is quit with an import running (`AIM.exe --quit`, ended once the stop is seen in the supervisor's log)
-//      and launched again at once: an AIM that is stopping acknowledges nothing, so the launch's own output shows the lock-refused, waiting and lock-taken lines, it loads signed in, the old AIM
-//      ended with exit 0 and left nothing, and the interrupted job reads failed (interrupted); that app is killed in its turn and `AIM.exe --quit` right after answers 0 only once nothing of it runs.
+//      and launched again at once: an AIM that is stopping in order acknowledges the launch (one AIM), so the launch's own output shows the lock-refused and acknowledged lines and it ends with exit 0 by itself; the old AIM
+//      ends with exit 0 and leaves nothing, the app started after it loads signed in, and the interrupted job reads failed (interrupted); that app is killed in its turn and `AIM.exe --quit` right after answers 0 only once nothing of it runs.
 //   4  a run from a copy of the app that nothing may write to (a deny entry on its folder): every page the browser visits is served, nothing under the folder
 //      is written, and the folder is the same after every run.
 //   5  an impostor that takes AIM's port after the shell's free check and answers the health route 200 (the hostile shape: it wants the window's proof): it gets no request with the header and no page (a request for the
@@ -113,8 +113,8 @@ export const LIMITS = {
    */
   afterKillStartMs: RELAUNCH_WAIT_MS + 150_000 + STATE_WAIT_MS,
   /**
-   * The launch made at once after `AIM.exe --quit` was asked to stop an app that imports: the old AIM is stopping and writes no acknowledgement, so the launch looks for one for 3 s, says it waits, asks for the lock again for up
-   * to RELAUNCH_WAIT_MS (90 s) from the refusal, and then makes a whole start.
+   * The app started after `AIM.exe --quit` stopped an app that imports and the launch made at once was acknowledged: the old AIM has ended, but its lock may still be held for a moment, so the start may look for an acknowledgement for 3 s, say it waits, ask for the
+   * lock again for up to RELAUNCH_WAIT_MS (90 s) from the refusal, and then make a whole start (as the start after a kill does).
    */
   afterQuitStartMs: RELAUNCH_WAIT_MS + 150_000 + STATE_WAIT_MS,
   /** The pause between two looks at the supervisor's log for the line that says the stop began: short, because the launch must reach the lock while the old AIM still holds it (the stop it asks for lasts only as long as the big file's copy still has to run, and that copy has been running since its `.part` appeared). */
@@ -872,11 +872,11 @@ export async function runApp(deps) {
   }
 
   /**
-   * AIM quit while an import runs, and launched again AT ONCE: an AIM that is stopping in order writes no acknowledgement (it is not the AIM that will run), so the launch is refused the lock, looks for an acknowledgement, finds
-   * none, says it waits, takes the lock when the old AIM has ended, and starts as a first start does. Its own output shows those lines in that order, it loads the app signed in, the old AIM ended with exit 0 and left nothing, and the
-   * job the stop interrupted reads failed (interrupted). The relaunch has files of its own (`relaunchShellFile`, `relaunchOutFile`) and no card; returns it, to be killed in its turn by the next step.
+   * AIM quit while an import runs, and launched again AT ONCE: an AIM that is stopping in order acknowledges the launch (one AIM, D157), so the launch is refused the lock, is acknowledged and ends with exit 0 by itself: its own
+   * output shows the lock-refused and acknowledged lines, and it starts no AIM. The old AIM then ends with exit 0 and leaves nothing, and an app started after it (the relaunch's own files, `relaunchShellFile` and
+   * `relaunchOutFile`, and no card) loads signed in, and the job the stop interrupted reads failed (interrupted). Returns that app, to be killed in its turn by the next step.
    *
-   * The launch reaches its lock request a few seconds after the stop began (the `--quit` launch is ended first, then the new one starts), so the old AIM's stop must last longer than that, and it does so only through
+   * The launch reaches its lock request a few seconds after the stop began (the `--quit` launch is ended first, then the new one starts), so the old AIM's stop must last longer than that (a launch that met an AIM that had ended would start a second AIM and is red here), and it does so only through
    * the product's own behaviour: a stop ends a job at the next FILE boundary. An encode and an rclone copy are cut at once (the stop of an encode took 3 s on both agents), but the folder exporter's copy of the file in hand
    * is not (no signal reaches `hashingCopy`), and a stop asked for during it waits for it, with no time limit (D154: the file in flight lands; the quit question's own text says so). So the card is one file of `BIG_FILE_BYTES`, and the quit is made only once its
    * `.part` is in the import folder. The folder exporter is the first of the settings' exporters (the smoke's own order 0), so the copy in flight is the first one and an rclone copy has not begun.
@@ -895,28 +895,35 @@ export async function runApp(deps) {
     // (the job list is read only for the sentence of a failure: a check's message is built before it is judged)
     if (part === undefined) check(false, `${step}: expected a copy in flight (a .part file in the import folder) within ${seconds(LIMITS.copyBeginsMs)} of plugging the big card, observed none; the jobs: ${json(jobLines(await jobsOf(run, step)))}`);
     const stopSeenAt = await quitBegun(run, step, logFrom);
-    // Nothing reads the old app's web from here until the relaunched app has loaded: the stop ends that web within milliseconds (the job list is read at the end, from the relaunched app's, which serves the same folder).
-    const relaunch = { ...run, shellFile: run.relaunchShellFile, outFile: run.relaunchOutFile, fakeDir: run.afterQuitDevicesDir };
-    const began = await beginStart(relaunch, step);
-    const next = await finishStart(relaunch, step, began, checkedOrFailed, LIMITS.afterQuitStartMs, relaunchWords('its own output', true));
-    const output = await outputSince(relaunch, began.outputFrom ?? 0);
-    demand(`${step}: the lock wait`, relaunchProblems(output, { what: 'its own output', waits: true, free: await stopTookWords(run, logFrom) }));
-    demand(`${step}: the shell's file`, loadedAppProblems(next.report, run.expect));
+    // The launch made at once meets an AIM that is stopping in order: it is refused the lock and acknowledged (one AIM, D157), and ends with exit 0 by itself. It starts no AIM.
+    const launchedAt = d.now();
+    const second = await d.launch(run, [], LIMITS.secondLaunchMs);
+    const acked = ackedLaunchProblems(second, 'its own output');
+    const said = acked.length === 0 ? '' : `; ${acked.join('; ')}`;
+    check(exitedZero(second), `${step}: expected the launch made while AIM stops to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}${said}`);
+    demand(`${step}: the launch`, acked);
+    // Nothing reads the old app's web from here until the app started after it has loaded: the stop ends that web within milliseconds (the job list is read at the end, from that app's, which serves the same folder).
     const result = await endedWithin(proc, LIMITS.goneMs);
     open.delete(proc);
     check(result?.code === 0, `${step}: expected the AIM that was quit to exit 0, observed ${resultOf(result)}`);
     const left = await goneWithin(tree, LIMITS.goneMs);
-    check(left.length === 0, `${step}: expected nothing of the quit app's ${tree.length} processes to run ${seconds(LIMITS.goneMs)} after the relaunch took the lock, observed ${describeAll(left)}`);
+    check(left.length === 0, `${step}: expected nothing of the quit app's ${tree.length} processes to run ${seconds(LIMITS.goneMs)} after the AIM that was quit exited, observed ${describeAll(left)}`);
     // The 4 GiB card and the finished copy of it (the one the stop waited for) are not needed any more, nothing of the old app runs: both go before the rest of the run, so the 8 GiB is free again while the run goes on.
     await d.removeBigCard(run, part);
+    // The old AIM is gone: an app started now finds the lock free (it may still meet it held for a moment, and then waits as a start after a kill does) and the rest of the run goes on with it.
+    const relaunch = { ...run, shellFile: run.relaunchShellFile, outFile: run.relaunchOutFile, fakeDir: run.afterQuitDevicesDir };
+    const began = await beginStart(relaunch, step);
+    const next = await finishStart(relaunch, step, began, checkedOrFailed, LIMITS.afterQuitStartMs, relaunchWords('its own output', false));
+    const output = await outputSince(relaunch, began.outputFrom ?? 0);
+    demand(`${step}: the start after the old AIM`, relaunchProblems(output, { what: 'its own output', waits: false, free: await stopTookWords(run, logFrom) }));
+    demand(`${step}: the shell's file`, loadedAppProblems(next.report, run.expect));
     demand(step, logProblems(await d.readLog(run, logFrom), QUIT_LOG, "the supervisor's log of the quit"));
     const jobs = await jobsOf(relaunch, step);
     const ended = jobs.find((job) => job.volume_id === 'fake-big' && !known.has(job.id));
     if (ended === undefined) check(false, `${step}: expected a job of the big card besides the ${known.size} that ended, observed ${json(jobLines(jobs))}`);
     demand(`${step}: the job the stop interrupted`, interruptedJobProblems(ended, ended.id, jobLines(jobs), 'big'));
     await saysWindows(relaunch, next.proc, step);
-    const taken = lockTakenMsOf(splitSmokeOutput(output ?? '').smokeLines);
-    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${ended.id} of the big card was copying a file of ${BIG_FILE_BYTES / 2 ** 20} MiB; the supervisor's log showed the stop began, and the launch made at once, ${began.at - stopSeenAt} ms later, was refused the single-instance lock, said it waited, took the lock ${taken} ms after the refusal, and loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message}); ${await stopTookWords(run, logFrom)}`);
+    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${ended.id} of the big card was copying a file of ${BIG_FILE_BYTES / 2 ** 20} MiB; the supervisor's log showed the stop began, and the launch made at once, ${launchedAt - stopSeenAt} ms later, was refused the single-instance lock and acknowledged by the stopping AIM, and ended with exit 0 after ${second.ms} ms; the old AIM ended with exit 0, and the app started after it loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message}); ${await stopTookWords(run, logFrom)}`);
     return { run: relaunch, proc: next.proc };
   }
 

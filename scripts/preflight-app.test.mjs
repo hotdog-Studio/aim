@@ -439,10 +439,11 @@ function fakeWorld(fail = {}) {
   const outcomeOf = (what, run, limit, took) => {
     const says = fail.noSmokeLine ? [] : [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.otherFile ?? run.shellFile} and opens no link of the page in the system's browser`];
     const timedOut = took > limit;
-    return { code: timedOut ? null : (fail[`launch ${what}`] ?? 0), ms: Math.min(took, limit), output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : [...says, ...lockLines(what)], engineLines: fail.engineLines ?? [], timedOut };
+    const during = what === 'second' && calls.includes('start quit') ? ' during quit' : '';
+    return { code: timedOut ? null : (fail[`launch ${what}${during}`] ?? 0), ms: Math.min(took, limit), output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : [...says, ...lockLines(what)], engineLines: fail.engineLines ?? [], timedOut };
   };
   /** What a launch says of the single-instance lock: one made while a live AIM runs is refused it and acknowledged by that AIM (`secondLines`: what it said instead). */
-  const lockLines = (what) => (what === 'second' ? (fail.secondLines ?? [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'acknowledged' })]) : []);
+  const lockLines = (what) => (what === 'second' ? ((calls.includes('start quit') ? fail.quitSecondLines : fail.secondLines) ?? [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'acknowledged' })]) : []);
   const world = {
     platform: 'win32',
     ownPid: OWN,
@@ -654,7 +655,7 @@ describe('runApp', () => {
       'build', 'prepare',
       'launch quit', 'launch quit hostile', 'start main', 'smoke', 'launch second', 'launch quit',
       'clip', 'start main', 'plug', 'kill 110', 'start main', 'unplug',
-      'plug big', 'start quit', 'start main', 'unplug big',
+      'plug big', 'start quit', 'launch second', 'unplug big', 'start main',
       'plug', 'kill 140', 'launch quit',
       'read-only', 'start read-only', 'launch quit', 'writable',
       'start impostor', 'launch quit',
@@ -803,7 +804,7 @@ describe('runApp', () => {
   });
 
   it('is red when the second launch was not refused the lock at all, and names the refused line', async () => {
-    const { world, logLines } = fakeWorld({ secondLines: [] });
+    const { world, logLines } = fakeWorld({ quitSecondLines: [] });
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.includes('FAILED at'));
     assert.match(failed, /- its own output: expected the lock-refused line \(a live AIM holds the single-instance lock: ".*"\), observed none; the launch's smoke-mode lines were 1 printed: /);
@@ -833,8 +834,8 @@ describe('runApp', () => {
       return start(run);
     };
     assert.equal(await runApp(world), 0, logLines.join('\n'));
-    // The third start of the main run is the one right after the kill: the old tree was still stopping when it began; the fourth is the relaunch made while the quit stops the app.
-    assert.deepEqual(startedWhileStopping.filter(([name]) => name === 'main').map(([, stopping]) => stopping), [false, false, true, true]);
+    // The third start of the main run is the one right after the kill: the old tree was still stopping when it began; the fourth is the app started after the quit has ended the old one (the launch made while it stopped was acknowledged and started nothing).
+    assert.deepEqual(startedWhileStopping.filter(([name]) => name === 'main').map(([, stopping]) => stopping), [false, false, true, false]);
     const said = logLines.find((l) => l.includes('the app started') && l.includes('after the kill'));
     assert.match(said, /all \d+ processes gone after 8\.\d s.*the app started \d+ ms after the kill, its launch found the single-instance lock free at once, waited 6400 ms for the previous run to finish stopping, and loaded http:\/\/127\.0\.0\.1:\d+\/ signed in/);
     assert.match(logLines.find((l) => l.includes('quit right after a kill')), /AIM\.exe --quit answered 0 8000 ms later .*4 of the killed app's 6 processes were still running while it waited, and none was left when it answered/);
@@ -860,9 +861,9 @@ describe('runApp', () => {
     assert.equal(pid, '110', said[0]);
     assert.ok(Number(ms) >= 2000, `the line says ${ms} ms, and the exit came 2000 ms after the kill`);
     assert.ok(logLines.indexOf('preflight:app: start right after the kill: start') < logLines.indexOf(said[0]), 'the restart began before the exit was seen');
-    assert.equal(calls.filter((c) => c === 'start main').length, 4, 'the first start, the kill run, the restart and the relaunch');
+    assert.equal(calls.filter((c) => c === 'start main').length, 4, 'the first start, the kill run, the restart and the app started after the quit');
     // The rest of the killed tree (the supervisor and its children) was still stopping when the app started.
-    assert.deepEqual(startedWhileStopping.filter(([name]) => name === 'main').map(([, stopping]) => stopping), [false, false, true, true]);
+    assert.deepEqual(startedWhileStopping.filter(([name]) => name === 'main').map(([, stopping]) => stopping), [false, false, true, false]);
     const summary = logLines.find((l) => l.includes('the app started') && l.includes('after the kill'));
     assert.match(summary, /the app started \d+ ms after the kill, its launch was refused the single-instance lock, said it waited, and took the lock \d+ ms later, waited 6400 ms for the previous run to finish stopping, and loaded /);
   });
@@ -978,13 +979,13 @@ describe('runApp', () => {
     assert.match(logLines.find((l) => l.includes('kill run: the killed AIM.exe')), /exited \d+ ms after the kill; it is no longer listed$/);
   });
 
-  // An orderly quit with an import running (`AIM.exe --quit`, which asks the running AIM to stop as the tray's Quit does after its question) and a launch at once: an AIM that is stopping writes no acknowledgement, so the
-  // launch says it waits, takes the lock when the old AIM has ended, and starts; the import the stop interrupted reads failed (interrupted).
+  // An orderly quit with an import running (`AIM.exe --quit`, which asks the running AIM to stop as the tray's Quit does after its question) and a launch at once: an AIM that is stopping in order acknowledges the
+  // launch, which ends by itself with exit 0 and starts nothing (one AIM); the old AIM ends with exit 0, and an app started after it loads signed in and reads the import the stop interrupted as failed (interrupted).
   describe('the relaunch during a quit', () => {
     const STEP = 'relaunch during a quit';
     const lockWait = (what) => new RegExp(`${STEP}: the lock wait:\\n {2}- its own output: expected ${what}`);
 
-    it('quits the running AIM while it imports, launches at once, and finds the launch waiting for the lock, taking it, and loading signed in; the job reads failed (interrupted)', async () => {
+    it('quits the running AIM while it imports, launches at once, and finds the launch acknowledged and ended by itself; the old AIM ends with exit 0 and the app started after it loads signed in; the job reads failed (interrupted)', async () => {
       const { world, calls, logLines } = fakeWorld();
       const startQuit = world.startQuit;
       const endProcess = world.endProcess;
@@ -1001,11 +1002,12 @@ describe('runApp', () => {
       };
       assert.equal(await runApp(world), 0, logLines.join('\n'));
       const said = logLines.find((l) => l.startsWith(`preflight:app: ${STEP}:`) && l.includes('loaded'));
-      assert.match(said, /^preflight:app: relaunch during a quit: AIM\.exe --quit asked the running AIM to stop while the job 8 of the big card was copying a file of 4096 MiB; the supervisor's log showed the stop began, and the launch made at once, \d+ ms later, was refused the single-instance lock, said it waited, took the lock \d+ ms after the refusal, and loaded http:\/\/127\.0\.0\.1:\d+\/ signed in; the job 8 ended failed \(interrupted\); the old AIM's stop took 8000 ms by the supervisor's own count \("start: stop: every child has ended \(8000 ms\)"\)$/);
-      assert.equal(quitEnded, 3, 'the --quit launch was ended (it has done its asking) before the relaunch was started: its later asks would quit the relaunched AIM');
+      assert.match(said, /^preflight:app: relaunch during a quit: AIM\.exe --quit asked the running AIM to stop while the job 8 of the big card was copying a file of 4096 MiB; the supervisor's log showed the stop began, and the launch made at once, \d+ ms later, was refused the single-instance lock and acknowledged by the stopping AIM, and ended with exit 0 after \d+ ms; the old AIM ended with exit 0, and the app started after it loaded http:\/\/127\.0\.0\.1:\d+\/ signed in; the job 8 ended failed \(interrupted\); the old AIM's stop took 8000 ms by the supervisor's own count \("start: stop: every child has ended \(8000 ms\)"\)$/);
+      assert.equal(quitEnded, 3, 'the --quit launch was ended (it has done its asking) before the launch at once was made: its later asks would quit the AIM started after the old one');
+      assert.equal(calls.filter((c) => c === 'launch second').length, 2, 'the launch made at once is a second launch of its own');
       const at = (name) => calls.indexOf(name);
       assert.ok(at('start quit') > at('plug big') && at('start quit') < calls.lastIndexOf('start main'), 'the quit is made with the big file copying, and the relaunch follows it');
-      assert.ok(calls.indexOf('unplug big') > calls.lastIndexOf('start main'), 'the big card is taken away once the relaunch has the lock, and with it the 4 GiB it held');
+      assert.ok(calls.indexOf('unplug big') > calls.indexOf('start quit') && calls.indexOf('unplug big') < calls.lastIndexOf('start main'), 'the big card is taken away once the AIM that was quit has gone, before the app is started again, and with it the 4 GiB it held');
       assert.equal(calls.filter((c) => c === 'plug').length, 2);
       assert.equal(calls.filter((c) => c === 'plug big').length, 1);
     });
@@ -1082,43 +1084,28 @@ describe('runApp', () => {
       assert.ok(!logLines.some((l) => l.includes('within 180 s')), 'the wait did not run to its bound');
     });
 
-    it('is red when the launch found the lock free: the old AIM had already ended, so the wait was never met, and the sentence says so', async () => {
-      const { world, logLines } = fakeWorld({ quitStopMs: 0 });
+    it('is red when the launch made while AIM stops waited for the lock instead of being acknowledged (the stopping AIM must write the acknowledgement), naming the acknowledged line', async () => {
+      const { world, logLines } = fakeWorld({ quitSecondLines: [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'waiting' })] });
       assert.equal(await runApp(world), 1);
-      const failed = logLines.find((l) => l.includes('FAILED at'));
-      assert.match(failed, lockWait(String.raw`the lock-refused line \(the old AIM still held the single-instance lock when this launch asked for it\), observed none: the launch said nothing of the lock \(it started as a first start; the old AIM had released the lock before the launch asked; the old AIM's stop took 0 ms by the supervisor's own count \("start: stop: every child has ended \(0 ms\)"\)\); the launch's last output lines: `));
+      assert.match(logLines.find((l) => l.includes('FAILED at')), new RegExp(`${STEP}: the launch:\\n {2}- its own output: expected the acknowledged line \\(the running AIM told this launch it was told: ".*"\\), observed none; the launch's smoke-mode lines were 3 printed: `));
     });
 
-    it('says in the sentence of a launch that found the lock free that the supervisor\'s log holds no count of the stop, when it holds none', async () => {
-      const { world, logLines } = fakeWorld({ quitStopMs: 0, noStopCount: true });
+    it('is red when the launch made while AIM stops was not refused the lock at all (the old AIM had ended: the launch started a second AIM), naming the refused line', async () => {
+      const { world, logLines } = fakeWorld({ quitSecondLines: [] });
       assert.equal(await runApp(world), 1);
-      assert.match(logLines.find((l) => l.includes('FAILED at')), lockWait(String.raw`the lock-refused line \(the old AIM still held the single-instance lock when this launch asked for it\), observed none: the launch said nothing of the lock \(it started as a first start; the old AIM had released the lock before the launch asked; the supervisor's log holds no count of how long the old AIM's stop took\); the launch's last output lines: `));
+      assert.match(logLines.find((l) => l.includes('FAILED at')), new RegExp(`${STEP}: the launch:\\n {2}- its own output: expected the lock-refused line`));
     });
 
-    it('is red when the launch was refused the lock and did not say it waited, naming the waiting line', async () => {
-      const { world, logLines } = fakeWorld({ noWaitingLine: true });
+    it('is red when the launch made while AIM stops did not end with exit 0, naming how it ended and the line that was missing', async () => {
+      const { world, logLines } = fakeWorld({ 'launch second during quit': 1, quitSecondLines: [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'waiting' })] });
       assert.equal(await runApp(world), 1);
-      assert.match(logLines.find((l) => l.includes('FAILED at')), lockWait(String.raw`the waiting line after the lock-refused line \(no running AIM acknowledged this launch\), observed none; the launch's last output lines: `));
+      assert.match(logLines.find((l) => l.includes('FAILED at')), new RegExp(`^preflight:app: FAILED at ${STEP}: expected the launch made while AIM stops to exit 0 within 20 s, observed exit 1`));
     });
 
-    it('is red when the launch waited and never said it took the lock', async () => {
-      const { world, logLines } = fakeWorld({ noGainedLine: true });
-      assert.equal(await runApp(world), 1);
-      assert.match(logLines.find((l) => l.includes('FAILED at')), lockWait(String.raw`the lock-taken line after the waiting line \(the old AIM ended and this launch took the lock\), observed none`));
-    });
-
-    it('is red when a stopping AIM acknowledged the launch (it must write none), naming the line', async () => {
-      const { world, logLines } = fakeWorld({ restartSays: [launchWaitLine({ kind: 'acknowledged' })] });
-      assert.equal(await runApp(world), 1);
-      assert.match(logLines.find((l) => l.includes('FAILED at')), lockWait(String.raw`no acknowledgement from a running AIM \(the AIM that held the lock was killed or stopping and writes none\), observed the line "aim smoke: the single-instance lock was refused and the running AIM acknowledged`));
-    });
-
-    it('is red when the box never closes: a launch that waits for a lock it never takes says which line was missing, within the bound of the wait and a whole start', async () => {
-      const { world, logLines } = fakeWorld({ restartNeverGains: true });
-      assert.equal(await runApp(world), 1);
-      const failed = logLines.find((l) => l.includes('FAILED at'));
-      assert.match(failed, new RegExp(`${STEP}: expected the shell's file to reach the stage within ${LIMITS.afterQuitStartMs / 1000} s, observed no file; its own output: expected the lock-taken line after the waiting line`));
-      assert.equal(world.procs.length, 1, 'the clean-up ended the launch that waits');
+    it('makes the launch at once before the app is started again', async () => {
+      const { world, calls, logLines } = fakeWorld();
+      assert.equal(await runApp(world), 0, logLines.join('\n'));
+      assert.ok(calls.indexOf('launch second', calls.indexOf('start quit')) < calls.lastIndexOf('start main'), 'the launch at once comes first');
     });
 
     // The waiting box is a native message box that the shell closes once the lock is taken. Which class Electron's box has on the agent is not known, so the windows of the relaunched app are said as information and never judged.
@@ -1136,7 +1123,7 @@ describe('runApp', () => {
       assert.ok(broken.logLines.includes('preflight:app: relaunch during a quit: the visible windows of the relaunched app could not be listed: PowerShell did not answer'), broken.logLines.join('\n'));
     });
 
-    it('gives the relaunch the shell\'s relaunch wait and a whole start', () => {
+    it('gives the start after the old AIM the shell\'s relaunch wait (the lock may still be held for a moment) and a whole start', () => {
       assert.equal(LIMITS.afterQuitStartMs, RELAUNCH_WAIT_MS + 150_000 + STATE_WAIT_MS);
     });
 
@@ -1194,7 +1181,7 @@ describe('runApp', () => {
       assert.match(code.logLines.find((l) => l.includes('FAILED at')), /relaunch during a quit: expected the AIM that was quit to exit 0, observed \{"code":1,"signal":null\}/);
       const left = fakeWorld({ quitLeaves: true });
       assert.equal(await runApp(left.world), 1);
-      assert.match(left.logLines.find((l) => l.includes('FAILED at')), /relaunch during a quit: expected nothing of the quit app's \d+ processes to run 20 s after the relaunch took the lock, observed node\.exe\(\d+\)/);
+      assert.match(left.logLines.find((l) => l.includes('FAILED at')), /relaunch during a quit: expected nothing of the quit app's \d+ processes to run 20 s after the AIM that was quit exited, observed node\.exe\(\d+\)/);
     });
 
     it('is red when the relaunched app is not a loaded app', async () => {
