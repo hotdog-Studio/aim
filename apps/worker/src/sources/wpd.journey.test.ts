@@ -346,7 +346,7 @@ describe('a camera through the source and the real client', { timeout: 30_000 },
     await mkdir(work);
     const results = await collect(session.materializeMany(files, work));
     expect(results.map((r) => ('path' in r ? 'landed' : r.error))).toEqual([
-      expect.stringContaining('Download failed: the camera is locked or in use by another program'),
+      'Download failed: the camera would not give this file: it may be protected, or in use by another program',
       'landed',
       expect.stringContaining('the camera could not read this file'),
     ]);

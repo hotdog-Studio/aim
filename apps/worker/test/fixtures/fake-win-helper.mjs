@@ -341,11 +341,13 @@ function wpdRefusal(file, target) {
 /** The plain words the real helper gives a file that a BUSY answer failed (Windows's own text is the event's `detail`). */
 const LOCKED = 'the camera is locked or in use by another program';
 const STILL_THERE = ' (the device itself is still connected and answering, so only this file failed)';
+/** What the real helper says of ONE file the camera refuses while the camera still answers (a protected file, or one another program holds): one sentence, not the device-wide one. */
+const FILE_REFUSED = 'the camera would not give this file: it may be protected, or in use by another program';
 
 /** The failure the script gives a file, as its error event text, or undefined. */
 function wpdScriptedFailure(file) {
   if (file.stale === true) return `the camera could not read this file${STILL_THERE}`;
-  if (file.denied === true) return `${LOCKED}${STILL_THERE}`;
+  if (file.denied === true) return FILE_REFUSED;
   if (file.unplug === true) return 'the device was disconnected';
   if (file.busy === true) return file.error ?? LOCKED;
   return file.error;

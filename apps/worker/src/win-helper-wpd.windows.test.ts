@@ -196,7 +196,7 @@ describe.skipIf(skip !== undefined)('the real aim-helper.exe portable-device com
           'that file\'s error is in plain words, without Windows\'s text or a gone flag',
           'a device that turns BUSY at the open of a file ends the copy as busy',
           'the file a BUSY device refused says the camera is locked or in use by another program',
-          'that protected file\'s error says the camera is locked or in use by another program',
+          'that protected file\'s error is one sentence that says the camera would not give this file, with no Windows text and no claim that the whole camera is locked; the text is in detail',
           'a not-found on ONE object with the device present is that file\'s error',
           'the same not-found with the device absent ends the copy as gone',
           'an access-denied on ONE object with the device usable is that file\'s error',

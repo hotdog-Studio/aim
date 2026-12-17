@@ -601,7 +601,16 @@ namespace AimHelper
                     // A Device result is in plain words; what Windows said is "detail", for the worker's log. "gone" is the probe's own answer
                     // that the device is no longer connected (the worker then says so in its own words, not with this file's).
                     bool onlyThisFile = result.Kind == CopyKinds.Device && result.Code != null && state == DeviceProbe.Ok;
-                    ev["error"] = onlyThisFile ? result.Message + " (the device itself is still connected and answering, so only this file failed)" : result.Message;
+                    // One file the camera refuses while it still answers: a BUSY answer here is that file (protected, or held by another program), so it does not say the whole camera is locked and then add that
+                    // only this file failed. A camera that is locked or busy as a whole (the probe says so) keeps its words.
+                    if (onlyThisFile && result.Code == ErrorCodes.Busy)
+                    {
+                        ev["error"] = "the camera would not give this file: it may be protected, or in use by another program";
+                    }
+                    else
+                    {
+                        ev["error"] = onlyThisFile ? result.Message + " (the device itself is still connected and answering, so only this file failed)" : result.Message;
+                    }
                     if (result.Detail != null)
                     {
                         ev["detail"] = result.Detail;
