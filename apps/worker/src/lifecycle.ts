@@ -377,29 +377,53 @@ export interface StopOptions {
 /** Starts the worker's shutdown (or, with `now`, ends the wait of the one under way); true when this request started the shutdown. */
 export type StopRequest = (source: string, options?: StopOptions) => boolean;
 
+/** What `stopRequests` hands back: the request function, and whether a shutdown is under way (a crash that comes during one exits at once). */
+export interface StopGate {
+  request: StopRequest;
+  /** True once a shutdown began, whoever began it. */
+  underWay(): boolean;
+  /** Marks a shutdown as begun by something other than a request (a crash): later requests are ignored, a Quit now is heard all the same. */
+  claim(): void;
+}
+
 /**
- * The stop request a worker without a process around it answers (`WorkerOptions.requestStop` left out): the first request starts
- * `begin()`, any later one is logged and ignored. True when this request started it.
+ * The one place the rules of a stop request live. The first request starts `begin(quitNow)`, where `quitNow` is the promise that settles when Quit now is asked: by that
+ * first request (`{ now: true }`) or by a later one during the shutdown. Any other later request is logged and ignored. A request says true when it started the shutdown.
+ * `stopOnceOf` (a worker without a process around it) and `installStopHandlers` (signals, the route) both build on it.
  */
-export function stopOnceOf(log: (line: string) => void, begin: (quitNow: Promise<void>) => Promise<void>): StopRequest {
-  let requested = false;
+export function stopRequests(log: (line: string) => void, begin: (quitNow: Promise<void>) => Promise<void>): StopGate {
+  let started = false;
   const quit = quitSignal();
-  return (source, options) => {
-    if (requested) {
-      if (options?.now === true) {
+  const request: StopRequest = (source, options) => {
+    const now = options?.now === true;
+    if (started) {
+      if (now) {
         log(`${source} received during shutdown: quitting now`);
         quit.fire();
       } else log(`${source} received during shutdown; ignored`);
       return false;
     }
-    requested = true;
-    if (options?.now === true) {
-      log(`${source} received; shutting down, and quitting now`);
-      quit.fire();
-    } else log(`${source} received; shutting down`);
+    started = true;
+    log(now ? `${source} received; shutting down, and quitting now` : `${source} received; shutting down`);
+    if (now) quit.fire();
     begin(quit.promise).catch((e: unknown) => log(`shutdown failed: ${messageOf(e)}`));
     return true;
   };
+  return {
+    request,
+    underWay: () => started,
+    claim: () => {
+      started = true;
+    },
+  };
+}
+
+/**
+ * The stop request a worker without a process around it answers (`WorkerOptions.requestStop` left out): the first request starts
+ * `begin()`, any later one is logged and ignored. True when this request started it.
+ */
+export function stopOnceOf(log: (line: string) => void, begin: (quitNow: Promise<void>) => Promise<void>): StopRequest {
+  return stopRequests(log, begin).request;
 }
 
 /** R161: what a crash gives running jobs before they are marked interrupted. */
@@ -452,42 +476,28 @@ export function installStopHandlers(
   const off = seam.off ?? ((e: ProcessEvent, fn: Listener) => process.off(e, fn));
   const log = seam.log ?? ((line: string) => console.log(line));
   const error = seam.error ?? ((line: string) => console.error(line));
-  let shuttingDown = false;
-  const quit = quitSignal();
-
-  const requestStop: StopRequest = (source, options) => {
-    const now = options?.now === true;
-    if (shuttingDown) {
-      if (now) {
-        log(`${source} received during shutdown: quitting now`);
-        quit.fire();
-      } else log(`${source} received during shutdown; ignored`);
-      return false;
-    }
-    shuttingDown = true;
-    log(now ? `${source} received; shutting down, and quitting now` : `${source} received; shutting down`);
-    if (now) quit.fire();
-    shutdown(target, graceMs, quit.promise).then(
+  const gate = stopRequests(log, (quitNow) =>
+    shutdown(target, graceMs, quitNow).then(
       () => exit(0),
       (e: unknown) => {
         log(`shutdown failed: ${messageOf(e)}`);
         exit(1);
       },
-    );
-    return true;
-  };
+    ),
+  );
+  const requestStop = gate.request;
 
   const onSignal = (signal: NodeJS.Signals): Listener => () => {
     requestStop(signal);
   };
 
   const onCrash = (what: string): Listener => (reason) => {
-    if (shuttingDown) {
+    if (gate.underWay()) {
       error(`${what} during shutdown; exiting 1 now: ${inspect(reason)}`);
       exit(1);
       return;
     }
-    shuttingDown = true;
+    gate.claim();
     error(`${what}; shutting down, then exiting 1: ${inspect(reason)}`);
     // Not unref'd: the process lives until one of the two exits.
     const limit = setTimeout(() => exit(1), CRASH_LIMIT_MS);

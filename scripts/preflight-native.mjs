@@ -323,7 +323,7 @@ export function makeLongClip(ffmpegFile, out, exec = execFileAsync, limitMs = LO
 export const BIG_FILE_NAME = 'BIG00001.JPG';
 /**
  * The big file's size. The worker's stop ends a running import at the next FILE boundary: an encode or an rclone copy is cut at once, but the folder exporter's copy of the file in hand (read, hashed, written,
- * synced) runs to its end (`hashingCopy` is given no signal), and a stop that is asked for while it runs waits for it, up to the worker's 30 s. 4 GiB took 7.7 s to copy on a fast development PC (2 GiB in 3.8 s,
+ * synced) runs to its end (`hashingCopy` is given no signal), and a stop that is asked for while it runs waits for it, however long it takes (the worker has no time limit for the file in flight, D154). 4 GiB took 7.7 s to copy on a fast development PC (2 GiB in 3.8 s,
  * NVMe, 12 threads); the Windows agent (a VM on two cores) is expected to take longer, which is the point and is not measured. The card needs the file, and the folder exporter's destination needs the same room
  * again (a job is refused when the free space is less than its own size): 8 GiB in all, and the smoke removes the card as soon as the quit is over.
  */

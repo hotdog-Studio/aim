@@ -25,6 +25,7 @@ import {
   shutdown,
   sweepPartFiles,
   stopOnceOf,
+  stopRequests,
   sweepPartRoots,
   watchParentPipe,
 } from './lifecycle.ts';
@@ -826,6 +827,42 @@ describe('stopOnceOf with Quit now', () => {
     expect(request('POST /shutdown (quit now)', { now: true })).toBe(false);
     await vi.waitFor(() => expect(quitHeard).toBe(true));
     expect(lines).toEqual(['POST /shutdown received; shutting down', 'POST /shutdown (quit now) received during shutdown: quitting now']);
+  });
+});
+
+describe('stopRequests: the one place the rules of a stop request live', () => {
+  it('a shutdown begun by something else (a crash) is under way: a request starts nothing, and says so as any other during a shutdown', () => {
+    const lines: string[] = [];
+    let begun = false;
+    const gate = stopRequests(
+      (line) => lines.push(line),
+      () => {
+        begun = true;
+        return Promise.resolve();
+      },
+    );
+    expect(gate.underWay()).toBe(false);
+    gate.claim();
+    expect(gate.underWay()).toBe(true);
+    expect(gate.request('SIGTERM')).toBe(false);
+    expect(gate.request('POST /shutdown (quit now)', { now: true })).toBe(false);
+    expect(begun).toBe(false);
+    expect(lines).toEqual(['SIGTERM received during shutdown; ignored', 'POST /shutdown (quit now) received during shutdown: quitting now']);
+  });
+
+  it('the first request that says now starts the shutdown with Quit now already fired', async () => {
+    const lines: string[] = [];
+    let quitHeard = false;
+    const gate = stopRequests(
+      (line) => lines.push(line),
+      async (quit) => {
+        await quit;
+        quitHeard = true;
+      },
+    );
+    expect(gate.request('stop now', { now: true })).toBe(true);
+    await vi.waitFor(() => expect(quitHeard).toBe(true));
+    expect(lines).toEqual(['stop now received; shutting down, and quitting now']);
   });
 });
 

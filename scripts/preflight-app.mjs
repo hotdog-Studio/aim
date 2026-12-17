@@ -98,7 +98,7 @@ export const LIMITS = {
   standinMs: 10_000,
   /** After the start, the lock must name the live worker. */
   lockMs: 30_000,
-  /** `AIM.exe --quit` against the running app: the orderly stop, an import gets its 30 s. */
+  /** `AIM.exe --quit` against the running app: the orderly stop, which waits for the file an import has in flight however long it takes (D154); the smoke's files take seconds. */
   quitMs: 60_000,
   /**
    * What `AIM.exe --quit` against an app whose start failed (the impostor run) may take BEYOND the warm bare `AIM.exe --quit` of the same run on the same machine (`earlyQuitLimitMs`: the shorter of the first run's two bare quits): the quit is a cold start
@@ -109,7 +109,7 @@ export const LIMITS = {
   quitEarlyExtraMs: 25_000,
   /**
    * The start made right after the shell was killed, at once, with the killed AIM.exe perhaps still holding the profile's lock: the shell's own relaunch wait (it asks for the lock again for up to RELAUNCH_WAIT_MS, 90 s, after the 3 s it
-   * looks for an acknowledgement) and then a whole start, which waits for the old run's stop (an import gets 30 s; 45 s at worst) when that is still going on.
+   * looks for an acknowledgement) and then a whole start, which waits for the old run's stop (the file an import has in flight lands first, however long it takes, D154; the smoke's takes seconds) when that is still going on.
    */
   afterKillStartMs: RELAUNCH_WAIT_MS + 150_000 + STATE_WAIT_MS,
   /**
@@ -150,7 +150,7 @@ export const LIMITS = {
   rmRetryMs: 500,
   /** The tree after a quit. */
   goneMs: 20_000,
-  /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import gets 30 s) and the shell's children end with it. */
+  /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import's file in flight lands first, with no time limit, D154) and the shell's children end with it. */
   killGoneMs: 60_000,
   /**
    * While the run waits for the killed AIM.exe's exit it reads the process and its tree every `sampleEveryMs` (the next read is asked for that long after the last one answered), as information only; one read is one
@@ -878,7 +878,7 @@ export async function runApp(deps) {
    *
    * The launch reaches its lock request a few seconds after the stop began (the `--quit` launch is ended first, then the new one starts), so the old AIM's stop must last longer than that, and it does so only through
    * the product's own behaviour: a stop ends a job at the next FILE boundary. An encode and an rclone copy are cut at once (the stop of an encode took 3 s on both agents), but the folder exporter's copy of the file in hand
-   * is not (no signal reaches `hashingCopy`), and a stop asked for during it waits for it, up to 30 s (the quit question's own text says so). So the card is one file of `BIG_FILE_BYTES`, and the quit is made only once its
+   * is not (no signal reaches `hashingCopy`), and a stop asked for during it waits for it, with no time limit (D154: the file in flight lands; the quit question's own text says so). So the card is one file of `BIG_FILE_BYTES`, and the quit is made only once its
    * `.part` is in the import folder. The folder exporter is the first of the settings' exporters (the smoke's own order 0), so the copy in flight is the first one and an rclone copy has not begun.
    */
   async function relaunchedDuringQuit(run, proc) {
