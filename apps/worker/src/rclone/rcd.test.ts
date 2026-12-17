@@ -266,6 +266,24 @@ describe('Rcd.call', () => {
     expect(err).toMatchObject({ status: 0, message: 'rclone rcd did not answer operations/stat within 120 s' });
   });
 
+  it('does not count a sleep: the 120 s bound that fires once, at a wake, does not abort a call that answers afterwards', async () => {
+    const answer = Promise.withResolvers<Response>();
+    // The route answers when the test says, and fails like a request would when the call's bound aborts it.
+    const h = await started({
+      route: (_p, _child, signal) =>
+        new Promise<Response>((resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason as Error));
+          void answer.promise.then(resolve);
+        }),
+    });
+    vi.useFakeTimers();
+    const result = outcome(h.rcd.call('operations/stat', { fs: '/a', remote: 'x' }));
+    // The PC slept through the call: the first timer to fire is the one that was next, at the wake.
+    await vi.advanceTimersToNextTimerAsync();
+    answer.resolve(Response.json({ item: null }));
+    expect(await result).toEqual({ item: null });
+  });
+
   it('wraps a request or an answer that breaks off as an RcloneError saying rcd is unreachable', async () => {
     const cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5999'), { code: 'ECONNREFUSED' });
     const down = await started({ route: () => Promise.reject(new TypeError('fetch failed', { cause })) });

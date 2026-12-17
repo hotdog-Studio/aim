@@ -4,6 +4,8 @@ import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import type { Readable } from 'node:stream';
+import { afterAwake } from '../awake-timer.ts';
+import type { OneShotTimer } from '../awake-timer.ts';
 import { messageOf } from '../errors.ts';
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
@@ -248,6 +250,12 @@ function errorText(status: number, text: string): string {
   }
   return text.trim() || `HTTP ${status}`;
 }
+
+/** `setTimeout` as the one-shot timer `afterAwake` slices. */
+const realTimer: OneShotTimer = (fn, ms) => {
+  const handle = setTimeout(fn, ms);
+  return () => clearTimeout(handle);
+};
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -720,7 +728,8 @@ export class Rcd {
   /** POSTs `body` to the rc `path` of `endpoint`, with its credentials, and reads the answer; RcloneError (status 0) when none came within `timeoutMs`. */
   private async post(endpoint: Endpoint, path: string, body: Record<string, unknown>, timeoutMs: number): Promise<Answer> {
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), timeoutMs);
+    // The bound is `timeoutMs` of awake time: a PC that slept through the call did not hang it.
+    const cancel = afterAwake(realTimer, () => abort.abort(), timeoutMs, path);
     try {
       const res = await this.fetchFn(`http://${endpoint.addr}/${path}`, {
         method: 'POST',
@@ -735,7 +744,7 @@ export class Rcd {
         : `rclone rcd unreachable: ${endpoint.scrub(messageOf(err))}`;
       throw new RcloneError(0, reason);
     } finally {
-      clearTimeout(timer);
+      cancel();
     }
   }
 

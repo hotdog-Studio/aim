@@ -704,6 +704,18 @@ describe('a call that hangs (R494)', () => {
     expect(await poll).toEqual([]);
   });
 
+  it('does not count a sleep: a bound that fires once, at a wake, is one slice of its time and not the whole of it', async () => {
+    const answer = Promise.withResolvers<ListItem[]>();
+    fake.list.mockImplementation(() => answer.promise);
+    const poll = make().poll();
+    await timers.armed('the listing');
+    // The PC slept through the relisting: its overall 60 s bound fires at the wake, and the listing, which was never stuck, answers then.
+    timers.fire('the remote');
+    timers.fire('the listing');
+    answer.resolve(fake.listing);
+    expect(await poll).toEqual([]);
+  });
+
   it('turns a late answer after the bound into nothing worse than the one error', async () => {
     const answer = Promise.withResolvers<ListItem[]>();
     fake.list.mockImplementation(() => answer.promise);

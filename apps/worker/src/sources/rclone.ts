@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceConfigProblem, SourceFile, SourceSession, SourceType } from '@aim/core/plugins';
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
+import { afterAwake } from '../awake-timer.ts';
 import { messageOf } from '../errors.ts';
 import { NO_RCD, REMOTE_NAME, installedRcd, rcloneInstalled, unknownRemote } from '../exporters/rclone.ts';
 import type { RcClient } from '../rclone/flags.ts';
@@ -94,11 +95,14 @@ const realTimer: Timer = (fn, ms) => {
   return () => clearTimeout(handle);
 };
 
-/** `work`, or a rejection saying what rclone did not answer within `ms`; `work` going on in the background is left to rcd's own bound. */
+/**
+ * `work`, or a rejection saying what rclone did not answer within `ms` of awake time (in slices: a PC that slept through the call did not
+ * hang it); `work` going on in the background is left to rcd's own bound.
+ */
 function bounded<T>(work: Promise<T>, ms: number, what: string, timer: Timer): Promise<T> {
   let cancel: (() => void) | undefined;
   const late = new Promise<never>((_, reject) => {
-    cancel = timer(() => reject(new Error(`rclone did not answer ${what} within ${ms / 1000} s`)), ms, what);
+    cancel = afterAwake(timer, () => reject(new Error(`rclone did not answer ${what} within ${ms / 1000} s`)), ms, what);
   });
   return Promise.race([work, late]).finally(() => cancel?.());
 }
