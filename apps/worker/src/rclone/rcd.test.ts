@@ -284,6 +284,16 @@ describe('Rcd.call', () => {
     expect(await result).toEqual({ item: null });
   });
 
+  it('leaves no slice of its awake timer armed once a call has been answered, or has failed', async () => {
+    const h = await started({ route: (p) => (p === 'core/stats' ? refused() : Promise.resolve(Response.json({ list: [] }))) });
+    vi.useFakeTimers();
+    const before = vi.getTimerCount();
+    await h.rcd.call('operations/list', { fs: '/a', remote: '' });
+    const afterAnswer = vi.getTimerCount();
+    const failed = await outcome(h.rcd.call('core/stats'));
+    expect([afterAnswer, vi.getTimerCount(), failed instanceof RcloneError]).toEqual([before, before, true]);
+  });
+
   it('wraps a request or an answer that breaks off as an RcloneError saying rcd is unreachable', async () => {
     const cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5999'), { code: 'ECONNREFUSED' });
     const down = await started({ route: () => Promise.reject(new TypeError('fetch failed', { cause })) });
