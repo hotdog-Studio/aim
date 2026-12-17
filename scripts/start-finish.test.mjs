@@ -25,7 +25,7 @@ const PLATFORMS = ['linux', 'win32'];
 const REPORT = { type: 'finishing', file: 'CLIP0001.MP4', bytesDone: 2000, bytesTotal: 8000, files: 1 };
 
 /** A supervisor on fake children and a fake clock. The worker is a fake that can send messages like the real one's channel. */
-function world({ platform = 'linux', link = true, quitFails = false } = {}) {
+function world({ platform = 'linux', link = true, quitFails = false, quitNotUp = 0 } = {}) {
   let clock = 0;
   const timers = [];
   const children = [];
@@ -68,6 +68,7 @@ function world({ platform = 'linux', link = true, quitFails = false } = {}) {
     },
     askWorkerToQuitNow: () => {
       quitAsks.push(clock);
+      if (quitNotUp > 0 && quitAsks.length <= quitNotUp) return Promise.reject(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8001'), { code: 'ECONNREFUSED' }));
       return quitFails ? Promise.reject(new Error('the worker answered 500')) : Promise.resolve();
     },
     stopLog: (line) => stopLines.push(line),
@@ -343,6 +344,34 @@ describe('Quit now', () => {
     w.worker().emit('exit', 0, null);
     w.supervisor.quitNow();
     assert.deepEqual(w.quitAsks, []);
+  });
+
+  it('a worker that is not listening yet is asked again, as the orderly stop asks it: every 200 ms until it answers, then never again', async () => {
+    const w = world({ quitNotUp: 3 });
+    w.supervisor.quitNow();
+    for (let round = 0; round < 8; round += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+      w.advance(200);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(w.quitAsks, [0, 200, 400, 600], 'refused three times, answered the fourth');
+    assert.ok(w.lines.every((line) => !line.includes('could not tell')), w.lines.join('\n'));
+    assert.ok(w.stopLines.some((line) => line.includes('the worker took Quit now')), w.stopLines.join('\n'));
+  });
+
+  it('a worker that never listens is asked for as long as the orderly stop asks (10 s) and then left to its bounds: killed 38 s after Quit now', async () => {
+    const w = world({ quitNotUp: Number.POSITIVE_INFINITY });
+    w.supervisor.quitNow();
+    for (let round = 0; round < 60; round += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+      w.advance(200);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(w.quitAsks.at(-1) <= 10_000, true, 'no ask after the 10 s');
+    assert.equal(w.quitAsks.length > 40, true, 'asked every 200 ms until then');
+    assert.ok(w.lines.some((line) => line.includes('could not tell the worker to quit now')), w.lines.join('\n'));
+    w.advance(KILL_AFTER - 12_000);
+    assert.deepEqual(w.worker().signals.filter((s) => s === 'SIGKILL'), ['SIGKILL']);
   });
 
   it('a refused ask is said in the log and the bounds still hold', async () => {

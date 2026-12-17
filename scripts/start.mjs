@@ -1161,6 +1161,9 @@ export function createSupervisor({
   let quitting = false;
   /** When the last `finishing` status line was written, for the pace of at most two a second. */
   let finishingSentAt;
+  /** Quit now asks a worker that is not up yet again until this time, and the timer of the next ask. */
+  let quitAskUntil = 0;
+  let quitAskTimer;
   /**
    * The supervisor's own bound once a stop has begun. It belongs to the parent link: `link` decides whether there is one, and `stopBoundMs` (how long, from the first stop)
    * is read only under it, so the two cannot disagree (`supervise` passes the number only under the link as well).
@@ -1357,6 +1360,7 @@ export function createSupervisor({
     clearTimer(pendingTimer);
     clearTimer(askTimer);
     clearTimer(askBoundTimer);
+    clearTimer(quitAskTimer);
     clearRestarts();
     if (webEnded) {
       if (stopBegan !== undefined) stopLog(`start: stop: every child has ended (${sinceStop()} ms); exit ${WEB_ENDED_EXIT}`);
@@ -1400,7 +1404,8 @@ export function createSupervisor({
 
   /**
    * Quit now (the parent's line `stop now`): the worker ends the wait for the file in flight and marks the job interrupted, and the bounds count from this moment whatever the worker
-   * says after it. It is a stop if none began before. Said once, however many lines come. The worker is asked through its route; one that cannot be asked keeps the bounds.
+   * says after it. It is a stop if none began before. Said once, however many lines come. The worker is asked through its route, as long as the orderly stop asks (`askWaitMs`, every
+   * `askPollMs`) while it is not up yet (a Quit now that comes in the first moments finds no token or nothing listening); one that cannot be asked keeps the bounds, which count from this moment.
    */
   function quitNow() {
     if (quitting) return;
@@ -1409,9 +1414,20 @@ export function createSupervisor({
     restartBounds();
     if (workerChild === undefined) return;
     stopLog('start: stop: Quit now: asking the worker to end the file in flight');
+    quitAskUntil = now() + askWaitMs;
+    askQuitNow();
+  }
+
+  function askQuitNow() {
+    quitAskTimer = undefined;
+    if (workerChild === undefined) return;
     askWorkerToQuitNow().then(
       () => stopLog('start: stop: the worker took Quit now'),
-      (err) => log(`start: could not tell the worker to quit now (${err.message}); its bounds still hold`),
+      (err) => {
+        if (workerChild === undefined) return;
+        if (workerNotUp(err) && now() + askPollMs <= quitAskUntil) quitAskTimer = setTimer(askQuitNow, askPollMs);
+        else log(`start: could not tell the worker to quit now (${err.message}); its bounds still hold`);
+      },
     );
   }
 
