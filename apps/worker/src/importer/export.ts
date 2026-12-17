@@ -221,6 +221,8 @@ async function runInstance(st: JobState, card: MountedCard, { instance, ready }:
   } catch (e) {
     thrown = `Exporter error: ${messageOf(e)}`;
   }
+  // Nothing of this instance is in flight any more, whatever the exporter left unreported.
+  st.progress.fileEnded();
   // The sidecars the instance placed are recorded once its export has ended, not as each result arrives (R787): the exporter has settled its
   // writes by now, so a card sidecar it reported is what its destination holds. Recorded for a cancelled job too: the bytes are there.
   for (const r of results) recordSidecars(st, instance, r);
@@ -485,7 +487,10 @@ function recordResult(
   local: boolean,
 ): void {
   // An abort the exporter marked, reported after the cancel, is the cancel's doing: the file stays unreported, so it ends cancelled.
-  if (st.token.cancelled && r.status === 'failed' && r.aborted === true) return;
+  if (st.token.cancelled && r.status === 'failed' && r.aborted === true) {
+    st.progress.fileEnded(item.file.relpath);
+    return;
+  }
   const { p, file } = item;
   const row = resultRow(st, item, instance, r);
   st.deps.db.insert(exportResults).values(row).run();
@@ -496,7 +501,7 @@ function recordResult(
     file.path = r.file.path;
     file.checksum ??= r.file.checksum;
   }
-  st.progress.reported(instance.id, fileBytes(st, file, sidecarCount(st, instance)), r.status !== 'failed');
+  st.progress.reported(instance.id, fileBytes(st, file, sidecarCount(st, instance)), r.status !== 'failed', file.relpath);
   if (isCardReadError(item, instance.id, r)) markReadError(st, p, r.error ?? READ_ERROR_PREFIX);
   else settleIfComplete(st, card, p);
 }

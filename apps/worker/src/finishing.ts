@@ -13,7 +13,7 @@ export interface FinishingReport {
   files: number;
 }
 
-/** What one running job knows of the file it is finishing (`JobProgress.fileInFlight`). */
+/** What one running job knows of a file it is finishing (`JobProgress.filesInFlight`). */
 export interface FlightFile {
   file: string;
   bytesDone: number;
@@ -31,9 +31,9 @@ const bytesLeft = (f: FlightFile): number => (f.bytesTotal === null ? 0 : f.byte
 
 /** The running jobs and what each knows of its file in flight; the importer adds a job when it starts and removes it when it ends. */
 export class FlightBoard {
-  private readonly jobs = new Map<number, () => FlightFile | undefined>();
+  private readonly jobs = new Map<number, () => readonly FlightFile[]>();
 
-  track(jobId: number, read: () => FlightFile | undefined): void {
+  track(jobId: number, read: () => readonly FlightFile[]): void {
     this.jobs.set(jobId, read);
   }
 
@@ -46,8 +46,7 @@ export class FlightBoard {
     const flying: FlightFile[] = [];
     for (const read of this.jobs.values()) {
       try {
-        const file = read();
-        if (file !== undefined) flying.push(file);
+        flying.push(...read());
       } catch {
         // A job that cannot say what it is doing has no file to show.
       }

@@ -845,7 +845,7 @@ export function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken
  */
 export async function runImport(deps: ImportDeps, job: QueuedJob, token: CancelToken): Promise<JobStatus> {
   const st = newJobState(deps, job, token);
-  deps.flights?.track(job.id, () => st.progress.fileInFlight());
+  deps.flights?.track(job.id, () => st.progress.filesInFlight());
   try {
     await runPhases(st);
   } catch (e) {

@@ -449,7 +449,7 @@ describe('an orderly stop is soft, a cancel and Quit now are hard (D154)', () =>
    * A card of two files and an exporter that sends both at once, like Immich or rclone: each file ends when its own gate opens (`gates[i]()`) or, aborted, when the
    * job's hard signal fires. `ends` counts the files the hard signal cut off; `returned` is set when the importer stopped reading the exporter before it ended.
    */
-  async function sendingTwo() {
+  async function sendingTwo(reports: FinishingReport[] = []) {
     const state = { started: 0, ends: 0, returned: false, gates: [] as Array<() => void> };
     const pair: ExporterType = {
       pluginKind: 'exporter',
@@ -486,7 +486,7 @@ describe('an orderly stop is soft, a cancel and Quit now are hard (D154)', () =>
     for (const name of ['DSC01.JPG', 'DSC02.JPG']) {
       await writeTinyJpeg(path.join(fakeDir, 'card', DCIM, name), { DateTimeOriginal: `2026:10:23 14:30:0${name.charAt(4)}` });
     }
-    const worker = await createWorker({ configDir, port: 0, log: () => {}, env: { TZ: 'UTC', AIM_FAKE_DEVICES: fakeDir } });
+    const worker = await createWorker({ configDir, port: 0, log: () => {}, env: { TZ: 'UTC', AIM_FAKE_DEVICES: fakeDir }, reportFinishing: (report) => reports.push(report) });
     workers.push(worker);
     worker.plugins.register(pair);
     await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
@@ -499,12 +499,17 @@ describe('an orderly stop is soft, a cancel and Quit now are hard (D154)', () =>
   }
 
   it('a stop lets both files in flight land, whichever comes first, and records both; the importer stays with the exporter until it ends', async () => {
-    const { worker, configDir, jobId, state } = await sendingTwo();
+    const reports: FinishingReport[] = [];
+    const { worker, configDir, jobId, state } = await sendingTwo(reports);
     const stopping = worker.stop(NO_TIME_LIMIT);
     await delay(200);
+    // Both files are in flight, and the stop says so.
+    expect(reports[0]).toMatchObject({ files: 2, bytesDone: PARTIAL_BYTES });
 
     state.gates[1]!();
-    await delay(300);
+    await delay(1300);
+    // One has landed: one is left.
+    expect(reports.at(-1)).toMatchObject({ files: 1 });
     expect(state.returned).toBe(false);
     expect(state.ends).toBe(0);
     expect(readJob(configDir, jobId).status).toBe('running');

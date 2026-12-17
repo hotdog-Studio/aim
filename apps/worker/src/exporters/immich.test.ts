@@ -210,7 +210,9 @@ describe('export', () => {
       expect(file.sha1).toBe(upload!.sha1);
     }
     expect(ctx.progressCalls).toEqual(expect.arrayContaining(files.map((f) => [f.size, f.relpath])));
-    expect(ctx.progressCalls).toHaveLength(2);
+    // Each upload names its file as it starts (no byte yet), then reports its size once it lands.
+    expect(ctx.progressCalls).toHaveLength(4);
+    expect(ctx.progressCalls.filter(([bytes]) => bytes === 0).map(([, file]) => file).toSorted()).toEqual(files.map((f) => f.relpath));
   });
 
   describe('sidecars a transform made (R537)', () => {
@@ -573,7 +575,8 @@ describe('export', () => {
       return new Promise<Response>((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason as Error)));
     });
     await ctx.cleanup();
-    ctx = makeTestContext({ cancelAfter: 1 });
+    // Two uploads name their files as they start; the third progress call is the first to land.
+    ctx = makeTestContext({ cancelAfter: 3 });
 
     await run([landed!, cutOff!]);
 
@@ -694,6 +697,8 @@ describe('an orderly stop (soft) and a cancel (hard) with uploads in flight (D15
     const held = holdUploads();
     const finished = collect(files, { concurrency: 2, album_template: '{date}' });
     await vi.waitFor(() => expect(held).toHaveLength(2));
+    // Each upload says which file it is sending as it starts, so the stop can tell the supervisor how many files it is waiting for.
+    expect(ctx.progressCalls.filter(([bytes]) => bytes === 0).map(([, file]) => file).toSorted()).toEqual([files[0]!.relpath, files[1]!.relpath]);
 
     ctx.interrupt();
     await new Promise((resolve) => setTimeout(resolve, 50));

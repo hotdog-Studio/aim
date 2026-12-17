@@ -8,33 +8,43 @@ describe('FlightBoard: what the stop reports while the jobs finish their files (
 
   it('is the file of the one running job, by its base name, with the bytes of that file', () => {
     const board = new FlightBoard();
-    board.track(1, () => ({ file: 'DCIM/100X/CLIP0001.MP4', bytesDone: 2_000, bytesTotal: 8_000 }));
+    board.track(1, () => [{ file: 'DCIM/100X/CLIP0001.MP4', bytesDone: 2_000, bytesTotal: 8_000 }]);
     expect(board.report()).toEqual({ file: 'CLIP0001.MP4', bytesDone: 2_000, bytesTotal: 8_000, files: 1 });
   });
 
   it('takes the base name of a Windows path as well', () => {
     const board = new FlightBoard();
-    board.track(1, () => ({ file: String.raw`DCIM\100X\CLIP0001.MP4`, bytesDone: 0, bytesTotal: null }));
+    board.track(1, () => [{ file: String.raw`DCIM\100X\CLIP0001.MP4`, bytesDone: 0, bytesTotal: null }]);
     expect(board.report().file).toBe('CLIP0001.MP4');
   });
 
   it('with two jobs it counts both files and names the one with the most bytes left; a file of unknown size has none left to count', () => {
     const board = new FlightBoard();
-    board.track(1, () => ({ file: 'a.jpg', bytesDone: 90, bytesTotal: 100 }));
-    board.track(2, () => ({ file: 'big/b.mp4', bytesDone: 1_000, bytesTotal: 5_000 }));
-    board.track(3, () => ({ file: 'c.raw', bytesDone: 10, bytesTotal: null }));
+    board.track(1, () => [{ file: 'a.jpg', bytesDone: 90, bytesTotal: 100 }]);
+    board.track(2, () => [{ file: 'big/b.mp4', bytesDone: 1_000, bytesTotal: 5_000 }]);
+    board.track(3, () => [{ file: 'c.raw', bytesDone: 10, bytesTotal: null }]);
     expect(board.report()).toEqual({ file: 'b.mp4', bytesDone: 1_000, bytesTotal: 5_000, files: 3 });
+  });
+
+  it('one job sending several files at once counts them all and names the one with the most bytes left', () => {
+    const board = new FlightBoard();
+    board.track(1, () => [
+      { file: 'a.jpg', bytesDone: 90, bytesTotal: 100 },
+      { file: 'DCIM/big.mp4', bytesDone: 1_000, bytesTotal: 5_000 },
+      { file: 'c.raw', bytesDone: 10, bytesTotal: null },
+    ]);
+    expect(board.report()).toEqual({ file: 'big.mp4', bytesDone: 1_000, bytesTotal: 5_000, files: 3 });
   });
 
   it('a job with no file yet (it is scanning) is running but has no file in flight', () => {
     const board = new FlightBoard();
-    board.track(1, () => undefined);
+    board.track(1, () => []);
     expect(board.report()).toEqual({ file: '', bytesDone: 0, bytesTotal: null, files: 0 });
   });
 
   it('forgets a job that has ended, and reads a job that throws as having no file', () => {
     const board = new FlightBoard();
-    board.track(1, () => ({ file: 'a.jpg', bytesDone: 1, bytesTotal: 2 }));
+    board.track(1, () => [{ file: 'a.jpg', bytesDone: 1, bytesTotal: 2 }]);
     board.track(2, () => {
       throw new Error('gone');
     });

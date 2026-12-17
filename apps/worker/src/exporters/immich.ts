@@ -545,6 +545,8 @@ export class ImmichExport {
 
   private async upload({ file, sha1 }: Hashed): Promise<FileResult> {
     if (this.stopped()) return cancelled(file);
+    // No byte moved yet: it names the file being sent, so a stop that waits for it can say which one it is waiting for (D154).
+    this.ctx.progress(0, file.relpath);
     const { body, signal, readError, release } = uploadBody(file);
     // A hard cancel ends the upload in flight now; an orderly stop only starts nothing new (`stopped()`): what is in flight lands and joins its album.
     const opts = { ...this.opts, signal: AbortSignal.any([this.abort.signal, signal, ...hardSignalOf(this.ctx)]) };

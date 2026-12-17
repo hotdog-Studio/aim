@@ -54,12 +54,16 @@ export class JobProgress {
   private transformedBytes = 0;
   private totalBeforeTransforms = 0;
 
-  /** The file last reported on and the bytes moved of it so far (`fileInFlight`); a new file, or a file reported, starts the count over. */
-  private flightFile: string | undefined;
-  private flightMoved = 0;
+  /**
+   * The files being fetched, transformed or sent and the bytes moved of each (`filesInFlight`), by the name progress reports them with. A download or a transform
+   * works on one file at a time, so its next file replaces the last; an exporter may send several at once, and each stays until it is reported (`reported`).
+   */
+  private readonly flight = new Map<string, number>();
+  /** The file the last bytes were reported for: where a report that names none counts. */
+  private lastFlight: string | undefined;
   private readonly sizeOf: (relpath: string) => number | undefined;
 
-  /** `sizeOf` is the size of a file by the path progress names it with (a file it does not know has no total in `fileInFlight`). */
+  /** `sizeOf` is the size of a file by the path progress names it with (a file it does not know has no total in `filesInFlight`). */
   constructor(push: (patch: Partial<JobView>) => void, clock: () => number, sizeOf: (relpath: string) => number | undefined = () => undefined) {
     this.push = push;
     this.clock = clock;
@@ -67,32 +71,39 @@ export class JobProgress {
   }
 
   /**
-   * The file this job is working on and how far it is: its name as progress reports it, the bytes moved of THAT file and its size (null when unknown). What the
-   * stop reads while it waits for the file to land (D154); undefined before any file has been reported.
+   * The files this job is working on and how far each is: its name as progress reports it, the bytes moved of THAT file and its size (null when unknown). What the
+   * stop reads while it waits for the files to land (D154); empty before any file has been reported, and again once its file is reported or its phase ends.
    */
-  fileInFlight(): { file: string; bytesDone: number; bytesTotal: number | null } | undefined {
-    if (this.flightFile === undefined) return undefined;
-    const size = this.sizeOf(this.flightFile);
-    const bytesTotal = size === undefined ? null : size;
-    return { file: this.flightFile, bytesDone: bytesTotal === null ? this.flightMoved : Math.min(bytesTotal, this.flightMoved), bytesTotal };
+  filesInFlight(): Array<{ file: string; bytesDone: number; bytesTotal: number | null }> {
+    return [...this.flight].map(([file, moved]) => {
+      const size = this.sizeOf(file);
+      const bytesTotal = size === undefined ? null : size;
+      return { file, bytesDone: bytesTotal === null ? moved : Math.min(bytesTotal, moved), bytesTotal };
+    });
   }
 
-  /** The file is no longer being fetched, transformed or sent (a phase ended, or a file was reported): nothing is in flight until bytes move again. */
-  private endFlight(): void {
-    this.flightFile = undefined;
-    this.flightMoved = 0;
-  }
-
-  private moving(current: string | undefined, bytes: number): void {
-    if (current !== undefined && current !== this.flightFile) {
-      this.flightFile = current;
-      this.flightMoved = 0;
+  /** `file` is no longer being fetched, transformed or sent (it was reported); with no name, none is (a phase ended, an instance's export ended). */
+  fileEnded(file?: string): void {
+    if (file === undefined) {
+      this.flight.clear();
+      this.lastFlight = undefined;
+      return;
     }
-    this.flightMoved += bytes;
+    this.flight.delete(file);
+    if (this.lastFlight === file) this.lastFlight = undefined;
+  }
+
+  /** `bytes` moved of `current` (or of the file last named). `together`: it is one of several files an exporter sends at once; else it replaces the file before it. */
+  private moving(current: string | undefined, bytes: number, together = false): void {
+    const name = current ?? this.lastFlight;
+    if (name === undefined) return;
+    if (!together && name !== this.lastFlight) this.flight.clear();
+    this.lastFlight = name;
+    this.flight.set(name, (this.flight.get(name) ?? 0) + bytes);
   }
 
   phase(phase: JobPhase): void {
-    this.endFlight();
+    this.fileEnded();
     this.phaseStartedAt = this.clock();
     this.push({ phase });
   }
@@ -141,7 +152,7 @@ export class JobProgress {
 
   /** The transforms are done: the job's totals are the exporters' again, and the byte counter starts over for them. */
   endTransforms(): void {
-    this.endFlight();
+    this.fileEnded();
     this.bytesTotal = this.totalBeforeTransforms;
     this.push({ bytes_total: this.bytesTotal, bytes_done: 0, rate_bps: 0, eta_s: null });
   }
@@ -210,7 +221,7 @@ export class JobProgress {
     const tally = this.tallies.get(id);
     if (tally === undefined) return;
     this.startedAt ??= this.clock();
-    this.moving(current, n);
+    this.moving(current, n, true);
     this.inFlight += n;
     this.moved += n;
     tally.entry.bytes_done = tally.committed + this.inFlight;
@@ -223,12 +234,12 @@ export class JobProgress {
     this.push({ current_file: file });
   }
 
-  /** The instance reported a file of `size` bytes; `ok` when it did or skipped it. */
-  reported(id: string, size: number, ok: boolean): void {
+  /** The instance reported a file of `size` bytes (`file`, the name its bytes were reported under, when known); `ok` when it did or skipped it. */
+  reported(id: string, size: number, ok: boolean, file?: string): void {
     const tally = this.tallies.get(id);
     if (tally === undefined) return;
     this.inFlight = 0;
-    this.endFlight();
+    this.fileEnded(file);
     tally.processed += size;
     if (ok) {
       tally.committed += size;

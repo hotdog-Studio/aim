@@ -598,8 +598,10 @@ describe('export through a stand-in rcd', () => {
     await vi.advanceTimersByTimeAsync(2500);
     expect(await done).toMatchObject([{ status: 'done' }]);
     expect(fake.stats).toHaveBeenCalledWith('job/1');
-    expect(ctx.progressCalls.length).toBeGreaterThanOrEqual(2);
-    expect(ctx.progressCalls.every(([n, current]) => n > 0 && current === ARW)).toBe(true);
+    expect(ctx.progressCalls.length).toBeGreaterThanOrEqual(3);
+    // The first call names the file as its copy starts, with no byte moved; every other moves some.
+    expect(ctx.progressCalls[0]).toEqual([0, ARW]);
+    expect(ctx.progressCalls.slice(1).every(([n, current]) => n > 0 && current === ARW)).toBe(true);
     expect(ctx.progressCalls.reduce((sum, [n]) => sum + n, 0)).toBe(7000);
   });
 
@@ -655,6 +657,8 @@ describe('export through a stand-in rcd', () => {
 
     it('a soft stop: the copy in flight finishes and is reported done, the one behind it never starts, and no job is stopped', async () => {
       const { fake, ctx, done } = await copying();
+      // The copy names its file as it starts (no byte moved yet), so the stop can tell the supervisor which file it is waiting for (D154).
+      await vi.waitFor(() => expect(ctx.progressCalls).toContainEqual([0, 'DCIM/BIG.MP4']));
       ctx.interrupt();
       const results = await done;
       expect(results.map((r) => [path.posix.basename(r.file.relpath), r.status])).toEqual([
