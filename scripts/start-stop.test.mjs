@@ -478,10 +478,11 @@ describe('requestWorkerStop', () => {
 
 describe('node start.mjs stop', () => {
   /** A world of files, processes and a worker, with a clock the polls advance. */
-  function world({ lock, token = 'tok', alive = [], answer = { status: 202 }, releasedAfterPolls, platform = 'linux', env = { AIM_CONFIG_DIR: '/c' }, configDir = env.AIM_CONFIG_DIR } = {}) {
+  function world({ lock, token = 'tok', alive = [], answer = { status: 202 }, releasedAfterPolls, platform = 'linux', env = { AIM_CONFIG_DIR: '/c' }, configDir = env.AIM_CONFIG_DIR, state } = {}) {
     const out = [];
     const err = [];
     const posts = [];
+    const gets = [];
     let clock = 0;
     let polls = 0;
     const lockFile = (platform === 'win32' ? win32 : posix).join(configDir ?? '', 'aim.lock');
@@ -496,6 +497,13 @@ describe('node start.mjs stop', () => {
       return Promise.reject(new Error(`unexpected read ${file}`));
     };
     const fetchFn = (url, init) => {
+      // GET /state: the running jobs, as the worker's state snapshot has them (`state(clock)` says what; none given, the route answers 404).
+      if (init.method === 'GET') {
+        gets.push({ url, at: clock, auth: init.headers.Authorization });
+        if (state === undefined) return Promise.resolve({ status: 404 });
+        const body = state(clock);
+        return body instanceof Error ? Promise.reject(body) : Promise.resolve({ status: 200, json: () => Promise.resolve(body) });
+      }
       posts.push({ url, method: init.method, auth: init.headers.Authorization });
       if (answer instanceof Error) return Promise.reject(answer);
       return Promise.resolve(answer);
@@ -515,7 +523,7 @@ describe('node start.mjs stop', () => {
       out: (line) => out.push(line),
       err: (line) => err.push(line),
     };
-    return { deps, out, err, posts, clock: () => clock };
+    return { deps, out, err, posts, gets, clock: () => clock };
   }
 
   const LOCK = JSON.stringify({ pid: 4321, started: '2026-11-13T10:00:00.000Z', token: 'x' });
@@ -570,6 +578,47 @@ describe('node start.mjs stop', () => {
     assert.deepEqual(w.err, ['AIM did not stop within 45 s']);
     assert.deepEqual(w.out, []);
     assert.ok(w.clock() >= 45_000 && w.clock() < 46_000, String(w.clock()));
+  });
+
+  const FINISHING_SAID = 'AIM is finishing the file it is copying, which can take a while. Ctrl+C stops waiting here; AIM goes on stopping.';
+
+  it('while a job is running it goes on waiting past 45 s, says so once, and ends with "AIM stopped" when the lock goes (D154)', async () => {
+    const w = world({ lock: LOCK, alive: [4321], releasedAfterPolls: 1500, state: () => ({ jobs: [{ id: 7 }] }) });
+    assert.equal(await stopCommand(w.deps), 0);
+    assert.deepEqual(w.out, [FINISHING_SAID, 'AIM stopped']);
+    assert.deepEqual(w.err, []);
+    assert.ok(w.clock() >= 300_000, `waited five minutes: ${w.clock()}`);
+    assert.equal(w.posts.length, 1, 'the stop was asked once');
+    assert.ok(w.gets.every((get) => get.url === 'http://127.0.0.1:8001/state' && get.auth === 'Bearer tok'), JSON.stringify(w.gets));
+  });
+
+  it('gives up 45 s after the last time it saw a job running, and says what it said', async () => {
+    const w = world({ lock: LOCK, alive: [4321], state: (clock) => ({ jobs: clock < 100_000 ? [{ id: 7 }] : [] }) });
+    assert.equal(await stopCommand(w.deps), 1);
+    assert.deepEqual(w.out, [FINISHING_SAID]);
+    assert.deepEqual(w.err, ['AIM did not stop within 45 s']);
+    assert.ok(w.clock() >= 145_000 - 6000 && w.clock() < 151_000, String(w.clock()));
+  });
+
+  it('does not ask for the state before a stop has taken 2 s, then every 5 s: a stop that is quick is as it was', async () => {
+    const quick = world({ lock: LOCK, alive: [4321], releasedAfterPolls: 3, state: () => ({ jobs: [{ id: 7 }] }) });
+    assert.equal(await stopCommand(quick.deps), 0);
+    assert.deepEqual(quick.gets, []);
+    assert.deepEqual(quick.out, ['AIM stopped']);
+
+    const slow = world({ lock: LOCK, alive: [4321], releasedAfterPolls: 60, state: () => ({ jobs: [] }) });
+    assert.equal(await stopCommand(slow.deps), 0);
+    assert.deepEqual(slow.gets.map((get) => get.at), [2000, 7000]);
+  });
+
+  it('a state that cannot be read, or has no job running, is not "finishing": the 45 s are as before', async () => {
+    for (const state of [undefined, () => new Error('socket hang up'), () => ({}), () => ({ jobs: 'x' }), () => ({ jobs: [] })]) {
+      const w = world({ lock: LOCK, alive: [4321], state });
+      assert.equal(await stopCommand(w.deps), 1);
+      assert.deepEqual(w.out, []);
+      assert.deepEqual(w.err, ['AIM did not stop within 45 s']);
+      assert.ok(w.clock() >= 45_000 && w.clock() < 46_000, String(w.clock()));
+    }
   });
 
   it('reports a worker that refuses the request, and one whose token cannot be read, with exit 1', async () => {
