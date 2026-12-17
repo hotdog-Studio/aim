@@ -16,7 +16,9 @@ import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { immichHandlers, immichState } from '../../test/msw/immich.ts';
 import type { ImmichState } from '../../test/msw/immich.ts';
+import { DEVICE_REMOVED } from '../devices-session.ts';
 import { JobProgress } from '../importer/progress.ts';
+import { CancelToken } from '../jobs.ts';
 import { hashFile } from '../hash.ts';
 import { builtinRegistry } from '../plugins/load.ts';
 import {
@@ -778,7 +780,29 @@ describe('an orderly stop (soft) and a cancel (hard) with uploads in flight (D15
     expect(state.albums.get('2026-10-23')!.assetIds).toHaveLength(2);
   });
 
-  it('a hard cancel ends the album step at once: a call held on the server is let go and no album is made', async () => {
+  // A person's cancel and a pulled card are hard cancels (the job's own token, with the reason the app gives it): what landed before them still joins its album.
+  it.each([
+    ['a person’s cancel', undefined],
+    ['a pulled card', DEVICE_REMOVED],
+  ])('after %s, with one file landed and one in flight, the landed file is in its album', async (_name, reason) => {
+    const files = await withHashes(2);
+    const token = new CancelToken();
+    Object.assign(ctx, { signal: token.signal, hardSignal: token.hardSignal, cancelled: () => token.cancelled });
+    const held = holdUploads();
+    const finished = collect(files, { concurrency: 2, album_template: '{date}' });
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    held[0]!.release();
+    await vi.waitFor(() => expect(state.uploads).toHaveLength(1));
+
+    token.cancel(reason);
+    await finished;
+
+    expect(held[1]!.signal.aborted).toBe(true);
+    expect(state.uploads).toHaveLength(1);
+    expect(state.albums.get('2026-10-23')!.assetIds).toEqual([expect.any(String)]);
+  });
+
+  it('a hard cancel does not end the album step: a call held on the server is waited for and the album is filled', async () => {
     const files = await withHashes(1);
     let listed!: () => void;
     const asked = new Promise<void>((resolve) => {
@@ -787,18 +811,16 @@ describe('an orderly stop (soft) and a cancel (hard) with uploads in flight (D15
     server.use(
       http.get('*/api/albums', async () => {
         listed();
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+        await new Promise((resolve) => setTimeout(resolve, 300));
         return HttpResponse.json([]);
       }),
     );
     const finished = collect(files, { album_template: '{date}' });
     await asked;
-    const cancelledAt = Date.now();
     ctx.cancel();
     await finished;
 
-    expect(Date.now() - cancelledAt).toBeLessThan(2000);
-    expect(state.albumCreates).toEqual([]);
+    expect(state.albums.get('2026-10-23')!.assetIds).toHaveLength(1);
   });
 
   it('a hash in flight when the stop comes ends with it: its file is neither read nor sent, and is left unreported to be imported next time (D154)', async () => {
