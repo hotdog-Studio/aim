@@ -400,7 +400,7 @@ function tourSteps(ctx) {
       // No job comes of it: the card's row says it was checked (this waited for a job for 180 s before, and found none).
       await until('the card to say it was checked and has nothing new', 60, async () => checkedNothingNew((await api(env, session, 'GET', '/api/state')).json, 'demo-basic'));
       const added = (await jobsOf(env, session)).filter((j) => j.volume_id === 'demo-basic' && j.id > after);
-      if (added.length > 0) return `${note(added[0])}: a job was started although every file is remembered`;
+      if (added.length > 0) throw new Error(`${note(added[0])}: a job was started although every file is remembered`);
       return `the card's row says "${NOTHING_NEW_MESSAGE}" and no job was added: every file is remembered, none is copied again`;
     }],
     ['holiday: 24 photos on two days, a RAW pair, HEIC, MPO, clips, a voice memo', async () => note(await insert('holiday'))],
