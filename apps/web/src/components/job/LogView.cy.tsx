@@ -158,9 +158,17 @@ describe('<LogView>', () => {
     cy.intercept(LOG, { body: [] });
     cy.mount(<LogView jobId={1} live={false} tz="UTC" />);
     cy.contains('No log lines').should('be.visible');
+    cy.intercept(LOG, { statusCode: 500, body: { error: 'Database is locked' } });
+    cy.mount(<LogView jobId={1} live={false} tz="UTC" />);
+    cy.get('[role=alert]').should('contain.text', 'Database is locked');
+  });
+
+  it('says in a plain sentence, not an alert, that a job removed while its page was open is gone', () => {
     cy.intercept(LOG, { statusCode: 404, body: { error: 'Job not found' } });
     cy.mount(<LogView jobId={1} live={false} tz="UTC" />);
-    cy.get('[role=alert]').should('contain.text', 'Job not found');
+    cy.contains('This job is gone: a check that finds nothing new leaves no job.').should('be.visible');
+    cy.get('[role=alert]').should('not.exist');
+    cy.contains('Loading…').should('not.exist');
   });
 
   it('keeps the newest line in view', () => {

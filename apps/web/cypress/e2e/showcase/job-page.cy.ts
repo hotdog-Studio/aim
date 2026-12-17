@@ -36,10 +36,12 @@ describe('showcase: job page', () => {
     shoot('job-page/destination-open');
   });
 
-  it('the Files tab: Skipped pressed and a row opened, already imported', () => {
+  it('the Files tab: Skipped pressed and a row opened, already at the destination', () => {
     prepare('job');
     cy.visit('/');
     importBasic().then((first) => {
+      // The card forgotten and put in again: its files are at the destination already (a card with nothing new leaves no job).
+      cy.apiRequest('DELETE', '/api/volumes/demo-basic/history').its('status').should('be.oneOf', [200, 204]);
       cy.contains('li', 'basic').contains('Safe to remove').should('be.visible');
       eject('basic');
       cy.contains('li', 'basic').should('not.exist');
@@ -48,7 +50,7 @@ describe('showcase: job page', () => {
     });
     cy.contains('button', 'Skipped 5').click();
     cy.get('tr[id^="file-"]').should('have.length', 5).first().find('summary').click();
-    cy.contains('a', /^Already imported in job #\d+$/).should('be.visible');
+    cy.get('tr[id^="file-"]').first().contains('at_destination').should('be.visible');
     shoot('job-page/files-skipped-details');
   });
 

@@ -66,6 +66,8 @@ describe('accessibility: job page', () => {
 
   it('the Files tab: the Skipped filter pressed and a row\'s details opened, by keyboard', () => {
     importBasic('a11y-job-skipped').then((first) => {
+      // The card forgotten and put in again: its files are at the destination already, so the job lists them skipped (a card with nothing new leaves no job).
+      cy.apiRequest('DELETE', '/api/volumes/fake-basic/history').its('status').should('be.oneOf', [200, 204]);
       cy.unplug('basic');
       cy.plug('basic');
       cy.waitForJob({ after: first.id }).should('include', { files_skipped: 5 }).then(visitJob);
@@ -77,7 +79,6 @@ describe('accessibility: job page', () => {
     cy.get('@row').find('summary').then(focusOn);
     cy.pressKey('Enter');
     cy.get('@row').find('details').should('have.attr', 'open');
-    cy.get('@row').contains('a', /^Already imported in job #\d+$/).should('be.visible');
     cy.get('@row').contains('dt', 'Capture date').should('be.visible');
     checkEveryLook();
   });

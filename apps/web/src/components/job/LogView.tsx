@@ -13,6 +13,10 @@ import { scrollRegion } from '../ui/scrollRegion.ts';
 import { ERROR, MUTED } from '../ui/text.ts';
 
 const POLL_MS = 5000;
+/** The answer for a job that is not in the database. */
+const NOT_FOUND = 404;
+/** What the log says when its job is gone: a check that found nothing new leaves no job behind. */
+const JOB_GONE = 'This job is gone: a check that finds nothing new leaves no job.';
 const NO_LINES: LogLine[] = [];
 const NONE_CHECKED: ReadonlySet<LogLine> = new Set();
 /** How far from the end the box may be scrolled and still count as at the bottom. */
@@ -98,6 +102,9 @@ function PendingLine({ line, liveOnly, tz }: Readonly<{ line: LogLine; liveOnly:
 function LogPanel({ jobId, live, tz, streamed, readJob }: Readonly<PanelProps>): ReactElement {
   const [rows, setRows] = useState<JobLogEntry[]>();
   const [error, setError] = useState<string>();
+  // The job is not in the database: a check that found nothing new was removed at its finish while this page was open. The page is
+  // refreshed to the not-found page as the job leaves the live set; until then this is a sentence, not an error.
+  const [gone, setGone] = useState(false);
   // The streamed lines as they stood when the last answered read was sent: any still pending is Live only.
   const [checked, setChecked] = useState(NONE_CHECKED);
   const streamedNow = useRef(streamed);
@@ -136,7 +143,9 @@ function LogPanel({ jobId, live, tz, streamed, readJob }: Readonly<PanelProps>):
       setChecked(asked);
     };
     read(logUrl(jobId), rerun).catch((err: unknown) => {
-      if (!stale) setError(`Could not load the log: ${err instanceof ApiError ? err.message : 'cannot reach AIM'}`);
+      if (stale) return;
+      if (err instanceof ApiError && err.status === NOT_FOUND) setGone(true);
+      else setError(`Could not load the log: ${err instanceof ApiError ? err.message : 'cannot reach AIM'}`);
     });
     // A failed poll is simply tried again by the next one.
     const timer = live ? setInterval(() => void read(logUrl(jobId, held.at(-1)?.ts), true).catch(() => undefined), POLL_MS) : undefined;
@@ -165,6 +174,7 @@ function LogPanel({ jobId, live, tz, streamed, readJob }: Readonly<PanelProps>):
           Download log
         </a>
       </div>
+      {gone && <p className={`mb-1 ${MUTED}`}>{JOB_GONE}</p>}
       {error && (
         <p role="alert" className={`mb-1 ${ERROR}`}>
           {error}
@@ -182,7 +192,7 @@ function LogPanel({ jobId, live, tz, streamed, readJob }: Readonly<PanelProps>):
           if (!followed) atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - NEAR_BOTTOM_PX;
         }}
       >
-        {rows === undefined && !error && <p className={MUTED}>Loading…</p>}
+        {rows === undefined && !error && !gone && <p className={MUTED}>Loading…</p>}
         {empty && <p className={MUTED}>No log lines</p>}
         {(rows?.length ?? 0) + pending.length > 0 && (
           <ol className="font-mono text-xs whitespace-pre-wrap">

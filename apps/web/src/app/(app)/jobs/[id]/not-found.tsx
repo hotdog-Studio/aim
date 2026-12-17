@@ -6,7 +6,7 @@ export default function JobNotFound() {
     <>
       <h1 className="mb-2 font-semibold">Job not found</h1>
       <p>
-        No such job. <Link href="/jobs">All jobs</Link>
+        No such job. A check that finds nothing new leaves no job, so a job that was only that check is gone. <Link href="/jobs">All jobs</Link>
       </p>
     </>
   );

@@ -183,6 +183,14 @@ describe('<DeviceCard> row', () => {
     cy.contains('Auto-import is off').should('be.visible');
   });
 
+  it('says a card was checked and had nothing new, safe to pull, with no job to open (a check that finds nothing leaves none)', () => {
+    mountCard({ device: device({ state: 'done', newFiles: 0, message: 'Checked: nothing new to import' }) });
+    cy.contains('Safe to remove').should('be.visible');
+    cy.contains('0 new files').should('be.visible');
+    cy.contains('Checked: nothing new to import').should('be.visible');
+    cy.get('a[href^="/jobs/"]').should('not.exist');
+  });
+
   it('counts new files while idle', () => {
     mountCard({ device: device({ newFiles: 42 }) });
     cy.contains('42 new files').should('be.visible');
