@@ -8,7 +8,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SETTINGS_CHANGED, infoArgument } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
-import { EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, classifyLink, createOpenBudget, originOf } from './external-link.ts';
+import { classifyLink, createOpenBudget, originOf } from './external-link.ts';
 import { createHandlers, registerHandlers } from './ipc.ts';
 import type { IpcMainLike, SettingsAccess } from './ipc.ts';
 import { askAllowOtherDevices } from './network.ts';
@@ -178,7 +178,7 @@ export interface ContentsLike {
   setWindowOpenHandler: (handler: (details: { url: string }) => { action: 'deny' }) => void;
 }
 
-export { EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS };
+export { EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS } from './external-link.ts';
 
 /**
  * Keeps the window inside `origin` (design 6.4). A navigation of the page, a frame in it or a redirect to anywhere else is stopped. A

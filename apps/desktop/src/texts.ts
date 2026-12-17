@@ -131,6 +131,20 @@ export const QUIT_QUESTION_DETAIL =
 export const QUIT_QUESTION_QUIT = 'Quit AIM';
 export const QUIT_QUESTION_CANCEL = 'Cancel';
 
+// ── The right-click menu (D159) ──────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The labels of the window's right-click menu: only these, and no developer tools, new window, Save as, search, share or spelling item. */
+export const MENU_UNDO = 'Undo';
+export const MENU_CUT = 'Cut';
+export const MENU_COPY = 'Copy';
+export const MENU_PASTE = 'Paste';
+export const MENU_SELECT_ALL = 'Select all';
+export const MENU_COPY_LINK = 'Copy link';
+export const MENU_OPEN_IN_BROWSER = 'Open in browser';
+export const MENU_BACK = 'Back';
+export const MENU_FORWARD = 'Forward';
+export const MENU_RELOAD = 'Reload';
+
 // ── Other devices (design 6.7) ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** The question the switch asks before AIM opens to other devices (design 6.7): fixed text of the shell, never the page's. Keep off is the default and the one Escape gives. */
