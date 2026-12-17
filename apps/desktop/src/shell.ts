@@ -923,13 +923,13 @@ export function createShell(deps: ShellDeps): Shell {
   }
 
   /**
-   * Another launch told this AIM its id. The ack comes first, before anything is shown or stopped: it is this AIM's word that it was told. An AIM that is stopping in order, or has ended, writes none:
-   * it is not the AIM that will run, so the launch must wait for it to end, and then start (a relaunch while an AIM ends). A launch that waits asks again every 500 ms with the same id: only
-   * the first ask is acted on, the rest rewrite the ack.
+   * Another launch told this AIM its id. The ack comes first, before anything is shown or stopped: it is this AIM's word that it was told. An AIM that is stopping in order writes it too (one AIM, D157):
+   * the launch ends by itself at once and this AIM's window, with its progress and Quit now, is raised. Only an AIM that has ended writes none: the launch then waits for its lock and starts. A launch that
+   * waits asks again every 500 ms with the same id: only the first ask is acted on, the rest rewrite the ack.
    */
   async function toldOfLaunch(id: string, argv: readonly string[]): Promise<void> {
     const first = seenLaunches.first(id);
-    const writing = state === 'stopping' || state === 'ended' ? undefined : writeAckFor(id);
+    const writing = state === 'ended' ? undefined : writeAckFor(id);
     if (!first) return;
     if (writing !== undefined) await settledOrBound(writing);
     onSecondLaunch(argv);

@@ -113,7 +113,7 @@ describe('a launch whose lock is held by an AIM that does not answer (one that i
     expect(gained?.kind === 'gained' ? gained.waitedMs : 0).toBeGreaterThanOrEqual(LAUNCH_ACK_WAIT_MS);
   });
 
-  // A holder that wrote no ack is what a stopping AIM looks like from here, but this case does not make the shell tell the two apart: the running side's pin of that is the case 'writes no ack while it is stopping in order' below.
+  // A holder that wrote no ack is what a killed or crashed AIM looks like from here (an AIM that is stopping in order acknowledges the launch, D157, and an ended one writes none: the cases 'writes the ack while it is stopping in order' and 'writes no ack once it has ended either' below).
   it('waits for a holder that wrote no ack, as a stopping AIM does, and starts as a first launch when that holder has exited, long after the box was shown', async () => {
     const { h, started } = await waiting({ launchWait: true });
     await waitLooks(h, 40);
@@ -381,7 +381,7 @@ describe('the running AIM, told of a launch', () => {
     expect(h.log).not.toHaveBeenCalled();
   });
 
-  it('writes no ack while it is stopping in order, and still raises its window once for the launch (it can be relaunched while it ends)', async () => {
+  it('writes the ack while it is stopping in order, before it raises its window once for the launch: the launch ends by itself (one AIM)', async () => {
     const h = await running();
     h.shell.requestStop();
     expect(h.shell.state()).toBe('stopping');
@@ -389,8 +389,19 @@ describe('the running AIM, told of a launch', () => {
     h.shell.secondInstance([], { aimLaunch: ID });
     h.shell.secondInstance([], { aimLaunch: ID });
     await flush();
-    expect(h.deps.writeAck).not.toHaveBeenCalled();
+    expect(h.deps.writeAck).toHaveBeenCalledWith(ID);
     expect(h.window.reveal).toHaveBeenCalledTimes(1);
+    expect(h.events).toEqual([`ack:${ID}`, 'reveal']);
+  });
+
+  it('acknowledges a hidden launch while it is stopping in order and raises nothing', async () => {
+    const h = await running();
+    h.shell.requestStop();
+    h.events.length = 0;
+    h.shell.secondInstance(['AIM.exe', '--hidden'], { aimLaunch: ID });
+    await flush();
+    expect(h.deps.writeAck).toHaveBeenCalledWith(ID);
+    expect(h.window.reveal).not.toHaveBeenCalled();
   });
 
   it('writes no ack once it has ended either', async () => {
@@ -468,14 +479,14 @@ describe('the running AIM, told of a launch', () => {
     expect(h.window.reveal).toHaveBeenCalledTimes(2);
   });
 
-  it('acknowledges a quit request while it is running, and a repeat of it (now stopping) writes no second ack and does not stop a second time', async () => {
+  it('acknowledges a quit request while it is running, and a repeat of it (now stopping) rewrites the ack and does not stop a second time', async () => {
     const h = await running();
     h.shell.secondInstance(['AIM.exe', '--quit'], { aimLaunch: ID });
     await flush();
     expect(h.shell.state()).toBe('stopping');
     h.shell.secondInstance(['AIM.exe', '--quit'], { aimLaunch: ID });
     await flush();
-    expect(h.deps.writeAck).toHaveBeenCalledTimes(1);
+    expect(h.deps.writeAck).toHaveBeenCalledTimes(2);
     expect(h.server.stop).toHaveBeenCalledTimes(1);
   });
 
