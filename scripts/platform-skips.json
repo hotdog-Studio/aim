@@ -278,7 +278,7 @@
     },
     {
       "file": "apps/worker/src/sys-ipc.test.ts",
-      "title": "holds no socket and no channel of its own, while the worker holds the channel (POSIX only: reads /proc/self/fd; Windows has no /proc)",
+      "title": "holds no socket above its stdio, none of the worker's sockets and no channel (POSIX only: reads /proc/self/fd; Windows has no /proc)",
       "group": "posix-processes",
       "cases": 1
     },
