@@ -64,10 +64,19 @@ export function interfaceText(name: string): string {
   return bounded === '' ? UNNAMED_INTERFACE : bounded;
 }
 
-/** A file's name as text, from a card: cleaned like an interface's name, and cut to `MAX_FILE_CHARS` characters with an ellipsis. Empty when nothing is left of it. */
+/** How many characters at the end of a cut name are kept: its extension and the number before it. */
+const KEPT_END_CHARS = 10;
+
+/**
+ * A file's name as text, from a card: cleaned like an interface's name, and cut to `MAX_FILE_CHARS` characters with an ellipsis in the middle, so that the end of the name (its extension) stays.
+ * Empty when nothing is left of it.
+ */
 export function fileText(name: string): string {
-  const cleaned = [...name.slice(0, 4 * MAX_FILE_CHARS).replaceAll(NOT_TEXT, ' ').replaceAll(/\s+/g, ' ').trim()];
-  return cleaned.length > MAX_FILE_CHARS ? `${cleaned.slice(0, MAX_FILE_CHARS - 1).join('').trimEnd()}…` : cleaned.join('');
+  // A name far longer than it can be shown is cut before it is cleaned: its first and its last part are all that is kept.
+  const bounded = name.length > 4 * MAX_FILE_CHARS ? `${name.slice(0, 2 * MAX_FILE_CHARS)} ${name.slice(-2 * MAX_FILE_CHARS)}` : name;
+  const cleaned = [...bounded.replaceAll(NOT_TEXT, ' ').replaceAll(/\s+/g, ' ').trim()];
+  if (cleaned.length <= MAX_FILE_CHARS) return cleaned.join('');
+  return `${cleaned.slice(0, MAX_FILE_CHARS - 1 - KEPT_END_CHARS).join('').trimEnd()}…${cleaned.slice(-KEPT_END_CHARS).join('').trimStart()}`;
 }
 
 /** Whether `address` is an IP address of `family`, written plainly: a zone (`fe80::1%eth0`) is not one the shell shows or opens. */

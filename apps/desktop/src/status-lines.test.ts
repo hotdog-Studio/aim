@@ -388,9 +388,21 @@ describe('parseStatusLine: the finishing line (D154, D155)', () => {
     expect(hostile).toMatchObject({ kind: 'status', status: { file: 'A b c d e' } });
     const long = parseStatusLine(line({ ...finishing, file: `${'x'.repeat(300)}.MOV` }), PORT);
     expect(long.kind === 'status' && long.status.type === 'finishing' ? [...long.status.file].length : -1).toBe(MAX_FILE_CHARS);
-    expect(long.kind === 'status' && long.status.type === 'finishing' ? long.status.file.endsWith('…') : false).toBe(true);
-    expect(fileText('😀'.repeat(MAX_FILE_CHARS + 5))).toBe(`${'😀'.repeat(MAX_FILE_CHARS - 1)}…`);
+    const shown = long.kind === 'status' && long.status.type === 'finishing' ? long.status.file : '';
+    expect(shown).toBe(`${'x'.repeat(MAX_FILE_CHARS - 1 - 10)}…${'x'.repeat(6)}.MOV`);
+    expect(fileText('😀'.repeat(MAX_FILE_CHARS + 5))).toBe(`${'😀'.repeat(MAX_FILE_CHARS - 1 - 10)}…${'😀'.repeat(10)}`);
     expect(parseStatusLine(line({ ...finishing, file: '\u0000\u0001' }), PORT)).toMatchObject({ kind: 'status', status: { file: '' } });
+  });
+
+  it('cuts a long name in the middle, so that its end and extension stay, however long it is', () => {
+    const name = `${'a'.repeat(5000)}_0001.MOV`;
+    const shown = fileText(name);
+    expect([...shown]).toHaveLength(MAX_FILE_CHARS);
+    expect(shown.endsWith('_0001.MOV')).toBe(true);
+    expect(shown.startsWith('aaaa')).toBe(true);
+    expect(shown).toContain('…');
+    expect(fileText('short.MOV')).toBe('short.MOV');
+    expect(fileText('x'.repeat(MAX_FILE_CHARS))).toBe('x'.repeat(MAX_FILE_CHARS));
   });
 
   it('does not read a member it does not know', () => {
