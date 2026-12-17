@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CHANNELS, INFO_ARGUMENT, SETTINGS_CHANGED, parseInfo } from './bridge.ts';
+import { CHANNELS, INFO_ARGUMENT, SETTINGS_CHANGED, STOPPING_CHANNELS, STOPPING_VIEW, parseInfo } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import type { ContextParams, MenuContents, MenuItem, PopupContext } from './context-menu.ts';
+import type { StoppingView } from './finishing.ts';
 import type { InvokeEventLike } from './ipc.ts';
 import { NO_PAGE_CALLS } from './page-calls.ts';
 import type { PageCalls } from './page-calls.ts';
@@ -11,6 +12,7 @@ import { DEFAULT_SETTINGS } from './settings.ts';
 import type { WindowHandlers } from './shell.ts';
 import { MENU_BACK, MENU_COPY, MENU_COPY_LINK, MENU_FORWARD, MENU_OPEN_IN_BROWSER, MENU_RELOAD } from './texts.ts';
 import { NO_OTHER_DEVICES } from './network.ts';
+import { NO_STOPPING_CALLS } from './stopping-ipc.ts';
 import type { OtherDevicesAccess } from './network.ts';
 import { ALLOWED_PERMISSIONS, CLEARED_STORAGES, EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, SECRET_HEADER, attachSecret, createDistrust, createShellWindow, declineClientCertificate, guardNavigation, pageUrl, refusePermissions, refuseAfterDistrust, windowOptions } from './window.ts';
 import type { ContentsLike, NavigationDetails, SessionLike, WindowLike } from './window.ts';
@@ -579,7 +581,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}, now?: () => number)
   const poppedWith: PopupContext[] = [];
   const clipboard: string[] = [];
   let stored = { ...DEFAULT_SETTINGS, revision: 1 };
-  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, pageLost: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, logFolder: () => Promise.resolve(), ...handlers };
+  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, pageLost: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, logFolder: () => Promise.resolve(), stopping: NO_STOPPING_CALLS, ...handlers };
   const shell = createShellWindow({
     win: fake.win,
     staticDir: process.platform === 'win32' ? String.raw`C:\app\static` : '/app/static',
@@ -828,7 +830,7 @@ describe('createShellWindow', () => {
     expect(w.nav.fire('will-frame-navigate', 'https://example.com/')).toBe(true);
     expect(w.openExternal).toHaveBeenCalledWith('https://example.com/');
     expect(w.session.request('media')).toBe(false);
-    expect([...w.registered.keys()].sort()).toEqual(Object.values(CHANNELS).sort());
+    expect([...w.registered.keys()].sort()).toEqual([...Object.values(CHANNELS), ...Object.values(STOPPING_CHANNELS)].sort());
     expect(w.session.registeredBeforeRequest()).toBe(true);
   });
 
@@ -1282,5 +1284,69 @@ describe('a web that is no longer trusted (design 6.7: the web ended, or a stop 
     expect(w.showMessageBox.mock.calls[0]?.[0]).toMatchObject({ message: 'Let other devices open AIM?', buttons: ['Allow', 'Keep off'], defaultId: 1, cancelId: 1 });
     w.showMessageBox.mockRejectedValueOnce(new Error('no window'));
     await expect(w.shell.askOtherDevices()).rejects.toThrow('no window');
+  });
+});
+
+describe('the Stopping page of the window (D155)', () => {
+  const VIEW: StoppingView = { n: 4, progress: 'Finishing BIG_0001.MOV (3.2 of 8 GB)', announce: 'Finishing BIG_0001.MOV.', quit: { state: 'offered', label: 'Quit now', cost: 'It costs.' } };
+  const stoppingPage = (w: ReturnType<typeof shellWindow>): InvokeEventLike => ({ sender: { id: 7 }, senderFrame: { url: w.loaded.at(-1) ?? '', parent: null } });
+
+  it('has its two channels from the start, before the window is secured, and the app\'s calls only after it', () => {
+    const w = shellWindow();
+    expect([...w.registered.keys()].sort()).toEqual(Object.values(STOPPING_CHANNELS).sort());
+    w.shell.secure(ORIGIN, SECRET);
+    expect(w.registered.size).toBe(Object.values(CHANNELS).length + Object.values(STOPPING_CHANNELS).length);
+  });
+
+  it('pushes a view to the Stopping page over its own channel, and to no other page: not the app\'s, not the failed page, not another site, not a window that is gone', () => {
+    const w = shellWindow();
+    w.shell.secure(ORIGIN, SECRET);
+    w.shell.loadApp(ORIGIN, '/settings');
+    w.shell.showStopping(VIEW);
+    w.shell.showFailure({ heading: 'x', reason: 'y', log: [] });
+    w.shell.showStopping(VIEW);
+    w.win.webContents.loadURL('https://example.com/starting.html').catch(() => undefined);
+    w.shell.showStopping(VIEW);
+    expect(w.sent).toEqual([]);
+    w.shell.showStatus('Stopping AIM…', 'wait');
+    w.shell.showStopping(VIEW);
+    expect(w.sent).toEqual([{ channel: STOPPING_VIEW, args: [VIEW] }]);
+    w.state.destroyed = true;
+    w.shell.showStopping(VIEW);
+    expect(w.sent).toHaveLength(1);
+  });
+
+  it('pushes to the Stopping page of a window that was never secured, and after the web is distrusted (a stop is why the page is there)', () => {
+    const w = shellWindow();
+    w.shell.showStatus('Stopping AIM…', 'wait');
+    w.shell.showStopping(VIEW);
+    w.shell.secure(ORIGIN, SECRET);
+    w.shell.distrust();
+    w.shell.showStopping(VIEW);
+    expect(w.sent).toHaveLength(2);
+  });
+
+  it('a failing send is not thrown into the shell', () => {
+    const w = shellWindow();
+    w.shell.showStatus('Stopping AIM…', 'wait');
+    w.win.webContents.send = () => {
+      throw new Error('the frame is gone');
+    };
+    expect(() => w.shell.showStopping(VIEW)).not.toThrow();
+  });
+
+  it('answers the page\'s calls from the shell\'s own handlers, after the web was distrusted too, and refuses the app\'s page', async () => {
+    const stopping = { view: vi.fn(() => VIEW), quitNow: vi.fn(() => true) };
+    const w = shellWindow({ stopping });
+    w.shell.showStatus('Stopping AIM…', 'wait');
+    w.shell.secure(ORIGIN, SECRET);
+    w.shell.distrust();
+    await expect(w.registered.get(STOPPING_CHANNELS.getView)?.(stoppingPage(w))).resolves.toEqual(VIEW);
+    await expect(w.registered.get(STOPPING_CHANNELS.quitNow)?.(stoppingPage(w))).resolves.toBe(true);
+    expect(stopping.quitNow).toHaveBeenCalledTimes(1);
+    const app = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/`, parent: null } };
+    await expect(w.registered.get(STOPPING_CHANNELS.quitNow)?.(app)).rejects.toThrow();
+    await expect(w.registered.get(STOPPING_CHANNELS.quitNow)?.({ ...stoppingPage(w), sender: { id: 8 } })).rejects.toThrow();
+    expect(stopping.quitNow).toHaveBeenCalledTimes(1);
   });
 });

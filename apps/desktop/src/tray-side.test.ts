@@ -25,6 +25,7 @@ function world(over: Partial<TraySideDeps> = {}) {
     state: () => state,
     failedHeading: () => 'AIM could not start',
     distrusted: () => false,
+    finishingText: () => undefined,
     store: { current: () => undefined } as unknown as SettingsStore,
     createTray: (control) => {
       view = control.view;
@@ -46,6 +47,27 @@ function world(over: Partial<TraySideDeps> = {}) {
     },
   };
 }
+
+describe('the status line while a file is being finished (D154)', () => {
+  it('says that a file is being finished in a stop the window asked for and in one nobody asked for, and "Stopping…" until one is', () => {
+    let text: string | undefined;
+    const asked = world({ finishingText: () => text });
+    asked.setState('stopping');
+    expect(asked.view().status).toBe('Stopping…');
+    text = 'Finishing a file…';
+    expect(asked.view().status).toBe('Finishing a file…');
+    const unasked = world({ finishingText: () => text, distrusted: () => true });
+    expect(unasked.view().status).toBe('Finishing a file…');
+    text = undefined;
+    expect(unasked.view().status).toBe('Stopping…');
+  });
+
+  it('does not let it replace the activity of a running AIM that nobody is stopping', () => {
+    const w = world({ finishingText: () => 'Finishing a file…' });
+    w.side.setActivity('Importing 3 of 9');
+    expect(w.view().status).toBe('Importing 3 of 9');
+  });
+});
 
 describe('forgetActivity', () => {
   it('forgets the activity text', () => {

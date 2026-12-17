@@ -6,7 +6,7 @@
 // refused; a call to the main process is answered only for the window's own top frame (`ipc.ts`).
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SETTINGS_CHANGED, infoArgument } from './bridge.ts';
+import { SETTINGS_CHANGED, STOPPING_VIEW, infoArgument } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import { attachContextMenu } from './context-menu.ts';
 import type { MenuContents, MenuItem, PopupContext } from './context-menu.ts';
@@ -18,6 +18,7 @@ import type { PickerDialog } from './pickers.ts';
 import { askToQuit } from './quit-question.ts';
 import type { QuestionDialog } from './quit-question.ts';
 import type { ShellWindow, WindowHandlers } from './shell.ts';
+import { createStoppingHandlers, isStoppingPageAddress, registerStoppingHandlers, stoppingPagePath } from './stopping-ipc.ts';
 
 /** The request header the window's secret travels in; the web reads it (`apps/web/src/server/desktop.ts`). */
 export const SECRET_HEADER = 'x-aim-desktop';
@@ -373,6 +374,10 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
     if (win.isDestroyed()) return;
     win.webContents.loadURL(url).catch(() => undefined);
   };
+  const isOwnContents = (sender: unknown): boolean => typeof sender === 'object' && sender !== null && (sender as { id?: unknown }).id === win.webContents.id;
+  // The Stopping page (D155) is the shell's own, and exists because a stop began: its two calls are answered from the start, for that page only, whether or not the web is trusted.
+  const stoppingPath = stoppingPagePath(deps.staticDir);
+  registerStoppingHandlers(deps.ipc, createStoppingHandlers({ rule: { isOwnContents, pagePath: stoppingPath }, calls: deps.handlers.stopping, log: (error) => deps.log?.(error) }));
   win.on('close', (event) => {
     if (!deps.handlers.mayClose()) event.preventDefault();
   });
@@ -429,7 +434,6 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       refuseAfterDistrust(session, origin, trust);
       refusePermissions(session);
       guardNavigation(win.webContents, origin, deps.openExternal, deps.now, open);
-      const isOwnContents = (sender: unknown): boolean => typeof sender === 'object' && sender !== null && (sender as { id?: unknown }).id === win.webContents.id;
       const rule = { origin, isOwnContents, distrusted: trust.distrusted };
       registerHandlers(
         deps.ipc,
@@ -449,6 +453,15 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       try {
         if (originOf(win.webContents.getURL()) !== appOrigin) return;
         win.webContents.send(SETTINGS_CHANGED, settings);
+      } catch (error) {
+        deps.log?.(error);
+      }
+    },
+    showStopping: (view) => {
+      // Only the shell's own Stopping page is sent a view: not the app's page, not the failed page, not another site, and not a window that is gone.
+      if (win.isDestroyed()) return;
+      try {
+        if (isStoppingPageAddress(win.webContents.getURL(), stoppingPath)) win.webContents.send(STOPPING_VIEW, view);
       } catch (error) {
         deps.log?.(error);
       }

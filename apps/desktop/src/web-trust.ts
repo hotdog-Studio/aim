@@ -5,6 +5,7 @@
 // The rule it keeps: the distrust is synchronous. From the moment a reason is known (a status line, the supervisor's exit, a stop) the window is told
 // at once, with nothing awaited in between, so no page is loaded and no request carries the secret to a port that may no longer be AIM's.
 import { attempt } from './attempt.ts';
+import type { FinishingLine } from './finishing.ts';
 import { createOtherDevices } from './network.ts';
 import type { LanCommand, OtherDevices, OtherDevicesAccess } from './network.ts';
 import type { SettingsStore } from './settings-store.ts';
@@ -36,6 +37,8 @@ export interface WebTrustDeps {
   /** The web ended while AIM was still starting, before any page of the app was loaded: the shell looks at who holds the port. Called after the failed page is up. */
   webEndedWhileStarting: () => void;
   refreshTray: () => void;
+  /** The supervisor says it is finishing the file in flight (D154): the Stopping window and the tray follow (`stopping-side.ts`). */
+  finishing: (line: FinishingLine) => void;
   log: (error: unknown) => void;
 }
 
@@ -138,6 +141,9 @@ export function createWebTrust(deps: WebTrustDeps): WebTrust {
         return;
       case 'stopping':
         onStoppingUnasked();
+        return;
+      case 'finishing':
+        deps.finishing(status);
         return;
       case 'door':
         devices.status(status);

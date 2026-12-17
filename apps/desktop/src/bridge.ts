@@ -5,6 +5,7 @@
 // What the page gets is only what it could not do for itself and what it may know: the app's version, the platform, a sentence about the
 // import folder, and the shell's own switches. It gets no call that returns the window's secret, an environment variable or a file path the
 // page did not already have (design 6.4); the main process refuses a call from anywhere but the window's own page (`ipc.ts`).
+import type { StoppingView } from './finishing.ts';
 import type { OtherDevicesState } from './network.ts';
 import type { DesktopPlatform } from './paths.ts';
 import type { PageNotice } from './page-calls.ts';
@@ -201,6 +202,52 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke, subscribe: Su
   };
 }
 
+/**
+ * The Stopping page's own bridge (D155), `window.aimStopping`: the page of the shell's own (`file:`) that says AIM is stopping asks for the view the shell holds, hears the newer ones, and
+ * asks for Quit now. It carries no setting, path or secret; the main process answers it only for that page (`stopping-ipc.ts`).
+ */
+export interface AimStopping {
+  /** The views the shell pushes while AIM finishes a file; the answer is the function that stops the listening. */
+  onView: (listener: (view: StoppingView) => void) => () => void;
+  /** The view the shell holds now, or null when it has none (no file is being finished). */
+  getView: () => Promise<StoppingView | null>;
+  /** Quit now: true when the shell took it. */
+  quitNow: () => Promise<boolean>;
+}
+
+/** The channels of the Stopping page's calls, and the one the shell pushes its views over. They are not calls of the app's page, so they are not in `CHANNELS`. */
+export const STOPPING_CHANNELS = { getView: 'aim:stopping:get', quitNow: 'aim:stopping:quit-now' } as const;
+export const STOPPING_VIEW = 'aim:stopping:view';
+
+/** The name the Stopping bridge has on the page's `window`, and the kind of page that gets it: the shell's own pages (`file:`), never the app's. */
+export const STOPPING_BRIDGE_NAME = 'aimStopping';
+export const STOPPING_PROTOCOL = 'file:';
+
+/** A view as the shell makes it (`stoppingViewOf`): what is not shaped so is dropped by the bridge, not shown. */
+function isView(value: unknown): value is StoppingView {
+  if (!isRecord(value) || typeof value.n !== 'number' || !Number.isFinite(value.n) || typeof value.progress !== 'string' || typeof value.announce !== 'string') return false;
+  const { quit } = value;
+  if (!isRecord(quit)) return false;
+  return quit.state === 'asked' || (quit.state === 'offered' && typeof quit.label === 'string' && typeof quit.cost === 'string');
+}
+
+/** The Stopping bridge over the preload's `invoke` and `subscribe`. */
+export function createStoppingBridge(invoke: Invoke, subscribe: Subscribe): AimStopping {
+  return {
+    onView: (listener) => {
+      if (typeof listener !== 'function') return () => undefined;
+      return subscribe(STOPPING_VIEW, (payload) => {
+        if (isView(payload)) listener(payload);
+      });
+    },
+    getView: async () => {
+      const view = await invoke(STOPPING_CHANNELS.getView);
+      return isView(view) ? view : null;
+    },
+    quitNow: async () => (await invoke(STOPPING_CHANNELS.quitNow)) === true,
+  };
+}
+
 /** The name the bridge has on the page's `window`. */
 export const BRIDGE_NAME = 'aimDesktop';
 
@@ -209,10 +256,14 @@ export const BRIDGE_PROTOCOL = 'http:';
 
 /**
  * What the preload does: when the page is the app's own (`protocol` is the page's `location.protocol`) and the command line carries the
- * information, exposes the bridge as `window.aimDesktop` (`expose` is `contextBridge.exposeInMainWorld`) and says true; else exposes
- * nothing and says false.
+ * information, exposes the bridge as `window.aimDesktop` (`expose` is `contextBridge.exposeInMainWorld`) and says true; when it is a page of the shell's own (`file:`),
+ * exposes the Stopping bridge as `window.aimStopping` and says true; else exposes nothing and says false.
  */
-export function installBridge(argv: readonly string[], protocol: string, invoke: Invoke, expose: (name: string, api: AimDesktop) => void, subscribe: Subscribe): boolean {
+export function installBridge(argv: readonly string[], protocol: string, invoke: Invoke, expose: (name: string, api: AimDesktop | AimStopping) => void, subscribe: Subscribe): boolean {
+  if (protocol === STOPPING_PROTOCOL) {
+    expose(STOPPING_BRIDGE_NAME, createStoppingBridge(invoke, subscribe));
+    return true;
+  }
   if (protocol !== BRIDGE_PROTOCOL) return false;
   const info = parseInfo(argv);
   if (info === null) return false;

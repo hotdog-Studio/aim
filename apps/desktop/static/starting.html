@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-zp2G5OS8Fl+juPLvjaqTXZPMB9oKbnMgMZ9vTWQ/kso='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-WN5B4P6Vc/j9lN8YxJjKhTGtTdFPAWRwjRnmELISyoA='">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AIM</title>
 <style>
@@ -11,12 +11,23 @@
   main { max-width: 32rem; padding: 0 1rem; text-align: center; }
   h1 { font-size: 1.25rem; font-weight: 600; margin: 0 0 0.5rem; }
   p { margin: 0; color: GrayText; line-height: 1.5; }
+  #progress { margin-top: 1rem; color: CanvasText; overflow-wrap: anywhere; }
+  #quit { margin-top: 1.25rem; }
+  #quit p { margin-top: 0.5rem; font-size: 0.9em; }
+  button { font: inherit; padding: 0.4rem 1.25rem; }
+  .only-heard { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>
 </head>
 <body>
 <main>
   <h1 id="heading"></h1>
   <p id="detail"></p>
+  <p id="progress" hidden></p>
+  <p id="announce" class="only-heard" role="status" aria-atomic="true"></p>
+  <div id="quit" hidden>
+    <button id="quit-now" type="button" aria-describedby="quit-cost"></button>
+    <p id="quit-cost"></p>
+  </div>
 </main>
 <script>
 const query = new URLSearchParams(location.search);
@@ -24,6 +35,46 @@ const heading = query.get('heading') ?? 'AIM';
 document.title = heading;
 document.getElementById('heading').textContent = heading;
 document.getElementById('detail').textContent = query.get('detail') ?? '';
+
+// While AIM finishes a file the shell tells this page which one and how far, and offers Quit now (D155). The shell's own preload gives the page `aimStopping` and nothing else;
+// every word of a view is the shell's, set as text. A view older than the newest one shown is dropped. The progress line is not a live region: the screen reader is told
+// only `announce`, which changes when the file does, so it is not read out twice a second.
+const stopping = globalThis.aimStopping;
+if (stopping !== undefined) {
+  const part = (id) => document.getElementById(id);
+  const progress = part('progress');
+  const announce = part('announce');
+  const quit = part('quit');
+  const button = part('quit-now');
+  let newest = 0;
+  const show = (view) => {
+    if (view === null || typeof view !== 'object' || typeof view.n !== 'number' || view.n <= newest) return;
+    newest = view.n;
+    progress.textContent = view.progress;
+    progress.hidden = false;
+    if (announce.textContent !== view.announce) announce.textContent = view.announce;
+    if (view.quit.state === 'offered') {
+      button.textContent = view.quit.label;
+      part('quit-cost').textContent = view.quit.cost;
+      quit.hidden = false;
+    } else {
+      quit.hidden = true;
+    }
+  };
+  stopping.onView(show);
+  stopping.getView().then(show, () => undefined);
+  button.addEventListener('click', () => {
+    button.disabled = true;
+    stopping.quitNow().then(
+      (taken) => {
+        if (!taken) button.disabled = false;
+      },
+      () => {
+        button.disabled = false;
+      },
+    );
+  });
+}
 </script>
 </body>
 </html>

@@ -46,6 +46,7 @@ import { isQuitRequest } from './quit-request.ts';
 import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } from './server.ts';
 import type { ServerHandle } from './server.ts';
 import { createSeenLaunches } from './seen-launches.ts';
+import { createStoppingSide } from './stopping-side.ts';
 import { sameSettings } from './settings.ts';
 import type { DesktopSettings } from './settings.ts';
 import { createSettingsStore } from './settings-store.ts';
@@ -148,6 +149,7 @@ export function createShell(deps: ShellDeps): Shell {
     state: () => state,
     failedHeading: () => failedHeading,
     distrusted: () => trust.distrusted(),
+    finishingText: () => stoppingSide.trayText(),
     store,
     createTray: deps.createTray,
     openPath: deps.openPath,
@@ -192,6 +194,19 @@ export function createShell(deps: ShellDeps): Shell {
     log: deps.log,
   });
 
+  /** The Stopping window's progress and Quit now, and the tray's word while a file is finished (`stopping-side.ts`). */
+  const stoppingSide = createStoppingSide({
+    window: () => window,
+    // The page is the Stopping page: AIM was asked to stop, or a stop nobody asked for began while the app ran.
+    stopping: () => state === 'stopping' || (state === 'running' && trust.distrusted()),
+    alive: () => alive,
+    quitNow: () => handle?.quitNow(),
+    reveal: visibility.reveal,
+    refreshTray: traySide.refresh,
+    sign: () => undefined,
+    log: deps.log,
+  });
+
   /** Trust and the status lines: the distrust of the web, what the supervisor's lines do to it, and the switch for other devices (`web-trust.ts`). */
   const trust = createWebTrust({
     window: () => window,
@@ -212,6 +227,7 @@ export function createShell(deps: ShellDeps): Shell {
     present: (heading, reason) => present(heading, reason),
     webEndedWhileStarting: () => void lookIntoPort(attemptId),
     refreshTray: traySide.refresh,
+    finishing: stoppingSide.onFinishing,
     log: deps.log,
   });
 
@@ -859,7 +875,7 @@ export function createShell(deps: ShellDeps): Shell {
     setState('starting');
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder }, pageSettings, { hidden: startHidden });
+      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder, stopping: { view: stoppingSide.view, quitNow: stoppingSide.quitNow } }, pageSettings, { hidden: startHidden });
       const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {
@@ -875,8 +891,11 @@ export function createShell(deps: ShellDeps): Shell {
 
   /** What another launch asks of this AIM: with `--quit` the orderly stop, with `--hidden` nothing, otherwise the window shown. */
   function onSecondLaunch(argv: readonly string[]): void {
-    if (isQuitRequest(argv)) requestStop();
-    else if (!isHiddenStart(argv)) visibility.reveal();
+    if (isQuitRequest(argv)) {
+      // The installer's quit: the window is brought to the front when a file is being finished, so the person sees why it waits (and may press Quit now).
+      stoppingSide.frontWhenFinishing();
+      requestStop();
+    } else if (!isHiddenStart(argv)) visibility.reveal();
   }
 
   /** Writes the ack of launch `id`. Never rejects (a failing write, or a log that throws, changes nothing else); an ack being written for the id already is that write. */

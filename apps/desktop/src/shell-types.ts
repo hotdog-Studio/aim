@@ -5,11 +5,13 @@ import type { PageSettings } from './bridge.ts';
 import type { SettingsAccess } from './ipc.ts';
 import type { OtherDevicesAccess } from './network.ts';
 import type { Notice } from './notify.ts';
+import type { StoppingView } from './finishing.ts';
 import type { PageCalls } from './page-calls.ts';
 import type { DesktopPaths } from './paths.ts';
 import type { PortHolders } from './port-holder.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import type { ProofAnswer } from './proof.ts';
+import type { StoppingCalls } from './stopping-ipc.ts';
 import type { ServerDeps, ServerHandle } from './server.ts';
 import type { DesktopSettings } from './settings.ts';
 import type { TrayActions, TrayHandle, TrayView } from './tray.ts';
@@ -42,6 +44,8 @@ export interface WindowHandlers {
   page: PageCalls;
   /** The two calls of the switch for other devices (design 6.7); the window's handlers pass them on. */
   otherDevices: OtherDevicesAccess;
+  /** The Stopping page's two calls (D155): the view the shell holds, and Quit now; answered for that page only. */
+  stopping: StoppingCalls;
   /** The page's "Open the log folder" (D153): opens the shell's own folder in the file manager; rejects with the file manager's text when it could not. */
   logFolder: () => Promise<void>;
 }
@@ -50,6 +54,11 @@ export interface WindowHandlers {
 export interface ShellWindow {
   /** A page with a heading and a line: starting, stopping. */
   showStatus: (heading: string, detail: string) => void;
+  /**
+   * Gives the Stopping page the newest view (D155: the file AIM is finishing and how far it is, and Quit now), over the channel of that page; nothing is loaded. Only that page is
+   * sent it (the page asks for the view when it loads, so one pushed before it listened is not lost); nothing otherwise, and a window that is gone gets nothing. Never throws.
+   */
+  showStopping: (view: StoppingView) => void;
   /** The failed page: why, and the last lines of the log. Both are shown as text. */
   showFailure: (failure: { heading: string; reason: string; log: string[] }) => void;
   /**

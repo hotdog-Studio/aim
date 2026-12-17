@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BRIDGE_NAME, CALL_FAILED, CHANNELS, INFO_ARGUMENT, PAGE_SETTINGS, SETTINGS_CHANGED, createBridge, infoArgument, installBridge, parseInfo } from './bridge.ts';
+import { BRIDGE_NAME, CALL_FAILED, CHANNELS, INFO_ARGUMENT, PAGE_SETTINGS, SETTINGS_CHANGED, STOPPING_BRIDGE_NAME, STOPPING_CHANNELS, STOPPING_VIEW, createBridge, createStoppingBridge, infoArgument, installBridge, parseInfo } from './bridge.ts';
+import type { StoppingView } from './finishing.ts';
 import type { AimDesktop, AimDesktopInfo } from './bridge.ts';
 import { FILE_KINDS } from './pickers.ts';
 import { OTHER_DEVICES_FAILED } from './texts.ts';
@@ -193,12 +194,68 @@ describe('installBridge (what the preload does)', () => {
     expect(expose).not.toHaveBeenCalled();
   });
 
-  it('exposes nothing on the shell\'s own pages (file:) or any other kind of page, with the information there (design 6.2: they get no bridge)', () => {
-    for (const protocol of ['file:', 'https:', 'about:', 'data:', 'aim:', '']) {
+  it('exposes nothing on any other kind of page than the app\'s own and the shell\'s own, with the information there (design 6.2)', () => {
+    for (const protocol of ['https:', 'about:', 'data:', 'aim:', 'blob:', 'HTTP:', 'File:', '']) {
       const expose = vi.fn();
       expect(installBridge([infoArgument(INFO)], protocol, vi.fn(), expose, vi.fn()), protocol).toBe(false);
       expect(expose, protocol).not.toHaveBeenCalled();
     }
+  });
+
+  it('gives the shell\'s own pages (file:) only the Stopping bridge, never the app\'s, with or without the information on the command line (D155)', () => {
+    for (const argv of [[infoArgument(INFO)], ['aim.exe']]) {
+      const expose = vi.fn();
+      expect(installBridge(argv, 'file:', vi.fn(), expose, vi.fn())).toBe(true);
+      expect(expose).toHaveBeenCalledTimes(1);
+      expect(expose.mock.calls[0]?.[0]).toBe(STOPPING_BRIDGE_NAME);
+      expect(STOPPING_BRIDGE_NAME).toBe('aimStopping');
+      expect(Object.keys(expose.mock.calls[0]?.[1] as object).toSorted()).toEqual(['getView', 'onView', 'quitNow']);
+    }
+  });
+});
+
+describe('the Stopping bridge (D155)', () => {
+  const VIEW: StoppingView = { n: 2, progress: 'Finishing a.mov (1 of 2 GB)', announce: 'Finishing a.mov.', quit: { state: 'offered', label: 'Quit now', cost: 'It costs.' } };
+
+  it('asks the shell for the view and for Quit now over channels of their own, carrying nothing the page chose', async () => {
+    const invoke = vi.fn((channel: string) => Promise.resolve(channel === STOPPING_CHANNELS.getView ? VIEW : true));
+    const bridge = createStoppingBridge(invoke, vi.fn());
+    await expect(bridge.getView()).resolves.toEqual(VIEW);
+    await expect(bridge.quitNow()).resolves.toBe(true);
+    expect(invoke.mock.calls).toEqual([[STOPPING_CHANNELS.getView], [STOPPING_CHANNELS.quitNow]]);
+    expect(Object.values(STOPPING_CHANNELS)).toEqual(['aim:stopping:get', 'aim:stopping:quit-now']);
+    expect(Object.values(CHANNELS)).not.toContain(STOPPING_CHANNELS.quitNow);
+  });
+
+  it('says false for a Quit now that was not taken, whatever else the shell answers, and null for a view that is not one', async () => {
+    for (const answer of [false, undefined, null, 'true', 1]) await expect(createStoppingBridge(() => Promise.resolve(answer), vi.fn()).quitNow()).resolves.toBe(false);
+    for (const answer of [undefined, null, 'x', {}, { n: 1 }, { ...VIEW, n: Number.NaN }, { ...VIEW, progress: 3 }, { ...VIEW, announce: null }, { ...VIEW, quit: null }, { ...VIEW, quit: { state: 'offered' } }, { ...VIEW, quit: { state: 'maybe' } }]) {
+      await expect(createStoppingBridge(() => Promise.resolve(answer), vi.fn()).getView()).resolves.toBeNull();
+    }
+    await expect(createStoppingBridge(() => Promise.resolve({ ...VIEW, quit: { state: 'asked' } }), vi.fn()).getView()).resolves.toMatchObject({ quit: { state: 'asked' } });
+  });
+
+  it('lets a refusal of the shell reject the call: the page decides what to do', async () => {
+    await expect(createStoppingBridge(() => Promise.reject(new Error('AIM refused this call')), vi.fn()).quitNow()).rejects.toThrow('AIM refused this call');
+  });
+
+  it('hears the views the shell pushes, only the ones that are views, and stops when it is told', () => {
+    const listeners = new Set<(payload: unknown) => void>();
+    const subscribe = vi.fn((channel: string, listener: (payload: unknown) => void) => {
+      expect(channel).toBe(STOPPING_VIEW);
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    });
+    const seen = vi.fn();
+    const stop = createStoppingBridge(vi.fn(), subscribe).onView(seen);
+    for (const payload of [undefined, 'x', { n: 1 }, { ...VIEW, n: 'x' }]) for (const listener of listeners) listener(payload);
+    expect(seen).not.toHaveBeenCalled();
+    for (const listener of listeners) listener(VIEW);
+    expect(seen).toHaveBeenCalledExactlyOnceWith(VIEW);
+    stop();
+    expect(listeners.size).toBe(0);
+    for (const listener of [undefined, null, 'x', 4, {}]) expect(() => createStoppingBridge(vi.fn(), subscribe).onView(listener as never)()).not.toThrow();
+    expect(subscribe).toHaveBeenCalledTimes(1);
   });
 });
 

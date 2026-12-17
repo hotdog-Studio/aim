@@ -172,6 +172,7 @@ export function harness(options: Options = {}) {
       return question.promise;
     }),
     settingsChanged: vi.fn<ShellWindow['settingsChanged']>(),
+    showStopping: vi.fn<ShellWindow['showStopping']>(),
     distrust: vi.fn(() => events.push('distrust')),
     canRearm: vi.fn(() => options.rearmRefused !== true),
     rearm: vi.fn(() => {

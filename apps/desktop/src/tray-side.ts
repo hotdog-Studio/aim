@@ -39,6 +39,8 @@ export interface TraySideDeps {
   failedHeading: () => string;
   /** The web is no longer trusted: a stop nobody asked for has begun (design 6.7). */
   distrusted: () => boolean;
+  /** What the status line says while a file is being finished (D154), none when none is. */
+  finishingText: () => string | undefined;
   store: SettingsStore;
   /** Makes the tray from what its menu shows and does; throws when the system gives none. Absent: there is no tray. */
   createTray: ShellDeps['createTray'];
@@ -86,10 +88,10 @@ export function createTraySide(deps: TraySideDeps): TraySide {
     switch (deps.state()) {
       case 'running':
         // A stop nobody asked for has begun (design 6.7): the page is already the stopping page.
-        if (deps.distrusted()) return TRAY_STATUS_STOPPING;
+        if (deps.distrusted()) return deps.finishingText() ?? TRAY_STATUS_STOPPING;
         return activity === '' ? TRAY_STATUS_IDLE : activity;
       case 'stopping':
-        return TRAY_STATUS_STOPPING;
+        return deps.finishingText() ?? TRAY_STATUS_STOPPING;
       case 'failed':
         return deps.failedHeading();
       default:
