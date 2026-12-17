@@ -151,11 +151,12 @@ export const LIMITS = {
   /** The tree after a quit. */
   goneMs: 20_000,
   /**
-   * The end of the old AIM that the launch made at once met while it stopped: it ends when the 4 GiB file it is copying has landed and been hashed, with no time limit of its own (D154); the copy has already run for the time it took to see its `.part`,
-   * start `AIM.exe --quit`, see the stop begin and make the launch. What the step allowed for the old AIM before the launch was acknowledged was the shell's whole relaunch wait and then the tree's `goneMs`, and that is the figure kept: the copy on a slow
-   * two-core agent must fit in it.
+   * The end of the old AIM that the launch made at once met while it stopped: it ends when the 4 GiB file it is copying has landed and been hashed. The product has no time limit for that (D154) and the copy has never been measured on
+   * the Windows agent (build 37's stop was cut at 33 s with the copy unfinished, so it is only known to take longer than that; an estimate from the development PC gives about a minute on a two-core VM with a scanner running).
+   * A limit that a healthy copy can meet costs a platform build when it is wrong, and a large one costs nothing on a green run (the wait returns at the exit), so it is 10 minutes. The step's closing line prints how long the old AIM
+   * took from the acknowledged launch to its end: the next limit should come from that measurement.
    */
-  oldAimEndsMs: RELAUNCH_WAIT_MS + 20_000,
+  oldAimEndsMs: 10 * 60_000,
   /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import's file in flight lands first, with no time limit, D154) and the shell's children end with it. */
   killGoneMs: 60_000,
   /**
@@ -910,7 +911,9 @@ export async function runApp(deps) {
     check(exitedZero(second), `${step}: expected the launch made while AIM stops to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}${said}`);
     demand(`${step}: the launch`, acked);
     // Nothing reads the old app's web from here until the app started after it has loaded: the stop ends that web within milliseconds (the job list is read at the end, from that app's, which serves the same folder).
+    const ackedAt = d.now();
     const result = await endedWithin(proc, LIMITS.oldAimEndsMs);
+    const oldAimMs = d.now() - ackedAt;
     open.delete(proc);
     check(result?.code === 0, `${step}: expected the AIM that was quit to exit 0 within ${seconds(LIMITS.oldAimEndsMs)} of the acknowledged launch (the copy of the big file lands first, however long it takes), observed ${resultOf(result)}`);
     const left = await goneWithin(tree, LIMITS.goneMs);
@@ -930,7 +933,7 @@ export async function runApp(deps) {
     if (ended === undefined) check(false, `${step}: expected a job of the big card besides the ${known.size} that ended, observed ${json(jobLines(jobs))}`);
     demand(`${step}: the job the stop interrupted`, interruptedJobProblems(ended, ended.id, jobLines(jobs), 'big'));
     await saysWindows(relaunch, next.proc, step);
-    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${ended.id} of the big card was copying a file of ${BIG_FILE_BYTES / 2 ** 20} MiB; the supervisor's log showed the stop began, and the launch made at once, ${launchedAt - stopSeenAt} ms later, was refused the single-instance lock and acknowledged by the stopping AIM ${stopLaunchHow(second)}, and ended with exit 0 after ${second.ms} ms; the old AIM ended with exit 0, and the app started after it loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message}); ${await stopTookWords(run, logFrom)}`);
+    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${ended.id} of the big card was copying a file of ${BIG_FILE_BYTES / 2 ** 20} MiB; the supervisor's log showed the stop began, and the launch made at once, ${launchedAt - stopSeenAt} ms later, was refused the single-instance lock and acknowledged by the stopping AIM ${stopLaunchHow(second)}, and ended with exit 0 after ${second.ms} ms; the old AIM ended with exit 0 ${oldAimMs} ms after the acknowledged launch, and the app started after it loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message}); ${await stopTookWords(run, logFrom)}`);
     return { run: relaunch, proc: next.proc };
   }
 
