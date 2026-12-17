@@ -731,6 +731,141 @@ describe('startServer: the bound of the wait for a stop', () => {
 
 const line = (object: unknown): string => `@aim ${JSON.stringify(object)}\n`;
 
+describe('startServer: the bound counts from the last sign of life (D154)', () => {
+  const finishing = line({ type: 'finishing', file: 'BIG_0001.MOV', bytesDone: 10, bytesTotal: 100, files: 1 });
+
+  it('a finishing line restarts the bound: a supervisor that keeps saying it finishes a file is not ended, however long it takes', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    await flush();
+    void handle.stop();
+    for (let n = 0; n < 5; n++) {
+      w.clock.advance(STOP_WAIT_MS - 1);
+      await flush();
+      w.child.stdout.emit('data', finishing);
+    }
+    expect(w.child.killed).toEqual([]);
+    expect(w.clock.pending).toBe(1);
+  });
+
+  it('a supervisor that goes silent after a finishing line is still ended, a whole bound after the last one', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    await flush();
+    void handle.stop();
+    w.clock.advance(STOP_WAIT_MS - 1000);
+    w.child.stdout.emit('data', finishing);
+    w.clock.advance(STOP_WAIT_MS - 1);
+    await flush();
+    expect(w.child.killed).toEqual([]);
+    w.clock.advance(1);
+    await flush();
+    expect(w.child.killed).toEqual(['SIGKILL']);
+  });
+
+  it('is still ended once, whatever finishing lines come after the end by its handle', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    await flush();
+    void handle.stop();
+    w.clock.advance(STOP_WAIT_MS);
+    await flush();
+    w.child.stdout.emit('data', finishing);
+    w.clock.advance(STOP_WAIT_MS * 3);
+    await flush();
+    expect(w.child.killed).toEqual(['SIGKILL']);
+  });
+
+  it('a finishing line before any stop was asked arms nothing, and is passed on like every status', async () => {
+    const statuses: StatusLine[] = [];
+    const w = world({ onStatus: (status) => statuses.push(status) });
+    startServer(w.deps);
+    await flush();
+    w.child.stdout.emit('data', finishing);
+    expect(w.clock.pending).toBe(0);
+    expect(statuses).toEqual([{ type: 'finishing', file: 'BIG_0001.MOV', bytesDone: 10, bytesTotal: 100, files: 1 }]);
+    w.clock.advance(STOP_WAIT_MS * 2);
+    await flush();
+    expect(w.child.killed).toEqual([]);
+  });
+
+  it('a finishing line after the exit leaves no timer behind', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    await flush();
+    void handle.stop();
+    w.child.exit(0);
+    await flush();
+    w.child.stdout.emit('data', finishing);
+    expect(w.clock.pending).toBe(0);
+  });
+});
+
+describe('startServer: Quit now (D155)', () => {
+  const finishing = line({ type: 'finishing', file: 'BIG_0001.MOV', bytesDone: 10, bytesTotal: 100, files: 1 });
+
+  it('writes the line stop now after the stop, once however often it is asked, and the stop line is not written again', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    await flush();
+    void handle.stop();
+    handle.quitNow();
+    handle.quitNow();
+    void handle.stop();
+    expect(w.child.written).toEqual(['stop\n', 'stop now\n']);
+  });
+
+  it('is a stop when none was asked: the stop line first, then the Quit now line', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    await flush();
+    handle.quitNow();
+    expect(w.child.written).toEqual(['stop\n', 'stop now\n']);
+    w.child.exit(0);
+    expect(await handle.stop()).toBe(0);
+  });
+
+  it('restarts the bound from now, and from then the supervisor\'s reports are no sign of life (as the supervisor itself counts)', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    await flush();
+    void handle.stop();
+    w.clock.advance(STOP_WAIT_MS - 1000);
+    handle.quitNow();
+    w.clock.advance(STOP_WAIT_MS - 1000);
+    w.child.stdout.emit('data', finishing);
+    await flush();
+    expect(w.child.killed).toEqual([]);
+    w.clock.advance(1000);
+    await flush();
+    expect(w.child.killed).toEqual(['SIGKILL']);
+  });
+
+  it('writes nothing once the supervisor has ended, and never throws on a closed input', async () => {
+    const ended = world();
+    const handle = startServer(ended.deps);
+    await flush();
+    ended.child.exit(0);
+    await flush();
+    handle.quitNow();
+    expect(ended.child.written).toEqual([]);
+    const closed = world();
+    const second = startServer(closed.deps);
+    await flush();
+    closed.child.stdinError = new Error('EPIPE');
+    expect(() => second.quitNow()).not.toThrow();
+  });
+
+  it('writes nothing for a supervisor that never started', () => {
+    const never = world({
+      spawn: () => {
+        throw new Error('spawn ENOENT');
+      },
+    });
+    expect(() => startServer(never.deps).quitNow()).not.toThrow();
+  });
+});
+
 describe('startServer: what the supervisor says (design 6.7)', () => {
   function listening() {
     const statuses: StatusLine[] = [];

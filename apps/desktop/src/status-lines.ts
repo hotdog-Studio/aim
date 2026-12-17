@@ -16,6 +16,9 @@ export const MAX_MEMBERS = 16;
 /** The most characters of an interface's name that are kept. */
 export const MAX_NAME_CHARS = 64;
 
+/** The most characters of a file's name that are kept (a name is text from a card: bounded like an interface's). */
+export const MAX_FILE_CHARS = 80;
+
 /** What an interface is called when its name is empty once cleaned. */
 export const UNNAMED_INTERFACE = 'unnamed network';
 
@@ -35,6 +38,8 @@ export interface FailedMember extends DoorMember {
 export type StatusLine =
   | { type: 'web'; state: 'ended' }
   | { type: 'stopping' }
+  /** The supervisor is waiting for the file in flight (D154): `file` is its base name as text (empty when nothing is left of it once cleaned), `bytesTotal` is null when its size is not known, `files` is how many are in flight. */
+  | { type: 'finishing'; file: string; bytesDone: number; bytesTotal: number | null; files: number }
   | { type: 'door'; state: 'on'; port: number; held: DoorMember[]; failed: FailedMember[] }
   | { type: 'door'; state: 'off' }
   | { type: 'door'; state: 'refused'; reason: string }
@@ -57,6 +62,12 @@ export function interfaceText(name: string): string {
   const cleaned = [...name.slice(0, 4 * MAX_NAME_CHARS).replaceAll(NOT_TEXT, ' ').replaceAll(/\s+/g, ' ').trim()];
   const bounded = cleaned.slice(0, MAX_NAME_CHARS).join('').trim();
   return bounded === '' ? UNNAMED_INTERFACE : bounded;
+}
+
+/** A file's name as text, from a card: cleaned like an interface's name, and cut to `MAX_FILE_CHARS` characters with an ellipsis. Empty when nothing is left of it. */
+export function fileText(name: string): string {
+  const cleaned = [...name.slice(0, 4 * MAX_FILE_CHARS).replaceAll(NOT_TEXT, ' ').replaceAll(/\s+/g, ' ').trim()];
+  return cleaned.length > MAX_FILE_CHARS ? `${cleaned.slice(0, MAX_FILE_CHARS - 1).join('').trimEnd()}…` : cleaned.join('');
 }
 
 /** Whether `address` is an IP address of `family`, written plainly: a zone (`fe80::1%eth0`) is not one the shell shows or opens. */
@@ -92,6 +103,17 @@ function membersOf(list: unknown[], failed: boolean): DoorMember[] | FailedMembe
     kept.push(failed ? { ...member, code: (code as string).slice(0, 32) } : member);
   }
   return kept as DoorMember[] | FailedMember[];
+}
+
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** The supervisor's report that a file is being finished: the counts must be whole numbers (`bytesTotal` a count or null) and a file in flight at least one. */
+function finishingLine(value: Record<string, unknown>): ParsedLine {
+  const { file, bytesDone, bytesTotal, files } = value;
+  if (typeof file !== 'string' || !isCount(bytesDone) || !(bytesTotal === null || isCount(bytesTotal)) || !isCount(files) || files < 1) {
+    return { kind: 'malformed', why: 'the finishing line has members of the wrong types' };
+  }
+  return { kind: 'status', status: { type: 'finishing', file: fileText(file), bytesDone, bytesTotal, files } };
 }
 
 /** The longest refusal reason that is kept: it is only ever compared, never shown. */
@@ -138,6 +160,8 @@ export function parseStatusLine(line: string, webPort: number): ParsedLine {
       return value.state === 'ended' ? { kind: 'status', status: { type: 'web', state: 'ended' } } : { kind: 'other' };
     case 'stopping':
       return { kind: 'status', status: { type: 'stopping' } };
+    case 'finishing':
+      return finishingLine(value);
     case 'door':
       return doorLine(value, webPort);
     default:

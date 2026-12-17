@@ -16,14 +16,15 @@ export const READY_TIMEOUT_MS = 180_000;
 
 /**
  * The supervisor's own bound on a stop under the parent link: its kill delay (38 s, `AIM_START_KILL_AFTER_MS`, which the shell never changes: `serverEnv` drops the variable) plus
- * `STOP_BOUND_MARGIN_MS` (5 s) of scripts/start.mjs, counted from the first stop. A supervisor that has not ended within it is blocked; `server.test.ts` pins the number to the script.
+ * `STOP_BOUND_MARGIN_MS` (5 s) of scripts/start.mjs, counted from the supervisor's last sign of life: the stop, or its last `finishing` line (D154). A supervisor that has not ended
+ * within it is blocked, and one that is finishing a file is not: it says so about once a second. `server.test.ts` pins the number to the script.
  */
 export const SUPERVISOR_STOP_BOUND_MS = 43_000;
 
 /** What the shell allows its supervisor beyond its own bound before it ends it by its handle: the bound runs on the supervisor's own event loop, and this is the time to end after it. */
 export const STOP_WAIT_MARGIN_MS = 7000;
 
-/** How long `stop()` waits for the supervisor's exit: its own bound and the margin (50 s), below the 90 s that `AIM.exe --quit` waits (quit-request.ts). */
+/** How long `stop()` waits for the supervisor's exit after its last sign of life: its own bound and the margin (50 s), below the 90 s that `AIM.exe --quit` waits for an AIM that is not finishing a file (quit-request.ts). */
 export const STOP_WAIT_MS = SUPERVISOR_STOP_BOUND_MS + STOP_WAIT_MARGIN_MS;
 
 /** The pause between two asks of the health route. */
@@ -238,11 +239,16 @@ export interface ServerHandle {
   ready: Promise<void>;
   /**
    * Asks the supervisor to stop in order, with the line `stop` on its standard input, and resolves with its exit code when it has ended.
-   * It waits as long as the supervisor takes (a running import gets its 30 seconds): the supervisor ends everything it started in order, by force only after its own kill delay,
-   * and ends ITSELF at its own bound. If it has not exited after `STOP_WAIT_MS` (that bound and a margin: it is blocked), the shell ends it through its handle, once, and says so;
-   * the helper's job then ends what is left. A second call, or a call after the end, writes nothing more and gives the same answer.
+   * It waits as long as the supervisor takes (a running import finishes its file, however long that takes: D154): the supervisor ends everything it started in order, by force only after
+   * its own kill delay, and ends ITSELF at its own bound, both counted from its last sign of life. If it has not exited after `STOP_WAIT_MS` without one (that bound and a margin: it is
+   * blocked), the shell ends it through its handle, once, and says so; the helper's job then ends what is left. A second call, or a call after the end, writes nothing more and gives the same answer.
    */
   stop: () => Promise<number>;
+  /**
+   * Quit now (D155): the line `stop now` on the supervisor's input, which ends the wait for the file in flight at once. A stop first if none was asked (the line `stop`, then this one), and
+   * the bound counts from now; the supervisor's later reports are no sign of life. Asked once, however often it is called; nothing is written once the supervisor has ended.
+   */
+  quitNow: () => void;
   /** Resolves, never rejects, when the supervisor has ended: its exit code, or -1 when it had none (a signal, or it never started). */
   exited: Promise<number>;
   /**
@@ -279,6 +285,12 @@ export function startServer(deps: ServerDeps): ServerHandle {
   let exitCode: number | undefined;
   let spawnError: Error | undefined;
   let stopRequested = false;
+  /** Quit now was asked: the supervisor's reports are no sign of life from then on (the bound counts from that moment). */
+  let quitAsked = false;
+  /** The supervisor was ended by its handle: once. */
+  let endedByHandle = false;
+  /** The timer of the bound that is armed now, if any: a sign of life replaces it. */
+  let bound: AbortController | undefined;
 
   const finish = (code: number): void => {
     if (exitCode !== undefined) return;
@@ -305,7 +317,10 @@ export function startServer(deps: ServerDeps): ServerHandle {
     // The supervisor's status lines are read from its first byte to its end: the reading is what keeps its pipe from filling.
     const reader = createStatusReader({
       webPort: deps.webPort,
-      onStatus: (status) => deps.onStatus?.(status),
+      onStatus: (status) => {
+        if (status.type === 'finishing') signOfLife();
+        deps.onStatus?.(status);
+      },
       log: (message) => deps.log?.(new Error(message)),
     });
     child.stdout.on('data', reader.push);
@@ -379,18 +394,27 @@ export function startServer(deps: ServerDeps): ServerHandle {
   ready.catch(ignore);
 
   /**
-   * The bound on the wait for a stop: after `STOP_WAIT_MS` a supervisor that is still there is ended through its handle (the `ChildProcess` the shell started: a pid could belong to
-   * another process by then). It is disarmed by the exit, and armed once (by the first stop).
+   * The bound on the wait for a stop: after `STOP_WAIT_MS` without a sign of life a supervisor that is still there is ended through its handle (the `ChildProcess` the shell started: a
+   * pid could belong to another process by then). It is armed by the first stop and again by each sign of life, disarmed by the exit, and ends the supervisor once.
    */
   function armStopBound(): void {
+    bound?.abort();
+    if (exitCode !== undefined || endedByHandle) return;
     const disarm = new AbortController();
+    bound = disarm;
     void exit.promise.then(() => disarm.abort());
     deps.clock.sleep(STOP_WAIT_MS, disarm.signal).then(endByHandle, ignore);
   }
 
+  /** The supervisor said it is finishing the file in flight (D154): while a stop is on, the bound counts from now, unless Quit now was asked (the bound counts from that). */
+  function signOfLife(): void {
+    if (stopRequested && !quitAsked) armStopBound();
+  }
+
   function endByHandle(): void {
-    if (exitCode !== undefined) return;
-    const text = `aim: the supervisor had not exited ${STOP_WAIT_MS} ms after the stop was asked (its own bound is ${SUPERVISOR_STOP_BOUND_MS} ms): ending it by its handle`;
+    if (exitCode !== undefined || endedByHandle) return;
+    endedByHandle = true;
+    const text = `aim: the supervisor had not exited ${STOP_WAIT_MS} ms after its last sign of life (its own bound is ${SUPERVISOR_STOP_BOUND_MS} ms): ending it by its handle`;
     if (deps.note === undefined) deps.log?.(new Error(text));
     else deps.note(text);
     try {
@@ -418,6 +442,19 @@ export function startServer(deps: ServerDeps): ServerHandle {
     return stopping;
   };
 
+  const quitNow = (): void => {
+    if (exitCode !== undefined || quitAsked) return;
+    // A stop first if none was asked (the line `stop`), then Quit now: the supervisor takes the second line as a stop too, but the order is the shell's own.
+    void stop();
+    quitAsked = true;
+    try {
+      child?.stdin.write('stop now\n');
+    } catch {
+      // The supervisor's input is already closed: it is going, or gone, and its exit answers.
+    }
+    armStopBound();
+  };
+
   /** The only two lines the shell writes for the door; a command that is neither is not written. */
   const LAN_LINES: Readonly<Record<'on' | 'off', string>> = { on: 'lan on\n', off: 'lan off\n' };
   const lan = (command: 'on' | 'off'): void => {
@@ -429,5 +466,5 @@ export function startServer(deps: ServerDeps): ServerHandle {
     }
   };
 
-  return { ready, stop, exited: exit.promise, lan };
+  return { ready, stop, quitNow, exited: exit.promise, lan };
 }

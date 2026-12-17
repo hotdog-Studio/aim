@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { MAX_LINE_BYTES, MAX_MEMBERS, MAX_NAME_CHARS, STATUS_PREFIX, UNNAMED_INTERFACE, createLineReader, createStatusReader, interfaceText, isAddressOf, isDoorAddress, parseStatusLine } from './status-lines.ts';
+import { MAX_FILE_CHARS, MAX_LINE_BYTES, MAX_MEMBERS, MAX_NAME_CHARS, STATUS_PREFIX, UNNAMED_INTERFACE, createLineReader, createStatusReader, fileText, interfaceText, isAddressOf, isDoorAddress, parseStatusLine } from './status-lines.ts';
 import type { StatusLine } from './status-lines.ts';
 
 const PORT = 8000;
@@ -353,5 +353,47 @@ describe('isDoorAddress: the ranges the door listens in (design 6.7)', () => {
     if (parsed.kind !== 'status' || parsed.status.type !== 'door' || parsed.status.state !== 'on') throw new Error('not a report');
     expect(parsed.status.held.map((member) => member.address)).toEqual(['10.0.0.2', '172.20.1.1', '192.168.1.1', '100.100.1.1', 'fd00::2']);
     expect(parsed.status.failed.map((member) => member.address)).toEqual(['10.0.0.2', '172.20.1.1', '192.168.1.1', '100.100.1.1', 'fd00::2']);
+  });
+});
+
+describe('parseStatusLine: the finishing line (D154, D155)', () => {
+  const finishing = { type: 'finishing', file: 'BIG_0001.MOV', bytesDone: 3_200_000_000, bytesTotal: 8_000_000_000, files: 1 };
+
+  it('reads what the supervisor writes while a file is being finished, and is the supervisor\'s own text', async () => {
+    expect(parseStatusLine(line(finishing), PORT)).toEqual({ kind: 'status', status: finishing });
+    expect(parseStatusLine(line({ ...finishing, bytesTotal: null }), PORT)).toEqual({ kind: 'status', status: { ...finishing, bytesTotal: null } });
+    const start = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/start.mjs');
+    const supervisor = (await import(/* @vite-ignore */ pathToFileURL(start).href)) as { statusLine: (object: unknown) => string };
+    expect(parseStatusLine(supervisor.statusLine(finishing).slice(0, -1), PORT)).toEqual({ kind: 'status', status: finishing });
+  });
+
+  it.each([
+    ['no file member', { ...finishing, file: undefined }],
+    ['a file that is not text', { ...finishing, file: 7 }],
+    ['bytes done that are not a whole number', { ...finishing, bytesDone: 1.5 }],
+    ['bytes done below zero', { ...finishing, bytesDone: -1 }],
+    ['bytes done as text', { ...finishing, bytesDone: '3' }],
+    ['a total that is neither a count nor null', { ...finishing, bytesTotal: 'big' }],
+    ['a total below zero', { ...finishing, bytesTotal: -5 }],
+    ['no total member', { ...finishing, bytesTotal: undefined }],
+    ['no files in flight', { ...finishing, files: 0 }],
+    ['a file count that is not a whole number', { ...finishing, files: 1.5 }],
+    ['a count beyond the safe integers', { ...finishing, bytesDone: 2 ** 60 }],
+  ])('drops, as malformed, a line with %s', (_name, object) => {
+    expect(parseStatusLine(line(object), PORT).kind).toBe('malformed');
+  });
+
+  it('keeps the file name as text: no control or invisible character, and not more than MAX_FILE_CHARS characters, cut by characters', () => {
+    const hostile = parseStatusLine(line({ ...finishing, file: 'A\u202Eb\u0000c\nd\te' }), PORT);
+    expect(hostile).toMatchObject({ kind: 'status', status: { file: 'A b c d e' } });
+    const long = parseStatusLine(line({ ...finishing, file: `${'x'.repeat(300)}.MOV` }), PORT);
+    expect(long.kind === 'status' && long.status.type === 'finishing' ? [...long.status.file].length : -1).toBe(MAX_FILE_CHARS);
+    expect(long.kind === 'status' && long.status.type === 'finishing' ? long.status.file.endsWith('…') : false).toBe(true);
+    expect(fileText('😀'.repeat(MAX_FILE_CHARS + 5))).toBe(`${'😀'.repeat(MAX_FILE_CHARS - 1)}…`);
+    expect(parseStatusLine(line({ ...finishing, file: '\u0000\u0001' }), PORT)).toMatchObject({ kind: 'status', status: { file: '' } });
+  });
+
+  it('does not read a member it does not know', () => {
+    expect(parseStatusLine(line({ ...finishing, extra: 'x' }), PORT)).toEqual({ kind: 'status', status: finishing });
   });
 });
