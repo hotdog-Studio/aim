@@ -69,11 +69,11 @@ a `usb-stick` with no camera folder (AIM leaves it alone: "not a camera"), `nodc
 ## The tour
 
 `node scripts/demo.mjs history` plugs cards in one after the other, waits for each job, prints what happened to it, and leaves: a plain success;
-the same card put in again (AIM starts a job for it and it imports nothing: every file is remembered); `holiday` and `brackets` with every
+the same card put in again (every file is remembered, so nothing is imported; **since `1.19.25` such a check leaves no job** ([operations.md](operations.md#a-check-that-finds-nothing)), and this step of the tour waits for a job that never comes: by the code, `waitJob` waits up to 180 seconds and the step then says it did not finish, and the tour goes on; not run, and the step has not been changed); `holiday` and `brackets` with every
 transform; each pro camera card; a photo with no EXIF date; duplicate names together with a **partial** job (the `Backup (needs a mount)`
 destination is switched on for one import: its folder is not a mount point); a stick AIM ignores; a big card **cancelled** and a card
 **pulled out**, each once it has copied its first files; a folder dropped into the inbox and one moved aside after import; a folder on the
-rclone remote; an **interrupted** job (the AIM container is restarted in the middle of an import: the stop gives a running job 30 seconds, so
+rclone remote; an **interrupted** job (the AIM container is restarted in the middle of an import: the stop waits for the file a running job is copying, so
 the step reads the job back and says what became of it); and a camera import. A step that cannot finish says so and the tour goes on;
 one that was too quick to interrupt says that. Browser upload is not scripted: use the Upload button on the Dashboard.
 

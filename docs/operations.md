@@ -660,6 +660,11 @@ The same exporter runs on Windows, with the program from [Tools on Windows](depl
   `card.removable` must be picked.
 - `job.problem` covers jobs that end `partial` or `failed`, and goes out with high priority. A job
   you cancel sends nothing.
+- `job.finished` goes out for a job that ends `success` and imported at least one file (since `1.19.25`, D161). A job that
+  succeeds with no file imported sends nothing: no entry on the Notifications page, no Windows pop-up, no unread dot and no
+  message to ntfy, Gotify, a webhook or Apprise. That holds for a job that is kept because a file was left unsent, and for one whose
+  files were all at the destination already. A check that finds nothing new leaves no job at all
+  ([A check that finds nothing](#a-check-that-finds-nothing)).
 - The default `title` and `body` describe a finished job. While an instance keeps them, the other
   events use their own:
 
@@ -744,11 +749,25 @@ fields of its type. **Send test** sends a fixed test message and shows the answe
   `job.problem` and `system.error`. The page needs no notifier: with none configured, each entry
   says `Shown here only`. A new entry also pops up as a toast in every open AIM tab; entries that
   were already unread when a tab opened raise none, but the bell counts them.
-- An entry is unread until you press `Mark read`, press `Mark all read` (which marks every unread
+- An entry is unread until you open the Notifications page while it is listed there (since `1.19.25`, below), press `Mark read`,
+  press `Mark all read` (which marks every unread
   entry up to the newest one shown, on any page; under an event filter it marks only that event's entries, and the other
   events' unread entries stay unread and the bell keeps counting them) or follow its link,
   or the link of its toast, with a click or a middle-click. Read entries stay, greyed.
   The state is shared by everyone who signs in.
+- **Opening the page reads what it lists** (since `1.19.25`, D158). While the page is in view, AIM marks each unread entry in its
+  list as read, once. A tab or window that is hidden marks nothing until it is seen, and an entry that arrives while the page is
+  in view is marked as it arrives (that mark does not extend a browser's session). The entries keep their unread look for that
+  visit and the **Unread** list does not empty under you; they lose their `Mark read` button. The bell's count, the tab's dot and,
+  in the app, the tray's dot clear at once. The next visit shows them read: gone from Unread, grey under All. Entries on other
+  pages, or hidden by the event filter, are not in the list, so they stay unread and counted. **Mark all read** is offered while
+  the list holds an unread entry that was not marked on opening, or, on page 1 with no event filter, while the bell still counts.
+  A mark that is refused shows no error: the entry stays unread, with its button. A Windows pop-up for an entry that arrives while
+  the page is in view but not focused can still show a moment before the page reads it.
+- **A click on a desktop notification reads its entry** (the app: a Windows notification, or the zip's tray balloon). The click
+  opens the entry's page with `aim_read=<id>` in the address. The page, only inside the app's window, marks that one entry read
+  and takes the word out of the address. A link from another site marks nothing. A notification left over from an earlier run of
+  AIM cannot name its entry, so that entry may stay unread. [deploy.md](deploy.md#notifications-and-open-when-a-card-is-plugged-in) has the app's side.
 - `Unread` is the default list and `All` adds the read entries; the event select narrows either one.
 - Page 1 follows new entries live: one that fits the list appears at the top without a reload, and
   the page keeps its 50, so the oldest entry drops off the bottom as a new one arrives. The count
@@ -1069,6 +1088,12 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   longer derives (its transform was removed) are left out. Rows from before `0014` have it null; for those a Retry still goes
   by the `proxy:` prefix of the location, and only for a variant it derives itself. It runs at the first start of the worker and
   needs no backfill.
+- Migration `0017` (since `1.19.25`, schema version 18) rebuilds `jobs` with `AUTOINCREMENT` on `id`, so that the number of a job that
+  was removed is never given to a later job (SQLite gives a removed highest number to the next row otherwise, and a link, a log line
+  or a notification that still names the old number would then show another job). It rebuilds the table the way `0013` did (foreign
+  keys off, copy, drop, rename, the index `ix_jobs_started` made again, `job_files`' reference kept) at the first start of the worker.
+  It needs no backfill and keeps every row; it ran on a copy of a database of 42 jobs and 3,712 job rows in 12 ms, with every table
+  the same afterwards and no foreign-key or integrity error (one run, by a script, on a copy).
 - The worker migrates the database at start.
 - Until it has, `/api/health` answers 503 with `"status": "migrating"`, so the image's Docker health
   check fails. Since `1.19.22` it answers 503 with `"status": "starting"` (and logs nothing) while the database's
@@ -1079,7 +1104,8 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 
 ### The Jobs page and a job's page
 
-**Jobs** (`/jobs`) lists every import, newest first, 50 to a page.
+**Jobs** (`/jobs`) lists every import, newest first, 50 to a page. A check that finds nothing to import is not an import: it leaves no
+job ([A check that finds nothing](#a-check-that-finds-nothing)).
 
 - The filters at the top are a plain form: **Status** (`queued`, `running`, `success`, `partial`, `failed`, `cancelled`), **Card**,
   **Exporter**, **From** and **To** (whole days in `TZ`) and **Filename** (jobs with a file whose path contains the text). **Apply**
@@ -1163,7 +1189,8 @@ id), a `rules` tag when the card has [rules](#a-cards-rules), what it is, its si
 | the error, in red | Its source could not open it (`Camera busy or locked`, an unsupported filesystem) |
 
 - A note under the name says more when there is more (`Unmounted`, `Settling…`, or the reason Windows would not eject a card). After a job the row says `N new files`: how many files that
-  job's scan found to import.
+  job's scan found to import. After a check that found nothing (no job, since `1.19.25`) it says `0 new files` and, as its note,
+  `Checked: nothing new to import`, or `Checked: no photos or videos found on it` when the scan listed no file at all.
 - While a job copies, the row's line reads `copying · 118/340 · 84 MB/s · ETA 51 s`: the first count is of files every destination has settled (copied, skipped or failed), not of files copied to the first destination, so with several destinations it moves when the slowest one finishes a file.
 - An ejected row keeps the keyboard focus (since `v1.18.4`): when you press Unmount and the answer is that card's ejection, its buttons go and the row itself (focusable by script only) takes the focus if it was lost, and a status line that is always on the page (an `<output>`, a polite live region), hidden visually, says "<name> was ejected: safe to remove" for a screen reader. An eject you did not ask for (Windows', or the automatic one) moves nothing; an Unmount that changes neither the state nor the message leaves the wait open, so a later unasked ejection with the focus on the page then takes the focus, which does no harm. The ejected row has an axe check in light and dark. No screen reader was run.
 - The buttons: **Import ▾** (see below), **Set rules first** (a link to Cards, on every card that waits, such as a new card held by **Ask on new card**), **Unmount** (a card that is mounted and
@@ -1188,6 +1215,25 @@ id), a `rules` tag when the card has [rules](#a-cards-rules), what it is, its si
   file, removed), and the files not reached are `cancelled` and recorded nowhere: the next insert, or Import ▾, copies them. The job
   ends `cancelled`, offers no Retry for them, makes no thumbnails and writes no ASC MHL generation, and sends no notification.
 - Cancel on an upload discards what had arrived; see [Browser uploads](#browser-uploads).
+
+### A check that finds nothing
+
+Since `1.19.25` (D161, D162). A check of a card, a camera or a drop folder that finds **nothing to import, retry or export** leaves no job. It adds nothing to the Jobs list or to the Dashboard's Recent jobs, and it makes no notification: no entry on the Notifications page, no Windows pop-up, no unread dot and no message to ntfy, Gotify, a webhook or Apprise. The card's row says what happened, in its note under the name, beside `0 new files`: `Checked: nothing new to import`, or `Checked: no photos or videos found on it` when the scan listed no file at all (a camera in the wrong USB mode, an empty card). It reads the same for a check you start with **Import ▾** and for an automatic one. A manual check has no job to link to; the row keeps the sentence.
+
+A job is **kept** in every other case, so that a failure is never hidden:
+
+- the scan failed, the card could not be mounted or read, or no destination was enabled;
+- the job was cancelled (by a person, a pulled card or a shutdown), or it is a Retry, or it is a browser upload;
+- any file was imported, failed, ended partial or is still pending, or a transform failed;
+- a file that no destination takes (`skipped`, reason `not_taken`) is listed for the first time: the row says why the file was left. A job keeps once for each such file, so the next plug of the same card finds it already listed and leaves no job;
+- the scan wrote a line that a later scan reads: files recognised by their content after a clock or time-zone change, or the note about support files left on the card;
+- it is a drop folder's check that moved or deleted files that were already imported ("After import"), or that listed an ignored file for the first time;
+- anything else points at the job: a notification, a delivery record, a row of the dedupe index or a sidecar record.
+
+When a job is removed, its rows, their export results and its log go with it, in one step. Nothing else is touched: the dedupe index, a drop folder's stored fingerprint and the card's last-seen time are written as for any check, so a card is not checked again for nothing. A line that the finish would have written to its log afterwards goes to the worker's own log with the job's number (`Job 7, which found nothing and was removed: …`). An older link to such a job opens "Job not found", which says why, and an open log page reads "This job is gone: a check that finds nothing new leaves no job." Jobs that were already empty stay. Job numbers are never given again, since migration `0017` ([Database](#database)).
+
+A job that is kept and imported no file (a card whose files no destination takes, a drop folder's moved files) sends no `job.finished`. The opt-in `card.removable` ("safe to remove") notification is about the card, not the job, and is still sent after a check that found nothing.
+
 
 ### Jobs and retries
 
@@ -1278,13 +1324,20 @@ and `NO_PROXY` names neither. Neither stops the start; see [Behind a proxy](depl
   so a root with many files on a NAS delays the start by that walk.
 - A root that is not mounted at that moment is not swept, and its partial copies stay. They are swept at the next start that
   finds the root mounted.
-- A job cut off by a forced shutdown (it outlived the 30-second grace, or the worker crashed) can leave a partial copy that no
+- A job cut off by a forced shutdown (Quit now, a worker that gave no sign of life for 38 seconds, Docker's kill after its grace, or a
+  worker that crashed) can leave a partial copy that no
   job row tells the next start about. That is what the `.dirty-shutdown` file is for: it is written when the shutdown fails the
   running jobs, and the next start sweeps whatever the jobs table says, then deletes it. A clean stop writes none, and neither
-  does a shutdown whose jobs ended inside the grace. A folder that must be a mount point (Require mountpoint) and is not one at
+  does an orderly stop that waited for the file in flight ([below](#what-an-orderly-stop-does-with-the-file-in-flight)). A folder that must be a mount point (Require mountpoint) and is not one at
   that moment, or that cannot be walked, is not swept; the worker then keeps the file (or writes it, when it found a job
   running) and says `N folders could not be swept for partial copies; the next start tries again`, so a share that is mounted
   later is swept at the next start. A folder that does not exist has nothing to sweep.
+- **A Windows shut-down or sign-out during a copy is not an orderly stop (a known limit, since `1.19.25`).** The desktop app asks for
+  the orderly stop when Windows announces the shut-down, but it was seen not to happen: on the owner's PC the copy was cut, the log
+  holds no stop, the job was left `running` and a `.part` file stayed in the destination; the file on the card was safe. The next
+  start does what it does after a crash: it marks the job `failed (interrupted)` and sweeps the `.part`, and the card imports again
+  with the files already done skipped. Why is a reading, not proven: Windows ends AIM's `node.exe` processes itself before the stop
+  reaches them. It is not fixed, at the owner's word. **Quit AIM before you shut down or sign out while an import runs.**
 - Partial copies are hidden files named `.<name>.<12 hex digits>.part`. They are safe to delete by
   hand while no job runs. A copy gets the source's modified time on its `.part`, after it is verified and before the rename, so the final name
   never carries another writer's time; a destination that refuses the change fails the copy every time, with the final name untouched.
@@ -1334,18 +1387,46 @@ its own lock, so several AIMs on different folders do not interfere.
 
 ### Shutdown
 
-`docker stop` gives running jobs 30 seconds; see [deploy.md](deploy.md#stopping). On Windows see [deploy.md](deploy.md#stop) and [How a stop reaches the worker](#how-a-stop-reaches-the-worker).
+An orderly stop (`docker stop`, SIGTERM, Ctrl+C, the desktop app's Quit AIM) waits for the file being copied to land, however long that takes, and from `1.19.25` has no time limit of its own: [What an orderly stop does with the file in flight](#what-an-orderly-stop-does-with-the-file-in-flight). See [deploy.md](deploy.md#stopping) for the image. On Windows see [deploy.md](deploy.md#stop) and [How a stop reaches the worker](#how-a-stop-reaches-the-worker).
 
 - Once shutdown starts, device polling stops for good. No card is mounted, checked or queued
   after that, and a settings reload does not restart polling.
 - Stopping the worker waits at most 10 s for card admissions in progress (a camera listing its files, a mount still pending); the
   database and rclone are closed after that, so a slow phone no longer turns a restart into a kill.
 
+### What an orderly stop does with the file in flight
+
+Since `1.19.25` (D154 to D157). An orderly stop is the desktop app's **Quit AIM**, `docker stop`, SIGTERM, Ctrl+C, `node start.mjs stop` and `POST /shutdown`. It **waits for the file being copied to land, however long that takes**, and then stops. Up to `1.19.24` the worker gave a running import 30 seconds, and a file that needed more (an 8 GiB clip on a hard disk took longer) was cut off and copied again at the next start. Nothing was lost by that rule, since the original stays where it was; the new rule saves the second copy.
+
+- **What happens.** AIM starts no new file. The file in flight lands: it is copied, checked, given its name and recorded as imported. The files that had not started are cancelled, and the job ends `failed` with the message `interrupted`, as before. Then notifications get up to 5 seconds, the database closes and the worker exits 0. A stop that waited for its file writes no `.dirty-shutdown` mark and leaves nothing to sweep.
+- **What finishes its file, and what ends at once.** Each destination does what suits its unit of work:
+
+  | Destination or step | At an orderly stop |
+  | --- | --- |
+  | Folder | The file in hand lands and is recorded. No next file starts. |
+  | Immich (HTTP) | Every upload in flight lands, is recorded and joins its album. Uploads that were waiting for a free slot never start (they are not reported, so the next import sends them). Hashing, the key check and the duplicate check in flight run to their own end. |
+  | rclone | The copies in flight finish (with the essential sidecars that follow a landed clip), each recorded. Waiting files never start. |
+  | Immich (CLI), restic | Ended at once: the chunk of 100 files, or the snapshot. What they had stored stays; the next run sends only what is missing. |
+  | Script, Webhook, Manifest, Media servers | Ended at once: each runs once for the whole job. A manifest that has not been written yet writes nothing. |
+  | A camera's or a browser upload's files still being fetched; transforms; hashing | Ended at once. Everything is fetched into the work folder before the first file is exported, so a fetch that finished during the stop would be thrown away. The originals stay on the camera or in the browser. |
+
+  A drop-in exporter that never checks `ctx.cancelled()` makes a stop wait for its whole export, because the importer no longer stops reading it at an orderly stop ([plugins.md](plugins.md)). Quit now still ends it.
+- **A person's cancel and a pulled card are not an orderly stop.** They work as before: an Immich upload in flight is aborted at once, rclone is told `job/stop`, a Folder copy in hand still lands and is recorded, and a file that had landed in Immich is recorded and joins its album.
+- **Quit now** ends the wait. It is `POST /shutdown` with the body `{ "now": true }`, the supervisor's line `stop now` and, in the app, the button in the Stopping window. The jobs end `failed` with `interrupted` at once, the `.dirty-shutdown` mark is written first (so the next start sweeps the half copy), notifications get 5 seconds and the worker exits 0. The copy in hand is cut with the process. Sent after an orderly stop has begun, it makes what is still in flight hard: Immich uploads are aborted and rclone is told `job/stop`. Sent as the first request, it is a stop that does not wait. No body, `{}` and `{ "now": false }` are the orderly stop; any other body is a 400 and stops nothing. A second signal is ignored, as before.
+- **A known limit of Quit now, in the Immich album step.** Only the end of the process cuts that step short, never a person's cancel or a pulled card. A file that had landed is already recorded as imported, so no later import joins it to its album: after **Quit now** in that short step, photos that landed stay out of their album for good (they are uploaded and in Immich).
+- **The ways out of a long wait are two:** Quit now, and Docker's own kill after `stop_grace_period` (`10m` in the compose files, [deploy.md](deploy.md#stopping)). A copy that hangs for ever on a dead network share keeps an orderly stop waiting, and so does an Immich server that never answers the album call: there is no stall detector, because D154 sets no time limit.
+- **The supervisor learns that the worker is alive from the worker's reports.** While an orderly stop waits, the worker sends one report a second over Node's own message channel to its parent, which no tool the worker starts can see: the file's name, the bytes moved, its size or `null`, and how many files are in flight. The supervisor counts its 38 second kill delay, and under a parent link its own 43 second bound, from the last report (the stop itself is the first sign). A report with no file in flight, as a scan, a hash or a mount sends, is no sign of life. So a worker that says nothing about a file for 38 seconds, a stuck one, is ended as before, and a worker that is finishing a file is not. Under the parent link the supervisor writes each report as a status line, at most twice a second: `{"type":"finishing","file":…,"bytesDone":…,"bytesTotal":…,"files":…}`, after `{"type":"stopping"}` (written first when the stop did not come from the parent).
+- **`node start.mjs stop`** asks the worker whether a job is running (`GET /state`, from 2 seconds on and then every 5). While one is, it goes on waiting, and it prints once "AIM is finishing the file it is copying, which can take a while. Ctrl+C stops waiting here; AIM goes on stopping." It gives up 45 seconds after it last saw a job running, or 45 seconds after its ask when it saw none, as it always did.
+- **The crash path is unchanged:** a worker that crashes gives its jobs 5 seconds, and its whole shutdown is cut off at 15 ([Crashes](#crashes)).
+- **A killed app now waits for the file too, by the code (not run).** The desktop app's end by Task Manager or a crash closes the pipe to the supervisor, which is the same orderly stop, so the supervisor now also waits for the file in flight, with no limit. The app started after the kill waits for the old run for only 60 seconds, and then shows "AIM is already running on this config folder…"; start it again when the old run has gone.
+- **A web server that ignores the stop is not ended while the worker keeps reporting.** One kill timer covers the worker and the web, and each report from the worker starts it again, so a web server that did not end on the stop signal stays until the worker ends (a review's reading of the code; not seen).
+
+
 ### How a stop reaches the worker
 
 `docker stop` is SIGTERM; so is `kill`. The worker also has `POST /shutdown` on `127.0.0.1:8001` (the bearer token from `worker.token`, like every
-route): it answers 202 `{ "stopping": true }` and then does exactly what SIGTERM does (stop taking work, give running imports up to 30 seconds,
-close, exit 0). The answer is on the wire before the listener closes. SIGTERM, SIGINT, the route and, on Windows, SIGBREAK and SIGHUP share one
+route): it answers 202 `{ "stopping": true }` and then does exactly what SIGTERM does (stop taking work, let the file in flight land, however long
+that takes, close, exit 0). The body `{ "now": true }` is Quit now ([above](#what-an-orderly-stop-does-with-the-file-in-flight)). The answer is on the wire before the listener closes. SIGTERM, SIGINT, the route and, on Windows, SIGBREAK and SIGHUP share one
 "already stopping" state: whichever comes first starts the shutdown and every later one is logged as `<source> received during shutdown; ignored`,
 so a second Ctrl+C or a second call changes nothing. The image does not use the route. The worker listens on the port in `AIM_WORKER_URL`
 (8001 by default, always on `127.0.0.1`), and `node start.mjs stop` reaches it through that same variable; a stop run with a different
@@ -1354,15 +1435,15 @@ so a second Ctrl+C or a second call changes nothing. The image does not use the 
 On Windows a signal sent to a process ends it outright, so the supervisor does not forward Ctrl+C: it posts `/shutdown`, signals nobody,
 and waits for the worker. **Since `v1.19.5` it asks again** every 200 ms for up to 10 seconds while the worker is not up yet (its token file is missing, or its port refuses: a start that was stopped early, or a token left by an earlier run), and, when none of the asks was taken, ends the worker through the handle it holds at once, where `v1.19.1` to `v1.19.4` waited out the whole 38 second kill delay (35 to 37 seconds measured on a start that had failed; 0.6 to 1.8 seconds now). A worker that is up is asked as before; an ask in flight at the 10 seconds finishes; any other failure keeps the old wait. A worker cut there is recovered by the next start like any hard end: it takes the lock over, marks the jobs it finds running as interrupted, sweeps the `.part` copies, and a job queued in the moments before the worker listens (the sources are polled just before it) is one of them. `AIM_START_ASK_WAIT_MS` is a test seam of this wait. The web server exits on the interrupt by itself (it shares the console) and is ended as soon as the worker is gone.
 The supervisor then exits with the worker's code; the web server's code never counts once a stop is under way. A worker that ends with 0 on
-its own is read as a stop, any other code as a crash. Under a parent that owns the supervisor (`AIM_PARENT_LINK=stdin`, set by the Windows desktop app; [deploy.md](deploy.md#the-desktop-switches)) the stop does not come from a console or a signal but as the line `stop` on the supervisor's standard input, or as the end of that input (the parent is gone, however it went): the supervisor logs `start: stop: the line "stop" on stdin` (or `start: stop: stdin closed: the parent is gone`), runs the same stop and logs each step as `start: stop: ...` and, at the end, `start: stopped, exit N`. (`v1.18.5` to `v1.18.6` had this for the Windows container image, whose `aim-helper.exe entry` wrote the line when Windows gave the container its shutdown event; the image and the entry are gone.) The only force is the 38 second kill delay and, under a parent link only, the supervisor's own bound: 5 seconds after the kill delay (43 seconds after the stop began) it logs `start: stop: the supervisor's own bound (43000 ms) ran out with N child(ren) still running: ending now, exit 1` and ends itself, so a stop that cannot finish never leaves a supervisor behind. What the kill delay ends it ends by the same rule as a tool (the processes a process list proves are below the child, one `taskkill /F /PID ...`, never `/T`, a child that has already exited left alone); a process below it whose creation time cannot be read is left running and named in the console (`start: left running, because the creation time ... could not be read ...: pid (name)`). [deploy.md](deploy.md#stop) has what the user
+its own is read as a stop, any other code as a crash. Under a parent that owns the supervisor (`AIM_PARENT_LINK=stdin`, set by the Windows desktop app; [deploy.md](deploy.md#the-desktop-switches)) the stop does not come from a console or a signal but as the line `stop` on the supervisor's standard input, or as the end of that input (the parent is gone, however it went): the supervisor logs `start: stop: the line "stop" on stdin` (or `start: stop: stdin closed: the parent is gone`), runs the same stop and logs each step as `start: stop: ...` and, at the end, `start: stopped, exit N`. (`v1.18.5` to `v1.18.6` had this for the Windows container image, whose `aim-helper.exe entry` wrote the line when Windows gave the container its shutdown event; the image and the entry are gone.) The only force is the 38 second kill delay and, under a parent link only, the supervisor's own bound: 5 seconds after the kill delay (43 seconds after the stop began, or after the worker's last report of a file in flight, [above](#what-an-orderly-stop-does-with-the-file-in-flight)) it logs `start: stop: the supervisor's own bound (43000 ms) ran out with N child(ren) still running: ending now, exit 1` and ends itself, so a stop that cannot finish never leaves a supervisor behind. What the kill delay ends it ends by the same rule as a tool (the processes a process list proves are below the child, one `taskkill /F /PID ...`, never `/T`, a child that has already exited left alone); a process below it whose creation time cannot be read is left running and named in the console (`start: left running, because the creation time ... could not be read ...: pid (name)`). [deploy.md](deploy.md#stop) has what the user
 types.
 
-- Ctrl+C or Ctrl+Break in the console, and `node start.mjs stop` from another console, are graceful and give a running import its 30 seconds.
+- Ctrl+C or Ctrl+Break in the console, and `node start.mjs stop` from another console, are graceful: a running import finishes the file it is copying first, however long that takes (`node start.mjs stop` says so once).
 - Closing the console window or logging off starts the same shutdown, but Windows ends the process within about five seconds, so it is a hard
   end: the helper's job ends the tools and the next start recovers as after a crash. The same holds for Task Manager, a Task Scheduler "End"
   and a PC shutdown.
 - A shell that ignores Ctrl+C (an inherited "Ctrl+C ignored" state) never delivers it: use Ctrl+Break or the stop command.
-- A supervisor killed outright (SIGKILL, an out-of-memory kill) leaves nothing, on Linux and in the image, since `v1.19.0`. Off Windows the supervisor gives the worker and the web server a pipe as their standard input and sets `AIM_PARENT_WATCH=1` for them (the supervisor sets it; you do not): when the supervisor ends, however it ends, the pipe ends, the worker stops as it does for SIGTERM (a running import gets its 30 seconds; the log line reads `stdin end (the supervisor is gone)`) and the web server, which the supervisor starts through `web-entry.mjs`, exits at once. Before `v1.19.0` a killed supervisor on native Linux left the worker (which kept the lock, so the next start said "AIM is already running") and the web server (which kept its port). On Windows the helper's job does the same work. A worker or a web server started by hand, without the variable, never takes a closed standard input as a stop.
+- A supervisor killed outright (SIGKILL, an out-of-memory kill) leaves nothing, on Linux and in the image, since `v1.19.0`. Off Windows the supervisor gives the worker and the web server a pipe as their standard input and sets `AIM_PARENT_WATCH=1` for them (the supervisor sets it; you do not): when the supervisor ends, however it ends, the pipe ends, the worker stops as it does for SIGTERM (a running import finishes its file; the log line reads `stdin end (the supervisor is gone)`) and the web server, which the supervisor starts through `web-entry.mjs`, exits at once. Before `v1.19.0` a killed supervisor on native Linux left the worker (which kept the lock, so the next start said "AIM is already running") and the web server (which kept its port). On Windows the helper's job does the same work. A worker or a web server started by hand, without the variable, never takes a closed standard input as a stop.
 - On Windows the tools end with AIM, however it is ended. On a native Linux or macOS run (macOS runs the same code and has not been tried on a Mac) a worker that is killed outright (its supervisor still alive, or both) can also leave the programs it had started: an ffmpeg that was encoding and rclone's service, which keeps its port (5572), so the next start finds that port held and, since `v1.19.5`, starts its own service on another free port (the orphan cannot be used: its password died with the worker). End them yourself. Docker is not affected. (A killed supervisor is not that case: its worker stops in order and ends its tools.) A normal stop (`node start.mjs stop`) leaves nothing on both systems, and that is what the native smoke checks, with an encode running. The limit was measured on Linux in the lane image.
 - The helper dying is also a hard end, by design ([architecture.md](architecture.md#the-windows-helper)).
 
@@ -1390,7 +1471,7 @@ Three variables of the supervisor (`start.mjs`) and three of the folders exist f
 
 - **`AIM_LOG_FILE=<path>`.** The supervisor's own lines and everything the worker and the web server print are appended to that file and not written to the console. The file is made readable by its owner only (mode 600 where the system has modes, when it is made), its folder is made, and at the supervisor's start a file over 5 MiB is rotated: it becomes `<name>.1`, an older `.1` becomes `.2` and then `.3`, and the oldest goes. A file that cannot be opened is one line on the console (`start: could not open the log file <path> (<reason>); logging to the console instead`), and a rotation that fails one line too (`start: could not rotate <path> (<reason>); appending to it`); neither stops AIM. A second supervisor on the same file rotates what the first one's children still write, and their lines then land in `.1`. The file is never trimmed while AIM runs.
 - **A closed console never ends the supervisor.** An error on the supervisor's own standard output or error (a pipe whose reader has gone, `EPIPE`) is swallowed and told once (`start: stdout failed (EPIPE); what is written to it is dropped from now on`, to the log file when there is one, else to the other stream), so a supervisor that lost its console is not ended by it and, on Windows, does not release the helper's job in the middle of a stop.
-- **`AIM_PARENT_LINK=stdin`.** An owner (the desktop app) stops the supervisor by writing the line `stop` to its standard input, or by closing that input. Since `v1.19.5` it also reads `lan on` and `lan off` (start and end the door that serves other devices, [deploy.md](deploy.md#other-devices)), writes `@aim ` status lines (one JSON object each) to its standard output and nothing else there, and a web server that ends on its own **ends AIM**: the first act is the line `@aim {"type":"web","state":"ended"}`, the door is ended at once, the worker is stopped in order (a running import gets its 30 seconds) and the supervisor exits with code `70`, because the owner must stop trusting the web's port at once (another program could take it) and a restart would leave that gap; a child's own exit code 70 is passed on as 1. Without the variable nothing reads standard input, and a container's closed one stops nothing. Under the link a stop that cannot end its children ends the supervisor itself 43 seconds after the stop began (the kill delay of 38 s and 5 more). How the stop runs is under [How a stop reaches the worker](#how-a-stop-reaches-the-worker).
+- **`AIM_PARENT_LINK=stdin`.** An owner (the desktop app) stops the supervisor by writing the line `stop` to its standard input, or by closing that input. The line `stop now` is Quit now ([above](#what-an-orderly-stop-does-with-the-file-in-flight)): it is also a stop if none came before, and it is heard each time it comes. Since `v1.19.5` it also reads `lan on` and `lan off` (start and end the door that serves other devices, [deploy.md](deploy.md#other-devices)), writes `@aim ` status lines (one JSON object each) to its standard output and nothing else there, and a web server that ends on its own **ends AIM**: the first act is the line `@aim {"type":"web","state":"ended"}`, the door is ended at once, the worker is stopped in order (a running import finishes its file) and the supervisor exits with code `70`, because the owner must stop trusting the web's port at once (another program could take it) and a restart would leave that gap; a child's own exit code 70 is passed on as 1. Without the variable nothing reads standard input, and a container's closed one stops nothing. Under the link a stop that cannot end its children ends the supervisor itself 43 seconds after the stop began (the kill delay of 38 s and 5 more). How the stop runs is under [How a stop reaches the worker](#how-a-stop-reaches-the-worker).
 - **`AIM_PARENT_WATCH=1`.** The supervisor sets it for the worker and the web server off Windows; you never do. See [How a stop reaches the worker](#how-a-stop-reaches-the-worker): a supervisor that dies, however it dies, takes its two children with it.
 - **`AIM_DESKTOP`, `AIM_IMPORT_ROOT`, `AIM_ALLOWED_ROOTS=*`.** `AIM_DESKTOP=1` selects the per-user default folders and, with `AIM_ALLOWED_ROOTS` unset, any folder, and it is for the Windows desktop app only (D144, `1.19.17`): on another system the worker refuses to start with exit 1 and `the AIM desktop app runs on Windows only; on Linux, run the server image (docker)`; `AIM_IMPORT_ROOT` names the default import folder; `*` allows any folder on the computer, except AIM's own config folder. The worker creates the import folder at its start when `AIM_ALLOWED_ROOTS` is unset or `*` (on Windows as before; the image's `/import` is a volume you mounted, and AIM never creates it), and logs `Created the import folder <path>` when it did. A start with no home folder to build the desktop defaults from stops with `Set AIM_CONFIG_DIR and AIM_ALLOWED_ROOTS: AIM has no default folders on this system` (the worker) or `Set AIM_CONFIG_DIR: AIM has no default folders on this system` (the supervisor). What the Settings picker offers, and what it never offers, with any folder allowed is in [deploy.md](deploy.md#the-desktop-switches).
 
@@ -1558,7 +1639,7 @@ settings of its own. AIM writes nothing to a card ([AIM never writes to a card](
 - **The poll.** Each poll asks Windows for the root of every drive letter, `A:` to `Z:`, all at once and each within 5 seconds. A letter with no volume,
   or an empty slot, fails the question and is no card. A volume answers with a number that is the low 32 bits of its serial (what `stat` gives for the drive root); only when a
   letter's number differs from the last poll's does AIM ask Windows for the details (drive type, bus, file system, label, size), so a quiet poll costs 26 file-system questions and no helper traffic.
-  A letter that does not answer in time (a network drive that is down) is not asked again until its first question has returned. For that poll a card
+  A letter that does not answer in time (a network drive that is down) is not asked again until its first question has returned. An empty optical drive is stat'ed like any letter before AIM knows its type; it is never a card, and a slow one can still make the line below. That is left as it is (since `1.19.25`): an empty drive's stat fails and the helper is not asked, so there is nothing to remember, and the helper has no cheaper question for the type. For that poll a card
   already identified there stays listed and nothing new is admitted: a drive that is slow is not a card that is gone. The log says once, in a line that begins `volumes: E:\ did
   not answer a stat in time`, and (since `v1.18.4`, D94) only when the NEXT poll finds that letter's question still open: a timer that fires gives a stat that has already answered one more turn of the event loop, so a loop held for a moment no longer makes the timer win against answers that had arrived. Builds 8 and 10 of the Windows container image (removed in `v1.19.0`) logged the line for every letter A to Z at start, which was noise (the stats were answered); the cause was not proven, and the one later container log of that image (build 11) held none of the lines.
 - **The device helper.** The details come from a second, job-less instance of `aim-helper.exe` ([architecture.md](architecture.md#the-device-helper)). It
@@ -3125,7 +3206,8 @@ camera or phone.**
   "<name> is on but needs aim-helper, which is missing from this AIM build." A helper older than this release (no camera commands) leaves the source unusable: it is reported once, "The Windows helper (aim-helper.exe) is older than this AIM and cannot read USB cameras; build AIM again to replace it". Tools can not tell: it looks for the file, not for what it can do.
 - **A phone must be unlocked** while AIM reads it; a locked phone shows as a busy card ("Camera busy or locked") and imports nothing until it is unlocked, when it becomes a normal card on a following poll. Two different waits apply. A device that Windows refused to OPEN is opened again by the idle poll at most every 10 seconds (a copy or a listing you start is never held back by that wait). A phone that opens but shows NO storage reads busy as well, because AIM cannot tell a locked phone from a camera with no card, and busy is what makes it look again after the 30, 60, 120 and 300 second back-off or a re-plug (a camera with no card therefore reads "Camera busy or locked" rather than empty: the owner is told of it as a judgement, R1177). A camera another program is using (Windows Photos' import, a maker's app, another importer) is busy the same way: close it and AIM reads the camera.
   A phone locked during a copy ends the copy "busy" if the helper's check of the whole device fails, and otherwise shows as a run of per-file errors.
-- **Nothing is written to the camera**, by design (by construction and by tests with a stand-in; owner checks 14.6 and 14.11 are the proof): not even a "last connected" mark. If you pull the cable during an import, the files already copied should stay, the file in flight and the rest fail with "The camera was disconnected", no `.part` is left in the job's work folder, the card goes at the next poll, and the next import copies only what is left.
+- **Nothing is written to the camera**, by design (by construction and by tests with a stand-in; owner checks 14.6 and 14.11 are the proof): not even a "last connected" mark. If you pull the cable during an import, the files already copied should stay, the file in flight and the rest fail with "The camera was disconnected" (job page: "Download failed: The camera was disconnected"; since `1.19.25`, before it Windows' own text reached the page), no `.part` is left in the job's work folder, the card goes at the next poll, and the next import copies only what is left.
+- **What a file that fails says (since `1.19.25`).** A file that fails while the camera is still connected gets plain words on the job's page, never Windows' text: "the camera stopped giving this file's data after N bytes", "the camera could not read this file", "the camera stopped answering for this file", "the camera is locked or in use by another program" or "AIM could not read this file from the camera", and, when the helper's own check shows the device is still there, "(the device itself is still connected and answering, so only this file failed)". A file the helper's check finds the camera gone under says "The camera was disconnected". Windows' own text ("A device attached to the system is not functioning. (Exception from HRESULT: 0x8007001F)") is in AIM's log, in a line `wpd: <path>: <words> (<Windows' text>)`, and nowhere else. This needs the new `aim-helper.exe` of `1.19.25`: the helper now says `detail` (Windows' text) and `gone` (the device is gone) on a failed file's event ([architecture.md](architecture.md#the-portable-device-commands)); an older helper still works and its text is shown as before, with only the files after the first gone one worded "The camera was disconnected". Not tried on a real pulled cable since the change: the words are proved on a fake helper and on the helper's own self-test.
 - **A cancel** ends the copy within a few seconds ("Cancelled"). If the camera does not answer the cancel, AIM waits 10 seconds and then asks the device helper to restart (never while the card reader may still be ejecting a card, never the helper that holds the job), so later copies are not left "busy"; the user gets one notification, "The Windows helper was restarted (a copy did not answer its cancel).", for that (a helper that dies on its own gives "The Windows helper stopped and was restarted."; a restart after a missing final reply, with every file done, is only logged).
   A camera that is listed stays listed while the helper restarts, and a new one waits for it.
 - **A copy is bounded by progress, not by size.** While bytes keep arriving (the `.part` file growing) a copy of any length goes on, so a clip of tens of gigabytes over USB 2 completes; if nothing arrives for 2 minutes the file fails with "The camera did not answer in time" and the camera's line is given back. A clip of 4 GiB or more is supported (sizes are 64-bit through the helper); one whose stream will not open lists with no size and is copied in a batch of its own, checked against the bytes written.
@@ -3883,9 +3965,9 @@ Only the built-in drop folder has this step. For a card of any other source a st
   answer within 10 s, the save goes through and the first poll reports it as above.
 - A remote that does not answer is cut off, not waited for: rcd start and the remote list at 30 s,
   a listing at 60 s, a copy or its status at 30 s. The error then reads
-  `rclone did not answer ... within ... s`. A listing that really needs longer (a very large remote
+  `rclone did not answer ... within ... s`. Since `1.19.25` these bounds, rcd's own call bound (120 s) and the 90 s below count the time the PC is awake, not the time it slept: a poll that was out when the PC went to sleep is not called hung at the wake (a sleep costs a deadline at most 5 seconds more). A listing that really needs longer (a very large remote
   on a slow link) never succeeds, so narrow `path`.
-- Behind those bounds AIM allows any source's poll 90 s in all. A source that takes longer fails its
+- Behind those bounds AIM allows any source's poll 90 s of awake time in all (since `1.19.25`; the time asleep does not count, so the false "Source ... failed to poll: the source did not answer within 90 s" at a wake from sleep, and the unread dot it lit, are gone). A source that takes longer fails its
   poll like one that throws (one `system.error`, its cards kept), and the other sources' cards no
   longer wait for it. While that poll is still out the source is not polled again, so a hung source
   costs the 90 s once, and the other sources are polled at their usual pace; it is polled again when

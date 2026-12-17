@@ -224,7 +224,8 @@ interface ExportContext {
   bytesTotal: number;
   wantSha1: boolean;
   cancelled(): boolean;
-  signal?: AbortSignal;  // aborts when the job is cancelled; AIM always sets it, a context you build yourself may omit it
+  signal?: AbortSignal;  // aborts when the job is cancelled or AIM stops in order; AIM always sets it, a context you build yourself may omit it
+  hardSignal?: AbortSignal; // aborts only on a hard end (a person's cancel, a pulled card, Quit now), not on an orderly stop; absent: every cancel is hard
   progress(bytes: number, currentFile?: string): void;
   log(level: 'info' | 'warn' | 'error', line: string): void;
   render(template: string, file: MediaFile): string;
@@ -338,7 +339,7 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   that took no file of the job. A throw is a warning in the job log
   (`Exporter "<name>" (<id>) could not finish the job: <error>`) and never fails the job or its
   files. `ctx.host` and `ctx.appVersion` are there for what it signs.
-- Check `ctx.cancelled()` between files, and stop yielding once it is true. A file you were given
+- Check `ctx.cancelled()` between files, and stop yielding once it is true. **An orderly stop (Quit AIM, a container stop) turns `cancelled()` on too, and since `1.19.25` it waits for the exporters to finish the files they have in hand: an exporter that never checks `ctx.cancelled()` makes the stop wait for its whole export** (a stop has no time limit of its own; the person's way out is Quit now, and the image's `stop_grace_period`). To let the file in flight land on an orderly stop, and still end at once on a person's cancel, watch `ctx.hardSignal` for what you have in flight and `ctx.cancelled()` for what you have yet to start; AIM's own Folder, Immich (HTTP) and rclone exporters do so. A file you were given
     but did not report then ends `cancelled`, and an abort error reported after the cancel is not
   counted as a failure. A result you yield after the cancel is dropped by the importer only when it carries `aborted: true`.
 - Report bytes with `ctx.progress(bytes, relpath)` as they move: each call adds `bytes` to the
@@ -458,8 +459,7 @@ an earlier one derived.
 - A `variant` outside that set fails the source file, `invalid variant "<variant>"`.
 - `ctx.workDir` exists only for camera imports, where it holds the downloaded files and their
   sidecars. A transform that needs temporary files creates it. It is removed when the job ends.
-- `ctx.signal` is an `AbortSignal` that aborts when the job is cancelled. Pass it to a child process
-  or a request so the work stops at once; `ctx.cancelled()` always answers too, and a context you
+- `ctx.signal` is an `AbortSignal` that aborts when the job is cancelled or AIM stops in order, and `ctx.hardSignal` aborts only when the job is cancelled hard (a person's cancel, a pulled card, Quit now; absent when the context is built without one, where every cancel is hard). Pass `signal` to a child process or a request that may end at once on any stop, and `hardSignal` to one that should be allowed to land on an orderly stop; `ctx.cancelled()` always answers too, and a context you
   build yourself in a test may have no `signal`. A transform that starts a tool should stop it on a
   cancel and may throw: a throw after the job was cancelled is not counted as a failure. Remove a
   half-written output yourself.

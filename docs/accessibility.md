@@ -233,7 +233,7 @@ What was checked and found fine:
   them) one: the rest are in "N more". A focused control there could not be scrolled clear of a
   stack of three (a nested scroll container ignores the root's scroll padding), so a persistent
   `error` toast competes with nothing else for the space; the room the page keeps under its last
-  control (WCAG 2.4.11) is sized to the toasts shown. The suite walks no page with a toast
+  control (WCAG 2.4.11) is sized to the toasts shown. The same rule has a second half at the top since `1.19.25` (D160): the top bar's nav row is sticky (`sticky top-0`), so a focused control or a link's target must not be left under it. The page keeps `scroll-padding-top` equal to the bar's measured height plus 8 px (`--top-bar-reserve`, measured with a `ResizeObserver`, 3.5 rem before it is measured), and anything inside the bar has a negative `scroll-margin` that must stay with that padding (the bar's own controls are not scrolled into the padding). The theme row above it scrolls away and is not part of the bar. **Checked in Chromium and in the app's Electron only**; Firefox, Safari, Windows' forced colours and 200 % text zoom with the bar were not run. The suite walks no page with a toast
   showing: a toast is raised only by an entry that arrives while the page is open, and the specs
   that finish a job do so before they visit. `Toasts.cy.tsx` covers the
   timing, the roles, the focus, the 320 px fit and the short viewport; `job-detail.cy.ts`'s running-job test may have a
