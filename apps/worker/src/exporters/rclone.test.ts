@@ -666,6 +666,8 @@ describe('export through a stand-in rcd', () => {
         ['LATER.JPG', 'failed'],
       ]);
       expect(results[1]).toMatchObject({ error: 'Cancelled', aborted: true });
+      // A file that never starts is never named either: nothing of it is being finished.
+      expect(ctx.progressCalls.map(([, file]) => file)).not.toContain('DCIM/LATER.JPG');
       expect(fake.stopJob).not.toHaveBeenCalled();
       expect(fake.copiedTo().map((r) => path.posix.basename(r))).toEqual(['BIG.MP4']);
       expect(fake.objects.size).toBe(1);

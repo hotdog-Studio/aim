@@ -449,7 +449,7 @@ describe('an orderly stop is soft, a cancel and Quit now are hard (D154)', () =>
    * A card of two files and an exporter that sends both at once, like Immich or rclone: each file ends when its own gate opens (`gates[i]()`) or, aborted, when the
    * job's hard signal fires. `ends` counts the files the hard signal cut off; `returned` is set when the importer stopped reading the exporter before it ended.
    */
-  async function sendingTwo(reports: FinishingReport[] = []) {
+  async function sendingTwo(reports: FinishingReport[] = [], mode: 'plain' | 'held' | 'drops' = 'plain') {
     const state = { started: 0, ends: 0, returned: false, gates: [] as Array<() => void> };
     const pair: ExporterType = {
       pluginKind: 'exporter',
@@ -466,7 +466,10 @@ describe('an orderly stop is soft, a cancel and Quit now are hard (D154)', () =>
             });
             const cut = new Promise<boolean>((resolve) => ctx.hardSignal!.addEventListener('abort', () => resolve(false), { once: true }));
             state.started += 1;
-            if (await Promise.race([landed, cut])) return { file, status: 'done' };
+            if (await Promise.race([landed, cut])) {
+              // 'drops': the first file's gate ends it as an aborted one, as an exporter does for a file it did not send once the stop came.
+              return mode === 'drops' && i === 0 ? { file, status: 'failed', error: 'Cancelled', aborted: true } : { file, status: 'done' };
+            }
             state.ends += 1;
             return { file, status: 'failed', error: 'Cancelled', aborted: true };
           });
@@ -476,6 +479,8 @@ describe('an orderly stop is soft, a cancel and Quit now are hard (D154)', () =>
             finished = true;
           } finally {
             state.returned = !finished;
+            // An exporter that is held after the cut, as Immich's album step is by a server that does not answer: nothing of it ever comes back.
+            if (mode === 'held') await new Promise<never>(() => {});
           }
         },
       }),
@@ -524,6 +529,24 @@ describe('an orderly stop is soft, a cancel and Quit now are hard (D154)', () =>
     expect(state.ends).toBe(0);
   }, 30_000);
 
+  it('a file the exporter reports aborted leaves the stop\'s board at once, so the stop is not kept waiting for a file that is gone', async () => {
+    const reports: FinishingReport[] = [];
+    const { worker, configDir, jobId, state } = await sendingTwo(reports, 'drops');
+    const stopping = worker.stop(NO_TIME_LIMIT);
+    await delay(200);
+    expect(reports[0]).toMatchObject({ files: 2 });
+
+    state.gates[0]!();
+    await delay(1300);
+    expect(reports.at(-1)).toMatchObject({ files: 1 });
+    state.gates[1]!();
+    await stopping;
+    workers = workers.filter((w) => w !== worker);
+
+    expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted', files_done: 1 });
+    expect(fileStatuses(configDir, jobId).filter((status) => status === 'imported')).toHaveLength(1);
+  }, 30_000);
+
   it("a person's cancel ends both in flight at once: neither is waited for, and the job is cancelled", async () => {
     const { worker, configDir, jobId, state } = await sendingTwo();
     await worker.queue.cancel(jobId);
@@ -545,6 +568,18 @@ describe('an orderly stop is soft, a cancel and Quit now are hard (D154)', () =>
     expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted' });
     await vi.waitFor(() => expect(worker.db.sqlite.open).toBe(false), { timeout: 20_000 });
     workers = workers.filter((w) => w !== worker);
+  }, 30_000);
+
+  it('Quit now is not held by an exporter that does not come back: the job is interrupted and the worker closes while it is still held after the cut', async () => {
+    const { worker, configDir, jobId, state } = await sendingTwo([], 'held');
+    const base = `http://127.0.0.1:${worker.port}`;
+    const auth = { Authorization: `Bearer ${worker.token}`, 'Content-Type': 'application/json' };
+    expect((await fetch(`${base}/shutdown`, { method: 'POST', headers: auth, body: JSON.stringify({ now: true }) })).status).toBe(202);
+
+    await vi.waitFor(() => expect(state.ends).toBe(2), { timeout: 15_000 });
+    await vi.waitFor(() => expect(worker.db.sqlite.open).toBe(false), { timeout: 20_000 });
+    workers = workers.filter((w) => w !== worker);
+    expect(readJob(configDir, jobId)).toMatchObject({ status: 'failed', message: 'interrupted' });
   }, 30_000);
 });
 

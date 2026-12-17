@@ -376,10 +376,10 @@ export class RcloneExport {
 
   /** Never throws: a layout or rc error becomes a `failed` result. */
   private async exportFile(file: MediaFile): Promise<FileResult> {
-    // No byte moved yet: the file is named from the start of its export to its recorded result (the look at the destination, the copy, the sidecars that follow
-    // it), so a stop that waits for it can say which one it is waiting for (D154). A file that never starts has its result reported all the same.
-    this.ctx.progress(0, file.relpath);
     if (this.isStopped()) return cancelled(file);
+    // No byte moved yet: once the export begins the file is named until its recorded result (the look at the destination, the copy, the sidecars that follow
+    // it), so a stop that waits for it can say which one it is waiting for (D154). A file that never starts is not named.
+    this.ctx.progress(0, file.relpath);
     let remote: string;
     try {
       remote = destFor(this.cfg, file, this.ctx).dstRemote;
