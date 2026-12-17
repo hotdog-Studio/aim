@@ -7,7 +7,7 @@ import type { Source } from '@aim/core/plugins';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { declared } from '../test/helpers/entries.ts';
-import { NOTHING_NEW_MESSAGE } from './importer/empty.ts';
+import { NO_FILES_MESSAGE } from './importer/empty.ts';
 import { DirSession } from './sources/dir-session.ts';
 
 /**
@@ -67,7 +67,7 @@ describe('an empty PTP store through the worker (R673)', () => {
     expect(worker.db.select().from(jobs).where(eq(jobs.id, jobId)).get()).toBeUndefined();
     expect(worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all()).toEqual([]);
     const device = (await worker.state()).devices.find((d) => d.id === id);
-    expect(device).toMatchObject({ state: 'done', newFiles: 0, message: NOTHING_NEW_MESSAGE });
+    expect(device).toMatchObject({ state: 'done', newFiles: 0, message: NO_FILES_MESSAGE });
     expect(device?.message).not.toMatch(/No camera folders/);
   });
 });
