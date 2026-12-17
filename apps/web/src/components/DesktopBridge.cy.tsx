@@ -204,6 +204,34 @@ describe('<DesktopBridge> after a click on a notification (the address names the
     cy.get('@read.all').should('have.length', 1);
   });
 
+  it("replaces the address the way Next's router follows: no Next state in the call, so the router's own address is updated too", () => {
+    installBridge();
+    const urls: string[] = [];
+    let unpatched: History['replaceState'] | undefined;
+    cy.window().then((win) => {
+      // What the router has done to the page: its state on the entry, and its patch of replaceState (app-router.js of Next 16.4.5: a call whose
+      // data carries `__NA` goes straight to the browser, so the router never learns of the new address; any other call has the router's state copied
+      // into it and the router told the url, which keeps `useSearchParams` and the next `HistoryUpdater` write right).
+      win.history.replaceState({ __NA: true, __PRIVATE_NEXTJS_INTERNALS_TREE: { tree: 1 } }, '', `${win.location.pathname}?aim_read=7`);
+      const original = win.history.replaceState.bind(win.history);
+      unpatched = win.history.replaceState;
+      win.history.replaceState = function replaceState(data: unknown, unused: string, url?: string | URL | null) {
+        const given = data as { __NA?: boolean; _N?: boolean } | null;
+        if (given?.__NA || given?._N) return original(data, unused, url);
+        const copied = { ...given, __NA: true, __PRIVATE_NEXTJS_INTERNALS_TREE: (win.history.state as { __PRIVATE_NEXTJS_INTERNALS_TREE?: unknown })?.__PRIVATE_NEXTJS_INTERNALS_TREE };
+        if (url) urls.push(new URL(url, win.location.href).search);
+        return original(copied, unused, url);
+      };
+    });
+    cy.mount(<Page />);
+    cy.wait('@read');
+    cy.then(() => expect(urls).to.deep.equal(['']));
+    cy.window().then((win) => {
+      expect(win.history.state).to.deep.include({ __NA: true });
+      win.history.replaceState = unpatched!;
+    });
+  });
+
   it('marks nothing the second time: a page loaded from the cleaned address carries no word', () => {
     installBridge();
     openedAt('?aim_read=7');

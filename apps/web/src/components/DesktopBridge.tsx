@@ -27,8 +27,9 @@ export function DesktopBridge(): null {
     const { pathname, search, hash } = window.location;
     const cleaned = withoutClickedEntry({ pathname, search, hash });
     if (cleaned === undefined) return;
-    // The state is kept: it is the router's own.
-    window.history.replaceState(window.history.state, '', cleaned);
+    // No state is passed: Next's patched `replaceState` copies its own into the entry and tells the router the new address. A call that carries
+    // the router's state (`window.history.state` has `__NA`) goes straight to the browser, so the router keeps `?aim_read` and writes it back at the next refresh.
+    window.history.replaceState(null, '', cleaned);
     const id = clickedEntry(search);
     if (id !== undefined) {
       api('/api/notifications/read', { method: 'POST', json: { ids: [id] }, keepalive: true }).catch(() => undefined);
