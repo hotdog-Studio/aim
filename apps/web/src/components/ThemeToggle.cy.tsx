@@ -19,8 +19,8 @@ function Page(): ReactElement {
   );
 }
 
-/** The page's look: the swatch whose background it has, and the body's colour-scheme. */
-function lookOf($page: JQuery): { page: string | undefined; body: string } {
+/** The page's look: the swatch whose background it has, and the colour-scheme of <html> (the window's scrollbar follows it) and of <body>. */
+function lookOf($page: JQuery): { page: string | undefined; root: string; body: string } {
   const el = $page[0];
   const win = el?.ownerDocument.defaultView;
   if (el === undefined || win === null || win === undefined) throw new Error('The page is in no window');
@@ -28,7 +28,11 @@ function lookOf($page: JQuery): { page: string | undefined; body: string } {
   const bg = (e: Element | null) => (e === null ? '' : win.getComputedStyle(e).backgroundColor);
   const page = bg(el);
   const swatch = (['light', 'dark'] as const).find((s) => bg(doc.querySelector(`[data-swatch=${s}]`)) === page);
-  return { page: swatch, body: win.getComputedStyle(doc.body).colorScheme };
+  return {
+    page: swatch,
+    root: win.getComputedStyle(doc.documentElement).colorScheme,
+    body: win.getComputedStyle(doc.body).colorScheme,
+  };
 }
 
 /** Runs the script as the root layout does: an inline <script>, synchronously. */
@@ -93,19 +97,20 @@ describe('<ThemeToggle>', () => {
 });
 
 describe('the theme over the OS (globals.css)', () => {
+  // `root` is <html>'s: the viewport's scrollbar follows it, not <body>'s (the owner saw a light one on a dark page).
   const cases = [
-    { os: 'dark', pick: 'Light', look: 'light', body: 'light' },
-    { os: 'light', pick: 'Dark', look: 'dark', body: 'dark' },
-    { os: 'dark', pick: 'System', look: 'dark', body: 'light dark' },
-    { os: 'light', pick: 'System', look: 'light', body: 'light dark' },
+    { os: 'dark', pick: 'Light', look: 'light', root: 'light', body: 'light' },
+    { os: 'light', pick: 'Dark', look: 'dark', root: 'dark', body: 'dark' },
+    { os: 'dark', pick: 'System', look: 'dark', root: 'light dark', body: 'light dark' },
+    { os: 'light', pick: 'System', look: 'light', root: 'light dark', body: 'light dark' },
   ] as const;
-  for (const { os, pick, look, body } of cases) {
+  for (const { os, pick, look, root, body } of cases) {
     it(`paints the page ${look} when the OS is ${os} and ${pick} is picked`, () => {
       cy.emulateColorScheme(os);
       cy.mount(<Page />);
       cy.contains('button', pick).click();
       cy.get('[data-page]').should(($page) => {
-        expect(lookOf($page)).to.deep.equal({ page: look, body });
+        expect(lookOf($page)).to.deep.equal({ page: look, root, body });
       });
     });
   }

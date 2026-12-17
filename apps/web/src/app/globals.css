@@ -17,16 +17,16 @@
 }
 
 /* The browser's own parts (scrollbars, checkboxes, a select's list) in the page's scheme: the OS's
-   with no theme picked, else the picked one, on body as well since body names its own. */
-body {
+   with no theme picked, else the picked one. It is set on <html>, not <body>: the window's own
+   scrollbar belongs to the viewport, which follows <html>'s colour-scheme (a body-only rule left it
+   light on a dark page), and <body> and everything in it inherit it. */
+html {
   color-scheme: light dark;
 }
-html[data-theme=light],
-html[data-theme=light] body {
+html[data-theme=light] {
   color-scheme: light;
 }
-html[data-theme=dark],
-html[data-theme=dark] body {
+html[data-theme=dark] {
   color-scheme: dark;
 }
 
