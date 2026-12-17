@@ -44,6 +44,8 @@ export interface ImportDeps {
   notify?: (ev: NotifyEvent) => void;
   /** Bytes free where the work dir is, checked before a download. Default: the filesystem's (`statfs`). */
   freeBytes?: (dir: string) => Promise<number>;
+  /** The worker's own log: where a line goes that comes after a job was removed at its finish, which has no log of its own to hold it. */
+  log?: (line: string) => void;
 }
 
 /**

@@ -33,6 +33,8 @@ export interface JobQueueDeps {
    * without holding a slot, the others run past it, and `wake()` picks it again once whatever held it has passed.
    */
   held?: (job: QueuedJob) => boolean;
+  /** The worker's own log: where a line goes that belongs to a job that was removed (it has no log of its own to hold it). */
+  log?: (line: string) => void;
 }
 
 /** The reason a user cancel carries; any other reason (a pulled card, a shutdown) fails the job. */
@@ -429,7 +431,10 @@ export class JobQueue {
     try {
       await this.deps.onFinished(job, status);
     } catch (e) {
-      this.jobLog(job.id, 'error', `onFinished failed: ${messageOf(e)}`);
+      const line = `onFinished failed: ${messageOf(e)}`;
+      // A job removed at its finish has no log to hold the line: the worker's log does, so the trace is not lost and no row of `job_log` names a job that is gone.
+      if (job.removed === true) (this.deps.log ?? console.error)(`Job ${job.id}, which found nothing and was removed: ${line}`);
+      else this.jobLog(job.id, 'error', line);
     }
   }
 

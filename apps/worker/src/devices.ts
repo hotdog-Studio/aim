@@ -272,6 +272,7 @@ export class DeviceManager {
       settled: () => deps.onSettled?.(),
       emit: (device) => this.emitDevice(device),
       log: (jobId, level, line) => jobLogger(deps.db, deps.bus, jobId, () => new Date(this.now()))(level, line),
+      note: (level, line) => this.log(level, line),
       gate: this.gate,
       keepers: (rules) => deps.keepers?.(rules) ?? NO_KEEPERS,
       // Fail closed, like the keepers: without the check the step cannot tell a dropped destination from none, so it ends in "the files stay".
@@ -941,7 +942,7 @@ export class DeviceManager {
   }
 
   /** `retryOf`: the job a retry job retries, as the queue holds it (R350); absent for any other job. */
-  async jobFinished(volumeId: string, status: JobStatus, message?: string, opts: { retryOf?: number } = {}): Promise<void> {
+  async jobFinished(volumeId: string, status: JobStatus, message?: string, opts: { retryOf?: number; removed?: boolean } = {}): Promise<void> {
     const device = this.get(volumeId); // the runner reports 'Device removed' after the entry is gone
     if (!device) return;
     let state: DeviceState;
@@ -956,7 +957,7 @@ export class DeviceManager {
       return;
     }
     if (device.entry.flow === 'drop') {
-      await this.drops.finish(device, { state, status, message, retried: opts.retryOf, jobId: device.jobId });
+      await this.drops.finish(device, { state, status, message, retried: opts.retryOf, jobId: device.jobId, removed: opts.removed });
       return;
     }
     device.jobId = undefined;

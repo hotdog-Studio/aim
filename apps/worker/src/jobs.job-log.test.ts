@@ -133,6 +133,22 @@ describe('the job queue writes its job-scoped lines to job_log', () => {
     expect(t.rows(id).map((r) => [r.level, r.line])).toEqual([['error', 'onFinished failed: after import down']]);
   });
 
+  it('an onFinished that rejects for a job that was removed: no row for a job that is gone, the line goes to the worker log', async () => {
+    const lines: string[] = [];
+    const t = setup({
+      run: (job) => {
+        job.removed = true;
+        return Promise.resolve('success' as JobStatus);
+      },
+      onFinished: () => Promise.reject(new Error('after import down')),
+      log: (line) => lines.push(line),
+    });
+    const id = await t.queue.enqueue('v1', 'auto');
+    await t.queue.drain();
+    expect(t.rows(id)).toEqual([]);
+    expect(lines).toEqual([`Job ${id}, which found nothing and was removed: onFinished failed: after import down`]);
+  });
+
   it('a line the table cannot take still reaches the bus and never throws into the queue', async () => {
     const t = setup({
       held: () => {

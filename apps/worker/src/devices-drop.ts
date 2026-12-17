@@ -89,6 +89,8 @@ export interface DropJobEnd {
   message?: string;
   retried?: number;
   jobId?: number;
+  /** The job found nothing and was removed at its finish: it has no log, so what the step says goes to the worker's log. */
+  removed?: boolean;
 }
 
 /** What the drop folders use of the add-time gate (`AdmissionGate`). */
@@ -115,6 +117,8 @@ export interface DropHost {
   settled(): void;
   /** A line in the job's log (stored and sent on the bus). */
   log(jobId: number, level: LogLevel, line: string): void;
+  /** A line in the worker's own log, for a job that was removed and has no log of its own. */
+  note(level: LogLevel, line: string): void;
   gate: DropGate;
   /** The card's keepers (D1, R744): the enabled instances that keep bytes, per kind, by the card's rules. */
   keepers(rules: CardRules | null): Keepers;
@@ -428,6 +432,11 @@ export class DropFolders {
     // The place the step acts: only the built-in drop folder is asked (D63), whatever the card's stored rule says.
     const source = dropSourceOf(device.entry);
     if (jobId === undefined || (status !== 'success' && status !== 'partial') || source === undefined) return undefined;
+    // A job removed at its finish has no log to hold what the step says: the worker's log does, with the job's number, and no row of `job_log` names it.
+    const say = (level: LogLevel, line: string): void => {
+      if (end.removed === true) this.host.note(level, `Job ${jobId}, which found nothing and was removed: ${line}`);
+      else this.host.log(jobId, level, line);
+    };
     const rules = parseRules(volumeRow(this.host.db, device.info.id)?.rules);
     const policy = source.afterImportFor(rules);
     if (policy === 'keep') return undefined;
@@ -438,7 +447,7 @@ export class DropFolders {
       const dropped = this.host.droppedDestinations();
       const listed = this.host.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
       if (dropped.length > 0) {
-        if (listed.some((r) => r.relpath !== null && reached(r))) this.host.log(jobId, 'warn', heldLine(dropped));
+        if (listed.some((r) => r.relpath !== null && reached(r))) say('warn', heldLine(dropped));
         return undefined;
       }
       const jobRows = [...listed, ...(await this.groupRows(device, source, listed, jobId))];
@@ -458,31 +467,31 @@ export class DropFolders {
       try {
         // An owed sidecar of a clip imported before or a duplicate that no destination holds yet is copied beside the clip's copy first (D52, R889).
         const topUp = locatesFiles(source)
-          ? { fileOf: (relpath: string) => source.fileOf(device.info, relpath), now: () => isoAt(this.host.now()), log: (level: 'info' | 'warn', line: string) => this.host.log(jobId, level, line) }
+          ? { fileOf: (relpath: string) => source.fileOf(device.info, relpath), now: () => isoAt(this.host.now()), log: (level: 'info' | 'warn', line: string) => say(level, line) }
           : undefined;
         rows = await withVerifiedLanding(this.host.db, device.info.id, jobRows, this.host.keepers(rules), { job: jobId, claim, signal, refuseEarlier: signal === undefined, topUp });
       } finally {
         claims.release();
       }
-      this.logUnproven(jobId, rows);
+      this.logUnproven(say, rows);
       const outcome = await source.afterImport(device.info, rows, policy, jobRevision);
       // A file AIM moved and could not account for is a line of its own, whatever else the step did (Task 214): never folded into the summary's first error.
-      for (const warning of outcome.warnings ?? []) this.host.log(jobId, 'warn', warning);
-      if (outcome.handled > 0 || outcome.stayed > 0 || outcome.kept > 0) this.host.log(jobId, outcome.stayed > 0 ? 'warn' : 'info', outcome.summary);
+      for (const warning of outcome.warnings ?? []) say('warn', warning);
+      if (outcome.handled > 0 || outcome.stayed > 0 || outcome.kept > 0) say(outcome.stayed > 0 ? 'warn' : 'info', outcome.summary);
       return outcome.handled > 0 ? outcome : undefined;
     } catch (e) {
-      this.host.log(jobId, 'warn', `After import failed: ${messageOf(e)}; the files stay`);
+      say('warn', `After import failed: ${messageOf(e)}; the files stay`);
       return undefined;
     }
   }
 
   /** Why a group stays: a sidecar that some destination was to hold and is not proven there keeps its clips (D48), said once per sidecar, ten lines at most. */
-  private logUnproven(jobId: number, rows: readonly AfterImportRow[]): void {
+  private logUnproven(say: (level: LogLevel, line: string) => void, rows: readonly AfterImportRow[]): void {
     const unproven = rows.flatMap((r) => (r.owed === true && r.landed !== true && r.relpath !== null ? [r.relpath] : []));
     for (const relpath of unproven.slice(0, UNPROVEN_LINES)) {
-      this.host.log(jobId, 'info', `${relpath} is not proven at every destination that should hold it; it stays in the drop folder, and so do the clips it goes with that are still there`);
+      say('info', `${relpath} is not proven at every destination that should hold it; it stays in the drop folder, and so do the clips it goes with that are still there`);
     }
-    if (unproven.length > UNPROVEN_LINES) this.host.log(jobId, 'info', `and ${unproven.length - UNPROVEN_LINES} more sidecars that are not proven stay with their clips`);
+    if (unproven.length > UNPROVEN_LINES) say('info', `and ${unproven.length - UNPROVEN_LINES} more sidecars that are not proven stay with their clips`);
   }
 
   /**

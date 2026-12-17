@@ -178,7 +178,7 @@ async function reportToDevice(db: Db, devices: DeviceManager, job: QueuedJob, st
   // A job that found nothing was removed at its finish: the card's row says it was checked, in place of a job's message.
   const row = job.removed === true ? undefined : db.select({ message: jobs.message }).from(jobs).where(eq(jobs.id, job.id)).get();
   const message = job.removed === true ? NOTHING_NEW_MESSAGE : (row?.message ?? undefined);
-  await devices.jobFinished(job.volumeId, status, message, { retryOf: job.retryOf });
+  await devices.jobFinished(job.volumeId, status, message, { retryOf: job.retryOf, removed: job.removed });
 }
 
 /**
@@ -597,6 +597,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         }
       },
       notify: (ev) => notify.dispatch(ev),
+      log,
     });
     const importDeps: ImportDeps = {
       db,
@@ -611,6 +612,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       appVersion: version,
       afterExport: thumbnailStep(db, bus, settings, opts.configDir),
       notify: (ev) => notify.dispatch(ev),
+      log,
     };
     log(`aim v${version} starting`);
     // Right after the start line, so it stays the first of the worker's own lines; one line each, once per start.

@@ -853,7 +853,10 @@ export async function runImport(deps: ImportDeps, job: QueuedJob, token: CancelT
     return await finishPhase(st);
   } finally {
     await rm(st.workDir, { recursive: true, force: true }).catch((e: unknown) => {
-      st.log('warn', `Could not remove ${st.workDir}: ${messageOf(e)}`);
+      const line = `Could not remove ${st.workDir}: ${messageOf(e)}`;
+      // A job removed at its finish has no log to hold the line: the worker's log does.
+      if (job.removed === true) (deps.log ?? console.error)(`Job ${job.id}, which found nothing and was removed: ${line}`);
+      else st.log('warn', line);
     });
   }
 }
