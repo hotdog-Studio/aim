@@ -30,6 +30,22 @@ html[data-theme=dark] {
   color-scheme: dark;
 }
 
+/* The top bar stays on the window's top edge (TopBar.tsx), so the page scrolls a target to just under it
+   rather than to the edge it covers: a focused control, a # jump and scrollIntoView (WCAG 2.4.11). The
+   bar is 46 to 50 px high (the pills' size changes at sm), so 3.5 rem holds it with room to spare. A page
+   without a bar, such as the sign-in, has no [data-top-bar] and gets no offset. The toasts'
+   scroll-padding-bottom below is the other axis. */
+html:has([data-top-bar]) {
+  --top-bar-reserve: 3.5rem;
+  scroll-padding-top: var(--top-bar-reserve);
+}
+/* The bar's own controls sit inside that padding, so the browser would scroll the page up to bring a
+   focused pill "into view" (Chrome did, by hundreds of pixels, on a Shift+Tab into the bar). A scroll
+   margin as negative as the padding is positive puts them back at the edge. */
+[data-top-bar] :is(a, button) {
+  scroll-margin-top: calc(-1 * var(--top-bar-reserve));
+}
+
 /* While toasts show (Toasts.tsx sets the attribute and --toasts-reserve, the stack's height and its
    offset in px), the fixed stack must not hide the control that has the focus (WCAG 2.4.11): focus
    scrolls to above the stack, and the page has that much room under its last control to scroll into. */

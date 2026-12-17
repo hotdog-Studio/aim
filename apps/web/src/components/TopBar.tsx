@@ -84,6 +84,17 @@ async function touchSession(): Promise<void> {
 }
 
 /**
+ * The line stays at the top of the window while the page scrolls (D160), at every width. The <header> around it is
+ * `display: contents`, so the line's containing block is the page and not the header, which a sticky box never leaves.
+ * Its own page-coloured background hides what scrolls under it; `z-5` puts it above the page's own positioned parts and
+ * below the skip link and the toasts (`z-10`). globals.css keeps `scroll-padding-top` for it, so a focused control or a
+ * `#` jump never ends under it.
+ */
+const BAR =
+  'sticky top-0 z-5 flex items-center gap-x-1 border-b border-zinc-200 bg-white py-1.5 sm:gap-x-4 ' +
+  'dark:border-zinc-800 dark:bg-zinc-950';
+
+/**
  * "AIM", the Dashboard, Jobs, Cards and Settings pills, the username, the bell and the Log out icon
  * button, on one slim line that never wraps: on a phone the username hides (Log out's title names
  * it), the pills tighten, and where they still do not fit the nav scrolls sideways inside the line,
@@ -128,8 +139,8 @@ export function TopBar({
   }
 
   return (
-    <header>
-      <div className="flex items-center gap-x-1 border-b border-zinc-200 py-1.5 sm:gap-x-4 dark:border-zinc-800">
+    <header className="contents">
+      <div data-top-bar className={BAR}>
         <span className="inline-flex shrink-0 items-center gap-1.5 font-bold">
           <svg
             aria-hidden="true"

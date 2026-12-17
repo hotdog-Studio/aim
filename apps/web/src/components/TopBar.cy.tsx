@@ -8,8 +8,11 @@ import {
 } from '../../cypress/support/fake-event-source.ts';
 import { emptyState } from '../hooks/applyEvent.ts';
 import { EventsProvider } from '../hooks/EventsProvider.tsx';
+import { SkipLink } from './SkipLink.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
+import { REGION } from './Toasts.tsx';
 import { TopBar, sectionOf } from './TopBar.tsx';
+import { Table } from './ui/Table.tsx';
 
 /** The four pills' words: how wide this machine's font stack sets them says which fonts it has. */
 const REFERENCE_TEXT = 'Dashboard Jobs Cards Settings';
@@ -735,6 +738,291 @@ describe('<TopBar> bell on the 328 px bar with nothing unread', () => {
     rectOf(BELL).should((bellBox) => {
       expect(bellBox.width, 'width').to.be.at.least(24);
       expect(bellBox.height, 'height').to.be.at.least(24);
+    });
+  });
+});
+
+/** The bar's own row: the line with AIM, the pills and the bell (the theme row under it is not part of it). */
+const BAR = '[data-top-bar]';
+
+/** A page as the app's layout makes it: the bar, then a main far taller than any screen, with controls and a table down it. */
+function TallPage({ bar = true }: Readonly<{ bar?: boolean }>): ReactElement {
+  return inColumn(
+    <>
+      {bar && (
+        <TopBar username="admin" active="jobs">
+          <ThemeToggle />
+        </TopBar>
+      )}
+      <main id="main" className="py-4">
+        {Array.from({ length: 40 }, (_, i) => (
+          <section key={i} className="relative h-36">
+            <h2 id={`part-${i}`}>Part {i}</h2>
+            <input aria-label={`Field ${i}`} id={`field-${i}`} />
+          </section>
+        ))}
+        <div data-table>
+          <Table label="Rows">
+            <thead>
+              <tr>
+                <th>Name</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Array.from({ length: 80 }, (_, i) => (
+                <tr key={i}>
+                  <td>Row {i}</td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        </div>
+        <div style={{ height: 800 }} />
+      </main>
+    </>,
+  );
+}
+
+const STICKY_VIEWPORTS: ReadonlyArray<readonly [string, number, number]> = [
+  ['a phone, upright', 360, 640],
+  ['a phone, in landscape', 640, 360],
+  ['a desktop window', 1280, 800],
+];
+
+/** The window's vertical scroll position. */
+const scrollY = (win: Window): number => win.scrollY;
+/** Scrolls the page to `y` and waits until it is there. */
+function scrollTo(y: number): void {
+  cy.window().then((win) => win.scrollTo(0, y));
+  cy.window().should((win) => {
+    expect(Math.abs(scrollY(win) - y), 'scroll position').to.be.at.most(1);
+  });
+}
+const barBox = (): Cypress.Chainable<DOMRect> => cy.get(BAR).then(($bar) => $bar[0]!.getBoundingClientRect());
+
+describe('<TopBar> sticky at the top of the page', () => {
+  holdStateFetches();
+
+  beforeEach(() => {
+    cy.intercept('GET', '/api/state', { statusCode: 200, body: {} });
+  });
+
+  afterEach(() => {
+    cy.document().then((doc) => {
+      doc.head.querySelector('meta[name="aim-csrf"]')?.remove();
+      doc.documentElement.removeAttribute('data-toasts-showing');
+      doc.documentElement.style.removeProperty('--toasts-reserve');
+      // A # jump to the same fragment twice does not scroll the second time.
+      const win = doc.defaultView!;
+      win.history.replaceState(null, '', win.location.pathname + win.location.search);
+    });
+  });
+
+  for (const [what, width, height] of STICKY_VIEWPORTS) {
+    describe(`on ${what} (${width}x${height})`, () => {
+      beforeEach(() => {
+        cy.viewport(width, height);
+        cy.mount(<TallPage />);
+        // The page's styles arrive a moment after the mount: scroll only once it is as tall as it will be.
+        cy.window().should((win) => {
+          expect(win.document.documentElement.scrollHeight, 'page height').to.be.greaterThan(5000);
+        });
+      });
+
+      it('stays on the top edge from the first screen to the end of the page', () => {
+        for (const where of [0, 1500, 4000]) {
+          scrollTo(where);
+          barBox().should((box) => {
+            expect(box.top, `bar top at ${where}`).to.equal(0);
+          });
+        }
+        cy.window().then((win) => {
+          win.scrollTo(0, win.document.documentElement.scrollHeight);
+        });
+        cy.window().should((win) => {
+          expect(scrollY(win)).to.be.greaterThan(4000);
+        });
+        barBox().should((box) => {
+          expect(box.top, 'bar top at the end').to.equal(0);
+        });
+      });
+
+      it('lets the theme row under it scroll away', () => {
+        scrollTo(500);
+        cy.contains('button', 'System').then(($button) => {
+          expect($button[0]!.getBoundingClientRect().bottom).to.be.lessThan(0);
+        });
+      });
+
+      it('is the page\u2019s own opaque colour in both themes', () => {
+        for (const scheme of ['light', 'dark'] as const) {
+          cy.emulateColorScheme(scheme);
+          cy.get(BAR).then(($bar) => {
+            const el = $bar[0]!;
+            const doc = el.ownerDocument;
+            // What the root layout gives <body>: bg-white, dark:bg-zinc-950.
+            const reference = doc.createElement('div');
+            reference.className = 'bg-white dark:bg-zinc-950';
+            doc.body.append(reference);
+            const win = doc.defaultView!;
+            const own = win.getComputedStyle(el).backgroundColor;
+            const page = win.getComputedStyle(reference).backgroundColor;
+            reference.remove();
+            expect(own, `${scheme}: the bar's colour`).to.equal(page);
+            expect(own, `${scheme}: no alpha`).not.to.contain('/');
+            expect(own, `${scheme}: not transparent`).not.to.equal('rgba(0, 0, 0, 0)');
+          });
+        }
+      });
+
+      it('has the scrolled page under it, and the page\u2019s positioned parts do not cover it', () => {
+        scrollTo(1500);
+        cy.get(BAR).then(($bar) => {
+          const el = $bar[0]!;
+          const box = el.getBoundingClientRect();
+          const hit = el.ownerDocument.elementFromPoint(box.left + box.width / 2, box.top + 2);
+          expect(hit !== null && el.contains(hit), 'the bar is the topmost thing along its top edge').to.equal(true);
+          expect(Number.parseInt(el.ownerDocument.defaultView!.getComputedStyle(el).zIndex, 10), 'z-index').to.be.within(1, 9);
+        });
+      });
+
+      it('leaves room above a focused control, so it is never under the bar (WCAG 2.4.11)', () => {
+        // Field 3 half under the bar: its top at 20 px in the window.
+        cy.get('#field-3').then(($field) => {
+          const top = $field[0]!.getBoundingClientRect().top + globalThis.scrollY;
+          cy.window().then((win) => win.scrollTo(0, top - 20));
+        });
+        cy.get('#field-3').focus();
+        barBox().then((bar) => {
+          cy.get('#field-3').should(($field) => {
+            expect($field[0]!.getBoundingClientRect().top, 'field top below the bar').to.be.at.least(bar.bottom);
+          });
+        });
+      });
+
+      it('puts the target of a # jump and of scrollIntoView below the bar', () => {
+        cy.window().then((win) => {
+          win.location.hash = '#part-12';
+        });
+        barBox().then((bar) => {
+          cy.get('#part-12').should(($part) => {
+            expect($part[0]!.getBoundingClientRect().top, 'the # jump').to.be.within(bar.bottom, bar.bottom + 24);
+          });
+        });
+        scrollTo(0);
+        cy.get('#part-20').then(($part) => $part[0]!.scrollIntoView());
+        barBox().then((bar) => {
+          cy.get('#part-20').should(($part) => {
+            expect($part[0]!.getBoundingClientRect().top, 'scrollIntoView').to.be.within(bar.bottom, bar.bottom + 24);
+          });
+        });
+      });
+
+      it('reserves what the bar needs and not much more at the top of the page', () => {
+        cy.get(BAR).then(($bar) => {
+          const bar = $bar[0]!.getBoundingClientRect();
+          const win = $bar[0]!.ownerDocument.defaultView!;
+          const padding = Number.parseFloat(win.getComputedStyle(win.document.documentElement).scrollPaddingTop);
+          expect(padding, 'scroll-padding-top').to.be.within(bar.height, bar.height + 16);
+        });
+      });
+
+      it('keeps the toasts\u2019 room at the bottom beside it', () => {
+        cy.document().then((doc) => {
+          doc.documentElement.dataset.toastsShowing = '';
+          doc.documentElement.style.setProperty('--toasts-reserve', '120px');
+        });
+        cy.get(BAR).then(($bar) => {
+          const bar = $bar[0]!.getBoundingClientRect();
+          const win = $bar[0]!.ownerDocument.defaultView!;
+          const style = win.getComputedStyle(win.document.documentElement);
+          expect(Number.parseFloat(style.scrollPaddingBottom), 'bottom').to.equal(120);
+          expect(Number.parseFloat(style.scrollPaddingTop), 'top').to.be.at.least(bar.height);
+        });
+      });
+
+      it('does not scroll the page up when the keyboard moves into the bar', () => {
+        scrollTo(1500);
+        cy.window().then((win) => (win.document.activeElement as HTMLElement | null)?.blur());
+        cy.press(Cypress.Keyboard.Keys.TAB);
+        cy.focused().should('have.text', 'Dashboard');
+        // A pill has its own onFocus scroll as well: Tab on to the next and the next.
+        cy.press(Cypress.Keyboard.Keys.TAB);
+        cy.focused().should('have.text', 'Jobs');
+        cy.window().should((win) => {
+          expect(scrollY(win)).to.equal(1500);
+        });
+      });
+
+      it('leaves a table its own sticky header in its own scroll container', () => {
+        cy.get('[data-table] > div').then(($box) => {
+          const box = $box[0]!;
+          const top = box.getBoundingClientRect().top + globalThis.scrollY;
+          cy.window().then((win) => win.scrollTo(0, top - 100));
+          cy.wrap(box).then(() => {
+            box.scrollTop = 300;
+          });
+          cy.get('[data-table] th').should(($th) => {
+            expect($th[0]!.getBoundingClientRect().top, 'th at the container top').to.equal(box.getBoundingClientRect().top);
+          });
+        });
+      });
+    });
+  }
+
+  it('shows over the skip link\u2019s and the toasts\u2019 layer: both stay above it', () => {
+    cy.viewport(1280, 800);
+    cy.mount(
+      <>
+        <SkipLink />
+        <div data-region className={REGION} style={{ top: 0, bottom: 'auto', right: 0 }}>
+          toast
+        </div>
+        <TallPage />
+      </>,
+    );
+    cy.contains('a', 'Skip to content').focus();
+    for (const selector of ['a[href="#main"]', '[data-region]']) {
+      cy.get(selector).then(($over) => {
+        const el = $over[0]!;
+        const box = el.getBoundingClientRect();
+        const hit = el.ownerDocument.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        expect(hit !== null && el.contains(hit), `${selector} is above the bar`).to.equal(true);
+      });
+    }
+  });
+
+  // `display: contents` on the <header> once dropped its role from the accessibility tree: read the tree itself (Chromium's protocol).
+  it('still exposes the <header> as the banner landmark, with the nav inside it', () => {
+    cy.viewport(1280, 800);
+    cy.mount(<TallPage />);
+    cy.then(async () => {
+      const send = (command: string, params: object = {}) => Cypress.automation('remote:debugger:protocol', { command, params });
+      type Frame = { frame: { id: string; url: string }; childFrames?: Frame[] };
+      const tree = (await send('Page.getFrameTree')) as { frameTree: Frame };
+      const frames: Frame['frame'][] = [];
+      const walk = (f: Frame): void => {
+        frames.push(f.frame);
+        f.childFrames?.forEach(walk);
+      };
+      walk(tree.frameTree);
+      const frameId = frames.find((f) => f.url.includes(globalThis.location.host) && f.url.includes('/__cypress/iframes/'))?.id ?? frames.at(-1)?.id;
+      await send('Accessibility.enable');
+      const { nodes } = (await send('Accessibility.getFullAXTree', { frameId })) as {
+        nodes: Array<{ ignored?: boolean; role?: { value: string } }>;
+      };
+      const roles = nodes.filter((n) => n.ignored !== true).map((n) => n.role?.value);
+      expect(roles, 'the page under test (its fields)').to.include('textbox');
+      expect(roles, 'banner').to.include('banner');
+      expect(roles, 'navigation').to.include('navigation');
+    });
+  });
+
+  it('adds no scroll padding on a page with no bar, such as the sign-in', () => {
+    cy.viewport(360, 640);
+    cy.mount(<TallPage bar={false} />);
+    cy.document().then((doc) => {
+      expect(doc.defaultView!.getComputedStyle(doc.documentElement).scrollPaddingTop).to.equal('auto');
     });
   });
 });
