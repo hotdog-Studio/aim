@@ -50,7 +50,7 @@ import {
 import type { StopRequest, Stoppable } from './lifecycle.ts';
 import { FINISHING_QUIET_MS, FlightBoard, finishingReporter, quietFor } from './finishing.ts';
 import type { FinishingReport } from './finishing.ts';
-import { NO_TIME_LIMIT } from './timing.ts';
+import { NO_TIME_LIMIT, trueWithin } from './timing.ts';
 import { countUnread } from './notifiers/inbox.ts';
 import { NotifyQueue } from './notifiers/queue.ts';
 import { pruneNotifications } from './notifiers/retention.ts';
@@ -73,7 +73,6 @@ import { run, setKillNote } from './sys.ts';
 import type { ToolFetch, ToolLookup } from './tool-needs.ts';
 import { resolveTool } from './tools.ts';
 import { thumbsForJob } from './thumbs.ts';
-import { trueWithin } from './timing.ts';
 import { ensureWorkerToken } from './token.ts';
 import { UploadRegistry } from './uploads/registry.ts';
 import { appDirOf, helperPathOf, startDeviceHelper, startOwnHelper } from './win-helper.ts';

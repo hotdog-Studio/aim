@@ -21,7 +21,7 @@ export const MAX_REMEMBERED_IDS = 500;
 export const READ_PARAM = 'aim_read';
 
 /** A base for `URL`, which resolves a path of the app and is never read back out. */
-const BASE = 'http://aim.invalid';
+const BASE = 'https://aim.invalid';
 
 /**
  * `href` (a path of the app, checked) with `READ_PARAM=<id>` in its query, before any fragment. The path is returned as it was when `id` is not a

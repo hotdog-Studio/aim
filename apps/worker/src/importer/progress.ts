@@ -78,8 +78,7 @@ export class JobProgress {
    */
   filesInFlight(): Array<{ file: string; bytesDone: number; bytesTotal: number | null }> {
     return [...this.flight].flatMap(([file, { moved, count }]) => {
-      const size = this.sizeOf(file);
-      const bytesTotal = size === undefined ? null : size;
+      const bytesTotal = this.sizeOf(file) ?? null;
       const done = Number.isFinite(moved) ? Math.max(0, Math.floor(moved)) : 0;
       return Array.from({ length: count }, () => ({ file, bytesDone: bytesTotal === null ? done : Math.min(bytesTotal, done), bytesTotal }));
     });
