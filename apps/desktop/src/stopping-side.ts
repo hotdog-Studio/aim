@@ -32,6 +32,8 @@ export interface StoppingSide {
   quitNow: () => boolean;
   /** The tray's status line while a file is being finished, none otherwise. */
   trayText: () => string | undefined;
+  /** A file is being finished: the supervisor has reported one in this stop. */
+  finishing: () => boolean;
   /** A launch asked for the stop (`AIM.exe --quit`, the installer): the window comes to the front once, when a file is first reported as being finished, so the person sees why it waits. */
   frontWhenFinishing: () => void;
 }
@@ -95,6 +97,7 @@ export function createStoppingSide(deps: StoppingSideDeps): StoppingSide {
     view: () => current,
     quitNow,
     trayText,
+    finishing: () => last !== undefined,
     frontWhenFinishing: () => {
       front = true;
     },

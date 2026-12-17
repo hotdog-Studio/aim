@@ -113,6 +113,8 @@ export function createShell(deps: ShellDeps): Shell {
   let refusal: { wait: AbortController; box: AbortController } | undefined;
   /** The launches this AIM has been told of in the last minute: the window is raised for the first ask of a launch only. */
   const seenLaunches = createSeenLaunches(() => deps.monotonic());
+  /** The launches this AIM has acknowledged: each raises the window once, at the ask that is first acknowledged. */
+  const answeredLaunches = createSeenLaunches(() => deps.monotonic());
   /** The ack writes that have not settled, by launch id: an ask for an id whose ack is being written starts no second write. */
   const ackWrites = new Map<string, Promise<void>>();
   /** The start whose proof got no answer at all (the web was going): if its supervisor then ends with "already running", that is the wait for the previous run too (`onExited`). */
@@ -207,10 +209,15 @@ export function createShell(deps: ShellDeps): Shell {
       });
   }
 
+  /** AIM is stopping: asked to, or a stop nobody asked for began while the app ran. */
+  function isStopping(): boolean {
+    return state === 'stopping' || (state === 'running' && trust.distrusted());
+  }
+
   const stoppingSide = createStoppingSide({
     window: () => window,
     // The page is the Stopping page: AIM was asked to stop, or a stop nobody asked for began while the app ran.
-    stopping: () => state === 'stopping' || (state === 'running' && trust.distrusted()),
+    stopping: isStopping,
     alive: () => alive,
     quitNow: () => handle?.quitNow(),
     reveal: visibility.reveal,
@@ -938,15 +945,22 @@ export function createShell(deps: ShellDeps): Shell {
   }
 
   /**
-   * Another launch told this AIM its id. The ack comes first, before anything is shown or stopped: it is this AIM's word that it was told. An AIM that is stopping in order writes it too (one AIM, D157):
-   * the launch ends by itself at once and this AIM's window, with its progress and Quit now, is raised. Only an AIM that has ended writes none: the launch then waits for its lock and starts. A launch that
-   * waits asks again every 500 ms with the same id: only the first ask is acted on, the rest rewrite the ack.
+   * Another launch told this AIM its id. The ack comes first, before anything is shown or stopped: it is this AIM's word that it was told. It is decided at EVERY ask, because a launch asks again every
+   * 500 ms with the same id. An AIM that is stopping acknowledges a launch only while it is finishing a file (one AIM, D157): the window, with its progress and Quit now, is raised at the first
+   * ask that is acknowledged and the launch ends by itself. A stopping AIM with no file in flight writes none, and neither does one that has ended: the launch waits for the old AIM's lock and starts
+   * (a person who quits and opens AIM again gets an AIM), and a launch asked before the first file was reported is acknowledged at a later ask.
    */
   async function toldOfLaunch(id: string, argv: readonly string[]): Promise<void> {
     const first = seenLaunches.first(id);
-    const writing = state === 'ended' ? undefined : writeAckFor(id);
-    if (!first) return;
-    if (writing !== undefined) await settledOrBound(writing);
+    const acknowledging = state !== 'ended' && (!isStopping() || stoppingSide.finishing());
+    const writing = acknowledging ? writeAckFor(id) : undefined;
+    if (writing === undefined) {
+      // Nothing is acknowledged: the first ask acts as it did before, except for a stopping AIM with no file in flight, which has nothing to show a person.
+      if (first && !isStopping()) onSecondLaunch(argv);
+      return;
+    }
+    if (!answeredLaunches.first(id)) return;
+    await settledOrBound(writing);
     onSecondLaunch(argv);
   }
 
