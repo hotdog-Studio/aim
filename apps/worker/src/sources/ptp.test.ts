@@ -1681,6 +1681,14 @@ async function importCard(worker: TestWorker, volumeId: string): Promise<JobRow>
   return worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
 }
 
+/** Imports a camera whose files were all imported before: it is checked, its row says that nothing is new, and no job is left. */
+async function expectNothingNew(worker: TestWorker, volumeId: string): Promise<void> {
+  const id = await worker.queue.enqueue(volumeId, 'manual', {});
+  await worker.queue.drain();
+  expect(worker.db.select().from(jobs).where(eq(jobs.id, id)).get()).toBeUndefined();
+  expect((await worker.state()).devices.find((d) => d.id === volumeId)).toMatchObject({ state: 'done', newFiles: 0, message: NOTHING_NEW_MESSAGE });
+}
+
 /** Every file under `root` by its name. */
 async function filesByName(root: string): Promise<Map<string, string>> {
   const entries = await readdir(root, { recursive: true, withFileTypes: true });
@@ -1802,7 +1810,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
     }
   });
 
-  it('imports through the worker with AIM_PTP=1: downloading, success, then every file skipped', async () => {
+  it('imports through the worker with AIM_PTP=1: downloading, success, then nothing new', async () => {
     const cameraDir = path.join(tmp, 'basic-camera');
     await copyCard(fixtureCard('basic'), path.join(cameraDir, 'store_00010001'));
     const restore = setEnv({ GPHOTO2_FIXTURE_DIR: cameraDir });
@@ -1831,8 +1839,10 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
         expect(await readFile(copies.get(name) ?? '')).toEqual(await readFile(path.join(card, name)));
       }
 
-      const second = await importCard(worker, SERIAL_ID);
-      expect(second).toMatchObject({ status: 'success', files_total: 0, files_skipped: 5 });
+      const fetched = phases.length;
+      await expectNothingNew(worker, SERIAL_ID);
+      // The second import fetched nothing.
+      expect(phases).toHaveLength(fetched);
       expect(calls.flat().filter(isForbidden)).toEqual([]);
     } finally {
       await worker?.stop();
@@ -1912,8 +1922,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
       const indexed = worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, SERIAL_ID)).all();
       expect(indexed.map((r) => r.relpath)).toEqual(['DCIM/100NIKON/DSC_0001.JPG']);
       // …which skips both on the next import.
-      const again = await importCard(worker, SERIAL_ID);
-      expect(again).toMatchObject({ status: 'success', files_total: 0, files_skipped: 2 });
+      await expectNothingNew(worker, SERIAL_ID);
       // The second import fetched nothing.
       expect(fetchedFiles(calls)).toHaveLength(2);
     } finally {
@@ -2103,10 +2112,7 @@ describe('the importer and a PTP camera (R149, R151)', () => {
     await w.devices.pollNow();
     await w.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'), 15_000);
     // Every listed file was imported before: the camera is checked, nothing is new, and no job is left.
-    const againId = await w.queue.enqueue(SERIAL_ID, 'manual', {});
-    await w.queue.drain();
-    expect(w.db.select().from(jobs).where(eq(jobs.id, againId)).get()).toBeUndefined();
-    expect((await w.state()).devices.find((d) => d.id === SERIAL_ID)).toMatchObject({ state: 'done', newFiles: 0, message: NOTHING_NEW_MESSAGE });
+    await expectNothingNew(w, SERIAL_ID);
   }, 60_000);
 
   it('holds a camera whose listing stays busy: over three polls one error frame, and no further card.detected or job (R149)', async () => {
