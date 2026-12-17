@@ -50,7 +50,7 @@ import { NAV_ACTIONS, SMOKE_VARIABLE, STATE_WAIT_MS } from '../apps/desktop/src/
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
-  BROWSER_PAGES, PROGRAM_NAME, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, contextMenuProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
+  BROWSER_PAGES, PROGRAM_NAME, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, contextMenuNotice, contextMenuProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
   readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, movedPortOf, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopLaunchHow, stopLaunchProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
@@ -1053,6 +1053,8 @@ export async function runApp(deps) {
     later('the page\'s attempts to leave its origin', navigationProblems(report));
     // The right-click menu likewise: a red there is one finding in the final list, not the end of the run.
     later('the window\'s right-click menu', contextMenuProblems(report));
+    const noMenu = contextMenuNotice(report);
+    if (noMenu !== undefined) d.log(`preflight:app: ${noMenu}`);
     const unsigned = await reading("the shell's file (the first start)", 'GET /api/state without the header', run, () => d.anonymousState(run));
     demand('a request without the header or a cookie', unsigned === 401 ? [] : [`GET /api/state: expected 401 (the web answers "signed in" only to the window's header), observed ${unsigned}`]);
     d.log(`preflight:app: ${settingsPushLine(report.page.settingsPush)}`);

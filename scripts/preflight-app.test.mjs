@@ -652,6 +652,18 @@ function fakeWorld(fail = {}) {
 }
 
 describe('runApp', () => {
+  it('says "no menu observed" in the output and stays green, and is red for a menu with an item that is not the window\'s own', async () => {
+    const none = fakeWorld({ report: { contextMenu: { at: [470, 470], popups: [] } } });
+    assert.equal(await runApp(none.world), 0, none.logLines.join('\n'));
+    assert.ok(none.logLines.some((l) => l.startsWith('preflight:app: NOT OBSERVED, not a failure: ') && l.includes('right click')), none.logLines.join('\n'));
+    const stray = fakeWorld({ report: { contextMenu: { at: [470, 470], popups: [['Back', 'Inspect']] } } });
+    assert.equal(await runApp(stray.world), 1);
+    assert.match(stray.logLines.find((l) => l.includes('FAILED')), /items in the right-click menu: expected only/);
+    const seen = fakeWorld();
+    assert.equal(await runApp(seen.world), 0, seen.logLines.join('\n'));
+    assert.ok(!seen.logLines.some((l) => l.includes('NOT OBSERVED')));
+  });
+
   it('passes when every step is right, in the order of the design, and cleans up', async () => {
     const { world, calls, logLines } = fakeWorld();
     assert.equal(await runApp(world), 0, logLines.join('\n'));

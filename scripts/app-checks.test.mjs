@@ -11,7 +11,7 @@ import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/deskt
 import { AlreadyRunning } from '../apps/worker/src/config-dir.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, stopLaunchHow, stopLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, contextMenuProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, stopLaunchHow, stopLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, contextMenuNotice, contextMenuProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
   movedPortOf, previousRunDecision, WORKER_REFUSAL, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -136,6 +136,26 @@ describe('reportProblems', () => {
     assert.deepEqual(contextMenuProblems(report), ['the right-click menu: expected a result, observed none']);
   });
 
+  // That an injected right click raises a menu on the Windows agent is a guess nobody has seen. For this release "no menu observed" is a clearly marked line and not a red; a menu with anything but the window's own items stays red.
+  // It becomes a demand (the `popups.length >= 1` check back in `contextMenuProblems`) once a platform build has shown a menu.
+  it('says "no menu observed" as a marked line and not as a problem, and says nothing when a menu was seen', () => {
+    const report = goodReport();
+    report.contextMenu.popups = [];
+    assert.deepEqual(contextMenuProblems(report), []);
+    assert.match(contextMenuNotice(report), /^NOT OBSERVED, not a failure: .*right click.*no menu.*by hand/);
+    assert.equal(contextMenuNotice(goodReport()), undefined);
+    const none = goodReport();
+    delete none.contextMenu;
+    assert.equal(contextMenuNotice(none), undefined, 'no result at all is the smoke\'s own fault and stays a problem');
+  });
+
+  it('keeps a menu with an item that is not the window\'s own red, whatever else was seen', () => {
+    const report = goodReport();
+    report.contextMenu.popups = [['Back'], ['Inspect']];
+    assert.equal(contextMenuProblems(report).length, 1);
+    assert.equal(contextMenuNotice(report), undefined);
+  });
+
   it('keeps the attempts to leave the origin out of the file\'s own judgement', () => {
     const report = goodReport();
     delete report.navigation;
@@ -229,13 +249,12 @@ describe('reportProblems', () => {
     ['a main-frame attempt that fired no will-frame-navigate', (r) => { r.navigation.actions[0].events = []; }, /the events of "location to an https address": expected will-frame-navigate for https:\/\/example\.com\/aim-smoke-location \(Electron 45 fires that one for a main-frame navigation\), observed \[\]/],
     ['the developer tools opened', (r) => { r.inputs.devToolsOpened = true; }, /the developer tools after Ctrl\+Shift\+I: expected shut, observed open/],
     ['no result of the right-click', (r) => { delete r.contextMenu; }, /the right-click menu: expected a result, observed none/],
-    ['a right-click that made no menu', (r) => { r.contextMenu.popups = []; }, /menus a right-click on the app's page made: expected at least one, observed 0/],
     ['an item that is not one of the ten', (r) => { r.contextMenu.popups = [['Back', 'Inspect', 'Save image as…']]; }, /items in the right-click menu: expected only Undo, Cut, Copy, Paste, Select all, Copy link, Open in browser, Back, Forward, Reload, observed Inspect, Save image as…/],
   ];
   /** The attempts of the page to leave its origin are judged apart from the rest of the file: a red there does not stop the run. */
   const NAVIGATION = /^(a link nobody asked for|a link that was not asked to open|a frame that asked to open a link|a window that left its origin|an attempt that was not made|a main-frame attempt that fired no will-frame-navigate|no attempts at all|a page with no address|a navigation event for the shell's own load)$/;
   /** The right-click menu is judged apart too: its premise (a synthetic right-click makes Chromium raise the menu) is a guess about a real run. */
-  const CONTEXT_MENU = /^(no result of the right-click|a right-click that made no menu|an item that is not one of the ten)$/;
+  const CONTEXT_MENU = /^(no result of the right-click|an item that is not one of the ten)$/;
   /** The judge a named case is run through: the navigation and menu ones are judged apart from the file. */
   const judged = (name) => {
     if (NAVIGATION.test(name)) return navigationProblems;
