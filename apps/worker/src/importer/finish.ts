@@ -121,9 +121,13 @@ function summaryLine(status: JobStatus, c: Counts): string {
   );
 }
 
-/** `job.finished` for a success, `job.problem` for partial or failed; a cancelled job sends nothing. */
-function finishEvent(status: JobStatus): NotifyEventName | undefined {
-  if (status === 'success') return 'job.finished';
+/**
+ * `job.finished` for a success that imported a file, `job.problem` for partial or failed; a cancelled job sends nothing, and neither does
+ * a success with nothing imported, even a job that was kept (a file no exporter takes, a drop folder's moved files): nothing happened that a
+ * person needs told, and a failure never ends in `success`.
+ */
+function finishEvent(status: JobStatus, counts: Counts): NotifyEventName | undefined {
+  if (status === 'success') return counts.imported > 0 ? 'job.finished' : undefined;
   if (status === 'partial' || status === 'failed') return 'job.problem';
   return undefined;
 }
@@ -249,7 +253,7 @@ export async function finishPhase(st: JobState): Promise<JobStatus> {
   });
   st.progress.finish(counts.imported, counts.bytes);
   st.log(outcome.status === 'success' ? 'info' : 'warn', summaryLine(outcome.status, counts));
-  const event = finishEvent(outcome.status);
+  const event = finishEvent(outcome.status, counts);
   if (event !== undefined) notifyJob(st, event, outcome.message ?? undefined);
   return outcome.status;
 }
