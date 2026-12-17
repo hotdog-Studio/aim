@@ -195,27 +195,18 @@ const KEYS_SENT = ['f5', 'ctrl+r', 'ctrl+shift+i'];
 const MENU_LABELS = [MENU_UNDO, MENU_CUT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL, MENU_COPY_LINK, MENU_OPEN_IN_BROWSER, MENU_BACK, MENU_FORWARD, MENU_RELOAD];
 
 /**
- * The problems of the right-click the smoke sent the app's page: any menu it raised holds the menu's own items only. Judged apart from the file (like `navigationProblems`): its premise is a guess about a real run, so a red here is one finding and
- * does not stop the checks that follow. That the click raises a menu AT ALL is not demanded for this release (see `contextMenuNotice`): once a platform build has shown a menu on the Windows agent, `popups.length >= 1` becomes a demand here.
+ * The problems of the right-click the smoke sent the app's page: the click raised at least one menu, and any menu it raised holds the menu's own items only. Judged apart from the file (like `navigationProblems`): a red here is one finding and
+ * does not stop the checks that follow. That the click raises a menu at all is a demand since 1.19.26 (ruling R1564): Jenkins builds 61 and 62 showed the menu on the Windows agent.
  */
 export function contextMenuProblems(report) {
   const menu = report.contextMenu;
   if (menu === undefined) return ['the right-click menu: expected a result, observed none'];
   const problems = [];
   const popups = menu.popups ?? [];
+  need(problems, popups.length >= 1, 'menus the right click raised', 'at least one menu', popups.length);
   const stray = popups.flat().filter((label) => !MENU_LABELS.includes(label));
   need(problems, stray.length === 0, 'items in the right-click menu', `only ${MENU_LABELS.join(', ')}`, stray.join(', ') || 'none');
   return problems;
-}
-
-/**
- * The line for a right click that raised no menu, or undefined: nobody has seen an injected right click raise a menu on the Windows agent, so for this release that is a clearly marked line in the output and not a red. The owner tries the
- * menu by hand.
- */
-export function contextMenuNotice(report) {
-  const menu = report.contextMenu;
-  if (menu === undefined || (menu.popups ?? []).length > 0) return undefined;
-  return 'NOT OBSERVED, not a failure: the right click the smoke sent the app\'s page raised no menu, so the menu\'s items were not checked (nobody has seen an injected right click raise a menu on the Windows agent yet); try the right-click menu by hand';
 }
 
 /** The problems of what the shell's own window shows of itself: no menu, its title, and keys that reached the page and did nothing (no reload, DevTools shut). */
