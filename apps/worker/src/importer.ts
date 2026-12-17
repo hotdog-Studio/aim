@@ -809,7 +809,7 @@ async function runPhases(st: JobState): Promise<void> {
   }
 }
 
-function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken): JobState {
+export function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken): JobState {
   const now = deps.now ?? (() => new Date());
   return {
     deps,
