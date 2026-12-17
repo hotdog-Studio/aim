@@ -941,6 +941,74 @@ describe('<TopBar> sticky at the top of the page', () => {
         });
       });
 
+      describe('with the text enlarged, as a text-only zoom or the user\u2019s text spacing makes it', () => {
+        beforeEach(() => {
+          cy.document().then((doc) => {
+            const style = doc.createElement('style');
+            style.dataset.enlarged = '';
+            style.textContent = '[data-top-bar] a, [data-top-bar] button, [data-top-bar] span { font-size: 28px !important; }';
+            doc.head.append(style);
+          });
+          // The bar is taller than the 3.5 rem it holds with the normal text.
+          cy.get(BAR).should(($bar) => {
+            expect($bar[0]!.getBoundingClientRect().height, 'bar height').to.be.greaterThan(56);
+          });
+          // ...and the page has caught up with it.
+          cy.get(BAR).should(($bar) => {
+            const win = $bar[0]!.ownerDocument.defaultView!;
+            const padding = Number.parseFloat(win.getComputedStyle(win.document.documentElement).scrollPaddingTop);
+            expect(padding, 'scroll-padding-top').to.be.at.least($bar[0]!.getBoundingClientRect().height);
+          });
+        });
+
+        afterEach(() => {
+          cy.document().then((doc) => doc.head.querySelector('style[data-enlarged]')?.remove());
+        });
+
+        it('reserves what the taller bar needs, and not much more', () => {
+          cy.get(BAR).should(($bar) => {
+            const bar = $bar[0]!.getBoundingClientRect();
+            const win = $bar[0]!.ownerDocument.defaultView!;
+            const padding = Number.parseFloat(win.getComputedStyle(win.document.documentElement).scrollPaddingTop);
+            expect(padding, 'scroll-padding-top').to.be.within(bar.height, bar.height + 16);
+          });
+        });
+
+        it('keeps a focused control, a # jump and scrollIntoView clear of it', () => {
+          cy.get('#field-3').then(($field) => {
+            const top = $field[0]!.getBoundingClientRect().top + globalThis.scrollY;
+            cy.window().then((win) => win.scrollTo(0, top - 20));
+          });
+          cy.get('#field-3').focus();
+          cy.get('#field-3').should(($field) => {
+            const bar = $field[0]!.ownerDocument.querySelector(BAR)!.getBoundingClientRect();
+            expect($field[0]!.getBoundingClientRect().top, 'field top below the bar').to.be.at.least(bar.bottom);
+          });
+          cy.window().then((win) => {
+            win.location.hash = '#part-12';
+          });
+          cy.get('#part-12').should(($part) => {
+            const bar = $part[0]!.ownerDocument.querySelector(BAR)!.getBoundingClientRect();
+            expect($part[0]!.getBoundingClientRect().top, 'the # jump').to.be.within(bar.bottom, bar.bottom + 24);
+          });
+          cy.get('#part-20').then(($part) => $part[0]!.scrollIntoView());
+          cy.get('#part-20').should(($part) => {
+            const bar = $part[0]!.ownerDocument.querySelector(BAR)!.getBoundingClientRect();
+            expect($part[0]!.getBoundingClientRect().top, 'scrollIntoView').to.be.within(bar.bottom, bar.bottom + 24);
+          });
+        });
+
+        it('does not scroll the page up when the keyboard moves into the bar', () => {
+          scrollTo(1500);
+          cy.window().then((win) => (win.document.activeElement as HTMLElement | null)?.blur());
+          cy.press(Cypress.Keyboard.Keys.TAB);
+          cy.focused().should('have.text', 'Dashboard');
+          cy.window().should((win) => {
+            expect(scrollY(win)).to.equal(1500);
+          });
+        });
+      });
+
       it('does not scroll the page up when the keyboard moves into the bar', () => {
         scrollTo(1500);
         cy.window().then((win) => (win.document.activeElement as HTMLElement | null)?.blur());
@@ -1015,6 +1083,29 @@ describe('<TopBar> sticky at the top of the page', () => {
       expect(roles, 'the page under test (its fields)').to.include('textbox');
       expect(roles, 'banner').to.include('banner');
       expect(roles, 'navigation').to.include('navigation');
+    });
+  });
+
+  it('gives everything in the bar the scroll margin that cancels the padding, not only its links and buttons', () => {
+    cy.viewport(1280, 800);
+    cy.mount(<TallPage />);
+    cy.get(`${BAR} *`).should(($all) => {
+      const win = $all[0]!.ownerDocument.defaultView!;
+      const padding = Number.parseFloat(win.getComputedStyle(win.document.documentElement).scrollPaddingTop);
+      const margins = $all.toArray().map((el) => Number.parseFloat(win.getComputedStyle(el).scrollMarginTop));
+      expect(new Set(margins), 'one margin for every element in the bar').to.deep.equal(new Set([-padding]));
+    });
+  });
+
+  it('takes its measured reserve off the page with the bar, and falls back to 3.5 rem before it', () => {
+    cy.viewport(1280, 800);
+    cy.mount(<TallPage />);
+    cy.document().should((doc) => {
+      expect(doc.documentElement.style.getPropertyValue('--top-bar-reserve')).to.match(/^\d+px$/);
+    });
+    cy.mount(<TallPage bar={false} />);
+    cy.document().should((doc) => {
+      expect(doc.documentElement.style.getPropertyValue('--top-bar-reserve'), 'left behind').to.equal('');
     });
   });
 

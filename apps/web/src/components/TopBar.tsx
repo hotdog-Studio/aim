@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname } from 'next/navigation.js';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { ApiError, api, sessionExpired } from '../lib/api.ts';
 import { useUnreadCount } from '../hooks/EventsProvider.tsx';
@@ -88,11 +88,39 @@ async function touchSession(): Promise<void> {
  * `display: contents`, so the line's containing block is the page and not the header, which a sticky box never leaves.
  * Its own page-coloured background hides what scrolls under it; `z-5` puts it above the page's own positioned parts and
  * below the skip link and the toasts (`z-10`). globals.css keeps `scroll-padding-top` for it, so a focused control or a
- * `#` jump never ends under it.
+ * `#` jump never ends under it; `useBarReserve` makes that room the bar's measured height.
  */
 const BAR =
   'sticky top-0 z-5 flex items-center gap-x-1 border-b border-zinc-200 bg-white py-1.5 sm:gap-x-4 ' +
   'dark:border-zinc-800 dark:bg-zinc-950';
+
+/** The root property holding the room the bar takes, in px: its height and a little to spare. globals.css falls back to 3.5 rem. */
+const RESERVE = '--top-bar-reserve';
+/** About what 3.5 rem (56 px) leaves over the normal bar's 49 px. */
+const RESERVE_EXTRA_PX = 8;
+
+/**
+ * Sets `--top-bar-reserve` on the root to the bar's measured height, and again whenever it changes (a text-only zoom or
+ * the user's text spacing makes it taller than any fixed room), so the page scrolls a target to just under the bar. It
+ * is removed with the bar: globals.css's 3.5 rem holds before the first measure and without script, and a page with no
+ * bar has neither.
+ */
+function useBarReserve(bar: { current: HTMLElement | null }): void {
+  useEffect(() => {
+    const el = bar.current;
+    if (el === null) return undefined;
+    const root = document.documentElement;
+    const reserve = (): void =>
+      root.style.setProperty(RESERVE, `${Math.ceil(el.getBoundingClientRect().height) + RESERVE_EXTRA_PX}px`);
+    reserve();
+    const watcher = new ResizeObserver(reserve);
+    watcher.observe(el);
+    return () => {
+      watcher.disconnect();
+      root.style.removeProperty(RESERVE);
+    };
+  }, [bar]);
+}
 
 /**
  * "AIM", the Dashboard, Jobs, Cards and Settings pills, the username, the bell and the Log out icon
@@ -120,6 +148,8 @@ export function TopBar({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const showUser = !loginDisabled && username !== null;
+  const bar = useRef<HTMLDivElement>(null);
+  useBarReserve(bar);
 
   // Keyed on the path: a client-side navigation keeps this layout mounted but is still a page view.
   useEffect(() => {
@@ -140,7 +170,7 @@ export function TopBar({
 
   return (
     <header className="contents">
-      <div data-top-bar className={BAR}>
+      <div ref={bar} data-top-bar className={BAR}>
         <span className="inline-flex shrink-0 items-center gap-1.5 font-bold">
           <svg
             aria-hidden="true"
