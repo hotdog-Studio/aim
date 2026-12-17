@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { RENAME_BACKOFF_MS, cardName, composeArgs, copyStaged, demoCopies, demoEnv, findCard, knownCards, main, parseArgs, renameWithRetry, withState } from './demo.mjs';
+import { NOTHING_NEW_MESSAGE, RENAME_BACKOFF_MS, cardName, checkedNothingNew, composeArgs, copyStaged, demoCopies, demoEnv, findCard, knownCards, main, parseArgs, renameWithRetry, withState } from './demo.mjs';
 import { KEYS, PORTS, startServices } from './demo/services.mjs';
 import { parseArgs as parseCardArgs, staleCards } from './make-demo-cards.mjs';
 
@@ -148,6 +148,27 @@ describe('cards and the copy-and-rename', () => {
     await copyStaged(path.join(dir, 'src'), path.join(dir, 'reader'), 'y');
     assert.deepEqual((await readdir(path.join(dir, 'reader'))).toSorted(), ['x', 'y']);
     assert.deepEqual(await readdir(path.join(dir, 'reader', 'y')), ['DCIM']);
+  });
+});
+
+describe('the card put in again (a check that finds nothing leaves no job)', () => {
+  it('says the same words as the worker puts on the card\'s row', async () => {
+    const source = await readFile(path.join(ROOT, 'apps', 'worker', 'src', 'importer', 'empty.ts'), 'utf8');
+    assert.equal(/export const NOTHING_NEW_MESSAGE = '([^']+)'/.exec(source)?.[1], NOTHING_NEW_MESSAGE);
+  });
+
+  it('reads the card\'s row in the state: done, with the checked message, and no other card\'s', () => {
+    const row = { id: 'demo-basic', state: 'done', message: NOTHING_NEW_MESSAGE };
+    assert.equal(checkedNothingNew({ devices: [{ id: 'demo-holiday', state: 'done', message: NOTHING_NEW_MESSAGE }, row] }, 'demo-basic'), row);
+    assert.equal(checkedNothingNew({ devices: [{ id: 'demo-holiday', state: 'done', message: NOTHING_NEW_MESSAGE }] }, 'demo-basic'), undefined);
+  });
+
+  it('keeps waiting while the row is not there, still checking, or says something else', () => {
+    assert.equal(checkedNothingNew(undefined, 'demo-basic'), undefined);
+    assert.equal(checkedNothingNew({}, 'demo-basic'), undefined);
+    assert.equal(checkedNothingNew({ devices: [{ id: 'demo-basic', state: 'importing' }] }, 'demo-basic'), undefined);
+    assert.equal(checkedNothingNew({ devices: [{ id: 'demo-basic', state: 'done', message: 'Imported 5 files' }] }, 'demo-basic'), undefined);
+    assert.equal(checkedNothingNew({ devices: [{ id: 'demo-basic', state: 'error', message: NOTHING_NEW_MESSAGE }] }, 'demo-basic'), undefined);
   });
 });
 

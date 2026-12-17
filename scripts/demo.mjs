@@ -360,6 +360,18 @@ async function waitGone(env, session, volume) {
 
 const lastJobId = async (env, session) => (await jobsOf(env, session))[0]?.id ?? 0;
 
+/** What a card's row says once AIM has checked it and found nothing new: the worker's `NOTHING_NEW_MESSAGE` (the demo tests pin the two together). */
+export const NOTHING_NEW_MESSAGE = 'Checked: nothing new to import';
+
+/**
+ * The card `volume`'s row in a state snapshot once it says it was checked and has nothing new, else undefined. A check that finds nothing
+ * leaves no job, so the row is the only place the check shows.
+ */
+export function checkedNothingNew(state, volume) {
+  const row = (state?.devices ?? []).find((d) => d.id === volume);
+  return row?.state === 'done' && row.message === NOTHING_NEW_MESSAGE ? row : undefined;
+}
+
 /** The tour's steps: what each does and why it is worth seeing. Each resolves with a line about its outcome. */
 function tourSteps(ctx) {
   const { env, session, sh } = ctx;
@@ -380,13 +392,16 @@ function tourSteps(ctx) {
   });
   return [
     ['a card with a RAW-less happy path (basic)', async () => note(await insert('basic'))],
-    ['the same card put in again: a job that imports nothing new', async () => {
+    ['the same card put in again: a check that finds nothing new and leaves no job', async () => {
       await unplug(['basic']);
       await waitGone(env, session, 'demo-basic');
       const after = await lastJobId(env, session);
       await plug(['basic']);
-      const job = await waitJob(env, session, 'demo-basic', after);
-      return `${note(job)}: every file is remembered, none is copied again`;
+      // No job comes of it: the card's row says it was checked (this waited for a job for 180 s before, and found none).
+      await until('the card to say it was checked and has nothing new', 60, async () => checkedNothingNew((await api(env, session, 'GET', '/api/state')).json, 'demo-basic'));
+      const added = (await jobsOf(env, session)).filter((j) => j.volume_id === 'demo-basic' && j.id > after);
+      if (added.length > 0) return `${note(added[0])}: a job was started although every file is remembered`;
+      return `the card's row says "${NOTHING_NEW_MESSAGE}" and no job was added: every file is remembered, none is copied again`;
     }],
     ['holiday: 24 photos on two days, a RAW pair, HEIC, MPO, clips, a voice memo', async () => note(await insert('holiday'))],
     ['brackets: an HDR bracket, a panorama, a focus stack and a timelapse', async () => note(await insert('brackets'))],
@@ -434,7 +449,7 @@ function tourSteps(ctx) {
       return note(await waitJob(env, session, 'rclone-demo~local-zoom-recorder', after, { limitS: 240 }));
     }],
     ['the worker restarted in the middle of an import: an interrupted job (big, again)', async () => {
-      // Every card goes first: after a restart AIM meets each card in the reader as new and starts a job for it (nothing to copy, but a line each).
+      // Every card goes first: after a restart AIM meets each card in the reader as new and checks it (nothing to copy, so no job, but a row on the card each).
       await unplug([]);
       await until('the reader to be empty', 60, async () => (((await api(env, session, 'GET', '/api/state')).json.devices ?? []).some((d) => d.id.startsWith('demo-')) ? undefined : true));
       const after = await lastJobId(env, session);
