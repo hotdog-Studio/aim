@@ -20,6 +20,7 @@ import { declared } from '../test/helpers/entries.ts';
 import { Bus } from './bus.ts';
 import { ClaimKeys, DestinationClaims, holdClaimsUntilJobEnds, releaseJobClaims } from './exporters/claims.ts';
 import { hashFile } from './hash.ts';
+import { AWAKE_SLICE_MS } from './awake-timer.ts';
 import { ConflictError, DeviceManager, POLL_DEADLINE_MS } from './devices.ts';
 import type { DeviceManagerDeps } from './devices.ts';
 import { NotFoundError } from './errors.ts';
@@ -3018,9 +3019,19 @@ describe('what the manager tells a source and asks of it (Task 129b)', () => {
 });
 
 describe('a source whose poll never returns (R494, R528)', () => {
-  /** A timer that holds what was scheduled: `fire(what)` runs the bound named `what`, `cancelled` lists those cancelled. */
+  /**
+   * A timer that holds what was scheduled. `fireSlice(what)` runs the one slice of the bound named `what` that is waiting (the wake of a
+   * PC that slept through it), `fire(what)` runs the bound's slices one after the other until its deadline has passed.
+   */
   function fakeTimer() {
     const scheduled: Array<{ fn: () => void; ms: number; what: string; live: boolean }> = [];
+    const fireSlice = (what: string): number => {
+      const entry = scheduled.find((s) => s.what === what && s.live);
+      if (entry === undefined) throw new Error(`no live bound for ${what}`);
+      entry.live = false;
+      entry.fn();
+      return entry.ms;
+    };
     return {
       scheduled,
       timer: (fn: () => void, ms: number, what: string) => {
@@ -3030,10 +3041,10 @@ describe('a source whose poll never returns (R494, R528)', () => {
           entry.live = false;
         };
       },
+      fireSlice,
       fire: (what: string): void => {
-        const entry = scheduled.find((s) => s.what === what && s.live);
-        if (entry === undefined) throw new Error(`no live bound for ${what}`);
-        entry.fn();
+        fireSlice(what);
+        while (scheduled.some((s) => s.what === what && s.live)) fireSlice(what);
       },
     };
   }
@@ -3067,11 +3078,12 @@ describe('a source whose poll never returns (R494, R528)', () => {
     await ticking;
   }
 
-  it('bounds each poll at 90 s, which is longer than the rclone source\'s 60 s listing bound', async () => {
+  it('bounds each poll at 90 s, taken in slices, which is longer than the rclone source\'s 60 s listing bound', async () => {
     await card('basic');
     const clock = fakeTimer();
     await make(undefined, { timer: clock.timer }).tick();
-    expect(clock.scheduled.map((s) => s.ms)).toEqual([POLL_DEADLINE_MS]);
+    expect(clock.scheduled.map((s) => s.ms)).toEqual([AWAKE_SLICE_MS]);
+    expect(POLL_DEADLINE_MS % AWAKE_SLICE_MS).toBe(0);
     expect(POLL_DEADLINE_MS).toBeGreaterThan(60_000);
   });
 
@@ -3080,6 +3092,38 @@ describe('a source whose poll never returns (R494, R528)', () => {
     const clock = fakeTimer();
     await make(undefined, { timer: clock.timer }).tick();
     expect(clock.scheduled.map((s) => s.live)).toEqual([false]);
+  });
+
+  it('does not count the time the PC slept: a bound that fires late, at a wake, is one slice of it and not the whole deadline', async () => {
+    const clock = fakeTimer();
+    const reader = hanging(path.join(root, 'cards'));
+    reader.hang = true;
+    const dm = make([declared(reader, { name: 'Card reader (volumes)' })], { timer: clock.timer });
+    const ticking = dm.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    // The PC slept through the poll: the timer's first run comes at the wake, and the poll, which was never stuck, answers then.
+    clock.fireSlice('the poll of Card reader (volumes) (fake)');
+    reader.release();
+    await ticking;
+    expect(notified.filter((n) => n.name === 'system.error')).toEqual([]);
+  });
+
+  it('raises the error only when the slices of an awake PC have added up to the whole 90 s', async () => {
+    const clock = fakeTimer();
+    const stuck = hanging(path.join(root, 'cards'));
+    stuck.hang = true;
+    const what = 'the poll of Studio NAS (fake)';
+    const dm = make([declared(stuck, { name: 'Studio NAS' })], { timer: clock.timer });
+    const ticking = dm.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    const waiting = (): { ms: number } => clock.scheduled.find((s) => s.what === what && s.live) ?? { ms: Number.POSITIVE_INFINITY };
+    let awake = 0;
+    while (awake + waiting().ms < POLL_DEADLINE_MS) awake += clock.fireSlice(what);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect([awake > 60_000, notified.filter((n) => n.name === 'system.error')]).toEqual([true, []]);
+    awake += clock.fireSlice(what);
+    await ticking;
+    expect([awake, notified.filter((n) => n.name === 'system.error').length]).toEqual([POLL_DEADLINE_MS, 1]);
   });
 
   it('fails a poll that outlives the bound like one that throws: one system.error, the cards kept, the others polled', async () => {
@@ -3123,7 +3167,7 @@ describe('a source whose poll never returns (R494, R528)', () => {
     await tickFiring(dm, clock, 'the poll of Studio NAS (fake)');
     await dm.tick();
     await dm.tick();
-    expect([stuck.polls, clock.scheduled.length]).toEqual([1, 1]);
+    expect([stuck.polls, clock.scheduled.length]).toEqual([1, POLL_DEADLINE_MS / AWAKE_SLICE_MS]);
   });
 
   it('keeps the other source at its own cadence, its cards fresh, while one hangs', async () => {

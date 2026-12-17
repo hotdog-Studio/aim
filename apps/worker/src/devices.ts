@@ -6,6 +6,7 @@ import type { DeviceInfo, EjectResult, Source, SourceSession } from '@aim/core/p
 import { parseRules, resolveSettings } from '@aim/core/rules';
 import type { CardRules } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
+import { afterAwake } from './awake-timer.ts';
 import type { Bus, LogLevel } from './bus.ts';
 import { jobLogger } from './context.ts';
 import { deviceViews } from './device-views.ts';
@@ -101,7 +102,8 @@ const realTimer: PollTimer = (fn, ms) => {
 /**
  * How long one source's `poll()` may take before the manager gives up on it (R494, R528): longer than
  * the rclone source's 60 s listing bound, which is the slowest answer a source legitimately gives. A
- * source that outlives it fails its poll, and the others' cards stop waiting for it.
+ * source that outlives it fails its poll, and the others' cards stop waiting for it. It is 90 s of awake time, taken in slices of
+ * `AWAKE_SLICE_MS`: the time a PC spends asleep is not a hang.
  */
 export const POLL_DEADLINE_MS = 90_000;
 
@@ -523,7 +525,9 @@ export class DeviceManager {
       () => undefined,
     );
     const late = new Promise<never>((_, reject) => {
-      cancel = this.pollTimer(
+      // In slices of awake time: a PC that slept through the poll does not make it a hang.
+      cancel = afterAwake(
+        this.pollTimer,
         () => {
           // The poll goes on in the background: the source is left alone until it settles.
           const { source } = entry;
