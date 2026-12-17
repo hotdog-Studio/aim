@@ -237,7 +237,7 @@ function attached(fake: ReturnType<typeof fakeContents>, over: { origin?: string
   const open = vi.fn<(href: string) => void>();
   const writeText = vi.fn<(text: string) => void>();
   const log = vi.fn<(error: unknown) => void>();
-  const popup = vi.fn((items: MenuItem[], _options: PopupContext) => {
+  const popup = vi.fn<(items: MenuItem[], context: PopupContext) => void>((items) => {
     shown.push(items);
   });
   attachContextMenu({ contents: fake.contents, origin: () => ('origin' in over ? over.origin : ORIGIN), distrusted: over.distrusted ?? (() => false), open, writeText, popup, log });

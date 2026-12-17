@@ -128,7 +128,11 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
         win,
         staticDir: plan.staticDir,
         openExternal: chooseOpener(smoke, (url) => {
-          void electronShell.openExternal(url);
+          // An address the system cannot open (an over-long one) rejects: said in a plain line, and not the address, which can hold a private token.
+          electronShell.openExternal(url).catch(() => {
+            console.error('aim: the system could not open a link in the browser');
+            shellLog.line('aim: the system could not open a link in the browser');
+          });
         }),
         // The right-click menu (D159; `context-menu.ts` makes the template): a native menu at the pointer, on this window. The link's address goes to the clipboard as plain text.
         // In smoke mode the menu is only recorded (the labels of its items): a native menu waits for a person, and nobody is there.

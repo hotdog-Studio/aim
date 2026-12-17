@@ -685,7 +685,7 @@ const KEYS: ReadonlyArray<{ keyCode: string; modifiers: Array<'control' | 'shift
   { keyCode: 'I', modifiers: ['control', 'shift'] },
 ];
 
-/** Where the smoke right-clicks the app's page: inside the smallest window the shell makes (480 by 480). Whatever is there, the menu it makes must hold only the menu's own items. */
+/** Where the smoke right-clicks the app's page: inside the smoke's window (1280 by 800; a window of the 480 by 480 minimum would end above it). Whatever is there, the menu it makes must hold only the menu's own items. */
 export const MENU_POINT: readonly [number, number] = [470, 470];
 
 /** How long the right-click is given to make a menu. */
