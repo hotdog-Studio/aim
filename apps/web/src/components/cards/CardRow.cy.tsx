@@ -256,6 +256,66 @@ describe('<CardRow>', () => {
     cy.contains('· 3 imports · 0 files').should('be.visible');
   });
 
+  // The gap the app's other neighbouring buttons keep (gap-2, 8 px): Forget history and Delete card sat with 4 px or none.
+  describe('spaces the two danger controls like the app\u2019s other neighbouring buttons', () => {
+    const GAP_PX = 8;
+    const CONTROLS = '[data-card-controls]';
+
+    /** The vertical gaps between the controls column's children, top to bottom, and whether any two share a line. */
+    function gaps($column: JQuery): { gaps: number[]; sameLine: boolean } {
+      const rects = $column
+        .children()
+        .toArray()
+        .map((c) => c.getBoundingClientRect());
+      return {
+        gaps: rects.slice(1).map((r, i) => Math.round(r.top - (rects[i]?.bottom ?? 0))),
+        sameLine: rects.slice(1).some((r, i) => r.top < (rects[i]?.bottom ?? 0)),
+      };
+    }
+
+    for (const width of [360, 1280]) {
+      describe(`at ${width} px`, () => {
+        beforeEach(() => {
+          cy.viewport(width, 800);
+        });
+
+        it('keeps 8 px between the two buttons, one under the other', () => {
+          mountRow();
+          cy.get(CONTROLS).should(($column) => {
+            expect($column.children()).to.have.length(2);
+            expect(gaps($column)).to.deep.equal({ gaps: [GAP_PX], sameLine: false });
+          });
+        });
+
+        it('keeps 8 px around the History forgotten line', () => {
+          cy.intercept(FORGET, { body: { deleted: 1204 } }).as('forget');
+          mountRow();
+          cy.contains('button', 'Forget history').click();
+          cy.contains('button', 'Yes, forget').click();
+          cy.wait('@forget');
+          cy.contains('History forgotten').should('be.visible');
+          cy.get(CONTROLS).should(($column) => {
+            expect($column.children()).to.have.length(3);
+            expect(gaps($column)).to.deep.equal({ gaps: [GAP_PX, GAP_PX], sameLine: false });
+          });
+        });
+
+        it('keeps 8 px under an open Forget history confirm and above an open Delete card confirm', () => {
+          mountRow();
+          cy.contains('button', 'Forget history').click();
+          cy.get(CONTROLS).should(($column) => {
+            expect(gaps($column)).to.deep.equal({ gaps: [GAP_PX], sameLine: false });
+          });
+          cy.contains('button', 'Cancel').click();
+          cy.contains('button', 'Delete card').click();
+          cy.get(CONTROLS).should(($column) => {
+            expect(gaps($column)).to.deep.equal({ gaps: [GAP_PX], sameLine: false });
+          });
+        });
+      });
+    }
+  });
+
   it('names each row’s controls after its card, so the rows’ are told apart', () => {
     cy.mount(
       <ul>

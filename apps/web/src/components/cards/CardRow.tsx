@@ -149,7 +149,7 @@ export function CardRow({ volume: initial, rules: initialRules, context, tz }: R
             />
           </Details>
         </div>
-        <div className="space-y-1">
+        <div data-card-controls className="flex flex-col items-start gap-2">
           <ForgetHistory
             volumeId={volume.id}
             name={name}
