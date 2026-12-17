@@ -235,9 +235,12 @@ export class JobQueue {
     throw new ConflictError('Job is not running');
   }
 
-  /** Makes the cancel of every running job hard, whatever it was: the files they have in flight end now (Quit now, a stop that ran out of time). */
-  hardStop(): void {
-    for (const { token } of this.active.values()) token.cancel(token.reason);
+  /**
+   * Makes the cancel of every running job hard, whatever it was: the files they have in flight end now (Quit now, a stop that ran out of time). A job that was never
+   * cancelled gets `reason` (a cancel with no reason reads as a person's).
+   */
+  hardStop(reason: string): void {
+    for (const { token } of this.active.values()) token.cancel(token.reason ?? reason);
   }
 
   isBusy(volumeId: string): boolean {

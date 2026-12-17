@@ -6,7 +6,7 @@
 // started again with a back-off (1 s, doubling to 30 s; the delay starts over once a web has stayed
 // up for a minute) and the worker is not touched, so a running import survives a web crash (D24,
 // SC-11). The worker dying ends the container: the supervisor stops the web (SIGTERM, then SIGKILL
-// after 38 s: past the worker's 30 s grace, the 5 s its notifications get after a forced fail and
+// after 38 s: past the 5 s a crashing worker's jobs get, the 5 s its notifications get after a forced fail and
 // its close) and exits with the worker's code, or 1, so Docker's restart policy brings the pair
 // back. After a forwarded signal it exits 0 when both stopped cleanly.
 //
@@ -276,7 +276,7 @@ const hasExited = (child) => typeof child.exitCode === 'number' || typeof child.
 /**
  * Ends a supervised child the way its platform ends a process: on win32 its tree at once, by pids proven to be below it (`node --watch` and the
  * Next server run their work in children that a plain kill would leave behind); elsewhere the signal goes to the child itself, as it always did
- * (the worker's own handler then runs its 30 s grace). A child that has already exited is left alone on win32: its pid is free and may be a
+ * (the worker's own handler then waits for the file in flight, with no time limit, D154). A child that has already exited is left alone on win32: its pid is free and may be a
  * stranger's. A child without a pid never started: the signal is a no-op on it. Returns the promise of the tree killer on win32 (a caller that
  * must not outlive the `taskkill` awaits it), else undefined.
  */

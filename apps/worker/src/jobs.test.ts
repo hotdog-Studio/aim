@@ -133,8 +133,20 @@ describe('JobQueue: interrupting and hardening the running jobs', () => {
     await t.queue.cancel(a, INTERRUPTED, { soft: true });
     const token = t.started[0]!.token;
     expect(token).toMatchObject({ cancelled: true, reason: INTERRUPTED, hardCancelled: false });
-    t.queue.hardStop();
+    t.queue.hardStop(INTERRUPTED);
     expect(token.hardCancelled).toBe(true);
+    expect(token.reason).toBe(INTERRUPTED);
+    t.started[0]?.resolve('failed');
+    await t.queue.drain();
+  });
+
+  it('hardStop() gives a job that was never cancelled the reason it is given, never none (which reads as a person\'s cancel)', async () => {
+    const t = setup(2);
+    await t.queue.enqueue('v1', 'auto');
+    await settle();
+    t.queue.hardStop(INTERRUPTED);
+    const token = t.started[0]!.token;
+    expect(token).toMatchObject({ cancelled: true, hardCancelled: true, reason: INTERRUPTED });
     t.started[0]?.resolve('failed');
     await t.queue.drain();
   });

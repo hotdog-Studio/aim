@@ -749,7 +749,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       failRunning: (message) => {
         finishing.stop();
         // What is still in flight ends now: the stop was soft until here, and the process is about to go.
-        queue.hardStop();
+        queue.hardStop(message);
         const now = new Date();
         const views = queue.running();
         // Those jobs may have copies in flight that will never be unlinked: the next start sweeps for them (C1-06). Marked first, so a
