@@ -23,7 +23,8 @@ import { createPortHolders } from './port-holder.ts';
 import { lockReadersFor, runTool, tokenSid } from './port-holder-system.ts';
 import { askProof, newNonce } from './proof.ts';
 import { exemptLoopback } from './proxy-env.ts';
-import { waitForOtherInstance } from './quit-request.ts';
+import { isBoundedQuit, waitForOtherInstance } from './quit-request.ts';
+import { createFinishingMark } from './finishing-mark.ts';
 import { renameRetry } from './rename-retry.ts';
 import { SHELL_LOG_NAME, createShellLog, nodeShellLogIo } from './shell-log.ts';
 import { newSecret } from './secret.ts';
@@ -100,6 +101,8 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   // This launch's id for the single-instance lock, and the folder where a running AIM writes the ack of a launch it was told of (userData is shared by every launch of this profile).
   const launchId = randomUUID();
   const acks = createAckFiles(path.join(app.getPath('userData'), ACK_FOLDER), nodeAckIo, () => Date.now());
+  // The mark a stopping AIM leaves while it finishes a file, for `AIM.exe --quit` (the installer) to wait on (finishing-mark.ts).
+  const mark = createFinishingMark(app.getPath('userData'), nodeAckIo, () => Date.now());
 
   const aim = createShell({
     arch: process.arch,
@@ -110,6 +113,8 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     requestLock: () => app.requestSingleInstanceLock({ [LAUNCH_FIELD]: launchId }),
     ackFound: () => acks.exists(launchId),
     removeAck: () => void acks.remove(launchId),
+    touchFinishing: () => mark.touch(),
+    clearFinishing: () => void mark.clear(),
     writeAck: (id) => acks.write(id),
     stillClosingBox: async (signal) => {
       // Cancel is the only button; a box that the signal closes answers as a Cancel does (Electron).
@@ -263,6 +268,9 @@ enter({
       // its names are not case-sensitive, and a plain copy of it is.
       configLockHeld: lockReadersFor(overrideProblem(process.env) === undefined ? process.env : withoutBadOverrides(process.env), plan.paths.configDir).lockHeld,
       programsRunning: createProgramsRunning({ env: process.env, run: runTool, installDir: plan.aimDir }),
+      // A stopping AIM that is finishing a file says so with its mark: the wait lasts as long as it does, unless the launch is bounded (the silent installer, which never waits without end).
+      finishing: () => createFinishingMark(app.getPath('userData'), nodeAckIo, () => Date.now()).fresh(),
+      bounded: isBoundedQuit(process.argv),
       sleep: (ms) => sleep(ms),
       now: () => performance.now(),
     }),

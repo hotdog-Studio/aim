@@ -4,28 +4,36 @@
 # For AIM that is a hard end in the middle of an import: the database is left mid-write and a copy half done. This step asks the installed program to
 # stop the orderly way instead, and goes on only when it is gone:
 #
-#   AIM.exe --quit     asks the running AIM to quit (it stops the server in order, which lets a running import finish its file), waits until no instance
-#                      is left, and exits with 0 (at once, with 0, when none was running) or with 1 when an instance is still there after about 90 seconds.
+#   AIM.exe --quit     asks the running AIM to quit (it stops the server in order, which lets a running import finish the file it is copying, however long that takes),
+#                      waits until no instance is left, and exits with 0 (at once, with 0, when none was running) or with 1 when an instance is still there.
+#                      It waits for as long as the running AIM says it is finishing a file (its window then shows which file and offers Quit now), and about 90 seconds otherwise.
+#   AIM.exe --quit --bounded
+#                      the same, but never longer than about 90 seconds: a silent run (/S), which nobody watches, does not wait without end.
 #
 # Exit code 0 means go on. Anything else (1, or the program could not be started) tells the person and lets them retry or cancel: nothing here ends a
 # process, and no other step of the installer does either (this macro replaces the only one that did). On a first install there is no installed
 # program yet, and there is nothing to ask. The packager runs the step in the installer, before it replaces the files, and in the uninstaller, both
 # for an uninstall and for the old version's uninstaller that an install over it starts; $INSTDIR is the installed folder in each.
 #
-# The messages are the packager's own, in every language it has: $(appClosing) "Closing running AIM..." and $(appCannotBeClosed) "AIM cannot be closed.
-# Please close it manually and click Retry to continue." A silent run (/S) answers Cancel: it stops with exit code 1 and leaves the old version as it was.
+# $(appClosing) is the packager's own message, in every language it has ("Closing running AIM..."). The two lines after it and the failure box are AIM's, in English. A silent run (/S) answers
+# Cancel: it stops with exit code 1 and leaves the old version as it was.
 
 !macro customCheckAppRunning
   ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
     Push $R0
     DetailPrint "$(appClosing)"
+    DetailPrint "If AIM is finishing a file, this installer waits for it and goes on by itself."
 
     aimAskToQuit:
     ClearErrors
-    ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit' $R0
+    ${if} ${Silent}
+      ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit --bounded' $R0
+    ${else}
+      ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit' $R0
+    ${endif}
     ${if} ${Errors}
     ${orIf} $R0 != 0
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY aimAskToQuit
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "AIM did not close.$\n$\nClose AIM yourself: choose Quit AIM in its tray menu, then wait until its window has gone. AIM finishes the file it is copying first, which can take a while.$\n$\nClick Retry when AIM has gone, or Cancel to stop the installation." /SD IDCANCEL IDRETRY aimAskToQuit
       SetErrorLevel 1
       Quit
     ${endIf}

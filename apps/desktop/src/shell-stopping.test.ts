@@ -1,6 +1,6 @@
 // The Stopping window while AIM finishes a file (D154, D155) and what the tray says: the shell with the supervisor's `finishing` lines, Quit now from the window, and the stop of
 // a launch that asked for it. The shell, its server, window and tray are the fakes of shell-harness.ts.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { StatusLine } from './status-lines.ts';
 import { flush, running } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
@@ -134,5 +134,36 @@ describe('a launch that asked for the stop (`AIM.exe --quit`, the installer)', (
     const h = await stopping();
     h.say(finishing());
     expect(h.events.filter((event) => event === 'reveal')).toHaveLength(0);
+  });
+});
+
+describe('the mark `AIM.exe --quit` reads to know that AIM is finishing a file (D156)', () => {
+  it('is written each time the supervisor says a file is being finished, and removed when the shell ends', async () => {
+    const h = await stopping();
+    expect(h.deps.touchFinishing).not.toHaveBeenCalled();
+    h.say(finishing());
+    h.say(finishing({ bytesDone: 4_000_000_000 }));
+    await flush();
+    expect(h.deps.touchFinishing).toHaveBeenCalledTimes(2);
+    const clears = vi.mocked(h.deps.clearFinishing).mock.calls.length;
+    h.server.exit(0);
+    await flush();
+    expect(h.shell.state()).toBe('ended');
+    expect(h.deps.clearFinishing).toHaveBeenCalledTimes(clears + 1);
+  });
+
+  it('is removed at the start too, so a mark a killed AIM left is not read by the next one\'s installer', async () => {
+    const h = await running();
+    expect(h.deps.clearFinishing).toHaveBeenCalled();
+  });
+
+  it('that cannot be written is logged once, and the stop goes on', async () => {
+    const h = await stopping();
+    vi.mocked(h.deps.touchFinishing).mockRejectedValue(new Error('the folder is read-only'));
+    h.say(finishing());
+    h.say(finishing());
+    await flush();
+    expect(h.log).toHaveBeenCalledTimes(1);
+    expect(h.shell.state()).toBe('stopping');
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { QUIT_ARGUMENT, QUIT_POLL_MS, QUIT_WAIT_MS, isQuitRequest, waitForOtherInstance } from './quit-request.ts';
+import { BOUNDED_ARGUMENT, QUIT_ARGUMENT, QUIT_POLL_MS, QUIT_WAIT_MS, isBoundedQuit, isQuitRequest, waitForOtherInstance } from './quit-request.ts';
 import type { QuitDeps } from './quit-request.ts';
 import { lockIsHeld } from './lock-reader.ts';
 
@@ -63,6 +63,9 @@ function deps(takenFor: number, askMs = 0, configHeldFor = 0, programsFor = 0) {
       time += ms;
       events.push(`sleep ${ms}`);
     }),
+    // No AIM is finishing a file unless a case says so; the wait is the unbounded one (the installer's, not the silent one).
+    finishing: vi.fn(() => Promise.resolve(false)),
+    bounded: false,
     now: () => time,
   };
   return { quitDeps, events, asks: () => asks, looks: () => looks, listings: () => listings, elapsed: () => time - 1_000 };
@@ -87,7 +90,7 @@ describe('waitForOtherInstance (what the installer runs: 0 = no AIM is running n
     expect(d.looks()).toBe(1);
   });
 
-  it('exits 1 when the instance is still there after the bound, which covers an import\'s own 30 seconds and the supervisor\'s bound', async () => {
+  it('exits 1 when the instance is still there after the bound, which covers the supervisor\'s own bound for a stop', async () => {
     expect(QUIT_WAIT_MS).toBe(90_000);
     expect(QUIT_POLL_MS).toBe(500);
     const d = deps(Number.POSITIVE_INFINITY);
@@ -114,7 +117,72 @@ describe('waitForOtherInstance (what the installer runs: 0 = no AIM is running n
 
   it('has no way to end the other instance: it only asks for the lock', () => {
     const d = deps(0);
-    expect(Object.keys(d.quitDeps).sort()).toEqual(['configLockHeld', 'now', 'programsRunning', 'releaseLock', 'sleep', 'tryLock']);
+    expect(Object.keys(d.quitDeps).sort()).toEqual(['bounded', 'configLockHeld', 'finishing', 'now', 'programsRunning', 'releaseLock', 'sleep', 'tryLock']);
+  });
+});
+
+describe('isBoundedQuit (the silent installer: it never waits without end)', () => {
+  it('is the argument --bounded, read only together with --quit and by the same rules', () => {
+    expect(BOUNDED_ARGUMENT).toBe('--bounded');
+    expect(isBoundedQuit(['AIM.exe', '--quit', '--bounded'])).toBe(true);
+    expect(isBoundedQuit(['AIM.exe', '--bounded', '--quit'])).toBe(true);
+    expect(isBoundedQuit(['AIM.exe', '--quit'])).toBe(false);
+    expect(isBoundedQuit(['AIM.exe', '--bounded'])).toBe(false);
+    expect(isBoundedQuit(['AIM.exe', '--quit', '--', '--bounded'])).toBe(false);
+    expect(isBoundedQuit(['--bounded', '--quit'])).toBe(false);
+    expect(isBoundedQuit(['AIM.exe', '--quit', '--bounded=1'])).toBe(false);
+  });
+
+  it('is still a quit request, whether or not the argument is there', () => {
+    expect(isQuitRequest(['AIM.exe', '--quit', '--bounded'])).toBe(true);
+  });
+});
+
+describe('waitForOtherInstance waits as long as the running AIM is finishing a file (D156) and keeps its bound otherwise', () => {
+  /** The AIM is finishing a file for `finishingMs` of the wait (its mark is fresh), then it is quiet: a stop that has nothing more to do. */
+  function finishingFor(finishingMs: number, takenFor = Number.POSITIVE_INFINITY, bounded = false) {
+    const d = deps(takenFor);
+    const quitDeps: QuitDeps = { ...d.quitDeps, bounded, finishing: vi.fn(() => Promise.resolve(d.elapsed() < finishingMs)) };
+    return { d, quitDeps };
+  }
+
+  it('waits past the bound while the mark is fresh, and for the bound again after the last time it was seen', async () => {
+    const { d, quitDeps } = finishingFor(10 * 60_000);
+    await expect(waitForOtherInstance(quitDeps)).resolves.toBe(1);
+    // The file was being finished for ten minutes; the bound ran from the last time the mark was fresh.
+    expect(d.elapsed()).toBeGreaterThanOrEqual(10 * 60_000 + QUIT_WAIT_MS - QUIT_POLL_MS);
+    expect(d.elapsed()).toBeLessThan(10 * 60_000 + QUIT_WAIT_MS + 2 * QUIT_POLL_MS);
+  });
+
+  it('exits 0 when the AIM has gone after a long finish', async () => {
+    const { quitDeps } = finishingFor(5 * 60_000, 5 * 60_000 / QUIT_POLL_MS);
+    await expect(waitForOtherInstance(quitDeps)).resolves.toBe(0);
+  });
+
+  it('keeps the 90 seconds when no AIM is finishing a file', async () => {
+    const { d, quitDeps } = finishingFor(0);
+    await expect(waitForOtherInstance(quitDeps)).resolves.toBe(1);
+    expect(d.elapsed()).toBe(QUIT_WAIT_MS);
+  });
+
+  it('keeps the 90 seconds when it is bounded (the silent installer), however long the AIM goes on finishing', async () => {
+    const { d, quitDeps } = finishingFor(10 * 60_000, Number.POSITIVE_INFINITY, true);
+    await expect(waitForOtherInstance(quitDeps)).resolves.toBe(1);
+    expect(d.elapsed()).toBe(QUIT_WAIT_MS);
+    expect(quitDeps.finishing).not.toHaveBeenCalled();
+  });
+
+  it('counts a look at the mark that fails as no mark: the bound is kept', async () => {
+    const d = deps(Number.POSITIVE_INFINITY);
+    const quitDeps: QuitDeps = { ...d.quitDeps, finishing: vi.fn(() => Promise.reject(new Error('access denied'))) };
+    await expect(waitForOtherInstance(quitDeps)).resolves.toBe(1);
+    expect(d.elapsed()).toBe(QUIT_WAIT_MS);
+  });
+
+  it('does not look at the mark when no AIM is running (the answer is 0 at once)', async () => {
+    const d = deps(0);
+    await waitForOtherInstance(d.quitDeps);
+    expect(d.quitDeps.finishing).not.toHaveBeenCalled();
   });
 });
 

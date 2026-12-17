@@ -264,6 +264,8 @@ export function harness(options: Options = {}) {
     ...lockRefusedDep(options.lockRefused, events),
     ackFound: vi.fn(() => ackNow),
     removeAck: vi.fn(),
+    touchFinishing: vi.fn(() => Promise.resolve()),
+    clearFinishing: vi.fn(),
     writeAck: vi.fn((id: string) => {
       events.push(`ack:${id}`);
       return options.writeAckFails === true ? Promise.reject(new Error('the folder is read-only')) : Promise.resolve();

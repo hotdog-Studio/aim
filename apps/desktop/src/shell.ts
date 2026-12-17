@@ -195,6 +195,18 @@ export function createShell(deps: ShellDeps): Shell {
   });
 
   /** The Stopping window's progress and Quit now, and the tray's word while a file is finished (`stopping-side.ts`). */
+  /** The mark `AIM.exe --quit` reads, written for each report that a file is being finished; a mark that cannot be written is said once in the log. */
+  let markFailureLogged = false;
+  function signOfFinishing(): void {
+    Promise.resolve()
+      .then(() => deps.touchFinishing())
+      .catch((error: unknown) => {
+        if (markFailureLogged) return;
+        markFailureLogged = true;
+        attempt(() => deps.log(error));
+      });
+  }
+
   const stoppingSide = createStoppingSide({
     window: () => window,
     // The page is the Stopping page: AIM was asked to stop, or a stop nobody asked for began while the app ran.
@@ -203,7 +215,7 @@ export function createShell(deps: ShellDeps): Shell {
     quitNow: () => handle?.quitNow(),
     reveal: visibility.reveal,
     refreshTray: traySide.refresh,
-    sign: () => undefined,
+    sign: signOfFinishing,
     log: deps.log,
   });
 
@@ -295,6 +307,7 @@ export function createShell(deps: ShellDeps): Shell {
     refusal?.wait.abort();
     setState('ended');
     traySide.remove();
+    attempt(() => deps.clearFinishing());
     attempt(() => (exitCode === undefined ? deps.quit() : deps.exit(exitCode)));
   }
 
@@ -873,6 +886,8 @@ export function createShell(deps: ShellDeps): Shell {
     // gives (killed or crashed: Windows ends a process asynchronously and keeps its files open last); the ack tells the two apart (`afterRefusal`).
     if (!deps.requestLock() && !(await afterRefusal())) return;
     setState('starting');
+    // The mark of an AIM that was killed while it finished a file is not this AIM's: an installer must not wait for it.
+    attempt(() => deps.clearFinishing());
     try {
       const startHidden = deps.startHidden === true;
       window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder, stopping: { view: stoppingSide.view, quitNow: stoppingSide.quitNow } }, pageSettings, { hidden: startHidden });

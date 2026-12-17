@@ -116,6 +116,10 @@ export interface ShellDeps {
   ackFound: () => boolean;
   /** Deletes this launch's own ack. Never rejects; the shell does not wait for it. */
   removeAck: () => void;
+  /** Writes the mark that tells `AIM.exe --quit` this AIM is finishing a file (`finishing-mark.ts`); throttled by its owner. Rejects when it cannot; the shell logs that once and goes on. */
+  touchFinishing: () => Promise<void>;
+  /** Removes that mark. Never rejects; the shell does not wait for it. */
+  clearFinishing: () => void;
   /** The running AIM's side: writes the ack of the launch `id` (a UUID the shell has checked). Rejects when it cannot; the shell logs that and goes on. */
   writeAck: (id: string) => Promise<void>;
   /**

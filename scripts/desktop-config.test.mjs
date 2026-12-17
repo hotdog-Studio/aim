@@ -347,10 +347,19 @@ describe('the installer script', () => {
     assert.match(code, /\$\{if\} \$\{FileExists\} "\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}"/, 'a first install has no program to ask');
   });
 
-  it('goes on at exit code 0 and, for any other code or a program that did not start, lets the person retry or cancel', () => {
+  it('waits for as long as AIM finishes a file, except in a silent run, which asks with --bounded and keeps the 90 seconds', () => {
+    assert.match(code, /\$\{if\} \$\{Silent\}\s+ExecWait '"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" --quit --bounded' \$R0\s+\$\{else\}\s+ExecWait '"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" --quit' \$R0\s+\$\{endif\}/);
+    assert.equal(code.match(/--bounded/g)?.length, 1, 'only the silent run is bounded');
+  });
+
+  it('says, in the installer\'s details, that AIM may be finishing a file and that the installer goes on by itself', () => {
+    assert.match(code, /DetailPrint "If AIM is finishing a file, this installer waits for it and goes on by itself\."/);
+  });
+
+  it('goes on at exit code 0 and, for any other code or a program that did not start, lets the person retry or cancel, with what to do in plain words', () => {
     assert.match(code, /\$\{if\} \$\{Errors\}\s+\$\{orIf\} \$R0 != 0/);
-    assert.match(code, /MessageBox MB_RETRYCANCEL\|MB_ICONEXCLAMATION "\$\(appCannotBeClosed\)" \/SD IDCANCEL IDRETRY aimAskToQuit/);
-    assert.match(code, /aimAskToQuit:\s+ClearErrors\s+ExecWait/, 'a retry asks again');
+    assert.match(code, /MessageBox MB_RETRYCANCEL\|MB_ICONEXCLAMATION "AIM did not close\.[^"]*Quit[^"]*Retry[^"]*Cancel[^"]*" \/SD IDCANCEL IDRETRY aimAskToQuit/);
+    assert.match(code, /aimAskToQuit:\s+ClearErrors\s+\$\{if\} \$\{Silent\}/, 'a retry asks again');
     assert.match(code, /IDRETRY aimAskToQuit\s+SetErrorLevel 1\s+Quit/, 'cancel (and a silent run) stops the installer with a failure code');
     assert.match(code, /\$\(appClosing\)/);
   });
