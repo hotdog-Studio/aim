@@ -355,8 +355,14 @@ describe('the installer script', () => {
   // The packager hides the details list while an assisted installer runs (installSection.nsh: `SetDetailsPrint none`, and common.nsh: `ShowInstDetails nevershow`), so a DetailPrint shows nothing: only the one status text above
   // the progress bar can, and it shows the last line printed in `textonly` mode. The mode is put back after the wait, on every path. None of this is compiled or run until Jenkins builds the installer.
   it('says on the installer\'s status text, in one line, that AIM is being closed and that the installer waits for a file AIM is finishing and goes on by itself', () => {
-    assert.match(code, /aimAskToQuit:\s+ClearErrors\s+SetDetailsPrint textonly\s+DetailPrint "AIM is being closed\. If it is finishing a file, this installer waits for it and goes on by itself\."\s+\$\{if\} \$\{Silent\}/);
+    assert.match(code, /aimAskToQuit:\s+ClearErrors\s+SetDetailsPrint textonly\s+DetailPrint "AIM is being closed\. If it is finishing a file, setup waits for it and goes on by itself\."\s+\$\{if\} \$\{Silent\}/);
     assert.equal(code.match(/DetailPrint /g)?.length, 1, 'one line, not two');
+  });
+
+  it('says "setup", not "installer": the line shows in the uninstaller too, and the comment says where the packager runs the check there', () => {
+    assert.doesNotMatch(code, /this installer waits/);
+    assert.match(script, /silent uninstall runs it in `un\.onInit`[^]*assisted, interactive uninstaller runs it inside its Uninstall section/);
+    assert.doesNotMatch(script, /before its page exists \(un\.onInit\)/);
   });
 
   it('puts the details mode back right after the wait, before the failure box and on the way out too', () => {

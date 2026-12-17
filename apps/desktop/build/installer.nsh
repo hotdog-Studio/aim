@@ -18,8 +18,8 @@
 # What the person reads. The packager hides the installer's details list while the assisted installer runs (`SetDetailsPrint none` in its installSection.nsh, `ShowInstDetails nevershow` in
 # common.nsh), so a plain DetailPrint is never seen: the one status text above the progress bar is the only place, and it holds the last line printed in `textonly` mode. The line (AIM's own, in English,
 # in place of the packager's "Closing running AIM...") says both things: AIM is being closed, and if it is finishing a file the installer waits and goes on by itself. The mode is put back (`lastused`) right
-# after the wait, which every outcome passes through, the failure box's included; a Retry says the line again. In the uninstaller the same macro runs before its page exists (un.onInit), so the line has
-# no place there and the two mode changes change nothing; the stopping window brought to the front is what the person sees. The failure box is AIM's too. A silent run (/S) answers Cancel: it stops with
+# after the wait, which every outcome passes through, the failure box's included; a Retry says the line again. The macro runs in the uninstaller too (the packager's uninstaller.nsh): a silent uninstall runs it in `un.onInit`, before any page exists, so the line has
+# no place there; the assisted, interactive uninstaller runs it inside its Uninstall section "to show progress", where the line is shown as it is in the installer, which is why it says "setup" and not "installer". The stopping window brought to the front is what the person sees in both. The failure box is AIM's too. A silent run (/S) answers Cancel: it stops with
 # exit code 1 and leaves the old version as it was. This script is not compiled or run until the build on Jenkins makes the installer.
 
 !macro customCheckAppRunning
@@ -29,7 +29,7 @@
     aimAskToQuit:
     ClearErrors
     SetDetailsPrint textonly
-    DetailPrint "AIM is being closed. If it is finishing a file, this installer waits for it and goes on by itself."
+    DetailPrint "AIM is being closed. If it is finishing a file, setup waits for it and goes on by itself."
     ${if} ${Silent}
       ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit --bounded' $R0
     ${else}
