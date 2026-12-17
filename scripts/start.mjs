@@ -657,7 +657,6 @@ export const PARENT_STOP = 'the parent\'s stop';
 /** The exit code a stop by `signal` counts as (128 + its number); the parent's stop counts as SIGTERM's. */
 export const stopCodeOf = (signal) => 128 + (constants.signals[signal] ?? constants.signals.SIGTERM);
 
-/** The longest line the parent may send, in bytes, the newline not counted: a longer one is dropped without being buffered (`createLineSplitter`). */
 /**
  * How long the file in flight gets when the parent is gone (its pipe ended or failed): there is no window and nobody to press Quit now, so after this the supervisor does what `stop now` does.
  * The stop is then over within the supervisor's bound from the end of the pipe (38 s kill delay + 5 s margin = 43 s), inside the 60 s the app's next start waits for the previous run
@@ -665,6 +664,7 @@ export const stopCodeOf = (signal) => 128 + (constants.signals[signal] ?? consta
  */
 export const PARENT_GONE_QUIT_MS = 30_000;
 
+/** The longest line the parent may send, in bytes, the newline not counted: a longer one is dropped without being buffered (`createLineSplitter`). */
 export const PARENT_LINE_MAX_BYTES = 256;
 
 /**
@@ -719,7 +719,7 @@ export function createLineSplitter(maxBytes) {
  * came before.
  *
  * When `input` ends or fails nobody is left to press Quit now (the app was killed or crashed): `onGone()` is called once, after the stop (a `stop` line that came before is a stop already), and
- * `onGoneBound()` once `goneMs` later (`setTimer`, `clearTimer`: the timer never keeps the process alive), the moment the stop goes from waiting for the file to quitting now. Both are for a caller that gives
+ * `onGoneBound()` once `goneMs` later (`setTimer`: the timer never keeps the process alive), the moment the stop goes from waiting for the file to quitting now. Both are for a caller that gives
  * them; without `goneMs` the end of the input is a stop and nothing more.
  */
 export function watchParentLines(input, { onStop, onLine = () => undefined, onQuitNow = () => undefined, onDropped = () => undefined, maxBytes = PARENT_LINE_MAX_BYTES, goneMs, onGone = () => undefined, onGoneBound = () => undefined, setTimer = setTimeout }) {
