@@ -6,6 +6,7 @@ import {
   installFakeEventSource,
   streamsOpened,
 } from '../../../cypress/support/fake-event-source.ts';
+import { installBridge, removeBridge } from '../../../cypress/support/desktop-bridge.ts';
 import { WithRouter, stubRouter } from '../../../cypress/support/router.tsx';
 import { emptyState } from '../../hooks/applyEvent.ts';
 import { EventsProvider } from '../../hooks/EventsProvider.tsx';
@@ -73,6 +74,13 @@ const visibility = (state: 'visible' | 'hidden') =>
   cy.document().then((doc) => {
     Object.defineProperty(doc, 'visibilityState', { configurable: true, get: () => state });
     doc.dispatchEvent(new Event('visibilitychange'));
+  });
+
+/** Says whether the document has the focus (`document.hasFocus()`); with `true` the window is also told it got it, as the browser does when the focus comes back. */
+const focus = (has: boolean) =>
+  cy.window().then((win) => {
+    Object.defineProperty(win.document, 'hasFocus', { configurable: true, value: () => has });
+    if (has) win.dispatchEvent(new Event('focus'));
   });
 
 /** Keeps a clicked link from leaving the component spec's page (the stub router has no pages to go to). */
@@ -535,6 +543,45 @@ describe('<NotificationList>', () => {
       visibility('visible');
       cy.wait('@read').its('request.body').should('deep.equal', { ids: [3, 2, 1] });
       cy.get('@read.all').should('have.length', 1);
+    });
+
+    // The app's window is made with backgroundThrottling off, so a window hidden to the tray very likely still says `visible`: in the app, "seen" also needs the focus.
+    describe('in the desktop app (the bridge is there)', () => {
+      beforeEach(() => {
+        installBridge();
+      });
+
+      afterEach(() => {
+        removeBridge();
+      });
+
+      it('marks nothing while the window says visible but has no focus (hidden to the tray), and marks what it shows when the focus comes', () => {
+        cy.intercept(READ, { body: { unread: 0 } }).as('read');
+        focus(false);
+        mountList([entry(2), entry(1)]);
+        openStream();
+        emit(frame(entry(3)));
+        cy.contains('li', 'Card 3 imported').should('be.visible');
+        cy.get('@read.all').should('have.length', 0);
+        cy.contains('button', 'Mark read').should('exist');
+        focus(true);
+        cy.wait('@read').its('request.body').should('deep.equal', { ids: [3, 2, 1] });
+        cy.get('@read.all').should('have.length', 1);
+      });
+
+      it('marks what it shows on opening when the window is in front: visible and focused', () => {
+        cy.intercept(READ, { body: { unread: 0 } }).as('read');
+        focus(true);
+        mountList([entry(1)]);
+        cy.wait('@read').its('request.body').should('deep.equal', { ids: [1] });
+      });
+    });
+
+    it('in a browser tab the focus does not matter: a visible document marks what it shows, as it always did', () => {
+      cy.intercept(READ, { body: { unread: 0 } }).as('read');
+      focus(false);
+      mountList([entry(1)]);
+      cy.wait('@read').its('request.body').should('deep.equal', { ids: [1] });
     });
 
     it('leaves an entry unread, with its button, when the mark is refused, and says nothing', () => {

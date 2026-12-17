@@ -6,6 +6,7 @@ import type { NotificationsQuery } from '@aim/core/events';
 import type { NotificationView } from '@aim/core/notifications';
 import { useEventFrames, useStreamReconnect, useUnreadCount } from '../../hooks/EventsProvider.tsx';
 import { api, errorMessages } from '../../lib/api.ts';
+import { aimDesktop } from '../../lib/desktop.ts';
 import {
   emptyNotificationsText,
   markedRead,
@@ -72,6 +73,8 @@ export function NotificationList({
   useEffect(() => {
     const readWhatIsSeen = (automatic: boolean): void => {
       if (document.visibilityState !== 'visible') return;
+      // In the app the window is made with background throttling off, so one hidden to the tray very likely still says `visible`: there "seen" also needs the focus (the shell's own meaning of in front).
+      if (aimDesktop() !== undefined && !document.hasFocus()) return;
       const ids = items.filter((n) => !n.read && !sentOnOpen.current.has(n.id)).map((n) => n.id);
       if (ids.length === 0) return;
       for (const id of ids) sentOnOpen.current.add(id);
@@ -88,7 +91,11 @@ export function NotificationList({
     listed.current = true;
     const becameSeen = (): void => readWhatIsSeen(false);
     document.addEventListener('visibilitychange', becameSeen);
-    return () => document.removeEventListener('visibilitychange', becameSeen);
+    globalThis.addEventListener('focus', becameSeen);
+    return () => {
+      document.removeEventListener('visibilitychange', becameSeen);
+      globalThis.removeEventListener('focus', becameSeen);
+    };
   }, [items]);
 
   useEventFrames((event) => {
