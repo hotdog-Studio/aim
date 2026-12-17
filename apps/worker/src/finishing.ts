@@ -60,8 +60,10 @@ export class FlightBoard {
 }
 
 /**
- * Calls `send(read())` at once and then every `everyMs` until `stop()`. A send that throws (the channel is closed) is dropped and the stream goes on; the
- * timer never keeps the process alive.
+ * Calls `send(read())` at once and then every `everyMs` until `stop()`, for a report of a file in flight only: one with `files` 0 is not sent, since a worker
+ * that has no file to finish is not one the supervisor should wait for. A send that throws (the channel is closed) is dropped and the stream goes on; the
+ * timer never keeps the process alive. A reporter that was stopped stays stopped: a `start()` after `stop()` (Quit now came while the stop was still
+ * starting) does nothing.
  */
 export function finishingReporter(
   read: () => FinishingReport,
@@ -69,21 +71,24 @@ export function finishingReporter(
   everyMs = FINISHING_EVERY_MS,
 ): { start(): void; stop(): void } {
   let timer: ReturnType<typeof setInterval> | undefined;
+  let stopped = false;
   const tick = (): void => {
     try {
-      send(read());
+      const report = read();
+      if (report.files > 0) send(report);
     } catch {
       // The supervisor is not listening (or is gone): the stop goes on without it.
     }
   };
   return {
     start() {
-      if (timer !== undefined) return;
+      if (timer !== undefined || stopped) return;
       tick();
       timer = setInterval(tick, everyMs);
       timer.unref();
     },
     stop() {
+      stopped = true;
       clearInterval(timer);
       timer = undefined;
     },

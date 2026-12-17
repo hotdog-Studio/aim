@@ -72,6 +72,30 @@ describe('finishingReporter: the worker says it is alive and finishing, about on
     expect(FINISHING_EVERY_MS).toBeGreaterThanOrEqual(500);
   });
 
+  it('sends nothing while no file is in flight (files 0), and the stream goes on: the file that comes next is reported', async () => {
+    const sent: FinishingReport[] = [];
+    const none: FinishingReport = { file: '', bytesDone: 0, bytesTotal: null, files: 0 };
+    let current = none;
+    const reporter = finishingReporter(() => current, (r) => sent.push(r));
+    reporter.start();
+    await vi.advanceTimersByTimeAsync(FINISHING_EVERY_MS * 2);
+    expect(sent).toEqual([]);
+    current = report;
+    await vi.advanceTimersByTimeAsync(FINISHING_EVERY_MS);
+    expect(sent).toEqual([report]);
+    reporter.stop();
+  });
+
+  it('a reporter stopped before it started never starts (Quit now came first): a later start does nothing', async () => {
+    const sent: FinishingReport[] = [];
+    const reporter = finishingReporter(() => report, (r) => sent.push(r));
+    reporter.stop();
+    reporter.start();
+    await vi.advanceTimersByTimeAsync(FINISHING_EVERY_MS * 3);
+    expect(sent).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('starting twice sends one stream; a send that throws does not end it', async () => {
     let calls = 0;
     const reporter = finishingReporter(() => report, () => {

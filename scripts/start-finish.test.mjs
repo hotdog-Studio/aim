@@ -109,7 +109,11 @@ describe('the worker gets a channel to the supervisor, nobody else does', () => 
 describe('finishingOf: what the supervisor takes of a message from the worker', () => {
   it('is the report, rebuilt member by member', () => {
     assert.deepEqual(finishingOf({ ...REPORT, extra: 'x' }), { file: 'CLIP0001.MP4', bytesDone: 2000, bytesTotal: 8000, files: 1 });
-    assert.deepEqual(finishingOf({ type: 'finishing', file: '', bytesDone: 0, bytesTotal: null, files: 0 }), { file: '', bytesDone: 0, bytesTotal: null, files: 0 });
+  });
+
+  it('is nothing for a report of no file in flight (files 0): only a file being finished is a sign of life', () => {
+    assert.equal(finishingOf({ type: 'finishing', file: '', bytesDone: 0, bytesTotal: null, files: 0 }), undefined);
+    assert.equal(finishingOf({ ...REPORT, files: 0 }), undefined);
   });
 
   it('is nothing for anything else: another type, a member of the wrong kind, a number that is not a count', () => {
@@ -178,6 +182,20 @@ for (const platform of PLATFORMS) {
       for (const message of [undefined, 'alive', { type: 'other' }, { ...REPORT, bytesDone: -5 }]) w.worker().emit('message', message);
       w.advance(8000);
       assert.deepEqual(w.worker().signals.filter((s) => s === 'SIGKILL'), ['SIGKILL'], 'killed 38 s after the stop');
+    });
+
+    it('reports of no file in flight (files 0) are no sign of life: a worker hung in a step with no file is still killed 38 s after the stop', () => {
+      const w = world({ platform });
+      w.supervisor.forward(PARENT_STOP, 143);
+      for (let second = 0; second < KILL_AFTER / 1000 - 1; second += 1) {
+        w.advance(1000);
+        w.worker().emit('message', { type: 'finishing', file: '', bytesDone: 0, bytesTotal: null, files: 0 });
+      }
+      assert.deepEqual(w.worker().signals.filter((s) => s === 'SIGKILL'), []);
+      w.advance(1000);
+      assert.deepEqual(w.worker().signals.filter((s) => s === 'SIGKILL'), ['SIGKILL'], 'one report a second for 37 s did not move the kill');
+      w.advance(STOP_BOUND_MARGIN_MS);
+      assert.deepEqual(w.hardExits, [1]);
     });
 
     it('a sign after the worker was ended by force changes nothing', () => {
@@ -269,11 +287,18 @@ describe('the status line finishing', () => {
     assert.deepEqual(w.worker().signals.filter((s) => s === 'SIGKILL'), ['SIGKILL']);
   });
 
-  it('the line names a file with no bytes known, and a step that is no file (files 0)', () => {
+  it('the line names a file with no bytes known', () => {
+    const w = world();
+    w.supervisor.forward(PARENT_STOP, 143);
+    w.worker().emit('message', { type: 'finishing', file: 'CLIP0002.MP4', bytesDone: 0, bytesTotal: null, files: 1 });
+    assert.deepEqual(w.statuses, [{ type: 'finishing', file: 'CLIP0002.MP4', bytesDone: 0, bytesTotal: null, files: 1 }]);
+  });
+
+  it('a report of no file in flight (files 0) says nothing on the status line', () => {
     const w = world();
     w.supervisor.forward(PARENT_STOP, 143);
     w.worker().emit('message', { type: 'finishing', file: '', bytesDone: 0, bytesTotal: null, files: 0 });
-    assert.deepEqual(w.statuses, [{ type: 'finishing', file: '', bytesDone: 0, bytesTotal: null, files: 0 }]);
+    assert.deepEqual(w.statuses, []);
   });
 });
 

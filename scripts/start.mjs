@@ -784,14 +784,15 @@ export const FINISHING_MIN_GAP_MS = 500;
 
 /**
  * What the worker's channel message says, when it is a report that the worker is finishing the file in flight (D154): `{ type: 'finishing', file, bytesDone, bytesTotal, files }` with the
- * counts whole numbers (`bytesTotal` null when unknown), rebuilt member by member; anything else is undefined and not a sign of life. The file name is cut at 255 characters.
+ * counts whole numbers (`bytesTotal` null when unknown), rebuilt member by member; anything else is undefined and not a sign of life. A report of no file in flight (`files` 0) is not
+ * one either: only a worker that is finishing a file is alive in the sense the kill bounds wait for, so one hung in a step with no file is ended on time. The file name is cut at 255 characters.
  */
 export function finishingOf(message) {
   if (message === null || typeof message !== 'object' || message.type !== 'finishing') return undefined;
   const { file, bytesDone, bytesTotal, files } = message;
   const count = (n) => Number.isSafeInteger(n) && n >= 0;
   const totalKnown = bytesTotal === null || count(bytesTotal);
-  if (typeof file === 'string' && count(bytesDone) && totalKnown && count(files)) return { file: file.slice(0, 255), bytesDone, bytesTotal, files };
+  if (typeof file === 'string' && count(bytesDone) && totalKnown && count(files) && files > 0) return { file: file.slice(0, 255), bytesDone, bytesTotal, files };
   return undefined;
 }
 

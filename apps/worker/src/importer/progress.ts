@@ -77,6 +77,12 @@ export class JobProgress {
     return { file: this.flightFile, bytesDone: bytesTotal === null ? this.flightMoved : Math.min(bytesTotal, this.flightMoved), bytesTotal };
   }
 
+  /** The file is no longer being fetched, transformed or sent (a phase ended, or a file was reported): nothing is in flight until bytes move again. */
+  private endFlight(): void {
+    this.flightFile = undefined;
+    this.flightMoved = 0;
+  }
+
   private moving(current: string | undefined, bytes: number): void {
     if (current !== undefined && current !== this.flightFile) {
       this.flightFile = current;
@@ -86,6 +92,7 @@ export class JobProgress {
   }
 
   phase(phase: JobPhase): void {
+    this.endFlight();
     this.phaseStartedAt = this.clock();
     this.push({ phase });
   }
@@ -134,6 +141,7 @@ export class JobProgress {
 
   /** The transforms are done: the job's totals are the exporters' again, and the byte counter starts over for them. */
   endTransforms(): void {
+    this.endFlight();
     this.bytesTotal = this.totalBeforeTransforms;
     this.push({ bytes_total: this.bytesTotal, bytes_done: 0, rate_bps: 0, eta_s: null });
   }
@@ -220,8 +228,7 @@ export class JobProgress {
     const tally = this.tallies.get(id);
     if (tally === undefined) return;
     this.inFlight = 0;
-    this.flightFile = undefined;
-    this.flightMoved = 0;
+    this.endFlight();
     tally.processed += size;
     if (ok) {
       tally.committed += size;

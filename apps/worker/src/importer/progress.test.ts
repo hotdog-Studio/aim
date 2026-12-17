@@ -291,6 +291,19 @@ describe('JobProgress.fileInFlight: the file being finished, with its own bytes 
     expect(progress.fileInFlight()).toEqual({ file: 'DCIM/C.JPG', bytesDone: 50, bytesTotal: null });
   });
 
+  it('is nothing once the phase changes or the transforms end: the file is no longer being fetched or sent', () => {
+    const progress = flying();
+    progress.instances([{ id: 'nas', name: 'NAS' }], 1);
+    progress.received(10, 'DCIM/A.JPG');
+    progress.phase('transforming');
+    expect(progress.fileInFlight()).toBeUndefined();
+    progress.beginTransforms(1000);
+    progress.transformed(250, 'DCIM/A.JPG');
+    expect(progress.fileInFlight()).toMatchObject({ file: 'DCIM/A.JPG' });
+    progress.endTransforms();
+    expect(progress.fileInFlight()).toBeUndefined();
+  });
+
   it('follows a download, a transform and a file named without bytes the same way', () => {
     const progress = flying();
     progress.beginTransforms(1000);

@@ -341,7 +341,7 @@ describe('stop() with a job that outlives the grace', () => {
 
 describe('an orderly stop finishes the file in flight, however long it takes (D154)', () => {
   /** A worker with a card of one file and an exporter whose first file ends only on `release()`, having moved PARTIAL_BYTES of it. */
-  async function holdingOne(reports: FinishingReport[]) {
+  async function holdingOne(reports: FinishingReport[], movesBytes = true) {
     const state = { stuck: false, release: (): void => {} };
     const held: ExporterType = {
       pluginKind: 'exporter',
@@ -352,7 +352,7 @@ describe('an orderly stop finishes the file in flight, however long it takes (D1
         validate: async () => [],
         export: async function* (files, ctx) {
           for (const file of files) {
-            ctx.progress(PARTIAL_BYTES, file.relpath);
+            if (movesBytes) ctx.progress(PARTIAL_BYTES, file.relpath);
             state.stuck = true;
             await new Promise<void>((resolve) => {
               state.release = resolve;
@@ -408,6 +408,18 @@ describe('an orderly stop finishes the file in flight, however long it takes (D1
     const sent = reports.length;
     await delay(1200);
     expect(reports).toHaveLength(sent);
+  }, 30_000);
+
+  it('a step hung with no file in flight (the exporter has moved no byte of any file) sends no report: the supervisor has no sign of life to count', async () => {
+    const reports: FinishingReport[] = [];
+    const { worker, state } = await holdingOne(reports, false);
+    const stopping = worker.stop(NO_TIME_LIMIT);
+    const early = await Promise.race([stopping.then(() => 'stopped' as const), delay(2300).then(() => 'waiting' as const)]);
+    expect(early).toBe('waiting');
+    expect(reports).toEqual([]);
+    state.release();
+    await stopping;
+    workers = workers.filter((w) => w !== worker);
   }, 30_000);
 
   it('Quit now (the route with { "now": true }) ends the wait: the job is interrupted, the half copy is marked for the sweep, and the worker closes', async () => {
