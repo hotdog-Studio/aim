@@ -7,8 +7,9 @@ services:
     container_name: aim
     privileged: true # required for mount; the hardened alternative is below
     restart: unless-stopped
-    # Docker's 10 s default would SIGKILL a running import before the worker's 30 s grace ends.
-    stop_grace_period: 40s
+    # A stop lets a running import finish the file it is copying, however long that takes; Docker's 10 s default would SIGKILL it first.
+    # Docker still kills after this, so a stuck worker is ended.
+    stop_grace_period: 10m
     ports: ["8090:8000"]
     environment:
       - TZ=Europe/London

@@ -58,8 +58,9 @@ services:
     container_name: aim
     privileged: true # required for mount; the hardened alternative is below
     restart: unless-stopped
-    # Docker's 10 s default would SIGKILL a running import before the worker's 30 s grace ends.
-    stop_grace_period: 40s
+    # A stop lets a running import finish the file it is copying, however long that takes; Docker's 10 s default would SIGKILL it first.
+    # Docker still kills after this, so a stuck worker is ended.
+    stop_grace_period: 10m
     ports: ["8090:8000"]
     environment:
       - TZ=Europe/London
@@ -126,8 +127,9 @@ A release of `main` is written to build a Linux arm64 image (`:<version>-arm64`)
   write it, is not seen at all.
 - Docker creates a missing host folder as an empty one owned by root. The container runs as root, so
   the files it copies to the host are owned by root too.
-- `stop_grace_period: 40s` lets a running import finish the file it is copying when the container
-  stops. Keep it in a compose file of your own.
+- `stop_grace_period: 10m` lets a running import finish the file it is copying when the container
+  stops: AIM waits for that file with no time limit of its own, and Docker kills the container only
+  when this period is over. Keep it in a compose file of your own.
 
 ## Quick start on Windows
 

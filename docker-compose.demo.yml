@@ -17,8 +17,8 @@
 services:
   aim:
     image: ${AIM_DEMO_IMAGE:-aim}
-    # Docker's 10 s default would SIGKILL the worker inside its 30 s grace.
-    stop_grace_period: 40s
+    # A stop lets a running import finish its file, however long that takes; Docker's 10 s default would SIGKILL it first.
+    stop_grace_period: 10m
     ports: ["127.0.0.1:${AIM_DEMO_PORT:-8090}:8000"]
     environment:
       - TZ=${AIM_DEMO_TZ:-UTC}

@@ -1068,7 +1068,7 @@ services:
     container_name: aim
     privileged: true                # required for mount
     restart: unless-stopped
-    stop_grace_period: 40s          # past the worker's 30 s grace, so a running import can finish its file
+    stop_grace_period: 10m          # AIM waits for the file in flight with no limit of its own; Docker kills only after this
     ports: ["8090:8000"]
     environment:
       - TZ=Europe/London
