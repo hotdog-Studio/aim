@@ -400,12 +400,16 @@ namespace AimHelper
         /// <summary>The code of the device failure behind a Device result (DEVICE_GONE, BUSY), or null for a read error whose cause is not known.</summary>
         public readonly string Code;
 
-        public CopyResult(string kind, string message, long size, string code = null)
+        /// <summary>What Windows said about a Device result, for the worker's log only: Message is the plain words the page shows, and has none of it. Null when there is none.</summary>
+        public readonly string Detail;
+
+        public CopyResult(string kind, string message, long size, string code = null, string detail = null)
         {
             Kind = kind;
             Message = message;
             Size = size;
             Code = code;
+            Detail = detail;
         }
     }
 
@@ -511,7 +515,7 @@ namespace AimHelper
                     {
                         return new CopyResult(CopyKinds.Cancelled, "cancelled", total);
                     }
-                    return new CopyResult(CopyKinds.Device, "the device stopped giving bytes after " + total + " (" + e.Message + ")", total);
+                    return new CopyResult(CopyKinds.Device, "the camera stopped giving this file's data after " + total + " bytes", total, null, "the device stopped giving bytes after " + total + " (" + e.Message + ")");
                 }
                 if (n <= 0)
                 {
@@ -594,8 +598,18 @@ namespace AimHelper
                 }
                 else
                 {
+                    // A Device result is in plain words; what Windows said is "detail", for the worker's log. "gone" is the probe's own answer
+                    // that the device is no longer connected (the worker then says so in its own words, not with this file's).
                     bool onlyThisFile = result.Kind == CopyKinds.Device && result.Code != null && state == DeviceProbe.Ok;
                     ev["error"] = onlyThisFile ? result.Message + " (the device itself is still connected and answering, so only this file failed)" : result.Message;
+                    if (result.Detail != null)
+                    {
+                        ev["detail"] = result.Detail;
+                    }
+                    if (state == DeviceProbe.Gone)
+                    {
+                        ev["gone"] = true;
+                    }
                     batch.Failed++;
                 }
                 emit(ev);
@@ -655,17 +669,17 @@ namespace AimHelper
                 // (M8), and when the device answers it is this file's error as before.
                 if (e.Code == ErrorCodes.DeviceGone || e.Code == ErrorCodes.Busy || e.Code == ErrorCodes.Failed)
                 {
-                    return new CopyResult(CopyKinds.Device, e.Message, 0, e.Code);
+                    return new CopyResult(CopyKinds.Device, "the camera could not read this file", 0, e.Code, e.Message);
                 }
                 return new CopyResult(CopyKinds.Error, e.Message, 0);
             }
             catch (DeviceReadException e)
             {
-                return cancel.IsCancelled ? new CopyResult(CopyKinds.Cancelled, "cancelled", 0) : new CopyResult(CopyKinds.Device, e.Message, 0);
+                return cancel.IsCancelled ? new CopyResult(CopyKinds.Cancelled, "cancelled", 0) : new CopyResult(CopyKinds.Device, "the camera stopped answering for this file", 0, null, e.Message);
             }
             catch (Exception e)
             {
-                return new CopyResult(CopyKinds.Device, e.GetType().Name + ": " + e.Message, 0);
+                return new CopyResult(CopyKinds.Device, "AIM could not read this file from the camera", 0, null, e.GetType().Name + ": " + e.Message);
             }
         }
     }

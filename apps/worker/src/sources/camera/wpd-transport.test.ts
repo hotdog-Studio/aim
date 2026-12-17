@@ -504,6 +504,69 @@ describe('fetch', () => {
     expect(got.map((r) => ('path' in r ? 'path' : r.error))).toEqual(['path', 'Download failed: the device was disconnected']);
   });
 
+  it('says the camera was disconnected for the file the cable was pulled under, and keeps the Windows text for the log only', async () => {
+    const port = await camera();
+    const [a] = two();
+    const got: Materialized[] = [];
+    const error = (async () => {
+      try {
+        for await (const r of transport.fetch(port, [a!], work)) got.push(r);
+      } catch (e) {
+        return e as Error;
+      }
+      return undefined;
+    })();
+    await helper.whenCopies(1);
+    helper.copies[0]!.event({
+      handle: a!.handle,
+      error: 'the camera stopped giving this file\'s data after 695205888 bytes',
+      detail: 'the device stopped giving bytes after 695205888 (A device attached to the system is not functioning. (Exception from HRESULT: 0x8007001F))',
+      gone: true,
+    });
+    helper.copies[0]!.fail('DEVICE_GONE', 'the device was disconnected: 0 copied and 1 failed of 1 files');
+    expect((await error)?.message).toBe(CAMERA_GONE_MESSAGE);
+    expect(got.map((r) => ('error' in r ? r.error : 'path'))).toEqual(['Download failed: The camera was disconnected']);
+    expect(said.filter((line) => line.includes('0x8007001F'))).toHaveLength(1);
+  });
+
+  it('gives a file that fails while the camera is still connected plain words, with the Windows text in the log and not on the page', async () => {
+    const port = await camera();
+    const [a, b] = two();
+    const run = collect(transport.fetch(port, [a!, b!], work));
+    await helper.whenCopies(1);
+    const copy = helper.copies[0]!;
+    copy.event({
+      handle: a!.handle,
+      error: 'the camera stopped giving this file\'s data after 695205888 bytes (the device itself is still connected and answering, so only this file failed)',
+      detail: 'the device stopped giving bytes after 695205888 (A device attached to the system is not functioning. (Exception from HRESULT: 0x8007001F))',
+    });
+    await land(copy, b!);
+    copy.done(2);
+    const shown = (await run).map((r) => ('error' in r ? r.error : 'path'));
+    expect(shown).toEqual(['Download failed: the camera stopped giving this file\'s data after 695205888 bytes (the device itself is still connected and answering, so only this file failed)', 'path']);
+    expect([shown.join().includes('HRESULT'), said.filter((line) => line.includes('Exception from HRESULT: 0x8007001F')).length]).toEqual([false, 1]);
+  });
+
+  it('keeps the helper\'s own words for a file when the helper (an older build) sends no flag that the device is gone', async () => {
+    const port = await camera();
+    const [a] = two();
+    const run = collect(transport.fetch(port, [a!], work));
+    await helper.whenCopies(1);
+    helper.copies[0]!.event({ handle: a!.handle, error: 'the device was disconnected' });
+    helper.copies[0]!.done(1);
+    expect((await run).map((r) => ('error' in r ? r.error : 'path'))).toEqual(['Download failed: the device was disconnected']);
+  });
+
+  it('says the camera was disconnected when the helper finds no such device for the copy, as it does for a copy that fails with the device gone', async () => {
+    const port = await camera();
+    const [a] = two();
+    const run = collect(transport.fetch(port, [a!], work));
+    await helper.whenCopies(1);
+    helper.copies[0]!.fail('NOT_FOUND', 'no portable device has that id');
+    await expect(run).rejects.toThrow(CAMERA_GONE_MESSAGE);
+    expect(said.filter((line) => line.includes('no portable device has that id'))).toHaveLength(1);
+  });
+
   it('is BusyError when the device turns busy at a file, after the files done have been yielded', async () => {
     const port = await camera();
     const [a, b] = two();
@@ -551,7 +614,7 @@ describe('fetch', () => {
   it('says the camera is not connected without asking when it is not listed, and the helper is not running when it is down', async () => {
     const port = await camera();
     const [a] = two();
-    await expect(collect(transport.fetch({ key: 'wpd:ffffffffffffffff', network: false }, [a!], work))).rejects.toThrow(NOT_LISTED_MESSAGE);
+    await expect(collect(transport.fetch({ key: 'wpd:ffffffffffffffff', network: false }, [a!], work))).rejects.toThrow(CAMERA_GONE_MESSAGE);
     helper.up = false;
     const before = helper.sent.length;
     await expect(collect(transport.fetch(port, [a!], work))).rejects.toThrow(HELPER_DOWN_MESSAGE);

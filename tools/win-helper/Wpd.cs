@@ -1491,8 +1491,9 @@ namespace AimHelper
         /// <summary>
         /// wpd.copy { device, handles, dir }: each object, in order, to "<dir>/<store>/<relpath>.part" (store: the token of the storage the device says the file is on, never a caller's text), renamed when whole (the path rule and the
         /// copy loop are in WpdCopy.cs). dir must be an absolute, existing folder: that is checked FIRST, before any device is looked
-        /// up, and so are the handles. One { id, event: "file", handle, path, size } or { handle, error } line per file goes out before
-        /// the reply { copied, failed }. CANCELLED when wpd.cancel arrived (the files done so far have their events, the half file has
+        /// up, and so are the handles. One { id, event: "file", handle, path, size } or { handle, error, detail?, gone? } line per file goes out before
+        /// the reply { copied, failed }. A failed file's error is in plain words; detail is what Windows said (for the worker's log), and gone is true when the
+        /// device-level probe found the device no longer connected (the copy then ends DEVICE_GONE). CANCELLED when wpd.cancel arrived (the files done so far have their events, the half file has
         /// none and no .part); DEVICE_GONE when the device was pulled; BUSY while another wpd.copy runs.
         /// </summary>
         public static Dictionary<string, object> RunCopy(Request request)

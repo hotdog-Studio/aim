@@ -54,7 +54,7 @@
 //                                 exists and a .part that exists are that file's error event and nothing is written or deleted. The bytes on
 //                                 disk are "content", else min(size, 65536) zero bytes, but the event's size is the script's `size` (so
 //                                 4294967297 is sendable without writing 4 GiB). A file with "error" is that error event; one with "unplug"
-//                                 is its error event and then the reply DEVICE_GONE; one with "busy" is its error event and then the reply
+//                                 is its error event (with `gone: true`, the probe's answer) and then the reply DEVICE_GONE; one with "busy" is its error event and then the reply
 //                                 BUSY (the device turned busy AS A WHOLE at that file: the copy ends, as in the real helper); one with
 //                                 "stale" (an object the camera no longer has, the real helper's ERROR_NOT_FOUND on one object) or "denied"
 //                                 (a protected or in-use object, E_ACCESSDENIED) is that file's error event ONLY, the copy goes on and the reply
@@ -342,11 +342,17 @@ function wpdRefusal(file, target) {
 const STILL_THERE = ' (the device itself is still connected and answering, so only this file failed)';
 
 function wpdScriptedFailure(file) {
-  if (file.stale === true) return `The device is no longer connected (reading an object's properties, 0x80070490)${STILL_THERE}`;
-  if (file.denied === true) return `The device is locked or in use by another program (opening the file, 0x80070005)${STILL_THERE}`;
+  if (file.stale === true || file.denied === true) return `the camera could not read this file${STILL_THERE}`;
   if (file.unplug === true) return 'the device was disconnected';
   if (file.busy === true) return file.error ?? 'The device is locked or in use by another program';
   return file.error;
+}
+
+/** What Windows said about a file the script made fail, as the event's `detail` (the real helper's text, for the worker's log), or undefined. */
+function wpdScriptedDetail(file) {
+  if (file?.stale === true) return "The device is no longer connected (reading an object's properties, 0x80070490)";
+  if (file?.denied === true) return 'The device is locked or in use by another program (opening the file, 0x80070005)';
+  return undefined;
 }
 
 /**
@@ -361,7 +367,9 @@ async function wpdCopyFile(id, { dir, shown, tokens }, file, handle, state) {
   if (error === undefined && (file.hold === true ? await waitCancelled(state) : await waitCancelled(state, file.delay ?? 0))) return 'hold';
   error ??= wpdScriptedFailure(file);
   if (typeof error === 'string') {
-    send({ id, event: 'file', handle, error });
+    // As the real helper: `detail` is what Windows said, for the worker's log; `gone` is the device probe's answer that the device is not there.
+    const detail = wpdScriptedDetail(file);
+    send({ id, event: 'file', handle, error, ...(detail === undefined ? {} : { detail }), ...(file?.unplug === true ? { gone: true } : {}) });
     if (file?.unplug === true) return 'gone';
     return file?.busy === true ? 'busy' : 'failed';
   }

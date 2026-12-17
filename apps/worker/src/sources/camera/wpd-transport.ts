@@ -525,10 +525,13 @@ export class WpdTransport implements CameraTransport {
     return device instanceof Error ? Promise.reject(device) : Promise.resolve(device.identity);
   }
 
-  /** The camera on a port the last list described and AIM may read, or why not. */
-  private lookup(key: string): Known | Error {
+  /**
+   * The camera on a port the last list described and AIM may read, or why not. `missing` is what a camera that the list no longer holds is told as:
+   * a copy asks for a camera it was listed from, so there it was disconnected, and the card's own message says it is not listed.
+   */
+  private lookup(key: string, missing: string = NOT_LISTED_MESSAGE): Known | Error {
     const device = this.known.get(key);
-    if (device === undefined) return new Error(NOT_LISTED_MESSAGE);
+    if (device === undefined) return new Error(missing);
     if (device.unreadable === undefined) return device;
     return device.unreadable === 'BUSY' ? new BusyError() : new Error(`Windows would not let AIM open this device (${device.unreadable})`);
   }
@@ -593,7 +596,7 @@ export class WpdTransport implements CameraTransport {
    */
   async *fetch(port: CameraPort, files: CameraFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized> {
     if (files.length === 0) return;
-    const device = this.lookup(port.key);
+    const device = this.lookup(port.key, CAMERA_GONE_MESSAGE);
     if (device instanceof Error) throw device;
     const turn = await Turns.of(this.usable('wpd.copy')).acquire(signal);
     if (turn === undefined) {
@@ -795,6 +798,11 @@ export class WpdTransport implements CameraTransport {
     }
     // A copy cancelled by its own bound, or one that was given up on, did not answer in time: what has not landed fails, retryable.
     if (run.stalled() || 'gaveUp' in end) throw new Error(NO_ANSWER_MESSAGE);
+    // The helper found no such device for the copy: the camera was disconnected (its own words go to the log).
+    if (end.error instanceof HelperError && end.error.code === 'NOT_FOUND') {
+      this.say(`wpd: the copy found no device: ${end.error.message}`);
+      throw new Error(CAMERA_GONE_MESSAGE);
+    }
     throw failureOf(end.error);
   }
 
@@ -803,10 +811,23 @@ export class WpdTransport implements CameraTransport {
     const file = typeof event.handle === 'string' ? byHandle.get(event.handle) : undefined;
     if (file === undefined || answered.has(file.handle)) return undefined;
     answered.add(file.handle);
-    if (typeof event.error === 'string') return { file, error: `Download failed: ${event.error}` };
+    if (typeof event.error === 'string') return { file, error: `Download failed: ${this.failureWords(file, event)}` };
     const target = cameraLocalPath(workDir, file);
     const problem = typeof event.path === 'string' ? await this.accepted(file, target, event.size) : 'the helper did not say where it wrote the file';
     return problem === undefined ? { file, path: target } : { file, error: `Download failed: ${problem}` };
+  }
+
+  /**
+   * What a file's failed event says on the job page. The helper says `gone` when its own probe found the device no longer connected: then it is the
+   * camera's disconnection, and not a Windows text about one file. Any other failure keeps the helper's plain words. What Windows said (`detail`) and
+   * the words replaced go to the log, so nothing is lost for a diagnosis.
+   */
+  private failureWords(file: CameraFile, event: Json): string {
+    const words = String(event.error);
+    const gone = event.gone === true;
+    const detail = typeof event.detail === 'string' ? ` (${event.detail})` : '';
+    if (gone || detail !== '') this.say(`wpd: ${file.relpath}: ${words}${detail}`);
+    return gone ? CAMERA_GONE_MESSAGE : words;
   }
 
   /** The copy is a file of the size the helper wrote, at the path the core asked for; its time becomes the camera's. A problem in words, or undefined. */

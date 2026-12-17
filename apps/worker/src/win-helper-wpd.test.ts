@@ -172,6 +172,8 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       await expect(reply).rejects.toMatchObject({ code: 'DEVICE_GONE', message: expect.stringContaining('1 copied') });
       expect(events.map((e) => e.handle)).toEqual(['o1', 'o2']);
       expect(events[1]?.error).toBeDefined();
+      expect(events[1]?.gone).toBe(true);
+      expect(events[0]?.gone).toBeUndefined();
       expect(await readdir(path.join(work, 'store1', 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG']);
     });
 
@@ -313,6 +315,10 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       expect(events.map((e) => e.handle)).toEqual(['o1', 'o2', 'o4', 'o5']);
       expect(events[1]?.error).toMatch(/only this file failed/);
       expect(events[2]?.error).toMatch(/only this file failed/);
+      // Plain words on the page, and what Windows said (the HRESULT) as detail for the log; the device is there, so no gone flag.
+      expect([events[1]?.error, events[2]?.error].join()).not.toMatch(/0x8007/);
+      expect([events[1]?.detail, events[2]?.detail]).toEqual([expect.stringContaining('0x80070490'), expect.stringContaining('0x80070005')]);
+      expect([events[1]?.gone, events[2]?.gone]).toEqual([undefined, undefined]);
       expect(await readdir(path.join(work, 'store1', 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG', 'IMG_0005.JPG']);
     });
 

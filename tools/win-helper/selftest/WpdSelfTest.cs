@@ -547,6 +547,8 @@ namespace AimHelper
             events = new List<Dictionary<string, object>>();
             result = CopyBatch.Run(session, new string[] { "a", "b", "c" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
             Check("a device that is gone ends the batch with its files so far and no rename of the half file", result.Ended == CopyBatch.EndedGone && result.Copied == 1 && events.Count == 2 && events[1].ContainsKey("error") && !session.Opened.Contains("c") && files.Existing.Count == 1, result.Ended + " " + events.Count + " " + files.Joined());
+            Check("the file the device vanished under is flagged gone, its text has no Windows error in it, and what Windows said is in detail", events[1].ContainsKey("gone") && (bool)events[1]["gone"] && !((string)events[1]["error"]).Contains("0x") && !((string)events[1]["error"]).Contains("the device is not connected") && events[1].ContainsKey("detail") && ((string)events[1]["detail"]).Contains("the device is not connected"), events[1].ContainsKey("error") ? (string)events[1]["error"] : "no error");
+            Check("a file that was copied has no gone flag and no detail", !events[0].ContainsKey("gone") && !events[0].ContainsKey("detail"), "the first event has a field it should not");
 
             // a read error on one file of a device that is still there is that file's error only
             files = new FakeFiles();
@@ -558,6 +560,17 @@ namespace AimHelper
             events = new List<Dictionary<string, object>>();
             result = CopyBatch.Run(session, new string[] { "a", "b" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
             Check("a read error on a device that is still there is that file's error and the next file is copied", result.Ended == CopyBatch.EndedDone && result.Copied == 1 && result.Failed == 1 && events[0].ContainsKey("error") && events[1].ContainsKey("path"), result.Ended + " " + result.Copied);
+
+            // the same read error with the right size promised, on a device that is still there: plain words for that file only
+            files = new FakeFiles();
+            session = new FakeSession();
+            FakeSource unreadable = Src(50000000);
+            unreadable.FailAt = 1000000;
+            session.Add("a", P("DCIM", "a.mp4"), 50000000, unreadable);
+            session.Add("b", P("DCIM", "b.jpg"), 100, Src(100));
+            events = new List<Dictionary<string, object>>();
+            result = CopyBatch.Run(session, new string[] { "a", "b" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
+            Check("that file's error is in plain words, without Windows's text or a gone flag; Windows's text is in detail", !events[0].ContainsKey("gone") && !((string)events[0]["error"]).Contains("0x") && !((string)events[0]["error"]).Contains("the device is not connected") && ((string)events[0]["error"]).Contains("stopped giving") && events[0].ContainsKey("detail") && ((string)events[0]["detail"]).Contains("the device is not connected"), events[0].ContainsKey("error") ? (string)events[0]["error"] : "no error");
 
             // an existing target in the folder is left as it is
             files = new FakeFiles();

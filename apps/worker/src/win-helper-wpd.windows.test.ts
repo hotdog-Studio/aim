@@ -192,6 +192,8 @@ describe.skipIf(skip !== undefined)('the real aim-helper.exe portable-device com
           'wpd.list: hello is answered while it is in flight, through the exe\'s own registration',
           'a wpd.cancel whose abort call blocks is still read and answered at once',
           'a device that is gone between two files ends the copy as gone',
+          'the file the device vanished under is flagged gone',
+          'that file\'s error is in plain words, without Windows\'s text or a gone flag',
           'a device that turns BUSY at the open of a file ends the copy as busy',
           'a not-found on ONE object with the device present is that file\'s error',
           'the same not-found with the device absent ends the copy as gone',
