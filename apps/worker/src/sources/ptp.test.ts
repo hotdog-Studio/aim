@@ -16,6 +16,7 @@ import { copyCard, fixtureCard } from '../../../../test/helpers/cards.ts';
 import { writeTinyJpeg } from '../../../../test/helpers/media.ts';
 import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
+import { NOTHING_NEW_MESSAGE } from '../importer/empty.ts';
 import { scanVolume } from '../scan.ts';
 import { SysError, run, setRunner } from '../sys.ts';
 import type { RunOptions, RunResult, Runner } from '../sys.ts';
@@ -2101,8 +2102,11 @@ describe('the importer and a PTP camera (R149, R151)', () => {
     cam.busy = false;
     await w.devices.pollNow();
     await w.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'), 15_000);
-    const again = await importCard(w, SERIAL_ID);
-    expect(again).toMatchObject({ status: 'success', files_total: 0, files_skipped: LISTED.length });
+    // Every listed file was imported before: the camera is checked, nothing is new, and no job is left.
+    const againId = await w.queue.enqueue(SERIAL_ID, 'manual', {});
+    await w.queue.drain();
+    expect(w.db.select().from(jobs).where(eq(jobs.id, againId)).get()).toBeUndefined();
+    expect((await w.state()).devices.find((d) => d.id === SERIAL_ID)).toMatchObject({ state: 'done', newFiles: 0, message: NOTHING_NEW_MESSAGE });
   }, 60_000);
 
   it('holds a camera whose listing stays busy: over three polls one error frame, and no further card.detected or job (R149)', async () => {
@@ -2244,6 +2248,8 @@ describe('the importer and a network camera (Task 99)', () => {
     vi.setSystemTime(Date.now() + 30_000);
     await w.devices.pollNow();
 
-    expect(await w.finishedJob(SERIAL_ID, 2)).toMatchObject({ status: 'success', files_total: 0, files_skipped: LISTED.length });
+    // The camera answers again, is checked at once and has nothing new: its row says so, and the check leaves no job.
+    await w.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.message === NOTHING_NEW_MESSAGE), 15_000);
+    expect(w.db.select().from(jobs).where(eq(jobs.volume_id, SERIAL_ID)).all()).toHaveLength(1);
   }, 60_000);
 });

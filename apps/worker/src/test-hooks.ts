@@ -1,6 +1,7 @@
 import type { Stats } from 'node:fs';
 import { rm, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { sql } from 'drizzle-orm';
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -148,6 +149,8 @@ async function resetWorker(deps: TestHookDeps): Promise<void> {
   // settings, never as "Imported" from a fingerprint about to be deleted.
   db.transaction((tx) => {
     for (const table of RESET_TABLES) tx.delete(table).run();
+    // A first start counts jobs from 1 again: the counter that keeps a removed job's number from the next job (migration 0017) goes with the rows.
+    tx.run(sql`delete from sqlite_sequence where name = 'jobs'`);
   });
   deps.settings.reset();
   // Its cards are forgotten with the revisions they acted on (R305). Then a walk that began after

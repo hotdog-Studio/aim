@@ -179,6 +179,12 @@ export interface JobState {
    * the rows' skipped count (R285).
    */
   unlistedSkipped: number;
+  /**
+   * The scan wrote a line in the job's log that is worth keeping, so the job stays (`findsNothing`): it recognised files by their content after
+   * a clock or time-zone change (`rememberShifted`), or said that support files are left that no instance copies (`logLeftSupport`), which a
+   * later job says no more.
+   */
+  scanNoted: boolean;
 }
 
 export function updateJob(st: JobState, values: Partial<JobRow>): void {

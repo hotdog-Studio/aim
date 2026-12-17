@@ -15,6 +15,8 @@ export interface QueuedJob {
   trigger: 'auto' | 'manual';
   exporters?: string[];
   retryOf?: number;
+  /** Set by the importer when the job found nothing and was removed at its finish: its row, rows and log are gone (`removeJob`). */
+  removed?: boolean;
 }
 
 export interface JobQueueDeps {

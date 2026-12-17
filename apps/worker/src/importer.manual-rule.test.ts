@@ -5,7 +5,7 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { LAYOUT_PRESETS } from '@aim/core/layout';
-import { jobFiles, jobLog, jobs, volumes } from '@aim/core/db';
+import { importedFiles, jobFiles, jobLog, jobs, volumes } from '@aim/core/db';
 import type { DeviceState, StateSnapshot } from '@aim/core/events';
 import type { ExporterType, Source } from '@aim/core/plugins';
 import type { SettingsSnapshot } from '@aim/core/rules';
@@ -102,10 +102,11 @@ describe('D54: a manual Import of a "No camera folders" card', () => {
     expect(jobsOf('fake-recorder-auto')).toEqual([]);
     const id = await worker.queue.enqueue('fake-recorder-auto', 'auto', {});
     await worker.queue.drain();
-    const job = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
-    expect(job).toMatchObject({ status: 'success', trigger: 'auto', files_total: 0, files_done: 0 });
-    expect(logOf(id)).not.toContain(RULE_OFF_LINE);
-    expect(snapshotOf(id).general.require_dcim).toBe(true);
+    // The rule is kept, so the scan finds no file on the card, which is a check that found nothing: it leaves no job.
+    expect(worker.db.select().from(jobs).where(eq(jobs.id, id)).get()).toBeUndefined();
+    expect(logOf(id)).toEqual([]);
+    expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-recorder-auto')).all()).toEqual([]);
+    expect(stateOf(await worker.state(), 'fake-recorder-auto')).toMatchObject({ state: 'done', newFiles: 0 });
   });
 
   it('leaves a camera card as it was: a manual Import keeps the rule and says nothing about it', { timeout: 45_000 }, async () => {
@@ -231,7 +232,7 @@ describe('the job-time check of a manual Import', () => {
   beforeAll(async () => {
     scratch = await mkdtemp(path.join(tmpdir(), 'aim-manual-rule-'));
     await mkdir(path.join(scratch, 'readable'), { recursive: true });
-    await writeFile(path.join(scratch, 'readable', 'a.txt'), 'x');
+    await writeTinyJpeg(path.join(scratch, 'readable', 'IMG_0001.JPG'), { DateTimeOriginal: '2025:11:09 10:00:00' });
     await mkdir(path.join(scratch, 'camera', 'DCIM', '100CAM'), { recursive: true });
     await writeTinyJpeg(path.join(scratch, 'camera', 'DCIM', '100CAM', 'IMG_0001.JPG'), { DateTimeOriginal: '2025:11:09 10:00:01' });
     // `missing` is a card whose root cannot be read.

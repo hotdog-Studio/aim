@@ -17,6 +17,7 @@ import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { tree } from '../test/helpers/tree.ts';
 import { hashFile } from './hash.ts';
+import { NOTHING_NEW_MESSAGE } from './importer/empty.ts';
 import { DropSource } from './sources/drop.ts';
 import type { ChunkAnswer } from './uploads/types.ts';
 
@@ -82,8 +83,11 @@ describe('worker end to end on generated fixture cards', () => {
     await worker.waitFor((s) => !s.devices.some((d) => d.id === 'fake-basic'), 15_000);
     await copyCard(fixtureCard('basic'), path.join(worker.fakeDir, 'basic'), { staged: true });
 
-    const job = await worker.finishedJob('fake-basic', 2);
-    expect(job).toMatchObject({ status: 'success', files_done: 0, files_skipped: 5 });
+    // The card is checked at its plug and has nothing new: its row says so, and the check leaves no job.
+    const state = await worker.waitFor((s) => s.devices.some((d) => d.id === 'fake-basic' && d.message === NOTHING_NEW_MESSAGE), 15_000);
+    expect(state.devices.find((d) => d.id === 'fake-basic')).toMatchObject({ state: 'done', newFiles: 0 });
+    expect(state.jobs).toEqual([]);
+    expect(worker.db.select().from(jobs).where(eq(jobs.volume_id, 'fake-basic')).all().map((j) => j.id)).toEqual([(await worker.finishedJob('fake-basic', 1)).id]);
     expect(await tree(root)).toEqual(BASIC_FILES);
   });
 
@@ -263,6 +267,44 @@ describe('drop folder', () => {
     expect(job).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
     const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all();
     expect(rows.map((r) => [r.relpath, r.status])).toEqual([['REC002.MP4', 'imported']]);
+  });
+
+  it('stores the fingerprint of a check that found nothing and leaves no job, so the folder is not checked again at every rescan (Task w10empty)', { timeout: 30_000 }, async () => {
+    expect(await importedFolder('quiet')).toMatchObject({ status: 'success', files_done: 1 });
+    const stored = () => JSON.parse(sourceStateOf('drop-quiet') ?? 'null') as { fingerprint: { count: number }; outcome: string } | null;
+    expect(stored()).toMatchObject({ fingerprint: { count: 1 }, outcome: 'imported' });
+    const started: number[] = [];
+    const stop = worker.bus.on((e) => {
+      if (e.type === 'job' && e.job.volume_id === 'drop-quiet' && e.job.status === 'queued') started.push(e.job.id);
+    });
+    try {
+      // A copy of the imported file under another name, with its bytes and its time: the folder changed and nothing in it is new (R345, R728).
+      const original = path.join(dropDir, 'quiet', 'REC001.MP4');
+      const copy = path.join(dropDir, 'quiet', 'REC001 copy.MP4');
+      const { mtime } = await stat(original);
+      await copyFile(original, copy);
+      await utimes(copy, mtime, mtime);
+      skew += RESCAN_MS;
+      await settle();
+
+      await worker.waitFor((s) => s.devices.some((d) => d.id === 'drop-quiet' && d.message === NOTHING_NEW_MESSAGE), 15_000);
+      expect(started).toHaveLength(1);
+      expect(jobsOf('drop-quiet')).toHaveLength(1);
+      expect(await deviceOf('drop-quiet')).toMatchObject({ state: 'done', newFiles: 0 });
+      // The finish stored what it always stores: the fingerprint of the folder as the check saw it.
+      expect(stored()).toMatchObject({ fingerprint: { count: 2 }, outcome: 'imported' });
+
+      // Nothing starts again at the next rescans.
+      for (let again = 0; again < 2; again += 1) {
+        skew += RESCAN_MS;
+        await settle();
+      }
+      expect(started).toHaveLength(1);
+      expect(jobsOf('drop-quiet')).toHaveLength(1);
+      expect(await deviceOf('drop-quiet')).toMatchObject({ state: 'done' });
+    } finally {
+      stop();
+    }
   });
 
   it('imports the unchanged folder again in full after Forget history, its stored fingerprint gone first (R304)', { timeout: 20_000 }, async () => {

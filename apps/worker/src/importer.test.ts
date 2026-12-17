@@ -115,6 +115,20 @@ async function importCard(worker: TestWorker, volumeId: string, exporters?: stri
   return worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
 }
 
+/**
+ * An import of a card with nothing new leaves no job (Task w10empty): the rows of the job it was given that are left, counted over the job,
+ * its files and its log; `0` is a job that is gone.
+ */
+async function importFindingNothing(worker: TestWorker, volumeId: string): Promise<number> {
+  const id = await worker.queue.enqueue(volumeId, 'manual', {});
+  await worker.queue.drain();
+  return (
+    worker.db.select().from(jobs).where(eq(jobs.id, id)).all().length +
+    worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, id)).all().length +
+    worker.db.select().from(jobLog).where(eq(jobLog.job_id, id)).all().length
+  );
+}
+
 const filesOf = (worker: TestWorker, jobId: number) =>
   worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
 const resultsOf = (worker: TestWorker, jobId: number) =>
@@ -289,14 +303,9 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
       expect(state.queue).toEqual([]);
     });
 
-    it('skips every file on a second run as already imported', async () => {
-      const second = await importCard(worker, 'fake-basic');
-      expect(second).toMatchObject({ status: 'success', files_total: 0, files_done: 0, files_skipped: 5, files_ignored: 2 });
-      expect(second).toMatchObject({ photos: 4, videos: 1 });
-      const skipped = filesOf(worker, second.id).filter((f) => f.status === 'skipped');
-      expect(skipped).toHaveLength(5);
-      expect(skipped.every((f) => f.reason === 'already_imported' && f.previous_job_id === first.id)).toBe(true);
-      expect(resultsOf(worker, second.id)).toEqual([]);
+    it('skips every file on a second run as already imported: nothing is new, so the check leaves no job', async () => {
+      expect(await importFindingNothing(worker, 'fake-basic')).toBe(0);
+      expect(worker.db.select().from(jobs).where(eq(jobs.volume_id, 'fake-basic')).all().map((j) => j.id)).toEqual([first.id]);
       expect(dedupeOf(worker, 'fake-basic')).toHaveLength(5);
     });
 
@@ -550,10 +559,9 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
       );
       expect(recordsOf(worker, 'fake-added').filter((r) => r.record.startsWith('backup '))).toHaveLength(5);
 
-      const third = await importCard(worker, 'fake-added');
-      expect(third).toMatchObject({ status: 'success', files_total: 0, files_skipped: 5 });
-      const skipped = filesOf(worker, third.id).filter((f) => f.status === 'skipped');
-      expect(skipped.every((f) => f.reason === 'already_imported' && f.previous_job_id === second.id)).toBe(true);
+      // Both instances have every file: the third check finds nothing and leaves no job.
+      expect(await importFindingNothing(worker, 'fake-added')).toBe(0);
+      expect(recordsOf(worker, 'fake-added')).toHaveLength(10);
     });
 
     it('an override that names one exporter does not count the files as imported for the rest', async () => {
@@ -1653,11 +1661,8 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', { ti
     expect(first).toMatchObject({ status: 'success', files_done: 5, files_skipped: 0, files_ignored: 2 });
     expect(statusOf(worker, first.id)).toMatchObject({ 'GOPR0005.LRV': 'ignored', '._DSC00001.JPG': 'ignored' });
 
-    const second = await importCard(worker, 'drop-basic');
-    expect(second).toMatchObject({ status: 'success', files_total: 0, files_done: 0, files_skipped: 7, files_ignored: 0 });
-    expect(statusOf(worker, second.id)).toEqual({});
-    // The log line still counts every file the job saw.
-    expect(logOf(worker, second.id)).toContain('info: Scanned 7 files: 0 new, 5 already imported, 2 ignored, 0 unreadable');
+    // The ignored files were listed by the first job, so the second lists nothing, finds nothing new and leaves no job.
+    expect(await importFindingNothing(worker, 'drop-basic')).toBe(0);
   });
 
   it("lists the ignored files again after Forget history: the card's jobs below the floor no longer count (decision 4)", async () => {
@@ -1669,9 +1674,8 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', { ti
     expect(again).toMatchObject({ status: 'success', files_ignored: 2 });
     expect(statusOf(worker, again.id)).toMatchObject({ 'GOPR0005.LRV': 'ignored', '._DSC00001.JPG': 'ignored' });
 
-    // The third job is above the new floor too: once listed, they are not listed a second time.
-    const third = await importCard(worker, 'drop-floor');
-    expect(third).toMatchObject({ files_ignored: 0 });
+    // The third job is above the new floor too: once listed, they are not listed a second time, and the check finds nothing.
+    expect(await importFindingNothing(worker, 'drop-floor')).toBe(0);
   });
 
   it('lists a support file again for an instance that copies every file, though an earlier job listed it as ignored (Task 96)', async () => {
@@ -1692,9 +1696,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', { ti
     expect(statusOf(worker, first.id)).toEqual({ 'IMG_0001.JPG': 'imported', 'TAKE_0001.WAV': 'skipped' });
     expect(filesOf(worker, first.id).find((f) => f.relpath === 'TAKE_0001.WAV')?.reason).toBe('not_taken');
 
-    const second = await importCard(worker, 'drop-untaken');
-    expect(second).toMatchObject({ status: 'success', files_total: 0, files_done: 0, files_skipped: 2 });
-    expect(statusOf(worker, second.id)).toEqual({});
+    expect(await importFindingNothing(worker, 'drop-untaken')).toBe(0);
   });
 
   it('lists the file again, as a file to import, once an exporter that takes audio is added (406)', async () => {
@@ -1711,9 +1713,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', { ti
     await mkdir(path.join(folders, 'moved', 'Trip'));
     await rename(path.join(folders, 'moved', 'IMG_0001.JPG'), path.join(folders, 'moved', 'Trip', 'Day 1.JPG'));
 
-    const second = await importCard(worker, 'drop-moved');
-    expect(second).toMatchObject({ status: 'success', files_total: 0, files_done: 0, files_skipped: 1 });
-    expect(statusOf(worker, second.id)).toEqual({});
+    expect(await importFindingNothing(worker, 'drop-moved')).toBe(0);
     expect(await tree(nas)).toEqual(copies);
   });
 });

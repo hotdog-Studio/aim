@@ -73,6 +73,14 @@ async function importCard(worker: TestWorker, volumeId: string): Promise<JobRow>
   return worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
 }
 
+/** An import of a card with nothing new leaves no job (Task w10empty): the number it was given, and how many rows of it are left. */
+async function importFindingNothing(worker: TestWorker, volumeId: string): Promise<{ id: number; left: number }> {
+  const id = await worker.queue.enqueue(volumeId, 'manual', {});
+  await worker.queue.drain();
+  const left = worker.db.select().from(jobs).where(eq(jobs.id, id)).all().length + worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, id)).all().length;
+  return { id, left };
+}
+
 const filesOf = (worker: TestWorker, jobId: number) => worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
 const stateOf = (f: { status: string | null; reason: string | null }): string => (f.reason ? [f.status, f.reason].join('/') : String(f.status));
 const statusByPath = (worker: TestWorker, jobId: number): Record<string, string> =>
@@ -214,8 +222,8 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
 
     it('copies nothing on a second import of the same card', async () => {
       const before = await snapshot(nas);
-      const again = await importCard(worker, 'fake-p2');
-      expect([again.status, again.files_total, filesOf(worker, again.id).filter((f) => f.status === 'pending').length]).toEqual(['success', 0, 0]);
+      const again = await importFindingNothing(worker, 'fake-p2');
+      expect(again.left).toBe(0);
       expect(worker.db.select().from(exportResults).where(eq(exportResults.job_id, again.id)).all()).toEqual([]);
       expect(await snapshot(nas)).toEqual(before);
     });
@@ -236,10 +244,10 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
       configure(worker, [mirror('mirror', nas)]);
       const first = await importCard(worker, 'fake-sony-xavc');
       const before = await snapshot(nas);
-      const second = await importCard(worker, 'fake-sony-xavc');
+      const second = await importFindingNothing(worker, 'fake-sony-xavc');
       expect(await snapshot(await mirrorFolder(nas))).toEqual(await snapshot(card('sony-xavc')));
       expect(Object.keys(before)).toContain(`${path.basename(await mirrorFolder(nas))}/PRIVATE/M4ROOT/MEDIAPRO.XML`);
-      expect([first.files_total, second.files_total]).toEqual([2, 0]);
+      expect([first.files_total, second.left]).toEqual([2, 0]);
       expect(await snapshot(nas)).toEqual(before);
     });
 
@@ -266,7 +274,9 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
     it('gives a support file no thumbnail and no catalogue row', async () => {
       const nas = root('mirror-sony-thumbs');
       configure(worker, [mirror('mirror', nas)]);
+      // Both indexes forgotten, or the card has nothing new and the check leaves no job to look at.
       worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-sony-xavc')).run();
+      worker.db.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, 'fake-sony-xavc')).run();
       const job = await importCard(worker, 'fake-sony-xavc');
       const support = filesOf(worker, job.id).find((f) => f.relpath === 'PRIVATE/M4ROOT/MEDIAPRO.XML')!;
       const thumbs = await readdir(path.join(worker.configDir, 'thumbs', String(job.id))).catch(() => [] as string[]);
@@ -415,11 +425,11 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
       'dates: support files are copied only by a card-mirror layout; 1 skipped',
     ]);
     expect(statusByPath(worker, job.id)['LASTCLIP.TXT']).toBe('ignored/support');
-    // Said once (134): a second scan of the unchanged card finds the file already listed and logs no line, but still lists it.
-    const second = await importCard(worker, 'fake-p2-dates');
-    const again = worker.db.select().from(jobLog).where(eq(jobLog.job_id, second.id)).all().map((l) => l.line ?? '');
-    expect(again.filter((l) => l.includes('card-mirror layout'))).toEqual([]);
-    expect(statusByPath(worker, second.id)['LASTCLIP.TXT']).toBe('ignored/support');
+    // Said once (134): a second scan of the unchanged card finds the file already listed and logs no line. It finds nothing new, so it leaves no job, and the one line stays the only one.
+    const second = await importFindingNothing(worker, 'fake-p2-dates');
+    expect(second.left).toBe(0);
+    const everywhere = worker.db.select().from(jobLog).all().map((l) => l.line ?? '');
+    expect(everywhere.filter((l) => l.includes('dates: support files are copied only by a card-mirror layout'))).toHaveLength(1);
   });
 
   it('gives the support file to the mirror instance of a job and not to its date-layout copy-all instance (decision 2)', async () => {

@@ -81,9 +81,11 @@ describe('a drop folder file with the size and mtime of an imported one', () => 
 
     // The second shot under another name: its bytes are the imported ones, so it is not imported again.
     await rename(path.join(burst, 'DSC00002.JPG'), path.join(burst, 'Second shot.JPG'));
-    const third = await importBurst();
-    expect(third).toMatchObject({ status: 'success', files_total: 0, files_done: 0, files_skipped: 2 });
-    expect(statusOf(third.id)).toEqual({});
+    // Both shots are already imported: the check finds nothing, and a drop folder lists no skipped file, so no job is left.
+    const thirdId = await worker.queue.enqueue('drop-burst', 'manual', {});
+    await worker.queue.drain();
+    expect(worker.db.select().from(jobs).where(eq(jobs.id, thirdId)).get()).toBeUndefined();
+    expect(statusOf(thirdId)).toEqual({});
   });
 
   it('imports a renamed copy as new when the earlier import has no recorded checksum: it is matched by its name only', { timeout: 20_000 }, async () => {

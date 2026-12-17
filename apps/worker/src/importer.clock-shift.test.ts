@@ -39,11 +39,12 @@ describe('a card file whose time moved after a clock or time-zone change', () =>
     await utimes(cardFile(card, name), when, when);
   };
 
-  async function importCard(card: string): Promise<{ job: JobRow; read: string[] }> {
+  /** The import's job as its row ended (`undefined`: it found nothing and left no job), and the files it read. */
+  async function importCard(card: string): Promise<{ id: number; job: JobRow; read: string[] }> {
     reads.length = 0;
     const id = await worker.queue.enqueue(`fake-${card}`, 'manual', {});
     await worker.queue.drain();
-    return { job: worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!, read: [...reads] };
+    return { id, job: worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!, read: [...reads] };
   }
 
   const lineCount = (job: JobRow): string[] =>
@@ -117,12 +118,12 @@ describe('a card file whose time moved after a clock or time-zone change', () =>
     }
     expect(worker.db.select().from(importedFileExporters).where(eq(importedFileExporters.volume_id, 'fake-shifty')).all()).toHaveLength(6);
 
-    // The next plug is an exact-key hit for every file: nothing is read, and the job says nothing about a shift.
+    // The next plug is an exact-key hit for every file: nothing is read, and the check finds nothing, so it leaves no job.
     const third = await importCard('shifty');
-    expect(third.job).toMatchObject({ status: 'success', files_done: 0, files_skipped: 3 });
-    expect(rowsOf(third.job).map((r) => r.reason)).toEqual(Array(3).fill('already_imported'));
     expect(third.read).toEqual([]);
-    expect(lineCount(third.job)).toEqual([]);
+    expect(third.job).toBeUndefined();
+    expect(worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, third.id)).all()).toEqual([]);
+    expect(worker.db.select().from(jobLog).where(eq(jobLog.job_id, third.id)).all()).toEqual([]);
   });
 
   it('imports a re-used name again: the same path and size, a shifted time and other bytes', { timeout: 60_000 }, async () => {

@@ -36,6 +36,7 @@ import { ConflictError, ForbiddenError } from './errors.ts';
 import { setCommandExists } from './exporters/rclone.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
 import { hashFile } from './hash.ts';
+import { NOTHING_NEW_MESSAGE } from './importer/empty.ts';
 import { recordShifted } from './scan-shift.ts';
 import { DirSession } from './sources/dir-session.ts';
 import { UploadSession, UploadSource } from './sources/upload.ts';
@@ -305,8 +306,11 @@ describe('worker commands', { timeout: 20_000 }, () => {
       expect(jobsOfVolume(worker, 'fake-reignore')).toHaveLength(1);
 
       expect((await send(worker, 'PATCH', '/volumes/fake-reignore', { ignored: false })).status).toBe(200);
-      const again = await jobEnds(worker, await startImport(worker, 'reignore', ['nas']), 'success');
-      expect(again).toMatchObject({ files_done: 0, files_skipped: 5 });
+      // Every file was imported before, so the check finds nothing and leaves no job: the card's row says so.
+      const againId = await startImport(worker, 'reignore', ['nas']);
+      await worker.waitFor((s) => deviceIn(s, 'fake-reignore')?.message === NOTHING_NEW_MESSAGE && !s.jobs.some((j) => j.id === againId), 15_000);
+      expect(jobOf(worker, againId)).toBeUndefined();
+      expect(jobsOfVolume(worker, 'fake-reignore')).toHaveLength(1);
     });
   });
 
@@ -449,10 +453,12 @@ describe('worker commands', { timeout: 20_000 }, () => {
       expect(floorOf()).toBeNull();
 
       const first = await jobEnds(worker, await startImport(worker, 'floor', ['nas']), 'success');
-      const second = await jobEnds(worker, await startImport(worker, 'floor', ['nas']), 'success');
-      expect(second.id).toBeGreaterThan(first.id);
+      // The second import finds nothing and leaves no job, so the first is still the card's newest.
+      const secondId = await startImport(worker, 'floor', ['nas']);
+      await worker.waitFor((s) => !s.jobs.some((j) => j.id === secondId) && !s.queue.includes(secondId), 15_000);
+      expect(jobOf(worker, secondId)).toBeUndefined();
       await send(worker, 'DELETE', '/volumes/fake-floor/history');
-      expect(floorOf()).toBe(second.id);
+      expect(floorOf()).toBe(first.id);
     });
 
     it('keeps the network camera GUID in source_state when it forgets, and clears everything else there (Task 202)', async () => {

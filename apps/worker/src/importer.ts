@@ -369,6 +369,7 @@ function rememberShifted(st: JobState, listed: readonly ScannedFile[]): void {
   const found = listed.flatMap((s): ShiftedFile[] => (s.shiftedFrom === undefined ? [] : [{ relpath: s.relpath, size: s.size, mtime: s.mtime, shiftedFrom: s.shiftedFrom }]));
   if (found.length === 0) return;
   recordShifted(st.deps.db, st.job.volumeId, found);
+  st.scanNoted = true;
   st.log('info', `${found.length} ${found.length === 1 ? 'file' : 'files'} recognised by content after a clock or time-zone change`);
 }
 
@@ -429,6 +430,7 @@ function logLeftSupport(st: JobState, card: MountedCard, scanned: readonly Scann
     return !listedEarlier.has(key) && !known.has(key);
   }).length;
   if (left === 0) return;
+  st.scanNoted = true;
   for (const instance of leaving) st.log('info', leftSupportLine(instance.name, left));
 }
 
@@ -825,6 +827,7 @@ function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken): JobS
     sidecarSources: new Map(),
     transformFailures: 0,
     unlistedSkipped: 0,
+    scanNoted: false,
   };
 }
 

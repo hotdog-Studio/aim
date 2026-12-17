@@ -26,6 +26,7 @@ import { setRcdProvider } from './exporters/rclone.ts';
 import { HealthMonitor } from './health.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
+import { NOTHING_NEW_MESSAGE } from './importer/empty.ts';
 import { keepersOf } from './importer/landing.ts';
 import { workDirOf } from './work-dir.ts';
 import { JobQueue, jobEvent } from './jobs.ts';
@@ -174,8 +175,10 @@ const DEFAULT_GRACE_MS = 30_000;
  */
 async function reportToDevice(db: Db, devices: DeviceManager, job: QueuedJob, status: JobStatus): Promise<void> {
   if (devices.get(job.volumeId)?.jobId !== job.id) return;
-  const row = db.select({ message: jobs.message }).from(jobs).where(eq(jobs.id, job.id)).get();
-  await devices.jobFinished(job.volumeId, status, row?.message ?? undefined, { retryOf: job.retryOf });
+  // A job that found nothing was removed at its finish: the card's row says it was checked, in place of a job's message.
+  const row = job.removed === true ? undefined : db.select({ message: jobs.message }).from(jobs).where(eq(jobs.id, job.id)).get();
+  const message = job.removed === true ? NOTHING_NEW_MESSAGE : (row?.message ?? undefined);
+  await devices.jobFinished(job.volumeId, status, message, { retryOf: job.retryOf });
 }
 
 /**

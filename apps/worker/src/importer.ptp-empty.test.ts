@@ -7,13 +7,14 @@ import type { Source } from '@aim/core/plugins';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { declared } from '../test/helpers/entries.ts';
+import { NOTHING_NEW_MESSAGE } from './importer/empty.ts';
 import { DirSession } from './sources/dir-session.ts';
 
 /**
- * R673 (Task 170): an empty or camera-folder-less PTP store is admitted and starts an empty job instead of "No camera folders".
+ * R673 (Task 170): an empty or camera-folder-less PTP store is admitted and starts an import instead of "No camera folders".
  * The PTP session answers the gate's "camera folders?" with yes for every camera (ptp.test.ts), so the card waits for its
- * import like any other; the job then lists nothing and ends `success` with no file. A camera with no pictures therefore shows
- * in the job list at each plug: the cost the ruling accepts.
+ * import like any other; the import then lists nothing and ends `success` with no file. Since Task w10empty such a check leaves no
+ * job: a camera with no pictures no longer shows in the job list at each plug, and its row says it was checked.
  */
 
 /** The stores by name: whether the camera's session says a known camera root (DCIM…) is present. */
@@ -60,12 +61,13 @@ describe('an empty PTP store through the worker (R673)', () => {
     expect(device?.message).not.toMatch(/No camera folders/);
   });
 
-  it.each(Object.keys(STORES))('R673: starts an empty job for %s that succeeds with no file', { timeout: 20_000 }, async (id) => {
+  it.each(Object.keys(STORES))('R673: starts an import for %s that finds no file, succeeds and leaves no job', { timeout: 20_000 }, async (id) => {
     const jobId = await worker.queue.enqueue(id, 'manual', {});
     await worker.queue.drain();
-    const job = worker.db.select().from(jobs).where(eq(jobs.id, jobId)).get()!;
-    expect(job).toMatchObject({ status: 'success', files_total: 0, files_done: 0, files_failed: 0 });
-    expect(job.message ?? '').not.toMatch(/No camera folders/);
+    expect(worker.db.select().from(jobs).where(eq(jobs.id, jobId)).get()).toBeUndefined();
     expect(worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all()).toEqual([]);
+    const device = (await worker.state()).devices.find((d) => d.id === id);
+    expect(device).toMatchObject({ state: 'done', newFiles: 0, message: NOTHING_NEW_MESSAGE });
+    expect(device?.message).not.toMatch(/No camera folders/);
   });
 });
