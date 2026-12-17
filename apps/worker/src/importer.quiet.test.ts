@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { writeTinyWav } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
-import { NOTHING_NEW_MESSAGE } from './importer/empty.ts';
+import { NOTHING_NEW_MESSAGE, NO_FILES_MESSAGE } from './importer/empty.ts';
 
 /**
  * A job that succeeds with nothing imported says nothing (Task w10empty, D161), also when it is kept: a card whose files no exporter takes
@@ -51,6 +51,7 @@ beforeAll(async () => {
     prepare: async (dir) => {
       fakeDir = dir;
       await cp(path.join(dir, 'zoom-recorder'), path.join(dir, 'zoom-only'), { recursive: true, preserveTimestamps: true });
+      await mkdir(path.join(dir, 'blank', 'DCIM'), { recursive: true });
     },
   });
   worker.plugins.register(photosOnly);
@@ -75,7 +76,7 @@ beforeAll(async () => {
   };
   worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
   worker.settings.reload();
-  await worker.waitFor((s) => s.devices.some((d) => d.id === 'fake-zoom-only' && d.state === 'waiting'), 15_000);
+  await worker.waitFor((s) => ['fake-zoom-only', 'fake-blank'].every((id) => s.devices.some((d) => d.id === id && d.state === 'waiting')), 15_000);
 }, 60_000);
 
 afterAll(async () => {
@@ -105,6 +106,15 @@ describe('a card whose files no exporter takes', () => {
     expect(job).toMatchObject({ status: 'success', files_done: 0 });
     expect(worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, id)).all().filter((f) => f.reason === 'not_taken').map((f) => path.posix.basename(f.relpath ?? ''))).toContain('ZOOM0003.WAV');
     expect(notificationRows(id)).toBe(0);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('a card with no file on it at all', () => {
+  it('leaves no job, and its row says there are no photos or videos on it, not that nothing is new', async () => {
+    const { job } = await importCard('fake-blank');
+    expect(job).toBeUndefined();
+    expect((await worker.state()).devices.find((d) => d.id === 'fake-blank')).toMatchObject({ state: 'done', newFiles: 0, message: NO_FILES_MESSAGE });
     expect(sent).toEqual([]);
   });
 });

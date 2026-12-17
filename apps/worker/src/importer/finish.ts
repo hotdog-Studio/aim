@@ -219,6 +219,7 @@ function leavesNoJob(st: JobState, rows: readonly JobFileRow[]): boolean {
   releaseCard(st, st.card, true);
   if (!removeJob(st.deps.db, st.job.id)) return false;
   st.job.removed = true;
+  st.job.noFiles = st.listedNothing;
   return true;
 }
 

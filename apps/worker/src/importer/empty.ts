@@ -8,6 +8,9 @@ import type { JobState } from './state.ts';
 /** What a manual or automatic check that found nothing tells the card's row, in place of a job's message. */
 export const NOTHING_NEW_MESSAGE = 'Checked: nothing new to import';
 
+/** The same, when the scan listed no file at all (a camera in the wrong USB mode, an empty card): nothing new is not the whole of it. */
+export const NO_FILES_MESSAGE = 'Checked: no photos or videos found on it';
+
 /**
  * What decides whether a finished job found nothing and so leaves no trace. Every field is a fact the finish already holds, so the
  * decision is one pure function (`findsNothing`) a table of cases can pin.

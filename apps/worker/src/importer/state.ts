@@ -187,6 +187,8 @@ export interface JobState {
    * later job says no more.
    */
   scanNoted: boolean;
+  /** The scan listed no file at all (`scanCard`): the card says so when the check leaves no job. */
+  listedNothing: boolean;
 }
 
 export function updateJob(st: JobState, values: Partial<JobRow>): void {

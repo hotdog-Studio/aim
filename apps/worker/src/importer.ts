@@ -404,6 +404,7 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     hashes: card.session.kind === 'upload' ? loadImportedHashes(db, st.job.volumeId) : undefined,
     instances: card.instances.map((i) => i.id),
   });
+  st.listedNothing = listed.length === 0;
   if (card.session.kind === 'upload') warnAmbiguousSidecars(st, listed);
   rememberShifted(st, listed);
   const scanned = skipUntaken(listed, card.instances, st.deps.plugins);
@@ -828,6 +829,7 @@ export function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken
     transformFailures: 0,
     unlistedSkipped: 0,
     scanNoted: false,
+    listedNothing: false,
   };
 }
 

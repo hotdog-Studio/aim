@@ -17,6 +17,8 @@ export interface QueuedJob {
   retryOf?: number;
   /** Set by the importer when the job found nothing and was removed at its finish: its row, rows and log are gone (`removeJob`). */
   removed?: boolean;
+  /** With `removed`: the scan listed no file at all, so the card's row says there are no photos or videos, not that nothing is new. */
+  noFiles?: boolean;
 }
 
 export interface JobQueueDeps {
