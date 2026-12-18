@@ -662,6 +662,10 @@ describe('runApp', () => {
     assert.match(stray.logLines.find((l) => l.includes('FAILED')), /items in the right-click menu: expected only/);
     const seen = fakeWorld();
     assert.equal(await runApp(seen.world), 0, seen.logLines.join('\n'));
+    // Judged apart (`later`), not the end of the run: both red runs take every step the green one takes (a red run also shows and keeps what it saw, before the clean-up).
+    const steps = (calls) => calls.filter((c) => !c.startsWith('show ') && c !== 'keep');
+    assert.deepEqual(steps(none.calls), seen.calls);
+    assert.deepEqual(steps(stray.calls), seen.calls);
   });
 
   it('passes when every step is right, in the order of the design, and cleans up', async () => {
