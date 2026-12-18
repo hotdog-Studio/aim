@@ -163,12 +163,12 @@ export function previousReleaseTag(releases, tag) {
 // The files of the Windows app, read from the folder: the installer and the zip with their hashes, and SHA256SUMS (the file the archive made, or the text made here when it is not there).
 async function readFiles({ folder, version, readFile }) {
   const names = artifactNames(version);
-  const files = [];
-  for (const name of names.all) {
-    const bytes = Buffer.from(await readFile(path.join(folder, name)));
+  const contents = await Promise.all(names.all.map(async (name) => Buffer.from(await readFile(path.join(folder, name)))));
+  const files = names.all.map((name, index) => {
+    const bytes = contents[index];
     if (bytes.length === 0) throw new Error(`${name} is empty`);
-    files.push({ name, bytes: bytes.length, content: bytes, sha256: sha256Of(bytes) });
-  }
+    return { name, bytes: bytes.length, content: bytes, sha256: sha256Of(bytes) };
+  });
   const expected = checksumsText(files);
   let sums = expected;
   try {
@@ -227,8 +227,8 @@ async function attachFiles({ send, api, repository, release, files, log }) {
   const upload = `https://uploads.github.com/repos/${repository}/releases/${release.id}/assets`;
   for (const file of files) {
     const old = attached.get(file.name);
-    if (old !== undefined) await send(`${api}/releases/assets/${old}`, { method: 'DELETE' });
-    await send(`${upload}?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file.content, type: 'application/octet-stream' });
+    if (old !== undefined) await send(`${api}/releases/assets/${old}`, { method: 'DELETE' }); // NOSONAR S9382: the old file goes just before its replacement, one file at a time
+    await send(`${upload}?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file.content, type: 'application/octet-stream' }); // NOSONAR S9382: in order, one upload at a time
     log(`attached ${file.name}`);
   }
 }
@@ -253,7 +253,7 @@ export async function publish({ env, root = '.', fetch, git, readFile, log }) {
     const { files, sums } = await readFiles({ folder: path.join(root, DESKTOP_FOLDER), version, readFile });
 
     const repo = await send(api);
-    if (repo.permissions && repo.permissions.push === false) throw new RefusedError(`the token cannot write to ${repository}`);
+    if (repo.permissions?.push === false) throw new RefusedError(`the token cannot write to ${repository}`);
     const releases = await send(`${api}/releases?per_page=30`);
     const previousTag = previousReleaseTag(releases, tag) ?? FIRST_PREVIOUS_TAG;
     const commits = commitsBetween({ git, previousTag, tag });
