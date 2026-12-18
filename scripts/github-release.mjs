@@ -1,0 +1,292 @@
+// scripts/github-release.mjs — the GitHub release of a main build (docs/versioning.md, "The GitHub release"; D165 to D168).
+//
+//   VERSION=1.19.26 GITHUB_TOKEN=... node scripts/github-release.mjs
+//
+// After the git tag v<VERSION> is pushed and the Windows app's folder (aim-desktop/) is on the controller, this publishes the release "AIM <VERSION>" of that tag:
+// a body made of the hand-written "what's new" for the minor (docs/release-notes/1.<minor>.md), a download table with each file's size and SHA-256, the install and upgrade
+// notes, a link to CHANGELOG.md at the tag and the commits since the previous release in a collapsed list, with the installer, the zip and SHA256SUMS attached. A release
+// that exists (a rebuild of the tag) is found by its tag: its body is replaced and the files of the same names are replaced, so running it again is safe.
+//
+// Environment: VERSION (what scripts/ci-version.sh printed), GITHUB_TOKEN (a token that may write the repository's releases; read here and never printed), GITHUB_REPOSITORY
+// (owner/name, default hotdog-Studio/aim) and BRANCH_NAME (when set, only `main` publishes).
+// Exit codes: 0 published; 1 failed (the files, the notes or GitHub's answer are wrong: nothing was taken back); 2 a bad command line or VERSION; 3 SKIPPED, with the reason on stdout:
+// no token, or GitHub refused it (401, 403 or 404 before the release was written), or the branch is not main. A refusal after the release was created or updated (a file's upload, say) is a failure (1): a release may exist without its files. A skip is not a failure: the tag, the images and the archive are the release, this is its notice (D166).
+//
+// The pure functions (`notesPath`, `fileTable`, `commitLines`, `buildBody`, `sha256Of`, `checksumsText`) are tested without any network; `publish` takes `fetch`, `git`, `readFile` and `log`
+// as parameters, so scripts/github-release.test.mjs drives it with fakes: the real GitHub API is never called by a test.
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import console from 'node:console';
+import { readFile as readFileFromDisk } from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+import { git as runGit } from './git.mjs';
+import { artifactNames, DESKTOP_FOLDER, SUMS_FILE, sumsText } from './ci-desktop.mjs';
+
+export const DEFAULT_REPOSITORY = 'hotdog-Studio/aim';
+/** The tag whose commits a first release lists from: the last version `main` carried before Sprint 19 (used only when GitHub has no earlier release). */
+export const FIRST_PREVIOUS_TAG = 'v1.18.6';
+/** GitHub refuses a release body over 125,000 characters; the body is cut to this, leaving room for the text of the cut. */
+export const BODY_LIMIT = 125000;
+const BODY_BUDGET = 120000;
+const VERSION_FORM = /^(\d+)\.(\d+)\.(\d+)$/;
+export const EXIT_PUBLISHED = 0;
+export const EXIT_FAILED = 1;
+export const EXIT_USAGE = 2;
+export const EXIT_SKIPPED = 3;
+
+/** GitHub said no to the token (or the repository is not visible to it): the release is skipped, not failed. */
+export class RefusedError extends Error {}
+
+/** `docs/release-notes/1.<minor>.md` for a version, or a thrown message when it is not MAJOR.MINOR.PATCH. */
+export function notesPath(version) {
+  const match = VERSION_FORM.exec(version ?? '');
+  if (match === null) throw new Error(`'${version}' is not MAJOR.MINOR.PATCH`);
+  return `docs/release-notes/${match[1]}.${match[2]}.md`;
+}
+
+/** The SHA-256 of some bytes, lower-case hex. */
+export function sha256Of(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** The text of SHA256SUMS for `files` (`{ name, sha256 }`): the format scripts/ci-desktop.mjs writes (`<sha256>  <name>`, sorted, LF). */
+export function checksumsText(files) {
+  return sumsText(files.map(({ name, sha256 }) => ({ name, sha256 })));
+}
+
+/** Megabytes of 1,048,576 bytes with one decimal: `312.4 MB`. */
+export function megabytes(bytes) {
+  return `${(bytes / 1_048_576).toFixed(1)} MB`;
+}
+
+/** The download table: file (a link to the attached file), size, SHA-256. */
+export function fileTable({ repository, tag, files }) {
+  const rows = files.map(({ name, bytes, sha256 }) => `| [${name}](https://github.com/${repository}/releases/download/${tag}/${name}) | ${megabytes(bytes)} | \`${sha256}\` |`);
+  return ['| File | Size | SHA-256 |', '| --- | --- | --- |', ...rows].join('\n');
+}
+
+/** One commit as a list line. A subject is text, not markup: `<`, `>` and `|` are escaped, and an @name gets a zero-width space so that it notifies nobody. */
+export function commitLine({ subject, sha }) {
+  const safe = subject
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('|', String.raw`\|`)
+    .replaceAll(/@(?=[\w-])/g, '@​');
+  return `- ${safe} (${sha})`;
+}
+
+/** The commits of `git log --format=%h<TAB>%s`: `[{ sha, subject }]`, newest first, blank lines dropped. */
+export function parseCommits(text) {
+  return text
+    .split('\n')
+    .map((line) => line.replace(/\r$/, ''))
+    .filter((line) => line !== '')
+    .map((line) => {
+      const tab = line.indexOf('\t');
+      return tab === -1 ? { sha: line, subject: '' } : { sha: line.slice(0, tab), subject: line.slice(tab + 1) };
+    });
+}
+
+/**
+ * The body of the release, in this order: the what's-new text, `## Download`, `## Install and upgrade`, `## Changes` (CHANGELOG link, compare link, the commits in a collapsed
+ * list). `commits` is null when the previous tag is not in this checkout (then the list is left out and the compare link is the way to them). The commit list is cut so that the
+ * body stays under GitHub's limit: the cut says how many are left.
+ */
+export function buildBody({ repository, version, previousTag, whatsNew, files, commits }) {
+  const tag = `v${version}`;
+  const blob = `https://github.com/${repository}/blob/${tag}`;
+  const installer = artifactNames(version).installer;
+  const head = [
+    whatsNew.trim(),
+    [
+      '## Download',
+      fileTable({ repository, tag, files }),
+      `The installer is not signed yet: Windows shows "Windows protected your PC". Choose **More info**, then **Run anyway**. To check a download, compare its SHA-256 with the table, or put \`${SUMS_FILE}\` beside the files and run \`sha256sum -c ${SUMS_FILE}\` (or \`Get-FileHash <file>\` in PowerShell).`,
+    ].join('\n\n'),
+    [
+      '## Install and upgrade',
+      `- **Windows:** run \`${installer}\`. It installs for your account only, with no administrator prompt, and a newer installer upgrades AIM in place: it asks a running AIM to quit and waits for the file being copied. Your settings and catalogue stay. The zip is the same app as a folder: unzip it anywhere you can write and run \`AIM.exe\`.`,
+      `- **Docker (Linux):** no prebuilt image is published: build and run it from a clone at this tag, see [docs/deploy.md](${blob}/docs/deploy.md) (the section "Upgrading" has what each version changes) and [docs/operations.md](${blob}/docs/operations.md) for running AIM.`,
+    ].join('\n\n'),
+  ].join('\n\n');
+  const links = [`The full history is in [CHANGELOG.md](${blob}/CHANGELOG.md).`];
+  if (previousTag) links.push(`[Compare ${previousTag}...${tag}](https://github.com/${repository}/compare/${previousTag}...${tag}).`);
+  const changes = `## Changes\n\n${links.join(' ')}`;
+  if (commits === null) {
+    return `${head}\n\n${changes}\n`;
+  }
+  if (commits.length === 0) return `${head}\n\n${changes}\n\nNo commits since ${previousTag}.\n`;
+
+  const open = (count) => `<details><summary>${count} commit${count === 1 ? '' : 's'}</summary>\n\n`;
+  const more = (left) => (left > 0 ? `- … and ${left} more (see the compare link)\n` : '');
+  const close = (left) => `${more(left)}\n</details>\n`;
+  const lines = commits.map((commit) => commitLine(commit));
+  const frame = `${head}\n\n${changes}\n\n`;
+  let used = frame.length + open(commits.length).length + close(commits.length).length;
+  const kept = [];
+  for (const line of lines) {
+    if (used + line.length + 1 > BODY_BUDGET) break;
+    kept.push(line);
+    used += line.length + 1;
+  }
+  return `${frame}${open(commits.length)}${kept.join('\n')}${kept.length > 0 ? '\n' : ''}${close(commits.length - kept.length)}`;
+}
+
+// One call of GitHub's REST API. `allow` lists statuses that are an answer (null is returned); 401, 403 and 404 otherwise mean the token cannot do this (RefusedError); any other
+// status that is not a success is a failure. The token is in the header only: no message names it.
+async function call({ fetch, token }, url, { method = 'GET', body, type, allow = [] } = {}) {
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'aim-ci',
+  };
+  if (type) headers['Content-Type'] = type;
+  const answer = await fetch(url, { method, headers, body });
+  if (allow.includes(answer.status)) return null;
+  if (!answer.ok) {
+    const where = `GitHub ${method} ${url.split('?')[0]} answered ${answer.status}`;
+    if ([401, 403, 404].includes(answer.status)) throw new RefusedError(where);
+    throw new Error(`${where}: ${String(await answer.text()).slice(0, 300)}`);
+  }
+  return answer.status === 204 ? null : answer.json();
+}
+
+/** The tag of the newest release other than `tag` (not a draft), or null when there is none. */
+export function previousReleaseTag(releases, tag) {
+  return releases.find((release) => !release.draft && release.tag_name !== tag)?.tag_name ?? null;
+}
+
+// The files of the Windows app, read from the folder: the installer and the zip with their hashes, and SHA256SUMS (the file the archive made, or the text made here when it is not there).
+async function readFiles({ folder, version, readFile }) {
+  const names = artifactNames(version);
+  const files = [];
+  for (const name of names.all) {
+    const bytes = Buffer.from(await readFile(path.join(folder, name)));
+    if (bytes.length === 0) throw new Error(`${name} is empty`);
+    files.push({ name, bytes: bytes.length, content: bytes, sha256: sha256Of(bytes) });
+  }
+  const expected = checksumsText(files);
+  let sums = expected;
+  try {
+    sums = Buffer.from(await readFile(path.join(folder, SUMS_FILE))).toString('utf8');
+  } catch {
+    // not there (the archive step did not run): the same text, made from the bytes read above
+  }
+  if (sums !== expected) throw new Error(`${SUMS_FILE} does not match the installer and the zip in ${folder}`);
+  return { files, sums: Buffer.from(sums) };
+}
+
+// The commits `<previousTag>..<tag>` of this checkout, newest first, merges left out; null when the previous tag is not in the checkout.
+function commitsBetween({ git, previousTag, tag }) {
+  try {
+    git(['rev-parse', '-q', '--verify', `refs/tags/${previousTag}^{commit}`]);
+    return parseCommits(git(['log', '--no-merges', '--format=%h%x09%s', `${previousTag}..refs/tags/${tag}`]));
+  } catch {
+    return null;
+  }
+}
+
+// What stops a release before GitHub is asked: a bad VERSION (exit 2), or a reason to skip (exit 3). Null when it goes on.
+function precheck(env, log) {
+  const version = env.VERSION ?? '';
+  if (!VERSION_FORM.test(version)) {
+    log(`github-release: VERSION is not MAJOR.MINOR.PATCH: '${version}'`);
+    return EXIT_USAGE;
+  }
+  if (env.BRANCH_NAME && env.BRANCH_NAME !== 'main') {
+    log(`GitHub release SKIPPED: '${env.BRANCH_NAME}' is not main, the only branch that publishes one`);
+    return EXIT_SKIPPED;
+  }
+  if (!env.GITHUB_TOKEN) {
+    log('GitHub release SKIPPED: no GitHub token (the credential github-credential is not available to this build)');
+    return EXIT_SKIPPED;
+  }
+  return null;
+}
+
+// Creates the release, or replaces the body of the one the tag has; returns it (with its files, if any).
+async function writeRelease({ send, api, tag, fields, log }) {
+  const existing = await send(`${api}/releases/tags/${tag}`, { allow: [404] });
+  if (existing === null) {
+    const created = await send(`${api}/releases`, { method: 'POST', body: JSON.stringify(fields), type: 'application/json' });
+    log(`created the release ${tag}`);
+    return created;
+  }
+  const updated = await send(`${api}/releases/${existing.id}`, { method: 'PATCH', body: JSON.stringify(fields), type: 'application/json' });
+  log(`the release ${tag} exists: its body is replaced and its files are replaced`);
+  return updated;
+}
+
+// Attaches the files in order; a file of the same name that is already there is deleted just before its replacement goes up.
+async function attachFiles({ send, api, repository, release, files, log }) {
+  const attached = new Map((release.assets ?? []).map((asset) => [asset.name, asset.id]));
+  const upload = `https://uploads.github.com/repos/${repository}/releases/${release.id}/assets`;
+  for (const file of files) {
+    const old = attached.get(file.name);
+    if (old !== undefined) await send(`${api}/releases/assets/${old}`, { method: 'DELETE' });
+    await send(`${upload}?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file.content, type: 'application/octet-stream' });
+    log(`attached ${file.name}`);
+  }
+}
+
+/**
+ * Publishes the release of v<VERSION>. Returns the exit code (0, 1, 2 or 3) and says what happened through `log`.
+ * `readFile(path)` returns bytes, `git(args)` the output of a git command, `fetch` is `globalThis.fetch`'s shape.
+ */
+export async function publish({ env, root = '.', fetch, git, readFile, log }) {
+  const stopped = precheck(env, log);
+  if (stopped !== null) return stopped;
+  const version = env.VERSION;
+  const repository = env.GITHUB_REPOSITORY || DEFAULT_REPOSITORY;
+  const tag = `v${version}`;
+  const api = `https://api.github.com/repos/${repository}`;
+  const send = (url, options) => call({ fetch, token: env.GITHUB_TOKEN }, url, options);
+  let written = false; // the release was created or updated: a refusal after that is a failure, not a skip
+  try {
+    // Everything that can be wrong with what is here comes first, before anything is written to GitHub.
+    const whatsNew = Buffer.from(await readFile(path.join(root, notesPath(version)))).toString('utf8');
+    if (whatsNew.trim() === '') throw new Error(`${notesPath(version)} is empty`);
+    const { files, sums } = await readFiles({ folder: path.join(root, DESKTOP_FOLDER), version, readFile });
+
+    const repo = await send(api);
+    if (repo.permissions && repo.permissions.push === false) throw new RefusedError(`the token cannot write to ${repository}`);
+    const releases = await send(`${api}/releases?per_page=30`);
+    const previousTag = previousReleaseTag(releases, tag) ?? FIRST_PREVIOUS_TAG;
+    const commits = commitsBetween({ git, previousTag, tag });
+    if (commits === null) log(`${previousTag} is not in this checkout: the body links the comparison and lists no commits`);
+    const body = buildBody({ repository, version, previousTag, whatsNew, files, commits });
+    if (body.length > BODY_LIMIT) throw new Error(`the release body is ${body.length} characters, over GitHub's ${BODY_LIMIT}`);
+
+    const fields = { tag_name: tag, name: `AIM ${version}`, body, draft: false, prerelease: false };
+    const release = await writeRelease({ send, api, tag, fields, log });
+    written = true;
+    await attachFiles({ send, api, repository, release, files: [...files.map(({ name, content }) => ({ name, content })), { name: SUMS_FILE, content: sums }], log });
+    const where = release.html_url ?? `https://github.com/${repository}/releases/tag/${tag}`;
+    log(`GitHub release published: ${where}`);
+    return EXIT_PUBLISHED;
+  } catch (error) {
+    if (error instanceof RefusedError && !written) {
+      log(`GitHub release SKIPPED: GitHub refused the credential (${error.message}); the tag, the images and the archive are the release`);
+      return EXIT_SKIPPED;
+    }
+    log(`GitHub release FAILED: ${error.message}`);
+    return EXIT_FAILED;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // git runs in the workspace Jenkins checked out (scripts/git.mjs, the one place the repo's tooling runs git)
+  const git = (args) => runGit(process.cwd(), args);
+  process.exitCode = await publish({
+    env: process.env,
+    root: process.cwd(),
+    fetch: globalThis.fetch,
+    git,
+    readFile: readFileFromDisk,
+    log: (line) => console.log(line),
+  });
+}

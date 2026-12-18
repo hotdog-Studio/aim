@@ -737,3 +737,59 @@ describe('the real-tool stage runs the Docker lane\'s two passes (Task 230d, des
     assert.match(report, /stopIfFailed\('Real-tool tests'\)/);
   });
 });
+
+describe('the GitHub release of a main build (D165 to D168): a stage after the archive and the push, main only, that skips instead of failing', () => {
+  const github = stageText('GitHub release');
+
+  it('runs after the archive and the platform push and before the verdict: the release names only what is there', () => {
+    const order = [at("stage('Archive Windows app') {"), at("stage('Push platform images') {"), at("stage('GitHub release') {"), at("stage('Release verdict') {"), at("stage('Cleanup') {")];
+    assert.deepEqual([...order].sort((a, b) => a - b), order);
+  });
+
+  it('is for main only, and only for a build that released with the Windows app: any other build says so and calls nothing', () => {
+    assert.match(github, /if \(released && platformsNow && env\.BRANCH_NAME == 'main'\) \{/);
+    assert.equal(code.split('github-release.mjs').length - 1, 1, 'one call of the script, in this stage');
+    assert.ok(github.includes("'timeout 1800 node scripts/github-release.mjs'"));
+    assert.match(github, /\} else \{\s+echo 'no GitHub release \(only a build of main that released with the Windows app makes one\)'/);
+  });
+
+  it('does not run when the archive or the push failed (the verdict says what is missing; a rebuild of the commit makes the release)', () => {
+    assert.match(github, /if \(archiveFailure != null \|\| pushFailure != null\) \{\s+echo "GitHub release SKIPPED:/);
+  });
+
+  it('uses the credential AIM_GITHUB_CREDENTIALS_ID, default github-credential (D166), documented in the header with the other globals', () => {
+    assert.ok(github.includes("env.AIM_GITHUB_CREDENTIALS_ID ?: 'github-credential'"));
+    assert.match(raw, /^\/\/ {3}AIM_GITHUB_CREDENTIALS_ID /m);
+    assert.match(raw, /GitHub release \(main only:/, 'the stage list in the header names it');
+  });
+
+  it('looks for the credential first and says SKIPPED, in the console and the build description, when it is missing: the build result is not touched', () => {
+    assert.match(github, /try \{\s+withCredentials\(\[usernamePassword\(credentialsId: githubCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN'\)\]\) \{\s+haveGithub = true\s+\}\s+\} catch \(credentialError\) \{\s+haveGithub = false/);
+    assert.match(github, /if \(!haveGithub\) \{\s+githubNote = "GitHub release SKIPPED: no GitHub credential '\$\{githubCred\}'/);
+    assert.match(github, /if \(githubNote != null\) \{\s+echo githubNote\s+currentBuild\.description = /);
+  });
+
+  it('passes the token to the script only as the environment variable of withCredentials: a single-quoted command, never an echo or an interpolation of it', () => {
+    assert.ok(!/\$\{?GITHUB_TOKEN/.test(github), 'the token is not interpolated into any string');
+    assert.ok(!/echo[^\n]*GITHUB_TOKEN/.test(github));
+    assert.match(github, /sh\(returnStatus: true, script: 'timeout 1800 node scripts\/github-release\.mjs'\)/);
+    assert.match(github, /withEnv\(\["VERSION=\$\{version\}"\]\)/);
+  });
+
+  it('maps the script\'s exit code: 0 published, 3 skipped (the build stays as it is), anything else UNSTABLE; it never fails the build', () => {
+    assert.match(github, /if \(githubStatus == 0\) \{\s+githubNote = [^\n]*published"\s+\} else if \(githubStatus == 3\) \{\s+githubNote = "GitHub release SKIPPED:[^\n]*\n\s+\} else \{\s+currentBuild\.result = 'UNSTABLE'/);
+    const skipped = github.slice(github.indexOf('githubStatus == 3'), github.indexOf('} else {', github.indexOf('githubStatus == 3')));
+    assert.ok(!skipped.includes('currentBuild.result'), 'a skip leaves the build green');
+    assert.ok(!/\berror\b ['"(]|\bunstable\(/.test(github), 'no error step');
+    assert.equal(github.split('throw ').length - 1, 1, 'the one throw is the person\'s abort');
+    assert.ok(!github.includes('getClass'), 'the failure line prints ${e} like the other catches: no reflection call a sandbox might refuse');
+    assert.match(github, /githubNote = "GitHub release of v\$\{version\} FAILED \(\$\{e\}\):/);
+    assert.match(github, /if \(e instanceof org\.jenkinsci\.plugins\.workflow\.steps\.FlowInterruptedException\) \{\s+throw e\s+\}\s+currentBuild\.result = 'UNSTABLE'/);
+  });
+
+  it('the script\'s exit codes are the ones the stage reads: 3 is its skipped code', async () => {
+    const { EXIT_PUBLISHED, EXIT_SKIPPED } = await import('./github-release.mjs');
+    assert.equal(EXIT_PUBLISHED, 0);
+    assert.equal(EXIT_SKIPPED, 3);
+  });
+});

@@ -1,0 +1,434 @@
+// Tests for scripts/github-release.mjs: the body and the checksums as pure functions, and `publish` driven through a fake GitHub (no network, no token, nothing real is created).
+// Run with `node --test scripts/github-release.test.mjs` (`corepack pnpm test:scripts` runs every scripts/*.test.mjs).
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { URL } from 'node:url';
+
+import {
+  BODY_LIMIT,
+  buildBody,
+  checksumsText,
+  commitLine,
+  fileTable,
+  FIRST_PREVIOUS_TAG,
+  megabytes,
+  notesPath,
+  parseCommits,
+  previousReleaseTag,
+  publish,
+  sha256Of,
+} from './github-release.mjs';
+
+const ROOT = path.join(import.meta.dirname, '..');
+const REPO = 'hotdog-Studio/aim';
+const VERSION = '1.19.26';
+const TAG = 'v1.19.26';
+const INSTALLER = `AIM-${VERSION}-win-x64-setup.exe`;
+const ZIP = `AIM-${VERSION}-win-x64.zip`;
+const TOKEN = 'ghp_thisIsAFakeTokenForTheTests0123456789';
+
+const installerBytes = Buffer.from('installer bytes');
+const zipBytes = Buffer.from('zip bytes, a few more of them');
+const FILES = [
+  { name: INSTALLER, bytes: installerBytes.length, sha256: sha256Of(installerBytes) },
+  { name: ZIP, bytes: zipBytes.length, sha256: sha256Of(zipBytes) },
+];
+
+describe('the release notes of the version the repository is at', () => {
+  it('exist and are not empty: main can never release a minor with no hand-written notes', () => {
+    const { version } = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const text = readFileSync(path.join(ROOT, notesPath(version)), 'utf8');
+    assert.ok(text.trim().length > 200, `${notesPath(version)} is empty or a stub`);
+  });
+
+  it('are named by the minor: 1.19.26 reads docs/release-notes/1.19.md', () => {
+    assert.equal(notesPath('1.19.26'), 'docs/release-notes/1.19.md');
+    assert.equal(notesPath('1.7.0'), 'docs/release-notes/1.7.md');
+    assert.throws(() => notesPath('1.19'), /not MAJOR\.MINOR\.PATCH/);
+  });
+
+  it('do not promise a prebuilt or public Docker image', () => {
+    const { version } = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const text = readFileSync(path.join(ROOT, notesPath(version)), 'utf8');
+    assert.ok(!/docker pull|registry|ghcr|docker hub|\bdocker image\b/i.test(text), 'no pull, registry or "Docker image"');
+    assert.match(text, /no prebuilt image is published/);
+  });
+
+  it('keep to plain words: no ruling, decision or task numbers and no machine names', () => {
+    const { version } = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const text = readFileSync(path.join(ROOT, notesPath(version)), 'utf8');
+    assert.ok(!/\b(?:D\d{2,3}|R\d{3,4}|Task \d+)\b/.test(text), 'no D/R/Task numbers');
+    assert.ok(!/the-ci-host|the-windows-agent|the-linux-desktop-agent|the-arm64-agent|\.ts\.net|jenkins/i.test(text), 'no internal host names');
+  });
+});
+
+describe('the checksums and the sizes', () => {
+  it('SHA256SUMS is `<sha256>  <name>` per line, sorted by name, LF, the text sha256sum -c reads', () => {
+    const text = checksumsText([
+      { name: 'b.zip', sha256: 'b'.repeat(64) },
+      { name: 'a.exe', sha256: 'a'.repeat(64) },
+    ]);
+    assert.equal(text, `${'a'.repeat(64)}  a.exe\n${'b'.repeat(64)}  b.zip\n`);
+  });
+
+  it('sha256Of is the real hash', () => {
+    assert.equal(sha256Of(Buffer.from('abc')), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  });
+
+  it('a size is megabytes of 1,048,576 bytes with one decimal', () => {
+    assert.equal(megabytes(1_048_576), '1.0 MB');
+    assert.equal(megabytes(327_155_712), '312.0 MB');
+    assert.equal(megabytes(0), '0.0 MB');
+  });
+});
+
+describe('the download table', () => {
+  it('has one row per file: a link to the attached file, its size and its hash', () => {
+    const table = fileTable({ repository: REPO, tag: TAG, files: FILES });
+    const lines = table.split('\n');
+    assert.equal(lines[0], '| File | Size | SHA-256 |');
+    assert.equal(lines.length, 4);
+    assert.ok(lines[2].includes(`[${INSTALLER}](https://github.com/${REPO}/releases/download/${TAG}/${INSTALLER})`));
+    assert.ok(lines[2].includes(`\`${FILES[0].sha256}\``));
+    assert.ok(lines[3].includes('0.0 MB'));
+  });
+});
+
+describe('the commit list', () => {
+  it('reads `git log --format=%h<TAB>%s` and drops blank lines', () => {
+    assert.deepEqual(parseCommits('abc1234\tfix(a): one\n\ndef5678\tdocs: two\twith a tab\n'), [
+      { sha: 'abc1234', subject: 'fix(a): one' },
+      { sha: 'def5678', subject: 'docs: two\twith a tab' },
+    ]);
+  });
+
+  it('writes `- <subject> (<short sha>)`', () => {
+    assert.equal(commitLine({ sha: 'abc1234', subject: 'fix(app): the menu' }), '- fix(app): the menu (abc1234)');
+  });
+
+  it('a subject is text: markup is escaped and an @name notifies nobody', () => {
+    const line = commitLine({ sha: 'abc1234', subject: 'fix <script> a | b & @someone and a@b' });
+    assert.ok(line.includes('&lt;script&gt;') && line.includes(String.raw`\|`) && line.includes('&amp;'));
+    assert.ok(line.includes('@​someone'), 'a zero-width space after the @ of a name');
+    assert.ok(!/@someone/.test(line));
+  });
+});
+
+const WHATS_NEW = '## AIM 1.19\n\nA new thing.';
+const bodyOf = (overrides = {}) =>
+  buildBody({
+    repository: REPO,
+    version: VERSION,
+    previousTag: 'v1.18.6',
+    whatsNew: WHATS_NEW,
+    files: FILES,
+    commits: [
+      { sha: 'aaaaaaa', subject: 'feat(app): one' },
+      { sha: 'bbbbbbb', subject: 'fix(app): two' },
+    ],
+    ...overrides,
+  });
+
+describe('the body', () => {
+  it('has its parts in this order: the notes, Download, Install and upgrade, Changes (links, then the collapsed list)', () => {
+    const body = bodyOf();
+    const at = (needle) => {
+      const i = body.indexOf(needle);
+      assert.ok(i >= 0, `the body has ${needle}`);
+      return i;
+    };
+    const order = [at('## AIM 1.19'), at('## Download'), at('## Install and upgrade'), at('## Changes'), at('<details>'), at('</details>')];
+    assert.deepEqual([...order].sort((a, b) => a - b), order);
+  });
+
+  it('says the installer is unsigned and how to get past SmartScreen, and how to verify with SHA256SUMS', () => {
+    const body = bodyOf();
+    assert.match(body, /not signed/);
+    assert.match(body, /More info.*Run anyway/);
+    assert.match(body, /sha256sum -c SHA256SUMS/);
+  });
+
+  it('links docs/deploy.md and docs/operations.md at the tag, CHANGELOG.md at the tag and the comparison with the previous tag', () => {
+    const body = bodyOf();
+    assert.ok(body.includes(`https://github.com/${REPO}/blob/${TAG}/docs/deploy.md`));
+    assert.ok(body.includes(`https://github.com/${REPO}/blob/${TAG}/docs/operations.md`));
+    assert.ok(body.includes(`https://github.com/${REPO}/blob/${TAG}/CHANGELOG.md`));
+    assert.ok(body.includes(`https://github.com/${REPO}/compare/v1.18.6...${TAG}`));
+  });
+
+  it('lists every commit in a collapsed details block that counts them', () => {
+    const body = bodyOf();
+    assert.match(body, /<details><summary>2 commits<\/summary>\n\n- feat\(app\): one \(aaaaaaa\)\n- fix\(app\): two \(bbbbbbb\)\n\n<\/details>/);
+    assert.match(bodyOf({ commits: [{ sha: 'aaaaaaa', subject: 'x' }] }), /<summary>1 commit<\/summary>/);
+  });
+
+  it('with the previous tag not in the checkout it lists no commits and keeps the comparison link', () => {
+    const body = bodyOf({ commits: null });
+    assert.ok(!body.includes('<details>'));
+    assert.ok(body.includes('/compare/v1.18.6...'));
+  });
+
+  it('stays under GitHub\'s limit with a huge history: the list is cut and says how many are left', () => {
+    const commits = Array.from({ length: 6000 }, (_, i) => ({ sha: (1_000_000 + i).toString(16), subject: `feat(area): a commit with a rather long subject line number ${i}` }));
+    const body = bodyOf({ commits });
+    assert.ok(body.length <= BODY_LIMIT, `${body.length} characters`);
+    assert.match(body, /<summary>6000 commits<\/summary>/);
+    const left = /- … and (\d+) more \(see the compare link\)/.exec(body);
+    assert.ok(left !== null && Number(left[1]) > 0 && Number(left[1]) < 6000);
+    const shown = body.split('\n').filter((line) => line.startsWith('- feat(area)')).length;
+    assert.equal(shown + Number(left[1]), 6000, 'what is shown plus what is cut is every commit');
+    assert.ok(body.trimEnd().endsWith('</details>'), 'the block is closed');
+  });
+
+  it('names no registry and no pull of a prebuilt image: none is published, Docker is built from a clone', () => {
+    const body = bodyOf();
+    assert.ok(!/docker pull|\bregistry\b|ghcr\.io|docker\.io|hotdogstudio/i.test(body), 'no pull, registry or image name');
+    assert.match(body, /no prebuilt image is published: build and run it from a clone/);
+  });
+
+  it('a short history is not cut and has no "and more" line', () => {
+    assert.ok(!bodyOf().includes('and 0 more') && !bodyOf().includes('more (see'));
+  });
+});
+
+describe('which release came before', () => {
+  it('is the newest release that is not a draft and not this one', () => {
+    const releases = [{ tag_name: TAG }, { tag_name: 'v1.19.99', draft: true }, { tag_name: 'v1.18.6' }, { tag_name: 'v1.18.5' }];
+    assert.equal(previousReleaseTag(releases, TAG), 'v1.18.6');
+    assert.equal(previousReleaseTag([], TAG), null);
+    assert.equal(previousReleaseTag([{ tag_name: TAG }], TAG), null);
+  });
+});
+
+/** A fake GitHub: records every request, answers from `state`; `fail` maps `<METHOD> <path>` to a status. */
+function fakeGitHub({ releases = [], tagRelease = null, repo = { permissions: { push: true } }, fail = {} } = {}) {
+  const calls = [];
+  const state = { created: null, patched: null, uploads: [], deleted: [] };
+  const answer = (status, json = {}) => ({ status, ok: status >= 200 && status < 300, json: async () => json, text: async () => JSON.stringify(json) });
+  const fetch = async (url, { method = 'GET', headers = {}, body } = {}) => {
+    const { pathname, search } = new URL(url);
+    const key = `${method} ${pathname}`;
+    calls.push({ key, url, headers, body, search });
+    if (fail[key] !== undefined) return answer(fail[key], { message: 'no' });
+    if (key === `GET /repos/${REPO}`) return answer(200, repo);
+    if (key === `GET /repos/${REPO}/releases`) return answer(200, releases);
+    if (key === `GET /repos/${REPO}/releases/tags/${TAG}`) return tagRelease === null ? answer(404) : answer(200, tagRelease);
+    if (key === `POST /repos/${REPO}/releases`) {
+      state.created = JSON.parse(body);
+      return answer(201, { id: 77, html_url: `https://github.com/${REPO}/releases/tag/${TAG}`, assets: [] });
+    }
+    if (key === `PATCH /repos/${REPO}/releases/${tagRelease?.id}`) {
+      state.patched = JSON.parse(body);
+      return answer(200, tagRelease);
+    }
+    if (method === 'DELETE' && pathname.startsWith(`/repos/${REPO}/releases/assets/`)) {
+      state.deleted.push(pathname.split('/').at(-1));
+      return answer(204);
+    }
+    if (method === 'POST' && pathname.endsWith('/assets')) {
+      state.uploads.push({ name: new URL(url).searchParams.get('name'), bytes: body, host: new URL(url).host });
+      return answer(201);
+    }
+    return answer(500, { message: `unexpected ${key}` });
+  };
+  return { fetch, calls, state };
+}
+
+/** The files of a workspace: the notes, the two artifacts and, unless `sums` is false or a text, SHA256SUMS. */
+function fakeDisk({ sums = true, notes = '## AIM 1.19\n\nHand-written.\n' } = {}) {
+  const files = new Map([
+    [path.join('.', 'docs', 'release-notes', '1.19.md'), Buffer.from(notes)],
+    [path.join('.', 'aim-desktop', INSTALLER), installerBytes],
+    [path.join('.', 'aim-desktop', ZIP), zipBytes],
+  ]);
+  if (sums !== false) files.set(path.join('.', 'aim-desktop', 'SHA256SUMS'), Buffer.from(typeof sums === 'string' ? sums : checksumsText(FILES)));
+  return async (file) => {
+    const bytes = files.get(path.normalize(file));
+    if (bytes === undefined) throw new Error(`ENOENT ${file}`);
+    return bytes;
+  };
+}
+
+const fakeGit = ({ have = true, log = 'aaaaaaa\tfeat(app): one\nbbbbbbb\tfix(app): two\n' } = {}) => {
+  const calls = [];
+  const git = (args) => {
+    calls.push(args.join(' '));
+    if (!have) throw new Error('unknown revision');
+    return args[0] === 'log' ? log : 'abc';
+  };
+  return { git, calls };
+};
+
+const run = async ({ env = {}, gh = fakeGitHub(), git = fakeGit(), disk = fakeDisk() } = {}) => {
+  const lines = [];
+  const code = await publish({
+    env: { VERSION, GITHUB_TOKEN: TOKEN, BRANCH_NAME: 'main', ...env },
+    root: '.',
+    fetch: gh.fetch,
+    git: git.git,
+    readFile: disk,
+    log: (line) => lines.push(line),
+  });
+  return { code, lines, gh, git };
+};
+
+describe('publish: a new release', () => {
+  it('creates the release of the tag, titled AIM <version>, normal (not draft, not pre-release), with the body of the notes, the table and the commits', async () => {
+    const { code, gh, lines } = await run();
+    assert.equal(code, 0, lines.join('\n'));
+    assert.equal(gh.state.created.tag_name, TAG);
+    assert.equal(gh.state.created.name, `AIM ${VERSION}`);
+    assert.equal(gh.state.created.draft, false);
+    assert.equal(gh.state.created.prerelease, false);
+    const body = gh.state.created.body;
+    assert.ok(body.startsWith('## AIM 1.19\n\nHand-written.'));
+    assert.ok(body.includes(FILES[0].sha256) && body.includes(FILES[1].sha256));
+    assert.ok(body.includes('feat(app): one (aaaaaaa)'));
+    assert.ok(lines.some((line) => line.startsWith('GitHub release published: https://github.com/')));
+  });
+
+  it('attaches the installer, the zip and SHA256SUMS, with the bytes of the files, from the uploads host', async () => {
+    const { gh } = await run();
+    assert.deepEqual(gh.state.uploads.map((u) => u.name), [INSTALLER, ZIP, 'SHA256SUMS']);
+    assert.ok(gh.state.uploads.every((u) => u.host === 'uploads.github.com'));
+    assert.ok(gh.state.uploads[0].bytes.equals(installerBytes));
+    assert.equal(gh.state.uploads[2].bytes.toString(), checksumsText(FILES));
+  });
+
+  it('makes SHA256SUMS from the bytes when the archive step did not leave one', async () => {
+    const { code, gh } = await run({ disk: fakeDisk({ sums: false }) });
+    assert.equal(code, 0);
+    assert.equal(gh.state.uploads[2].bytes.toString(), checksumsText(FILES));
+  });
+
+  it('lists the commits since the previous release\'s tag, merges left out, and falls back to v1.18.6 when GitHub has no release', async () => {
+    const first = await run();
+    assert.ok(first.git.calls.some((c) => c === `log --no-merges --format=%h%x09%s ${FIRST_PREVIOUS_TAG}..refs/tags/${TAG}`), first.git.calls.join(' | '));
+    const next = await run({ gh: fakeGitHub({ releases: [{ tag_name: 'v1.19.20' }] }) });
+    assert.ok(next.git.calls.some((c) => c.endsWith('v1.19.20..refs/tags/v1.19.26')));
+    assert.ok(next.gh.state.created.body.includes('/compare/v1.19.20...v1.19.26'));
+  });
+
+  it('sends the token in the Authorization header of every call and never in a log line, a body or a URL', async () => {
+    const { gh, lines } = await run();
+    assert.ok(gh.calls.every((c) => c.headers.Authorization === `Bearer ${TOKEN}`));
+    assert.ok(!lines.join('\n').includes(TOKEN));
+    assert.ok(!gh.calls.some((c) => c.url.includes(TOKEN) || String(c.body).includes(TOKEN)));
+  });
+
+  it('with the previous tag missing from the checkout, still publishes, without the commit list', async () => {
+    const { code, gh, lines } = await run({ git: fakeGit({ have: false }) });
+    assert.equal(code, 0);
+    assert.ok(!gh.state.created.body.includes('<details>'));
+    assert.ok(lines.some((line) => /is not in this checkout/.test(line)));
+  });
+});
+
+describe('publish: a rebuild of a tag that has a release', () => {
+  const existing = { id: 5, html_url: 'https://github.com/x/y', assets: [{ name: INSTALLER, id: 11 }, { name: 'SHA256SUMS', id: 12 }, { name: 'notes.txt', id: 13 }] };
+
+  it('replaces the body and un-drafts it (no second release), deletes the files of the same names first and uploads the new ones', async () => {
+    const gh = fakeGitHub({ tagRelease: existing });
+    const { code } = await run({ gh });
+    assert.equal(code, 0);
+    assert.equal(gh.state.created, null, 'no second release');
+    assert.equal(gh.state.patched.draft, false);
+    assert.equal(gh.state.patched.name, `AIM ${VERSION}`);
+    assert.deepEqual(gh.state.deleted, ['11', '12'], 'only the names it uploads again');
+    assert.deepEqual(gh.state.uploads.map((u) => u.name), [INSTALLER, ZIP, 'SHA256SUMS']);
+    const keys = gh.calls.map((c) => c.key);
+    const firstUpload = keys.findIndex((key) => key.startsWith('POST') && key.endsWith('/assets'));
+    assert.ok(keys.indexOf(`DELETE /repos/${REPO}/releases/assets/11`) < firstUpload, 'the old installer is deleted before a new file goes up');
+    assert.ok(keys.indexOf(`DELETE /repos/${REPO}/releases/assets/12`) > firstUpload, 'SHA256SUMS is deleted just before its own upload');
+  });
+
+  it('the previous release is not itself', async () => {
+    const gh = fakeGitHub({ tagRelease: existing, releases: [{ tag_name: TAG }, { tag_name: 'v1.18.6' }] });
+    const { git } = await run({ gh });
+    assert.ok(git.calls.some((c) => c.includes('v1.18.6..refs/tags/')));
+  });
+});
+
+describe('publish: skipped, not failed (D166)', () => {
+  it('with no token it says so and exits 3 without calling GitHub', async () => {
+    const gh = fakeGitHub();
+    const { code, lines } = await run({ env: { GITHUB_TOKEN: '' }, gh });
+    assert.equal(code, 3);
+    assert.match(lines.join('\n'), /SKIPPED: no GitHub token/);
+    assert.equal(gh.calls.length, 0);
+  });
+
+  for (const status of [401, 403, 404]) {
+    it(`when GitHub answers ${status} to the repository it exits 3 and creates nothing`, async () => {
+      const gh = fakeGitHub({ fail: { [`GET /repos/${REPO}`]: status } });
+      const { code, lines } = await run({ gh });
+      assert.equal(code, 3);
+      assert.match(lines.join('\n'), /SKIPPED: GitHub refused the credential/);
+      assert.equal(gh.state.created, null);
+      assert.equal(gh.state.uploads.length, 0);
+    });
+  }
+
+  it('a token that cannot push (the repository says so) is a refusal too', async () => {
+    const { code } = await run({ gh: fakeGitHub({ repo: { permissions: { push: false } } }) });
+    assert.equal(code, 3);
+  });
+
+  it('a refusal at the creation of the release is a skip as well', async () => {
+    const { code, gh } = await run({ gh: fakeGitHub({ fail: { [`POST /repos/${REPO}/releases`]: 403 } }) });
+    assert.equal(code, 3);
+    assert.equal(gh.state.uploads.length, 0);
+  });
+
+  it('a refusal AFTER the release was written is a failure, not a skip: a 403 on an upload, a 404 on deleting an old file', async () => {
+    const created = await run({ gh: fakeGitHub({ fail: { [`POST /repos/${REPO}/releases/77/assets`]: 403 } }) });
+    assert.equal(created.code, 1);
+    assert.match(created.lines.join('\n'), /FAILED/);
+    assert.ok(!/SKIPPED/.test(created.lines.join('\n')));
+    const existing = { id: 5, assets: [{ name: INSTALLER, id: 11 }] };
+    const updated = await run({ gh: fakeGitHub({ tagRelease: existing, fail: { [`DELETE /repos/${REPO}/releases/assets/11`]: 404 } }) });
+    assert.equal(updated.code, 1);
+    const patch = await run({ gh: fakeGitHub({ tagRelease: existing, fail: { [`PATCH /repos/${REPO}/releases/5`]: 403 } }) });
+    assert.equal(patch.code, 3, 'a refused update writes nothing, so it is still a skip');
+  });
+
+  it('only main publishes: another branch exits 3 before it calls GitHub', async () => {
+    const gh = fakeGitHub();
+    const { code, lines } = await run({ env: { BRANCH_NAME: 'sprint-19/desktop' }, gh });
+    assert.equal(code, 3);
+    assert.match(lines.join('\n'), /not main/);
+    assert.equal(gh.calls.length, 0);
+  });
+});
+
+describe('publish: failed', () => {
+  it('a server error from GitHub is a failure (exit 1) that names the call and the status', async () => {
+    const { code, lines } = await run({ gh: fakeGitHub({ fail: { [`GET /repos/${REPO}/releases`]: 500 } }) });
+    assert.equal(code, 1);
+    assert.match(lines.join('\n'), /FAILED: GitHub GET .*\/releases answered 500/);
+  });
+
+  it('a missing installer, an empty notes file or a SHA256SUMS that disagrees with the files fails before anything is written to GitHub', async () => {
+    for (const disk of [fakeDisk({ notes: '  \n' }), fakeDisk({ sums: `${'0'.repeat(64)}  ${INSTALLER}\n` })]) {
+      const gh = fakeGitHub();
+      const { code } = await run({ gh, disk });
+      assert.equal(code, 1);
+      assert.equal(gh.calls.length, 0, 'GitHub was not called');
+    }
+    const noInstaller = async (file) => {
+      if (String(file).includes('setup')) throw new Error('ENOENT');
+      return fakeDisk()(file);
+    };
+    const gh = fakeGitHub();
+    assert.equal((await run({ gh, disk: noInstaller })).code, 1);
+    assert.equal(gh.calls.length, 0);
+  });
+
+  it('a bad VERSION is a usage error (exit 2)', async () => {
+    assert.equal((await run({ env: { VERSION: '1.19' } })).code, 2);
+    assert.equal((await run({ env: { VERSION: '' } })).code, 2);
+  });
+});

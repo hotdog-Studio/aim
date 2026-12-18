@@ -16,6 +16,8 @@
 //                          image and the Windows app (the default); 'off': this build is linux/amd64 only, with NO ARM64 IMAGE AND NO WINDOWS APP: the platform stages and the Windows
 //                          app lane are skipped with one loud line and the build description says so; any other value fails the build at the start. A kill switch for an agent that is
 //                          down for days, not a setting to leave on.
+//   AIM_GITHUB_CREDENTIALS_ID the Jenkins credential (Username with password: a GitHub user and a token that may write releases of hotdog-Studio/aim) the stage 'GitHub release' uses to
+//                          publish the GitHub release of a main build (default: github-credential, the one another project uses). Missing or refused by GitHub: that release is SKIPPED, loudly, and the build stays green (D166)
 //   AIM_AGENT_REGISTRY     where the build agent pushes the arm64 image (default registry.example.com,
 //                          the tailnet name; it cannot reach the controller's loopback registry)
 //   AIM_ALLOW_LOOP         '1' runs 'Run Loop Tests' (needs a Docker host that allows --privileged
@@ -61,7 +63,7 @@
 // image (+ report) → SonarQube analysis → quality gate) and, beside them, the platform build (the arm64 image on `linux-arm64`, and its start check) and the Windows app lane (on
 // `windows-desktop`) → Platform agents ready (a last look at the agent right before the tag) → Windows app ready (the lane's files checked against its record) → Release (main and the current
 // sprint's branch only) → Archive Windows app (the two files and SHA256SUMS, on the build page) → Push platform images (a failed push says in the console and the build
-// description that the release is incomplete, and how to repair it) → Release verdict (what the archive and the push did not deliver, told once, with the repair; the build fails if either failed) → Cleanup. A build with no platform image runs the controller's stages alone, in the order above, and the stages
+// description that the release is incomplete, and how to repair it) → GitHub release (main only: the release "AIM <version>" on GitHub with the notes, the downloads and the commits; skipped, not failed, without a credential: docs/versioning.md) → Release verdict (what the archive and the push did not deliver, told once, with the repair; the build fails if either failed) → Cleanup. A build with no platform image runs the controller's stages alone, in the order above, and the stages
 // after the join do nothing for the platform.
 // Every stage's inputs are in the repo, so none is skipped for a missing file: the only conditions left are Checkout's recovery from an aborted
 // E2E stage, the AIM_ALLOW_LOOP switch (UNSTABLE when it skips a releasing build), the platform stages' (above) and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
@@ -990,6 +992,63 @@ node {
             echo 'no platform images to push (this build made none, or it did not release: no tag, so nothing of them is pushed)'
             // built for a build that then did not release (a branch build that asked, an UNSTABLE build): nothing is pushed, so remove them now (a no-op when none were built)
             cleanPlatformImages(platformsBuilt, imageEnv)
+        }
+    }
+
+    stage('GitHub release') {
+        // The public notice of a release of main (D165 to D168): the GitHub release "AIM <version>" of the tag, with the hand-written notes of the minor (docs/release-notes/1.<minor>.md), the download
+        // table, the commits since the previous release, and the installer, the zip and SHA256SUMS attached (scripts/github-release.mjs says all of it; this stage only calls it). `main` ONLY: a sprint branch's
+        // release makes none. It runs after the archive and the platform push, so that the release names nothing that is not there: when either failed it does not run (the stage Release verdict says what is
+        // missing, and the repair, a new run of this commit, makes this release too: it finds the release of the tag and updates it).
+        // It is the NOTICE, not the release (D166): the tag, the images and the archive are the release. A credential that is missing or that GitHub refuses (401, 403, 404) SKIPS it with a line in the console and in the
+        // build description and the build stays green; a failure (GitHub down, a file that is not right) makes the build UNSTABLE, says so, and takes nothing back. The stage never throws, so it cannot hide what
+        // the Release verdict reports, except for an abort by a person, which goes on as an abort. The token reaches the script as the environment variable GITHUB_TOKEN only: it is never in a command line and the script never prints it.
+        def githubNote = null
+        if (released && platformsNow && env.BRANCH_NAME == 'main') {
+            if (archiveFailure != null || pushFailure != null) {
+                echo "GitHub release SKIPPED: the archive or the platform push of v${version} did not finish, so the release would name files that are not there; the stage Release verdict says what is missing: run this build again on the same commit and it makes the release too"
+            } else {
+                def githubCred = env.AIM_GITHUB_CREDENTIALS_ID ?: 'github-credential'
+                def haveGithub = false
+                try {
+                    withCredentials([usernamePassword(credentialsId: githubCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {
+                        haveGithub = true
+                    }
+                } catch (credentialError) {
+                    haveGithub = false
+                }
+                if (!haveGithub) {
+                    githubNote = "GitHub release SKIPPED: no GitHub credential '${githubCred}' (Username with password: a GitHub user and a token that may write releases of the repository) in Jenkins"
+                } else {
+                    try {
+                        withCredentials([usernamePassword(credentialsId: githubCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {
+                            withEnv(["VERSION=${version}"]) {
+                                def githubStatus = sh(returnStatus: true, script: 'timeout 1800 node scripts/github-release.mjs')
+                                if (githubStatus == 0) {
+                                    githubNote = "GitHub release AIM ${version} published"
+                                } else if (githubStatus == 3) {
+                                    githubNote = "GitHub release SKIPPED: GitHub refused the credential '${githubCred}' or the branch does not publish (the console says which); the tag, the images and the archive are the release"
+                                } else {
+                                    currentBuild.result = 'UNSTABLE'
+                                    githubNote = "GitHub release of v${version} FAILED (exit ${githubStatus}, the console says why): the tag, the images and the archive are there; run this build again on the same commit to make the release"
+                                }
+                            }
+                        }
+                    } catch (e) {
+                        if (e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException) {
+                            throw e
+                        }
+                        currentBuild.result = 'UNSTABLE'
+                        githubNote = "GitHub release of v${version} FAILED (${e}): the tag, the images and the archive are there; run this build again on the same commit to make the release"
+                    }
+                }
+            }
+        } else {
+            echo 'no GitHub release (only a build of main that released with the Windows app makes one)'
+        }
+        if (githubNote != null) {
+            echo githubNote
+            currentBuild.description = currentBuild.description ? "${currentBuild.description}; ${githubNote}" : githubNote
         }
     }
 
