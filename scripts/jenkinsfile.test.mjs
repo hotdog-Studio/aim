@@ -782,6 +782,8 @@ describe('the GitHub release of a main build (D165 to D168): a stage after the a
     assert.ok(!skipped.includes('currentBuild.result'), 'a skip leaves the build green');
     assert.ok(!/\berror\b ['"(]|\bunstable\(/.test(github), 'no error step');
     assert.equal(github.split('throw ').length - 1, 1, 'the one throw is the person\'s abort');
+    assert.ok(!github.includes('getClass'), 'the failure line prints ${e} like the other catches: no reflection call a sandbox might refuse');
+    assert.match(github, /githubNote = "GitHub release of v\$\{version\} FAILED \(\$\{e\}\):/);
     assert.match(github, /if \(e instanceof org\.jenkinsci\.plugins\.workflow\.steps\.FlowInterruptedException\) \{\s+throw e\s+\}\s+currentBuild\.result = 'UNSTABLE'/);
   });
 

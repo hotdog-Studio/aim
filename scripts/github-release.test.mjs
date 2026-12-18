@@ -50,6 +50,13 @@ describe('the release notes of the version the repository is at', () => {
     assert.throws(() => notesPath('1.19'), /not MAJOR\.MINOR\.PATCH/);
   });
 
+  it('do not promise a prebuilt or public Docker image', () => {
+    const { version } = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const text = readFileSync(path.join(ROOT, notesPath(version)), 'utf8');
+    assert.ok(!/docker pull|registry|ghcr|docker hub|\bdocker image\b/i.test(text), 'no pull, registry or "Docker image"');
+    assert.match(text, /no prebuilt image is published/);
+  });
+
   it('keep to plain words: no ruling, decision or task numbers and no machine names', () => {
     const { version } = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     const text = readFileSync(path.join(ROOT, notesPath(version)), 'utf8');
@@ -174,6 +181,12 @@ describe('the body', () => {
     const shown = body.split('\n').filter((line) => line.startsWith('- feat(area)')).length;
     assert.equal(shown + Number(left[1]), 6000, 'what is shown plus what is cut is every commit');
     assert.ok(body.trimEnd().endsWith('</details>'), 'the block is closed');
+  });
+
+  it('names no registry and no pull of a prebuilt image: none is published, Docker is built from a clone', () => {
+    const body = bodyOf();
+    assert.ok(!/docker pull|\bregistry\b|ghcr\.io|docker\.io|hotdogstudio/i.test(body), 'no pull, registry or image name');
+    assert.match(body, /no prebuilt image is published: build and run it from a clone/);
   });
 
   it('a short history is not cut and has no "and more" line', () => {
@@ -368,6 +381,18 @@ describe('publish: skipped, not failed (D166)', () => {
     const { code, gh } = await run({ gh: fakeGitHub({ fail: { [`POST /repos/${REPO}/releases`]: 403 } }) });
     assert.equal(code, 3);
     assert.equal(gh.state.uploads.length, 0);
+  });
+
+  it('a refusal AFTER the release was written is a failure, not a skip: a 403 on an upload, a 404 on deleting an old file', async () => {
+    const created = await run({ gh: fakeGitHub({ fail: { [`POST /repos/${REPO}/releases/77/assets`]: 403 } }) });
+    assert.equal(created.code, 1);
+    assert.match(created.lines.join('\n'), /FAILED/);
+    assert.ok(!/SKIPPED/.test(created.lines.join('\n')));
+    const existing = { id: 5, assets: [{ name: INSTALLER, id: 11 }] };
+    const updated = await run({ gh: fakeGitHub({ tagRelease: existing, fail: { [`DELETE /repos/${REPO}/releases/assets/11`]: 404 } }) });
+    assert.equal(updated.code, 1);
+    const patch = await run({ gh: fakeGitHub({ tagRelease: existing, fail: { [`PATCH /repos/${REPO}/releases/5`]: 403 } }) });
+    assert.equal(patch.code, 3, 'a refused update writes nothing, so it is still a skip');
   });
 
   it('only main publishes: another branch exits 3 before it calls GitHub', async () => {

@@ -10,7 +10,7 @@
 // Environment: VERSION (what scripts/ci-version.sh printed), GITHUB_TOKEN (a token that may write the repository's releases; read here and never printed), GITHUB_REPOSITORY
 // (owner/name, default hotdog-Studio/aim) and BRANCH_NAME (when set, only `main` publishes).
 // Exit codes: 0 published; 1 failed (the files, the notes or GitHub's answer are wrong: nothing was taken back); 2 a bad command line or VERSION; 3 SKIPPED, with the reason on stdout:
-// no token, or GitHub refused it (401, 403 or 404 on the repository), or the branch is not main. A skip is not a failure: the tag, the images and the archive are the release, this is its notice (D166).
+// no token, or GitHub refused it (401, 403 or 404 before the release was written), or the branch is not main. A refusal after the release was created or updated (a file's upload, say) is a failure (1): a release may exist without its files. A skip is not a failure: the tag, the images and the archive are the release, this is its notice (D166).
 //
 // The pure functions (`notesPath`, `fileTable`, `commitLines`, `buildBody`, `sha256Of`, `checksumsText`) are tested without any network; `publish` takes `fetch`, `git`, `readFile` and `log`
 // as parameters, so scripts/github-release.test.mjs drives it with fakes: the real GitHub API is never called by a test.
@@ -109,7 +109,7 @@ export function buildBody({ repository, version, previousTag, whatsNew, files, c
     [
       '## Install and upgrade',
       `- **Windows:** run \`${installer}\`. It installs for your account only, with no administrator prompt, and a newer installer upgrades AIM in place: it asks a running AIM to quit and waits for the file being copied. Your settings and catalogue stay. The zip is the same app as a folder: unzip it anywhere you can write and run \`AIM.exe\`.`,
-      `- **Docker (Linux):** pull the image of this version from your registry and recreate the container; see [docs/deploy.md](${blob}/docs/deploy.md) (the section "Upgrading" has what each version changes) and [docs/operations.md](${blob}/docs/operations.md) for running AIM.`,
+      `- **Docker (Linux):** no prebuilt image is published: build and run it from a clone at this tag, see [docs/deploy.md](${blob}/docs/deploy.md) (the section "Upgrading" has what each version changes) and [docs/operations.md](${blob}/docs/operations.md) for running AIM.`,
     ].join('\n\n'),
   ].join('\n\n');
   const links = [`The full history is in [CHANGELOG.md](${blob}/CHANGELOG.md).`];
@@ -245,6 +245,7 @@ export async function publish({ env, root = '.', fetch, git, readFile, log }) {
   const tag = `v${version}`;
   const api = `https://api.github.com/repos/${repository}`;
   const send = (url, options) => call({ fetch, token: env.GITHUB_TOKEN }, url, options);
+  let written = false; // the release was created or updated: a refusal after that is a failure, not a skip
   try {
     // Everything that can be wrong with what is here comes first, before anything is written to GitHub.
     const whatsNew = Buffer.from(await readFile(path.join(root, notesPath(version)))).toString('utf8');
@@ -262,12 +263,13 @@ export async function publish({ env, root = '.', fetch, git, readFile, log }) {
 
     const fields = { tag_name: tag, name: `AIM ${version}`, body, draft: false, prerelease: false };
     const release = await writeRelease({ send, api, tag, fields, log });
+    written = true;
     await attachFiles({ send, api, repository, release, files: [...files.map(({ name, content }) => ({ name, content })), { name: SUMS_FILE, content: sums }], log });
     const where = release.html_url ?? `https://github.com/${repository}/releases/tag/${tag}`;
     log(`GitHub release published: ${where}`);
     return EXIT_PUBLISHED;
   } catch (error) {
-    if (error instanceof RefusedError) {
+    if (error instanceof RefusedError && !written) {
       log(`GitHub release SKIPPED: GitHub refused the credential (${error.message}); the tag, the images and the archive are the release`);
       return EXIT_SKIPPED;
     }

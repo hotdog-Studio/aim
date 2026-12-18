@@ -1039,7 +1039,7 @@ node {
                             throw e
                         }
                         currentBuild.result = 'UNSTABLE'
-                        githubNote = "GitHub release of v${version} FAILED (${e.getClass().getSimpleName()}): the tag, the images and the archive are there; run this build again on the same commit to make the release"
+                        githubNote = "GitHub release of v${version} FAILED (${e}): the tag, the images and the archive are there; run this build again on the same commit to make the release"
                     }
                 }
             }
