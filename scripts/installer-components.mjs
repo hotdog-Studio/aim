@@ -3,10 +3,11 @@
 // time: `corepack pnpm build:desktop` writes apps/desktop/build/installer-components.nsh from this module before it runs the packager, and apps/desktop/build/installer.nsh includes that file.
 // scripts/installer-components.test.mjs keeps the list equal to the manifest's `ships` tools of the platform, in the manifest's order.
 //
-// The page has two kinds of line. REQUIRED ones are shown ticked and greyed (AIM with Electron, AIM's own Node.js, ExifTool, which is a package inside AIM's worker, and the Microsoft
-// Visual C++ Runtime 2015-2022 that the web's password module, Hugin and dnglab need). OPTIONAL ones are the manifest's shipped tools, ticked by default and removable: the archive still
-// carries every one, and the installer removes the folder of each one the person unticked once the files are written (installer.nsh), then writes the record of what it left out
-// (`left-out-at-install.txt`, beside the tools: the worker and the web read it, D151).
+// The page has three kinds of line. REQUIRED ones are shown ticked and greyed (AIM with Electron, AIM's own Node.js, ExifTool, which is a package inside AIM's worker, and the Microsoft
+// Visual C++ Runtime 2015-2022 that the web's password module, Hugin and dnglab need). OPTIONAL ones are the manifest's shipped tools, ticked by default and removable: each one is its
+// own archive (scripts/installer-tools.mjs makes them; the packager's archive of the app carries none of them), the installer unpacks the archive of each tool that is ticked, one line of
+// the status text each, and never unpacks an unticked one; it then writes the record of what it left out (`left-out-at-install.txt`, beside the tools: the worker and the web read it,
+// D151). The last line is the DESKTOP SHORTCUT, unticked on a first install (D171).
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { PUBLISHER } from '../apps/desktop/electron-builder.config.mjs';
@@ -57,6 +58,19 @@ export const OPTIONAL_NAMES = Object.freeze(Object.fromEntries(Object.entries(TO
 /** What a required line ends with: the person is told why there is no box to untick. */
 const REQUIRED_NOTE = 'Always installed.';
 
+/** The last line of the page: the desktop shortcut (its id names its section, `AIM_SEC_DESKTOP`, which installer.nsh uses). */
+export const SHORTCUT_LINE = Object.freeze({
+  id: 'desktop',
+  label: 'Desktop shortcut',
+  description: 'A shortcut to AIM on your desktop. Without it, AIM is still in the Start menu. Untick it to remove the shortcut an earlier install made.',
+});
+
+/** The ellipsis of the status lines (the installer's script is compiled as Unicode, and the packager hands makensis `-INPUTCHARSET UTF8`). */
+const ELLIPSIS = '…';
+
+/** The one status line printed for a tool that is being unpacked: `Installing <the tool's word>…`. */
+export const installingLine = (label) => `Installing ${label}${ELLIPSIS}`;
+
 const text = (value, what) => {
   if (typeof value !== 'string' || value.trim() === '') throw new Error(`the installer's list needs ${what}`);
   return value;
@@ -73,11 +87,12 @@ export const nsisString = (value) => value.replaceAll('$', '$$$$').replaceAll('"
 const builtBy = (who) => `Built by ${who.name}${who.thirdParty ? ' (a third party)' : ''}.`;
 
 /**
- * The components of the installer's page, `{ key, required, optional }`, each `{ id, label, description }` (the optional ones also `sizeKb` when `sizes` has it). `manifest` is the
- * tools manifest, `key` the platform (Windows only: the Linux app has no installer), `aimVersion` the release, `electronVersion` the packager's Electron pin, `exiftoolVersion` the
- * version of the exiftool-vendored.exe package the server folder carries, `sizes` the kilobytes of each tool's folder. Throws when a fact is missing, and for a shipped tool it has no words for.
+ * The components of the installer's page, `{ key, required, optional, shortcut }`, each `{ id, label, description }` (the optional ones also `sizeKb` when `sizes` has it, and `archive` when
+ * `archives` has it, with `last`, the last file the archive holds). `manifest` is the tools manifest, `key` the platform (Windows only: the Linux app has no installer), `aimVersion` the release, `electronVersion` the packager's Electron pin,
+ * `exiftoolVersion` the version of the exiftool-vendored.exe package the server folder carries, `sizes` the kilobytes of each tool's folder, `archives` each tool's archive, `{ file, last }`
+ * (scripts/installer-tools.mjs `makeToolArchives`). Throws when a fact is missing, and for a shipped tool it has no words for.
  */
-export function installerComponents({ manifest, key = WINDOWS_KEY, aimVersion, electronVersion = ELECTRON_VERSION, exiftoolVersion, sizes = {}, publisher = PUBLISHER }) {
+export function installerComponents({ manifest, key = WINDOWS_KEY, aimVersion, electronVersion = ELECTRON_VERSION, exiftoolVersion, sizes = {}, archives = {}, publisher = PUBLISHER }) {
   if (!key.startsWith('win32-')) throw new Error(`the installer's list is made for Windows only: '${key}' is not a Windows key`);
   text(aimVersion, 'the AIM version');
   text(exiftoolVersion, 'the ExifTool version (the exiftool-vendored.exe package of the server folder)');
@@ -120,13 +135,15 @@ export function installerComponents({ manifest, key = WINDOWS_KEY, aimVersion, e
       label: words.name,
       description: `${words.name} ${tool.version}${second}. Used for ${words.feature}; without it these stop working. ${tool.licence} licence. ${builtBy(tool.builtBy)}`,
       ...(sizes[id] === undefined ? {} : { sizeKb: sizes[id] }),
+      ...(archives[id] === undefined ? {} : { archive: archives[id].file, last: archives[id].last }),
     };
   });
-  for (const component of [...required, ...optional]) {
+  const shortcut = { ...SHORTCUT_LINE };
+  for (const component of [...required, ...optional, shortcut]) {
     if (component.label.length > MAX_LABEL_CHARS) throw new Error(`the label of '${component.id}' is ${component.label.length} characters, over the tree's ${MAX_LABEL_CHARS}`);
     if (component.description.length > MAX_DESCRIPTION_CHARS) throw new Error(`the description of '${component.id}' is ${component.description.length} characters, over the box's ${MAX_DESCRIPTION_CHARS}: shorten the wording (the page cannot scroll and would cut the licence and the builder)`);
   }
-  return { key, required, optional };
+  return { key, required, optional, shortcut };
 }
 
 /** The NSIS name of a component's section, which the installer script and its generated macros use. */
@@ -135,13 +152,67 @@ const sectionName = (id) => `AIM_SEC_${id.toUpperCase()}`;
 /** The folder of a tool inside the installed program, as NSIS writes it (the platform's key, then the tool). */
 const toolFolder = (key, id) => `$INSTDIR\\resources\\aim\\tools\\${key}\\${id}`;
 
+/** The name the archive of the tool being unpacked has inside the installer's temp folder (`$PLUGINSDIR`), and what NSIS's `Pop` must find when the unpacking pushed nothing. */
+const ARCHIVE_TEMP = 'aim-tool.7z';
+const NOTHING_PUSHED = 'aim-nothing-pushed';
+
 /**
- * The text of apps/desktop/build/installer-components.nsh for `components`: one empty section per component (the required ones read-only), the number of them, and the macros
- * installer.nsh inserts: the descriptions for the page's box, the unticking of a tool the record names, the removal of the unticked tools with the writing of the record, and the sizes.
- * Line ends are LF; the same input gives the same text.
+ * What the installer does for one optional tool that is ticked: says it on the status text, carries its archive (`File`, uncompressed again: the archive is compressed already, as the packager does for
+ * its own), unpacks it into the tool's folder with the plugin the packager unpacks the app with, deletes the archive and checks that the last file the archive lists is there (scripts/installer-tools.mjs
+ * says why that one: a finished unpacking always has it, a stopped one has not). A tool that did not unpack is removed again, said in a message (a silent run answers it by itself) and unticked, so the record names it.
  */
-export function renderComponentsInclude({ key, required, optional }) {
-  const all = [...required, ...optional];
+function installTool(key, component) {
+  const flag = sectionName(component.id);
+  const folder = toolFolder(key, component.id);
+  const archive = `$PLUGINSDIR\\${ARCHIVE_TEMP}`;
+  const failed = `AIM could not unpack ${component.label}. Setup goes on without it, and AIM will show it as left out. Run the installer again to add it.`;
+  return [
+    `  SectionGetFlags \${${flag}} $0`,
+    '  IntOp $0 $0 & 1',
+    '  ${if} $0 == 1',
+    '    SetDetailsPrint textonly',
+    `    DetailPrint "${nsisString(installingLine(component.label))}"`,
+    '    SetDetailsPrint lastused',
+    '    !ifdef COMPRESS',
+    '      SetCompress off',
+    '    !endif',
+    `    File /oname=${archive} "${nsisString(component.archive)}"`,
+    '    !ifdef COMPRESS',
+    '      SetCompress "${COMPRESS}"',
+    '    !endif',
+    `    SetOutPath "${folder}"`,
+    `    Push "${NOTHING_PUSHED}"`,
+    `    Nsis7z::Extract "${archive}"`,
+    '    Pop $1',
+    `    \${if} $1 != "${NOTHING_PUSHED}"`,
+    '      Pop $1',
+    '    ${endif}',
+    `    Delete "${archive}"`,
+    '    SetOutPath "$INSTDIR"',
+    `    \${ifNot} \${FileExists} "${folder}\\${nsisString(component.last)}"`,
+    `      RMDir /r "${folder}"`,
+    `      SectionGetFlags \${${flag}} $0`,
+    '      IntOp $0 $0 & 0xFFFFFFFE',
+    `      SectionSetFlags \${${flag}} $0`,
+    `      DetailPrint "AIM could not unpack ${component.id}: it is left out."`,
+    `      MessageBox MB_OK|MB_ICONEXCLAMATION "${nsisString(failed)}" /SD IDOK`,
+    ...(component.sizeKb === undefined ? [] : ['    ${else}', `      IntOp $R8 $R8 + ${component.sizeKb}`]),
+    '    ${endif}',
+    '  ${endif}',
+  ];
+}
+
+/**
+ * The text of apps/desktop/build/installer-components.nsh for `components`: one empty section per component (the required ones read-only, the desktop shortcut's unticked), the number of them,
+ * and the macros installer.nsh inserts: the descriptions for the page's box, the unticking of a tool the record names, the unpacking of the ticked tools, the writing of the record with the removal
+ * of an unticked tool's old folder, and the sizes. Every optional component must carry its archive (`archive`): a tool without one would be silently absent. Line ends are LF; the same input
+ * gives the same text.
+ */
+export function renderComponentsInclude({ key, required, optional, shortcut = SHORTCUT_LINE }) {
+  const all = [...required, ...optional, shortcut];
+  for (const component of optional) {
+    if (typeof component.archive !== 'string' || component.archive === '' || typeof component.last !== 'string' || component.last === '') throw new Error(`the installer's list has no archive (or no last file of it) for the tool '${component.id}': the installer would carry no program for it, or could not tell it was unpacked (scripts/installer-tools.mjs makes the archives)`);
+  }
   const lines = [
     '# Generated by scripts/installer-components.mjs from the tools manifest, the Electron pin and the ExifTool package (corepack pnpm build:desktop writes it). Do not edit: it is not committed.',
     '# apps/desktop/build/installer.nsh includes it. Sections 0 to ' + String(all.length - 1) + ' are the page\'s lines; the packager\'s own section (the files) comes after them and is hidden by installer.nsh.',
@@ -152,6 +223,8 @@ export function renderComponentsInclude({ key, required, optional }) {
   ];
   for (const component of required) lines.push(`Section "${nsisString(component.label)}" ${sectionName(component.id)}`, '  SectionIn RO', 'SectionEnd', '');
   for (const component of optional) lines.push(`Section "${nsisString(component.label)}" ${sectionName(component.id)}`, 'SectionEnd', '');
+  // the desktop shortcut starts unticked (`/o`): installer.nsh ticks it on an upgrade whose shortcut is there
+  lines.push(`Section /o "${nsisString(shortcut.label)}" ${sectionName(shortcut.id)}`, 'SectionEnd', '');
 
   lines.push('!macro aimComponentDescriptions', '  !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN');
   for (const component of all) lines.push(`    !insertmacro MUI_DESCRIPTION_TEXT \${${sectionName(component.id)}} "${nsisString(component.description)}"`);
@@ -167,15 +240,30 @@ export function renderComponentsInclude({ key, required, optional }) {
   ]);
   lines.push('!macro aimUnselectLeftOut', ...unselect, '!macroend', '');
 
-  // Inside the install section, after the files. First the record: the unticked tools are listed (one per line after the comment line, every line ended CRLF) and the file is opened,
-  // written and closed. Only when that worked is the folder of each unticked tool removed (a tool is never removed without its record), and the Apps list's EstimatedSize, which the
-  // packager measured before any folder went, loses what was removed. When the record cannot be written nothing is removed: the person is told (a silent run answers the message by itself).
+  // Inside the install section, after the files: each ticked tool is unpacked (one status line each), and the Apps list's EstimatedSize, which the packager measured over the files it installs
+  // (the tools are not among them), gains what was unpacked. $R8 counts the kilobytes unpacked.
+  const estimate = optional.some((component) => component.sizeKb !== undefined)
+    ? [
+        '  ${if} $R8 > 0',
+        '    ClearErrors',
+        '    ReadRegDWORD $0 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" EstimatedSize',
+        '    ${ifNot} ${Errors}',
+        '      IntOp $0 $0 + $R8',
+        '      WriteRegDWORD SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" EstimatedSize $0',
+        '    ${endif}',
+        '  ${endif}',
+      ]
+    : [];
+  lines.push('!macro aimInstallTools', '  StrCpy $R8 0', ...optional.flatMap((component) => installTool(key, component)), ...estimate, '!macroend', '');
+
+  // Then the record: the unticked tools (those the person left out and those that did not unpack) are listed (one per line after the comment line, every line ended CRLF) and the file is
+  // opened, written and closed. Only when that worked is the old folder of each unticked tool removed (an install over an older one may have it; a tool is never removed without its record).
+  // When the record cannot be written nothing is removed: the person is told (a silent run answers the message by itself).
   const list = optional.flatMap((component) => [
     `  SectionGetFlags \${${sectionName(component.id)}} $0`,
     '  IntOp $0 $0 & 1',
     '  ${if} $0 == 0',
     `    StrCpy $R9 "$R9${component.id}${NSIS_CRLF}"`,
-    ...(component.sizeKb === undefined ? [] : [`    IntOp $R8 $R8 + ${component.sizeKb}`]),
     '  ${endif}',
   ]);
   const remove = optional.flatMap((component) => [
@@ -188,24 +276,9 @@ export function renderComponentsInclude({ key, required, optional }) {
     '      ${endif}',
     '    ${endif}',
   ]);
-  const estimate = optional.some((component) => component.sizeKb !== undefined)
-    ? [
-        '    ${if} $R8 > 0',
-        '      ClearErrors',
-        '      ReadRegDWORD $0 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" EstimatedSize',
-        '      ${ifNot} ${Errors}',
-        '        IntOp $0 $0 - $R8',
-        '        ${if} $0 > 0',
-        '          WriteRegDWORD SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" EstimatedSize $0',
-        '        ${endif}',
-        '      ${endif}',
-        '    ${endif}',
-      ]
-    : [];
   lines.push(
     '!macro aimWriteLeftOut',
     '  StrCpy $R9 ""',
-    '  StrCpy $R8 0',
     ...list,
     `  CreateDirectory "$INSTDIR\\resources\\aim\\tools\\${key}"`,
     '  ClearErrors',
@@ -216,27 +289,20 @@ export function renderComponentsInclude({ key, required, optional }) {
     '  ${if} ${Errors}',
     String.raw`    Delete "$INSTDIR\${AIM_RECORD_PATH}"`,
     '    DetailPrint "AIM could not write the record of the tools left out: no tool was removed."',
-    '    MessageBox MB_OK|MB_ICONEXCLAMATION "AIM could not write the record of the tools you left out, so no tool was removed: every tool is kept installed. Run the installer again to leave one out." /SD IDOK',
+    '    MessageBox MB_OK|MB_ICONEXCLAMATION "AIM could not write the record of the tools you left out. AIM will show them as missing instead of left out, and a tool from an earlier install is not removed. Run the installer again to fix it." /SD IDOK',
     '  ${else}',
     ...remove,
-    ...estimate,
     '  ${endif}',
     '!macroend',
     '',
   );
 
-  // The page's "space required" follows the boxes: each tool's section carries its folder's size and the packager's section (the files, whose size it sets for everything) the rest.
+  // The page's "space required" follows the boxes: each tool's section carries its folder's size and the packager's section (the files) what the packager measured, which leaves the tools out.
   const sized = optional.filter((component) => component.sizeKb !== undefined);
   const sizes =
     sized.length === 0
       ? []
-      : [
-          '  !ifdef APP_64_UNPACKED_SIZE',
-          ...sized.map((component) => `    SectionSetSize \${${sectionName(component.id)}} ${component.sizeKb}`),
-          `    !define /math AIM_CORE_KB \${APP_64_UNPACKED_SIZE} - ${sized.reduce((sum, component) => sum + component.sizeKb, 0)}`,
-          '    SectionSetSize ${AIM_SECTION_COUNT} ${AIM_CORE_KB}',
-          '  !endif',
-        ];
+      : ['  !ifdef APP_64_UNPACKED_SIZE', ...sized.map((component) => `    SectionSetSize \${${sectionName(component.id)}} ${component.sizeKb}`), '    SectionSetSize ${AIM_SECTION_COUNT} ${APP_64_UNPACKED_SIZE}', '  !endif'];
   lines.push('!macro aimSectionSizes', ...sizes, '!macroend', '');
   return lines.join('\n');
 }
@@ -280,11 +346,11 @@ export function toolSizesKb(serverDir, key, names) {
 
 /**
  * Writes the include for the server folder `serverDir` and returns its path. The ExifTool version and the tools' sizes are read from the folder, the rest from the manifest and the
- * arguments. The build calls this before the packager; a manifest tool with no words stops it here.
+ * arguments; `archives` names the archive of each shipped tool (scripts/installer-tools.mjs). The build calls this before the packager; a manifest tool with no words, or with no archive, stops it here.
  */
-export function writeComponentsInclude({ file = COMPONENTS_FILE, manifest = loadManifest(), key = WINDOWS_KEY, serverDir, aimVersion, electronVersion = ELECTRON_VERSION }) {
+export function writeComponentsInclude({ file = COMPONENTS_FILE, manifest = loadManifest(), key = WINDOWS_KEY, serverDir, aimVersion, electronVersion = ELECTRON_VERSION, archives }) {
   const shipped = Object.entries(toolsOf(manifest, key)).filter(([, tool]) => tool.ships !== false).map(([name]) => name);
-  const components = installerComponents({ manifest, key, aimVersion, electronVersion, exiftoolVersion: exiftoolVersionOf(serverDir), sizes: toolSizesKb(serverDir, key, shipped) });
+  const components = installerComponents({ manifest, key, aimVersion, electronVersion, exiftoolVersion: exiftoolVersionOf(serverDir), sizes: toolSizesKb(serverDir, key, shipped), archives });
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, renderComponentsInclude(components));
   return file;
