@@ -180,6 +180,7 @@ function installTool(key, component) {
     '    !ifdef COMPRESS',
     '      SetCompress "${COMPRESS}"',
     '    !endif',
+    `    RMDir /r "${folder}"`,
     `    SetOutPath "${folder}"`,
     `    Push "${NOTHING_PUSHED}"`,
     `    Nsis7z::Extract "${archive}"`,

@@ -69,10 +69,12 @@ export const toolArchiveOptions = Object.freeze({ withoutDir: true, compression:
 
 /**
  * The last file (not a folder) of an archive's listing: `text` is the output of 7-Zip's `l -slt -ba`, blocks of `Name = value` lines separated by an empty line, in the archive's order. Its path
- * is written as 7-Zip lists it (with backslashes). Throws when the archive holds no file.
+ * is written as 7-Zip lists it (with backslashes). A file of zero bytes is passed over for the last one that has content (the unpacking plugin may not create an empty file), unless every file is empty.
+ * Throws when the archive holds no file.
  */
 export function lastFileOf(text) {
   let last;
+  let lastWithContent;
   for (const block of String(text).split(/\r?\n\r?\n/)) {
     const fields = new Map();
     for (const line of block.split(/\r?\n/)) {
@@ -80,10 +82,12 @@ export function lastFileOf(text) {
       if (at > 0) fields.set(line.slice(0, at), line.slice(at + 3));
     }
     const name = fields.get('Path');
-    if (name !== undefined && !(fields.get('Attributes') ?? '').includes('D')) last = name;
+    if (name === undefined || (fields.get('Attributes') ?? '').includes('D')) continue;
+    last = name;
+    if (fields.get('Size') !== '0') lastWithContent = name;
   }
   if (last === undefined) throw new Error('the archive holds no file');
-  return last;
+  return lastWithContent ?? last;
 }
 
 /**

@@ -324,6 +324,16 @@ describe('the NSIS text', () => {
       }
     });
 
+    it('removes a stale folder of the tool before it unpacks into it: the last-file check cannot be satisfied by what an old uninstaller left', () => {
+      for (const component of list.optional) {
+        const block = blockOf(component.id);
+        const folder = `$INSTDIR\\resources\\aim\\tools\\win32-x64\\${component.id}`;
+        const out = block.indexOf(`SetOutPath "${folder}"`);
+        assert.equal(block[out - 1], `RMDir /r "${folder}"`, component.id);
+        assert.ok(block.indexOf('File /oname=$PLUGINSDIR\\aim-tool.7z') < out - 1, 'after the archive is carried, so a failed carry leaves the old folder');
+      }
+    });
+
     it('leaves the stack as it found it whatever the plugin pushes: a marker is pushed before, and when the plugin left an answer above it, that is taken and the marker too', () => {
       const block = blockOf('rclone');
       const push = block.indexOf('Push "aim-nothing-pushed"');

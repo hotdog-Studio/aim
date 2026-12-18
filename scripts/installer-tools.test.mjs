@@ -103,6 +103,13 @@ describe('lastFileOf', () => {
     assert.equal(lastFileOf('Path = a = b.txt\nAttributes = A'), 'a = b.txt');
   });
 
+  it('prefers the last file that has content: a listing that ends in a zero-byte file answers the one before it, and one with only empty files answers the last of them', () => {
+    const entry = (name, size) => `Path = ${name}\nFolder = -\nSize = ${size}\nAttributes = A`;
+    assert.equal(lastFileOf([entry('a.txt', 5), entry('bin\\tool.exe', 100), entry('empty.flag', 0)].join('\n\n')), 'bin\\tool.exe');
+    assert.equal(lastFileOf([entry('a.txt', 0), entry('b.txt', 0)].join('\n\n')), 'b.txt');
+    assert.equal(lastFileOf('Path = a\nAttributes = A\n\nPath = b\nSize = 0\nAttributes = A'), 'a', 'a file with no size line counts as having content');
+  });
+
   it('refuses a listing with no file: an archive of folders only, or no text', () => {
     assert.throws(() => lastFileOf('Path = bin\nAttributes = D'), /holds no file/);
     assert.throws(() => lastFileOf(''), /holds no file/);
