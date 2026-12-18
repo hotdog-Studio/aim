@@ -766,8 +766,17 @@ describe('the GitHub release of a main build (D165 to D168): a stage after the a
 
   it('looks for the credential first and says SKIPPED, in the console and the build description, when it is missing: the build result is not touched', () => {
     assert.match(github, /try \{\s+withCredentials\(\[usernamePassword\(credentialsId: githubCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN'\)\]\) \{\s+haveGithub = true\s+\}\s+\} catch \(credentialError\) \{\s+haveGithub = false/);
-    assert.match(github, /if \(!haveGithub\) \{\s+githubNote = "GitHub release SKIPPED: no GitHub credential '\$\{githubCred\}'/);
+    assert.ok(github.includes(`if (!haveGithub) {
+                    githubNote = "GitHub release SKIPPED: \${githubCred ? "no GitHub credential '" + githubCred + "'" : "AIM_GITHUB_CREDENTIALS_ID is not set"} (set`));
     assert.match(github, /if \(githubNote != null\) \{\s+echo githubNote\s+currentBuild\.description = /);
+  });
+
+  it('sends a build notification to AIM_NTFY_URL as a quoted shell variable, never interpolated into the command (both pipelines)', () => {
+    const nightly = readFileSync(path.join(ROOT, 'Jenkinsfile.nightly'), 'utf8');
+    for (const [name, text] of [['Jenkinsfile', raw], ['Jenkinsfile.nightly', nightly]]) {
+      assert.ok(text.includes('-d "${env.BUILD_URL}console" "\\$AIM_NTFY_URL" >/dev/null || true'), `${name}: the URL is "$AIM_NTFY_URL"`);
+      assert.ok(!text.includes('${env.AIM_NTFY_URL}'), `${name}: the URL is not put into the command by Groovy`);
+    }
   });
 
   it('passes the token to the script only as the environment variable of withCredentials: a single-quoted command, never an echo or an interpolation of it', () => {

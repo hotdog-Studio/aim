@@ -95,7 +95,7 @@ def notifyNtfy() {
         withCredentials([string(credentialsId: 'ntfy-ci-token', variable: 'NTFY_TOKEN')]) {
             sh """curl -fsS -m 15 -H "Authorization: Bearer \$NTFY_TOKEN" -H "Title: ${title}" -H "Priority: ${priority}" \\
                   -H "Click: ${env.BUILD_URL}" -H "Tags: ${fixed ? 'white_check_mark' : 'x'}" \\
-                  -d "${env.BUILD_URL}console" ${env.AIM_NTFY_URL} >/dev/null || true"""
+                  -d "${env.BUILD_URL}console" "\$AIM_NTFY_URL" >/dev/null || true"""
         }
     } catch (ignored) {
         echo 'ntfy: credential ntfy-ci-token or AIM_NTFY_URL not configured — build notification skipped'
@@ -1023,7 +1023,7 @@ node {
                     haveGithub = false
                 }
                 if (!haveGithub) {
-                    githubNote = "GitHub release SKIPPED: no GitHub credential '${githubCred}' (set AIM_GITHUB_CREDENTIALS_ID to a Jenkins credential, Username with password: a GitHub user and a token that may write releases of the repository)"
+                    githubNote = "GitHub release SKIPPED: ${githubCred ? "no GitHub credential '" + githubCred + "'" : "AIM_GITHUB_CREDENTIALS_ID is not set"} (set AIM_GITHUB_CREDENTIALS_ID to a Jenkins credential, Username with password: a GitHub user and a token that may write releases of the repository)"
                 } else {
                     try {
                         withCredentials([usernamePassword(credentialsId: githubCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {

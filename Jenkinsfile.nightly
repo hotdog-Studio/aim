@@ -50,7 +50,7 @@ def notifyNtfy() {
         withCredentials([string(credentialsId: 'ntfy-ci-token', variable: 'NTFY_TOKEN')]) {
             sh """curl -fsS -m 15 -H "Authorization: Bearer \$NTFY_TOKEN" -H "Title: ${title}" -H "Priority: ${priority}" \\
                   -H "Click: ${env.BUILD_URL}" -H "Tags: ${fixed ? 'white_check_mark' : 'x'}" \\
-                  -d "${env.BUILD_URL}console" ${env.AIM_NTFY_URL} >/dev/null || true"""
+                  -d "${env.BUILD_URL}console" "\$AIM_NTFY_URL" >/dev/null || true"""
         }
     } catch (ignored) {
         echo 'ntfy: credential ntfy-ci-token or AIM_NTFY_URL not configured — build notification skipped'
