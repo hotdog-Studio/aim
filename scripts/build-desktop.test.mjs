@@ -40,6 +40,8 @@ import { loadManifest } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const VERSION = '1.19.3';
+/** The five optional tools the installer carries as archives of their own (D170), in the manifest's order. */
+const TOOLS = ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin'];
 
 let dir;
 beforeEach(() => {
@@ -154,6 +156,15 @@ describe('the layout check of an unpacked app', () => {
   it('finds nothing wrong with an app that has everything', () => {
     const appDir = path.join(dir, 'win-unpacked');
     makeApp(appDir);
+    assert.deepEqual(checkLayout(appDir, { version: VERSION }), []);
+  });
+
+  it('needs the marker of each optional tool it is given (they are put back after the packager), and asks for none by default', () => {
+    const appDir = path.join(dir, 'win-unpacked');
+    makeApp(appDir);
+    put(path.join(appDir, 'resources', 'aim', 'tools', 'win32-x64', 'ffmpeg', '.aim-tool.json'), '{}');
+    assert.deepEqual(checkLayout(appDir, { version: VERSION, toolIds: ['ffmpeg'] }), []);
+    assert.deepEqual(checkLayout(appDir, { version: VERSION, toolIds: ['ffmpeg', 'rclone'] }), ['resources/aim/tools/win32-x64/rclone/.aim-tool.json is missing: the tool was not put back after the packager']);
     assert.deepEqual(checkLayout(appDir, { version: VERSION }), []);
   });
 
@@ -326,6 +337,9 @@ describe('the build', () => {
         if (makeFails) return 1;
         const appDir = path.join(root, 'dist', 'desktop', 'win-unpacked');
         makeApp(appDir);
+        // The packager's copy of the server folder leaves the optional tools out (the filter of apps/desktop/electron-builder.config.mjs): only ExifTool stays.
+        rmSync(path.join(appDir, 'resources', 'aim', 'tools'), { recursive: true, force: true });
+        put(path.join(appDir, 'resources', 'aim', 'tools', 'win32-x64', 'exiftool', 'exiftool.exe'));
         breakIt?.(appDir);
         if (outputs) {
           put(path.join(root, 'dist', 'desktop', `AIM-${VERSION}-win-x64-setup.exe`), 'installer');
@@ -337,6 +351,8 @@ describe('the build', () => {
     const lines = [];
     const steps = [];
     const written = [];
+    const archived = [];
+    const restored = [];
     const input = {
       root,
       app: path.join(root, 'apps', 'desktop'),
@@ -353,20 +369,32 @@ describe('the build', () => {
         steps.push(`server:${path.basename(out)}`);
         if (tools) put(path.join(out, 'tools', 'win32-x64', 'ffmpeg', 'bin', 'ffmpeg.exe'));
       },
+      // The five optional tools' archives are made after the server folder and before the list that names them; the stand-in answers one archive for each tool it is asked for.
+      makeArchives: async (request) => {
+        steps.push('archives');
+        archived.push({ ...request, say: undefined, packagerCallsBefore: calls.length });
+        return Object.fromEntries(request.ids.map((id) => [id, { file: path.join(request.outDir, `${id}.7z`), last: 'last.txt' }]));
+      },
       // The installer's list of what it installs (scripts/installer-components.mjs) is written between the server folder and the packager; the stand-in notes where in the order it was.
       makeComponents: async (request) => {
         steps.push('components');
         written.push({ ...request, packagerCallsBefore: calls.length });
       },
+      // The tools are put back after the packager: the stand-in puts each one, with its marker, into the unpacked app, as the real one copies it, and notes what it was asked.
+      putToolsBack: async (request) => {
+        steps.push('restore');
+        restored.push({ ...request, packagerCallsBefore: calls.length });
+        for (const id of request.ids) put(path.join(request.unpackedDir, 'resources', 'aim', 'tools', request.key, id, '.aim-tool.json'), '{}');
+      },
       log: (line) => lines.push(line),
     };
-    return { input, calls, lines, steps, root, written };
+    return { input, calls, lines, steps, root, written, archived, restored };
   }
 
   it('makes the icons, the shell, the server folder with Node, then runs the packager from the desktop app\'s folder, and checks the layout', async () => {
     const { input, calls, steps, root, lines } = world();
     const made = await buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } });
-    assert.deepEqual(steps, ['icons', 'server:desktop-aim', 'components']);
+    assert.deepEqual(steps, ['icons', 'server:desktop-aim', 'archives', 'components', 'restore']);
     assert.deepEqual(calls.map((c) => c.argv.slice(0, 5)), [
       ['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'],
       [process.execPath, path.join(root, 'cli.js'), '--config', CONFIG_FILE, '--win'],
@@ -508,7 +536,7 @@ describe('the build', () => {
   it('writes the installer\'s list of what it installs from the server folder and the release, after the shell and the server folder and before the packager reads installer.nsh', async () => {
     const { input, written, root } = world();
     await buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } });
-    assert.deepEqual(written, [{ serverDir: path.join(root, 'dist', 'desktop-aim'), version: VERSION, packagerCallsBefore: 1 }]);
+    assert.deepEqual(written, [{ serverDir: path.join(root, 'dist', 'desktop-aim'), version: VERSION, archives: Object.fromEntries(TOOLS.map((id) => [id, { file: path.join(root, 'dist', 'desktop-tools', `${id}.7z`), last: 'last.txt' }])), packagerCallsBefore: 1 }]);
   });
 
   it('stops before the packager when the list cannot be made (a shipped tool with no words, a server folder with no ExifTool)', async () => {
@@ -523,7 +551,62 @@ describe('the build', () => {
   it('writes it for the real build through scripts/installer-components.mjs', () => {
     const source = readFileSync(path.join(ROOT, 'scripts', 'build-desktop.mjs'), 'utf8');
     assert.ok(source.includes("import { writeComponentsInclude } from './installer-components.mjs';"));
-    assert.ok(source.includes('makeComponents = ({ serverDir, version }) => writeComponentsInclude({ serverDir, aimVersion: version }),'));
+    assert.ok(source.includes('makeComponents = ({ serverDir, version, archives }) => writeComponentsInclude({ serverDir, aimVersion: version, archives }),'));
+  });
+
+  describe('the optional tools the installer carries as archives of their own (D170)', () => {
+    const full = { dirOnly: false, target: 'win', arch: 'x64' };
+
+    it('makes one archive for each of the five, from the server folder and into dist/desktop-tools, after the server folder and before the packager', async () => {
+      const { input, archived, root } = world();
+      await buildDesktop({ ...input, options: full });
+      assert.deepEqual(archived, [{ serverDir: path.join(root, 'dist', 'desktop-aim'), key: 'win32-x64', ids: TOOLS, outDir: path.join(root, 'dist', 'desktop-tools'), say: undefined, packagerCallsBefore: 1 }]);
+    });
+
+    it('puts them back into the unpacked app and the zip after the packager, and before the layout is read', async () => {
+      const { input, restored, root } = world();
+      await buildDesktop({ ...input, options: full });
+      assert.deepEqual(restored, [{
+        serverDir: path.join(root, 'dist', 'desktop-aim'),
+        unpackedDir: path.join(root, 'dist', 'desktop', 'win-unpacked'),
+        zipFile: path.join(root, 'dist', 'desktop', `AIM-${VERSION}-win-x64.zip`),
+        key: 'win32-x64',
+        ids: TOOLS,
+        packagerCallsBefore: 2,
+      }]);
+    });
+
+    it('with --dir makes no archive and no list (there is no installer), and still puts the tools back into the unpacked app, with no zip', async () => {
+      const { input, steps, restored } = world({ outputs: false });
+      await buildDesktop({ ...input, options: { ...full, dirOnly: true } });
+      assert.deepEqual(steps, ['icons', 'server:desktop-aim', 'restore']);
+      assert.equal(restored.length, 1);
+      assert.equal(restored[0].zipFile, undefined);
+    });
+
+    it('stops before the packager when an archive cannot be made', async () => {
+      const { input, calls } = world();
+      const makeArchives = async () => {
+        throw new Error('7-Zip (a) failed');
+      };
+      await assert.rejects(buildDesktop({ ...input, makeArchives, options: full }), /7-Zip \(a\) failed/);
+      assert.deepEqual(calls.map((c) => c.argv[0]), ['corepack'], 'only the shell was built');
+    });
+
+    it('fails the build when a tool was not put back (its marker is missing in the unpacked app), naming it', async () => {
+      const { input } = world();
+      const putToolsBack = async ({ unpackedDir, key, ids }) => {
+        for (const id of ids.filter((tool) => tool !== 'restic')) put(path.join(unpackedDir, 'resources', 'aim', 'tools', key, id, '.aim-tool.json'), '{}');
+      };
+      await assert.rejects(buildDesktop({ ...input, putToolsBack, options: full }), /the build is wrong \(1 problem\(s\)\):\n {2}resources\/aim\/tools\/win32-x64\/restic\/\.aim-tool\.json is missing: the tool was not put back after the packager/);
+    });
+
+    it('does the archives and the putting back through scripts/installer-tools.mjs in the real build', () => {
+      const source = readFileSync(path.join(ROOT, 'scripts', 'build-desktop.mjs'), 'utf8');
+      assert.ok(source.includes("import { ARCHIVES_FOLDER, makeToolArchives, restoreTools, shippedToolIds } from './installer-tools.mjs';"));
+      assert.ok(source.includes('makeArchives = ({ serverDir, key, ids, outDir, say }) => makeToolArchives({ serverDir, key, ids, outDir, say }),'));
+      assert.ok(source.includes('putToolsBack = ({ serverDir, unpackedDir, zipFile, key, ids }) => restoreTools({ serverDir, unpackedDir, zipFile, key, ids }),'));
+    });
   });
 
   it('fails the build when the packager exits non-zero', async () => {

@@ -6,12 +6,14 @@ import { Buffer } from 'node:buffer';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import process from 'node:process';
 import { describe, it } from 'node:test';
 import { URL } from 'node:url';
 import { BRIDGE_KEYS } from './app-checks.mjs';
-import { CLEAN_MINUTES, COMPONENTS_HEADING, INSTALL_CHECK_MINUTES, RUN_BOX, SIGN_IN_BOX, makeContext, recordBytes, recordProblems } from './install-check.mjs';
-import { OPTIONAL_NAMES, RECORD_COMMENT, installerComponents, renderComponentsInclude } from './installer-components.mjs';
-import { loadManifest } from './tools-manifest.mjs';
+import { PRODUCT_NAME } from '../apps/desktop/electron-builder.config.mjs';
+import { CLEAN_MINUTES, COMPONENTS_HEADING, DESKTOP_LINK_NAME, DRIVES, INSTALL_CHECK_MINUTES, RUN_BOX, SIGN_IN_BOX, makeContext, pageWordsOf, recordBytes, recordProblems, zipMarkerOf } from './install-check.mjs';
+import { OPTIONAL_NAMES, RECORD_COMMENT, SHORTCUT_LINE, installerComponents, renderComponentsInclude } from './installer-components.mjs';
+import { MARKER, loadManifest } from './tools-manifest.mjs';
 
 const worker = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
 const { LEFT_OUT_FILE, LEFT_OUT_ITEMS, LEFT_OUT_PROGRAMS, leftOutPrograms, parseLeftOut } = worker;
@@ -19,7 +21,16 @@ const { LEFT_OUT_FILE, LEFT_OUT_ITEMS, LEFT_OUT_PROGRAMS, leftOutPrograms, parse
 const sorted = (list) => [...list].toSorted((a, b) => a.localeCompare(b));
 const read = (...parts) => readFileSync(new URL(`../${parts.join('/')}`, import.meta.url), 'utf8');
 
-const components = installerComponents({ manifest: loadManifest(), aimVersion: '1.19.18', exiftoolVersion: '13.59.3' });
+/** A server folder that holds the one fact the page's words need (ExifTool's package), for `pageWordsOf`. */
+const SERVER_WITH_EXIFTOOL = mkdtempSync(path.join(tmpdir(), 'aim-agreement-server-'));
+mkdirSync(path.join(SERVER_WITH_EXIFTOOL, 'worker', 'node_modules', 'exiftool-vendored.exe'), { recursive: true });
+writeFileSync(path.join(SERVER_WITH_EXIFTOOL, 'worker', 'node_modules', 'exiftool-vendored.exe', 'package.json'), JSON.stringify({ name: 'exiftool-vendored.exe', version: '13.59.3' }));
+process.on('exit', () => rmSync(SERVER_WITH_EXIFTOOL, { recursive: true, force: true }));
+
+const bare = installerComponents({ manifest: loadManifest(), aimVersion: '1.19.18', exiftoolVersion: '13.59.3' });
+/** The archives the build makes of the optional tools (the generator refuses a tool with none). */
+const archives = Object.fromEntries(bare.optional.map(({ id }) => [id, { file: String.raw`C:\w\dist\desktop-tools\${id}.7z`, last: 'last.txt' }]));
+const components = installerComponents({ manifest: loadManifest(), aimVersion: '1.19.18', exiftoolVersion: '13.59.3', archives });
 const include = renderComponentsInclude(components);
 const installer = read('apps', 'desktop', 'build', 'installer.nsh');
 const drive = read('scripts', 'install-check.ahk');
@@ -126,10 +137,21 @@ describe('the install check and the installer\'s words', () => {
     assert.ok(drive.includes(`ControlGetText(h) = "${COMPONENTS_HEADING}"`), 'and the components page by its heading');
   });
 
-  it('expect the lines the generator makes: four required ones, then the optional ones, nine in all, which is the tree the script reads', () => {
+  it('expect the lines the generator makes: four required ones, then the optional ones, then the Desktop shortcut line, ten in all, which is the tree the script reads', () => {
     assert.deepEqual(components.required.map((line) => line.label), ['AIM', 'Node.js', 'ExifTool', 'Visual C++ Runtime']);
-    assert.equal(components.required.length + components.optional.length, 9);
-    assert.match(drive, /nine lines in the tree/);
+    assert.equal(components.required.length + components.optional.length + 1, 10);
+    assert.match(drive, /ten lines in the tree/);
+    const page = pageWordsOf({ version: '1.19.18', serverDir: SERVER_WITH_EXIFTOOL });
+    assert.deepEqual(page.shortcut, { id: SHORTCUT_LINE.id, label: SHORTCUT_LINE.label }, 'the check expects the last line the generator makes');
+  });
+
+  it('make and look for the desktop shortcut by the same words: the line the drive ticks, its section, the shortcut\'s file name (the product\'s) and the marker each tool has in the zip', () => {
+    assert.equal(DRIVES.new.changes.find((change) => change.id === SHORTCUT_LINE.id)?.line, SHORTCUT_LINE.label);
+    assert.ok(include.includes(`Section /o "${SHORTCUT_LINE.label}" AIM_SEC_DESKTOP`), 'an unticked section');
+    assert.ok(installer.includes('SectionGetFlags ${AIM_SEC_DESKTOP}'), 'installer.nsh reads the same section');
+    assert.equal(DESKTOP_LINK_NAME, `${PRODUCT_NAME}.lnk`, 'the packager names the shortcut after the product (SHORTCUT_NAME)');
+    assert.ok(installer.includes('"$DESKTOP\\${SHORTCUT_NAME}.lnk"'), 'and the installer looks for the same file');
+    for (const id of Object.keys(LEFT_OUT_ITEMS)) assert.equal(zipMarkerOf(id), `resources/aim/tools/win32-x64/${id}/${MARKER}`);
   });
 
   it('refuse /allusers where the installer does: the argument the check passes is the one installer.nsh refuses, and it quits with a non-zero level', () => {

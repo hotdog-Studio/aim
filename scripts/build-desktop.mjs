@@ -27,8 +27,9 @@ import { loadSharp, renderIcons } from './app-icons.mjs';
 import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName } from '../apps/desktop/packager-pins.mjs';
 import { buildApp, findFetchedNode, findFetchedTools, findLinks, realRun, versionOf } from './build-app.mjs';
 import { writeComponentsInclude } from './installer-components.mjs';
+import { ARCHIVES_FOLDER, makeToolArchives, restoreTools, shippedToolIds } from './installer-tools.mjs';
 import { modulesWord, nativeModuleProblems } from './native-modules.mjs';
-import { loadManifest, platformKey } from './tools-manifest.mjs';
+import { MARKER, loadManifest, platformKey } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const APP = path.join(ROOT, 'apps', 'desktop');
@@ -203,10 +204,10 @@ function versionProblems(appDir, version) {
 
 /**
  * The problems of an unpacked app, as sentences (an empty list when it is right): every file of the required list is a plain file; the shell's archive holds its bundles and
- * pages; the server folder's VERSION is `version`; its tools folder holds a tool; no folder `resources/app` stands beside the archive (the packager's fuse loads only the archive); and no
+ * pages; the server folder's VERSION is `version`; its tools folder holds a tool, and each of `toolIds` (the optional tools, put back after the packager) holds its marker; no folder `resources/app` stands beside the archive (the packager's fuse loads only the archive); and no
  * symbolic link or junction is anywhere in the folder (a link would not survive the installer or a zip).
  */
-export function checkLayout(appDir, { version, arch = BUILT.arch, key = platformKey(PLATFORM, arch) } = {}) {
+export function checkLayout(appDir, { version, arch = BUILT.arch, key = platformKey(PLATFORM, arch), toolIds = [] } = {}) {
   if (statOf(appDir) === undefined) return [`${appDir} does not exist: the packager made no unpacked app`];
   const problems = [];
   for (const file of REQUIRED_FILES) {
@@ -217,6 +218,10 @@ export function checkLayout(appDir, { version, arch = BUILT.arch, key = platform
   if (statOf(path.join(appDir, 'resources', 'app')) !== undefined) problems.push('resources/app exists beside the archive: the app is the archive only');
   if (statOf(path.join(appDir, 'resources', 'app.asar')) !== undefined) problems.push(...archiveProblems(path.join(appDir, 'resources', 'app.asar'), 'resources/app.asar'));
   problems.push(...toolsProblems(path.join(appDir, 'resources', 'aim'), key, 'resources/aim'));
+  // The optional tools are left out of the packager's copy and put back after it (D170): each must be there whole again (its marker is written last by the fetch).
+  for (const id of toolIds) {
+    if (statOf(path.join(appDir, 'resources', 'aim', 'tools', key, id, MARKER)) === undefined) problems.push(`resources/aim/tools/${key}/${id}/${MARKER} is missing: the tool was not put back after the packager`);
+  }
   if (version !== undefined) problems.push(...versionProblems(appDir, version));
   for (const link of findLinks(appDir)) problems.push(`${path.relative(appDir, link)} is a symbolic link or junction: the app holds copies only`);
   return problems;
@@ -433,10 +438,10 @@ export const modulesCheck = ({ root, arch, env = process.env }) => (appDir) =>
  * the zip take them from (a module that does not load on a PC with nothing but Windows is a build that is not made), and, for a full build, the outputs. `checkModules` is the reader
  * (`modulesCheck` unless given).
  */
-async function unpackedProblems({ unpacked, version, outDir, options, root, checkModules = modulesCheck({ root, arch: options.arch }) }) {
+async function unpackedProblems({ unpacked, version, outDir, options, root, toolIds, checkModules = modulesCheck({ root, arch: options.arch }) }) {
   const { arch } = options;
   const modules = await checkModules(path.join(unpacked, 'resources', 'aim'));
-  const problems = [...checkLayout(unpacked, { version, arch }), ...modules.problems, ...(options.dirOnly ? [] : checkOutputs(outDir, version, { arch }))];
+  const problems = [...checkLayout(unpacked, { version, arch, toolIds }), ...modules.problems, ...(options.dirOnly ? [] : checkOutputs(outDir, version, { arch }))];
   return { problems, modules: modules.modules };
 }
 
@@ -444,6 +449,9 @@ async function unpackedProblems({ unpacked, version, outDir, options, root, chec
  * The whole build. `run(argv, { cwd, env })` resolves with an exit code, `makeIcons()` writes the icons, `makeServer({ out })` makes the server folder (with Node, from this tree).
  * The packager is the one command that downloads programs, it runs only here, and without `options.fetch` only when `checkDownloads({ full })` finds nothing missing.
  * `checkInputs()` answers what the server folder lacks. Returns `{ version, unpacked, installer, zip }` (the installer and the zip undefined with `--dir`).
+ * The five optional tools are the installer's own archives (D170): `makeArchives({ serverDir, key, ids, outDir, say })` makes them (a full build only: a `--dir` build has no installer) and
+ * answers `{ <id>: { file, last } }` for the list the installer is generated from; the packager leaves the tools out of its copy of the server folder (apps/desktop/electron-builder.config.mjs),
+ * and `putToolsBack({ serverDir, unpackedDir, zipFile, key, ids })` puts them into the unpacked app and the zip (no zip with `--dir`) before the layout is checked.
  */
 export async function buildDesktop({
   options,
@@ -457,8 +465,10 @@ export async function buildDesktop({
   serverDir = path.join(root, 'dist', 'desktop-aim'),
   checkDownloads = async ({ full }) => missingDownloads({ ...(await packagerCaches({ app, arch: options.arch })), full }),
   checkInputs = () => inputProblems({ root, options }),
-  // The installer's list of what it installs (components page, D151): written from the manifest, the Electron pin, the server folder's ExifTool and the tools' sizes before the packager reads installer.nsh.
-  makeComponents = ({ serverDir, version }) => writeComponentsInclude({ serverDir, aimVersion: version }),
+  makeArchives = ({ serverDir, key, ids, outDir, say }) => makeToolArchives({ serverDir, key, ids, outDir, say }),
+  // The installer's list of what it installs (components page, D151): written from the manifest, the Electron pin, the server folder's ExifTool, the tools' sizes and their archives before the packager reads installer.nsh.
+  makeComponents = ({ serverDir, version, archives }) => writeComponentsInclude({ serverDir, aimVersion: version, archives }),
+  putToolsBack = ({ serverDir, unpackedDir, zipFile, key, ids }) => restoreTools({ serverDir, unpackedDir, zipFile, key, ids }),
   checkModules,
   log = (line) => process.stdout.write(`${line}\n`),
 } = {}) {
@@ -487,12 +497,22 @@ export async function buildDesktop({
   // The tools are checked here, before the packager and its slow compression, not only in the layout after them.
   const missing = toolsProblems(serverDir, platformKey(PLATFORM, arch), serverDir);
   if (missing.length > 0) throw new Error(`the server folder is wrong, so the packager is not run: ${missing.join('; ')}`);
-  log('build-desktop: the list of what the installer installs -> apps/desktop/build/installer-components.nsh');
-  await makeComponents({ serverDir, version });
+  const key = platformKey(PLATFORM, arch);
+  const toolIds = shippedToolIds(loadManifest(), key);
+  if (!options.dirOnly) {
+    // One archive for each optional tool, which the installer unpacks when its box is ticked; the packager's copy of the server folder has none of them.
+    log(`build-desktop: the archives of the optional tools -> ${path.join(root, 'dist', ARCHIVES_FOLDER)}`);
+    const archives = await makeArchives({ serverDir, key, ids: toolIds, outDir: path.join(root, 'dist', ARCHIVES_FOLDER), say: log });
+    log('build-desktop: the list of what the installer installs -> apps/desktop/build/installer-components.nsh');
+    await makeComponents({ serverDir, version, archives });
+  }
   clearOutput(outDir, root);
   await step(`electron-builder (${options.fetch ? 'may download programs: --fetch' : 'downloads no program unless a cache file is removed before it reads it: its caches were checked'})`, packagerArgs({ cli, dirOnly: options.dirOnly, arch }), app, packagerEnv(options));
   const unpacked = path.join(outDir, names.unpacked);
-  const { problems, modules } = await unpackedProblems({ unpacked, version, outDir, options, root, checkModules });
+  // The tools the packager left out are put back into the unpacked app and the zip, which stay whole; the layout check and the native modules' check read them there.
+  log(`build-desktop: the optional tools back into ${options.dirOnly ? 'the unpacked app' : 'the unpacked app and the zip'}`);
+  await putToolsBack({ serverDir, unpackedDir: unpacked, zipFile: options.dirOnly ? undefined : path.join(outDir, names.zip), key, ids: toolIds });
+  const { problems, modules } = await unpackedProblems({ unpacked, version, outDir, options, root, toolIds, checkModules });
   if (problems.length > 0) throw new Error(`the build is wrong (${problems.length} problem(s)):\n  ${problems.join('\n  ')}`);
   log(`build-desktop: the native modules of resources/aim meet their imports (${modulesWord(modules)} read)`);
   log(layoutLine());

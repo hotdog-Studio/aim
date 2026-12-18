@@ -1,14 +1,14 @@
-; scripts/install-check.ahk - the Windows lane's install check, the part that needs a desktop (AutoHotkey v2.0.19 on the build agent the-windows-agent; scripts/install-check.mjs starts it).
+; scripts/install-check.ahk - the Windows lane's install check, the part that needs a desktop (AutoHotkey v2.0.19 on the Windows build agent; scripts/install-check.mjs starts it).
 ; It runs AIM's installer, finds its window by the installer's process, tells each page by the controls it holds, reads what they show, changes the two things a person would change, presses the
 ; buttons and writes what it read to a result file, one line a fact (kind, then tab-separated fields; scripts/install-check.mjs reads and judges them, scripts/install-check.test.mjs pins
 ; the kinds). It judges nothing itself.
 ;
-;   mode=drive (the default)  installer=<setup exe> exe=<its file name> result=<file> pageWait=<s> installWait=<s> [untick=<line>|tick=<line>] run=on|off signin=on|off
+;   mode=drive (the default)  installer=<setup exe> exe=<its file name> result=<file> pageWait=<s> installWait=<s> [untick=<line>] [tick=<line>] run=on|off signin=on|off
 ;   mode=close                exe=<its file name> result=<file>      closes every window of that program (the check's clean-up)
 ;   mode=dump                 exe=<names, comma separated> result=<file>   writes every window of those programs with every control's text and state (for a failure that is not the drive's own)
 ;
 ; The installer's pages (apps/desktop/build/installer.nsh). The window's title is the same on every page ("AIM Setup "; build 49 showed it), so a page is told by its controls, never by its title:
-;   components  a SysTreeView32 and the static text "Choose what AIM installs" (nine lines in the tree, a description box)
+;   components  a SysTreeView32 and the static text "Choose what AIM installs" (ten lines in the tree, a description box)
 ;   progress    an msctls_progress32 (NSIS's bar), waited through
 ;   finish      the two boxes, the buttons "Run AIM" and "Start when I sign in" (MUI's heading "Completing AIM Setup" is read and judged by the driver, never relied on here)
 ; The next button is the dialog item 1, Cancel 2, Back 3. The window is the installer's own top-level dialog (by the pid Run gave, else by the program's name).
@@ -159,7 +159,7 @@ CanInstall(win) {
     }
 }
 
-; the components page: its texts and buttons, the tree's raw facts and lines, each line's description, the one line unticked or ticked, the tree again
+; the components page: its texts and buttons, the tree's raw facts and lines, each line's description, the line to untick unticked and the line to tick ticked (either, both or none; the unticking first), the tree again
 ComponentsPage(win) {
     Out("note`tthe components page is recognised by its SysTreeView32 and the heading text 'Choose what AIM installs'")
     Statics("components", win)
@@ -189,17 +189,14 @@ ComponentsPage(win) {
             } catch Error as err6 {
                 Fail("the description box", err6)
             }
-            name := Opts.Get("untick", "")
-            wantTicked := false
-            if (name = "") {
-                name := Opts.Get("tick", "")
-                wantTicked := true
-            }
-            if (name != "") {
-                try {
-                    SetTreeBox(tree, items[IndexOf(items, name)], wantTicked)
-                } catch Error as err7 {
-                    Fail("the box of the line '" name "'", err7)
+            for change in [["untick", false], ["tick", true]] {
+                name := Opts.Get(change[1], "")
+                if (name != "") {
+                    try {
+                        SetTreeBox(tree, items[IndexOf(items, name)], change[2])
+                    } catch Error as err7 {
+                        Fail("the box of the line '" name "'", err7)
+                    }
                 }
             }
         }

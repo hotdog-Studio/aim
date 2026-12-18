@@ -8,6 +8,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { shippedToolIds } from './installer-tools.mjs';
+import { loadManifest } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const APP = path.join(ROOT, 'apps', 'desktop');
@@ -15,6 +17,7 @@ const read = (...parts) => readFileSync(path.join(ROOT, ...parts), 'utf8');
 const json = (...parts) => JSON.parse(read(...parts));
 
 const config = await import(pathToFileURL(path.join(APP, 'electron-builder.config.mjs')).href);
+const manifest = loadManifest();
 const sample = config.createConfig({ version: '1.19.3', serverDir: path.join(ROOT, 'dist', 'x-aim'), outputDir: path.join(ROOT, 'dist', 'x-out') });
 
 
@@ -72,7 +75,7 @@ describe('the identity', () => {
 
   it('puts the shell in the archive and the server folder beside it, as resources/aim', () => {
     assert.equal(config.SERVER_FOLDER, 'aim');
-    assert.deepEqual(sample.extraResources[0], { from: path.join(ROOT, 'dist', 'x-aim'), to: 'aim' });
+    assert.deepEqual(sample.extraResources[0], { from: path.join(ROOT, 'dist', 'x-aim'), to: 'aim', filter: config.serverFilter(shippedToolIds(manifest, 'win32-x64')) });
     assert.equal(sample.asar, true);
     assert.deepEqual(sample.files, ['dist/**/*', 'static/**/*']);
     assert.equal(json('apps', 'desktop', 'package.json').main, 'dist/main.cjs');
@@ -86,6 +89,36 @@ describe('the identity', () => {
       ['icons/icon.ico', 'icons/icon-unread.ico'],
     );
     assert.equal(sample.linux, undefined, 'no Linux block: the desktop app is built for Windows only');
+  });
+});
+
+describe('the tools the installer carries apart (D170)', () => {
+  const ids = ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin'];
+
+  it('leaves the folder of each of the five optional tools out of the packager\'s copy of the server folder, and nothing else', () => {
+    assert.deepEqual(shippedToolIds(manifest, 'win32-x64'), ids);
+    assert.deepEqual(sample.extraResources[0].filter, ['**/*', ...ids.map((id) => `!tools/win32-x64/${id}{,/**/*}`)]);
+    assert.equal(sample.extraResources[0].filter.length, 6);
+    assert.deepEqual(config.createConfig({ version: '1.19.3', toolIds: [] }).extraResources[0].filter, ['**/*'], 'with no tool to leave out, everything is copied');
+  });
+
+  it('is read by the packager as such: the files of a tool\'s folder (the marker, a file in a folder, the folder itself) are not copied, a file of any other folder is, and so is a folder that only starts with the tool\'s name', () => {
+    const { FileMatcher } = fromBuilder(path.join(libDir, 'out', 'fileMatcher.js'));
+    const from = path.join(ROOT, 'dist', 'x-aim');
+    const keep = new FileMatcher(from, 'aim', (text) => text, sample.extraResources[0].filter).createFilter();
+    const stat = (directory) => ({ isDirectory: () => directory, isFile: () => !directory, isSymbolicLink: () => false });
+    const copied = (relative, directory = false) => keep(path.join(from, ...relative.split('/')), stat(directory));
+    for (const id of ids) {
+      assert.equal(copied(`tools/win32-x64/${id}`, true), false, id);
+      assert.equal(copied(`tools/win32-x64/${id}/.aim-tool.json`), false, `${id}'s marker`);
+      assert.equal(copied(`tools/win32-x64/${id}/share/a/b.txt`), false, `${id}'s file in a folder`);
+      assert.equal(copied(`tools/win32-x64/${id}x/a.txt`), true, `a folder named like ${id} and more`);
+    }
+    for (const kept of ['AIM-helper.exe', 'node/node.exe', 'tools', 'tools/win32-x64', 'tools/win32-x64/exiftool/exiftool.exe', 'tools/linux-x64/ffmpeg/ffmpeg']) assert.equal(copied(kept, kept === 'tools' || kept === 'tools/win32-x64'), true, kept);
+  });
+
+  it('stays without the packager\'s own desktop shortcut: the installer makes it itself when the box is ticked (installer.nsh)', () => {
+    assert.equal(sample.nsis.createDesktopShortcut, false);
   });
 });
 
@@ -330,6 +363,15 @@ describe('the packager\'s own check of the configuration', () => {
   });
 });
 
+/** What the installer's status text says, in the order it says it (D170): the generated include's "Installing <tool>…" lines come between "Installing AIM…" and "Creating shortcuts…" (scripts/installer-components.test.mjs). */
+const STATUS_LINES = [
+  'AIM is being closed. If it is finishing a file, setup waits for it and goes on by itself.',
+  'AIM is closed.',
+  'Removing the old version\u2026',
+  'Installing AIM\u2026',
+  'Creating shortcuts\u2026',
+];
+
 describe('the installer script', () => {
   const script = read('apps', 'desktop', 'build', 'installer.nsh');
   const code = script
@@ -361,7 +403,8 @@ describe('the installer script', () => {
 
   it('says "AIM is closed." when AIM has gone, so the line does not still say it is being closed while the files are replaced (F11)', () => {
     assert.match(code, /IDRETRY aimAskToQuit\s+SetErrorLevel 1\s+Quit\s+\$\{endIf\}\s+SetDetailsPrint textonly\s+DetailPrint "AIM is closed\."\s+SetDetailsPrint lastused\s+Pop \$R0/);
-    assert.equal(code.match(/DetailPrint /g)?.length, 2, 'the two lines, nothing else');
+    assert.deepEqual(code.match(/DetailPrint "[^"]*"/g), STATUS_LINES.map((line) => `DetailPrint "${line}"`), 'the status lines, in the order they are said, nothing else but the packager\'s two notes (in backticks)');
+    assert.equal(code.match(/DetailPrint `/g)?.length, 2, 'the packager\'s two notes of a failed uninstall, repeated in customUnInstallCheck');
   });
 
   it('says "setup", not "installer": the line shows in the uninstaller too, and the comment says where the packager runs the check there', () => {
@@ -371,10 +414,10 @@ describe('the installer script', () => {
   });
 
   it('puts the details mode back right after each line, so the failure box and the rest of the installer run in the packager\'s mode (F11)', () => {
-    assert.equal(code.match(/SetDetailsPrint textonly/g)?.length, 2);
-    assert.equal(code.match(/SetDetailsPrint textonly\s+DetailPrint "[^"]*"\s+SetDetailsPrint lastused/g)?.length, 2, 'each line between textonly and lastused, nothing else between them');
-    assert.equal(code.match(/SetDetailsPrint lastused/g)?.length, 3, 'the two lines and the wait, each a pair');
-    assert.equal(code.match(/SetDetailsPrint /g)?.length, 6, 'no other mode: a second set before lastused would make lastused give back the one before it');
+    assert.equal(code.match(/SetDetailsPrint textonly/g)?.length, STATUS_LINES.length);
+    assert.equal(code.match(/SetDetailsPrint textonly\s+DetailPrint "[^"]*"\s+SetDetailsPrint lastused/g)?.length, STATUS_LINES.length, 'each line between textonly and lastused, nothing else between them');
+    assert.equal(code.match(/SetDetailsPrint lastused/g)?.length, STATUS_LINES.length + 1, 'the lines and the wait, each a pair');
+    assert.equal(code.match(/SetDetailsPrint /g)?.length, 2 * STATUS_LINES.length + 2, 'no other mode: a second set before lastused would make lastused give back the one before it');
   });
 
   it('waits with the details mode set to none, in the uninstaller as in the installer, so ExecWait\'s own "Execute:" line is printed nowhere (F11, and the review\'s Minor 1: the uninstaller sets no mode)', () => {
@@ -449,20 +492,22 @@ describe('the installer script', () => {
       assert.notEqual(macro, '');
     });
 
-    it('deletes this user\'s entry, and its approval under StartupApproved, by that name, and nothing else', () => {
+    it('deletes this user\'s entry, and its approval under StartupApproved, by that name, and the desktop shortcut, and nothing else', () => {
       const deletes = macro.split('\n').filter((line) => /DeleteReg|RMDir|Delete\b/.test(line)).map((line) => line.trim());
       assert.deepEqual(deletes, [
         String.raw`DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${'$'}{AIM_START_ENTRY}"`,
         String.raw`DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${'$'}{AIM_START_ENTRY}"`,
+        'Delete "$oldDesktopLink"',
       ]);
     });
 
-    it('does it only on a real uninstall: both deletions are inside the guard of an install over an existing version', () => {
-      const lines = macro.split('\n').map((line) => line.trim()).filter((line) => line !== '');
-      assert.equal(lines.length, 4);
+    it('does it only on a real uninstall: the deletions (the start entry, its approval and the desktop shortcut) are inside the guard of an install over an existing version, which keeps the shortcut', () => {
+      const lines = macro.split('\n').map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('#'));
+      assert.equal(lines.length, 6);
       assert.equal(lines[0], '${ifNot} ${isUpdated}');
       assert.ok(lines[1].startsWith('DeleteRegValue HKCU ') && lines[2].startsWith('DeleteRegValue HKCU '));
-      assert.equal(lines[3], '${endIf}');
+      assert.deepEqual(lines.slice(3, 5), ['WinShell::UninstShortcut "$oldDesktopLink"', 'Delete "$oldDesktopLink"']);
+      assert.equal(lines[5], '${endIf}');
     });
 
     it('is inserted by the packager inside the uninstall section, and the packager runs the old version\'s uninstaller with --updated for an install over it', () => {
@@ -615,17 +660,114 @@ describe('the short wizard of the installer (D150 to D152)', () => {
     });
   });
 
+  describe('what the status text says, and where (D170)', () => {
+    const flat = (lines) => lines.join('\n');
+
+    it('says "Removing the old version…" only when an older AIM is installed (its uninstall entry holds an UninstallString, the one the packager reads to run the old uninstaller), in the installer only, after "AIM is closed."', () => {
+      const lines = linesOf('macro', 'customCheckAppRunning');
+      const at = lines.indexOf('!ifndef BUILD_UNINSTALLER');
+      assert.ok(at > lines.indexOf('DetailPrint "AIM is closed."'), 'after the closing lines');
+      assert.deepEqual(lines.slice(at, at + 10), [
+        '!ifndef BUILD_UNINSTALLER',
+        'Push $R0',
+        'ReadRegStr $R0 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString',
+        '${if} $R0 != ""',
+        'SetDetailsPrint textonly',
+        'DetailPrint "Removing the old version\u2026"',
+        'SetDetailsPrint lastused',
+        '${endIf}',
+        'Pop $R0',
+        '!endif',
+      ]);
+      assert.match(template('include', 'installUtil.nsh'), /!insertmacro readReg \$uninstallString "\$rootKey" "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString/, 'the packager reads the same value to find the old uninstaller');
+      const section = template('installSection.nsh');
+      assert.ok(section.indexOf('!insertmacro CHECK_APP_RUNNING') < section.indexOf('!insertmacro uninstallOldVersion SHELL_CONTEXT'), 'the line is said before the old version is removed');
+    });
+
+    it('says "Installing AIM…" when the old uninstaller has returned (or none ran), from the macro the packager inserts into its result handling, and repeats that handling as the packager has it', () => {
+      const util = template('include', 'installUtil.nsh');
+      const handling = util.slice(util.indexOf('Function handleUninstallResult'), util.indexOf('!macro handleUninstallResult'));
+      assert.match(handling, /!ifmacrodef customUnInstallCheck\s+!insertmacro customUnInstallCheck\s+Return\s+!endif/, 'a defined macro replaces the rest of the packager\'s handling');
+      const section = template('installSection.nsh');
+      assert.ok(section.indexOf('!insertmacro handleUninstallResult SHELL_CONTEXT') < section.indexOf('!insertmacro installApplicationFiles'), 'before the app is unpacked');
+      // What the packager does with the result (the lines it ends with), word for word, is what the macro does: a note when the uninstaller could not start, a message, the error level 2 and a quit on an exit code.
+      const rest = handling.slice(handling.indexOf('IfErrors 0 +3'));
+      const packagers = rest.split('\n').map((line) => line.trim()).filter((line) => /^(?:DetailPrint `|MessageBox |SetErrorLevel 2$|Quit$)/.test(line));
+      assert.equal(packagers.length, 5, rest);
+      const mine = linesOf('macro', 'customUnInstallCheck');
+      assert.deepEqual(mine.filter((l) => /^(?:DetailPrint `|MessageBox |SetErrorLevel|Quit)/.test(l)), packagers);
+      assert.deepEqual(mine.slice(0, 2), ['${if} ${Errors}', packagers[0]], 'an uninstaller that could not start is noted and the install goes on');
+      assert.ok(mine.includes('${elseIf} $R0 != 0'), 'a non-zero exit code of the uninstaller stops the install');
+      assert.deepEqual(mine.slice(-4), ['${endIf}', 'SetDetailsPrint textonly', 'DetailPrint "Installing AIM\u2026"', 'SetDetailsPrint lastused']);
+      assert.match(script, /^ {2}!macro customUnInstallCheck$/m);
+      assert.ok(script.indexOf('!macro customUnInstallCheck') > script.indexOf('!ifndef BUILD_UNINSTALLER\n  !include'), 'only the installer has it (the uninstaller has no handleUninstallResult)');
+    });
+
+    it('says "Creating shortcuts…" from the function that makes the desktop shortcut, which runs after the tools and the record', () => {
+      const lines = linesOf('function', 'aimApplyDesktopShortcut');
+      assert.deepEqual(lines.slice(0, 5), ['Push $0', 'SetDetailsPrint textonly', 'DetailPrint "Creating shortcuts\u2026"', 'SetDetailsPrint lastused', 'SectionGetFlags ${AIM_SEC_DESKTOP} $0']);
+      assert.equal(flat(linesOf('macro', 'customInstall')), 'Call aimApplyChoices\nCall aimApplyDesktopShortcut');
+    });
+
+    it('leaves the "Installing <tool>…" lines to the generated include, whose lines come between "Installing AIM…" and "Creating shortcuts…": the tools are unpacked in aimApplyChoices, after the packager\'s files and before the shortcut', () => {
+      assert.ok(linesOf('function', 'aimApplyChoices').includes('!insertmacro aimInstallTools'));
+      assert.doesNotMatch(code, /Installing (?:ffmpeg|rclone|restic|dnglab|Hugin)/, 'the tools\' words are the generated include\'s, from the manifest\'s words, not typed here');
+    });
+  });
+
+  describe('the Desktop shortcut line (D171)', () => {
+    it('is not the packager\'s: createDesktopShortcut stays false, so the packager defines DO_NOT_CREATE_DESKTOP_SHORTCUT, creates none and its uninstaller removes none', () => {
+      assert.equal(sample.nsis.createDesktopShortcut, false);
+      assert.match(readFileSync(path.join(libDir, 'out', 'targets', 'nsis', 'NsisTarget.js'), 'utf8'), /defines\.DO_NOT_CREATE_DESKTOP_SHORTCUT = null/);
+      assert.match(template('uninstaller.nsh'), /!ifndef DO_NOT_CREATE_DESKTOP_SHORTCUT\s+WinShell::UninstShortcut "\$oldDesktopLink"\s+Delete "\$oldDesktopLink"/);
+    });
+
+    it('opens ticked on an install over an existing AIM whose shortcut is on the desktop, and unticked on a first install (the generated line is not ticked)', () => {
+      const lines = linesOf('function', 'aimInitChoices');
+      assert.equal(lines[4], 'StrCpy $aimStartWasOn "0"');
+      assert.equal(lines[5], 'StrCpy $aimDesktopWasOn "0"');
+      const at = lines.indexOf('${if} ${FileExists} "$DESKTOP\\${SHORTCUT_NAME}.lnk"');
+      assert.ok(at > lines.indexOf('${if} ${FileExists} "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"'), 'only where an installed program is');
+      assert.deepEqual(lines.slice(at + 1, at + 5), ['StrCpy $aimDesktopWasOn "1"', 'SectionGetFlags ${AIM_SEC_DESKTOP} $1', 'IntOp $1 $1 | 1', 'SectionSetFlags ${AIM_SEC_DESKTOP} $1']);
+      assert.equal(lines.filter((l) => l.startsWith('SectionSetFlags ${AIM_SEC_DESKTOP}')).length, 1);
+      assert.equal(sample.nsis.createDesktopShortcut, false);
+    });
+
+    it('makes the shortcut as the packager\'s own addDesktopLink does when the line is ticked (and the install was not told --no-desktop-shortcut), and removes AIM\'s shortcut when it is unticked on an upgrade that had one', () => {
+      const lines = linesOf('function', 'aimApplyDesktopShortcut');
+      const packager = template('include', 'installer.nsh');
+      for (const word of ['CreateShortCut "$newDesktopLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"', 'WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"', "System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'"]) {
+        assert.ok(packager.includes(word), `the packager still says: ${word}`);
+        assert.ok(lines.includes(word), `so does the function: ${word}`);
+      }
+      const make = lines.indexOf('${if} $0 == 1');
+      assert.deepEqual(lines.slice(make, make + 2), ['${if} $0 == 1', '${ifNot} ${isNoDesktopShortcut}']);
+      const remove = lines.indexOf('${elseIf} $aimDesktopWasOn == "1"');
+      assert.ok(remove > make, 'removed only when it was there at the start');
+      assert.deepEqual(lines.slice(remove + 1, remove + 3), ['WinShell::UninstShortcut "$newDesktopLink"', 'Delete "$newDesktopLink"']);
+    });
+
+    it('is removed by a real uninstall and kept by an update, as the start entry is (the packager runs the old version\'s uninstaller with --updated for an install over it)', () => {
+      const lines = linesOf('macro', 'customUnInstall');
+      assert.equal(lines[0], '${ifNot} ${isUpdated}');
+      assert.ok(lines.indexOf('Delete "$oldDesktopLink"') > 0 && lines.indexOf('Delete "$oldDesktopLink"') < lines.lastIndexOf('${endIf}'));
+      const common = template('common.nsh');
+      assert.ok(common.includes('StrCpy $oldDesktopLink "$DESKTOP\\$oldShortcutName.lnk"'));
+      assert.ok(common.includes('StrCpy $newDesktopLink "$DESKTOP\\${SHORTCUT_NAME}.lnk"'), 'the name the install makes the shortcut under is the one the uninstaller looks for');
+    });
+  });
+
   describe('what it does to the tools', () => {
     it('removes the folder of each unticked tool and writes the record after the files, in the install section, and nothing else', () => {
-      assert.deepEqual(linesOf('macro', 'customInstall'), ['Call aimApplyChoices']);
-      // the generated macro works in $0, $R8 and $R9: all three are kept and given back
-      assert.deepEqual(linesOf('function', 'aimApplyChoices'), ['Push $0', 'Push $R8', 'Push $R9', '!insertmacro aimWriteLeftOut', 'Pop $R9', 'Pop $R8', 'Pop $0']);
+      assert.deepEqual(linesOf('macro', 'customInstall'), ['Call aimApplyChoices', 'Call aimApplyDesktopShortcut']);
+      // the generated macros work in $0, $1, $R8 and $R9: all four are kept and given back; the tools are unpacked before the record is written, so one that failed is in it
+      assert.deepEqual(linesOf('function', 'aimApplyChoices'), ['Push $0', 'Push $1', 'Push $R8', 'Push $R9', '!insertmacro aimInstallTools', '!insertmacro aimWriteLeftOut', 'Pop $R9', 'Pop $R8', 'Pop $1', 'Pop $0']);
       assert.doesNotMatch(linesOf('function', 'aimApplyChoices').join('\n'), /WriteReg|DeleteReg/, 'a silent install changes no start entry: that is the Finish page\'s');
     });
 
-    it('touches nothing outside the install folder and AIM\'s own start entry: every RMDir, Delete and registry write is under $INSTDIR or the entry', () => {
+    it('touches nothing outside the install folder, AIM\'s own start entry and AIM\'s own desktop shortcut: every RMDir, Delete and registry write is under $INSTDIR, the entry or the shortcut\'s name', () => {
       const writes = code.split('\n').map((l) => l.trim()).filter((l) => /^(?:RMDir|Delete\b|DeleteRegValue|DeleteRegKey|WriteReg\w+)/.test(l));
-      for (const line of writes) assert.match(line, /\$INSTDIR|\$\{AIM_START_ENTRY\}/, line);
+      for (const line of writes) assert.match(line, /\$INSTDIR|\$\{AIM_START_ENTRY\}|\$(?:old|new)DesktopLink/, line);
     });
   });
 

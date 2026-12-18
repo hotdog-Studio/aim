@@ -25,6 +25,11 @@
 # last change, so a second change before it would leave the first one on. The macro runs in the uninstaller too (the packager's uninstaller.nsh): a silent uninstall runs it in `un.onInit`, before any page exists, so the line has
 # no place there; the assisted, interactive uninstaller runs it inside its Uninstall section "to show progress", where the line is shown as it is in the installer, which is why it says "setup" and not "installer". The stopping window brought to the front is what the person sees in both. The failure box is AIM's too. A silent run (/S) answers Cancel: it stops with
 # exit code 1 and leaves the old version as it was. This script is not compiled or run until the build on Jenkins makes the installer.
+#
+# The status text says what the installer is doing (D170): in order, "AIM is being closed. ...", "AIM is closed." (the macro above), "Removing the old version…" (the end of that macro, only when an
+# older AIM is installed: its uninstall entry holds an UninstallString), "Installing AIM…" (customUnInstallCheck below: it runs when the old uninstaller has returned, or at once when there was none,
+# and the packager then unpacks the app), "Installing <tool>…" for each ticked optional tool (the generated aimInstallTools, run from customInstall after the app's files) and "Creating shortcuts…"
+# (aimApplyDesktopShortcut). Every line is printed the way the first two are (`textonly`, then `lastused`), and each is its own pair.
 
 !macro customCheckAppRunning
   ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
@@ -54,6 +59,18 @@
 
     Pop $R0
   ${endIf}
+
+  # The old version is removed next (the packager's uninstallOldVersion runs right after this step): say so when there is one, in the installer only (the uninstaller runs this macro too).
+  !ifndef BUILD_UNINSTALLER
+    Push $R0
+    ReadRegStr $R0 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString
+    ${if} $R0 != ""
+      SetDetailsPrint textonly
+      DetailPrint "Removing the old version…"
+      SetDetailsPrint lastused
+    ${endIf}
+    Pop $R0
+  !endif
 !macroend
 
 # The start entry of "Start when I sign in" goes with the program (design 6.6, Task 226).
@@ -62,7 +79,7 @@
 # HKCU\...\Explorer\StartupApproved\Run (the one Task Manager's "Startup apps" shows). Removing the program removes that entry, so nothing is left
 # starting a program that is not there. The name is the constant ENTRY_NAME of src/autostart.ts (a test compares the two).
 #
-# Only a real uninstall removes it. An install over an existing version runs the old version's uninstaller first, with the packager's --updated
+# Only a real uninstall removes it (and the desktop shortcut: see the macro). An install over an existing version runs the old version's uninstaller first, with the packager's --updated
 # argument, and the person's choice (on, off, or switched off in Task Manager) must survive that: ${isUpdated} is true then, and the guard below skips
 # the removal, as the packager's own templates do for what must outlast an update.
 !ifndef AIM_START_ENTRY
@@ -73,6 +90,10 @@
   ${ifNot} ${isUpdated}
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${AIM_START_ENTRY}"
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${AIM_START_ENTRY}"
+    # The desktop shortcut the installer's "Desktop shortcut" line makes goes with the program too: the packager's uninstaller removes it only when it made it itself (it is not told to: createDesktopShortcut
+    # is false in electron-builder.config.mjs). `$oldDesktopLink` is set by the packager's setLinkVars just before this macro.
+    WinShell::UninstShortcut "$oldDesktopLink"
+    Delete "$oldDesktopLink"
   ${endIf}
 !macroend
 
@@ -103,6 +124,26 @@
   # "1" when AIM's start entry is there and switched on (not switched off in Task Manager) at the start of an install over an existing AIM, else "0": the Finish
   # page offers "Start when I sign in" ticked then, and unticking it removes the entry.
   Var aimStartWasOn
+
+  # "1" when AIM's desktop shortcut is there at the start of an install over an existing AIM, else "0": the "Desktop shortcut" line opens ticked then, and unticking it removes the shortcut.
+  Var aimDesktopWasOn
+
+  # The old uninstaller has returned (or there was none): the packager's own result handling (what handleUninstallResult does without this macro: an uninstaller that could not be started is
+  # noted and the install goes on, a non-zero exit code of it stops the install) is repeated here word for word, because defining this macro replaces it, and then the app is unpacked:
+  # say so. scripts/desktop-config.test.mjs compares the repeated part with the packager's own text.
+  !macro customUnInstallCheck
+    ${if} ${Errors}
+      DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+    ${elseIf} $R0 != 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+      DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
+      SetErrorLevel 2
+      Quit
+    ${endIf}
+    SetDetailsPrint textonly
+    DetailPrint "Installing AIM…"
+    SetDetailsPrint lastused
+  !macroend
 
   # The page's lines are the sections of the generated include, numbered 0 up; the packager's own section (the files) is declared after them, so its index is
   # ${AIM_SECTION_COUNT}. It is not a line of the page: its text is emptied (an empty section is not listed) and its size is what the lines leave. That is done only when the
@@ -136,9 +177,11 @@
     Pop $R0
   !macroend
 
-  # After the files are written (the old version has gone by then): the folder of each unticked tool is removed and the record is written, silent runs too.
+  # After the files are written (the old version has gone by then): the ticked tools are unpacked, the folder of each unticked tool is removed and the record is written, then the desktop shortcut is
+  # made or removed as its line says; silent runs too.
   !macro customInstall
     Call aimApplyChoices
+    Call aimApplyDesktopShortcut
   !macroend
 
   # Between the install-mode page (skipped) and the progress page: the components page, on every install, an update too.
@@ -178,6 +221,7 @@
       Push $2
       Push $3
       StrCpy $aimStartWasOn "0"
+      StrCpy $aimDesktopWasOn "0"
       ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
         ClearErrors
         FileOpen $0 "$INSTDIR\${AIM_RECORD_PATH}" r
@@ -201,6 +245,14 @@
             !insertmacro aimUnselectLeftOut
           ${loop}
           FileClose $0
+        ${endif}
+
+        # AIM's desktop shortcut is there: the page opens with the Desktop shortcut line ticked (a first install has none: unticked), so an install over it keeps the shortcut.
+        ${if} ${FileExists} "$DESKTOP\${SHORTCUT_NAME}.lnk"
+          StrCpy $aimDesktopWasOn "1"
+          SectionGetFlags ${AIM_SEC_DESKTOP} $1
+          IntOp $1 $1 | 1
+          SectionSetFlags ${AIM_SEC_DESKTOP} $1
         ${endif}
 
         ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${AIM_START_ENTRY}"
@@ -230,14 +282,43 @@
       Pop $0
     FunctionEnd
 
-    # Inside the install section, after the files: removes the folder of each tool whose box was unticked and writes the record (generated: aimWriteLeftOut).
+    # Inside the install section, after the files: unpacks the tool of each box that is ticked (generated: aimInstallTools, which says "Installing <tool>…" for each), removes the folder of each tool whose
+    # box was unticked and writes the record (generated: aimWriteLeftOut). A tool whose unpacking failed is unticked by aimInstallTools, so the record names it.
     Function aimApplyChoices
       Push $0
+      Push $1
       Push $R8
       Push $R9
+      !insertmacro aimInstallTools
       !insertmacro aimWriteLeftOut
       Pop $R9
       Pop $R8
+      Pop $1
+      Pop $0
+    FunctionEnd
+
+    # The "Desktop shortcut" line (unticked on a first install). Ticked: the shortcut is made as the packager's own would be (its addDesktopLink: the link, the application's id, a refresh of the desktop).
+    # Unticked, and AIM's shortcut was there at the start: it is removed. A real uninstall removes it (customUnInstall); an update keeps it. $newDesktopLink and $appExe are the packager's
+    # (setLinkVars, the install section). "Creating shortcuts…" is said whenever this runs: the Start menu entry, which the packager made a moment ago, is among them.
+    Function aimApplyDesktopShortcut
+      Push $0
+      SetDetailsPrint textonly
+      DetailPrint "Creating shortcuts…"
+      SetDetailsPrint lastused
+      SectionGetFlags ${AIM_SEC_DESKTOP} $0
+      IntOp $0 $0 & 1
+      ${if} $0 == 1
+        ${ifNot} ${isNoDesktopShortcut}
+          CreateShortCut "$newDesktopLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
+          ClearErrors
+          WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
+          System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
+        ${endIf}
+      ${elseIf} $aimDesktopWasOn == "1"
+        WinShell::UninstShortcut "$newDesktopLink"
+        Delete "$newDesktopLink"
+        System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
+      ${endIf}
       Pop $0
     FunctionEnd
 
