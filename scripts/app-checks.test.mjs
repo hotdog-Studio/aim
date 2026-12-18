@@ -11,7 +11,7 @@ import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/deskt
 import { AlreadyRunning } from '../apps/worker/src/config-dir.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, stopLaunchHow, stopLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, contextMenuNotice, contextMenuProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, stopLaunchHow, stopLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, contextMenuProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
   movedPortOf, previousRunDecision, WORKER_REFUSAL, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -136,24 +136,23 @@ describe('reportProblems', () => {
     assert.deepEqual(contextMenuProblems(report), ['the right-click menu: expected a result, observed none']);
   });
 
-  // That an injected right click raises a menu on the Windows agent is a guess nobody has seen. For this release "no menu observed" is a clearly marked line and not a red; a menu with anything but the window's own items stays red.
-  // It becomes a demand (the `popups.length >= 1` check back in `contextMenuProblems`) once a platform build has shown a menu.
-  it('says "no menu observed" as a marked line and not as a problem, and says nothing when a menu was seen', () => {
+  // Since 1.19.26 (ruling R1564; Jenkins builds 61 and 62 showed the menu on the Windows agent) a right click that raises no menu is one red finding.
+  it('is red, once, for a right click that raised no menu, and clean for a menu with only the window\'s own items', () => {
     const report = goodReport();
     report.contextMenu.popups = [];
+    const problems = contextMenuProblems(report);
+    assert.equal(problems.length, 1, problems.join('\n'));
+    assert.match(problems[0], /menus the right click raised: expected at least one menu, observed 0/);
+    report.contextMenu.popups = [['Back', 'Forward', 'Reload']];
     assert.deepEqual(contextMenuProblems(report), []);
-    assert.match(contextMenuNotice(report), /^NOT OBSERVED, not a failure: .*right click.*no menu.*by hand/);
-    assert.equal(contextMenuNotice(goodReport()), undefined);
-    const none = goodReport();
-    delete none.contextMenu;
-    assert.equal(contextMenuNotice(none), undefined, 'no result at all is the smoke\'s own fault and stays a problem');
+    delete report.contextMenu.popups;
+    assert.equal(contextMenuProblems(report).length, 1, 'a report without the popups list is no menu');
   });
 
   it('keeps a menu with an item that is not the window\'s own red, whatever else was seen', () => {
     const report = goodReport();
     report.contextMenu.popups = [['Back'], ['Inspect']];
     assert.equal(contextMenuProblems(report).length, 1);
-    assert.equal(contextMenuNotice(report), undefined);
   });
 
   it('keeps the attempts to leave the origin out of the file\'s own judgement', () => {
