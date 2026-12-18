@@ -378,7 +378,19 @@ describe('the installer script', () => {
   });
 
   it('waits with the details mode set to none, in the uninstaller as in the installer, so ExecWait\'s own "Execute:" line is printed nowhere (F11, and the review\'s Minor 1: the uninstaller sets no mode)', () => {
-    assert.match(code, /SetDetailsPrint lastused\s+SetDetailsPrint none\s+\$\{if\} \$\{Silent\}\s+ExecWait [^\n]+\s+\$\{else\}\s+ExecWait [^\n]+\s+\$\{endif\}\s+SetDetailsPrint lastused\s+\$\{if\} \$\{Errors\}/);
+    const flat = code.split('\n').map((line) => line.trim()).filter((line) => line !== '').join('\n');
+    const wait = [
+      'SetDetailsPrint lastused',
+      'SetDetailsPrint none',
+      '${if} ${Silent}',
+      'ExecWait \'"$INSTDIR\\${APP_EXECUTABLE_FILENAME}" --quit --bounded\' $R0',
+      '${else}',
+      'ExecWait \'"$INSTDIR\\${APP_EXECUTABLE_FILENAME}" --quit\' $R0',
+      '${endif}',
+      'SetDetailsPrint lastused',
+      '${if} ${Errors}',
+    ].join('\n');
+    assert.ok(flat.includes(wait), flat);
     assert.equal(code.match(/SetDetailsPrint none/g)?.length, 1);
   });
 
