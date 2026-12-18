@@ -93,7 +93,7 @@ hand-written "what's new" of the GitHub release (`docs/release-notes/README.md`)
 
 ## Deploying a version
 
-The box with the card reader pins a version in its compose file —
+This is how the maintainer's own box (the one with the card reader) deploys from its private registry; there is no public image. It pins a version in its compose file —
 `image: registry.example.com/hotdogstudio/aim:1.0.4` — and `docker compose pull && up -d`.
 Rolling back is the same with the previous number. `:latest` is the newest green `main` build, for
 trying things, not for pinning. A sprint branch's releases (`:1.13.0`, `:1.13.1`, …) are there to pin and try

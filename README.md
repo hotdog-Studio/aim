@@ -22,9 +22,9 @@ look, and a Notifications page keeps a history of finished imports, problems and
 ## Getting started
 
 1. **Pick how to run it.** On a Linux home server use Docker ([Quick start](#quick-start)); on Windows use the desktop app ([Install the app](#install-the-app-windows)).
-2. **Try it without hardware first.** `node scripts/demo.mjs up` starts AIM with a stand-in card reader, a fake camera, drop folders and fake destination servers, from a checkout with Docker and Node 24 ([the demo](docs/demo.md)).
-3. **First run.** Open the web UI, create the first user, add a destination and a source ([First run](#first-run)), then plug in a card: AIM copies, checks and exports it without a click.
-4. **Go further.** [docs/operations.md](docs/operations.md) is the user's manual, [docs/deploy.md](docs/deploy.md) covers install and upgrade, and [docs/plugins.md](docs/plugins.md) shows how to add a source, a destination or a transform. Developers start with [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/testing.md](docs/testing.md).
+2. **Try it without hardware first.** From a checkout with Docker and Node 24, `corepack pnpm install` once, then `node scripts/demo.mjs up` starts AIM with a stand-in card reader, a fake camera, drop folders and fake destination servers ([the demo](docs/demo.md)).
+3. **First run.** Open the web UI (the desktop app's window is already signed in; the Docker compose file ships with the login off, and [First run](#first-run) says how to turn it on), add a destination, then plug in a card: AIM copies, checks and exports it without a click.
+4. **Go further.** [docs/operations.md](docs/operations.md) is the user's manual, [docs/deploy.md](docs/deploy.md) covers install and upgrade, and [docs/plugins.md](docs/plugins.md) shows how to add a source, a destination or a transform. These guides are also on the [wiki](https://github.com/hotdog-Studio/aim/wiki), generated from `docs/`. Developers start with [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/testing.md](docs/testing.md).
 
 ## Install the app (Windows)
 
@@ -41,8 +41,8 @@ On Windows 10 or 11 (x64) AIM is also an app: a window that is already signed in
 
 ## Quick start
 
-**Try it without hardware.** `node scripts/demo.mjs up` starts AIM with a stand-in card reader, a fake camera, drop folders and fake
-destination servers, from a checkout with Docker and Node 24; see [the demo](docs/demo.md).
+**Try it without hardware.** From a checkout with Docker and Node 24, run `corepack pnpm install` once; then `node scripts/demo.mjs up` starts AIM with a stand-in card reader, a fake camera, drop folders and fake
+destination servers; see [the demo](docs/demo.md).
 
 You need a Linux host with Docker Engine and Docker Compose v2, and a card reader or a camera on its
 USB ports. AIM mounts cards itself, so the container runs privileged and uses the host's `/dev`.
@@ -154,12 +154,12 @@ AIM also runs natively on Windows 10 or 11 (x64), directly on Node, with no Dock
 
 - **What this release delivers.** AIM starts, imports from a card reader (a USB card reader or stick that Windows mounts, read in place, with Unmount ejecting it), from a USB camera or phone, from a network camera, from a drop folder and a browser upload, starts the rclone remote source and says whether
   rclone is installed, takes a folder on a drive letter or a network share as a destination root, says in Settings which of the programs it can
-  use are missing, and stops cleanly. The code paths for those are built, and tested on Windows with stand-ins. The programs that transforms and destinations start were run on the development PC, a Windows 11 machine, by the real-tool tests, against the builds the fetch command below downloads (ffmpeg 9.0.2, rclone 1.75.2, restic 0.19.1, dnglab 0.8.0, Hugin 2025.0.1, ASC MHL 1.2); no other build is promised, and a real network share has not been tried. The Docker image on Docker Desktop stays a second way to run it, for the same network sources.
+  use are missing, and stops cleanly. The code paths for those are built, and tested on Windows with stand-ins. The programs that transforms and destinations start are run by the real-tool tests against the pinned builds the fetch command below downloads (the versions are in the tools manifest, `scripts/tools-manifest.json`); no other build is promised, and a real network share has not been tried. The Docker image on Docker Desktop stays a second way to run it, for the same network sources.
 - **The card reader has been tried on one card.** It is tested with a fake Windows helper, and by hand on one exFAT micro SD card in a USB reader on Windows 11 with the desktop app (20 of 20 files), where Unmount refused while a file was held and then ejected the card. Other readers and cards, and Windows 10, are not tried. If a row says Windows would not let AIM eject a card, eject it in Windows.
 - **The cameras are tried on one camera.** A camera or phone in PTP/MTP (file transfer) mode over USB is read through Windows Portable Devices by `aim-helper.exe`, and a network camera by address over PTP/IP; neither needs a program installed and both only read. They are tested with a fake helper and a camera stand-in written from the protocol, and **tried by hand on Windows 11: a Sony ZV-E10 over USB (an import that finished), and an Android phone's upload through the browser; not tried: a phone over USB (MTP) and a network camera**
   USB is the supported way for every maker, and Sony and the current Nikon Z are recorded as not supported over the network. See [Cameras in PTP/MTP mode](#cameras-in-ptpmtp-mode).
-- **The programs.** Transforms and some destinations start programs of other projects (ffmpeg, rclone, restic and the rest). On Windows one command fetches them, pinned and hash-checked, into the clone: `corepack pnpm tools:fetch` (it changes no `PATH` and never asks for administrator rights; whether Windows lets Hugin's installer unpack without them is known only for the development PC); what it downloads, what it does and does not do, and where each program ends up are in [docs/deploy.md](docs/deploy.md#tools-on-windows). Without them AIM still starts, and Settings, Tools says which
-  program each feature is missing. The Immich CLI ships inside AIM, and HEIC photos are decoded by AIM itself, on every system (no libheif program is needed). The Windows desktop app carries its tools and its own Node, so a fresh machine needs nothing else ([Install the app](#install-the-app-windows); `v1.19.6` gives Hugin and dnglab the Microsoft runtime files they need, shown by build 16's fetch on the Jenkins agent and not on any other PC); there is no Linux desktop app yet.
+- **The programs.** Transforms and some destinations start programs of other projects (ffmpeg, rclone, restic and the rest). On Windows one command fetches them, pinned and hash-checked, into the clone: `corepack pnpm tools:fetch` (it changes no `PATH` and never asks for administrator rights; ); what it downloads, what it does and does not do, and where each program ends up are in [docs/deploy.md](docs/deploy.md#tools-on-windows). Without them AIM still starts, and Settings, Tools says which
+  program each feature is missing. The Immich CLI ships inside AIM, and HEIC photos are decoded by AIM itself, on every system (no libheif program is needed). The Windows desktop app carries its tools and its own Node, so a fresh machine needs nothing else ([Install the app](#install-the-app-windows)); Hugin and dnglab need Microsoft's Visual C++ runtime files, which the fetch puts beside them, so no Visual C++ install is needed; there is no Linux desktop app yet.
 - **Not offered.** A Windows service, macOS, Windows on Arm. An installer exists only as the desktop app's ([Install the app](#install-the-app-windows)), published on GitHub Releases. There is no Windows container image: the desktop app, or a native run from a clone, is the way to run AIM on Windows; the Linux image on Docker Desktop is a second option for network sources. Video transforms encode in software
   on Windows.
 
@@ -172,7 +172,7 @@ AIM also runs natively on Windows 10 or 11 (x64), directly on Node, with no Dock
    account, SYSTEM and Administrators can open (it holds the worker token and the database), and the import folder `C:\AIM\import`.
 4. Open `http://127.0.0.1:8000`. A native run answers on this PC only; [docs/deploy.md](docs/deploy.md#reaching-aim-from-other-computers)
    says how to open it to your network.
-5. To stop AIM, press Ctrl+C in its console (a running import finishes the file it is copying first, however long that takes; before `v1.19.25` it had up to 30 seconds), or
+5. To stop AIM, press Ctrl+C in its console (a running import finishes the file it is copying first, however long that takes), or
    run `node dist\aim\start.mjs stop` from another console (in the build folder, `node start.mjs stop`). In a shell that ignores Ctrl+C, use Ctrl+Break or the
    stop command. Closing the console window ends AIM abruptly: AIM starts its shutdown, but Windows ends the
    process within about 5 seconds, and the next start recovers as after a crash.

@@ -50,11 +50,7 @@ an rsync user, the FTP container), since Docker creates a missing one empty and 
 Set `TZ` to your time zone: the UI shows times in it, and the Immich exporter reads camera clocks
 in it.
 
-To run a release build instead of building from the checkout, replace `build: .` with
-`image: <registry>/hotdogstudio/aim:<version>` (see `docs/versioning.md`) and run
-`docker compose pull && docker compose up -d`. A green build of `main` or of the current sprint's
-branch (`sprint-<N>/<name>`) publishes a `:<version>`; pin one of those. `:latest` is only ever the
-newest build of `main`, so a sprint branch's release is never `:latest`.
+There is no public image to pull: build it from the checkout, as above (`docker compose up -d --build`; update with `git pull` and the same command). The maintainer's CI publishes its release builds to a private registry, tagged `:<version>`; those tags are for the maintainer's own hosts, not for readers (see `docs/versioning.md`).
 
 ## FTP push from cameras
 
@@ -338,12 +334,12 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
 
 ## The two images
 
-Every release of `main` builds two images of the same commit and version, the Linux x64 one and the Linux arm64 one, and a release of a sprint branch builds the linux/amd64 image only (a branch build can ask for the arm64 image and the Windows app with the build parameter `BUILD_PLATFORMS`). The maintainer's CI publishes them to its own registry under `<registry>/hotdogstudio/aim` ([versioning.md](versioning.md)); anyone else builds the image from the repository's `Dockerfile` (`docker build -t aim .`). On Windows, AIM runs natively ([Windows](#windows)); Docker on Windows is the Linux image, in Docker Desktop's Linux mode.
+Every release of `main` builds two images of the same commit and version, the Linux x64 one and the Linux arm64 one, and a release of a sprint branch builds the linux/amd64 image only (a branch build can ask for the arm64 image and the Windows app with the build parameter `BUILD_PLATFORMS`). The maintainer's CI publishes them to its own private registry under `<registry>/hotdogstudio/aim` ([versioning.md](versioning.md)); anyone else builds the image from the repository's `Dockerfile` (`docker build -t aim .`). On Windows, AIM runs natively ([Windows](#windows)); Docker on Windows is the Linux image, in Docker Desktop's Linux mode.
 
-| Image | Tags | Pull | Status |
+| Image | Tags the maintainer's CI pushes | Build it yourself | Status |
 | --- | --- | --- | --- |
-| Linux x64 (linux/amd64) | `:<version>`, `:<sha8>`, and on `main` `:latest` | `docker pull <registry>/hotdogstudio/aim:<version>` | In use |
-| Linux arm64 (linux/arm64) | `:<version>-arm64`, and on `main` `:latest-arm64` | `docker pull <registry>/hotdogstudio/aim:<version>-arm64` | Built and start-checked by the CI before it is pushed; little hands-on use so far |
+| Linux x64 (linux/amd64) | `:<version>`, `:<sha8>`, and on `main` `:latest` | `docker build -t aim .` on an amd64 machine | In use |
+| Linux arm64 (linux/arm64) | `:<version>-arm64`, and on `main` `:latest-arm64` | `docker build -t aim .` on an arm64 machine | Built and start-checked by the CI before it is pushed; little hands-on use so far |
 
 - **The bare tags are the Linux x64 image.** There is no single multi-platform tag, so choose the tag for your machine. The arm64 image carries no `:<sha8>` tag (the image's `org.opencontainers.image.revision` label holds the commit). A sprint branch's releases never move a `:latest` or a `:latest-arm64`.
 - **The arm64 image** is the repository's `Dockerfile` built on an arm64 machine, so what it holds, and how it is run (`docker-compose.yml`, privileged, `/dev`), are what [What is in the image](#what-is-in-the-image) describes for x64.
