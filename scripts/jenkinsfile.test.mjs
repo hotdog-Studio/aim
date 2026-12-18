@@ -803,3 +803,33 @@ describe('the GitHub release of a main build (D165 to D168): a stage after the a
     assert.equal(EXIT_SKIPPED, 3);
   });
 });
+
+describe('the wiki, generated from docs/: a stage after the GitHub release, main only, that skips instead of failing', () => {
+  const wiki = stageText('Wiki');
+
+  it('runs after the GitHub release and before the verdict', () => {
+    const order = [at("stage('GitHub release') {"), at("stage('Wiki') {"), at("stage('Release verdict') {")];
+    assert.deepEqual([...order].sort((a, b) => a - b), order);
+  });
+
+  it('is for a release of main only, and calls the script once, in this stage', () => {
+    assert.match(wiki, /if \(released && env\.BRANCH_NAME == 'main'\) \{/);
+    assert.equal(code.split('wiki.mjs').length - 1, 1, 'one call of the script');
+    assert.ok(wiki.includes("'timeout 600 node scripts/wiki.mjs publish'"));
+  });
+
+  it('uses the same credential as the GitHub release, from the Jenkins environment, with no literal id', () => {
+    assert.ok(wiki.includes("env.AIM_GITHUB_CREDENTIALS_ID ?: ''"));
+    assert.match(wiki, /withCredentials\(\[usernamePassword\(credentialsId: wikiCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN'\)\]\)/);
+  });
+
+  it('skips with a line when the credential is missing or refused, and only another failure makes the build UNSTABLE', () => {
+    assert.match(wiki, /if \(!haveWiki\) \{\s+wikiNote = "Wiki SKIPPED: no GitHub credential/);
+    assert.match(wiki, /wikiStatus == 3\) \{\s+wikiNote = "Wiki SKIPPED: GitHub refused/);
+    assert.match(wiki, /\} else \{\s+currentBuild\.result = 'UNSTABLE'\s+wikiNote = "Wiki FAILED/);
+  });
+
+  it('never puts the token in a string', () => {
+    assert.ok(!/\$\{?GITHUB_TOKEN/.test(wiki));
+  });
+});

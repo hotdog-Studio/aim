@@ -64,7 +64,7 @@
 // image (+ report) → SonarQube analysis → quality gate) and, beside them, the platform build (the arm64 image on `linux-arm64`, and its start check) and the Windows app lane (on
 // `windows-desktop`) → Platform agents ready (a last look at the agent right before the tag) → Windows app ready (the lane's files checked against its record) → Release (main and the current
 // sprint's branch only) → Archive Windows app (the two files and SHA256SUMS, on the build page) → Push platform images (a failed push says in the console and the build
-// description that the release is incomplete, and how to repair it) → GitHub release (main only: the release "AIM <version>" on GitHub with the notes, the downloads and the commits; skipped, not failed, without a credential: docs/versioning.md) → Release verdict (what the archive and the push did not deliver, told once, with the repair; the build fails if either failed) → Cleanup. A build with no platform image runs the controller's stages alone, in the order above, and the stages
+// description that the release is incomplete, and how to repair it) → GitHub release (main only: the release "AIM <version>" on GitHub with the notes, the downloads and the commits; skipped, not failed, without a credential: docs/versioning.md) → Wiki (main only: the GitHub wiki rebuilt from docs/ by scripts/wiki.mjs; skipped, not failed, without a credential) → Release verdict (what the archive and the push did not deliver, told once, with the repair; the build fails if either failed) → Cleanup. A build with no platform image runs the controller's stages alone, in the order above, and the stages
 // after the join do nothing for the platform.
 // Every stage's inputs are in the repo, so none is skipped for a missing file: the only conditions left are Checkout's recovery from an aborted
 // E2E stage, the AIM_ALLOW_LOOP switch (UNSTABLE when it skips a releasing build), the platform stages' (above) and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
@@ -1054,6 +1054,52 @@ node {
         if (githubNote != null) {
             echo githubNote
             currentBuild.description = currentBuild.description ? "${currentBuild.description}; ${githubNote}" : githubNote
+        }
+    }
+
+    stage('Wiki') {
+        // The GitHub wiki is generated from docs/ (scripts/wiki.mjs; docs/versioning.md, "The wiki"): on a release of `main` it is rebuilt and pushed, with the credential of the stage above.
+        // Like that stage it is a notice, not the release: a missing or refused credential SKIPS it with a line in the console and the build stays green; another failure makes the build UNSTABLE.
+        def wikiNote = null
+        if (released && env.BRANCH_NAME == 'main') {
+            def wikiCred = env.AIM_GITHUB_CREDENTIALS_ID ?: ''
+            def haveWiki = false
+            try {
+                withCredentials([usernamePassword(credentialsId: wikiCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {
+                    haveWiki = true
+                }
+            } catch (credentialError) {
+                haveWiki = false
+            }
+            if (!haveWiki) {
+                wikiNote = "Wiki SKIPPED: no GitHub credential '${wikiCred}' (set AIM_GITHUB_CREDENTIALS_ID to a Jenkins credential, Username with password: a GitHub user and a token that may write the repository)"
+            } else {
+                try {
+                    withCredentials([usernamePassword(credentialsId: wikiCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {
+                        def wikiStatus = sh(returnStatus: true, script: 'timeout 600 node scripts/wiki.mjs publish')
+                        if (wikiStatus == 0) {
+                            wikiNote = 'Wiki published'
+                        } else if (wikiStatus == 3) {
+                            wikiNote = "Wiki SKIPPED: GitHub refused the credential '${wikiCred}' or the wiki is not there (the console says which)"
+                        } else {
+                            currentBuild.result = 'UNSTABLE'
+                            wikiNote = "Wiki FAILED (exit ${wikiStatus}, the console says why): the release is not affected; run this build again on the same commit to publish it"
+                        }
+                    }
+                } catch (e) {
+                    if (e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException) {
+                        throw e
+                    }
+                    currentBuild.result = 'UNSTABLE'
+                    wikiNote = "Wiki FAILED (${e}): the release is not affected"
+                }
+            }
+        } else {
+            echo 'no wiki (only a release of main publishes it)'
+        }
+        if (wikiNote != null) {
+            echo wikiNote
+            currentBuild.description = currentBuild.description ? "${currentBuild.description}; ${wikiNote}" : wikiNote
         }
     }
 
