@@ -1731,7 +1731,7 @@ describe('the words of the components page, from the build\'s own facts', () => 
   });
 });
 
-const LANE_ENV = { AIM_INSTALL_CHECK: 'lane', JENKINS_URL: 'https://jenkins.example/', NODE_NAME: 'the-windows-agent' };
+const LANE_ENV = { AIM_INSTALL_CHECK: 'lane', JENKINS_URL: 'https://jenkins.example/', NODE_NAME: 'windows-agent' };
 
 describe('the command', () => {
   const quiet = () => {

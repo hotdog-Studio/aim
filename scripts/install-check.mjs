@@ -1,4 +1,4 @@
-// scripts/install-check.mjs — the Windows lane's install check (design §6.10, §6.11): the lane runs the installer it has just made on the build agent's real desktop (the-windows-agent),
+// scripts/install-check.mjs — the Windows lane's install check (design §6.10, §6.11): the lane runs the installer it has just made on the build agent's real desktop,
 // drives its pages with AutoHotkey v2 (scripts/install-check.ahk), checks what it did, and always removes everything. A red check fails the lane: a release never carries an
 // installer the check refused. Everything of that which is not Groovy plumbing is here, so the Jenkinsfile only calls it:
 //

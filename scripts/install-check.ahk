@@ -1,4 +1,4 @@
-; scripts/install-check.ahk - the Windows lane's install check, the part that needs a desktop (AutoHotkey v2.0.19 on the build agent the-windows-agent; scripts/install-check.mjs starts it).
+; scripts/install-check.ahk - the Windows lane's install check, the part that needs a desktop (AutoHotkey v2.0.19 on the Windows build agent; scripts/install-check.mjs starts it).
 ; It runs AIM's installer, finds its window by the installer's process, tells each page by the controls it holds, reads what they show, changes the two things a person would change, presses the
 ; buttons and writes what it read to a result file, one line a fact (kind, then tab-separated fields; scripts/install-check.mjs reads and judges them, scripts/install-check.test.mjs pins
 ; the kinds). It judges nothing itself.
