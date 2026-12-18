@@ -2,13 +2,13 @@
 // No network and no token that is real. Run with `node --test scripts/wiki.test.mjs`.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync, mkdirSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
-import { authEnv, buildPages, homeText, PAGES, publishWiki, rewriteLinks, sidebarText } from './wiki.mjs';
+import { authEnv, buildPages, homeText, NOT_PUBLISHED, PAGES, publishWiki, rewriteLinks, sidebarText } from './wiki.mjs';
 import { git } from './git.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -62,6 +62,13 @@ describe('the pages of this repository', () => {
     assert.equal(new Set(PAGES.map((p) => p.page)).size, PAGES.length);
     assert.equal(new Set(PAGES.map((p) => p.source)).size, PAGES.length);
     for (const { source } of PAGES) assert.ok(exists(source), source);
+  });
+
+  it('leave no guide of docs/ behind: each docs/*.md is a page or on the list of files that are not published', async () => {
+    const guides = (await readdir(path.join(ROOT, 'docs'))).filter((name) => name.endsWith('.md')).map((name) => `docs/${name}`);
+    const known = new Set([...PAGES.map((p) => p.source), ...NOT_PUBLISHED]);
+    assert.deepEqual(guides.filter((guide) => !known.has(guide)), [], 'a new guide is added to PAGES (or to NOT_PUBLISHED, with the reason) in scripts/wiki.mjs');
+    for (const file of NOT_PUBLISHED) assert.ok(exists(file), `${file} is on NOT_PUBLISHED and is not there`);
   });
 
   it('link to no page of the wiki that is not built, and to nothing in the private folders', async () => {
@@ -168,6 +175,29 @@ describe('publishWiki', () => {
     const code = await publishWiki({ env: { GITHUB_TOKEN: 'ghp_fake' }, root: ROOT, scratch: os.tmpdir(), git: refusing, log: (l) => lines.push(l) });
     assert.equal(code, 3);
     assert.match(lines.join('\n'), /SKIPPED: GitHub refused/);
+  });
+
+  it('is skipped when GitHub refuses the push', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'aim-wiki-push-'));
+    made.push(dir);
+    const lines = [];
+    const fake = (cwd, args) => {
+      if (args[0] === 'clone') mkdirSync(path.join(cwd, 'wiki'));
+      if (args.includes('status')) return ' M Home.md\n';
+      if (args.includes('push')) throw new Error('git push failed: remote: Permission to hotdog-Studio/aim.wiki.git denied to x.\nfatal: unable to access: The requested URL returned error: 403');
+      return '';
+    };
+    const code = await publishWiki({ env: { GITHUB_TOKEN: 'ghp_fake' }, root: ROOT, scratch: dir, git: fake, log: (l) => lines.push(l) });
+    assert.equal(code, 3, lines.join('\n'));
+    assert.match(lines.join('\n'), /SKIPPED: GitHub refused the push/);
+  });
+
+  it('does not take any error that says "not found" for a refusal: git missing is a failure', async () => {
+    const lines = [];
+    const missing = () => { throw new Error('spawn git: command not found'); };
+    const code = await publishWiki({ env: { GITHUB_TOKEN: 'ghp_fake' }, root: ROOT, scratch: os.tmpdir(), git: missing, log: (l) => lines.push(l) });
+    assert.equal(code, 1);
+    assert.match(lines.join('\n'), /wiki FAILED/);
   });
 
   it('fails, and says why, on any other error', async () => {

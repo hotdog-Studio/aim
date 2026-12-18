@@ -43,6 +43,9 @@ export const PAGES = [
   { source: 'CHANGELOG.md', page: 'Changelog', title: 'Changelog', blurb: 'What each release changed.' },
 ];
 
+/** Guides under docs/ that are deliberately not on the wiki (a path and the reason). Every other docs/*.md must be in PAGES: scripts/wiki.test.mjs fails on a new one. */
+export const NOT_PUBLISHED = [];
+
 const LINK = /(!?)\[([^\]]{0,400})\]\(([^)\s]{1,400})\)/g;
 
 /** Rewrites the relative links of one file's text. `pageOf(path)` names the wiki page of a repository file (or undefined), `exists(path)` says whether a file or folder is in the repository. */
@@ -138,7 +141,7 @@ function precheck(env, log) {
   return null;
 }
 
-const REFUSED = /\b(401|403|404)\b|authentication failed|repository not found|could not read username|permission denied|not found/i;
+const REFUSED = /returned error: (?:401|403|404)\b|authentication failed|repository not found|could not read username|permission to .{1,200} denied/i;
 
 /** The git environment that carries the credential: an extra header through GIT_CONFIG_*, so the token is on no command line. */
 export function authEnv({ user, token }) {
