@@ -1420,11 +1420,11 @@ describe('the whole check', () => {
   it('fails at the zip step, and goes on, when a tool is missing from the zip or the zip is not there', async () => {
     const missing = makeWorld({ zipEntries: zipMarkers(['ffmpeg', 'rclone', 'restic', 'dnglab']) });
     assert.equal(await runInstallCheck(missing.deps), 1);
-    assert.match(lastLine(missing.world), /FAILED at step 'zip': AIM-1\.19\.18-win-x64\.zip does not hold resources\/aim\/tools\/win32-x64\/hugin\/\.aim-tool\.json: the tool hugin was left out of the zip/);
+    assert.ok(lastLine(missing.world).includes(`FAILED at step 'zip': ${path.win32.basename(ZIP)} does not hold ${zipMarkerOf('hugin')}: the tool hugin was left out of the zip`), lastLine(missing.world));
     assert.match(joined(missing.world), /new install: the components page lists 10 lines/, 'the check went on to the install');
     const gone = makeWorld({ zipEntries: null });
     assert.equal(await runInstallCheck(gone.deps), 1);
-    assert.match(lastLine(gone.world), /FAILED at step 'zip': AIM-1\.19\.18-win-x64\.zip is not there/);
+    assert.ok(lastLine(gone.world).includes(`FAILED at step 'zip': ${path.win32.basename(ZIP)} is not there`), lastLine(gone.world));
   });
 
   it('skips the zip step when it is given no zip (the clean-up\'s dependencies have none)', async () => {
