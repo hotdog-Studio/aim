@@ -8,6 +8,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { shippedToolIds } from './installer-tools.mjs';
+import { loadManifest } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const APP = path.join(ROOT, 'apps', 'desktop');
@@ -15,6 +17,7 @@ const read = (...parts) => readFileSync(path.join(ROOT, ...parts), 'utf8');
 const json = (...parts) => JSON.parse(read(...parts));
 
 const config = await import(pathToFileURL(path.join(APP, 'electron-builder.config.mjs')).href);
+const manifest = loadManifest();
 const sample = config.createConfig({ version: '1.19.3', serverDir: path.join(ROOT, 'dist', 'x-aim'), outputDir: path.join(ROOT, 'dist', 'x-out') });
 
 
@@ -72,7 +75,7 @@ describe('the identity', () => {
 
   it('puts the shell in the archive and the server folder beside it, as resources/aim', () => {
     assert.equal(config.SERVER_FOLDER, 'aim');
-    assert.deepEqual(sample.extraResources[0], { from: path.join(ROOT, 'dist', 'x-aim'), to: 'aim' });
+    assert.deepEqual(sample.extraResources[0], { from: path.join(ROOT, 'dist', 'x-aim'), to: 'aim', filter: config.serverFilter(shippedToolIds(manifest, 'win32-x64')) });
     assert.equal(sample.asar, true);
     assert.deepEqual(sample.files, ['dist/**/*', 'static/**/*']);
     assert.equal(json('apps', 'desktop', 'package.json').main, 'dist/main.cjs');
@@ -86,6 +89,36 @@ describe('the identity', () => {
       ['icons/icon.ico', 'icons/icon-unread.ico'],
     );
     assert.equal(sample.linux, undefined, 'no Linux block: the desktop app is built for Windows only');
+  });
+});
+
+describe('the tools the installer carries apart (D170)', () => {
+  const ids = ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin'];
+
+  it('leaves the folder of each of the five optional tools out of the packager\'s copy of the server folder, and nothing else', () => {
+    assert.deepEqual(shippedToolIds(manifest, 'win32-x64'), ids);
+    assert.deepEqual(sample.extraResources[0].filter, ['**/*', ...ids.map((id) => `!tools/win32-x64/${id}{,/**/*}`)]);
+    assert.equal(sample.extraResources[0].filter.length, 6);
+    assert.deepEqual(config.createConfig({ version: '1.19.3', toolIds: [] }).extraResources[0].filter, ['**/*'], 'with no tool to leave out, everything is copied');
+  });
+
+  it('is read by the packager as such: the files of a tool\'s folder (the marker, a file in a folder, the folder itself) are not copied, a file of any other folder is, and so is a folder that only starts with the tool\'s name', () => {
+    const { FileMatcher } = fromBuilder(path.join(libDir, 'out', 'fileMatcher.js'));
+    const from = path.join(ROOT, 'dist', 'x-aim');
+    const keep = new FileMatcher(from, 'aim', (text) => text, sample.extraResources[0].filter).createFilter();
+    const stat = (directory) => ({ isDirectory: () => directory, isFile: () => !directory, isSymbolicLink: () => false });
+    const copied = (relative, directory = false) => keep(path.join(from, ...relative.split('/')), stat(directory));
+    for (const id of ids) {
+      assert.equal(copied(`tools/win32-x64/${id}`, true), false, id);
+      assert.equal(copied(`tools/win32-x64/${id}/.aim-tool.json`), false, `${id}'s marker`);
+      assert.equal(copied(`tools/win32-x64/${id}/share/a/b.txt`), false, `${id}'s file in a folder`);
+      assert.equal(copied(`tools/win32-x64/${id}x/a.txt`), true, `a folder named like ${id} and more`);
+    }
+    for (const kept of ['AIM-helper.exe', 'node/node.exe', 'tools', 'tools/win32-x64', 'tools/win32-x64/exiftool/exiftool.exe', 'tools/linux-x64/ffmpeg/ffmpeg']) assert.equal(copied(kept, kept === 'tools' || kept === 'tools/win32-x64'), true, kept);
+  });
+
+  it('stays without the packager\'s own desktop shortcut: the installer makes it itself when the box is ticked (installer.nsh)', () => {
+    assert.equal(sample.nsis.createDesktopShortcut, false);
   });
 });
 

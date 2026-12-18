@@ -10,6 +10,8 @@
 // runs no icon tool) and the unsigned Windows build below.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { shippedToolIds } from '../../scripts/installer-tools.mjs';
+import { loadManifest, platformKey } from '../../scripts/tools-manifest.mjs';
 import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName } from './packager-pins.mjs';
 
 const APP = import.meta.dirname;
@@ -66,10 +68,19 @@ export function releaseVersion(root = ROOT) {
 }
 
 /**
- * The configuration for `version`. `serverDir` is the server folder to copy into `resources/aim/`, `outputDir` where the packager writes. Both default to the
- * build's own folders; a test hands others.
+ * The tools the installer carries as archives of their own (D170): the ones the Windows x64 platform ships in the manifest (`shippedToolIds`). The packager's copy of the server folder
+ * leaves their folders out, so its archive of the app holds none of them; scripts/build-desktop.mjs makes one archive for each and puts the folders back into the unpacked app and the zip.
  */
-export function createConfig({ version = releaseVersion(), serverDir = SERVER_BUILD_DIR, outputDir = OUTPUT_DIR } = {}) {
+const WINDOWS_KEY = platformKey('win32', 'x64');
+
+/** The packager's `filter` for the server folder: everything but the folder of each of `toolIds` (`tools/<key>/<id>`, and what is inside it). */
+export const serverFilter = (toolIds, key = WINDOWS_KEY) => ['**/*', ...toolIds.map((id) => `!tools/${key}/${id}{,/**/*}`)];
+
+/**
+ * The configuration for `version`. `serverDir` is the server folder to copy into `resources/aim/`, `outputDir` where the packager writes. Both default to the
+ * build's own folders; a test hands others. `toolIds` are the tools left out of the copy (the installer's own archives carry them, D170).
+ */
+export function createConfig({ version = releaseVersion(), serverDir = SERVER_BUILD_DIR, outputDir = OUTPUT_DIR, toolIds = shippedToolIds(loadManifest(), WINDOWS_KEY) } = {}) {
   return {
     appId: APP_ID,
     productName: PRODUCT_NAME,
@@ -93,8 +104,10 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     // here); a `beforeBuild` that answers false is the packager's own way to say "node_modules are handled outside": no rebuild, no collection, no pnpm.
     beforeBuild: () => false,
     // The server folder, the notice and the licence beside the archive. A program cannot be started from inside an archive, so `aim/` (Node, the helper, the tools) is plain files.
+    // The five optional tools are left out of the app's archive: the installer carries each as an archive of its own and unpacks the ticked ones after the app (D170, installer.nsh), and the
+    // build puts them back into the unpacked app and the zip (scripts/build-desktop.mjs), which stay whole.
     extraResources: [
-      { from: serverDir, to: SERVER_FOLDER },
+      { from: serverDir, to: SERVER_FOLDER, filter: serverFilter(toolIds) },
       { from: path.join(ROOT, 'THIRD-PARTY-NOTICES.md'), to: 'THIRD-PARTY-NOTICES.md' },
       { from: path.join(ROOT, 'LICENSE'), to: 'LICENSE.txt' },
       { from: path.join(APP, 'build', 'icons', 'icon.png'), to: 'icons/icon.png' },
