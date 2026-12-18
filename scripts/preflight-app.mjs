@@ -123,7 +123,7 @@ export const LIMITS = {
   quitAfterKillMs: 100_000,
   /**
    * The FIRST `AIM.exe --quit` of a run, with no AIM running: the first start of a program that was copied a moment before (a cold start; the program is read and scanned for the first time) and the install-folder listing.
-   * It took 43401 ms (build 19) and 43664 ms (build 20) on the Jenkins Windows agent (the-windows-agent, a Windows 11 VM), against 2 to 6.7 s on the development PC; ten times the slowest, 43.7 s, is 437 s, kept at 440 s.
+   * It took 43401 ms (build 19) and 43664 ms (build 20) on the Jenkins Windows agent (a Windows 11 VM), against 2 to 6.7 s on the development PC; ten times the slowest, 43.7 s, is 437 s, kept at 440 s.
    */
   quitNothingMs: 440_000,
   /**
