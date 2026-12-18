@@ -17,7 +17,7 @@ follows `prefers-color-scheme`, which is how the checks below get their light an
 
 The accessibility specs are ordinary end-to-end specs in `apps/web/cypress/e2e/a11y/`, one per page
 group. They run against the built image in the same lane as the other end-to-end specs, so
-`corepack pnpm preflight:image` and Jenkins' E2E stage run them too.
+`corepack pnpm preflight:image` and the CI's E2E stage run them too.
 
 | Spec | Page and states |
 | --- | --- |
@@ -40,7 +40,7 @@ In each state:
   that names each rule, its impact, its help page and every element it found, with the measured
   ratio and both colours for a contrast failure.
 - **The keyboard walk** (`tabThrough`), at 375×812 in dark and at 1280×800 in light, presses Tab
-  from the top of the page. Every stop must be on screen (a control only partly scrolled into view is judged by its visible part; wholly off screen, covered or hidden fails, R932), have an accessible name and show a focus
+  from the top of the page. Every stop must be on screen (a control only partly scrolled into view is judged by its visible part; wholly off screen, covered or hidden fails), have an accessible name and show a focus
   indicator it does not have unfocused; every enabled control on the page must be reached; the
   the specs check that the first stop is "Skip to content" and the other stops by name, and press Enter and Space on
   the controls that open something (the Cancel prompt, the Import menu, `<details>`, Retry failed,
@@ -233,7 +233,7 @@ What was checked and found fine:
   them) one: the rest are in "N more". A focused control there could not be scrolled clear of a
   stack of three (a nested scroll container ignores the root's scroll padding), so a persistent
   `error` toast competes with nothing else for the space; the room the page keeps under its last
-  control (WCAG 2.4.11) is sized to the toasts shown. The same rule has a second half at the top since `1.19.25` (D160): the top bar's nav row is sticky (`sticky top-0`), so a focused control or a link's target must not be left under it. The page keeps `scroll-padding-top` equal to the bar's measured height plus 8 px (`--top-bar-reserve`, measured with a `ResizeObserver`, 3.5 rem before it is measured), and anything inside the bar has a negative `scroll-margin` that must stay with that padding (the bar's own controls are not scrolled into the padding). The theme row above it scrolls away and is not part of the bar. **Checked in Chromium and in the app's Electron only**; Firefox, Safari, Windows' forced colours and 200 % text zoom with the bar were not run. The suite walks no page with a toast
+  control (WCAG 2.4.11) is sized to the toasts shown. The same rule has a second half at the top since `1.19.25`: the top bar's nav row is sticky (`sticky top-0`), so a focused control or a link's target must not be left under it. The page keeps `scroll-padding-top` equal to the bar's measured height plus 8 px (`--top-bar-reserve`, measured with a `ResizeObserver`, 3.5 rem before it is measured), and anything inside the bar has a negative `scroll-margin` that must stay with that padding (the bar's own controls are not scrolled into the padding). The theme row above it scrolls away and is not part of the bar. **Checked in Chromium and in the app's Electron only**; Firefox, Safari, Windows' forced colours and 200 % text zoom with the bar were not run. The suite walks no page with a toast
   showing: a toast is raised only by an entry that arrives while the page is open, and the specs
   that finish a job do so before they visit. `Toasts.cy.tsx` covers the
   timing, the roles, the focus, the 320 px fit and the short viewport; `job-detail.cy.ts`'s running-job test may have a
@@ -274,7 +274,7 @@ found two problems, in states the suite above does not reach.
 
 | # | Finding | WCAG | Where | Outcome |
 | --- | --- | --- | --- | --- |
-| 1 | The rules form's list of reasons the server refused the rules had `role="alert"` on the `<ul>`, which replaced its list role, so its `<li>`s sat in no list (axe `listitem`, serious) | 1.3.1 | `RulesForm.tsx`, after a refused save of a card's rules | Fixed (R983): the alert is a `div role="alert"` around a plain `<ul>`; `RulesForm.cy.tsx` runs axe on that state, light and dark. Found by the local showcase's axe report (`cards/rules-error`); the suite above did not reach the state |
+| 1 | The rules form's list of reasons the server refused the rules had `role="alert"` on the `<ul>`, which replaced its list role, so its `<li>`s sat in no list (axe `listitem`, serious) | 1.3.1 | `RulesForm.tsx`, after a refused save of a card's rules | Fixed: the alert is a `div role="alert"` around a plain `<ul>`; `RulesForm.cy.tsx` runs axe on that state, light and dark. Found by the local showcase's axe report (`cards/rules-error`); the suite above did not reach the state |
 | 2 | The job log's box (`max-h-[60vh] overflow-auto`) scrolls a long log and held nothing a keyboard can focus, so a keyboard user could not scroll it (axe `scrollable-region-focusable`, serious) | 2.1.1 | `LogView.tsx`, on the job page of a job with a long log (`job-page/reasons-read-error`) | Fixed: the box is a `region` named "Job log" and a Tab stop, with the 2 px blue ring; `LogView.cy.tsx` runs axe on a log long enough to scroll, light and dark, and walks the Tab order. The search for the same shape found three more boxes that hold only text and can scroll sideways, each now a named region in the Tab order with the same ring and a test in `TextScrollBoxes.cy.tsx`: the read-only JSON of a setting no control edits (`SchemaForm.tsx`), the config of an instance of an unknown type (`UnknownConfig.tsx`) and the layout preview (`TreePreview.tsx`). The settings form's grid items also got `min-w-0`, so a long read-only line scrolls in its box instead of widening the page. The other scrolling boxes hold a link or a button in every state they can show (the tables of jobs, recent jobs, a card's history and a job's files; the top bar's nav), or are not scroll containers; the Settings used table already was a named region. The shared pattern is `ui/scrollRegion.ts`: the name is a text ("Job log", "Folder preview", "Config of <instance>", so two unknown instances differ) or the id of the visible label that already says it (the read-only value); the ring is `ui/focusRing.ts`, the one the buttons, thumbnail tiles and token chips use, and `contrast.cy.tsx` holds every one of them to it |
 
 ## Known exceptions

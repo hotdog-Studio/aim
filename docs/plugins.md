@@ -589,7 +589,7 @@ drop-ins, marked built-in. It is written like a drop-in, and passes the same con
 ([Testing a transform](#testing-a-transform-describetransformer)).
 
 The built-ins run their tools (ffmpeg, dnglab, align_image_stack, enfuse and Hugin's chain; exiftool through the
-worker's shared `getExiftool()`; the `heif` transform runs no program: its built-in decoder is a Node child of its own, on every system, D114) through
+worker's shared `getExiftool()`; the `heif` transform runs no program: its built-in decoder is a Node child of its own, on every system) through
 `apps/worker/src/transforms/tools.ts` and `sys.ts`, never a shell. `runTool(tool, args, { ctx, … })`
 stops the child when the job is cancelled (`ctx.signal`, or a poll of `ctx.cancelled()` without one),
 reads ffmpeg's `-progress pipe:1` output into byte deltas for `ctx.progress`, and fails with
