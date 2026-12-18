@@ -16,8 +16,8 @@
 //                          image and the Windows app (the default); 'off': this build is linux/amd64 only, with NO ARM64 IMAGE AND NO WINDOWS APP: the platform stages and the Windows
 //                          app lane are skipped with one loud line and the build description says so; any other value fails the build at the start. A kill switch for an agent that is
 //                          down for days, not a setting to leave on.
-//   AIM_GITHUB_CREDENTIALS_ID the Jenkins credential (Username with password: a GitHub user and a token that may write releases of hotdog-Studio/aim) the stage 'GitHub release' uses to
-//                          publish the GitHub release of a main build (no default). Unset, missing in Jenkins, or refused by GitHub: that release is SKIPPED, loudly, and the build stays green
+//   AIM_GITHUB_CREDENTIALS_ID the Jenkins credential (Username with password: a GitHub user and a token that may write releases of hotdog-Studio/aim) the stages 'GitHub release' and 'Wiki' use to
+//                          publish the GitHub release of a main build and to push the wiki (no default). Unset, missing in Jenkins, or refused by GitHub: that release and that wiki push are SKIPPED, loudly, and the build stays green
 //   AIM_AGENT_REGISTRY     where the build agent pushes the arm64 image (no default: a build that makes the platform image fails without it; it is the registry's
 //                          name as the agent reaches it, because the agent cannot reach the controller's loopback registry)
 //   AIM_NTFY_URL           the ntfy topic address a failed or fixed build is announced to (no default: unset, the notification is skipped)
