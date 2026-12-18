@@ -50,8 +50,14 @@ build attaches the installer `AIM-<version>-win-x64-setup.exe`, the zip `AIM-<ve
 
 The CHANGELOG is not the body: its 1.19 section alone is over GitHub's limit. A rebuild of a tagged commit finds the release of the tag and replaces its body and its files of the same names.
 
-**The credential.** the CI's GitHub credential (Username with password; the password is a GitHub token that may write releases of `hotdog-Studio/aim`), or the credential named by the CI's global setting `AIM_GITHUB_CREDENTIALS_ID`. The token reaches the script as the environment variable `GITHUB_TOKEN`
+**The credential.** The credential named by the CI's global setting `AIM_GITHUB_CREDENTIALS_ID` (no default; Username with password, where the password is a GitHub token that may write releases of `hotdog-Studio/aim`). The token reaches the script as the environment variable `GITHUB_TOKEN`
 and is never printed. When the credential is missing, or GitHub answers 401, 403 or 404 to it, the stage says "GitHub release SKIPPED" in the console and in the build description and the build stays green: the tag, the images and the archive are the release, the GitHub release is its notice. Any other failure (GitHub unreachable, a file that is not right) makes the build UNSTABLE, takes nothing back and says why; run the build again on the same commit to make the release. When the archive or the arm64 push failed, the stage does not run (the Release verdict says what is missing).
+
+## The wiki
+
+The GitHub wiki is generated from `docs/`, so nothing is written in two places. The stage `Wiki` (after the GitHub release, on a release of `main` only; `scripts/wiki.mjs`, tested by `scripts/wiki.test.mjs`) builds one wiki page from each file listed in `PAGES` in that script (the guides under `docs/`, `CONTRIBUTING.md` and `CHANGELOG.md`), a `Home` page from the same list and a `_Sidebar`, rewrites each relative link to another wiki page or to the file on `main`, and pushes the result to the wiki's git repository with the same credential as the GitHub release. A page edited on the wiki is overwritten at the next release, and a page that is not in the list is removed. When the credential is missing or GitHub refuses it, the stage says "Wiki SKIPPED" and the build stays green.
+
+To see the pages before they are published: `node scripts/wiki.mjs build <folder>`. To add a guide to the wiki, add it to `PAGES`; the test fails on a link that points at nothing.
 
 ## Starting a sprint
 
