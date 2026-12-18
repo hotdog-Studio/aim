@@ -13,6 +13,13 @@ import { describe, it } from 'node:test';
 import {
   AHK_OUTPUT_LIMIT,
   AHK_SCRIPT,
+  DESKTOP_LINK_NAME,
+  SHELL_FOLDERS_KEY,
+  desktopLinkIn,
+  shortcutProblems,
+  zipListScript,
+  zipMarkerOf,
+  zipProblems,
   AUTOHOTKEY,
   ahkWords,
   APPROVED_KEY,
@@ -318,6 +325,70 @@ describe('what an earlier failed check left', () => {
   });
 });
 
+describe('what an earlier check left: the desktop shortcut', () => {
+  const none = { programFolderExists: false, userEntries: [], startEntry: { run: undefined, approved: undefined } };
+
+  it('is named when it is there, with its path, and not when it is not', () => {
+    assert.deepEqual(leftoversBefore({ ...none, desktopLink: DESKTOP_LINK, desktopLinkExists: false }), []);
+    assert.deepEqual(leftoversBefore({ ...none, desktopLink: DESKTOP_LINK, desktopLinkExists: true }), [`the desktop shortcut (${DESKTOP_LINK}) is there`]);
+  });
+});
+
+describe('where the desktop shortcut is', () => {
+  const PROFILE_ENV = { USERPROFILE: String.raw`C:\Users\ci-agent` };
+
+  it('is AIM.lnk in the desktop folder the registry names (a folder that was moved), else in the profile\'s Desktop, else unknown', () => {
+    const moved = [{ key: SHELL_FOLDERS_KEY, values: [{ name: 'Desktop', type: 'REG_SZ', data: String.raw`D:\Moved\Desktop` }] }];
+    assert.equal(desktopLinkIn(moved, PROFILE_ENV), String.raw`D:\Moved\Desktop\AIM.lnk`);
+    assert.equal(desktopLinkIn([], PROFILE_ENV), String.raw`C:\Users\ci-agent\Desktop\AIM.lnk`);
+    assert.equal(desktopLinkIn([{ key: SHELL_FOLDERS_KEY, values: [{ name: 'Desktop', type: 'REG_SZ', data: '' }] }], PROFILE_ENV), String.raw`C:\Users\ci-agent\Desktop\AIM.lnk`, 'an empty value is no folder');
+    assert.equal(desktopLinkIn([], {}), undefined);
+    assert.equal(DESKTOP_LINK_NAME, 'AIM.lnk');
+  });
+});
+
+describe('what is judged of the desktop shortcut', () => {
+  const link = String.raw`C:\Users\x\Desktop\AIM.lnk`;
+
+  it('is nothing when it is there and should be, or is not there and should not be', () => {
+    assert.deepEqual(shortcutProblems(link, true, true), []);
+    assert.deepEqual(shortcutProblems(link, false, false), []);
+  });
+
+  it('names a shortcut that is missing, one that is there when it should not be, and a desktop folder that is not known', () => {
+    assert.match(shortcutProblems(link, false, true).join('\n'), /the desktop shortcut .*AIM\.lnk\)? is not there/);
+    assert.match(shortcutProblems(link, true, false).join('\n'), /the desktop shortcut .*AIM\.lnk\)? is there/);
+    assert.match(shortcutProblems(undefined, false, true).join('\n'), /desktop folder is not known/);
+  });
+});
+
+describe('what is judged of the zip', () => {
+  const ids = ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin'];
+  const all = ids.map((id) => zipMarkerOf(id));
+
+  it('is nothing when the zip holds the marker of every optional tool (a name with backslashes or other capitals is the same name)', () => {
+    assert.deepEqual(zipProblems(all, ids, 'AIM.zip'), []);
+    assert.deepEqual(zipProblems(all.map((name) => name.replaceAll('/', '\\').toUpperCase()), ids, 'AIM.zip'), []);
+  });
+
+  it('names each tool the zip lacks, and a zip that is not there', () => {
+    assert.deepEqual(zipProblems(all.filter((name) => !name.includes('/hugin/') && !name.includes('/restic/')), ids, 'AIM.zip'), [
+      'AIM.zip does not hold resources/aim/tools/win32-x64/restic/.aim-tool.json: the tool restic was left out of the zip',
+      'AIM.zip does not hold resources/aim/tools/win32-x64/hugin/.aim-tool.json: the tool hugin was left out of the zip',
+    ]);
+    assert.deepEqual(zipProblems(null, ids, 'AIM.zip'), ['AIM.zip is not there']);
+    assert.equal(zipMarkerOf('ffmpeg'), 'resources/aim/tools/win32-x64/ffmpeg/.aim-tool.json');
+  });
+
+  it('is listed by a script that opens the zip for reading and prints the names of the markers only (a quote in the path is doubled; nothing is extracted or run)', () => {
+    const script = zipListScript(String.raw`C:\w\it's\AIM.zip`);
+    assert.match(script, /OpenRead\('C:\\w\\it''s\\AIM\.zip'\)/);
+    assert.match(script, /EndsWith\('\/\.aim-tool\.json'\)/);
+    assert.match(script, /\$zip\.Dispose\(\)/);
+    assert.doesNotMatch(script, /Extract|Expand-Archive|Invoke-Expression|iex\b/i);
+  });
+});
+
 describe('what the check removes of AIM\'s data folder', () => {
   it('is the whole folder when the check made it, and only the new entries when it was there before', () => {
     assert.deepEqual(dataFolderRemoval(null, ['desktop.json', 'logs']), { all: true, names: [] });
@@ -343,19 +414,23 @@ const OPTIONAL = [
   { id: 'dnglab', label: 'dnglab' },
   { id: 'hugin', label: 'Hugin' },
 ];
-const EXPECTED = { required: REQUIRED, optional: OPTIONAL };
-/** The tree as the drive script reads it: a line per entry with the number of its state image (5 ticked and greyed, 2 ticked, 1 unticked). */
-const treeOf = (unticked = []) => [...REQUIRED.map((text) => ({ text, image: 5 })), ...OPTIONAL.map(({ id, label }) => ({ text: label, image: unticked.includes(id) ? 1 : 2 }))].map((line, index) => ({ index, ...line }));
+const SHORTCUT = { id: 'desktop', label: 'Desktop shortcut' };
+const EXPECTED = { required: REQUIRED, optional: OPTIONAL, shortcut: SHORTCUT };
+/** The tree as the drive script reads it: a line per entry with the number of its state image (5 ticked and greyed, 2 ticked, 1 unticked): the required ones, the optional ones, the Desktop shortcut's. */
+const treeOf = (unticked = []) => [...REQUIRED.map((text) => ({ text, image: 5 })), ...[...OPTIONAL, SHORTCUT].map(({ id, label }) => ({ text: label, image: unticked.includes(id) ? 1 : 2 }))].map((line, index) => ({ index, ...line }));
 
 describe('the components page\'s lines', () => {
-  it('are the four required ones (ticked and greyed) and the five optional ones, in this order with their words', () => {
+  it('are the four required ones (ticked and greyed), the five optional ones and the Desktop shortcut line, in this order with their words', () => {
     assert.deepEqual(treeProblems(treeOf(), EXPECTED, []), []);
     assert.deepEqual(treeProblems(treeOf(['dnglab']), EXPECTED, ['dnglab']), []);
+    assert.deepEqual(treeProblems(treeOf(['desktop']), EXPECTED, ['desktop']), [], 'the Desktop shortcut line is unticked on a first install');
+    assert.match(treeProblems(treeOf(['desktop']), EXPECTED, []).join('\n'), /'Desktop shortcut' is unticked, should be ticked/);
+    assert.match(treeProblems(treeOf(), EXPECTED, ['desktop']).join('\n'), /'Desktop shortcut' is ticked, should be unticked/);
   });
 
   it('name a line that is missing, an extra line, a word that differs and an order that differs', () => {
-    assert.match(treeProblems(treeOf().slice(0, 8), EXPECTED, []).join('\n'), /9 lines, the page shows 8/);
-    assert.match(treeProblems([...treeOf(), { index: 9, text: 'extra', image: 2 }], EXPECTED, []).join('\n'), /9 lines, the page shows 10/);
+    assert.match(treeProblems(treeOf().slice(0, 9), EXPECTED, []).join('\n'), /10 lines, the page shows 9/);
+    assert.match(treeProblems([...treeOf(), { index: 10, text: 'extra', image: 2 }], EXPECTED, []).join('\n'), /10 lines, the page shows 11/);
     const renamed = treeOf().map((line) => (line.text === 'Hugin' ? { ...line, text: 'hugin' } : line));
     assert.match(treeProblems(renamed, EXPECTED, []).join('\n'), /line 9 reads 'hugin', not 'Hugin'/);
     const swapped = treeOf();
@@ -385,7 +460,7 @@ describe('the description box', () => {
     assert.deepEqual(descriptionProblems(lines('a', 'b'), 2), []);
   });
 
-  it('is wrong for an empty text, a text of spaces, or a line that was not read (the page has nine)', () => {
+  it('is wrong for an empty text, a text of spaces, or a line that was not read (the page has ten)', () => {
     assert.match(descriptionProblems(lines('a', ''), 2).join('\n'), /'line 1' shows no description/);
     assert.match(descriptionProblems(lines('a', '  \r\n'), 2).join('\n'), /'line 1' shows no description/);
     assert.match(descriptionProblems(lines('a'), 2).join('\n'), /1 of 2 lines/);
@@ -456,15 +531,15 @@ describe('the estimated size the uninstall entry states', () => {
 const resultText = (...lines) => `${lines.map((line) => (Array.isArray(line) ? line.join('\t') : line)).join('\n')}\n`;
 
 /** The result of a driven new install that went right, as a list of lines (a test changes what it needs). */
-function goodNewLines({ treeAfter = ['dnglab'] } = {}) {
-  const tree = (phase, unticked) => [...REQUIRED.map((text) => ({ text, image: 5 })), ...OPTIONAL.map(({ id, label }) => ({ text: label, image: unticked.includes(id) ? 1 : 2 }))].map((line, index) => ['tree', phase, index, line.image, line.text]);
+function goodNewLines({ treeAfter = ['dnglab'], treeBefore = ['desktop'] } = {}) {
+  const tree = (phase, unticked) => treeOf(unticked).map((line) => ['tree', phase, line.index, line.image, line.text]);
   return [
     ['started', 4242],
     ['page', 'components', 'AIM Setup: Installation Options'],
     ['static', 'components', COMPONENTS_HEADING],
     ['button', 'components', 1, '&Install', 1],
-    ...tree('before', []),
-    ...[...REQUIRED, ...OPTIONAL.map((line) => line.label)].map((label, index) => ['desc', index, 40, 80, 220, 'control', `about ${label}`]),
+    ...tree('before', treeBefore),
+    ...[...REQUIRED, ...OPTIONAL.map((line) => line.label), SHORTCUT.label].map((label, index) => ['desc', index, 40, 80, 220, 'control', `about ${label}`]),
     ['how', 'click', 10],
     ...tree('after', treeAfter),
     ['pressed', 'components', 1, '&Install'],
@@ -485,9 +560,10 @@ describe('the drive script\'s result', () => {
     assert.equal(result.pid, 4242);
     assert.deepEqual(result.pages, [{ name: 'components', title: 'AIM Setup: Installation Options' }, { name: 'finish', title: 'AIM Setup: Completed' }]);
     assert.deepEqual(result.statics, { components: [COMPONENTS_HEADING], finish: [FINISH_HEADING] });
-    assert.equal(result.tree.before.length, 9);
+    assert.equal(result.tree.before.length, 10);
     assert.deepEqual(result.tree.before[3], { index: 3, image: 5, text: 'Visual C++ Runtime' });
     assert.deepEqual(result.tree.after[7], { index: 7, image: 1, text: 'dnglab' });
+    assert.deepEqual(result.tree.before[9], { index: 9, image: 1, text: 'Desktop shortcut' });
     assert.deepEqual(result.descriptions[0], { index: 0, needed: 40, boxHeight: 80, boxWidth: 220, font: 'control', text: `about ${REQUIRED[0]}` });
     assert.deepEqual(result.boxes.before, [{ text: 'Run AIM', checked: true }, { text: 'Start when I sign in', checked: false }]);
     assert.deepEqual(result.boxes.after.map((box) => box.checked), [true, true]);
@@ -518,9 +594,34 @@ describe('the drive script\'s result', () => {
 });
 
 describe('the plans of the two drives', () => {
-  it('say what each one does: the new install unticks dnglab and ticks Start when I sign in, the upgrade ticks dnglab and unticks both boxes', () => {
-    assert.deepEqual(DRIVES.new, { kind: 'new', treeBefore: [], tree: { id: 'dnglab', ticked: false }, treeAfter: ['dnglab'], finishBefore: { run: true, signin: false }, finishAfter: { run: true, signin: true }, leftOut: ['dnglab'], startEntry: 'on', aimRuns: true });
-    assert.deepEqual(DRIVES.upgrade, { kind: 'upgrade', treeBefore: ['dnglab'], tree: { id: 'dnglab', ticked: true }, treeAfter: [], finishBefore: { run: true, signin: true }, finishAfter: { run: false, signin: false }, leftOut: [], startEntry: 'off', aimRuns: false });
+  it('say what each one does: the new install finds the Desktop shortcut unticked and ticks it, unticks dnglab and ticks Start when I sign in; the upgrade finds the shortcut ticked and keeps it, ticks dnglab and unticks both boxes', () => {
+    assert.deepEqual(DRIVES.new, {
+      kind: 'new',
+      treeBefore: ['desktop'],
+      changes: [
+        { id: 'dnglab', line: 'dnglab', ticked: false },
+        { id: 'desktop', line: 'Desktop shortcut', ticked: true },
+      ],
+      treeAfter: ['dnglab'],
+      finishBefore: { run: true, signin: false },
+      finishAfter: { run: true, signin: true },
+      leftOut: ['dnglab'],
+      shortcut: true,
+      startEntry: 'on',
+      aimRuns: true,
+    });
+    assert.deepEqual(DRIVES.upgrade, {
+      kind: 'upgrade',
+      treeBefore: ['dnglab'],
+      changes: [{ id: 'dnglab', line: 'dnglab', ticked: true }],
+      treeAfter: [],
+      finishBefore: { run: true, signin: true },
+      finishAfter: { run: false, signin: false },
+      leftOut: [],
+      shortcut: true,
+      startEntry: 'off',
+      aimRuns: false,
+    });
   });
 
   it('become the script\'s arguments: its mode, files and waits, the line to change and the two boxes', () => {
@@ -532,11 +633,12 @@ describe('the plans of the two drives', () => {
       'pageWait=120',
       'installWait=900',
       'untick=dnglab',
+      'tick=Desktop shortcut',
       'run=on',
       'signin=on',
     ]);
     const upgrade = driveArgs(DRIVES.upgrade, { installer: String.raw`C:\w\x.exe`, resultFile: String.raw`C:\w\d.txt`, ...waits });
-    assert.deepEqual(upgrade.slice(5), ['tick=dnglab', 'run=off', 'signin=off']);
+    assert.deepEqual(upgrade.slice(5), ['tick=dnglab', 'run=off', 'signin=off'], 'the shortcut line is left as the page opened it: ticked');
   });
 });
 
@@ -556,6 +658,8 @@ describe('what is judged of a drive', () => {
     const problems = driveProblems(parseDriveResult(resultText(...lines)), DRIVES.new, EXPECTED).join('\n');
     assert.match(problems, /after the click: 'dnglab' is ticked, should be unticked/);
     assert.match(driveProblems(parseDriveResult(resultText(...goodNewLines())), DRIVES.upgrade, EXPECTED).join('\n'), /before the click: 'dnglab' is ticked, should be unticked/);
+    assert.match(driveProblems(parseDriveResult(resultText(...goodNewLines({ treeBefore: [] }))), DRIVES.new, EXPECTED).join('\n'), /before the click: 'Desktop shortcut' is ticked, should be unticked/, 'a first install opens with the Desktop shortcut line unticked');
+    assert.match(driveProblems(parseDriveResult(resultText(...goodNewLines({ treeAfter: ['dnglab', 'desktop'] }))), DRIVES.new, EXPECTED).join('\n'), /after the click: 'Desktop shortcut' is unticked, should be ticked/, 'ticking the line must have taken');
     const noHeading = goodNewLines().filter((line) => line[0] !== 'static' || line[1] !== 'finish');
     assert.match(driveProblems(parseDriveResult(resultText(...noHeading)), DRIVES.new, EXPECTED).join('\n'), /finish page does not show its heading/);
   });
@@ -856,6 +960,10 @@ const GUID = '183c12ea-0d9f-52f4-aca7-a38824698a3a';
 const ROAMING = String.raw`C:\Users\ci-agent\AppData\Roaming`;
 const TEMP_DIR = String.raw`C:\Users\ci-agent\AppData\Local\Temp`;
 const LINK = `${ROAMING}\\Microsoft\\Windows\\Start Menu\\Programs\\AIM.lnk`;
+const PROFILE = String.raw`C:\Users\ci-agent`;
+const DESKTOP_LINK = `${PROFILE}\\Desktop\\AIM.lnk`;
+const ZIP = String.raw`C:\ws\aim\dist\desktop\AIM-1.19.18-win-x64.zip`;
+const zipMarkers = (ids) => ids.map((id) => `resources/aim/tools/win32-x64/${id}/.aim-tool.json`);
 
 /** The installer's own process, the pid the drive's `started` line gives, as it runs on after its window closed. */
 const LINGERING = Object.freeze({ pid: 4242, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER });
@@ -937,8 +1045,9 @@ function makeWorld(options = {}) {
     return record === undefined ? [] : record.toString('latin1').split('\r\n').slice(1).filter((line) => line !== '');
   };
   world.unticked = unticked;
-  const installFiles = (leftOut, signin) => {
+  const installFiles = (leftOut, signin, shortcut = false) => {
     put(PROGRAM);
+    if (shortcut) put(DESKTOP_LINK, Buffer.alloc(20));
     put(`${PROGRAM}\\AIM.exe`, Buffer.alloc(1000));
     put(UNINSTALLER, Buffer.alloc(100));
     for (const id of ALL_IDS) if (!leftOut.includes(id)) put(`${TOOLS}\\${id}\\${id}.exe`, Buffer.alloc(10_000));
@@ -959,9 +1068,9 @@ function makeWorld(options = {}) {
     ['started', 4242],
     ['page', 'components', 'AIM Setup: Installation Options'],
     ['static', 'components', COMPONENTS_HEADING],
-    ...[...REQUIRED.map((text) => ({ text, image: 5 })), ...OPTIONAL.map(({ id, label }) => ({ text: label, image: before.includes(id) ? 1 : 2 }))].map((line, index) => ['tree', 'before', index, line.image, line.text]),
-    ...[...REQUIRED, ...OPTIONAL.map((tool) => tool.label)].map((label, index) => ['desc', index, 30, 80, 220, 'control', `about ${label}`]),
-    ...[...REQUIRED.map((text) => ({ text, image: 5 })), ...OPTIONAL.map(({ id, label }) => ({ text: label, image: after.includes(id) ? 1 : 2 }))].map((line, index) => ['tree', 'after', index, line.image, line.text]),
+    ...treeOf(before).map((line) => ['tree', 'before', line.index, line.image, line.text]),
+    ...[...REQUIRED, ...OPTIONAL.map((tool) => tool.label), SHORTCUT.label].map((label, index) => ['desc', index, 30, 80, 220, 'control', `about ${label}`]),
+    ...treeOf(after).map((line) => ['tree', 'after', line.index, line.image, line.text]),
     ['page', 'finish', 'AIM Setup: Completed'],
     ['static', 'finish', FINISH_HEADING],
     ['box', 'before', 'Run AIM', boxBefore.run ? 1 : 0],
@@ -970,6 +1079,15 @@ function makeWorld(options = {}) {
     ['box', 'after', 'Start when I sign in', boxAfter.signin ? 1 : 0],
     ...(closed ? [['closed', 2], ['closedproc', closedProc]] : []),
   ];
+
+  /** The unticked lines as the page opens and after the drive's clicks: the shortcut line is unticked on a first install and ticked when AIM's shortcut is there. */
+  const choicesOf = (given, leftOut, linkThere) => {
+    const before = [...(leftOut ?? []), ...(linkThere ? [] : ['desktop'])];
+    const lineId = (line) => (line === SHORTCUT.label ? SHORTCUT.id : line);
+    const afterUnticking = given.untick === undefined ? before : [...before, lineId(given.untick)];
+    const after = given.tick === undefined ? afterUnticking : afterUnticking.filter((id) => id !== lineId(given.tick));
+    return { before, after, leftOutAfter: after.filter((id) => id !== 'desktop'), shortcutAfter: !after.includes('desktop') };
+  };
 
   const drive = (args) => {
     const given = Object.fromEntries(args.map((arg) => [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]));
@@ -985,8 +1103,7 @@ function makeWorld(options = {}) {
     }
     const upgrade = installed();
     const kind = upgrade ? 'upgrade' : 'new';
-    const before = upgrade ? unticked() : [];
-    const after = given.untick === undefined ? before.filter((id) => id !== given.tick) : [...before, given.untick];
+    const { before, after, leftOutAfter, shortcutAfter } = choicesOf(given, upgrade ? unticked() : undefined, upgrade && world.files.has(lower(DESKTOP_LINK)));
     const signinBefore = upgrade && world.run !== undefined;
     const boxBefore = { run: true, signin: signinBefore };
     const boxAfter = { run: given.run === 'on', signin: given.signin === 'on' };
@@ -995,7 +1112,7 @@ function makeWorld(options = {}) {
     world.put(given.result, Buffer.from(`${text.map((line) => (Array.isArray(line) ? line.join('\t') : line)).join('\n')}\n`));
     if (options.driveFails?.(kind)) return 1;
     if (upgrade) world.removeTree(PROGRAM);
-    installFiles(after, boxAfter.signin);
+    installFiles(leftOutAfter, boxAfter.signin, shortcutAfter);
     options.afterInstall?.(world, kind);
     // the installer's process outliving its window (options.lingers: the milliseconds, per kind of drive; Infinity: for ever)
     world.lingerProcess(options.lingers?.(kind));
@@ -1013,8 +1130,10 @@ function makeWorld(options = {}) {
   };
 
   const deps = {
-    env: { LOCALAPPDATA: LOCAL, APPDATA: ROAMING, TEMP: TEMP_DIR },
+    env: { LOCALAPPDATA: LOCAL, APPDATA: ROAMING, TEMP: TEMP_DIR, USERPROFILE: PROFILE },
     installer: INSTALLER,
+    zipFile: ZIP,
+    zipEntries: async () => (options.zipEntries === undefined ? zipMarkers(ALL_IDS) : options.zipEntries),
     workDir: WORK,
     expected: EXPECTED,
     sampleMs: 1000,
@@ -1104,6 +1223,7 @@ function makeWorld(options = {}) {
         if (options.uninstallDoesNothing !== true) {
           world.at(15_000, () => {
             world.removeTree(PROGRAM);
+            if (options.keepsShortcut !== true) world.removeTree(DESKTOP_LINK);
             world.uninstall = [];
             if (!world.run?.includes('keep')) {
               world.run = undefined;
@@ -1144,20 +1264,23 @@ describe('the whole check', () => {
     for (const part of [
       'install check: before: no AIM installed for this user',
       'install check: refusal: /allusers /S exited 2',
-      'install check: new install: the components page lists 9 lines',
+      'install check: zip: AIM-1.19.18-win-x64.zip holds the marker of each of the 5 optional tools (ffmpeg, rclone, restic, dnglab, hugin)',
+      'install check: new install: the components page lists 10 lines',
       "install check: new install: description of 'ffmpeg'",
-      'install check: new install: unticked dnglab',
+      'install check: new install: unticked dnglab, ticked Desktop shortcut',
       'install check: new install: the record holds the comment line and dnglab',
+      `install check: new install: the Desktop shortcut line was ticked, so the shortcut is there (${DESKTOP_LINK})`,
       'install check: new install: the start entry is on',
       'install check: new install: per user',
       'install check: new install: EstimatedSize',
       'install check: AIM started: desktop.json says "startAtSignIn": true',
       'install check: AIM quit',
-      'install check: upgrade: the components page lists 9 lines',
+      'install check: upgrade: the components page lists 10 lines',
       'install check: upgrade: ticked dnglab',
       'install check: upgrade: the record holds the comment line alone',
+      `install check: upgrade: the shortcut the earlier install made is still there: an update keeps it (${DESKTOP_LINK})`,
       'install check: upgrade: the start entry is gone',
-      'install check: uninstall: the program folder, the uninstall entry and the start entry are gone',
+      'install check: uninstall: the program folder, the uninstall entry, the desktop shortcut and the start entry are gone',
       'install check: cleanup: the data folder AIM made is removed',
     ]) {
       assert.ok(text.includes(part), `the log says '${part}':\n${text}`);
@@ -1262,6 +1385,53 @@ describe('the whole check', () => {
     const folder = makeWorld({ afterInstall: (world, kind) => kind === 'upgrade' && world.removeTree(`${TOOLS}\\dnglab`) });
     assert.equal(await runInstallCheck(folder.deps), 1);
     assert.match(lastLine(folder.world), /step 'upgrade: the files': .*dnglab's folder is not there/);
+  });
+
+  it('fails at the new install when the shortcut was not made although its line was ticked, at the upgrade when the update lost it, and at the uninstall when it stays (the clean-up removes it)', async () => {
+    const none = makeWorld({ afterInstall: (world, kind) => kind === 'new' && world.removeTree(DESKTOP_LINK) });
+    assert.equal(await runInstallCheck(none.deps), 1);
+    assert.match(joined(none.world), /PROBLEM at step 'new install: the desktop shortcut': the desktop shortcut .*AIM\.lnk\)? is not there/);
+    const lost = makeWorld({ afterInstall: (world, kind) => kind === 'upgrade' && world.removeTree(DESKTOP_LINK) });
+    assert.equal(await runInstallCheck(lost.deps), 1);
+    assert.match(lastLine(lost.world), /step 'upgrade: the desktop shortcut': the desktop shortcut .*AIM\.lnk\)? is not there/);
+    const stays = makeWorld({ keepsShortcut: true });
+    assert.equal(await runInstallCheck(stays.deps), 1);
+    assert.match(lastLine(stays.world), /FAILED at step 'uninstall': the desktop shortcut .*AIM\.lnk\)? is there/);
+    assert.ok(!stays.world.files.has(lower(DESKTOP_LINK)), 'removed by the clean-up');
+    assert.match(joined(stays.world), /cleanup: removed the desktop shortcut/);
+  });
+
+  it('fails at the new install when the page opens with the Desktop shortcut line ticked, and when the upgrade opens with it unticked although the shortcut is there', async () => {
+    const ticked = makeWorld({ driveText: (kind, lines) => (kind === 'new' ? lines.map((line) => (line[0] === 'tree' && line[1] === 'before' && line[4] === 'Desktop shortcut' ? ['tree', 'before', line[2], 2, line[4]] : line)) : lines) });
+    assert.equal(await runInstallCheck(ticked.deps), 1);
+    assert.match(joined(ticked.world), /new install: the drive': on the components page before the click: 'Desktop shortcut' is ticked, should be unticked/);
+    const unticked = makeWorld({ driveText: (kind, lines) => (kind === 'upgrade' ? lines.map((line) => (line[0] === 'tree' && line[1] === 'before' && line[4] === 'Desktop shortcut' ? ['tree', 'before', line[2], 1, line[4]] : line)) : lines) });
+    assert.equal(await runInstallCheck(unticked.deps), 1);
+    assert.match(joined(unticked.world), /upgrade: the drive': on the components page before the click: 'Desktop shortcut' is unticked, should be ticked/);
+  });
+
+  it('removes a desktop shortcut an earlier failed check left, says so, and goes on', async () => {
+    const { world, deps } = makeWorld();
+    world.put(DESKTOP_LINK, Buffer.alloc(20));
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.match(joined(world), new RegExp(`before: left from an earlier check, removed: the desktop shortcut \\(${DESKTOP_LINK.replaceAll('\\', '\\\\')}\\) is there`));
+  });
+
+  it('fails at the zip step, and goes on, when a tool is missing from the zip or the zip is not there', async () => {
+    const missing = makeWorld({ zipEntries: zipMarkers(['ffmpeg', 'rclone', 'restic', 'dnglab']) });
+    assert.equal(await runInstallCheck(missing.deps), 1);
+    assert.match(lastLine(missing.world), /FAILED at step 'zip': AIM-1\.19\.18-win-x64\.zip does not hold resources\/aim\/tools\/win32-x64\/hugin\/\.aim-tool\.json: the tool hugin was left out of the zip/);
+    assert.match(joined(missing.world), /new install: the components page lists 10 lines/, 'the check went on to the install');
+    const gone = makeWorld({ zipEntries: null });
+    assert.equal(await runInstallCheck(gone.deps), 1);
+    assert.match(lastLine(gone.world), /FAILED at step 'zip': AIM-1\.19\.18-win-x64\.zip is not there/);
+  });
+
+  it('skips the zip step when it is given no zip (the clean-up\'s dependencies have none)', async () => {
+    const { world, deps } = makeWorld();
+    delete deps.zipFile;
+    assert.equal(await runInstallCheck(deps), 0, joined(world));
+    assert.doesNotMatch(joined(world), /install check: zip:/);
   });
 
   it('fails at the upgrade when an AIM process runs although Run AIM was unticked', async () => {
@@ -1592,6 +1762,7 @@ describe('the command', () => {
       assert.equal(exit, code);
     }
     assert.equal(given.installer, String.raw`C:\ws\aim\dist\desktop\AIM-1.19.18-win-x64-setup.exe`);
+    assert.equal(given.zipFile, String.raw`C:\ws\aim\dist\desktop\AIM-1.19.18-win-x64.zip`, 'the zip beside the installer: the check looks for the tools in it');
     assert.equal(given.expected, EXPECTED);
     assert.equal(given.env.LOCALAPPDATA, LOCAL);
   });
@@ -2309,7 +2480,7 @@ describe("the uninstaller's own copy, after the uninstaller returned", () => {
     const { world, deps } = makeWorld({ copyLingersMs: 20_000 });
     assert.equal(await runInstallCheck(deps), 0, joined(world));
     assert.match(joined(world), /install check: uninstall: the uninstaller's own copy \(Au_\.exe pid 710\) ended 20\.0 s after the uninstaller returned/);
-    assert.match(joined(world), /uninstall: the program folder, the uninstall entry and the start entry are gone/);
+    assert.match(joined(world), /uninstall: the program folder, the uninstall entry, the desktop shortcut and the start entry are gone/);
   });
 
   it('says so when no copy ran when the check looked', async () => {
@@ -2613,7 +2784,7 @@ describe('no AIM installer runs when any installer of the check starts', () => {
     const list = deps.processes.list;
     let failed = false;
     deps.processes.list = async () => {
-      if (!failed && world.log.at(-1)?.startsWith('install check: refusal:')) {
+      if (!failed && world.log.at(-1)?.startsWith('install check: zip:')) {
         failed = true;
         throw new Error('the process list is unreadable');
       }

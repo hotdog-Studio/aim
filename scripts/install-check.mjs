@@ -7,10 +7,11 @@
 // The check, in order (each step prints one `install check: ...` line; the last line is `install check PASSED in <n> s` or the failure and the step that failed):
 //   before      the user has no AIM installed (no program folder, no AIM uninstall entry under HKCU, no start entry); something left by an earlier failed check is removed first, and said
 //   refusal     the installer with /allusers and /S refuses (a non-zero exit, no elevation) and installs nothing
-//   new install the installer driven page by page: the components page (nine lines with their words, a description for each, dnglab unticked), the Finish page (Run AIM kept, Start when I
-//               sign in ticked); the installer's own process is waited for to end (an installer that finds another running quits at once, without a page); then the files, the left-out record's bytes, the start entry, per-user (no elevation), the uninstall entry's estimated size, AIM's first start and its quit
-//   upgrade     the same installer again (before each installer run, new install, upgrade and uninstall, no other AIM installer runs: it is waited for): dnglab starts unticked and is ticked, Start when I sign in starts ticked and is unticked with Run AIM; the files, the record, the start entry
-//   uninstall   `Uninstall AIM.exe /S`: the program folder, the uninstall entry and the start entry are gone, and the copy of the uninstaller NSIS runs from the temp folder has ended
+//   zip         the zip the build made still holds every optional tool (the packager's archive of the app leaves them out, the build adds them back: scripts/installer-tools.mjs)
+//   new install the installer driven page by page: the components page (ten lines with their words, a description for each, the Desktop shortcut line unticked, dnglab unticked and the Desktop shortcut ticked by the drive), the Finish page (Run AIM kept, Start when I
+//               sign in ticked); the installer's own process is waited for to end (an installer that finds another running quits at once, without a page); then the files (the unticked tool has no folder), the left-out record's bytes, the desktop shortcut, the start entry, per-user (no elevation), the uninstall entry's estimated size, AIM's first start and its quit
+//   upgrade     the same installer again (before each installer run, new install, upgrade and uninstall, no other AIM installer runs: it is waited for): dnglab starts unticked and is ticked, the Desktop shortcut starts ticked (the shortcut is there) and stays ticked, Start when I sign in starts ticked and is unticked with Run AIM; the files, the record, the desktop shortcut (still there: an update keeps it), the start entry
+//   uninstall   `Uninstall AIM.exe /S`: the program folder, the uninstall entry, the desktop shortcut and the start entry are gone, and the copy of the uninstaller NSIS runs from the temp folder has ended
 //   always      (a finally) windows closed, what the check started ended, what is left of the install, the start entry and the data folder it made removed
 //
 // The facts it reads (the registry's text, the files, the processes, what the AutoHotkey script saw) come in as parameters, so scripts/install-check.test.mjs drives every judgement and
@@ -28,8 +29,8 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { APP_ID, SERVER_BUILD_DIR } from '../apps/desktop/electron-builder.config.mjs';
 import { artifactNames, BUILD_FOLDER, endWindowsProcess, listWindowsProcesses, listWindowsWindows } from './ci-desktop.mjs';
-import { exiftoolVersionOf, installerComponents, RECORD_COMMENT } from './installer-components.mjs';
-import { loadManifest } from './tools-manifest.mjs';
+import { exiftoolVersionOf, installerComponents, RECORD_COMMENT, SHORTCUT_LINE } from './installer-components.mjs';
+import { loadManifest, MARKER } from './tools-manifest.mjs';
 
 /** The start entry's value name (the application id, as Electron and the installer name it) and the two keys it lives under. */
 export const ENTRY_NAME = APP_ID;
@@ -64,6 +65,18 @@ function localAppData(env) {
 export const programFolderOf = (env) => path.win32.join(localAppData(env), 'Programs', 'AIM');
 /** AIM's own data (its settings, its database, its log): `%LOCALAPPDATA%\AIM`. */
 export const dataFolderOf = (env) => path.win32.join(localAppData(env), 'AIM');
+
+/** The key the system keeps the user's folders in, expanded (the value `Desktop` is the desktop's folder, wherever it was moved to). */
+export const SHELL_FOLDERS_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders`;
+/** The name of the shortcut the installer's "Desktop shortcut" line makes (the product's name, installer.nsh and the packager's SHORTCUT_NAME). */
+export const DESKTOP_LINK_NAME = 'AIM.lnk';
+/** The shortcut's path: in the registry's desktop folder (`blocks` is a `reg query` of SHELL_FOLDERS_KEY), else in `%USERPROFILE%\Desktop`; undefined when neither is known. */
+export function desktopLinkIn(blocks, env) {
+  const registered = given(valueIn(blocks, SHELL_FOLDERS_KEY, 'Desktop')?.data);
+  const profile = given(env.USERPROFILE);
+  const folder = registered ?? (profile === undefined ? undefined : path.win32.join(profile, 'Desktop'));
+  return folder === undefined ? undefined : path.win32.join(folder, DESKTOP_LINK_NAME);
+}
 
 const HIVES = [
   ['HKEY_CURRENT_USER', 'HKCU'],
@@ -224,6 +237,20 @@ if ($answer -lt 0) { [AimElevation]::Why }
 `;
 }
 
+/** The PowerShell that lists the markers of the optional tools in a zip (the entries named `.aim-tool.json`), one name a line: it reads the zip's directory only. `file` is a path; a quote in it is doubled. */
+export function zipListScript(file) {
+  const quoted = String(file).replaceAll("'", "''");
+  return `$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead('${quoted}')
+try {
+  $zip.Entries | Where-Object { $_.FullName.EndsWith('/${MARKER}') } | ForEach-Object { $_.FullName }
+} finally {
+  $zip.Dispose()
+}
+`;
+}
+
 /** What the elevation script printed: true (elevated), false (not), or null (it could not be read, or the script failed). */
 export function parseElevation(stdout) {
   const answer = String(stdout ?? '').trim();
@@ -245,10 +272,11 @@ export function startedProblems(text) {
   return settings.startAtSignIn === true ? [] : [`desktop.json says "startAtSignIn": ${JSON.stringify(settings.startAtSignIn)}, the entry the installer wrote should have made it true`];
 }
 
-/** What an earlier failed check left on the agent, as sentences for the log: the program folder, each AIM uninstall entry of the user, each start-entry value. Empty on a clean agent. */
-export function leftoversBefore({ programFolderExists, userEntries, startEntry }) {
+/** What an earlier failed check left on the agent, as sentences for the log: the program folder, the desktop shortcut, each AIM uninstall entry of the user, each start-entry value. Empty on a clean agent. */
+export function leftoversBefore({ programFolderExists, userEntries, startEntry, desktopLink, desktopLinkExists = false }) {
   const found = [];
   if (programFolderExists) found.push(String.raw`the program folder (%LOCALAPPDATA%\Programs\AIM) is there`);
+  if (desktopLinkExists) found.push(`the desktop shortcut (${desktopLink}) is there`);
   for (const entry of userEntries) found.push(`the uninstall entry ${entry.key} is there`);
   if (startEntry.run !== undefined) found.push(`the Run value ${ENTRY_NAME} is there (\`${startEntry.run}\`)`);
   if (startEntry.approved !== undefined) found.push(`the StartupApproved value ${ENTRY_NAME} is there`);
@@ -276,11 +304,13 @@ const UNTICKED_IMAGE = 1;
 
 /**
  * What is wrong with the components page's tree: `lines` are `{ index, text, image }` as read, `expected` is `{ required: [label], optional: [{ id, label }] }` (the page's words, from the
- * installer's own list), `unticked` the ids of the optional lines that should be unticked. The lines must be the required ones then the optional ones, each with its words and its state.
+ * installer's own list; `shortcut` is the Desktop shortcut line, `{ id, label }`), `unticked` the ids of the optional lines (and the shortcut's) that should be unticked. The lines must be the required ones, then the
+ * optional ones, then the shortcut's, each with its words and its state.
  */
 export function treeProblems(lines, expected, unticked) {
   const problems = [];
-  const wanted = [...expected.required.map((label) => ({ label, image: REQUIRED_IMAGE })), ...expected.optional.map(({ id, label }) => ({ id, label, image: unticked.includes(id) ? UNTICKED_IMAGE : TICKED_IMAGE }))];
+  const optional = [...expected.optional, ...(expected.shortcut === undefined ? [] : [expected.shortcut])];
+  const wanted = [...expected.required.map((label) => ({ label, image: REQUIRED_IMAGE })), ...optional.map(({ id, label }) => ({ id, label, image: unticked.includes(id) ? UNTICKED_IMAGE : TICKED_IMAGE }))];
   if (lines.length !== wanted.length) problems.push(`the page should list ${wanted.length} lines, the page shows ${lines.length}`);
   for (const [position, want] of wanted.entries()) {
     const line = lines[position];
@@ -357,13 +387,40 @@ export function estimatedSizeProblems(value, bytes) {
 export const DRIVE_LINE_KINDS = ['started', 'page', 'static', 'button', 'tree', 'desc', 'how', 'pressed', 'box', 'closed', 'closedproc', 'close', 'error', 'dump', 'problem', 'treeinfo', 'note'];
 
 /**
- * The two driven runs of the installer. `treeBefore`: the optional lines that are unticked when the components page opens; `tree`: the line the drive changes and to what; `treeAfter`: the unticked
- * ones after the change; `finishBefore` and `finishAfter`: the Finish page's boxes when it opens and when Finish is pressed; `leftOut`: what the left-out record must name after the run;
- * `startEntry`: whether the start entry is on after it; `aimRuns`: whether AIM was started by "Run AIM".
+ * The two driven runs of the installer. `treeBefore`: the optional lines (the Desktop shortcut's id is 'desktop') that are unticked when the components page opens; `changes`: the lines the drive changes and to
+ * what (`id`, `line` the words the drive finds it by, `ticked`); `treeAfter`: the unticked ones after the changes; `finishBefore` and `finishAfter`: the Finish page's boxes when it opens and when Finish is
+ * pressed; `leftOut`: what the left-out record must name after the run; `shortcut`: whether the desktop shortcut is there after it; `startEntry`: whether the start entry is on after it; `aimRuns`: whether AIM
+ * was started by "Run AIM". The new install is the one with the defaults but two changes: the Desktop shortcut line opens unticked and is ticked (the shortcut is made), dnglab opens ticked and is unticked
+ * (no folder for it, the record names it). The upgrade finds the Desktop shortcut ticked (the shortcut is there) and keeps it, finds dnglab unticked (the record) and ticks it.
  */
 export const DRIVES = {
-  new: { kind: 'new', treeBefore: [], tree: { id: 'dnglab', ticked: false }, treeAfter: ['dnglab'], finishBefore: { run: true, signin: false }, finishAfter: { run: true, signin: true }, leftOut: ['dnglab'], startEntry: 'on', aimRuns: true },
-  upgrade: { kind: 'upgrade', treeBefore: ['dnglab'], tree: { id: 'dnglab', ticked: true }, treeAfter: [], finishBefore: { run: true, signin: true }, finishAfter: { run: false, signin: false }, leftOut: [], startEntry: 'off', aimRuns: false },
+  new: {
+    kind: 'new',
+    treeBefore: ['desktop'],
+    changes: [
+      { id: 'dnglab', line: 'dnglab', ticked: false },
+      { id: 'desktop', line: SHORTCUT_LINE.label, ticked: true },
+    ],
+    treeAfter: ['dnglab'],
+    finishBefore: { run: true, signin: false },
+    finishAfter: { run: true, signin: true },
+    leftOut: ['dnglab'],
+    shortcut: true,
+    startEntry: 'on',
+    aimRuns: true,
+  },
+  upgrade: {
+    kind: 'upgrade',
+    treeBefore: ['dnglab'],
+    changes: [{ id: 'dnglab', line: 'dnglab', ticked: true }],
+    treeAfter: [],
+    finishBefore: { run: true, signin: true },
+    finishAfter: { run: false, signin: false },
+    leftOut: [],
+    shortcut: true,
+    startEntry: 'off',
+    aimRuns: false,
+  },
 };
 
 const onOff = (flag) => (flag ? 'on' : 'off');
@@ -376,7 +433,7 @@ export function driveArgs(drive, { installer, resultFile, pageWait, installWait 
     `result=${resultFile}`,
     `pageWait=${pageWait}`,
     `installWait=${installWait}`,
-    `${drive.tree.ticked ? 'tick' : 'untick'}=${drive.tree.id}`,
+    ...drive.changes.map((change) => `${change.ticked ? 'tick' : 'untick'}=${change.line}`),
     `run=${onOff(drive.finishAfter.run)}`,
     `signin=${onOff(drive.finishAfter.signin)}`,
   ];
@@ -465,7 +522,7 @@ const prefixed = (prefix, problems) => problems.map((problem) => `${prefix}${pro
 export function driveProblems(result, drive, expected) {
   const recorded = result.problems.map((problem) => `the drive script recorded: ${problem}`);
   if (result.error !== undefined) return [...recorded, `the drive script stopped: ${result.error}`];
-  const count = expected.required.length + expected.optional.length;
+  const count = expected.required.length + expected.optional.length + (expected.shortcut === undefined ? 0 : 1);
   const labelled = result.descriptions.map((line) => ({ ...line, label: result.tree.before[line.index]?.text ?? `line ${line.index + 1}` }));
   return [
     ...recorded,
@@ -780,13 +837,20 @@ async function startEntryOf(ctx) {
   };
 }
 
-/** What is installed now: the program folder, the user's AIM entries and the machine's (`reg` of the three keys), the start entry. */
+/** The desktop shortcut's path (looked up once: the registry's desktop folder, else the profile's), or undefined when the desktop folder is not known. */
+async function desktopLinkOf(ctx) {
+  if (!('desktopLink' in ctx)) ctx.desktopLink = desktopLinkIn(await ctx.deps.registry.query(SHELL_FOLDERS_KEY), ctx.deps.env);
+  return ctx.desktopLink;
+}
+
+/** What is installed now: the program folder, the desktop shortcut, the user's AIM entries and the machine's (`reg` of the three keys), the start entry. */
 async function installFacts(ctx) {
   const { fs, registry } = ctx.deps;
+  const desktopLink = await desktopLinkOf(ctx);
   const userEntries = aimUninstallEntries(await registry.query(UNINSTALL_KEY, true), ctx.paths.program);
   const machineEntries = [];
   for (const key of MACHINE_UNINSTALL_KEYS) machineEntries.push(...aimUninstallEntries(await registry.query(key, true), ctx.paths.program)); // NOSONAR S9382: two keys, one after the other
-  return { programFolderExists: await fs.exists(ctx.paths.program), userEntries, machineEntries, startEntry: await startEntryOf(ctx) };
+  return { programFolderExists: await fs.exists(ctx.paths.program), desktopLink, desktopLinkExists: desktopLink !== undefined && (await fs.exists(desktopLink)), userEntries, machineEntries, startEntry: await startEntryOf(ctx) };
 }
 
 /** What `installFacts` found as sentences, for the refusal's check that nothing was installed. */
@@ -876,6 +940,13 @@ async function removeInstall(ctx, tag) {
     if (link !== undefined && (await deps.fs.exists(link))) {
       await deps.fs.remove(link);
       ctx.say(`${tag}: removed the Start menu link`);
+    }
+  });
+  await attempt('the desktop shortcut could not be removed', async () => {
+    const link = await desktopLinkOf(ctx);
+    if (link !== undefined && (await deps.fs.exists(link))) {
+      await deps.fs.remove(link);
+      ctx.say(`${tag}: removed the desktop shortcut`);
     }
   });
   await attempt('the uninstall entry could not be removed', async () => {
@@ -1205,7 +1276,8 @@ function sayDrive(ctx, drive, result) {
   for (const line of descriptionLines(result.descriptions, labels)) ctx.say(`${kind}: ${line}`);
   const how = result.how.map((entry) => `${entry.how} ${entry.detail}`).join(', ');
   const by = how === '' ? '' : ` (by ${how})`;
-  ctx.say(`${kind}: ${tickedWord(drive.tree.ticked)} ${drive.tree.id}${by}; the lines now: ${result.tree.after.map((line) => wordsOf(line)).join('; ')}`);
+  const changed = drive.changes.map((change) => tickedWord(change.ticked) + ' ' + change.line).join(', ');
+  ctx.say(`${kind}: ${changed}${by}; the lines now: ${result.tree.after.map((line) => wordsOf(line)).join('; ')}`);
   ctx.say(`${kind}: the Finish page opened with ${boxesWords(result.boxes.before)} and was left with ${boxesWords(result.boxes.after)}`);
 }
 
@@ -1322,6 +1394,40 @@ async function quitStep(ctx) {
   ctx.say('AIM quit: AIM.exe --quit exited 0 and no AIM process is left');
 }
 
+/** What is wrong with the desktop shortcut: `exists` is whether the file `link` is there, `want` whether it should be. */
+export function shortcutProblems(link, exists, want) {
+  if (link === undefined) return ['the desktop folder is not known (no Desktop value under Shell Folders and no USERPROFILE), so the shortcut cannot be looked for'];
+  if (want && !exists) return [`the desktop shortcut ${link} is not there`];
+  if (!want && exists) return [`the desktop shortcut ${link} is there`];
+  return [];
+}
+
+async function shortcutStep(ctx, drive) {
+  const link = await desktopLinkOf(ctx);
+  const exists = link !== undefined && (await ctx.deps.fs.exists(link));
+  const words = drive.kind === 'new' ? 'the Desktop shortcut line was ticked, so the shortcut is there' : 'the shortcut the earlier install made is still there: an update keeps it';
+  judged(ctx, shortcutProblems(link, exists, drive.shortcut), `${labelOf(drive)}: ${words} (${link})`);
+}
+
+/** The path inside the zip of a tool's marker, as the packager's own zip and the build's putting back write it. */
+export const zipMarkerOf = (id) => `resources/aim/tools/${TOOLS_PLATFORM}/${id}/${MARKER}`;
+
+/** What is wrong with the zip's entries (`entries` the names of the markers it holds, or null when the zip is not there): every optional tool in `ids` has its marker in it. */
+export function zipProblems(entries, ids, zipName = 'the zip') {
+  if (entries === null || entries === undefined) return [`${zipName} is not there`];
+  const held = new Set(entries.map((entry) => entry.replaceAll('\\', '/').toLowerCase()));
+  return ids.filter((id) => !held.has(zipMarkerOf(id).toLowerCase())).map((id) => `${zipName} does not hold ${zipMarkerOf(id)}: the tool ${id} was left out of the zip`);
+}
+
+/** Step 2b: the zip the build made holds every optional tool (the installer carries them as archives of their own; the zip is the whole app). */
+async function zipStep(ctx) {
+  const { deps } = ctx;
+  if (deps.zipFile === undefined) return;
+  const entries = await deps.zipEntries(deps.zipFile);
+  const name = win32.basename(deps.zipFile);
+  judged(ctx, zipProblems(entries, ctx.optionalIds, name), `zip: ${name} holds the marker of each of the ${ctx.optionalIds.length} optional tools (${ctx.optionalIds.join(', ')})`);
+}
+
 /** Step 3: a new install, driven, then everything it should have done. */
 async function newInstall(ctx) {
   const drive = DRIVES.new;
@@ -1332,6 +1438,7 @@ async function newInstall(ctx) {
   // a drive that went on past what it found wrong has installed: everything it should have done is looked at
   await inStep(ctx, 'new install: the files', () => filesStep(ctx, drive));
   await inStep(ctx, 'new install: the record', () => recordStep(ctx, drive));
+  await inStep(ctx, 'new install: the desktop shortcut', () => shortcutStep(ctx, drive));
   await inStep(ctx, 'new install: the start entry', () => startEntryStep(ctx, drive));
   await inStep(ctx, 'new install: per user', () => perUserStep(ctx, drive, facts));
   await inStep(ctx, 'new install: EstimatedSize', () => sizeStep(ctx, drive));
@@ -1347,6 +1454,7 @@ async function upgrade(ctx) {
   await inStep(ctx, 'upgrade: the drive', () => driveInstaller(ctx, drive));
   await inStep(ctx, 'upgrade: the files', () => filesStep(ctx, drive));
   await inStep(ctx, 'upgrade: the record', () => recordStep(ctx, drive));
+  await inStep(ctx, 'upgrade: the desktop shortcut', () => shortcutStep(ctx, drive));
   await inStep(ctx, 'upgrade: the start entry', () => startEntryStep(ctx, drive));
   await inStep(ctx, 'upgrade: no AIM runs', async () => {
     await ctx.deps.sleep(BOUNDS.poll * 1000);
@@ -1369,7 +1477,7 @@ async function uninstall(ctx) {
     return !facts.programFolderExists && facts.userEntries.length === 0;
   });
   await waitForUninstallerCopy(ctx, copiesBefore, returnedAt);
-  judged(ctx, [...installedWords(facts), ...startEntryProblems(facts.startEntry, paths.exe, 'off')].filter((word, index, all) => all.indexOf(word) === index), 'uninstall: the program folder, the uninstall entry and the start entry are gone');
+  judged(ctx, [...installedWords(facts), ...startEntryProblems(facts.startEntry, paths.exe, 'off')].filter((word, index, all) => all.indexOf(word) === index), 'uninstall: the program folder, the uninstall entry, the desktop shortcut and the start entry are gone');
 }
 
 /** The most lines of each of AIM's logs the check prints when something went wrong, the most characters of each line, and the most bytes read from the end of each file. */
@@ -1457,7 +1565,7 @@ async function cleanup(ctx) {
       }
     });
   }
-  const left = installedWords(await installFacts(ctx).catch(() => ({ programFolderExists: false, userEntries: [], machineEntries: [], startEntry: {} })));
+  const left = installedWords(await installFacts(ctx).catch(() => ({ programFolderExists: false, desktopLinkExists: false, userEntries: [], machineEntries: [], startEntry: {} })));
   if (ctx.dataBefore === null && (await deps.fs.list(paths.data).catch(() => null)) !== null) left.push(`the data folder (${paths.data}) is still there`);
   problems.push(...left);
   return problems;
@@ -1523,6 +1631,7 @@ export async function runInstallCheck(deps) {
   try {
     await inStep(ctx, 'before', () => before(ctx));
     await inStep(ctx, 'refusal', () => refusal(ctx));
+    await inStep(ctx, 'zip', () => zipStep(ctx));
     await newInstall(ctx);
     await upgrade(ctx);
     await inStep(ctx, 'uninstall: no other installer runs', () => noInstallerRuns(ctx, 'uninstall'));
@@ -1664,8 +1773,8 @@ export function createFs() {
 
 /** The page's words (what the installer lists) from the build's own facts: the manifest, the Electron pin, ExifTool's package in the server folder, the release's number. */
 export function pageWordsOf({ version, serverDir }) {
-  const { required, optional } = installerComponents({ manifest: loadManifest(), aimVersion: version, exiftoolVersion: exiftoolVersionOf(serverDir) });
-  return { required: required.map((component) => component.label), optional: optional.map(({ id, label }) => ({ id, label })) };
+  const { required, optional, shortcut } = installerComponents({ manifest: loadManifest(), aimVersion: version, exiftoolVersion: exiftoolVersionOf(serverDir) });
+  return { required: required.map((component) => component.label), optional: optional.map(({ id, label }) => ({ id, label })), shortcut: { id: shortcut.id, label: shortcut.label } };
 }
 
 /** What a program said, from its standard output and its standard error (an error of execFile carries both). */
@@ -1746,12 +1855,21 @@ function longTempFolder(env, realpath, log) {
 const flatWords = (text) => String(text ?? '').replaceAll(/\s+/g, ' ').trim().slice(0, 200);
 
 /** The real dependencies of `runInstallCheck` for `{ env, installer, workDir, expected }`. */
-export function realDeps({ env, installer, workDir, expected, root = ROOT, realpath = realpathSync.native, log = (line) => console.log(line), execute = exec, capture = captured }) {
+export function realDeps({ env, installer, zipFile, workDir, expected, root = ROOT, realpath = realpathSync.native, log = (line) => console.log(line), execute = exec, capture = captured }) {
   const stateFile = path.join(root, STATE_FILE);
   return {
     env,
     tempFolder: longTempFolder(env, realpath, log),
     installer,
+    zipFile,
+    // the names of the tools' markers inside the zip, or null when there is no zip (one read of its directory, bounded by 30 seconds, within the phase's allowance for reads)
+    zipEntries: async (file) => {
+      if (!(await createFs().exists(file))) return null;
+      const encoded = Buffer.from(zipListScript(file), 'utf16le').toString('base64');
+      const answer = await capture(POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { timeout: 30_000 });
+      if (answer.code !== 0) throw new Error(`the zip's entries could not be listed: exit ${answer.code}, ${flatWords(answer.stderr)}`);
+      return answer.stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
+    },
     workDir,
     expected,
     sampleMs: BOUNDS.watchEvery * 1000,
@@ -1824,6 +1942,7 @@ export async function runCommand(env, io = {}) {
   const root = io.root ?? ROOT;
   const exists = io.exists ?? ((file) => createFs().exists(file));
   const installer = path.win32.join(root, BUILD_FOLDER, artifactNames(env.VERSION).installer);
+  const zipFile = path.win32.join(root, BUILD_FOLDER, artifactNames(env.VERSION).zip);
   if (!(await exists(installer))) return cannot(`${installer} is not there (corepack pnpm build:desktop makes it)`);
   if (!(await exists(AUTOHOTKEY))) return cannot(`${AUTOHOTKEY} is not there (the agent's AutoHotkey v2)`);
   let expected;
@@ -1834,7 +1953,7 @@ export async function runCommand(env, io = {}) {
   }
   const workDir = io.workDir ?? (await mkdtemp(path.join(tmpdir(), 'aim-install-check-')));
   try {
-    return await (io.run ?? runInstallCheck)((io.makeDeps ?? realDeps)({ env, installer, workDir, expected, root }));
+    return await (io.run ?? runInstallCheck)((io.makeDeps ?? realDeps)({ env, installer, zipFile, workDir, expected, root }));
   } finally {
     if (io.workDir === undefined) await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
