@@ -74,6 +74,19 @@ async function waitFor(check, what, ms = 60_000) {
   }
 }
 
+/**
+ * SIGINT to `pid`, as a terminal sends it to each of its foreground processes. The supervisor, signalled first, forwards the interrupt to
+ * its children off win32, and the stand-in web exits on it at once: when this process is descheduled between two kills (a loaded CI host,
+ * Jenkins build 63), the web can be gone before its own SIGINT. That ending is the one the round asks for, so ESRCH is not an error.
+ */
+function interruptUnlessGone(pid) {
+  try {
+    process.kill(pid, 'SIGINT');
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
+}
+
 /** One round: a fresh config folder, the real worker and a stand-in web under the supervisor, then the stop together with an interrupt. */
 async function round(n, port) {
   const cfg = join(dir, `cfg${n}`);
@@ -118,7 +131,7 @@ async function round(n, port) {
   if (WINDOWS) {
     interrupt = fetch(`${url}/test/interrupt`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ signal: n % 2 === 0 ? 'SIGINT' : 'SIGBREAK' }) }).then((r) => r.status);
   } else {
-    for (const pid of [child.pid, lock.pid, webPid]) process.kill(pid, 'SIGINT');
+    for (const pid of [child.pid, lock.pid, webPid]) interruptUnlessGone(pid);
     interrupt = Promise.resolve(204);
   }
   const answers = await Promise.all([stop, interrupt]).catch(() => 'the requests were cut off by the shutdown');
