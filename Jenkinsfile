@@ -1,15 +1,15 @@
-// AIM — Jenkins pipeline. Same shape as another-project's Jenkinsfile: a scripted
+// AIM — Jenkins pipeline. A scripted
 // `node { try { stages } catch { } finally { notifyNtfy() } }`, catchError +
 // `error` per test stage so every report publishes before the build stops,
 // SonarQube analysis + quality gate, cleanup at the end.
 //
-// Shared controller: this job's globals are AIM_-prefixed (another-project uses RR_)
+// Shared controller: this job's globals are AIM_-prefixed (other jobs on it use their own prefixes)
 // so nothing leaks between apps. Recognised globals, all optional:
 //   AIM_APP_IMAGE          docker image name for the build (default: aim)
 //   AIM_SONAR_PROJECT_KEY  overrides sonar.projectKey from sonar-project.properties
 //   AIM_REGISTRY           where green release builds are published (default 127.0.0.1:5000 —
-//                          the tailnet registry runs on this controller; a host cannot hairpin
-//                          into its own tailnet service VIP, so the push goes over loopback)
+//                          the registry runs on this controller; a host cannot hairpin
+//                          into its own service address, so the push goes over loopback)
 //   AIM_GIT_CREDENTIALS_ID fallback for the checkout credential when scm.userRemoteConfigs
 //                          is not script-approved (the Version/Release stages push tags with it)
 //   AIM_PLATFORM_IMAGES    unset or 'on': a build that makes the platform image (main, or a branch build that asked for it: BUILD_PLATFORMS below) needs the arm64
@@ -17,9 +17,10 @@
 //                          app lane are skipped with one loud line and the build description says so; any other value fails the build at the start. A kill switch for an agent that is
 //                          down for days, not a setting to leave on.
 //   AIM_GITHUB_CREDENTIALS_ID the Jenkins credential (Username with password: a GitHub user and a token that may write releases of hotdog-Studio/aim) the stage 'GitHub release' uses to
-//                          publish the GitHub release of a main build (default: github-credential, the one another project uses). Missing or refused by GitHub: that release is SKIPPED, loudly, and the build stays green (D166)
-//   AIM_AGENT_REGISTRY     where the build agent pushes the arm64 image (default registry.example.com,
-//                          the tailnet name; it cannot reach the controller's loopback registry)
+//                          publish the GitHub release of a main build (no default). Unset, missing in Jenkins, or refused by GitHub: that release is SKIPPED, loudly, and the build stays green
+//   AIM_AGENT_REGISTRY     where the build agent pushes the arm64 image (no default: a build that makes the platform image fails without it; it is the registry's
+//                          name as the agent reaches it, because the agent cannot reach the controller's loopback registry)
+//   AIM_NTFY_URL           the ntfy topic address a failed or fixed build is announced to (no default: unset, the notification is skipped)
 //   AIM_ALLOW_LOOP         '1' runs 'Run Loop Tests' (needs a Docker host that allows --privileged
 //                          and a kernel with the exfat and ntfs3 drivers); anything else skips it, and a
 //                          skip on a releasing branch (or a loop case that skipped itself, HFS+ without
@@ -86,14 +87,18 @@ def notifyNtfy() {
     def priority = (result == 'SUCCESS') ? '1' : (result == 'UNSTABLE' ? '3' : '4')
     def ver      = env.APP_VERSION ? " v${env.APP_VERSION}" : ''
     def title    = fixed ? "${env.JOB_NAME} #${env.BUILD_NUMBER}${ver} fixed" : "${env.JOB_NAME} #${env.BUILD_NUMBER}${ver} ${result}"
+    if (!env.AIM_NTFY_URL) {
+        echo 'ntfy: AIM_NTFY_URL not configured — build notification skipped'
+        return
+    }
     try {
         withCredentials([string(credentialsId: 'ntfy-ci-token', variable: 'NTFY_TOKEN')]) {
             sh """curl -fsS -m 15 -H "Authorization: Bearer \$NTFY_TOKEN" -H "Title: ${title}" -H "Priority: ${priority}" \\
                   -H "Click: ${env.BUILD_URL}" -H "Tags: ${fixed ? 'white_check_mark' : 'x'}" \\
-                  -d "${env.BUILD_URL}console" https://ntfy.example.com/ci >/dev/null || true"""
+                  -d "${env.BUILD_URL}console" ${env.AIM_NTFY_URL} >/dev/null || true"""
         }
     } catch (ignored) {
-        echo 'ntfy: credential ntfy-ci-token not configured — build notification skipped'
+        echo 'ntfy: credential ntfy-ci-token or AIM_NTFY_URL not configured — build notification skipped'
     }
 }
 
@@ -199,7 +204,7 @@ def agentEnv(String version, String sha, String commit, String target) {
 // What scripts/ci-images.mjs reads for a release's platform image, from the checkout's commit and the version. One definition: the Version stage computes it once.
 def platformImageEnv(scmVars, String version) {
     def commit = scmVars.GIT_COMMIT
-    def agentTarget = "${env.AIM_AGENT_REGISTRY ?: 'registry.example.com'}/hotdogstudio/aim"
+    def agentTarget = "${env.AIM_AGENT_REGISTRY ?: error('AIM_AGENT_REGISTRY is not set: the build agent needs the registry name it pushes the arm64 image to')}/hotdogstudio/aim"
     return agentEnv(version, commit.substring(0, 8), commit, agentTarget)
 }
 
@@ -296,7 +301,7 @@ node {
             // (scripts/ci-host-path.sh, from the previous checkout; $PWD if it is not there).
             sh 'E2E_HOST="$( [ -f scripts/ci-host-path.sh ] && bash scripts/ci-host-path.sh || echo "$PWD" )"; docker run --rm --pull never --entrypoint chown -v "$E2E_HOST/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e || true'
         }
-        deleteDir()                      // clean workspace, as in another-project
+        deleteDir()                      // clean workspace, as usual
         scmVars = checkout scm
     }
 
@@ -692,7 +697,7 @@ node {
             // The built image, started with fake devices and the fixture cards
             // (docker-compose.e2e.yml): scripts/smoke.mjs imports a card over HTTP,
             // then, on a fresh stack, Cypress drives it through the browser.
-            // Sequential, one stack at a time, same reasoning as another-project's E2E lanes.
+            // Sequential, one stack at a time, same reasoning as the other E2E lanes.
             //
             // The agent is a container with the host's Docker socket (DooD): compose bind sources
             // must be HOST paths (AIM_E2E_ROOT from scripts/ci-host-path.sh), and a port published
@@ -839,7 +844,7 @@ node {
 
     stage('Platform agents ready') {
         // The last look before a version is consumed (I2 of the final review). The image was built up to two hours ago and is PUSHED only after the git tag
-        // exists; an agent that went away in between (the-arm64-agent is a printer host) would leave a tagged release without its image. So the agent is
+        // exists; an agent that went away in between (a build agent can be a small shared machine) would leave a tagged release without its image. So the agent is
         // asked once more, right before the tag: does Docker answer as the right engine, is the image this build made still there, and does the registry answer
         // (`scripts/ci-images.mjs ready`; the registry line is information, never a refusal: only an HTTP answer is expected, and the push is what proves it). It
         // runs only when the Release stage will tag with the platform image on (its start check passed: what the gate below asks again, and the build releases: a build that asked for the
@@ -879,8 +884,8 @@ node {
     // No deploy stage: AIM needs real USB devices (/dev, privileged), so it is not
     // deployed from this controller. A green build of `main` or of the current sprint's
     // `sprint-<N>/<name>` branch IS the release: the git tag first, then the image into the
-    // tailnet registry; the box with the card reader pulls
-    // registry.example.com/hotdogstudio/aim:<version> (docs/deploy.md).
+    // registry; the box with the card reader pulls
+    // <registry>/hotdogstudio/aim:<version> (docs/deploy.md).
     stage('Release') {
         // Which branches release, and what they push, is scripts/ci-release.mjs's decision (tested under
         // test:scripts): --check exits 0 for main and the current sprint's sprint-<N>/<name>, 3 for any
@@ -1008,7 +1013,7 @@ node {
             if (archiveFailure != null || pushFailure != null) {
                 echo "GitHub release SKIPPED: the archive or the platform push of v${version} did not finish, so the release would name files that are not there; the stage Release verdict says what is missing: run this build again on the same commit and it makes the release too"
             } else {
-                def githubCred = env.AIM_GITHUB_CREDENTIALS_ID ?: 'github-credential'
+                def githubCred = env.AIM_GITHUB_CREDENTIALS_ID ?: ''
                 def haveGithub = false
                 try {
                     withCredentials([usernamePassword(credentialsId: githubCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {
@@ -1018,7 +1023,7 @@ node {
                     haveGithub = false
                 }
                 if (!haveGithub) {
-                    githubNote = "GitHub release SKIPPED: no GitHub credential '${githubCred}' (Username with password: a GitHub user and a token that may write releases of the repository) in Jenkins"
+                    githubNote = "GitHub release SKIPPED: no GitHub credential '${githubCred}' (set AIM_GITHUB_CREDENTIALS_ID to a Jenkins credential, Username with password: a GitHub user and a token that may write releases of the repository)"
                 } else {
                     try {
                         withCredentials([usernamePassword(credentialsId: githubCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {

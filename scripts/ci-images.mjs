@@ -195,7 +195,7 @@ function tryRun(run, args, opts = {}) {
  * The name of a platform's start-check container, `aim-ci-<suffix>-<sha8>`. A name, not only the id `docker run` prints, so a cleanup that runs
  * after the stage was killed (the `finally` of the check never ran) can still find and remove the container. One executor per agent means two
  * builds cannot hold the same name at once; a leftover of an earlier, aborted build of the same commit is removed before the new container starts.
- * the-arm64-agent's Grafana "Container gone" rule needs this pattern: `aim-ci-arm64-[0-9a-f]{8}`.
+ * A monitoring rule for a container that has gone needs this pattern: `aim-ci-arm64-[0-9a-f]{8}`.
  */
 export function containerName(platform, sha) {
   if (!/^[0-9a-f]{8}$/.test(sha)) throw new Error(`'${sha}' is not the 8 hex characters of a commit (SHA)`);

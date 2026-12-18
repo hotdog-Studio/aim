@@ -4,7 +4,7 @@
 # Jenkins runs in a container that talks to the host's Docker daemon (DooD). A `-v "$PWD/x:/x"` or a
 # compose `./x` bind source is interpreted by the HOST daemon, so the workspace path the container
 # sees (/var/jenkins_home/workspace/AIM_main) must be translated to where the host mounts
-# /var/jenkins_home (/var/opt/jenkins/data on the-ci-host); otherwise the daemon silently creates an
+# /var/jenkins_home (for example /var/opt/jenkins/data); otherwise the daemon silently creates an
 # empty tree at the container-side path on the host and the stack sees none of the workspace's files.
 #
 #   bash scripts/ci-host-path.sh   -> /var/opt/jenkins/data/workspace/AIM_main   (inside the Jenkins container)

@@ -96,7 +96,7 @@ function createTag(name, version, run) {
     '-c',
     'user.name=Jenkins',
     '-c',
-    'user.email=jenkins@the-ci-host',
+    'user.email=jenkins@ci.invalid',
     'tag',
     '-a',
     name,

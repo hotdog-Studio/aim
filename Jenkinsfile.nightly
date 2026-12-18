@@ -17,6 +17,7 @@
 // `corepack pnpm preflight:nightly` (scripts/preflight-nightly.mjs).
 //
 // Globals, shared with the push job (Jenkinsfile), all optional:
+//   AIM_NTFY_URL    the ntfy topic address a failed or fixed build is announced to (no default: unset, no notification)
 //   AIM_APP_IMAGE   base name of the image; this job builds `<it>-nightly` (default aim-nightly), so a
 //                   push build's E2E stage never finds its `aim` re-tagged under it
 //   AIM_ALLOW_LOOP  '1' runs the Loop E2E lane (needs a Docker host that allows --privileged and a
@@ -41,14 +42,18 @@ def notifyNtfy() {
     if (result == 'SUCCESS' && !fixed) { return }
     def priority = (result == 'SUCCESS') ? '1' : (result == 'UNSTABLE' ? '3' : '4')
     def title    = fixed ? "${env.JOB_NAME} #${env.BUILD_NUMBER} fixed" : "${env.JOB_NAME} #${env.BUILD_NUMBER} ${result}"
+    if (!env.AIM_NTFY_URL) {
+        echo 'ntfy: AIM_NTFY_URL not configured — build notification skipped'
+        return
+    }
     try {
         withCredentials([string(credentialsId: 'ntfy-ci-token', variable: 'NTFY_TOKEN')]) {
             sh """curl -fsS -m 15 -H "Authorization: Bearer \$NTFY_TOKEN" -H "Title: ${title}" -H "Priority: ${priority}" \\
                   -H "Click: ${env.BUILD_URL}" -H "Tags: ${fixed ? 'white_check_mark' : 'x'}" \\
-                  -d "${env.BUILD_URL}console" https://ntfy.example.com/ci >/dev/null || true"""
+                  -d "${env.BUILD_URL}console" ${env.AIM_NTFY_URL} >/dev/null || true"""
         }
     } catch (ignored) {
-        echo 'ntfy: credential ntfy-ci-token not configured — build notification skipped'
+        echo 'ntfy: credential ntfy-ci-token or AIM_NTFY_URL not configured — build notification skipped'
     }
 }
 

@@ -202,7 +202,7 @@ function precheck(env, log) {
     return EXIT_SKIPPED;
   }
   if (!env.GITHUB_TOKEN) {
-    log('GitHub release SKIPPED: no GitHub token (the credential github-credential is not available to this build)');
+    log('GitHub release SKIPPED: no GitHub token (the GitHub credential is not available to this build)');
     return EXIT_SKIPPED;
   }
   return null;

@@ -225,8 +225,9 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
     assert.ok(!code.includes(':latest'), 'the Jenkinsfile names no tag; scripts/ci-release.mjs and scripts/ci-images.mjs do');
   });
 
-  it('the agent registry is its own global with the tailnet default, apart from the controller\'s loopback AIM_REGISTRY', () => {
-    assert.match(code, /AIM_AGENT_REGISTRY \?: 'registry\.example\.com'/);
+  it('the agent registry is its own global with no default (a build fails without it), apart from the controller\'s loopback AIM_REGISTRY', () => {
+    assert.match(code, /env\.AIM_AGENT_REGISTRY \?: error\(/);
+    assert.ok(!/ts\.net/.test(code), 'no private host name in the pipeline');
     assert.match(code, /def registry\s+= env\.AIM_REGISTRY \?: '127\.0\.0\.1:5000'/);
   });
 });
@@ -757,8 +758,8 @@ describe('the GitHub release of a main build (D165 to D168): a stage after the a
     assert.match(github, /if \(archiveFailure != null \|\| pushFailure != null\) \{\s+echo "GitHub release SKIPPED:/);
   });
 
-  it('uses the credential AIM_GITHUB_CREDENTIALS_ID, default github-credential (D166), documented in the header with the other globals', () => {
-    assert.ok(github.includes("env.AIM_GITHUB_CREDENTIALS_ID ?: 'github-credential'"));
+  it('uses the credential AIM_GITHUB_CREDENTIALS_ID, no default, documented in the header with the other globals', () => {
+    assert.ok(github.includes("env.AIM_GITHUB_CREDENTIALS_ID ?: ''"));
     assert.match(raw, /^\/\/ {3}AIM_GITHUB_CREDENTIALS_ID /m);
     assert.match(raw, /GitHub release \(main only:/, 'the stage list in the header names it');
   });

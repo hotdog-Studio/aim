@@ -3,10 +3,10 @@
 #   docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml -p "$AIM_E2E_ALIAS" up -d --wait
 #   SMOKE_URL="http://$AIM_E2E_ALIAS:8000" node scripts/smoke.mjs
 #
-# The agent is itself a container on the-ci-host (Jenkins with the host's Docker socket), so a port
+# The agent is itself a container on the CI host (Jenkins with the host's Docker socket), so a port
 # published on the host's loopback is out of its reach: build #14 saw ECONNREFUSED on 127.0.0.1:8000
 # while the stack was healthy. Instead the stack joins the host's shared `nginx_net` bridge (the
-# another-project test stack's pattern), where the Jenkins container already sits, and the smoke and
+# usual pattern for such test stacks), where the Jenkins container already sits, and the smoke and
 # Cypress dial the service by AIM_E2E_ALIAS. That name is this executor's alias (the Jenkinsfile sets it,
 # R188): the compose service name `aim` is an alias on nginx_net for every stack, so two branches'
 # E2E stages running at once would answer for each other's `aim`. Nothing is published, so no host
