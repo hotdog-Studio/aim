@@ -611,7 +611,7 @@ corepack pnpm install
 corepack pnpm build:app
 ```
 
-`build:app` took under a minute on a development PC when the clone had been built once before (the whole native smoke, which includes this build and also encodes a clip, took about 1.5 minutes there); a first build, and `corepack pnpm install`, take longer. It builds the web app and the worker, deploys the worker with its production dependencies, compiles the
+`build:app` takes under a minute on an ordinary PC when the clone had been built once before (the whole native smoke, which includes this build and also encodes a clip, took about 1.5 minutes there); a first build, and `corepack pnpm install`, take longer. It builds the web app and the worker, deploys the worker with its production dependencies, compiles the
 helper with the C# compiler that ships with Windows, and writes `dist\aim\`: `worker\`, `web\`, `start.mjs`, `helper\aim-helper.exe`, `VERSION` (the version of the clone)
 and, when you fetched the tools first ([Tools on Windows](#tools-on-windows)), `tools\win32-x64\` with them. The build fails when the deployed worker holds no copy of the Immich CLI, which ships inside it, and (since `v1.18.4`) when the built HEIC decoder is missing (`worker/dist/heif-wasm-child.mjs` beside `main.mjs`, or `libheif-js`'s `.js` and `.wasm` not resolving to a file inside the deployed worker). With nothing fetched on Windows, the build says there are no fetched tools (and to run `tools:fetch`); on Linux, where the manifest lists none, it says so instead of telling you to run `tools:fetch`, and when `AIM_BUNDLED_TOOLS_DIR` is set it adds that a run from the folder finds the programs there and the folder carries none of its own.
 The folder holds copies, with no symbolic link or junction to the clone, so it can be moved to another place on the same machine
@@ -773,7 +773,7 @@ for it, and where AIM finds the file. All of them are 64-bit builds for Windows 
 
 | Group | Programs and what AIM uses them for | Windows build | Version (the Dockerfile's pin) | What `tools:fetch` does | Where AIM finds it |
 | --- | --- | --- | --- | --- | --- |
-| ffmpeg, ffprobe | `ffmpeg`, `ffprobe`: video thumbnails, the video and timelapse transforms | **third-party build** by gyan.dev (ffmpeg.org publishes source only), its "essentials" zip; GPL | 9.0.2 (no pin: the image has Debian's 5.1; the real-tool tests ran AIM's ffmpeg arguments against 9.0.2 on the development PC, and the timelapse needed two additions there, below) | downloads the zip, takes `ffmpeg.exe` and `ffprobe.exe` | `vendor\tools\win32-x64\ffmpeg\bin\` |
+| ffmpeg, ffprobe | `ffmpeg`, `ffprobe`: video thumbnails, the video and timelapse transforms | **third-party build** by gyan.dev (ffmpeg.org publishes source only), its "essentials" zip; GPL | 9.0.2 (no pin: the image has Debian's 5.1; the real-tool tests ran AIM's ffmpeg arguments against 9.0.2 on a Windows 11 PC, and the timelapse needed two additions there, below) | downloads the zip, takes `ffmpeg.exe` and `ffprobe.exe` | `vendor\tools\win32-x64\ffmpeg\bin\` |
 | rclone | `rclone`: the rclone source and exporter, and restic's `rclone:` repositories | the rclone project's own build, a zip | 1.75.2 (the pin) | downloads the zip, takes `rclone.exe` | `vendor\tools\win32-x64\rclone\rclone.exe` |
 | restic | `restic`: the Restic exporter | the restic project's build, a zip with one exe | 0.19.1 (the pin) | downloads the zip and stores its exe as `restic.exe` (AIM looks for that name) | `vendor\tools\win32-x64\restic\restic.exe` |
 | dnglab | `dnglab`: the DNG conversion transform | the dnglab project's build, a zip | 0.8.0 (the pin) | downloads the zip, takes `dnglab.exe` and the files beside it; once Hugin is in place the last pass of the command adds Microsoft's `vcruntime140.dll`, the same file Hugin's installer carries (see Hugin above) | `vendor\tools\win32-x64\dnglab\dnglab.exe` |
@@ -1011,9 +1011,7 @@ three lines together; the file name is built as `dnglab_<version>-1_<arch>.deb`,
 needs the `Dockerfile` and `scripts/preflight-linux.mjs` edited as well. Then run `corepack pnpm preflight:linux`, rebuild, and
 convert a RAW of each camera you own before the next import.
 
-*Owner note, arm64.* The release pipeline is now written to build the arm64 image on a Raspberry Pi ([The two images](#the-two-images)), which was the first native use of the pinned arm64 hash: build 3 built the image on the Pi and its dnglab stage printed `dnglab_0.8.0-1_arm64.deb: OK`; the image has not been pushed. Before that the hash had been checked only once,
-when the pin was made: `docker build --platform linux/arm64 --target dnglab .` (under emulation) printed
-`dnglab_0.8.0-1_arm64.deb: OK`. A Raspberry Pi or an Apple-silicon host builds the arm64 package; if a hash is ever wrong, the
+**The arm64 build.** The dnglab package for arm64 is downloaded and checked against a pinned SHA-256 when the image is built (`docker build --platform linux/arm64 --target dnglab .` prints `dnglab_0.8.0-1_arm64.deb: OK`). A Raspberry Pi or an Apple-silicon host builds the arm64 package; if a hash is ever wrong, the
 build stops at that line, and the fix is the checksum, not turning the check off. The
 [dnglab README](https://github.com/dnglab/dnglab/blob/main/README.md) (its note on malformed input) recommends not using dnglab where malformed files could do harm or where panics and aborts are unacceptable; AIM runs it on a
 card's files inside the container as a child of the worker, and a crash fails that one file.
@@ -1175,7 +1173,7 @@ The build stage also carries a compiler toolchain (`python3`, `make`, `g++`) as 
 built from source when that download fails. No compiler or build tool ships in the runtime image; a
 fallback build leaves only the compiled module there.
 
-Measured on 2026-11-08 (amd64), on an image that still had the `libheif-examples` package (it is gone since `v1.19.0`, so the figures below are about 0.2 MB too large and have not been measured again), dnglab, `hugin-tools`, `enfuse` and `enblend`: a 413 MB
+Sizes for amd64, on an image that still had the `libheif-examples` package (it is gone since `v1.19.0`, so the figures below are about 0.2 MB too large and have not been measured again), dnglab, `hugin-tools`, `enfuse` and `enblend`: a 413 MB
 download (compressed) and about 1.26 GB unpacked (`du -sx /` reads 1202 MiB). Docker Desktop's containerd store reports the
 two together as about 1.67 GB. The unpacked layers, from `docker history`:
 
@@ -1198,8 +1196,7 @@ of the ffmpeg libraries, so `--no-install-recommends` cannot leave them out.
 
 `libheif-examples` was the opposite while the image had it (it was removed in `v1.19.0`): libheif, the HEVC decoder (libde265) and the encoder (x265) are already
 there as ffmpeg dependencies, so the HEIC/HEIF transform's `heif-convert` added one package, 174 KiB
-unpacked and about 80 KB compressed, so the image stayed at 344 MB compressed. That was measured on
-2026-11-08 by building the image with and without the package and comparing `docker image inspect` sizes and
+unpacked and about 80 KB compressed, so the image stayed at 344 MB compressed. That was measured by building the image with and without the package and comparing `docker image inspect` sizes and
 `dpkg-query` lists. The worker row reads 114 MB where the 2026-10-30 table said 113 MB: the worker layer
 holds no libheif, so that difference comes from other changes to the worker since then.
 
@@ -1223,9 +1220,8 @@ theme (20.9 MB), wxWidgets (17.8 MB), `hugin-data` (17.8 MB) and `hugin-tools` i
 
 `enblend` (the panorama's blender, which `hugin_executor --stitching` runs) is a package of its own in bookworm, not pulled in by
 `hugin-tools` (which only recommends `libpano13-bin`), so the Dockerfile and the Linux lane install it by name. It shares every
-library with `enfuse` (the two come from one source), so it adds only its own files: 3.97 MB unpacked, 2.0 MB to download. Measured on
-2026-11-08 with the method above (the same Dockerfile built with and without `enblend` on the apt line, side tags `aim:t111-with` and
-`aim:t111-without`, removed after): 413,363,036 and 412,527,579 bytes by `docker image inspect` (835,457 bytes more), the apt layer
+library with `enfuse` (the two come from one source), so it adds only its own files: 3.97 MB unpacked, 2.0 MB to download. Measured
+with the method above (the same Dockerfile built with and without `enblend` on the apt line): 413,363,036 and 412,527,579 bytes by `docker image inspect` (835,457 bytes more), the apt layer
 745 and 743 MB in `docker history`, and `du -sx /` 1,231,268 and 1,229,036 KiB (1202.4 and 1200.2 MiB). The built image answers
 `enblend --version` (`enblend 4.2`) and `pano_modify -h`; `scripts/smoke.mjs` runs both (`hugin_executor` exits 255 for its help, so the
 smoke does not ask it), and the Linux lane also checks that `hugin_executor`, `pto_gen`, `cpfind`, `cpclean` and `autooptimiser` are there.
