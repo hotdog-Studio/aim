@@ -215,7 +215,8 @@ export interface RulesFormProps {
  * and for a drop folder's card what happens to its files after import.
  * Anything left blank or on "inherits" is not part of the rules, and a form with nothing set
  * saves `rules: null`. Each list is the global one ("Use the global list") or the card's own, which
- * may be empty: no exporters (the card is not imported) or no transforms. The offset is checked here first; the worker checks the rest.
+ * may be empty: no exporters (the card is not imported) or no transforms.
+ * The offset is checked here first; the worker checks the rest.
  * Disabled instances are offered too, so a rule that names one survives an unrelated save; ids
  * of deleted instances are listed as "removed on save" and dropped (R82).
  */

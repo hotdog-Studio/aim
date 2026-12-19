@@ -177,6 +177,7 @@ describe('<CardRow>', () => {
     mountRow({ rules_errors: ['Rules could not be read'] });
     cy.contains('[data-tone]', /^rules$/).should('not.exist');
     cy.contains('summary', 'Rules').click();
+    cy.contains('legend', 'Exporters').parent().contains('label', 'Use the global list').find('input[type=checkbox]').uncheck();
     cy.contains('label', 'NAS').find('input[type=checkbox]').check();
     cy.contains('button', 'Save').click();
     cy.wait('@patch').its('request.body').should('deep.equal', { rules: { exporters: ['nas'] } });

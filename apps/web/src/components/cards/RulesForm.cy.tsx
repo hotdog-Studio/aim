@@ -56,7 +56,7 @@ describe('<RulesForm>', () => {
     cy.contains('label', 'HEIC to JPEG').find('input[type=checkbox]').should('be.checked').and('be.disabled');
     cy.contains('label', 'Cold (disabled)').find('input[type=checkbox]').should('not.be.checked').and('be.disabled');
     cy.contains('label', 'DNG (disabled)').find('input[type=checkbox]').should('not.be.checked').and('be.disabled');
-    // Disabled instances still offer their override fields (R82).
+    // Disabled instances still offer their override fields.
     cy.contains('label', 'Cold (disabled) · Path').find('input').should('have.attr', 'placeholder', 'inherits: b2:cold');
     cy.contains('removed on save').should('not.exist');
     cy.get('input[placeholder="inherits: {YYYY}/{YYYY}-{MM}-{DD}"]').should('have.value', '').and('have.class', 'font-mono');
