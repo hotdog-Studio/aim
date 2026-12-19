@@ -20,7 +20,18 @@ const context: RulesContext = {
 const exportersBox = () => cy.contains('legend', 'Exporters').parent();
 const transformsBox = () => cy.contains('legend', 'Transforms').parent();
 
+const GLOBAL = 'Use the global list';
+const globalToggle = (box: () => Cypress.Chainable<JQuery<HTMLElement>>) => box().contains('label', GLOBAL).find('input[type=checkbox]');
+const NO_EXPORTERS = 'None: this card is not imported (it waits with "No exporters enabled").';
+const NO_TRANSFORMS = 'None: no transforms run for this card.';
+
 const PATCH = { method: 'PATCH', pathname: '/api/volumes/v1' };
+
+/** Takes a card's exporters off the global list and leaves only NAS ticked. */
+function ownExportersNasOnly(): void {
+  globalToggle(exportersBox).uncheck();
+  for (const name of ['Immich', 'B2', 'S3']) cy.contains('label', new RegExp(`^${name}$`)).find('input[type=checkbox]').uncheck();
+}
 
 function mountForm(rules: CardRules | null = null, ctx: RulesContext = context): void {
   cy.mount(<RulesForm volumeId="v1" rules={rules} context={ctx} onSaved={cy.stub().as('saved')} />);
@@ -36,16 +47,18 @@ function spyFetch(): void {
 describe('<RulesForm>', () => {
   it('shows what every field inherits', () => {
     mountForm();
-    exportersBox().should('contain.text', 'inherits: all enabled');
-    transformsBox().should('contain.text', 'inherits: all enabled');
-    cy.contains('label', 'NAS').find('input[type=checkbox]').should('not.be.checked');
-    cy.contains('label', 'HEIC to JPEG').find('input[type=checkbox]').should('not.be.checked');
-    // Disabled instances are listed too, marked, with working checkboxes and override fields (R82).
-    cy.contains('label', 'Cold (disabled)').find('input[type=checkbox]').should('not.be.checked').and('be.enabled');
-    cy.contains('label', 'DNG (disabled)').find('input[type=checkbox]').should('not.be.checked').and('be.enabled');
+    globalToggle(exportersBox).should('be.checked');
+    globalToggle(transformsBox).should('be.checked');
+    exportersBox().should('not.contain.text', 'inherits: all enabled').and('not.contain.text', 'None:');
+    transformsBox().should('not.contain.text', 'inherits: all enabled').and('not.contain.text', 'None:');
+    // Using the global list the boxes show it: every enabled instance ticked, greyed; a disabled one unticked, still marked.
+    cy.contains('label', 'NAS').find('input[type=checkbox]').should('be.checked').and('be.disabled');
+    cy.contains('label', 'HEIC to JPEG').find('input[type=checkbox]').should('be.checked').and('be.disabled');
+    cy.contains('label', 'Cold (disabled)').find('input[type=checkbox]').should('not.be.checked').and('be.disabled');
+    cy.contains('label', 'DNG (disabled)').find('input[type=checkbox]').should('not.be.checked').and('be.disabled');
+    // Disabled instances still offer their override fields (R82).
     cy.contains('label', 'Cold (disabled) · Path').find('input').should('have.attr', 'placeholder', 'inherits: b2:cold');
     cy.contains('removed on save').should('not.exist');
-    cy.contains('Stored rule lists').should('not.exist');
     cy.get('input[placeholder="inherits: {YYYY}/{YYYY}-{MM}-{DD}"]').should('have.value', '').and('have.class', 'font-mono');
     cy.contains('label', 'NAS · Folder template').find('input').should('have.attr', 'placeholder', 'inherits: {YYYY}/{YYYY}-{MM}-{DD}');
     cy.contains('label', 'Immich · Album template').find('input').should('have.attr', 'placeholder', 'inherits: (default)');
@@ -74,10 +87,11 @@ describe('<RulesForm>', () => {
     };
     cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
     mountForm(rules);
-    cy.contains('label', 'Cold (disabled)').find('input[type=checkbox]').should('be.checked');
-    cy.contains('label', 'DNG (disabled)').find('input[type=checkbox]').should('be.checked');
+    globalToggle(exportersBox).should('not.be.checked');
+    globalToggle(transformsBox).should('not.be.checked');
+    cy.contains('label', 'Cold (disabled)').find('input[type=checkbox]').should('be.checked').and('be.enabled');
+    cy.contains('label', 'DNG (disabled)').find('input[type=checkbox]').should('be.checked').and('be.enabled');
     cy.contains('label', 'Cold (disabled) · Path').find('input').should('have.value', 'b2:cold/drone');
-    cy.contains('inherits: all enabled').should('not.exist');
     cy.contains('label', 'Clock offset').find('input').type('+1h');
     cy.contains('button', 'Save').click();
     cy.wait('@patch').its('request.body').should('deep.equal', { rules: { ...rules, clock_offset: '+1h' } });
@@ -86,8 +100,10 @@ describe('<RulesForm>', () => {
   it('treats a disabled instance checked alone as a choice, not as inherit', () => {
     cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
     mountForm();
-    cy.contains('label', 'Cold (disabled)').find('input[type=checkbox]').check();
-    exportersBox().should('not.contain.text', 'inherits: all enabled');
+    globalToggle(exportersBox).uncheck();
+    for (const name of ['NAS', 'Immich', 'B2', 'S3']) cy.contains('label', new RegExp(`^${name}$`)).find('input[type=checkbox]').uncheck();
+    cy.contains('label', 'Cold (disabled)').find('input[type=checkbox]').should('be.enabled').check();
+    exportersBox().should('not.contain.text', 'None:');
     cy.contains('button', 'Save').click();
     cy.wait('@patch').its('request.body').should('deep.equal', { rules: { exporters: ['cold'] } });
   });
@@ -100,28 +116,99 @@ describe('<RulesForm>', () => {
       exporter_overrides: { gone: { path: 'b2:x' }, lost: { folder_template: 'y' }, nas: { folder_template: 'Drone' } },
     });
     exportersBox().should('contain.text', 'removed on save: gone, lost');
-    transformsBox().should('contain.text', 'removed on save: old').and('contain.text', 'inherits: all enabled');
+    transformsBox().should('contain.text', 'removed on save: old').and('contain.text', NO_TRANSFORMS);
     cy.contains('button', 'Save').click();
     cy.wait('@patch')
       .its('request.body')
-      .should('deep.equal', { rules: { exporters: ['nas'], exporter_overrides: { nas: { folder_template: 'Drone' } } } });
+      .should('deep.equal', { rules: { exporters: ['nas'], transforms: [], exporter_overrides: { nas: { folder_template: 'Drone' } } } });
     cy.contains('removed on save').should('not.exist');
   });
 
-  it('shows a stored empty list as inherit with a note, and saves it as inherit', () => {
+  it('opens a stored empty list with the global list off and nothing ticked, and saves it as empty', () => {
     cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
     mountForm({ exporters: [], transforms: [], auto_import: false });
-    exportersBox()
-      .should('contain.text', 'inherits: all enabled')
-      .and('contain.text', 'Stored rule lists no exporters; saving inherits all enabled.');
-    transformsBox().should('contain.text', 'Stored rule lists no transforms; saving inherits all enabled.');
+    globalToggle(exportersBox).should('not.be.checked');
+    globalToggle(transformsBox).should('not.be.checked');
+    exportersBox().find('input[type=checkbox]').not(':first').each(($box) => {
+      cy.wrap($box).should('not.be.checked').and('be.enabled');
+    });
+    exportersBox().should('contain.text', NO_EXPORTERS);
+    transformsBox().should('contain.text', NO_TRANSFORMS);
     cy.contains('label', 'NAS').find('input[type=checkbox]').check();
-    exportersBox().should('not.contain.text', 'Stored rule lists no exporters');
+    exportersBox().should('not.contain.text', 'None:');
     cy.contains('label', 'NAS').find('input[type=checkbox]').uncheck();
-    exportersBox().should('contain.text', 'Stored rule lists no exporters; saving inherits all enabled.');
+    exportersBox().should('contain.text', NO_EXPORTERS);
     cy.contains('button', 'Save').click();
-    cy.wait('@patch').its('request.body').should('deep.equal', { rules: { auto_import: false } });
-    cy.contains('Stored rule lists').should('not.exist');
+    cy.wait('@patch').its('request.body').should('deep.equal', { rules: { exporters: [], transforms: [], auto_import: false } });
+    exportersBox().should('contain.text', NO_EXPORTERS);
+    globalToggle(exportersBox).should('not.be.checked');
+  });
+
+  it('starts the card’s own list from what the global list runs when the toggle goes off', () => {
+    cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
+    mountForm();
+    globalToggle(exportersBox).uncheck();
+    for (const name of ['NAS', 'Immich', 'B2', 'S3']) cy.contains('label', new RegExp(`^${name}$`)).find('input[type=checkbox]').should('be.checked').and('be.enabled');
+    cy.contains('label', 'Cold (disabled)').find('input[type=checkbox]').should('not.be.checked').and('be.enabled');
+    globalToggle(transformsBox).uncheck();
+    cy.contains('label', 'HEIC to JPEG').find('input[type=checkbox]').should('be.checked').and('be.enabled');
+    cy.contains('label', 'DNG (disabled)').find('input[type=checkbox]').should('not.be.checked').and('be.enabled');
+    exportersBox().should('not.contain.text', 'None:');
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch')
+      .its('request.body')
+      .should('deep.equal', { rules: { exporters: ['nas', 'photos', 'b2', 'bucket'], transforms: ['heic'] } });
+  });
+
+  it('saves an empty list when every exporter is unticked, and says what that means', () => {
+    cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
+    mountForm();
+    globalToggle(exportersBox).uncheck();
+    for (const name of ['NAS', 'Immich', 'B2', 'S3']) cy.contains('label', new RegExp(`^${name}$`)).find('input[type=checkbox]').uncheck();
+    exportersBox().should('contain.text', NO_EXPORTERS);
+    transformsBox().should('not.contain.text', 'None:');
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch').its('request.body').should('deep.equal', { rules: { exporters: [] } });
+    cy.get('@saved').should('have.been.calledOnceWithExactly', { exporters: [] });
+    exportersBox().should('contain.text', NO_EXPORTERS);
+    globalToggle(exportersBox).should('not.be.checked');
+  });
+
+  it('saves an empty list when every transform is unticked, and says what that means', () => {
+    cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
+    mountForm();
+    globalToggle(transformsBox).uncheck();
+    cy.contains('label', 'HEIC to JPEG').find('input[type=checkbox]').uncheck();
+    transformsBox().should('contain.text', NO_TRANSFORMS);
+    exportersBox().should('not.contain.text', 'None:');
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch').its('request.body').should('deep.equal', { rules: { transforms: [] } });
+    cy.get('@saved').should('have.been.calledOnceWithExactly', { transforms: [] });
+  });
+
+  it('drops the card’s own list when the global list goes back on, and saves rules: null', () => {
+    cy.intercept(PATCH, { body: { id: 'v1', rules: null } }).as('patch');
+    mountForm({ exporters: ['nas'], transforms: [] });
+    globalToggle(exportersBox).should('not.be.checked');
+    globalToggle(exportersBox).check();
+    globalToggle(transformsBox).check();
+    cy.contains('label', 'NAS').find('input[type=checkbox]').should('be.checked').and('be.disabled');
+    cy.contains('label', 'Immich').find('input[type=checkbox]').should('be.checked').and('be.disabled');
+    cy.contains('label', 'HEIC to JPEG').find('input[type=checkbox]').should('be.checked').and('be.disabled');
+    exportersBox().should('not.contain.text', 'None:');
+    transformsBox().should('not.contain.text', 'None:');
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch').its('request.body').should('deep.equal', { rules: null });
+    globalToggle(exportersBox).should('be.checked');
+    // Off again starts from the global list, not from the list that was dropped.
+    globalToggle(exportersBox).uncheck();
+    cy.contains('label', 'Immich').find('input[type=checkbox]').should('be.checked');
+  });
+
+  it('keeps the transforms section on screen for a card whose own list is empty, though no transform exists', () => {
+    mountForm({ transforms: [] }, { ...context, transforms: [] });
+    globalToggle(transformsBox).should('not.be.checked');
+    cy.contains(NO_TRANSFORMS).should('be.visible');
   });
 
   it('saves rules: null when everything inherits', () => {
@@ -136,9 +223,8 @@ describe('<RulesForm>', () => {
   it('saves only what was chosen: exporter nas and auto-import off', () => {
     cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
     mountForm();
-    cy.contains('label', 'NAS').find('input[type=checkbox]').check();
-    exportersBox().should('not.contain.text', 'inherits: all enabled');
-    transformsBox().should('contain.text', 'inherits: all enabled');
+    ownExportersNasOnly();
+    globalToggle(transformsBox).should('be.checked');
     cy.contains('label', 'Auto-import').find('select').select('off');
     cy.contains('button', 'Save').click();
     cy.wait('@patch').its('request.body').should('deep.equal', { rules: { exporters: ['nas'], auto_import: false } });
@@ -148,9 +234,10 @@ describe('<RulesForm>', () => {
   it('sends overrides, transforms, extensions and offset trimmed, in pipeline order, and nothing left blank', () => {
     cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
     mountForm();
-    cy.contains('label', 'B2').find('input[type=checkbox]').check();
-    cy.contains('label', 'NAS').find('input[type=checkbox]').check();
-    cy.contains('label', 'HEIC to JPEG').find('input[type=checkbox]').check();
+    globalToggle(exportersBox).uncheck();
+    cy.contains('label', /^Immich$/).find('input[type=checkbox]').uncheck();
+    cy.contains('label', /^S3$/).find('input[type=checkbox]').uncheck();
+    globalToggle(transformsBox).uncheck();
     cy.contains('label', 'NAS · Folder template').find('input').type('  Drone/{{}YYYY}  ');
     cy.contains('label', 'Immich · Album template').find('input').type('   ');
     cy.contains('label', 'B2 · Path').find('input').type('b2:drone');
@@ -230,7 +317,7 @@ describe('<RulesForm>', () => {
       },
     }).as('patch');
     mountForm();
-    cy.contains('label', 'NAS').find('input[type=checkbox]').check();
+    ownExportersNasOnly();
     cy.contains('button', 'Save').click();
     cy.wait('@patch');
     cy.get('[role=alert] li').then((items) => {
@@ -249,11 +336,23 @@ describe('<RulesForm>', () => {
       }).as('patch');
       cy.emulateColorScheme(scheme);
       mountForm();
-      cy.contains('label', 'NAS').find('input[type=checkbox]').check();
+      ownExportersNasOnly();
       cy.contains('button', 'Save').click();
       cy.wait('@patch');
       cy.get('[role=alert]').should('contain.text', 'Too long');
       cy.get('[role=alert] li').should('have.length', 2);
+      cy.checkA11y();
+    });
+  }
+
+  for (const scheme of ['light', 'dark'] as const) {
+    it(`passes axe with the global list in use and with the card’s own list empty, ${scheme}`, () => {
+      cy.emulateColorScheme(scheme);
+      mountForm();
+      cy.contains('label', 'NAS').find('input[type=checkbox]').should('be.disabled');
+      cy.checkA11y();
+      mountForm({ exporters: [], transforms: [] });
+      exportersBox().should('contain.text', NO_EXPORTERS);
       cy.checkA11y();
     });
   }
@@ -270,7 +369,7 @@ describe('<RulesForm>', () => {
     cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
     cy.clock(Date.now(), ['setTimeout', 'clearTimeout']); // "Saved" stays until the edit, not 3 s
     mountForm();
-    cy.contains('label', 'NAS').find('input[type=checkbox]').check();
+    ownExportersNasOnly();
     cy.contains('button', 'Save').click();
     cy.wait('@patch');
     cy.contains('output', 'Saved').should('be.visible');
@@ -281,7 +380,7 @@ describe('<RulesForm>', () => {
   it('keeps an edit made while the save is in flight, with no "Saved" beside it', () => {
     cy.intercept(PATCH, { delay: 500, body: { id: 'v1' } }).as('patch');
     mountForm();
-    cy.contains('label', 'NAS').find('input[type=checkbox]').check();
+    ownExportersNasOnly();
     cy.contains('button', 'Save').click();
     cy.contains('button', 'Save').should('have.attr', 'aria-busy', 'true');
     cy.contains('label', 'Clock offset').find('input').type('+1h');

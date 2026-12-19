@@ -19,12 +19,14 @@ type AfterImportChoice = 'inherit' | AfterImport;
 
 /** The form's part of one instance list (exporters or transforms). */
 interface ListState {
-  /** The ids checked: instances the context lists, enabled or not. */
+  /** The card stores no list and follows the global one: the boxes show it and cannot be edited. */
+  inherit: boolean;
+  /** The ids the card's own list holds (used while `inherit` is off): instances the context lists, enabled or not. */
   checked: string[];
   /** Stored ids the settings no longer hold (deleted instances): shown, and left out of the next save. */
   removed: string[];
-  /** The stored rules listed none (`[]`), which runs none; saving normalises that to inherit. */
-  storedEmpty: boolean;
+  /** The card's stored rules had a list, even an empty one: the section stays on screen so that it can be undone. */
+  stored: boolean;
 }
 
 type ListName = 'exporters' | 'transforms';
@@ -72,9 +74,10 @@ function listOf(stored: string[] | undefined, items: ExporterRef[], alsoNamed: s
   const known = new Set(items.map((item) => item.id));
   const ids = stored ?? [];
   return {
+    inherit: stored === undefined,
     checked: ids.filter((id) => known.has(id)),
     removed: [...new Set([...ids, ...alsoNamed])].filter((id) => !known.has(id)),
-    storedEmpty: stored?.length === 0,
+    stored: stored !== undefined,
   };
 }
 
@@ -100,16 +103,24 @@ function formOf(rules: CardRules | null, context: RulesContext): FormState {
 const checkedIds = (items: ExporterRef[], checked: string[]): string[] =>
   items.filter((item) => checked.includes(item.id)).map((item) => item.id);
 
+/** The ids the global list runs: the enabled instances, which a card with no list of its own inherits. */
+const inheritedIds = (items: ExporterRef[]): string[] => items.filter((item) => item.enabled).map((item) => item.id);
+
+/** What a card's own list that holds nothing means for each section. */
+const NONE_HINT: Record<ListName, string> = {
+  exporters: 'None: this card is not imported (it waits with "No exporters enabled").',
+  transforms: 'None: no transforms run for this card.',
+};
+
 /**
  * The rules the form holds: only what differs from inheriting, with text trimmed and blanks
- * left out. `{}` means the card inherits everything. Ids of deleted instances are left out.
+ * left out. `{}` means the card inherits everything. A list the card owns is stored as ticked,
+ * an empty one too (it runs none); ids of deleted instances are left out.
  */
 function rulesFrom(form: FormState, context: RulesContext): CardRules {
   const rules: CardRules = {};
-  const exporters = checkedIds(context.exporters, form.exporters.checked);
-  if (exporters.length > 0) rules.exporters = exporters;
-  const transforms = checkedIds(context.transforms, form.transforms.checked);
-  if (transforms.length > 0) rules.transforms = transforms;
+  if (!form.exporters.inherit) rules.exporters = checkedIds(context.exporters, form.exporters.checked);
+  if (!form.transforms.inherit) rules.transforms = checkedIds(context.transforms, form.transforms.checked);
   const overrides: Record<string, Record<string, string>> = {};
   for (const { exporter, key } of overridable(context)) {
     const value = form.overrides[exporter.id]?.trim();
@@ -127,34 +138,47 @@ function rulesFrom(form: FormState, context: RulesContext): CardRules {
 }
 
 /**
- * One checkbox per instance, disabled ones marked; none checked inherits the global pipeline.
- * Under it: what a stored empty list means, and the stored ids a save will drop.
+ * "Use the global list", then one checkbox per instance, disabled ones marked. With the global
+ * list in use the boxes show what it runs (the enabled instances) and cannot be changed; with
+ * it off they are the card's own list, which may be empty. Under them: what an empty own list
+ * means, and the stored ids a save will drop.
  */
 function CheckList({
   name,
   items,
   list,
+  onInherit,
   onChange,
-}: Readonly<{ name: ListName; items: ExporterRef[]; list: ListState; onChange(checked: string[]): void }>): ReactElement {
-  const { checked, removed, storedEmpty } = list;
-  const none = checked.length === 0;
+}: Readonly<{
+  name: ListName;
+  items: ExporterRef[];
+  list: ListState;
+  onInherit(inherit: boolean): void;
+  onChange(checked: string[]): void;
+}>): ReactElement {
+  const { inherit, removed } = list;
+  const checked = inherit ? inheritedIds(items) : list.checked;
   return (
     <fieldset>
       <legend className={LEGEND}>{name === 'exporters' ? 'Exporters' : 'Transforms'}</legend>
+      <label className="mb-1 flex items-center gap-1.5">
+        <input type="checkbox" checked={inherit} onChange={(e) => onInherit(e.target.checked)} />
+        <span>Use the global list</span>
+      </label>
       <div className="flex flex-wrap gap-x-3 gap-y-1">
         {items.map((item) => (
           <label key={item.id} className="flex items-center gap-1.5">
             <input
               type="checkbox"
               checked={checked.includes(item.id)}
+              disabled={inherit}
               onChange={(e) => onChange(e.target.checked ? [...checked, item.id] : checked.filter((id) => id !== item.id))}
             />
             <span>{labelOf(item)}</span>
           </label>
         ))}
       </div>
-      {none && <p className={HINT}>inherits: all enabled</p>}
-      {none && storedEmpty && <p className={HINT}>{`Stored rule lists no ${name}; saving inherits all enabled.`}</p>}
+      {!inherit && checked.length === 0 && <p className={HINT}>{NONE_HINT[name]}</p>}
       {removed.length > 0 && <p className={HINT}>{`removed on save: ${removed.join(', ')}`}</p>}
     </fieldset>
   );
@@ -190,7 +214,8 @@ export interface RulesFormProps {
  * exporter that offers one, auto-import and Only camera folders, extensions and the clock offset,
  * and for a drop folder's card what happens to its files after import.
  * Anything left blank or on "inherits" is not part of the rules, and a form with nothing set
- * saves `rules: null`. The offset is checked here first; the worker checks the rest.
+ * saves `rules: null`. Each list is the global one ("Use the global list") or the card's own, which
+ * may be empty: no exporters (the card is not imported) or no transforms. The offset is checked here first; the worker checks the rest.
  * Disabled instances are offered too, so a rule that names one survives an unrelated save; ids
  * of deleted instances are listed as "removed on save" and dropped (R82).
  */
@@ -218,6 +243,14 @@ export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesF
 
   function setChecked(name: ListName, checked: string[]): void {
     setForm((f) => ({ ...f, [name]: { ...f[name], checked } }));
+  }
+
+  /** Off starts the card's own list from what the global one runs; on drops the card's own ticks. */
+  function setInherit(name: ListName, inherit: boolean): void {
+    setForm((f) => ({
+      ...f,
+      [name]: { ...f[name], inherit, checked: inherit ? [] : inheritedIds(context[name]) },
+    }));
   }
 
   /**
@@ -258,14 +291,14 @@ export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesF
 
   const overrides = overridable(context);
   // No transforms at all: the section shows only to say what a save does to the stored ones.
-  const showTransforms =
-    context.transforms.length > 0 || form.transforms.removed.length > 0 || form.transforms.storedEmpty;
+  const showTransforms = context.transforms.length > 0 || form.transforms.removed.length > 0 || form.transforms.stored;
   return (
     <form onSubmit={(e) => void save(e)} className="max-w-xl space-y-3 py-1">
       <CheckList
         name="exporters"
         items={context.exporters}
         list={form.exporters}
+        onInherit={(inherit) => setInherit('exporters', inherit)}
         onChange={(checked) => setChecked('exporters', checked)}
       />
       {showTransforms && (
@@ -273,6 +306,7 @@ export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesF
           name="transforms"
           items={context.transforms}
           list={form.transforms}
+          onInherit={(inherit) => setInherit('transforms', inherit)}
           onChange={(checked) => setChecked('transforms', checked)}
         />
       )}

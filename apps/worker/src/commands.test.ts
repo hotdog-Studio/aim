@@ -365,6 +365,10 @@ describe('worker commands', { timeout: 20_000 }, () => {
 
       const replaced = await json<VolumeRow>(send(worker, 'PATCH', '/volumes/fake-patch', { rules: { auto_import: false } }));
       expect(JSON.parse(replaced.rules ?? 'null')).toEqual({ auto_import: false, clock_offset: '+1h' });
+      const empty = await json<VolumeRow>(send(worker, 'PATCH', '/volumes/fake-patch', { rules: { exporters: [], transforms: [] } }));
+      expect(JSON.parse(empty.rules ?? 'null')).toEqual({ exporters: [], transforms: [], clock_offset: '+1h' });
+      const back = await json<VolumeRow>(send(worker, 'PATCH', '/volumes/fake-patch', { rules: { auto_import: false } }));
+      expect(JSON.parse(back.rules ?? 'null')).toEqual({ auto_import: false, clock_offset: '+1h' });
       const noOffset = await json<VolumeRow>(send(worker, 'PATCH', '/volumes/fake-patch', { clock_offset: null }));
       expect(JSON.parse(noOffset.rules ?? 'null')).toEqual({ auto_import: false });
       const cleared = await json<VolumeRow>(send(worker, 'PATCH', '/volumes/fake-patch', { rules: null, nickname: '' }));

@@ -28,6 +28,14 @@ describe('resolveSettings', () => {
   it('exporters filter keeps only listed ids', () => {
     expect(resolveSettings(makeApp(), { exporters: ['nas'] }).exporters.map((e) => e.id)).toEqual(['nas']);
   });
+  it('an empty exporters or transforms list runs none, where no list runs every enabled one', () => {
+    const none = resolveSettings(makeApp(), { exporters: [], transforms: [] });
+    expect(none.exporters).toEqual([]);
+    expect(none.transforms).toEqual([]);
+    const inherit = resolveSettings(makeApp(), { auto_import: false });
+    expect(inherit.exporters.map((e) => e.id)).toEqual(['local', 'nas']);
+    expect(inherit.transforms.map((t) => t.id)).toEqual(['jpg']);
+  });
   it('overrides land in that config only and do not mutate app', () => {
     const app = makeApp();
     const r = resolveSettings(app, { exporter_overrides: { nas: { folder_template: 'Drone/{YYYY}/{date}' } } });
