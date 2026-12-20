@@ -16,8 +16,8 @@
 //                          image and the Windows app (the default); 'off': this build is linux/amd64 only, with NO ARM64 IMAGE AND NO WINDOWS APP: the platform stages and the Windows
 //                          app lane are skipped with one loud line and the build description says so; any other value fails the build at the start. A kill switch for an agent that is
 //                          down for days, not a setting to leave on.
-//   AIM_GITHUB_CREDENTIALS_ID the Jenkins credential (Username with password: a GitHub user and a token that may write releases of hotdog-Studio/aim) the stages 'GitHub release' and 'Wiki' use to
-//                          publish the GitHub release of a main build and to push the wiki (no default). Unset, missing in Jenkins, or refused by GitHub: that release and that wiki push are SKIPPED, loudly, and the build stays green
+//   AIM_GITHUB_CREDENTIALS_ID the Jenkins credential (Username with password: a GitHub user and a token that may write releases of hotdog-Studio/aim) the stages 'GitHub images', 'GitHub release' and 'Wiki' use to
+//                          publish the images of a main build to ghcr.io/hotdog-studio/aim (the token also needs the write:packages scope), publish the GitHub release and push the wiki (no default). Unset, missing in Jenkins, or refused by GitHub: that release and that wiki push are SKIPPED, loudly, and the build stays green; the images are SKIPPED the same way but the build is UNSTABLE
 //   AIM_AGENT_REGISTRY     where the build agent pushes the arm64 image (no default: a build that makes the platform image fails without it; it is the registry's
 //                          name as the agent reaches it, because the agent cannot reach the controller's loopback registry)
 //   AIM_NTFY_URL           the ntfy topic address a failed or fixed build is announced to (no default: unset, the notification is skipped)
@@ -64,7 +64,7 @@
 // image (+ report) → SonarQube analysis → quality gate) and, beside them, the platform build (the arm64 image on `linux-arm64`, and its start check) and the Windows app lane (on
 // `windows-desktop`) → Platform agents ready (a last look at the agent right before the tag) → Windows app ready (the lane's files checked against its record) → Release (main and the current
 // sprint's branch only) → Archive Windows app (the two files and SHA256SUMS, on the build page) → Push platform images (a failed push says in the console and the build
-// description that the release is incomplete, and how to repair it) → GitHub release (main only: the release "AIM <version>" on GitHub with the notes, the downloads and the commits; skipped, not failed, without a credential: docs/versioning.md) → Wiki (main only: the GitHub wiki rebuilt from docs/ by scripts/wiki.mjs; skipped, not failed, without a credential) → Release verdict (what the archive and the push did not deliver, told once, with the repair; the build fails if either failed) → Cleanup. A build with no platform image runs the controller's stages alone, in the order above, and the stages
+// description that the release is incomplete, and how to repair it) → GitHub images (main only: the multi-arch image on ghcr.io/hotdog-studio/aim by scripts/ci-ghcr.mjs; UNSTABLE, not failed, when it cannot publish) → GitHub release (main only: the release "AIM <version>" on GitHub with the notes, the downloads and the commits; skipped, not failed, without a credential: docs/versioning.md) → Wiki (main only: the GitHub wiki rebuilt from docs/ by scripts/wiki.mjs; skipped, not failed, without a credential) → Release verdict (what the archive and the push did not deliver, told once, with the repair; the build fails if either failed) → Cleanup. A build with no platform image runs the controller's stages alone, in the order above, and the stages
 // after the join do nothing for the platform.
 // Every stage's inputs are in the repo, so none is skipped for a missing file: the only conditions left are Checkout's recovery from an aborted
 // E2E stage, the AIM_ALLOW_LOOP switch (UNSTABLE when it skips a releasing build), the platform stages' (above) and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
@@ -274,6 +274,7 @@ node {
   def desktopFailure = null          // the error that ended the Windows app lane, thrown after the join, like platformFailure
   def archiveFailure = null          // the error of the Windows app's archive after the tag: kept so the arm64 push still runs, thrown by the Release verdict stage
   def pushFailure = null             // the error of the arm64 image's push after the tag, kept the same way
+  def ghcrImage = ''                // ghcr.io/hotdog-studio/aim:<version> once the stage GitHub images published it: the release notes name the image only then
   def pushNotPushed = []             // the platforms (arm64) the push did not push when it failed
   try {
     def app
@@ -1000,6 +1001,66 @@ node {
         }
     }
 
+    stage('GitHub images') {
+        // The images, public: a release of main also publishes its two images as ghcr.io/hotdog-studio/aim:<version> and :latest, each one tag for linux/amd64 and linux/arm64 (scripts/ci-ghcr.mjs says all of it; this
+        // stage only calls it). `main` ONLY, and only for a build that released with the platform work: a sprint branch never publishes there, and the private registry keeps everything it has today. It runs after the
+        // platform push (the arm64 image is in the private registry by now, and the controller's own amd64 image is still here: the Cleanup stage removes it) and before the GitHub release, so that the release notes name
+        // the image only when it was published (`ghcrImage`, read by the stage after this one). When the arm64 push failed there is nothing to publish: the stage Release verdict fails the build.
+        // Like the GitHub release it is a delivery after the tag and never throws, except for an abort by a person, which goes on as an abort. UNLIKE the release notice it makes the build UNSTABLE when it cannot publish
+        // (a credential that is missing or that GitHub refuses, the token lacking write:packages, or any other failure), because the images are part of the release; running this build again on the same commit publishes them.
+        // The credential is the one of the GitHub release (AIM_GITHUB_CREDENTIALS_ID); the token reaches the script as the environment variable GITHUB_TOKEN only, which the script puts on a docker login's standard input.
+        def ghcrNote = null
+        if (released && platformsNow && env.BRANCH_NAME == 'main') {
+            if (pushFailure != null) {
+                ghcrNote = "GitHub images SKIPPED: the arm64 image was not pushed, so the multi-arch tags would lack it; the stage Release verdict fails the build: run this build again on the same commit and it publishes the images too"
+            } else {
+                def ghcrCred = env.AIM_GITHUB_CREDENTIALS_ID ?: ''
+                def haveGhcr = false
+                try {
+                    withCredentials([usernamePassword(credentialsId: ghcrCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {
+                        haveGhcr = true
+                    }
+                } catch (credentialError) {
+                    haveGhcr = false
+                }
+                if (!haveGhcr) {
+                    currentBuild.result = 'UNSTABLE'
+                    ghcrNote = "GitHub images SKIPPED: ${ghcrCred ? "no GitHub credential '" + ghcrCred + "'" : "AIM_GITHUB_CREDENTIALS_ID is not set"} (the token needs write:packages)"
+                } else {
+                    try {
+                        withCredentials([usernamePassword(credentialsId: ghcrCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {
+                            withEnv(["VERSION=${version}", "TARGET=${target}"]) {
+                                def ghcrStatus = sh(returnStatus: true, script: 'timeout 3600 node scripts/ci-ghcr.mjs publish')
+                                if (ghcrStatus == 0) {
+                                    ghcrImage = "ghcr.io/hotdog-studio/aim:${version}"
+                                    ghcrNote = "GitHub images ghcr.io/hotdog-studio/aim:${version} published (linux/amd64, linux/arm64)"
+                                } else if (ghcrStatus == 3) {
+                                    currentBuild.result = 'UNSTABLE'
+                                    ghcrNote = "GitHub images SKIPPED: GitHub refused the credential '${ghcrCred}' or a credential value is empty (the console says which; the token needs write:packages)"
+                                } else {
+                                    currentBuild.result = 'UNSTABLE'
+                                    ghcrNote = "GitHub images of v${version} FAILED (exit ${ghcrStatus}, the console says why): the tag, the private registry's images and the archive are there; run this build again on the same commit to publish them"
+                                }
+                            }
+                        }
+                    } catch (e) {
+                        if (e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException) {
+                            throw e
+                        }
+                        currentBuild.result = 'UNSTABLE'
+                        ghcrNote = "GitHub images of v${version} FAILED (${e}): the tag, the private registry's images and the archive are there; run this build again on the same commit to publish them"
+                    }
+                }
+            }
+        } else {
+            echo 'no GitHub images (only a build of main that released with the platform work publishes them; a sprint branch never does)'
+        }
+        if (ghcrNote != null) {
+            echo ghcrNote
+            currentBuild.description = currentBuild.description ? "${currentBuild.description}; ${ghcrNote}" : ghcrNote
+        }
+    }
+
     stage('GitHub release') {
         // The public notice of a release of main (D165 to D168): the GitHub release "AIM <version>" of the tag, with the hand-written notes of the minor (docs/release-notes/1.<minor>.md), the download
         // table, the commits since the previous release, and the installer, the zip and SHA256SUMS attached (scripts/github-release.mjs says all of it; this stage only calls it). `main` ONLY: a sprint branch's
@@ -1027,7 +1088,7 @@ node {
                 } else {
                     try {
                         withCredentials([usernamePassword(credentialsId: githubCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {
-                            withEnv(["VERSION=${version}"]) {
+                            withEnv(["VERSION=${version}", "GHCR_IMAGE=${ghcrImage}"]) {
                                 def githubStatus = sh(returnStatus: true, script: 'timeout 1800 node scripts/github-release.mjs')
                                 if (githubStatus == 0) {
                                     githubNote = "GitHub release AIM ${version} published"

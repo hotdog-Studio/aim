@@ -783,7 +783,7 @@ describe('the GitHub release of a main build (D165 to D168): a stage after the a
     assert.ok(!/\$\{?GITHUB_TOKEN/.test(github), 'the token is not interpolated into any string');
     assert.ok(!/echo[^\n]*GITHUB_TOKEN/.test(github));
     assert.match(github, /sh\(returnStatus: true, script: 'timeout 1800 node scripts\/github-release\.mjs'\)/);
-    assert.match(github, /withEnv\(\["VERSION=\$\{version\}"\]\)/);
+    assert.ok(github.includes('withEnv(["VERSION=${version}", "GHCR_IMAGE=${ghcrImage}"])'), 'the release notes get the image only when the stage before published it');
   });
 
   it('maps the script\'s exit code: 0 published, 3 skipped (the build stays as it is), anything else UNSTABLE; it never fails the build', () => {
@@ -801,6 +801,76 @@ describe('the GitHub release of a main build (D165 to D168): a stage after the a
     const { EXIT_PUBLISHED, EXIT_SKIPPED } = await import('./github-release.mjs');
     assert.equal(EXIT_PUBLISHED, 0);
     assert.equal(EXIT_SKIPPED, 3);
+  });
+});
+
+describe('the GitHub images: a main release publishes its two images to ghcr.io after the push and before the release notice, and never throws', () => {
+  const images = stageText('GitHub images');
+
+  it('runs after the platform push and before the GitHub release: the notes can name the image', () => {
+    const order = [at("stage('Push platform images') {"), at("stage('GitHub images') {"), at("stage('GitHub release') {"), at("stage('Wiki') {"), at("stage('Release verdict') {")];
+    assert.deepEqual([...order].sort((a, b) => a - b), order);
+  });
+
+  it('is for main only, and only for a build that released with the platform work; any other build says so, publishes nothing and adds nothing to the description', () => {
+    assert.match(images, /if \(released && platformsNow && env\.BRANCH_NAME == 'main'\) \{/);
+    assert.equal(code.split('ci-ghcr.mjs').length - 1, 1, 'one call of the script, in this stage');
+    assert.ok(images.includes("'timeout 3600 node scripts/ci-ghcr.mjs publish'"));
+    assert.match(images, /\} else \{\s+echo 'no GitHub images \(only a build of main that released with the platform work publishes them; a sprint branch never does\)'\s+\}/);
+    const other = images.slice(images.indexOf("echo 'no GitHub images"));
+    assert.ok(!other.includes('ghcrNote ='), 'the description is not touched by a build that publishes nothing');
+  });
+
+  it('does not publish when the arm64 push failed: it says so (the verdict fails the build)', () => {
+    assert.match(images, /if \(pushFailure != null\) \{\s+ghcrNote = "GitHub images SKIPPED: the arm64 image was not pushed/);
+  });
+
+  it('uses the GitHub credential of the release stage, from the Jenkins environment, probed first; a missing one SKIPS (UNSTABLE) and names write:packages', () => {
+    assert.ok(images.includes("env.AIM_GITHUB_CREDENTIALS_ID ?: ''"));
+    assert.match(images, /try \{\s+withCredentials\(\[usernamePassword\(credentialsId: ghcrCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN'\)\]\) \{\s+haveGhcr = true\s+\}\s+\} catch \(credentialError\) \{\s+haveGhcr = false/);
+    assert.match(images, /if \(!haveGhcr\) \{\s+currentBuild\.result = 'UNSTABLE'\s+ghcrNote = "GitHub images SKIPPED: [^\n]*write:packages\)"/);
+  });
+
+  it('passes the token only as the environment variable of withCredentials: a single-quoted command, no string with it', () => {
+    assert.ok(!/\$\{?GITHUB_TOKEN/.test(images));
+    assert.ok(!/echo[^\n]*GITHUB_TOKEN/.test(images));
+    assert.match(images, /withEnv\(\["VERSION=\$\{version\}", "TARGET=\$\{target\}"\]\) \{\s+def ghcrStatus = sh\(returnStatus: true, script: 'timeout 3600 node scripts\/ci-ghcr\.mjs publish'\)/);
+  });
+
+  it("maps the script's exit code: 0 published (and the image is handed to the release notes), 3 and any other UNSTABLE with their own words", () => {
+    assert.match(
+      images,
+      /if \(ghcrStatus == 0\) \{\s+ghcrImage = "ghcr\.io\/hotdog-studio\/aim:\$\{version\}"\s+ghcrNote = "GitHub images ghcr\.io\/hotdog-studio\/aim:\$\{version\} published \(linux\/amd64, linux\/arm64\)"\s+\} else if \(ghcrStatus == 3\) \{\s+currentBuild\.result = 'UNSTABLE'\s+ghcrNote = "GitHub images SKIPPED: [^\n]*write:packages\)"\s+\} else \{\s+currentBuild\.result = 'UNSTABLE'\s+ghcrNote = "GitHub images of v\$\{version\} FAILED \(exit \$\{ghcrStatus\}[^\n]*run this build again on the same commit/,
+    );
+    assert.equal(images.split('ghcrImage =').length - 1, 1, 'set once: by the exit 0');
+  });
+
+  it("never throws but for a person's abort, and an exception is UNSTABLE with the run-again line", () => {
+    assert.equal(images.split('throw ').length - 1, 1, 'the one throw is the abort');
+    assert.match(images, /if \(e instanceof org\.jenkinsci\.plugins\.workflow\.steps\.FlowInterruptedException\) \{\s+throw e\s+\}\s+currentBuild\.result = 'UNSTABLE'\s+ghcrNote = "GitHub images of v\$\{version\} FAILED \(\$\{e\}\)[^\n]*run this build again on the same commit/);
+    assert.ok(!/\berror\b ['"(]|\bunstable\(/.test(images), 'no error step');
+  });
+
+  it('echoes each outcome and adds it to the build description', () => {
+    assert.match(images, /if \(ghcrNote != null\) \{\s+echo ghcrNote\s+currentBuild\.description = currentBuild\.description \? "\$\{currentBuild\.description\}; \$\{ghcrNote\}" : ghcrNote/);
+  });
+
+  it('the image the release notes read starts empty and is declared with the other variables, outside the try', () => {
+    assert.match(code, /def ghcrImage = ''/);
+    assert.ok(code.indexOf("def ghcrImage = ''") < code.indexOf('\n  try {\n    def app'));
+  });
+
+  it('the header documents that the credential also publishes the images and needs write:packages, and the stage list names the stage in its place', () => {
+    const header = raw.slice(0, raw.indexOf('// Build parameter'));
+    assert.match(header, /AIM_GITHUB_CREDENTIALS_ID[\s\S]*write:packages/);
+    assert.match(raw, /GitHub images \(main only:/);
+    assert.ok(raw.indexOf('GitHub images (main only:') < raw.indexOf('GitHub release (main only:'), 'in stage order');
+  });
+
+  it("the script's exit codes are the ones the stage reads", async () => {
+    const { EXIT_PUBLISHED, EXIT_REFUSED } = await import('./ci-ghcr.mjs');
+    assert.equal(EXIT_PUBLISHED, 0);
+    assert.equal(EXIT_REFUSED, 3);
   });
 });
 
