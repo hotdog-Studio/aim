@@ -5,14 +5,14 @@ numbers follow AIM's own scheme, `1.<sprint>.<patch>` ([docs/versioning.md](docs
 green release build is a patch release. There is one section per minor version, with its patch releases summarised. The releases are the git tags
 `v1.0.0` onward; sprints 19 and later are released from `main`.
 
-## [1.19.x] - in progress
+## [1.19.x] - Sprint 19, released up to `v1.19.28`
 
-Sprint 19, AIM as a Windows desktop app. The 1.19 releases are tagged from `v1.19.0`; the full per-release history of this sprint is kept outside the repository. What a user meets, in short:
+Sprint 19, AIM as a Windows desktop app. The 1.19 releases are tagged from `v1.19.0`; the GitHub releases with the Windows installer, the zip and `SHA256SUMS` start at `v1.19.27`; the full per-release history of this sprint is kept outside the repository. What a user meets, in short:
 
 ### Added
 
 - **The Windows desktop app** (Windows 10 or 11, x64): a per-user installer and a zip, built by the CI and attached to the GitHub release. It runs the same AIM as the image, with AIM's own Node and the bundled tools, no administrator rights and no Docker. The installer is unsigned, so Windows SmartScreen warns on first run ([docs/deploy.md](docs/deploy.md)).
-- **A short installer wizard** with a page of optional tools (left-out tools can be fetched later from Settings, Tools) and a Finish page that can start AIM when you sign in.
+- **A short installer wizard** with a page of optional tools (left-out tools can be fetched later from Settings, Tools) and a Finish page that can start AIM when you sign in. Since `v1.19.27` it names each step and each tool while it installs (each tool is an archive of its own, so an unticked tool is never unpacked) and has an optional **Desktop shortcut**.
 - **A tray icon.** Closing the window hides it and AIM keeps importing; the tray menu opens the window, quits, and switches "Start when I sign in" and "Open when a card is plugged in".
 - **Settings, Desktop app**, mirroring the tray, with "Show the window at sign-in", folder pickers (Choose...) and **Other devices**: a switch, off by default, that lets a phone or another PC on the same network open AIM, with the addresses to type.
 - **Notifications from the window**, and a bell that clears when a notification is clicked.
@@ -22,7 +22,8 @@ Sprint 19, AIM as a Windows desktop app. The 1.19 releases are tagged from `v1.1
 - **An app log**, `shell.log`, beside `aim.log`.
 - **`AIM_PARENT_LINK`, a supervisor that a parent program can own**, and desktop switches of the server (for the app to set).
 - **`corepack pnpm build:desktop`, `preflight:app`** and the Windows lane's install check, for contributors ([docs/testing.md](docs/testing.md)).
-- **Every green build of `main` publishes a GitHub release** with notes, the installer and the zip attached (unreleased until the first main release after this sprint).
+- **Every green build of `main` publishes a GitHub release** with notes, the installer and the zip attached, from `v1.19.27`.
+- **A card's Exporters and Transforms can use the global list, pick some, or pick none** (`v1.19.28`). In a card's Rules each has a **Use the global list** switch; unticked, the boxes are the card's own list, and an empty own list means none: a card with no exporter ticked is not imported, and one with no transform ticked runs none.
 
 ### Changed
 
@@ -480,7 +481,7 @@ Sprint 0 (`v1.0.0`), the core that compiles and tests.
 - The monorepo, the shared core package (the SQLite schema and migrations, settings schemas with secret masking, the layout engine, the plugin and
   event contracts), and the Jenkins and SonarQube pipeline.
 
-[Unreleased]: https://github.com/hotdog-Studio/aim/compare/v1.17.3...HEAD
+[Unreleased]: https://github.com/hotdog-Studio/aim/compare/v1.19.28...HEAD
 [1.17.x]: https://github.com/hotdog-Studio/aim/compare/v1.16.3...v1.17.3
 [1.16.x]: https://github.com/hotdog-Studio/aim/compare/v1.15.4...v1.16.3
 [1.15.x]: https://github.com/hotdog-Studio/aim/compare/v1.14.9...v1.15.4
