@@ -1030,7 +1030,15 @@ node {
                     try {
                         // The folder the script keeps its docker login in is named HERE, so that this stage can remove it even when the script is killed before its own finally runs (an abort, the
                         // timeout's SIGTERM, the out-of-memory killer, a restart of the controller): docker login has written the token there by then. A Groovy finally runs on an abort and on a rethrow too.
-                        def ghcrConfig = "${pwd(tmp: true)}/aim-ghcr-${env.BUILD_NUMBER}"
+                        def ghcrTmp = pwd(tmp: true)
+                        def ghcrConfig = "${ghcrTmp}/aim-ghcr-${env.BUILD_NUMBER}"
+                        // A hard crash or a kill -9 of the controller leaves the folder of an earlier build here, with its token in it, and no finally ran: sweep them first. Only inside that tmp folder, one level,
+                        // only names with the fixed prefix, and not at all when the tmp folder's name is empty; a failed sweep is not a failure of this stage.
+                        if (ghcrTmp) {
+                            withEnv(["AIM_GHCR_TMP=${ghcrTmp}"]) {
+                                sh(returnStatus: true, script: 'find "$AIM_GHCR_TMP" -maxdepth 1 -type d -name "aim-ghcr-*" -exec rm -rf {} +')
+                            }
+                        }
                         try {
                             withCredentials([usernamePassword(credentialsId: ghcrCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {
                                 withEnv(["VERSION=${version}", "TARGET=${target}", "AIM_GHCR_CONFIG=${ghcrConfig}"]) {
@@ -1049,7 +1057,11 @@ node {
                             }
                         } finally {
                             withEnv(["AIM_GHCR_CONFIG=${ghcrConfig}"]) {
-                                sh 'rm -rf "$AIM_GHCR_CONFIG"'
+                                // returnStatus: a plain sh throws on a failed rm, and in a finally that would replace the abort being passed on
+                                def ghcrRemoved = sh(returnStatus: true, script: 'rm -rf "$AIM_GHCR_CONFIG"')
+                                if (ghcrRemoved != 0) {
+                                    echo "WARNING the folder ${ghcrConfig} (this run's docker login) was not removed (rm exited ${ghcrRemoved}): remove it by hand"
+                                }
                             }
                         }
                     } catch (e) {

@@ -852,12 +852,21 @@ describe('the GitHub images: a main release publishes its two images to ghcr.io 
   });
 
   it("names the run's Docker config folder under the workspace's tmp, with the build number, and removes it in its own finally: an abort or a rethrow leaves no token behind", () => {
-    assert.match(images, /def ghcrConfig = "\$\{pwd\(tmp: true\)\}\/aim-ghcr-\$\{env\.BUILD_NUMBER\}"/);
-    assert.match(images, /\} finally \{\s+withEnv\(\["AIM_GHCR_CONFIG=\$\{ghcrConfig\}"\]\) \{\s+sh 'rm -rf "\$AIM_GHCR_CONFIG"'\s+\}\s+\}/);
+    assert.match(images, /def ghcrTmp = pwd\(tmp: true\)\s+def ghcrConfig = "\$\{ghcrTmp\}\/aim-ghcr-\$\{env\.BUILD_NUMBER\}"/);
+    assert.match(images, /\} finally \{\s+withEnv\(\["AIM_GHCR_CONFIG=\$\{ghcrConfig\}"\]\) \{\s+def ghcrRemoved = sh\(returnStatus: true, script: 'rm -rf "\$AIM_GHCR_CONFIG"'\)\s+if \(ghcrRemoved != 0\) \{\s+echo "WARNING [^\n]*\$\{ghcrConfig\}[^\n]*\$\{ghcrRemoved\}[^\n]*"\s+\}\s+\}\s+\}/);
+    assert.ok(!images.split('\n').some((line) => line.trim().startsWith("sh 'rm -rf")), 'a plain sh would throw on a failed rm and could replace an abort: returnStatus only');
     const tried = images.indexOf('try {', images.indexOf('def ghcrConfig'));
     assert.ok(tried > images.indexOf('def ghcrConfig') && tried < images.indexOf('withCredentials', images.indexOf('def ghcrConfig')), 'the folder is made ready before the credential is bound, and the finally closes the try that holds the script call');
-    assert.ok(images.indexOf('def ghcrConfig') < images.indexOf('ci-ghcr.mjs publish') && images.indexOf('ci-ghcr.mjs publish') < images.indexOf('rm -rf'), 'removed after the script');
+    assert.ok(images.indexOf('def ghcrConfig') < images.indexOf('ci-ghcr.mjs publish') && images.indexOf('ci-ghcr.mjs publish') < images.lastIndexOf('rm -rf'), 'removed after the script');
     assert.ok(!/rm -rf "\$\{/.test(images), 'the path reaches the shell as an environment variable, never inside the command text');
+  });
+
+  it("sweeps the folders an earlier hard crash left in the tmp folder before this run's try: the fixed prefix, one level, only inside that folder, returnStatus, skipped when the folder's name is empty", () => {
+    assert.match(images, /if \(ghcrTmp\) \{\s+withEnv\(\["AIM_GHCR_TMP=\$\{ghcrTmp\}"\]\) \{\s+sh\(returnStatus: true, script: 'find "\$AIM_GHCR_TMP" -maxdepth 1 -type d -name "aim-ghcr-\*" -exec rm -rf \{\} \+'\)\s+\}\s+\}/);
+    const sweep = images.indexOf('find "$AIM_GHCR_TMP"');
+    assert.ok(images.indexOf('def ghcrConfig') < sweep, 'the folder is known first');
+    assert.ok(sweep < images.indexOf('try {', images.indexOf('def ghcrConfig')), 'before the try that holds the script');
+    assert.ok(sweep < images.indexOf('ci-ghcr.mjs publish'));
   });
 
   it("the folder's name is one the script accepts: the script requires an absolute path whose last name starts with aim-ghcr-", () => {
