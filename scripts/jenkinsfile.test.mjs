@@ -834,7 +834,7 @@ describe('the GitHub images: a main release publishes its two images to ghcr.io 
   it('passes the token only as the environment variable of withCredentials: a single-quoted command, no string with it', () => {
     assert.ok(!/\$\{?GITHUB_TOKEN/.test(images));
     assert.ok(!/echo[^\n]*GITHUB_TOKEN/.test(images));
-    assert.match(images, /withEnv\(\["VERSION=\$\{version\}", "TARGET=\$\{target\}"\]\) \{\s+def ghcrStatus = sh\(returnStatus: true, script: 'timeout 3600 node scripts\/ci-ghcr\.mjs publish'\)/);
+    assert.match(images, /withEnv\(\["VERSION=\$\{version\}", "TARGET=\$\{target\}", "AIM_GHCR_CONFIG=\$\{ghcrConfig\}"\]\) \{\s+def ghcrStatus = sh\(returnStatus: true, script: 'timeout 3600 node scripts\/ci-ghcr\.mjs publish'\)/);
   });
 
   it("maps the script's exit code: 0 published (and the image is handed to the release notes), 3 and any other UNSTABLE with their own words", () => {
@@ -849,6 +849,21 @@ describe('the GitHub images: a main release publishes its two images to ghcr.io 
     assert.equal(images.split('throw ').length - 1, 1, 'the one throw is the abort');
     assert.match(images, /if \(e instanceof org\.jenkinsci\.plugins\.workflow\.steps\.FlowInterruptedException\) \{\s+throw e\s+\}\s+currentBuild\.result = 'UNSTABLE'\s+ghcrNote = "GitHub images of v\$\{version\} FAILED \(\$\{e\}\)[^\n]*run this build again on the same commit/);
     assert.ok(!/\berror\b ['"(]|\bunstable\(/.test(images), 'no error step');
+  });
+
+  it("names the run's Docker config folder under the workspace's tmp, with the build number, and removes it in its own finally: an abort or a rethrow leaves no token behind", () => {
+    assert.match(images, /def ghcrConfig = "\$\{pwd\(tmp: true\)\}\/aim-ghcr-\$\{env\.BUILD_NUMBER\}"/);
+    assert.match(images, /\} finally \{\s+withEnv\(\["AIM_GHCR_CONFIG=\$\{ghcrConfig\}"\]\) \{\s+sh 'rm -rf "\$AIM_GHCR_CONFIG"'\s+\}\s+\}/);
+    const tried = images.indexOf('try {', images.indexOf('def ghcrConfig'));
+    assert.ok(tried > images.indexOf('def ghcrConfig') && tried < images.indexOf('withCredentials', images.indexOf('def ghcrConfig')), 'the folder is made ready before the credential is bound, and the finally closes the try that holds the script call');
+    assert.ok(images.indexOf('def ghcrConfig') < images.indexOf('ci-ghcr.mjs publish') && images.indexOf('ci-ghcr.mjs publish') < images.indexOf('rm -rf'), 'removed after the script');
+    assert.ok(!/rm -rf "\$\{/.test(images), 'the path reaches the shell as an environment variable, never inside the command text');
+  });
+
+  it("the folder's name is one the script accepts: the script requires an absolute path whose last name starts with aim-ghcr-", () => {
+    const script = readFileSync(path.join(ROOT, 'scripts', 'ci-ghcr.mjs'), 'utf8');
+    assert.ok(script.includes("'aim-ghcr-'") && images.includes('/aim-ghcr-'), 'the same prefix');
+    assert.ok(script.includes('env.AIM_GHCR_CONFIG'), 'the name the Jenkinsfile sets is the name the script reads');
   });
 
   it('echoes each outcome and adds it to the build description', () => {

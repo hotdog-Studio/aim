@@ -1028,19 +1028,28 @@ node {
                     ghcrNote = "GitHub images SKIPPED: ${ghcrCred ? "no GitHub credential '" + ghcrCred + "'" : "AIM_GITHUB_CREDENTIALS_ID is not set"} (the token needs write:packages)"
                 } else {
                     try {
-                        withCredentials([usernamePassword(credentialsId: ghcrCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {
-                            withEnv(["VERSION=${version}", "TARGET=${target}"]) {
-                                def ghcrStatus = sh(returnStatus: true, script: 'timeout 3600 node scripts/ci-ghcr.mjs publish')
-                                if (ghcrStatus == 0) {
-                                    ghcrImage = "ghcr.io/hotdog-studio/aim:${version}"
-                                    ghcrNote = "GitHub images ghcr.io/hotdog-studio/aim:${version} published (linux/amd64, linux/arm64)"
-                                } else if (ghcrStatus == 3) {
-                                    currentBuild.result = 'UNSTABLE'
-                                    ghcrNote = "GitHub images SKIPPED: GitHub refused the credential '${ghcrCred}' or a credential value is empty (the console says which; the token needs write:packages)"
-                                } else {
-                                    currentBuild.result = 'UNSTABLE'
-                                    ghcrNote = "GitHub images of v${version} FAILED (exit ${ghcrStatus}, the console says why): the tag, the private registry's images and the archive are there; run this build again on the same commit to publish them"
+                        // The folder the script keeps its docker login in is named HERE, so that this stage can remove it even when the script is killed before its own finally runs (an abort, the
+                        // timeout's SIGTERM, the out-of-memory killer, a restart of the controller): docker login has written the token there by then. A Groovy finally runs on an abort and on a rethrow too.
+                        def ghcrConfig = "${pwd(tmp: true)}/aim-ghcr-${env.BUILD_NUMBER}"
+                        try {
+                            withCredentials([usernamePassword(credentialsId: ghcrCred, usernameVariable: 'GITHUB_USER', passwordVariable: 'GITHUB_TOKEN')]) {
+                                withEnv(["VERSION=${version}", "TARGET=${target}", "AIM_GHCR_CONFIG=${ghcrConfig}"]) {
+                                    def ghcrStatus = sh(returnStatus: true, script: 'timeout 3600 node scripts/ci-ghcr.mjs publish')
+                                    if (ghcrStatus == 0) {
+                                        ghcrImage = "ghcr.io/hotdog-studio/aim:${version}"
+                                        ghcrNote = "GitHub images ghcr.io/hotdog-studio/aim:${version} published (linux/amd64, linux/arm64)"
+                                    } else if (ghcrStatus == 3) {
+                                        currentBuild.result = 'UNSTABLE'
+                                        ghcrNote = "GitHub images SKIPPED: GitHub refused the credential '${ghcrCred}' or a credential value is empty (the console says which; the token needs write:packages)"
+                                    } else {
+                                        currentBuild.result = 'UNSTABLE'
+                                        ghcrNote = "GitHub images of v${version} FAILED (exit ${ghcrStatus}, the console says why): the tag, the private registry's images and the archive are there; run this build again on the same commit to publish them"
+                                    }
                                 }
+                            }
+                        } finally {
+                            withEnv(["AIM_GHCR_CONFIG=${ghcrConfig}"]) {
+                                sh 'rm -rf "$AIM_GHCR_CONFIG"'
                             }
                         }
                     } catch (e) {
