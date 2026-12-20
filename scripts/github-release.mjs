@@ -8,7 +8,8 @@
 // that exists (a rebuild of the tag) is found by its tag: its body is replaced and the files of the same names are replaced, so running it again is safe.
 //
 // Environment: VERSION (what scripts/ci-version.sh printed), GITHUB_TOKEN (a token that may write the repository's releases; read here and never printed), GITHUB_REPOSITORY
-// (owner/name, default hotdog-Studio/aim) and BRANCH_NAME (when set, only `main` publishes).
+// (owner/name, default hotdog-Studio/aim), BRANCH_NAME (when set, only `main` publishes) and GHCR_IMAGE (the Jenkinsfile sets it to ghcr.io/hotdog-studio/aim:<VERSION> only when scripts/ci-ghcr.mjs
+// published the images for this release: the notes then have a "Docker" section with the pull; any other value is said and ignored, and without it the notes say no image is published).
 // Exit codes: 0 published; 1 failed (the files, the notes or GitHub's answer are wrong: nothing was taken back); 2 a bad command line or VERSION; 3 SKIPPED, with the reason on stdout:
 // no token, or GitHub refused it (401, 403 or 404 before the release was written), or the branch is not main. A refusal after the release was created or updated (a file's upload, say) is a failure (1): a release may exist without its files. A skip is not a failure: the tag, the images and the archive are the release, this is its notice (D166).
 //
@@ -90,12 +91,21 @@ export function parseCommits(text) {
     });
 }
 
+/** The "Docker" section of a release whose images were published: the pull of this version's tag, the two architectures, and where to read how to run it. */
+function dockerSection({ image, blob }) {
+  return [
+    '## Docker',
+    `\`\`\`\ndocker pull ${image}\n\`\`\``,
+    `The image runs on linux/amd64 and linux/arm64 (a Raspberry Pi 5, for one): one tag, and Docker picks the one for your machine. [docs/deploy.md](${blob}/docs/deploy.md) has the compose file and what each version changes, and [docs/operations.md](${blob}/docs/operations.md) has running AIM.`,
+  ].join('\n\n');
+}
+
 /**
- * The body of the release, in this order: the what's-new text, `## Download`, `## Install and upgrade`, `## Changes` (CHANGELOG link, compare link, the commits in a collapsed
+ * The body of the release, in this order: the what's-new text, `## Download`, `## Install and upgrade`, `## Docker` (only when `image` is given: the published image's tag), `## Changes` (CHANGELOG link, compare link, the commits in a collapsed
  * list). `commits` is null when the previous tag is not in this checkout (then the list is left out and the compare link is the way to them). The commit list is cut so that the
  * body stays under GitHub's limit: the cut says how many are left.
  */
-export function buildBody({ repository, version, previousTag, whatsNew, files, commits }) {
+export function buildBody({ repository, version, previousTag, whatsNew, files, commits, image }) {
   const tag = `v${version}`;
   const blob = `https://github.com/${repository}/blob/${tag}`;
   const installer = artifactNames(version).installer;
@@ -109,8 +119,9 @@ export function buildBody({ repository, version, previousTag, whatsNew, files, c
     [
       '## Install and upgrade',
       `- **Windows:** run \`${installer}\`. It installs for your account only, with no administrator prompt, and a newer installer upgrades AIM in place: it asks a running AIM to quit and waits for the file being copied. Your settings and catalogue stay. The zip is the same app as a folder: unzip it anywhere you can write and run \`AIM.exe\`.`,
-      `- **Docker (Linux):** no prebuilt image is published: build and run it from a clone at this tag, see [docs/deploy.md](${blob}/docs/deploy.md) (the section "Upgrading" has what each version changes) and [docs/operations.md](${blob}/docs/operations.md) for running AIM.`,
+      ...(image ? [] : [`- **Docker (Linux):** no prebuilt image is published: build and run it from a clone at this tag, see [docs/deploy.md](${blob}/docs/deploy.md) (the section "Upgrading" has what each version changes) and [docs/operations.md](${blob}/docs/operations.md) for running AIM.`]),
     ].join('\n\n'),
+    ...(image ? [dockerSection({ image, blob })] : []),
   ].join('\n\n');
   const links = [`The full history is in [CHANGELOG.md](${blob}/CHANGELOG.md).`];
   if (previousTag) links.push(`[Compare ${previousTag}...${tag}](https://github.com/${repository}/compare/${previousTag}...${tag}).`);
@@ -208,6 +219,15 @@ function precheck(env, log) {
   return null;
 }
 
+// GHCR_IMAGE when it is exactly this version's tag of ghcr.io/hotdog-studio/aim; anything else is said and ignored (the notes never carry a value they were not meant to).
+function imageOf({ env, version, log }) {
+  const given = env.GHCR_IMAGE ?? '';
+  if (given === '') return null;
+  if (given === `ghcr.io/hotdog-studio/aim:${version}`) return given;
+  log(`GHCR_IMAGE is not ghcr.io/hotdog-studio/aim:${version}: no Docker section in the notes`);
+  return null;
+}
+
 // Creates the release, or replaces the body of the one the tag has; returns it (with its files, if any).
 async function writeRelease({ send, api, tag, fields, log }) {
   const existing = await send(`${api}/releases/tags/${tag}`, { allow: [404] });
@@ -258,7 +278,8 @@ export async function publish({ env, root = '.', fetch, git, readFile, log }) {
     const previousTag = previousReleaseTag(releases, tag) ?? FIRST_PREVIOUS_TAG;
     const commits = commitsBetween({ git, previousTag, tag });
     if (commits === null) log(`${previousTag} is not in this checkout: the body links the comparison and lists no commits`);
-    const body = buildBody({ repository, version, previousTag, whatsNew, files, commits });
+    const image = imageOf({ env, version, log });
+    const body = buildBody({ repository, version, previousTag, whatsNew, files, commits, image });
     if (body.length > BODY_LIMIT) throw new Error(`the release body is ${body.length} characters, over GitHub's ${BODY_LIMIT}`);
 
     const fields = { tag_name: tag, name: `AIM ${version}`, body, draft: false, prerelease: false };

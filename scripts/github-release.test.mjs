@@ -50,11 +50,13 @@ describe('the release notes of the version the repository is at', () => {
     assert.throws(() => notesPath('1.19'), /not MAJOR\.MINOR\.PATCH/);
   });
 
-  it('do not promise a prebuilt or public Docker image', () => {
+  it('name the published image, ghcr.io/hotdog-studio/aim, and no other registry', () => {
     const { version } = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     const text = readFileSync(path.join(ROOT, notesPath(version)), 'utf8');
-    assert.ok(!/docker pull|registry|ghcr|docker hub|\bdocker image\b/i.test(text), 'no pull, registry or "Docker image"');
-    assert.match(text, /no prebuilt image is published/);
+    assert.ok(text.includes('ghcr.io/hotdog-studio/aim'), 'the image is named');
+    assert.ok(!/docker\.io|docker hub|no prebuilt image/i.test(text), 'no other registry, and no claim that none is published');
+    const names = text.match(/\b[a-z0-9.-]+\.(?:io|com)\/[\w./-]+/g) ?? [];
+    assert.ok(names.every((name) => name.startsWith('ghcr.io/hotdog-studio/aim')), names.join(', '));
   });
 
   it('keep to plain words: no ruling, decision or task numbers and no machine names', () => {
@@ -117,6 +119,7 @@ describe('the commit list', () => {
   });
 });
 
+const IMAGE_REF = `ghcr.io/hotdog-studio/aim:${VERSION}`;
 const WHATS_NEW = '## AIM 1.19\n\nA new thing.';
 const bodyOf = (overrides = {}) =>
   buildBody({
@@ -187,6 +190,24 @@ describe('the body', () => {
     const body = bodyOf();
     assert.ok(!/docker pull|\bregistry\b|ghcr\.io|docker\.io|hotdogstudio/i.test(body), 'no pull, registry or image name');
     assert.match(body, /no prebuilt image is published: build and run it from a clone/);
+  });
+
+  it('with the published image it has a Docker section: the pull of the exact tag, both architectures, a link to docs/deploy.md at the tag; the no-image line is gone', () => {
+    const body = bodyOf({ image: IMAGE_REF });
+    const docker = body.slice(body.indexOf('## Docker'), body.indexOf('## Changes'));
+    assert.ok(docker.length > 0 && body.indexOf('## Install and upgrade') < body.indexOf('## Docker'), 'after Install and upgrade, before Changes');
+    assert.ok(docker.includes(`docker pull ${IMAGE_REF}`));
+    assert.match(docker, /linux\/amd64 and linux\/arm64/);
+    assert.ok(docker.includes(`https://github.com/${REPO}/blob/${TAG}/docs/deploy.md`));
+    assert.ok(!body.includes('no prebuilt image'));
+  });
+
+  it('without the image it has no Docker section and no pull: the line about building from a clone stays', () => {
+    for (const image of [undefined, null, '']) {
+      const body = bodyOf({ image });
+      assert.ok(!body.includes('## Docker') && !body.includes('docker pull'));
+      assert.match(body, /no prebuilt image is published/);
+    }
   });
 
   it('a short history is not cut and has no "and more" line', () => {
@@ -324,6 +345,32 @@ describe('publish: a new release', () => {
     assert.equal(code, 0);
     assert.ok(!gh.state.created.body.includes('<details>'));
     assert.ok(lines.some((line) => /is not in this checkout/.test(line)));
+  });
+});
+
+describe('publish: the Docker section is made only when the images were published (GHCR_IMAGE)', () => {
+  it('GHCR_IMAGE set to this version\'s tag puts the Docker section in the release body', async () => {
+    const { code, gh } = await run({ env: { GHCR_IMAGE: IMAGE_REF } });
+    assert.equal(code, 0);
+    assert.ok(gh.state.created.body.includes(`docker pull ${IMAGE_REF}`));
+    assert.ok(gh.state.created.body.includes('## Docker'));
+  });
+
+  it('GHCR_IMAGE unset or empty leaves the body as it was: no Docker section', async () => {
+    for (const env of [{}, { GHCR_IMAGE: '' }]) {
+      const { gh } = await run({ env });
+      assert.ok(!gh.state.created.body.includes('## Docker'));
+      assert.ok(gh.state.created.body.includes('no prebuilt image is published'));
+    }
+  });
+
+  it('a GHCR_IMAGE that is not this version\'s ghcr.io/hotdog-studio/aim tag is not put in the notes: it is said and ignored', async () => {
+    for (const bad of ['ghcr.io/hotdog-studio/aim:1.19.27', 'example.com/x/y:1.19.26', `ghcr.io/hotdog-studio/aim:${VERSION}; rm -rf`, 'latest']) {
+      const { code, gh, lines } = await run({ env: { GHCR_IMAGE: bad } });
+      assert.equal(code, 0);
+      assert.ok(!gh.state.created.body.includes('## Docker') && !gh.state.created.body.includes(bad));
+      assert.ok(lines.some((line) => /GHCR_IMAGE/.test(line)), bad);
+    }
   });
 });
 
