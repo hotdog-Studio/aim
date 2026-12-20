@@ -50,7 +50,13 @@ an rsync user, the FTP container), since Docker creates a missing one empty and 
 Set `TZ` to your time zone: the UI shows times in it, and the Immich exporter reads camera clocks
 in it.
 
-There is no public image to pull: build it from the checkout, as above (`docker compose up -d --build`; update with `git pull` and the same command). The maintainer's CI publishes its release builds to a private registry, tagged `:<version>`; those tags are for the maintainer's own hosts, not for readers (see `docs/versioning.md`).
+**Pull it instead of building it.** Every release of `main` publishes the image on GitHub's container registry as `ghcr.io/hotdog-studio/aim`, from `1.19.29` on. One tag holds both the linux/amd64 and the linux/arm64 image, so `docker pull` takes the one for your machine:
+
+```sh
+docker pull ghcr.io/hotdog-studio/aim:1.19.29
+```
+
+To run it, put that line in `docker-compose.yml` in place of `build: .`: `image: ghcr.io/hotdog-studio/aim:1.19.29`. Update with `docker compose pull && docker compose up -d`. `:latest` is the newest release; pin a version when you want to know what you run, and read "Upgrading" before you change it. Building from the checkout, as above (`docker compose up -d --build`; update with `git pull` and the same command), stays an option, and is the way to run a version older than `1.19.29` or a change that is not released yet. More in [The two images](#the-two-images).
 
 ## FTP push from cameras
 
@@ -334,19 +340,20 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
 
 ## The two images
 
-Every release of `main` builds two images of the same commit and version, the Linux x64 one and the Linux arm64 one, and a release of a sprint branch builds the linux/amd64 image only (a branch build can ask for the arm64 image and the Windows app with the build parameter `BUILD_PLATFORMS`). The maintainer's CI publishes them to its own private registry under `<registry>/hotdogstudio/aim` ([versioning.md](versioning.md)); anyone else builds the image from the repository's `Dockerfile` (`docker build -t aim .`). On Windows, AIM runs natively ([Windows](#windows)); Docker on Windows is the Linux image, in Docker Desktop's Linux mode.
+Every release of `main` builds two images of the same commit and version, the Linux x64 one and the Linux arm64 one, and a release of a sprint branch builds the linux/amd64 image only (a branch build can ask for the arm64 image and the Windows app with the build parameter `BUILD_PLATFORMS`). From `1.19.29` the CI publishes both to GitHub's container registry as `ghcr.io/hotdog-studio/aim`, in one multi-platform tag, and you can also build the image from the repository's `Dockerfile` (`docker build -t aim .`). The maintainer's CI keeps its own private registry as well, with tags of its own ([versioning.md](versioning.md)); you do not need it. On Windows, AIM runs natively ([Windows](#windows)); Docker on Windows is the Linux image, in Docker Desktop's Linux mode.
 
-| Image | Tags the maintainer's CI pushes | Build it yourself | Status |
+| Image | Pull it | Build it yourself | Status |
 | --- | --- | --- | --- |
-| Linux x64 (linux/amd64) | `:<version>`, `:<sha8>`, and on `main` `:latest` | `docker build -t aim .` on an amd64 machine | In use |
-| Linux arm64 (linux/arm64) | `:<version>-arm64`, and on `main` `:latest-arm64` | `docker build -t aim .` on an arm64 machine | Built and start-checked by the CI before it is pushed; little hands-on use so far |
+| Linux x64 (linux/amd64) | `docker pull ghcr.io/hotdog-studio/aim:<version>` (or `:latest`) | `docker build -t aim .` on an amd64 machine | In use |
+| Linux arm64 (linux/arm64) | the same tag, which holds both | `docker build -t aim .` on an arm64 machine | Built and start-checked by the CI before it is published; little hands-on use so far |
 
-- **The bare tags are the Linux x64 image.** There is no single multi-platform tag, so choose the tag for your machine. The arm64 image carries no `:<sha8>` tag (the image's `org.opencontainers.image.revision` label holds the commit). A sprint branch's releases never move a `:latest` or a `:latest-arm64`.
+- **One tag for both platforms.** `ghcr.io/hotdog-studio/aim:<version>` and `:latest` each list a linux/amd64 and a linux/arm64 image, and Docker pulls the one that matches your machine (`docker buildx imagetools inspect ghcr.io/hotdog-studio/aim:<version>` lists them). There is no minor-version tag such as `:1.19` and no tag per commit. The registry also shows `:<version>-amd64` and `:<version>-arm64`: they are the two images the combined tag is made from, left in place, and you should pull the combined tag. The first release published there is `1.19.29`; nothing is published for an earlier version, and a release of a sprint branch publishes nothing there.
+- **The maintainer's private registry** has the tags its own hosts pull (`:<version>`, `:<sha8>` and `:latest` for the Linux x64 image, `:<version>-arm64` and `:latest-arm64` for the arm64 one); they are not for readers. The arm64 image carries no `:<sha8>` tag (the image's `org.opencontainers.image.revision` label holds the commit). A sprint branch's releases never move a `:latest` or a `:latest-arm64`.
 - **The arm64 image** is the repository's `Dockerfile` built on an arm64 machine, so what it holds, and how it is run (`docker-compose.yml`, privileged, `/dev`), are what [What is in the image](#what-is-in-the-image) describes for x64.
 
 ### What the release does before it tags
 
-A build that does platform work starts the arm64 image once and checks that it answers its health check and signs in, and builds the Windows app and runs its install check on a Windows test machine, beside the tests. Only then is the git tag made, and then the images are pushed and the Windows installer, the zip and a `SHA256SUMS` file are archived and attached to the GitHub release. A platform that cannot build or whose check fails stops the release before the tag. The CI setting `AIM_PLATFORM_IMAGES` (`off`) is a kill switch that takes away both pieces of platform work when a build machine is down for days.
+A build that does platform work starts the arm64 image once and checks that it answers its health check and signs in, and builds the Windows app and runs its install check on a Windows test machine, beside the tests. Only then is the git tag made, and then the images are pushed (to the maintainer's private registry, and for a release of `main` to GitHub's container registry too) and the Windows installer, the zip and a `SHA256SUMS` file are archived and attached to the GitHub release. A platform that cannot build or whose check fails stops the release before the tag. The CI setting `AIM_PLATFORM_IMAGES` (`off`) is a kill switch that takes away both pieces of platform work when a build machine is down for days.
 
 ### The Windows app's lane
 

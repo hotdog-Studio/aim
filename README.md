@@ -11,8 +11,8 @@ look, and a Notifications page keeps a history of finished imports, problems and
 
 | Platform | How | Status |
 | --- | --- | --- |
-| Linux x64 (amd64) | Docker image, built from this repository | Supported; the reference platform |
-| Linux arm64 | Docker image, built from this repository | Built and start-checked by the CI; less hands-on use |
+| Linux x64 (amd64) | Docker image `ghcr.io/hotdog-studio/aim` (or built from this repository) | Supported; the reference platform |
+| Linux arm64 | the same Docker image (one tag for both), or built from this repository | Built and start-checked by the CI; less hands-on use |
 | Windows 10 or 11, x64 | Desktop app (installer or zip, from GitHub Releases) | Supported; unsigned installer ([Install the app](#install-the-app-windows)) |
 | Windows 10 or 11, x64 | Native run from a clone, no Docker | Supported ([Quick start on Windows](#quick-start-on-windows)) |
 | Linux desktop app | AppImage | Planned |
@@ -135,7 +135,15 @@ The first build takes several minutes. Open `http://<host>:8090`. Once the worke
 database, `docker compose ps` shows the container as `healthy` and `http://<host>:8090/api/health`
 answers `{"status":"ok", …}`. To update, `git pull` and run the same command again.
 
-A release of `main` builds a Linux arm64 image (`:<version>-arm64`) beside the Linux x64 one (`:<version>`); a release of a sprint branch is the Linux x64 image only, unless the build asked for the arm64 one (the build parameter `BUILD_PLATFORMS`, which also asks for the Windows app's installer and zip). The CI starts the arm64 image once as a check before it is pushed. There are two images, both Linux; on Windows AIM runs as the desktop app or natively, and the Docker image, on Docker Desktop, is the Linux one. See [Deploying](docs/deploy.md#the-two-images).
+You do not have to build it. From `1.19.29` every release of `main` is published on GitHub's container registry as `ghcr.io/hotdog-studio/aim`, one tag for both Linux x64 and Linux arm64:
+
+```sh
+docker pull ghcr.io/hotdog-studio/aim:1.19.29
+```
+
+In `docker-compose.yml`, replace `build: .` with `image: ghcr.io/hotdog-studio/aim:1.19.29` and run `docker compose up -d`; update with `docker compose pull && docker compose up -d`. `:latest` is the newest release. Building from a clone, as above, stays an option and is how you run a version older than `1.19.29`.
+
+A release of `main` builds a Linux arm64 image beside the Linux x64 one and starts it once as a check before it is published; a release of a sprint branch is the Linux x64 image only and is not published on GitHub. There are two images, both Linux; on Windows AIM runs as the desktop app or natively, and the Docker image, on Docker Desktop, is the Linux one. See [Deploying](docs/deploy.md#the-two-images).
 
 - `./config`, beside the compose file, holds the database, the settings and the drop-in plugins.
   Back it up and keep it across rebuilds.

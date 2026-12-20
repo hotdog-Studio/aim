@@ -346,7 +346,7 @@ export function render(rows, fetched = [], app = []) {
     '',
     ...(copyleft.length === 0 ? ['None.'] : [...TABLE_HEAD, ...copyleft.map((entry) => row(entry))]),
     '',
-    'The worker imports `@immich/sdk` (AGPL-3.0) to talk to Immich servers, so a published image would carry that package and this notice. It also ships the Immich CLI (`@immich/cli`, a dependency of the worker, under the same licence), which AIM starts as a separate program with its own Node.',
+    'The worker imports `@immich/sdk` (AGPL-3.0) to talk to Immich servers, so the published image (`ghcr.io/hotdog-studio/aim`) carries that package and this notice. It also ships the Immich CLI (`@immich/cli`, a dependency of the worker, under the same licence), which AIM starts as a separate program with its own Node.',
     '`sharp` links the libvips library, which its `@img/sharp-libvips-*` packages carry under the LGPL. `libheif-js` (LGPL-3.0) is libheif compiled to WebAssembly: its `.wasm` file ships',
     'inside the package, and the worker runs it, in a process of its own, to decode HEIC and HEIF pictures on every platform; the image carries it',
     'too, and installs no libheif command-line tool. `eslint-plugin-sonarjs` (LGPL-3.0-only) is a development',

@@ -23,6 +23,7 @@ Sprint 19, AIM as a Windows desktop app. The 1.19 releases are tagged from `v1.1
 - **`AIM_PARENT_LINK`, a supervisor that a parent program can own**, and desktop switches of the server (for the app to set).
 - **`corepack pnpm build:desktop`, `preflight:app`** and the Windows lane's install check, for contributors ([docs/testing.md](docs/testing.md)).
 - **Every green build of `main` publishes a GitHub release** with notes, the installer and the zip attached, from `v1.19.27`.
+- **The Docker image is published on GitHub** (`v1.19.29`, unreleased). Every release of `main` publishes `ghcr.io/hotdog-studio/aim:<version>` and `:latest`, each one tag for Linux x64 and Linux arm64, so `docker pull ghcr.io/hotdog-studio/aim:1.19.29` works without building; the GitHub release's notes carry the pull. Nothing is published for an earlier version, and building from a clone still works ([docs/deploy.md](docs/deploy.md#the-two-images)).
 - **A card's Exporters and Transforms can use the global list, pick some, or pick none** (`v1.19.28`). In a card's Rules each has a **Use the global list** switch; unticked, the boxes are the card's own list, and an empty own list means none: a card with no exporter ticked is not imported, and one with no transform ticked runs none.
 
 ### Changed
