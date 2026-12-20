@@ -482,6 +482,8 @@ Sprint 0 (`v1.0.0`), the core that compiles and tests.
   event contracts), and the Jenkins and SonarQube pipeline.
 
 [Unreleased]: https://github.com/hotdog-Studio/aim/compare/v1.19.28...HEAD
+[1.19.x]: https://github.com/hotdog-Studio/aim/compare/v1.18.6...v1.19.28
+[1.18.x]: https://github.com/hotdog-Studio/aim/compare/v1.17.4...v1.18.6
 [1.17.x]: https://github.com/hotdog-Studio/aim/compare/v1.16.3...v1.17.3
 [1.16.x]: https://github.com/hotdog-Studio/aim/compare/v1.15.4...v1.16.3
 [1.15.x]: https://github.com/hotdog-Studio/aim/compare/v1.14.9...v1.15.4
