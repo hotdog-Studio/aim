@@ -2,9 +2,10 @@
 // (nothing here runs docker, reaches a registry or needs a token); the temporary Docker config the script makes is a real folder in the system's temp folder, which the
 // tests look at while the fake runs and after it. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import process from 'node:process';
 import { describe, it } from 'node:test';
 
 import {
@@ -29,8 +30,9 @@ const ENV = { VERSION, TARGET, GITHUB_USER: 'someone', GITHUB_TOKEN: TOKEN };
 const INSPECT_BOTH = 'Name:      ghcr.io/hotdog-studio/aim:1.19.29\nMediaType: application/vnd.oci.image.index.v1+json\n\nManifests:\n  Name:      x@sha256:1\n  Platform:  linux/amd64\n\n  Name:      y@sha256:2\n  Platform:  linux/arm64\n';
 
 /** A real, empty folder for one test: stands in for the controller's own Docker config (and its buildx plugin, when `withPlugin`). Returns its path. */
-function realConfig({ withPlugin }) {
+function realConfig({ withPlugin, configJson }) {
   const dir = mkdtempSync(path.join(tmpdir(), 'ci-ghcr-test-real-'));
+  if (configJson !== undefined) writeFileSync(path.join(dir, 'config.json'), JSON.stringify(configJson));
   if (withPlugin) {
     mkdirSync(path.join(dir, 'cli-plugins'));
     writeFileSync(path.join(dir, 'cli-plugins', 'docker-buildx'), 'plugin');
@@ -46,7 +48,7 @@ function fakeDocker(answers = {}) {
   const calls = [];
   const run = (args, opts = {}) => {
     const configDir = opts.env?.DOCKER_CONFIG;
-    calls.push({ args, opts, configDir, configThere: configDir !== undefined && existsSync(configDir), pluginThere: configDir !== undefined && existsSync(path.join(configDir, 'cli-plugins', 'docker-buildx')) });
+    calls.push({ args, opts, configDir, configThere: configDir !== undefined && existsSync(configDir), configJson: configDir !== undefined && existsSync(path.join(configDir, 'config.json')) ? readFileSync(path.join(configDir, 'config.json'), 'utf8') : null, pluginThere: configDir !== undefined && existsSync(path.join(configDir, 'cli-plugins', 'docker-buildx')) });
     const key = Object.keys(answers)
       .filter((k) => args.join(' ').startsWith(k))
       .sort((a, b) => b.length - a.length)[0];
@@ -68,8 +70,8 @@ const HAPPY = {
 const refusal = (text) => Object.assign(new Error(`docker exited 1: ${text}`), { stderr: text, status: 1 });
 
 /** Runs `publishImages` with a fake docker and a real temporary folder for the controller's own config; returns what happened. */
-async function publishWith({ answers = {}, env = ENV, withPlugin = true } = {}) {
-  const real = realConfig({ withPlugin });
+async function publishWith({ answers = {}, env = ENV, withPlugin = true, configJson } = {}) {
+  const real = realConfig({ withPlugin, configJson });
   const docker = fakeDocker({ ...HAPPY, ...answers });
   const out = [];
   try {
@@ -319,6 +321,140 @@ describe('publishing', () => {
     for (const part of ['logging in to ghcr.io', `${IMAGE}:${VERSION}-amd64`, `${IMAGE}:${VERSION}-arm64`, `${IMAGE}:latest`, 'published']) {
       assert.ok(text.includes(part), part);
     }
+  });
+});
+
+describe('a platform that buildx lists with a variant, and entries that are not platforms (the images are live: it must not report a failure)', () => {
+  const entry = (p, i) => `  Name:      m${i}@sha256:${i}\n  Platform:  ${p}\n`;
+  const listing = (...platforms) => `Name: x\n\nManifests:\n${platforms.map(entry).join('\n')}`;
+
+  it('linux/arm64/v8 counts as linux/arm64', async () => {
+    const { code } = await publishWith({ answers: { 'buildx imagetools inspect': listing('linux/amd64', 'linux/arm64/v8') } });
+    assert.equal(code, EXIT_PUBLISHED);
+  });
+
+  it('an unknown/unknown attestation entry is ignored: it neither fails the check nor satisfies it', async () => {
+    const both = await publishWith({ answers: { 'buildx imagetools inspect': listing('linux/amd64', 'linux/arm64', 'unknown/unknown') } });
+    assert.equal(both.code, EXIT_PUBLISHED);
+    assert.ok(!both.text.includes('unknown/unknown'), 'not said as a platform the tag lists');
+    const missing = await publishWith({ answers: { 'buildx imagetools inspect': listing('linux/amd64', 'unknown/unknown') } });
+    assert.equal(missing.code, EXIT_FAILED);
+    assert.match(missing.text, /linux\/arm64/);
+  });
+
+  it('an arm64 that is really missing, or a linux/arm/v7 that is not it, is still a failure', async () => {
+    for (const text of [listing('linux/amd64'), listing('linux/amd64', 'linux/arm/v7'), listing('linux/arm64')]) {
+      const { code } = await publishWith({ answers: { 'buildx imagetools inspect': text } });
+      assert.equal(code, EXIT_FAILED);
+    }
+  });
+
+  it('linux/arm64x is not linux/arm64', async () => {
+    const { code } = await publishWith({ answers: { 'buildx imagetools inspect': listing('linux/amd64', 'linux/arm64x') } });
+    assert.equal(code, EXIT_FAILED);
+  });
+});
+
+describe('the temporary config carries the controller\'s proxies and plugin folders, nothing else of its config', () => {
+  const own = {
+    proxies: { default: { httpProxy: 'http://proxy.example:3128' } },
+    cliPluginsExtraDirs: ['/opt/docker-plugins'],
+    currentContext: 'somewhere',
+    auths: { 'ghcr.io': { auth: 'c2VjcmV0' } },
+    credsStore: 'secretservice',
+  };
+
+  it('copies proxies and cliPluginsExtraDirs into the config.json the calls see, and leaves the contexts and every credential behind', async () => {
+    const { docker, code } = await publishWith({ configJson: own });
+    assert.equal(code, EXIT_PUBLISHED);
+    const first = JSON.parse(docker.calls[0].configJson);
+    assert.deepEqual(first, { proxies: own.proxies, cliPluginsExtraDirs: own.cliPluginsExtraDirs });
+  });
+
+  it('makes no config.json when the controller\'s has none of the two, or cannot be read', async () => {
+    const plain = await publishWith({ configJson: { currentContext: 'x', auths: {} } });
+    assert.equal(plain.docker.calls[0].configJson, null);
+    const none = await publishWith();
+    assert.equal(none.docker.calls[0].configJson, null);
+    const real = realConfig({ withPlugin: true });
+    writeFileSync(path.join(real, 'config.json'), '{ not json');
+    try {
+      const docker = fakeDocker(HAPPY);
+      const code = await publishImages({ env: ENV, run: docker.run, log: () => undefined, realConfigDir: real });
+      assert.equal(code, EXIT_PUBLISHED);
+      assert.equal(docker.calls[0].configJson, null);
+    } finally {
+      rmSync(real, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a config folder the Jenkinsfile names (AIM_GHCR_CONFIG): it can be removed even when this process is killed', () => {
+  const base = () => mkdtempSync(path.join(tmpdir(), 'ci-ghcr-test-given-'));
+
+  it('uses that folder, made fresh with mode 0700 and emptied when it existed, instead of a folder of its own', async () => {
+    const parent = base();
+    const given = path.join(parent, 'aim-ghcr-42');
+    mkdirSync(given);
+    writeFileSync(path.join(given, 'config.json'), '{"auths":{"ghcr.io":{"auth":"old"}}}');
+    try {
+      const { docker, code } = await publishWith({ env: { ...ENV, AIM_GHCR_CONFIG: given } });
+      assert.equal(code, EXIT_PUBLISHED);
+      assert.ok(docker.calls.every((call) => call.configDir === given));
+      assert.equal(docker.calls[0].configJson, null, 'what an earlier run left in it is gone before the first call');
+      assert.equal(existsSync(given), false, 'removed in the finally as well');
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('the folder is private while the calls run (mode 0700 where the system has modes)', async () => {
+    const parent = base();
+    const given = path.join(parent, 'aim-ghcr-7');
+    let mode;
+    const docker = fakeDocker({ ...HAPPY, login: () => { mode = statSync(given).mode & 0o777; return ''; } });
+    const real = realConfig({ withPlugin: true });
+    try {
+      await publishImages({ env: { ...ENV, AIM_GHCR_CONFIG: given }, run: docker.run, log: () => undefined, realConfigDir: real });
+      if (process.platform !== 'win32') assert.equal(mode, 0o700);
+      assert.ok(mode !== undefined);
+    } finally {
+      rmSync(real, { recursive: true, force: true });
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('makes the folders above it when they are not there', async () => {
+    const parent = base();
+    const given = path.join(parent, 'tmp', 'aim-ghcr-9');
+    try {
+      const { code } = await publishWith({ env: { ...ENV, AIM_GHCR_CONFIG: given } });
+      assert.equal(code, EXIT_PUBLISHED);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a path that is not absolute or whose last name does not start with aim-ghcr-: it removes nothing it did not make', async () => {
+    const parent = base();
+    const keep = path.join(parent, 'precious');
+    mkdirSync(keep);
+    writeFileSync(path.join(keep, 'file'), 'x');
+    try {
+      for (const bad of ['relative/aim-ghcr-1', keep, parent, '/']) {
+        const { code, docker } = await publishWith({ env: { ...ENV, AIM_GHCR_CONFIG: bad } });
+        assert.equal(code, EXIT_FAILED, bad);
+        assert.equal(docker.calls.length, 0);
+      }
+      assert.ok(existsSync(path.join(keep, 'file')));
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('without it the script still makes a folder of its own and removes it', async () => {
+    const { docker } = await publishWith();
+    assert.equal(existsSync(docker.calls[0].configDir), false);
   });
 });
 

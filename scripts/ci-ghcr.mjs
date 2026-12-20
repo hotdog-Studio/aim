@@ -5,10 +5,11 @@
 //
 // Inputs, from the environment the Jenkinsfile sets: VERSION (what scripts/ci-version.sh printed, digits.digits.digits), and for `publish` also TARGET (the private registry's
 // repository, <registry>/hotdogstudio/aim, as the controller's Docker daemon reaches it) and GITHUB_USER and GITHUB_TOKEN (the Jenkins credential of the GitHub stages; the token
-// needs write:packages).
+// needs write:packages). Optional: AIM_GHCR_CONFIG, an absolute path whose last name starts with aim-ghcr-: the folder to use as this run's Docker config (made fresh, mode 0700). The
+// Jenkinsfile names one so that it can remove it itself when this process is killed before its own finally runs (an abort, a timeout, the out-of-memory killer).
 //
 // What `publish` does, in this order. Everything docker does here runs with a DOCKER_CONFIG folder made for this run, so no credential stays on the controller:
-//   1. makes that folder, makes the controller's own `docker buildx` visible in it and checks that `docker buildx version` answers (nothing is pushed otherwise)
+//   1. makes that folder (with the controller's own `proxies` and `cliPluginsExtraDirs`), makes the controller's own `docker buildx` visible in it and checks that `docker buildx version` answers (nothing is pushed otherwise)
 //   2. docker login ghcr.io, the token on stdin (never in an argument)
 //   3. amd64: tags the controller's own image <TARGET>:<version> as ghcr.io/hotdog-studio/aim:<version>-amd64 and pushes it
 //   4. arm64: `docker pull --platform linux/arm64` of <TARGET>:<version>-arm64 (the daemon reaches the private registry; this script's own process may not, so buildx never reads
@@ -25,7 +26,7 @@
 // printed: every line the script says passes a filter that removes it.
 import { spawnSync } from 'node:child_process';
 import console from 'node:console';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -99,12 +100,51 @@ function ownConfigDir(env) {
   return env.DOCKER_CONFIG || path.join(os.homedir(), '.docker');
 }
 
+/** The keys of the controller's own config.json a run keeps: how its docker reaches the network and where its plugins are. Never a credential, a store or a context. */
+const KEPT_KEYS = ['proxies', 'cliPluginsExtraDirs'];
+
+/** What the temporary config.json says: the kept keys of the controller's own config.json, or null when it has none of them or cannot be read. */
+function keptConfig(realConfigDir) {
+  try {
+    const own = JSON.parse(readFileSync(path.join(realConfigDir, 'config.json'), 'utf8'));
+    const kept = Object.fromEntries(KEPT_KEYS.filter((key) => own?.[key] !== undefined).map((key) => [key, own[key]]));
+    return Object.keys(kept).length > 0 ? kept : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The folder name a run may be told to use (AIM_GHCR_CONFIG) starts with this: a run empties and removes that folder, so it must be one made for it. */
+const GIVEN_PREFIX = 'aim-ghcr-';
+
+/** A folder named by the caller: an absolute path whose last name starts with `aim-ghcr-`; else a thrown message. */
+function givenFolder(given) {
+  if (!path.isAbsolute(given) || !path.basename(given).startsWith(GIVEN_PREFIX)) {
+    throw new Error(`AIM_GHCR_CONFIG must be an absolute path whose last name starts with ${GIVEN_PREFIX}: '${given}'`);
+  }
+  return given;
+}
+
 /**
- * Makes the temporary Docker config and, when the controller's own buildx is a CLI plugin in its own config folder (which a different DOCKER_CONFIG cannot see), links it in:
- * a symbolic link, else a copy. A plugin in a system folder needs nothing. Returns the folder.
+ * Makes the temporary Docker config: a folder of its own (mode 0700), or the folder the caller names in `given` (created fresh: emptied first when it exists, so a token an
+ * earlier run left there is gone). The Jenkinsfile names one so that it can remove it itself when this process is killed (an abort, a timeout, the machine's out-of-memory
+ * killer) before the finally of this run could. Into it go the controller's own `proxies` and `cliPluginsExtraDirs` (so docker reaches the network and finds its plugins as it
+ * does outside a run), and, when the controller's own buildx is a CLI plugin in its own config folder (which a different DOCKER_CONFIG cannot see), a link to it: a symbolic
+ * link, else a copy. A plugin in a system folder needs nothing. The daemon is reached through the default socket or DOCKER_HOST, not through a named context, so the controller's
+ * contexts are left behind on purpose. Returns the folder.
  */
-function makeConfig({ realConfigDir }) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'aim-ghcr-'));
+function makeConfig({ realConfigDir, given }) {
+  let dir;
+  if (given) {
+    dir = givenFolder(given);
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+  } else {
+    dir = mkdtempSync(path.join(os.tmpdir(), GIVEN_PREFIX));
+  }
+  const kept = keptConfig(realConfigDir);
+  if (kept !== null) writeFileSync(path.join(dir, 'config.json'), JSON.stringify(kept), { mode: 0o600 });
   const plugin = path.join(realConfigDir, 'cli-plugins', 'docker-buildx');
   if (existsSync(plugin)) {
     mkdirSync(path.join(dir, 'cli-plugins'));
@@ -118,13 +158,14 @@ function makeConfig({ realConfigDir }) {
   return dir;
 }
 
-/** The platforms an `imagetools inspect` lists (the `Platform:` lines). */
+/** The platforms an `imagetools inspect` lists (the `Platform:` lines), the `unknown/unknown` entries of attestations left out. A variant (`linux/arm64/v8`) is checked by the caller. */
 const platformsOf = (text) =>
   String(text)
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.startsWith('Platform:'))
-    .map((line) => line.slice('Platform:'.length).trim());
+    .map((line) => line.slice('Platform:'.length).trim())
+    .filter((platform) => platform !== 'unknown/unknown');
 
 /**
  * One run's docker calls. `step(what, args, { ghcr, ...opts })` says `what` first; its failure is a refusal (exit 3) only for a step that talks to ghcr.io and only when
@@ -167,7 +208,7 @@ function makeAndVerifyIndex({ commands, version, steps, say }) {
   steps.step(`making the multi-arch tags ${tags.index.join(' and ')}`, commands.create, { ghcr: true, show: true });
   for (const [args, tag] of [[commands.inspect, tags.index[0]], [commands.inspectLatest, tags.index[1]]]) {
     const listed = platformsOf(steps.step(`verifying ${tag}`, args, { ghcr: true }));
-    const lacking = ['linux/amd64', 'linux/arm64'].filter((platform) => !listed.includes(platform));
+    const lacking = ['linux/amd64', 'linux/arm64'].filter((want) => !listed.some((p) => p === want || p.startsWith(`${want}/`)));
     if (lacking.length > 0) throw new Error(`${tag} does not list ${lacking.join(' and ')} (it lists ${listed.join(', ') || 'nothing'})`);
     say(`${tag} lists ${listed.join(' and ')}`);
   }
@@ -218,7 +259,7 @@ export function publishImages({ env, run, log, realConfigDir }) {
   const commands = commandsFor({ version, target: env.TARGET });
   let config;
   try {
-    config = makeConfig({ realConfigDir: realConfigDir ?? ownConfigDir(process.env) });
+    config = makeConfig({ realConfigDir: realConfigDir ?? ownConfigDir(process.env), given: env.AIM_GHCR_CONFIG });
   } catch (error) {
     say(`GitHub images FAILED: the temporary Docker config could not be made (${firstLine(error)})`);
     return EXIT_FAILED;
