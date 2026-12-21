@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { boundedStat } from './fsutil.ts';
 
-// The one bounded stat (R1055), as the card readers' lister uses it (Task 193): its three ends, and that it leaves no timer behind.
+// The one bounded stat, as the card readers' lister uses it: its three ends, and that it leaves no timer behind.
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -32,7 +32,7 @@ describe('boundedStat', () => {
     await expect(result).resolves.toEqual({ kind: 'timeout' });
   });
 
-  it('D94: a stat whose answer arrives in the turn after its timer fired is the answer, not a timeout', async () => {
+  it('a stat whose answer arrives in the turn after its timer fired is the answer, not a timeout', async () => {
     const fire: Array<() => void> = [];
     let settle: (v: { dev: number }) => void = () => {};
     const result = boundedStat('C:\\', () => new Promise<{ dev: number }>((resolve) => (settle = resolve)), 5000, (fn) => {
@@ -45,7 +45,7 @@ describe('boundedStat', () => {
     await expect(result).resolves.toEqual({ kind: 'answered', value: { dev: 3 } });
   });
 
-  it('D94: a stat that has not answered by the turn after its timer is a timeout', async () => {
+  it('a stat that has not answered by the turn after its timer is a timeout', async () => {
     const fire: Array<() => void> = [];
     const result = boundedStat('Q:\\', () => new Promise(() => {}), 5000, (fn) => {
       fire.push(fn);

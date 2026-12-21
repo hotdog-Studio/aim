@@ -3,7 +3,7 @@ import { jobFiles, jobLog, jobs } from '@aim/core/db';
 import type { TestWorker } from '../harness.ts';
 
 /**
- * A manual import of a card with nothing new leaves no job (Task w10empty): the number the job was given, and how many rows of it are left over
+ * A manual import of a card with nothing new leaves no job: the number the job was given, and how many rows of it are left over
  * the job, its files and its log; `0` is a job that is gone with everything that hung on it.
  */
 export async function importFindingNothing(worker: TestWorker, volumeId: string): Promise<{ id: number; left: number }> {

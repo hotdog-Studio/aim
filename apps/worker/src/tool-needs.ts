@@ -1,4 +1,4 @@
-// What each feature needs, and the tools report (design 5.5, D66). One table lists, for every transform, exporter and source type
+// What each feature needs, and the tools report. One table lists, for every transform, exporter and source type
 // that starts an outside program, the programs it starts; the health report and the Settings page read it. It names what is needed
 // and how that is worded; it does not change what a missing tool does: a feature whose tool is missing still fails on its own, with
 // the wording it has always had.
@@ -14,7 +14,7 @@ import type { ResolvedTool } from './tools.ts';
 export type NeedKind = ToolView['neededBy'][number]['kind'];
 
 /**
- * The Windows helper (`aim-helper.exe`, design 5.8): not a program the runners start but the one AIM talks to through its own client
+ * The Windows helper (`aim-helper.exe`): not a program the runners start but the one AIM talks to through its own client
  * (`win-helper.ts`), listed here so the Tools section and the Dashboard strip say when it is missing. It is found by its path (the folder
  * the build puts it in, or `AIM_HELPER_PATH`), never by the tools folder or PATH (`helper-tool.ts`), and exists on Windows only.
  */
@@ -28,7 +28,7 @@ export interface ToolNeed {
   tools: string[];
   /**
    * `false`: the tools have no build for Windows, so on a Windows worker this feature's tools are unavailable, never missing. `'when-found'`:
-   * there is a build, but AIM may not be able to get it there (Hugin's only Windows file is an installer that may not unpack, D75): on a Windows
+   * there is a build, but AIM may not be able to get it there (Hugin's only Windows file is an installer that may not unpack): on a Windows
    * worker the feature's tools are unavailable, never missing, unless every one of them was found. Absent: they have a build and are expected.
    */
   windows?: false | 'when-found';
@@ -67,7 +67,7 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
     { kind: 'source', typeId: 'block', tools: ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'], windows: false },
     { kind: 'source', typeId: 'ptp', tools: ['gphoto2'], windows: false },
     { kind: 'source', typeId: 'rclone', tools: ['rclone'] },
-    // The card reader's volume commands (and its eject) and the USB camera's portable-device commands are the helper's (Tasks 193, 205).
+    // The card reader's volume commands (and its eject) and the USB camera's portable-device commands are the helper's (205).
     { kind: 'source', typeId: 'volumes', tools: [HELPER_TOOL], windowsOnly: true },
     { kind: 'source', typeId: 'wpd', tools: [HELPER_TOOL], windowsOnly: true },
   ],
@@ -90,7 +90,7 @@ export const FETCHED_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * What a person does to get a tool the worker cannot find, on Linux (design 6.8: the desktop app carries its tools and a person installs the rest). Each text
+ * What a person does to get a tool the worker cannot find, on Linux (the desktop app carries its tools and a person installs the rest). Each text
  * reads after "To install: " and is shown by the browser as it is: a command, or a noun phrase naming where the project's own release is, on one line with no
  * full stop. The Debian packages are those the Docker image's apt line installs (`Dockerfile`); the whole Hugin family shares ONE text, that line's three Hugin
  * packages, so a feature that needs several of its programs names one command. rclone, restic and dnglab are the projects' own releases, as the image and the

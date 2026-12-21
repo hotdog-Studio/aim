@@ -68,7 +68,7 @@ function make(sources?: Array<Source | SourceEntry>, extra: Partial<DeviceManage
     notify: (ev) => notified.push(ev),
     now: () => clock,
     log: (_level, line) => logs.push(line),
-    // The step asks whether a settings repair dropped a destination (D58); no repair is the usual case, a test of the hold says otherwise.
+    // The step asks whether a settings repair dropped a destination; no repair is the usual case, a test of the hold says otherwise.
     droppedDestinations: () => [],
     ...extra,
   });
@@ -858,7 +858,7 @@ describe('the add-time gate after its open resolves', () => {
     expect(dm.get('slow')).toMatchObject({ state: 'ignored', message: undefined, session: undefined });
   });
 
-  it('does not gate a card that was pulled while it was being opened again (R33)', async () => {
+  it('does not gate a card that was pulled while it was being opened again', async () => {
     const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake', sourceInstance: 'fake' });
     db.insert(volumes).values({ id: 'slow', ignored: 1 }).run();
     const dm = make([src]);
@@ -878,7 +878,7 @@ describe('the add-time gate after its open resolves', () => {
   });
 });
 
-describe('DeviceManager.reevaluate (R33)', () => {
+describe('DeviceManager.reevaluate', () => {
   it('starts a card that waited for an exporter once one is enabled', async () => {
     await card('basic');
     settingsDoc.exporters = [];
@@ -1026,7 +1026,7 @@ describe('DeviceManager.reevaluate (R33)', () => {
   });
 });
 
-describe('busy cameras (R149)', () => {
+describe('busy cameras', () => {
   const ID = 'ptp-6012345';
   const FALLBACK_ID = 'ptp-Nikon Z 6_2-usb:001,004';
 
@@ -1047,7 +1047,7 @@ describe('busy cameras (R149)', () => {
     return src;
   }
 
-  it('writes no row for a camera polled busy; free under its serial, that is its one row (R162)', async () => {
+  it('writes no row for a camera polled busy; free under its serial, that is its one row', async () => {
     const src = serialCamera();
     const dm = make([src]);
     await dm.tick();
@@ -1061,7 +1061,7 @@ describe('busy cameras (R149)', () => {
     expect(volumeIds()).toEqual([ID]);
   });
 
-  it('refuses a manual import of a camera polled busy, and writes no row for it (R162)', async () => {
+  it('refuses a manual import of a camera polled busy, and writes no row for it', async () => {
     const worker = await startWorker({ sources: [serialCamera()] });
     try {
       await worker.waitFor((s) => s.devices.some((d) => d.id === FALLBACK_ID && d.state === 'error'), 15_000);
@@ -1107,7 +1107,7 @@ describe('busy cameras (R149)', () => {
     expect(notified).toEqual([]);
   });
 
-  it('admits the camera as if just plugged in once a poll finds it free, writing its row then (R162)', async () => {
+  it('admits the camera as if just plugged in once a poll finds it free, writing its row then', async () => {
     const src = camera();
     src.busy = true;
     const dm = make([src]);
@@ -1204,7 +1204,7 @@ describe('busy cameras (R149)', () => {
   });
 });
 
-describe('network cameras that do not answer (Task 99)', () => {
+describe('network cameras that do not answer', () => {
   const ID = 'ptp-6012345';
   const ADDRESS = '192.168.1.5';
   const UNKNOWN_ID = `ptp-ptpip:${ADDRESS}`;
@@ -1340,7 +1340,7 @@ describe('network cameras that do not answer (Task 99)', () => {
   });
 });
 
-describe('a camera is safe to remove after every finished job (R111)', () => {
+describe('a camera is safe to remove after every finished job', () => {
   const ID = 'ptp-6012345';
 
   /** A camera that answers on one port; a PTP session has nothing to unmount. */
@@ -1378,7 +1378,7 @@ describe('a camera is safe to remove after every finished job (R111)', () => {
   });
 });
 
-describe('an upload is never gated, and leaves when its job ends (R243)', () => {
+describe('an upload is never gated, and leaves when its job ends', () => {
   const ID = uploadVolumeId('d'.repeat(32));
   const INFO: DeviceInfo = { id: ID, sourceKind: 'upload', sourceInstance: 'upload', label: 'iPhone · Safari', model: 'Upload', fstype: 'upload' };
 
@@ -1453,7 +1453,7 @@ describe('an upload is never gated, and leaves when its job ends (R243)', () => 
   });
 });
 
-describe('a drop folder settles, is gated once per revision and remembers what it imported (R278, R279, R284)', () => {
+describe('a drop folder settles, is gated once per revision and remembers what it imported', () => {
   const ID = 'drop-phone';
   /** Fingerprint texts as the drop source writes them (`revisionOf`): count, bytes, newest mtime. */
   const A = '1:10:1000';
@@ -1578,7 +1578,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect({ opens: src.opens, notified: notified.length }).toEqual({ opens: 1, notified: 1 });
   });
 
-  it.each(['success', 'partial'] as const)('stores the fingerprint after a %s job and shows done, never removable (R284)', async (status) => {
+  it.each(['success', 'partial'] as const)('stores the fingerprint after a %s job and shows done, never removable', async (status) => {
     const { dm } = await importingAtA();
     await dm.jobFinished(ID, status);
     expect(JSON.parse(sourceState() ?? 'null')).toEqual({ fingerprint: FINGERPRINT_A, imported_at: '2026-01-01T00:00:00.000Z', outcome: 'imported' });
@@ -1586,7 +1586,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(notified.map((n) => n.name)).toEqual(['card.detected']);
   });
 
-  it('stores the revision the job opened the folder at, not one polled while it ran (R278)', async () => {
+  it('stores the revision the job opened the folder at, not one polled while it ran', async () => {
     const { src, dm } = await importingAtA();
     src.info = folder(B, true);
     await dm.tick();
@@ -1597,7 +1597,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(storedFingerprint()).toEqual(FINGERPRINT_A);
   });
 
-  it('admits the folder again for the files that landed during the job: a second job at the next poll (review focus 4)', async () => {
+  it('admits the folder again for the files that landed during the job: a second job at the next poll', async () => {
     const { src, dm } = await importingAtA();
     src.info = folder(B);
     await dm.jobFinished(ID, 'success');
@@ -1704,7 +1704,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     });
   });
 
-  it('re-evaluates a waiting folder that settles back at its revision on the settings of the moment, with no second card.detected (R309)', async () => {
+  it('re-evaluates a waiting folder that settles back at its revision on the settings of the moment, with no second card.detected', async () => {
     settingsDoc.general.auto_import = false;
     const src = drop(folder(A));
     const dm = make([src]);
@@ -1731,7 +1731,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(events.at(-1)).toEqual({ type: 'device', device: expect.objectContaining({ state: 'waiting', message: 'Auto-import is off' }) });
   });
 
-  it('shows a folder un-ignored while it settles as "Settling…": not opened, nothing sent (R33, review focus 1)', async () => {
+  it('shows a folder un-ignored while it settles as "Settling…": not opened, nothing sent', async () => {
     db.insert(volumes).values({ id: ID, ignored: 1 }).run();
     const src = drop(folder(A));
     const dm = make([src]);
@@ -1749,7 +1749,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
   });
 
-  it('shows a folder un-ignored at its stored fingerprint as done: no open, no job, no card.detected (R279)', async () => {
+  it('shows a folder un-ignored at its stored fingerprint as done: no open, no job, no card.detected', async () => {
     storeA({ ignored: 1 });
     const src = drop(folder(A));
     const dm = make([src]);
@@ -1760,7 +1760,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect({ opens: src.opens, enqueued, notified }).toEqual({ opens: 0, enqueued: [], notified: [] });
   });
 
-  it('gates a folder un-ignored at a revision that only went through the gate, never imported: card.detected, then the job (R310)', async () => {
+  it('gates a folder un-ignored at a revision that only went through the gate, never imported: card.detected, then the job', async () => {
     db.insert(volumes).values({ id: ID, ignored: 1 }).run();
     const src = drop(folder(A));
     const dm = make([src]);
@@ -1833,7 +1833,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect({ enqueued, notified }).toEqual({ enqueued: [], notified: [] });
   });
 
-  it('shows a folder whose fingerprint is the stored one as done at once: no open, no job, no card.detected (R279)', async () => {
+  it('shows a folder whose fingerprint is the stored one as done at once: no open, no job, no card.detected', async () => {
     storeA();
     const src = drop(folder(A));
     const dm = make([src]);
@@ -1861,7 +1861,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect({ opens: src.opens, enqueued, notified }).toEqual({ opens: 0, enqueued: [], notified: [] });
   });
 
-  it('a cancelled job stores the fingerprint it opened the folder at as cancelled; the folder is admitted again only at a new revision (R284 as R344 amends it)', async () => {
+  it('a cancelled job stores the fingerprint it opened the folder at as cancelled; the folder is admitted again only at a new revision', async () => {
     const { src, dm } = await importingAtA();
     await dm.jobFinished(ID, 'cancelled', 'Cancelled');
     await dm.tick();
@@ -1881,7 +1881,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     return { src, dm: make([src]) };
   }
 
-  it('shows a folder cancelled at its revision as Cancelled after a restart: no open, no job, no card.detected (R344)', async () => {
+  it('shows a folder cancelled at its revision as Cancelled after a restart: no open, no job, no card.detected', async () => {
     const { src, dm } = await restartedAfterCancelAtA();
     await dm.tick();
     await dm.tick();
@@ -1909,7 +1909,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(dm.get(ID)).toMatchObject({ state: 'done', message: undefined });
   });
 
-  it('a failed job leaves the folder in error with no fingerprint; it is admitted again only at a new revision (R284)', async () => {
+  it('a failed job leaves the folder in error with no fingerprint; it is admitted again only at a new revision', async () => {
     const { src, dm } = await importingAtA();
     await dm.jobFinished(ID, 'failed', 'Device removed');
     await dm.tick();
@@ -1944,7 +1944,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     await dm.jobFinished(ID, status, undefined, { retryOf: original });
   }
 
-  it('a retry stores the revision its job opened at, not its own, so a folder that changed meanwhile is still admitted (R308)', async () => {
+  it('a retry stores the revision its job opened at, not its own, so a folder that changed meanwhile is still admitted', async () => {
     const { src, dm } = await importingAtA();
     await dm.jobFinished(ID, 'partial');
     db.update(volumes).set({ source_state: null }).where(eq(volumes.id, ID)).run();
@@ -1957,7 +1957,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 3 });
   });
 
-  it("a retry of an older job leaves the folder's latest job's fingerprint stored, never an older one (R308 as R312 narrows it)", async () => {
+  it("a retry of an older job leaves the folder's latest job's fingerprint stored, never an older one", async () => {
     const { src, dm } = await importingAtA();
     await dm.jobFinished(ID, 'partial');
     src.info = folder(B);
@@ -1968,7 +1968,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(storedFingerprint()).toEqual(FINGERPRINT_B);
   });
 
-  it('a retry of the retry that finished last stores the revision that retry resolved to (R308)', async () => {
+  it('a retry of the retry that finished last stores the revision that retry resolved to', async () => {
     const { dm } = await importingAtA();
     await dm.jobFinished(ID, 'failed', 'offline');
     await retryOf(dm, 1, 'partial');
@@ -1977,7 +1977,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(storedFingerprint()).toEqual(FINGERPRINT_A);
   });
 
-  it('a second retry of a job after its first retry failed stores the revision the job opened at: the same chain (R350)', async () => {
+  it('a second retry of a job after its first retry failed stores the revision the job opened at: the same chain', async () => {
     const { dm } = await importingAtA();
     await dm.jobFinished(ID, 'failed', 'offline');
     await retryOf(dm, 1, 'failed');
@@ -1986,7 +1986,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(storedAs()).toEqual({ fingerprint: FINGERPRINT_A, outcome: 'imported' });
   });
 
-  it('a cancelled retry stores nothing: the folder keeps what its jobs stored before (R344)', async () => {
+  it('a cancelled retry stores nothing: the folder keeps what its jobs stored before', async () => {
     const { dm } = await importingAtA();
     await dm.jobFinished(ID, 'failed', 'offline');
     await retryOf(dm, 1, 'cancelled');
@@ -1994,7 +1994,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(dm.get(ID)?.state).toBe('done');
   });
 
-  it('a folder whose only import that landed was a retry stores the revision its failed job opened at (R308)', async () => {
+  it('a folder whose only import that landed was a retry stores the revision its failed job opened at', async () => {
     const { dm } = await importingAtA();
     await dm.jobFinished(ID, 'failed', 'offline');
     expect(sourceState()).toBeNull();
@@ -2002,7 +2002,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(storedFingerprint()).toEqual(FINGERPRINT_A);
   });
 
-  it('a retry of a job this process never finished, or of a cancelled one, stores nothing (R308)', async () => {
+  it('a retry of a job this process never finished, or of a cancelled one, stores nothing', async () => {
     const { dm } = await importingAtA();
     await dm.jobFinished(ID, 'cancelled', 'Cancelled');
     await retryOf(dm, 1, 'success');
@@ -2010,7 +2010,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(storedAs()).toEqual({ fingerprint: FINGERPRINT_A, outcome: 'cancelled' });
   });
 
-  it('asks once for a new rule-less folder: after its first job, a new revision imports at once (R346)', async () => {
+  it('asks once for a new rule-less folder: after its first job, a new revision imports at once', async () => {
     settingsDoc.general.ask_on_new_card = true;
     const src = drop(folder(A));
     const dm = make([src]);
@@ -2028,7 +2028,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(enqueued).toEqual([[ID, 'auto']]);
   });
 
-  it('Forget history forgets the revisions: an unchanged folder is admitted again at the next poll (R304)', async () => {
+  it('Forget history forgets the revisions: an unchanged folder is admitted again at the next poll', async () => {
     const { dm } = await importingAtA();
     await dm.jobFinished(ID, 'success');
     await dm.tick();
@@ -2042,7 +2042,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
   });
 });
 
-describe("a drop folder's after-import step runs when its job ends (Task 137)", () => {
+describe("a drop folder's after-import step runs when its job ends", () => {
   const ID = 'drop-phone';
   const A = '1:10:1000';
   const AFTER = '1:6:1000';
@@ -2113,7 +2113,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     expect(storedRevision()).toBe(A);
   });
 
-  it('never asks a source that is not the built-in drop folder, whatever its hooks and the card’s stored rule say (D63)', async () => {
+  it('never asks a source that is not the built-in drop folder, whatever its hooks and the card’s stored rule say', async () => {
     // A drop-in source with the drop folder's method names: its entry has no `flow: drop`, so the manager runs no drop machinery for it.
     const dropIn = { ...source('move', () => outcome()), kind: 'weird' as const };
     const dm = await running(dropIn, JSON.stringify({ after_import: 'delete' }));
@@ -2133,7 +2133,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     expect(jobLines(1)).toEqual([['info', 'After import: 2 files moved to .aim-done/phone']]);
   });
 
-  it('proves each row against the destinations that keep bytes before the source sees it: only a file with its own result at every one is landed (D1, C1-05)', async () => {
+  it('proves each row against the destinations that keep bytes before the source sees it: only a file with its own result at every one is landed', async () => {
     const src = source('delete', () => outcome());
     db.insert(volumes).values({ id: ID }).run();
     const dm = make([src], { keepers: () => ({ kinds: new Map([['photo', ['nas', 'backup']]]), places: () => true, destination: () => ({ kind: 'identified', identity: undefined, dropIn: false }) }) });
@@ -2153,7 +2153,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     expect(src.calls.map((c) => c.landed)).toEqual([[true, false]]);
   });
 
-  it('claims each destination it looks at again for the job before it reads it, and reads nothing once the job is cancelled or has no signal (R871, R893)', async () => {
+  it('claims each destination it looks at again for the job before it reads it, and reads nothing once the job is cancelled or has no signal', async () => {
     const mine = await mkdtemp(path.join(tmpdir(), 'aim-step-'));
     try {
       const dest = path.join(mine, 'A.JPG');
@@ -2195,7 +2195,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
       const cancelled = new AbortController();
       cancelled.abort();
       expect(await step(cancelled.signal)).toBe(false);
-      // No job signal is known (the step runs outside its job): the earlier proof is refused, nothing is read (R893).
+      // No job signal is known (the step runs outside its job): the earlier proof is refused, nothing is read.
       expect(await step(undefined)).toBe(false);
     } finally {
       await rm(mine, { recursive: true, force: true });
@@ -2214,14 +2214,14 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     expect(asked).toEqual([{ require_dcim: false }]);
   });
 
-  it('logs how many files were kept even when the step took none (D1)', async () => {
+  it('logs how many files were kept even when the step took none', async () => {
     const src = source('delete', () => outcome({ handled: 0, stayed: 0, done: [], taken: { count: 0, bytes: 0 }, takenFiles: { count: 0, bytes: 0 }, kept: 3, revision: undefined, summary: 'After import: 0 files deleted; 3 kept (not at every destination)' }));
     const dm = await running(src);
     await dm.jobFinished(ID, 'success');
     expect(jobLines(1)).toEqual([['info', 'After import: 0 files deleted; 3 kept (not at every destination)']]);
   });
 
-  it("writes each warning of the step as a line of its own at warn, before the summary, even when the step's first error is another (Task 214)", async () => {
+  it("writes each warning of the step as a line of its own at warn, before the summary, even when the step's first error is another", async () => {
     const src = source('move', () => outcome({
       handled: 0, stayed: 2, error: 'a.jpg: EACCES', done: [], taken: { count: 0, bytes: 0 }, takenFiles: { count: 0, bytes: 0 }, revision: undefined, summary: 'After import: 0 files moved; 2 stayed (first error a.jpg: EACCES)',
       warnings: ['b.jpg: AIM moved this file to X, which is in Y, and could not put it back: EPERM'],
@@ -2234,7 +2234,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     ]);
   });
 
-  describe('while a settings repair has dropped a destination (D58)', () => {
+  describe('while a settings repair has dropped a destination', () => {
     const heldLines = (): string[] => jobLines(1).map(([, line]) => line ?? '');
 
     it('hands nothing to the source and writes one line naming the destination, for a job that landed files', async () => {
@@ -2344,7 +2344,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     expect(jobLines(2)).toHaveLength(1);
   });
 
-  it("keeps the job's own revision when the source vouches for none: something arrived during the job (R703)", async () => {
+  it("keeps the job's own revision when the source vouches for none: something arrived during the job", async () => {
     const src = source('move', () => outcome({ revision: undefined }));
     const dm = await running(src);
     await dm.jobFinished(ID, 'success');
@@ -2355,7 +2355,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 2 });
   });
 
-  it("stores nothing for a retry of a job that is not the folder's latest, whatever the source says (R312)", async () => {
+  it("stores nothing for a retry of a job that is not the folder's latest, whatever the source says", async () => {
     let answer = outcome();
     const src = source('move', () => answer);
     const dm = await running(src);
@@ -2913,7 +2913,7 @@ describe('a drop-in source (dir-source.mjs) through a real worker', { timeout: 1
   });
 });
 
-describe('what the manager tells a source and asks of it (Task 129b)', () => {
+describe('what the manager tells a source and asks of it', () => {
   const ID = 'ptp-6012345';
   const PORT = 'ptpip:192.168.1.5';
 
@@ -3018,7 +3018,7 @@ describe('what the manager tells a source and asks of it (Task 129b)', () => {
   });
 });
 
-describe('a source whose poll never returns (R494, R528)', () => {
+describe('a source whose poll never returns', () => {
   /**
    * A timer that holds what was scheduled. `fireSlice(what)` runs the one slice of the bound named `what` that is waiting (the wake of a
    * PC that slept through it), `fire(what)` runs the bound's slices one after the other until its deadline has passed.

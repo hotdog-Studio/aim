@@ -34,7 +34,7 @@ export interface JobQueueDeps {
   notify?: (ev: NotifyEvent) => void;
   now?: () => Date;
   /**
-   * True while a queued job must not start yet (an auto drop job whose folder is still settling, D6, R806): it stays `queued`
+   * True while a queued job must not start yet (an auto drop job whose folder is still settling): it stays `queued`
    * without holding a slot, the others run past it, and `wake()` picks it again once whatever held it has passed.
    */
   held?: (job: QueuedJob) => boolean;
@@ -45,7 +45,7 @@ export interface JobQueueDeps {
 /** The reason a user cancel carries; any other reason (a pulled card, a shutdown) fails the job. */
 export const USER_CANCEL = 'Cancelled';
 
-/** What `enqueue` refuses with while the card's volume has a job queued or running: the device gate waits on it (C2-04). */
+/** What `enqueue` refuses with while the card's volume has a job queued or running: the device gate waits on it. */
 export const JOB_BUSY_MESSAGE = 'A job for this card is already queued or running';
 
 /** `NotifyEvent.job` never carries the settings snapshot. */
@@ -68,7 +68,7 @@ export function jobEvent(
   return { name, at: at.toISOString(), job: row === undefined ? undefined : withoutSnapshot(row), volume, message };
 }
 
-/** How a cancelled job ends (R6): a user cancel is `cancelled`, anything else `failed` with the reason. */
+/** How a cancelled job ends: a user cancel is `cancelled`, anything else `failed` with the reason. */
 export function cancelOutcome(reason: string | undefined): { status: 'cancelled' | 'failed'; message: string } {
   const message = reason ?? USER_CANCEL;
   return { status: message === USER_CANCEL ? 'cancelled' : 'failed', message };
@@ -213,7 +213,7 @@ export class JobQueue {
 
   /**
    * A queued job ends here and never runs; a running one is only asked to stop (the importer
-   * finishes its row). `reason` other than `USER_CANCEL` (a pulled card) fails the job (R6). `soft` (an orderly stop) lets the files in flight land.
+   * finishes its row). `reason` other than `USER_CANCEL` (a pulled card) fails the job. `soft` (an orderly stop) lets the files in flight land.
    */
   async cancel(jobId: number, reason = USER_CANCEL, { soft = false }: { soft?: boolean } = {}): Promise<void> {
     const index = this.waiting.findIndex((j) => j.id === jobId);
@@ -279,7 +279,7 @@ export class JobQueue {
 
   /**
    * Merges `patch` into the live view and emits it as throttled progress. A key patched to
-   * `undefined` is removed, so no frame carries it (an upload's cleared `waiting`, R248c).
+   * `undefined` is removed, so no frame carries it (an upload's cleared `waiting`).
    */
   updateView(jobId: number, patch: Partial<JobView>): void {
     const view = this.views.get(jobId);
@@ -293,7 +293,7 @@ export class JobQueue {
   }
 
   /**
-   * Forgets the views of jobs a forced shutdown already ended (R209): `running()` and /state no
+   * Forgets the views of jobs a forced shutdown already ended: `running()` and /state no
    * longer list them and their own late end emits no terminal event. Their runs stay active, so
    * `drain()` and `isBusy()` still wait for them.
    */
@@ -329,7 +329,7 @@ export class JobQueue {
     for (const resolve of waiters) resolve();
   }
 
-  /** The cancel signal of the running job `jobId` (its after-import step stops on it, R871); undefined when it is not running. */
+  /** The cancel signal of the running job `jobId` (its after-import step stops on it); undefined when it is not running. */
   signalOf(jobId: number): AbortSignal | undefined {
     return this.active.get(jobId)?.token.signal;
   }
@@ -341,7 +341,7 @@ export class JobQueue {
 
   /**
    * A line about one job, in `job_log` as well as on the bus: the job page and its download read the table, so a bus-only line is
-   * lost to them (R904). A line the table cannot take still reaches the bus, and logging never throws into the queue.
+   * lost to them. A line the table cannot take still reaches the bus, and logging never throws into the queue.
    */
   private jobLog(jobId: number, level: LogLevel, line: string): void {
     try {
@@ -352,7 +352,7 @@ export class JobQueue {
   }
 
   /**
-   * Whether the `held` hook keeps `job` waiting. A hook that throws fails CLOSED (R829): the job stays queued, so it never scans a
+   * Whether the `held` hook keeps `job` waiting. A hook that throws fails CLOSED: the job stays queued, so it never scans a
    * folder that may still be growing; the next pump or `wake()` asks again, and one warning says so in the job's log.
    */
   private isHeld(job: QueuedJob): boolean {
@@ -397,7 +397,7 @@ export class JobQueue {
     const token = new CancelToken();
     this.active.set(job.id, { job, token });
     // The destinations the job's exports claim stay held until it has ended, its after-import step (in `onFinished`) included, so a job
-    // running beside it never replaces a file it reported done (R791). Given back however the job ends; a crash ends the process and them.
+    // running beside it never replaces a file it reported done. Given back however the job ends; a crash ends the process and them.
     holdClaimsUntilJobEnds(token.signal);
     let status: JobStatus;
     try {
@@ -431,8 +431,8 @@ export class JobQueue {
 
   /**
    * Safety net when `run` rejects (the importer normally writes its own terminal row): the
-   * failure, or for a job that was cancelled the R6 outcome of its cancel reason. A job a forced
-   * shutdown already ended and abandoned keeps its row and its one `job.problem` (R224).
+   * failure, or for a job that was cancelled the outcome of its cancel reason. A job a forced
+   * shutdown already ended and abandoned keeps its row and its one `job.problem`.
    */
   private recordRejection(job: QueuedJob, token: CancelToken, e: unknown): JobStatus {
     const { status, message } = token.cancelled

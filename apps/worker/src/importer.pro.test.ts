@@ -22,7 +22,7 @@ vi.mock('./fsutil.ts', async (importOriginal) => {
 });
 
 /**
- * Pro camera sidecars and camera-made proxies travel with their clips (Task 95): a card's pairing table decides what
+ * Pro camera sidecars and camera-made proxies travel with their clips: a card's pairing table decides what
  * is a clip's sidecar, the importer carries it to the exporters (`MediaFile.sidecars`, `cameraProxy`), and the Folder
  * exporter copies it beside the clip when its `sidecars` option is on, from whichever folder it is in.
  */
@@ -193,7 +193,7 @@ describe('pro cards through the worker', { timeout: 15_000 }, () => { // whole-w
     ]);
   });
 
-  it('brings a P2 clip’s audio channels, and only those, with the default settings: sidecars are off (R517)', async () => {
+  it('brings a P2 clip’s audio channels, and only those, with the default settings: sidecars are off', async () => {
     const nas = path.join(worker.configDir, 'nas-p2-default');
     configure(worker, [folder('nas', nas)]);
     const job = await importCard(worker, 'fake-p2-default');
@@ -204,7 +204,7 @@ describe('pro cards through the worker', { timeout: 15_000 }, () => { // whole-w
     ]);
   });
 
-  it('refuses the job at the preflight when the destination has room for the clip but not its audio channels (R517)', async () => {
+  it('refuses the job at the preflight when the destination has room for the clip but not its audio channels', async () => {
     const nas = path.join(worker.configDir, 'nas-p2-space');
     configure(worker, [folder('nas', nas)]);
     space.free = 8;
@@ -216,7 +216,7 @@ describe('pro cards through the worker', { timeout: 15_000 }, () => { // whole-w
     }
   });
 
-  it('fails the clip for that destination when a channel is lost, and the retry copies it (R520)', async () => {
+  it('fails the clip for that destination when a channel is lost, and the retry copies it', async () => {
     const nas = path.join(worker.configDir, 'nas-p2-lost');
     configure(worker, [folder('nas', nas)]);
     const create = fs.createWriteStream;

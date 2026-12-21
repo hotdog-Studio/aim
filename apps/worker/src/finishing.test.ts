@@ -1,7 +1,7 @@
 import { FINISHING_EVERY_MS, FINISHING_QUIET_MS as QUIET_MS, FlightBoard, finishingReporter, finishingSender, quietFor } from './finishing.ts';
 import type { FinishingReport } from './finishing.ts';
 
-describe('FlightBoard: what the stop reports while the jobs finish their files (D154)', () => {
+describe('FlightBoard: what the stop reports while the jobs finish their files', () => {
   it('says nothing is in flight when no job has a file', () => {
     expect(new FlightBoard().report()).toEqual({ file: '', bytesDone: 0, bytesTotal: null, files: 0 });
   });
@@ -144,7 +144,7 @@ describe('finishingSender: the report as the message of the supervisor channel',
   });
 });
 
-describe('quietFor: the worker ends a stop that has nothing to finish (D154)', () => {
+describe('quietFor: the worker ends a stop that has nothing to finish', () => {
   afterEach(() => {
     vi.useRealTimers();
   });

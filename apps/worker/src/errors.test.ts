@@ -29,7 +29,7 @@ describe('messageOf', () => {
 });
 
 describe('invalidSettings', () => {
-  it('words a config its schema refused, one way for every caller (R155): dotted paths, config for the root', () => {
+  it('words a config its schema refused, one way for every caller: dotted paths, config for the root', () => {
     const issues = [
       { path: ['url'], message: 'Invalid URL' },
       { path: ['headers', 'X-Token'], message: 'Not a valid header value' },

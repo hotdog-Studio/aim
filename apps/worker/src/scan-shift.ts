@@ -4,7 +4,7 @@ import type { Db } from '@aim/core/db';
 import type { SourceFile } from '@aim/core/plugins';
 
 /**
- * A card's history across a clock or time-zone change (design 6.5). A FAT card stores local time with no zone, so a PC that
+ * A card's history across a clock or time-zone change. A FAT card stores local time with no zone, so a PC that
  * reads it with another zone offset than the one it read it with before sees every file's modified time moved by a whole
  * number of quarter-hours; the dedupe key (card, path, size, mtime) then no longer matches and the whole card would import
  * again. A file that matches a remembered one in card, path and size and whose time moved so is read, hashed and counted as
@@ -37,7 +37,7 @@ export const shiftKey = (relpath: string, size: number): string => `${relpath}\0
 
 /**
  * The files a card's jobs IMPORTED, as `imported_files` remembers them: only a dedupe-index row whose OWN `job_files` row (same job,
- * path, size and time) is `imported` stands for a file (the proof earlier rulings settled on: R724, R728, C1-03). The index also holds
+ * path, size and time) is `imported` stands for a file (the proof earlier rulings settled on). The index also holds
  * a merge member, a file found at the destination, a duplicate and a re-recognised file under a time of their own, none of which
  * records that this file's own bytes were imported; a row with no job is no record at all. A row with no checksum is listed with
  * `null`, so the scan can refuse on it.

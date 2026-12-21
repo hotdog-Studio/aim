@@ -123,7 +123,7 @@ describe('listDirs', () => {
   });
 });
 
-describe('any folder allowed (D113)', () => {
+describe('any folder allowed', () => {
   const ANY = { AIM_ALLOWED_ROOTS: '*' };
   /** The variables a desktop install builds its per-user folders from, on either host. */
   const homeOf = (dir: string): NodeJS.ProcessEnv => ({ HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir });
@@ -354,7 +354,7 @@ describe('any folder allowed (D113)', () => {
     await expect(listDirs(outside, [root], undefined, {})).rejects.toThrow('Path is outside the allowed roots');
   });
 
-  describe('the config folder is not an allowed folder, whatever is allowed (a ruling of Task 213)', () => {
+  describe('the config folder is not an allowed folder, whatever is allowed', () => {
     let configDir: string;
     let env: NodeJS.ProcessEnv;
     beforeEach(async () => {

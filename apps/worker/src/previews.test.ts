@@ -78,7 +78,7 @@ describe('extractPreview', () => {
     expect(await readFile(dest)).toEqual(preview);
   });
 
-  it('writes to a destination whose name holds %d, which the -W of exiftool would expand (C4-05)', async () => {
+  it('writes to a destination whose name holds %d, which the -W of exiftool would expand', async () => {
     const preview = await solid(800, 600);
     const file = await writeRawWithPreview('IMG_4.dng', preview);
     const dest = path.join(dir, 'IMG_%d%f.dng.preview');
@@ -165,7 +165,7 @@ function stream(scan: number[], extra: Buffer = Buffer.alloc(0)): Buffer {
   ]);
 }
 
-describe('jpegImages (R536)', () => {
+describe('jpegImages', () => {
   it('finds both eyes of an MPO whose first image holds an EXIF thumbnail JPEG, never stopping in the thumbnail', () => {
     const { file, left, right } = makeMpo();
     expect(file.indexOf(Buffer.from([0xff, 0xd8]), 2)).toBeLessThan(left.length); // a naive scan would stop inside the first image

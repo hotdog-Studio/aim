@@ -1,7 +1,7 @@
 import type { Timers } from '../../src/sources/ptpip/session.ts';
 
 /**
- * The injected clock of the PTP/IP tests (R501): nothing waits in real time. A timer is armed with `after`, a test fires it by hand
+ * The injected clock of the PTP/IP tests: nothing waits in real time. A timer is armed with `after`, a test fires it by hand
  * (`fire`) once it has seen that the code under test is waiting (`whenArmed`, an awaited gate and never a poll), and a cancelled timer
  * never fires.
  */

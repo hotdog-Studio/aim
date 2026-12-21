@@ -15,7 +15,7 @@ import type { HealthMonitorDeps } from './health.ts';
 import type { SharedRcdOptions } from './rclone/shared.ts';
 import type { HelperChild } from './win-helper.ts';
 
-// The worker's start-up and shutdown order with the Windows helper (Task 188): what is recorded here is the order of events across
+// The worker's start-up and shutdown order with the Windows helper: what is recorded here is the order of events across
 // the helper (a scripted stand-in), the database, the rclone daemon and the lock file.
 const events = vi.hoisted(() => [] as string[]);
 const commandDeps = vi.hoisted(() => [] as unknown[]);
@@ -173,7 +173,7 @@ describe('the Windows helper in the worker', { timeout: 20_000 }, () => {
     worker = await createWorker(options({ platform: 'win32', run: () => Promise.resolve({ stdout: '', stderr: '', code: 0 }), helperSpawn: helper.spawn }));
     expect(helper.adopted).toEqual([process.pid]);
     const order = events.slice();
-    // The job helper first and adopting; the device helper (R1076) second, adopting nothing; then the database.
+    // The job helper first and adopting; the device helper second, adopting nothing; then the database.
     expect(order.slice(0, 6)).toEqual(['helper:spawn', 'helper:hello', 'helper:job.adopt', 'helper:spawn', 'helper:hello', 'db:open']);
     expect(order.indexOf('helper:job.adopt')).toBeLessThan(order.indexOf('rcd:new'));
     await worker.stop(1000);
@@ -288,7 +288,7 @@ describe('the Windows helper in the worker', { timeout: 20_000 }, () => {
   it.each([
     ['win32', 'pipe'],
     ['linux', undefined],
-  ] as const)('%s: the lock records whether its holder answers on a pipe (%s), the proof that tells a holder that ended from a pid a stranger took (final review I1)', async (platform, proof) => {
+  ] as const)('%s: the lock records whether its holder answers on a pipe (%s), the proof that tells a holder that ended from a pid a stranger took', async (platform, proof) => {
     worker = await createWorker(
       options({ platform, run: () => Promise.resolve({ stdout: '', stderr: '', code: 0 }), helperSpawn: scripted(path.join(configDir, LOCK_FILE)).spawn }),
     );
@@ -296,7 +296,7 @@ describe('the Windows helper in the worker', { timeout: 20_000 }, () => {
     expect(lock.proof).toBe(proof);
   });
 
-  it('leaves their platform to their own default (this machine’s) when the worker is given none: the two defaults of createWorker are on purpose (final review M9)', async () => {
+  it('leaves their platform to their own default (this machine’s) when the worker is given none: the two defaults of createWorker are on purpose', async () => {
     worker = await createWorker(options());
     expect((commandDeps[0] as CommandDeps).platform).toBeUndefined();
     expect((healthDeps[0] as HealthMonitorDeps).platform).toBeUndefined();

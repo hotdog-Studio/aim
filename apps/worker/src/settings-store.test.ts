@@ -79,7 +79,7 @@ describe('SettingsStore', () => {
     expect(lines[0]).toContain('AIM_POLL_INTERVAL_S');
   });
 
-  it('logs an empty AIM_INBOX_EVENTS as accepted: it seeds an empty list, which keeps nothing (decision 2)', () => {
+  it('logs an empty AIM_INBOX_EVENTS as accepted: it seeds an empty list, which keeps nothing', () => {
     const store = new SettingsStore(db, { AIM_INBOX_EVENTS: '' }, { log });
     expect(store.load().general.inbox_events).toEqual([]);
     expect(JSON.parse(rowText()!).general.inbox_events).toEqual([]);
@@ -103,7 +103,7 @@ describe('SettingsStore', () => {
     expect(rowText()).toBe(text);
   });
 
-  it('reads a stored earlier default extension list as the new default, logs it once and rewrites the row to the current default (R661)', () => {
+  it('reads a stored earlier default extension list as the new default, logs it once and rewrites the row to the current default', () => {
     const text = JSON.stringify({ version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS, auto_import: false } });
     writeRow(text);
     const store = new SettingsStore(db, {}, { log });
@@ -268,7 +268,7 @@ describe('SettingsStore', () => {
   });
 });
 
-describe('SettingsStore.repairs (SW-A-01)', () => {
+describe('SettingsStore.repairs', () => {
   it('is empty for a document that needed no repair, and for a first run', () => {
     const store = new SettingsStore(db, {}, { log });
     store.load();
@@ -335,7 +335,7 @@ describe('SettingsStore.repairs (SW-A-01)', () => {
   });
 });
 
-describe('describeRepair (SW-A-01)', () => {
+describe('describeRepair', () => {
   it('words a structured repair without reading any log text', () => {
     expect(describeRepair({ kind: 'instance_dropped', list: 'sources', index: 1, message: 'm', name: 'Cards', type: 'block' })).toBe("Source 'Cards' (block) was not in use: m");
     expect(describeRepair({ kind: 'instance_dropped', list: 'transforms', index: 0, message: 'm' })).toBe('Transform number 1 was not in use: m');
@@ -349,7 +349,7 @@ describe('describeRepair (SW-A-01)', () => {
   });
 });
 
-describe('SettingsStore.droppedDestinations (D58)', () => {
+describe('SettingsStore.droppedDestinations', () => {
   const load = (doc: unknown): SettingsStore => {
     writeRow(doc);
     const store = new SettingsStore(db, {}, { log });
@@ -401,7 +401,7 @@ describe('SettingsStore.droppedDestinations (D58)', () => {
   });
 });
 
-describe('the seed by platform (Task 192, design 6.6)', () => {
+describe('the seed by platform', () => {
   it('a linux seed is the document it always was, byte for byte', () => {
     const env = { AIM_AUTO_IMPORT: 'false' };
     new SettingsStore(db, env, { log, platform: 'linux' }).load();

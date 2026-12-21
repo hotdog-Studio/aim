@@ -150,7 +150,7 @@ const volumeOf = (worker: TestWorker, id: string): VolumeRow | undefined =>
   worker.db.select().from(volumes).where(eq(volumes.id, id)).get();
 const dedupeOf = (worker: TestWorker, volumeId: string) =>
   worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all();
-/** Gives each indexed file of the card a checksum and a second index row one hour later, as a recognised file has after a clock change (Task 196). */
+/** Gives each indexed file of the card a checksum and a second index row one hour later, as a recognised file has after a clock change. */
 function shiftAll(worker: TestWorker, volumeId: string): void {
   const rows = dedupeOf(worker, volumeId);
   rows.forEach((r, i) => {
@@ -181,7 +181,7 @@ async function startImport(worker: TestWorker, card: string, exporters: string[]
 /**
  * Waits for the job's terminal row and for the queue to let the job go: the importer writes the
  * row before the queue runs `onFinished` and drops its running entry, and a command issued in
- * between still finds the card busy (R37).
+ * between still finds the card busy.
  */
 async function jobEnds(worker: TestWorker, id: number, status: string): Promise<JobRow> {
   await worker.waitFor(
@@ -396,7 +396,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
       expect(await renamed.json()).toMatchObject({ nickname: 'Old card', rules: stale });
     });
 
-    it('ignores a waiting card and lets it wait again when the flag is cleared (R33)', async () => {
+    it('ignores a waiting card and lets it wait again when the flag is cleared', async () => {
       await plug(worker, 'ignore');
       const on = await json<VolumeRow>(send(worker, 'PATCH', '/volumes/fake-ignore', { ignored: true }));
       expect(on.ignored).toBe(1);
@@ -436,7 +436,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
       expect(dedupeOf(worker, 'fake-twice')).toEqual([]);
     });
 
-    it('reports the number the Cards page showed when it forgets: a file only some instances took counts, as it does there (final review m2)', async () => {
+    it('reports the number the Cards page showed when it forgets: a file only some instances took counts, as it does there', async () => {
       await plug(worker, 'subset');
       await jobEnds(worker, await startImport(worker, 'subset', ['nas']), 'success');
       expect(dedupeOf(worker, 'fake-subset')).toHaveLength(5);
@@ -448,7 +448,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
       expect(await res.json()).toEqual({ deleted: 5 });
     });
 
-    it("records the card's newest job as the history floor, with the history it forgets (decision 4)", async () => {
+    it("records the card's newest job as the history floor, with the history it forgets", async () => {
       await plug(worker, 'floor');
       const floorOf = () => worker.db.select({ floor: volumes.history_floor }).from(volumes).where(eq(volumes.id, 'fake-floor')).get()?.floor;
       expect(floorOf()).toBeNull();
@@ -465,7 +465,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
       expect(floorOf()).toBe(first.id);
     });
 
-    it('keeps the network camera GUID in source_state when it forgets, and clears everything else there (Task 202)', async () => {
+    it('keeps the network camera GUID in source_state when it forgets, and clears everything else there', async () => {
       await plug(worker, 'guid');
       const stateOf = () => worker.db.select({ state: volumes.source_state }).from(volumes).where(eq(volumes.id, 'fake-guid')).get()?.state;
       const camera = { guid: 'ab'.repeat(16), port: 'ptpip:192.168.1.5:15740' };
@@ -576,7 +576,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
       const under = await json<{ paths: string[] }>(worker.post('/layout/preview', { layout: YEAR_DATE, root: '/photos' }));
       expect(under.paths[0]).toBe('/photos/2026/2026-10-23/DSC00001.JPG');
 
-      // Task 183: a drive-letter or share root answers in its own notation, whatever platform the worker runs on.
+      // A drive-letter or share root answers in its own notation, whatever platform the worker runs on.
       const drive = await json<{ paths: string[]; tree: TreeNode }>(worker.post('/layout/preview', { layout: YEAR_DATE, root: 'D:\\Photos' }));
       expect(drive.paths).toEqual(NAMES.map((n) => `D:\\Photos\\2026\\2026-10-23\\${n}`));
       expect(drive.tree.children?.map((c) => c.name)).toEqual(['2026']);
@@ -776,7 +776,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
       }
     });
 
-    it('GET /rclone/remotes keeps the credentials of an address out of the 503 it answers, and bounds its length (final review m6)', async () => {
+    it('GET /rclone/remotes keeps the credentials of an address out of the 503 it answers, and bounds its length', async () => {
       const failing = await startWorker({
         rcloneAddr: () => {
           throw new Error(`rclone rcd failed: could not open sftp://backup:hunter2@nas.lan:22/photos ${'x'.repeat(2000)}`);
@@ -797,7 +797,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
       }
     });
 
-    it('GET /rclone/remotes answers a 503 with rclone’s own words when rclone would not start, not "Internal error" (ledger 861)', async () => {
+    it('GET /rclone/remotes answers a 503 with rclone’s own words when rclone would not start, not "Internal error"', async () => {
       const failing = await startWorker({
         rcloneAddr: () => {
           throw new Error('rclone rcd did not answer on 127.0.0.1:5572 within 20 s (stderr: boom)');
@@ -1098,7 +1098,7 @@ describe('a drop folder through the commands', () => {
     expect(await jobEnds(worker, job_id, 'success')).toMatchObject({ volume_id: ID, trigger: 'manual', files_done: 1 });
   });
 
-  it('answers 409 to an unmount: a drop folder has nothing to unmount (R288)', async () => {
+  it('answers 409 to an unmount: a drop folder has nothing to unmount', async () => {
     await worker.waitFor((s) => deviceIn(s, ID) !== undefined);
     const res = await worker.post(`/devices/${ID}/unmount`);
     expect(res.status).toBe(409);
@@ -1107,7 +1107,7 @@ describe('a drop folder through the commands', () => {
   });
 });
 
-describe('PATCH /volumes/:id: after_import on a drop card (R665)', () => {
+describe('PATCH /volumes/:id: after_import on a drop card', () => {
   let worker: TestWorker;
   let dropDir: string;
 
@@ -1174,7 +1174,7 @@ describe('PATCH /volumes/:id: after_import on a drop card (R665)', () => {
   });
 });
 
-describe('POST /devices/:id/unmount follows the source\'s capabilities (R490)', () => {
+describe('POST /devices/:id/unmount follows the source\'s capabilities', () => {
   let scratch: string;
   let worker: TestWorker | undefined;
 
@@ -1243,7 +1243,7 @@ describe('POST /devices/:id/unmount follows the source\'s capabilities (R490)', 
   });
 });
 
-describe('Unmount and the commands of a card whose source can eject (Task 192)', { timeout: 30_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (2.0 s measured)
+describe('Unmount and the commands of a card whose source can eject', { timeout: 30_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (2.0 s measured)
   let scratch: string;
   let worker: TestWorker | undefined;
   /** What the stand-in volume does: the card is listed until it is ejected, the way Windows drops a volume's letter. */
@@ -1376,7 +1376,7 @@ describe('settings reload and POST /test/reset', { timeout: 15_000 }, () => { //
     await rm(scratch, { recursive: true, force: true });
   });
 
-  it('starts a card that waits for an exporter once a reload enables one (R33)', async () => {
+  it('starts a card that waits for an exporter once a reload enables one', async () => {
     configure(worker, { general: { auto_import: true } });
     expect(await plug(worker, 'one')).toMatchObject({ message: 'No exporters enabled' });
     configure(worker, {
@@ -1422,7 +1422,7 @@ describe('settings reload and POST /test/reset', { timeout: 15_000 }, () => { //
   });
 });
 
-describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (1.0 s measured)
+describe('upload commands', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (1.0 s measured)
   /** One sending browser per test, so no test sees another's card, job or history. */
   const BROWSERS = {
     check: 'f'.repeat(32),
@@ -1440,7 +1440,7 @@ describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // 
     rules: '7'.repeat(32),
   };
   let scratch: string;
-  /** A folder of this test's own: its destinations live here, so no test finds another's copies (SW-B-13). */
+  /** A folder of this test's own: its destinations live here, so no test finds another's copies. */
   let roots: string;
   let worker: TestWorker;
   /** The `five` card's photos as a browser hashes them, and their bytes. */
@@ -1482,7 +1482,7 @@ describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // 
     total = files.reduce((sum, f) => sum + f.size, 0);
   }, 60_000);
 
-  // A worker of its own for each test: no job, card, history or queue place carries over from another (SW-B-13).
+  // A worker of its own for each test: no job, card, history or queue place carries over from another.
   beforeEach(async () => {
     roots = await mkdtemp(path.join(scratch, 'run-'));
     worker = await startWorker({ sources: [], env: { AIM_AUTO_IMPORT: '0' } });
@@ -1506,7 +1506,7 @@ describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // 
     await rm(scratch, { recursive: true, force: true });
   });
 
-  it('POST /uploads/check classifies the manifest and creates nothing: no job, no card, no device (R248a)', async () => {
+  it('POST /uploads/check classifies the manifest and creates nothing: no job, no card, no device', async () => {
     const volumeId = uploadVolumeId(BROWSERS.check);
     const res = await worker.post('/uploads/check', manifestOf(BROWSERS.check, ['usb']));
     expect(res.status).toBe(200);
@@ -1537,13 +1537,13 @@ describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // 
     expect(volumeOf(volumeId)).toMatchObject({ label: nameOf(BROWSERS.create), model: 'Upload', fstype: 'upload' });
     expect(worker.uploads.entryOf(jobId)).toMatchObject({ volumeId, send: [0, 1, 2, 3, 4], jobId });
 
-    // Nothing was sent: the job goes on without the files and the card leaves with it (R243).
+    // Nothing was sent: the job goes on without the files and the card leaves with it.
     const ended = await finishUpload(jobId);
     expect(ended).toMatchObject({ status: 'failed', exporters: JSON.stringify(['usb']) });
     expect(deviceIn(await stateOf(worker), volumeId)).toBeUndefined();
   });
 
-  it('refuses a second upload from the same card while the first runs (review focus 3)', async () => {
+  it('refuses a second upload from the same card while the first runs', async () => {
     const volumeId = uploadVolumeId(BROWSERS.twice);
     const jobId = await createUpload(BROWSERS.twice);
 
@@ -1557,7 +1557,7 @@ describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // 
     await finishUpload(jobId);
   });
 
-  it('refuses an upload larger than the work dir’s free space and creates nothing (R244)', async () => {
+  it('refuses an upload larger than the work dir’s free space and creates nothing', async () => {
     const volumeId = uploadVolumeId(BROWSERS.space);
     const asked: string[] = [];
     let free = 10;
@@ -1599,7 +1599,7 @@ describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // 
     await finishUpload(jobId);
   });
 
-  it('names an existing card by its stored label; the manifest’s name names only a new card (R265)', async () => {
+  it('names an existing card by its stored label; the manifest’s name names only a new card', async () => {
     const volumeId = uploadVolumeId(BROWSERS.named);
     const first = await createUpload(BROWSERS.named);
     expect(volumeOf(volumeId)).toMatchObject({ label: nameOf(BROWSERS.named) });
@@ -1619,7 +1619,7 @@ describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // 
     await finishUpload(second);
   });
 
-  it('refuses the check and the create for an ignored card, creating nothing (R270)', async () => {
+  it('refuses the check and the create for an ignored card, creating nothing', async () => {
     const volumeId = uploadVolumeId(BROWSERS.ignored);
     worker.db.insert(volumes).values({ id: volumeId, label: nameOf(BROWSERS.ignored), model: 'Upload', fstype: 'upload', ignored: 1 }).run();
     const refusal = { error: 'This device is ignored. Un-ignore it on Cards.' };
@@ -1637,7 +1637,7 @@ describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // 
     expect(volumeOf(volumeId)).toMatchObject({ ignored: 1 });
   });
 
-  it('lets two creates for one card started together make one job, the other refused (review focus 3, SW-B-13)', async () => {
+  it('lets two creates for one card started together make one job, the other refused', async () => {
     const volumeId = uploadVolumeId(BROWSERS.concurrent);
     const [one, two] = await Promise.all([worker.post('/uploads', manifestOf(BROWSERS.concurrent)), worker.post('/uploads', manifestOf(BROWSERS.concurrent))]);
 
@@ -1654,7 +1654,7 @@ describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // 
     await finishUpload(jobId);
   });
 
-  it('stores the line for files the browser never sent in the job_log table, not only on the event stream (R904)', async () => {
+  it('stores the line for files the browser never sent in the job_log table, not only on the event stream', async () => {
     const jobId = await createUpload(BROWSERS.giveup);
     await vi.waitFor(async () => expect((await offsetsOf(jobId)).phase).toBe('receiving'), { timeout: 10_000, interval: 50 });
 
@@ -1670,7 +1670,7 @@ describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // 
     ]);
   });
 
-  describe("the card's own rules in the check (R248a)", () => {
+  describe("the card's own rules in the check", () => {
     const setRules = (browser: string, rules: unknown): void => {
       worker.db
         .insert(volumes)
@@ -1749,7 +1749,7 @@ describe('upload commands (R238, R244, R248a)', { timeout: 15_000 }, () => { // 
     expect(await finishUpload(queued)).toMatchObject({ status: 'partial', files_done: 1, files_failed: 4 });
   });
 
-  it('answers a chunk while the job is still scanning 409 with queued: true (R263)', async () => {
+  it('answers a chunk while the job is still scanning 409 with queued: true', async () => {
     let release = (): void => {};
     const gate = new Promise<void>((resolve) => {
       release = resolve;

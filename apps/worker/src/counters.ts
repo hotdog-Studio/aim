@@ -6,7 +6,7 @@ import { mediaKindOf } from '@aim/core/media';
  * A finished job's inventory. `total` is every row (the card as found); `bytes` is the size of
  * the files that landed somewhere (imported or partial); `verified` and `suspicious` count
  * landed files with a verified copy and with no capture date or one before 2001;
- * `atDestination` is the part of `skipped` that every instance found already there (R25).
+ * `atDestination` is the part of `skipped` that every instance found already there.
  */
 export interface Counts {
   total: number;
@@ -25,7 +25,7 @@ export interface Counts {
   suspicious: number;
 }
 
-/** What a processed file ends as; `skipped` means every instance found it already there (R25). */
+/** What a processed file ends as; `skipped` means every instance found it already there. */
 export type FinalFileStatus = 'imported' | 'skipped' | 'partial' | 'failed' | 'cancelled';
 
 type StatusCount = 'imported' | 'partial' | 'skipped' | 'ignored' | 'failed' | 'cancelled';
@@ -64,7 +64,7 @@ function tally(c: Counts, row: JobFileRow, support: boolean): void {
   if (hasSuspiciousDate(row.taken_at)) c.suspicious++;
 }
 
-/** A support file's row: the marker written with the inventory (M7), the reason it settles with, or an id the run names. */
+/** A support file's row: the marker written with the inventory, the reason it settles with, or an id the run names. */
 const isSupportRow = (row: JobFileRow, supportRows: ReadonlySet<number>): boolean =>
   row.support === 1 || row.reason === 'support' || supportRows.has(row.id);
 
@@ -164,8 +164,7 @@ export function finalStatus(c: Counts, fatal?: string, cancelled?: boolean, tran
 
 /**
  * One file's status from its export results. Only the enabled instances count, each over all its
- * rows for the file: one per file it exports, the original and each derived file (`expected`,
- * R127). Any failed row fails the instance; done and skipped rows make it done, skipped rows alone
+ * rows for the file: one per file it exports, the original and each derived file (`expected`). Any failed row fails the instance; done and skipped rows make it done, skipped rows alone
  * skipped. Every instance did or skipped it: `imported`, or `skipped` (at_destination) when all of
  * them skipped it. An instance short of its results did not process the file: `cancelled` when
  * the job was cancelled, else a failure. With no instance at all a file was sent nowhere, so it

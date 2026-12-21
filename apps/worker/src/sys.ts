@@ -42,7 +42,7 @@ export interface RunOptions {
 const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
 
 /**
- * Why a command failed, for the callers that must tell the cases apart without reading the message (ledger 94): it ran and
+ * Why a command failed, for the callers that must tell the cases apart without reading the message: it ran and
  * exited non-zero (`exit`), it ran out of time (`timeout`), the caller's signal stopped it (`aborted`), or it could not be started
  * or was killed by a signal that was not ours (`failed`).
  */
@@ -74,7 +74,7 @@ export class SysError extends Error {
 
 /**
  * The program a command starts: the tool's absolute path for a name (tools folder first, then PATH), a path as written. A `.cmd` or
- * `.bat` shim is refused (design 5.4). A name that is nowhere starts nothing, and never goes to the system by its bare name (on
+ * `.bat` shim is refused. A name that is nowhere starts nothing, and never goes to the system by its bare name (on
  * Windows that would search the working directory first): it fails with the error a spawn of a missing program always gave.
  */
 async function programOf(cmd: string, args: string[]): Promise<{ file: string; run?: RunSettings }> {
@@ -112,7 +112,7 @@ export async function realRun(cmd: string, args: string[], opts: RunOptions = {}
       released ||= killer?.start() ?? false;
     };
     // execFile's own `timeout` ends only the direct child, once, with SIGTERM, and a taskkill-style end leaves an exit code, not a
-    // signal: the timeout is armed here instead and ends the whole tree (design 5.4).
+    // signal: the timeout is armed here instead and ends the whole tree.
     const limit = opts.timeoutMs !== undefined && opts.timeoutMs > 0 ? opts.timeoutMs : undefined;
     const child = execFile(
       program,
@@ -196,7 +196,7 @@ export interface StreamOptions {
   stderrTailLines?: number;
   /** Resolve with the exit code instead of rejecting on a non-zero one. */
   allowNonZero?: boolean;
-  /** Written to the child's stdin, which is then closed (R589); absent, the child's stdin is closed at once (`'ignore'`). */
+  /** Written to the child's stdin, which is then closed; absent, the child's stdin is closed at once (`'ignore'`). */
   stdin?: string | Uint8Array;
 }
 
@@ -221,7 +221,7 @@ export interface ProcessTable {
   ps: () => string;
   /**
    * The start time of one process (field 22 of its `/proc/<pid>/stat`, in clock ticks since boot, as text), or undefined when it cannot be
-   * read: the process is gone, or there is no `/proc`. Together with its pid it names a process for as long as it lives (design §6.2). Optional:
+   * read: the process is gone, or there is no `/proc`. Together with its pid it names a process for as long as it lives. Optional:
    * a table without it identifies a process by its parent alone, as the `ps` fallback does.
    */
   startOf?: (pid: number) => string | undefined;
@@ -543,7 +543,7 @@ const CLOCK_SLACK_TICKS = 500_000n;
  * (its own child's parent is gone from the list) is not proven, and `Get-WmiObject` is a Windows PowerShell 5.1 cmdlet at its fixed path: a machine
  * with no WMI service fails every list, which is the failed-list path above.
  *
- * What stays (R582, as on POSIX): a proven descendant that exits in the moment between the list and `taskkill` could be handed to
+ * What stays (as on POSIX): a proven descendant that exits in the moment between the list and `taskkill` could be handed to
  * another process, and what the tool started after the list is missed (the job object ends it with AIM): one list and no second one
  * is the price of one PowerShell start per end.
  */
@@ -609,7 +609,7 @@ async function taskkillPids(file: string, pids: readonly number[], opts: EndTree
  * descendants found by parent pid (`known`, taken before the tool is signalled, since its children are re-parented once it dies) are
  * signalled too.
  *
- * Two limits of signalling by pid (R582). A process started after a snapshot is missed by the signal sent on it: the SIGKILL
+ * Two limits of signalling by pid. A process started after a snapshot is missed by the signal sent on it: the SIGKILL
  * therefore takes the snapshot again when the grace is up (the tool is usually alive then; `close` waits for the stdio pipes, so a
  * dead tool whose grandchild holds one still reaches that point, where `descendantsOf` finds nothing and the first snapshot stays in
  * the union) and signals the union, which catches what a surviving descendant started during the grace; what is started after that
@@ -618,7 +618,7 @@ async function taskkillPids(file: string, pids: readonly number[], opts: EndTree
  * it; the SIGKILL therefore signals an old pid only while it is still the same process. With `/proc` a process is its pid AND its start time
  * (field 22 of its `stat`, recorded with the snapshot): a pid is signalled again exactly when a fresh read gives the same start time, whoever
  * its parent is now, so an orphan adopted by a subreaper that is not pid 1 (a Linux user's `systemd --user`) is ended
- * and a stranger that reused the pid, or a process that is gone, is not signalled (design §6.2).
+ * and a stranger that reused the pid, or a process that is gone, is not signalled.
  * Limit, where there is no `/proc` (the `ps` fallback): a process is identified by its parent alone, so an orphan adopted by anything but pid 1
  * is not signalled at the SIGKILL.
  */
@@ -649,13 +649,13 @@ async function endPosixTree(pid: number, opts: EndTreeOptions): Promise<void> {
     signalTree('SIGKILL', known);
     return;
   }
-  // With /proc each process of the snapshot is recorded as its pid AND its start time, read before anything is signalled (design §6.2).
+  // With /proc each process of the snapshot is recorded as its pid AND its start time, read before anything is signalled.
   const startOf = fromProc ? processTable.startOf : undefined;
   const recorded = startOf ? new Map(known.map((other) => [other, startOf(other)] as const)) : undefined;
   signalTree('SIGTERM', known);
   await (opts.wait ?? graceTimer)(KILL_GRACE_MS, opts.cancel);
   if (opts.cancel?.aborted) return;
-  // What a surviving descendant started during the grace joins the first snapshot (R582). A pid of the first snapshot is signalled again only
+  // What a surviving descendant started during the grace joins the first snapshot. A pid of the first snapshot is signalled again only
   // while it is still the same process: with /proc, a fresh read of its start time gives the one recorded, whoever its parent is now (an orphan
   // adopted by a user's `systemd --user` is ended; one that is gone, or whose pid a stranger took, has no such time and is left); without /proc,
   // while the fresh table still shows it under the parent it had or under init, which adopts the orphans of a tool that has gone.
@@ -673,7 +673,7 @@ async function endPosixTree(pid: number, opts: EndTreeOptions): Promise<void> {
 }
 
 /**
- * The one tree killer (design 5.4): ends the process `pid` and everything it started. Every place that ends a tool goes through it.
+ * The one tree killer: ends the process `pid` and everything it started. Every place that ends a tool goes through it.
  * On win32 that is `taskkill /F` at its fixed path for the tool and the descendants the process list proves, with no grace (see
  * `endWindowsTree`); elsewhere SIGTERM, 2 s, SIGKILL (see `endPosixTree`), or the SIGKILL alone without `grace`. Never rejects.
  */
@@ -721,7 +721,7 @@ export interface TreeKiller {
 }
 
 /**
- * `stream` and an abortable or time-limited `run` both end their child this way (R576, R582); see `endTree`. `leadsGroup` is whether
+ * `stream` and an abortable or time-limited `run` both end their child this way; see `endTree`. `leadsGroup` is whether
  * the child was spawned `detached` and so leads a process group of its own (a stream does on POSIX; a `run` never does). Exported for
  * the tests, which hand it stand-in children.
  */
@@ -757,7 +757,7 @@ export function treeKiller(child: ChildProcess, leadsGroup: boolean, note?: (lin
         // Nothing is signalled: not on Windows (nothing finds the tree of a dead parent), and not for a POSIX `run` either, which leads
         // no group of its own (`-pid` would be ESRCH), whose `child.kill` is a no-op now, and whose orphaned descendants were
         // re-parented away from `pid`, so the parent-pid snapshot (taken by `endTree` when it is called, not earlier) finds none.
-        // A grandchild that still holds the pipes is left running (Windows: the job object of Task 188 ends it with AIM); closing
+        // A grandchild that still holds the pipes is left running (Windows: the job object ends it with AIM); closing
         // our end of the pipes lets the caller's close fire so it settles as aborted or timed out instead of waiting for it.
         child.stdin?.destroy();
         child.stdout?.destroy();
@@ -903,7 +903,7 @@ async function isFile(p: string): Promise<boolean> {
 }
 
 /**
- * Whether something holds the block device `devPath` (R783): opened read-only and exclusive (`O_RDONLY | O_EXCL`, which on Linux
+ * Whether something holds the block device `devPath`: opened read-only and exclusive (`O_RDONLY | O_EXCL`, which on Linux
  * fails with EBUSY while any filesystem holds the device, in any mount namespace, a host's desktop mount included). The handle is
  * closed at once (`opener` is the test seam for the open). Resolves true on EBUSY, false when the open worked; any other error (no such device, no permission) rejects.
  */

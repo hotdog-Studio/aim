@@ -8,7 +8,7 @@ import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { SeedBodySchema } from './test-seed.ts';
 
-// docs/openapi-worker.yaml is the worker's loopback API (D23, Task 175). Every route the worker
+// docs/openapi-worker.yaml is the worker's loopback API. Every route the worker
 // registers, with the test hooks on, must be in the document and the other way round. The routes
 // are collected from Fastify's own `onRoute` hook while a real worker starts, so a handler added
 // anywhere in api.ts or test-hooks.ts is seen without a list to keep.

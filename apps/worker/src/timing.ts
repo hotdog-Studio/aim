@@ -6,7 +6,7 @@ export const isoAt = (ms: number): string => new Date(ms).toISOString();
 
 /**
  * "No time limit", for the waits that take a limit in milliseconds (`trueWithin`, `Stoppable.waitForFileBoundary`): an orderly stop waits
- * for the file in flight however long it takes (D154). It is `Infinity`, never handed to `setTimeout` (which would fire at once).
+ * for the file in flight however long it takes. It is `Infinity`, never handed to `setTimeout` (which would fire at once).
  */
 export const NO_TIME_LIMIT = Number.POSITIVE_INFINITY;
 

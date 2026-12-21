@@ -64,7 +64,7 @@ describe('worker end to end on generated fixture cards', () => {
   beforeAll(async () => {
     worker = await startWorker({ fixtureCards: ['basic'] });
     root = path.join(worker.configDir, 'nas');
-    // Auto-import is on by default: configuring the exporter starts the waiting card (R33).
+    // Auto-import is on by default: configuring the exporter starts the waiting card.
     configure(root);
   }, 60_000);
 
@@ -102,7 +102,7 @@ describe('worker end to end on generated fixture cards', () => {
     expect(dupes).toContain('2026/2026-10-23/DSC_0001_1.JPG');
   });
 
-  it('imports two cards with the same file names at once into one root, one set as _1 (R38)', { timeout: 30_000 }, async () => {
+  it('imports two cards with the same file names at once into one root, one set as _1', { timeout: 30_000 }, async () => {
     const shared = path.join(worker.configDir, 'nas-shared');
     configure(shared, { max_concurrent_jobs: 2 });
     // The basic card twice; every file of the second differs by a byte, so neither card's copy
@@ -195,12 +195,12 @@ describe('drop folder', () => {
 
   /**
    * A new file `<folder>/REC002.MP4`: the second video with its own mtime. A copy keeping
-   * MOV00004.MP4's mtime and bytes (as Windows' CopyFile does) would be REC001.MP4 renamed, which never imports (R345, R728).
+   * MOV00004.MP4's mtime and bytes (as Windows' CopyFile does) would be REC001.MP4 renamed, which never imports.
    */
   async function addSecondVideo(folder: string): Promise<void> {
     const file = path.join(folder, 'REC002.MP4');
     await copyFile(SECOND_VIDEO, file);
-    // A `free` box after the movie: a clip of other content than the first, which the fixture clips all share (Decision 5).
+    // A `free` box after the movie: a clip of other content than the first, which the fixture clips all share.
     await appendFile(file, Buffer.concat([Buffer.from([0, 0, 0, 14]), Buffer.from('freesecond')]));
     await utimes(file, SECOND_VIDEO_AT, SECOND_VIDEO_AT);
   }
@@ -253,7 +253,7 @@ describe('drop folder', () => {
     expect(JSON.parse(sourceStateOf('drop-phone') ?? 'null')).toMatchObject({ fingerprint: { count: 1 } });
   });
 
-  it('imports a file added later in a second job after the rescan, listing only it (review focus 4)', { timeout: 20_000 }, async () => {
+  it('imports a file added later in a second job after the rescan, listing only it', { timeout: 20_000 }, async () => {
     expect(await importedFolder('roll')).toMatchObject({ status: 'success', files_done: 1 });
     await addSecondVideo(path.join(dropDir, 'roll'));
     // Not walked before the rescan: the folder stays imported.
@@ -269,7 +269,7 @@ describe('drop folder', () => {
     expect(rows.map((r) => [r.relpath, r.status])).toEqual([['REC002.MP4', 'imported']]);
   });
 
-  it('stores the fingerprint of a check that found nothing and leaves no job, so the folder is not checked again at every rescan (Task w10empty)', { timeout: 30_000 }, async () => {
+  it('stores the fingerprint of a check that found nothing and leaves no job, so the folder is not checked again at every rescan', { timeout: 30_000 }, async () => {
     expect(await importedFolder('quiet')).toMatchObject({ status: 'success', files_done: 1 });
     const stored = () => JSON.parse(sourceStateOf('drop-quiet') ?? 'null') as { fingerprint: { count: number }; outcome: string } | null;
     expect(stored()).toMatchObject({ fingerprint: { count: 1 }, outcome: 'imported' });
@@ -278,7 +278,7 @@ describe('drop folder', () => {
       if (e.type === 'job' && e.job.volume_id === 'drop-quiet' && e.job.status === 'queued') started.push(e.job.id);
     });
     try {
-      // A copy of the imported file under another name, with its bytes and its time: the folder changed and nothing in it is new (R345, R728).
+      // A copy of the imported file under another name, with its bytes and its time: the folder changed and nothing in it is new.
       const original = path.join(dropDir, 'quiet', 'REC001.MP4');
       const copy = path.join(dropDir, 'quiet', 'REC001 copy.MP4');
       const { mtime } = await stat(original);
@@ -307,7 +307,7 @@ describe('drop folder', () => {
     }
   });
 
-  it('imports the unchanged folder again in full after Forget history, its stored fingerprint gone first (R304)', { timeout: 20_000 }, async () => {
+  it('imports the unchanged folder again in full after Forget history, its stored fingerprint gone first', { timeout: 20_000 }, async () => {
     expect(await importedFolder('camera', addSecondVideo)).toMatchObject({ status: 'success', files_done: 2 });
     const forget = await worker.send('DELETE', '/volumes/drop-camera/history');
     expect(forget.status).toBe(200);
@@ -318,7 +318,7 @@ describe('drop folder', () => {
     expect(await worker.finishedJob('drop-camera', 2)).toMatchObject({ status: 'success', files_total: 2 });
   });
 
-  it('fails the job "Device removed" when the folder is deleted during its import, and imports it again once re-created (review focus 3)', { timeout: 20_000 }, async () => {
+  it('fails the job "Device removed" when the folder is deleted during its import, and imports it again once re-created', { timeout: 20_000 }, async () => {
     configure([{ id: 'hold', type: 'held', name: 'Hold', order: 0, enabled: true, config: {} }]);
     await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'pulled'), { staged: true });
     await settle();
@@ -335,9 +335,9 @@ describe('drop folder', () => {
     expect(await worker.finishedJob('drop-pulled', 2)).toMatchObject({ status: 'success', files_done: 1 });
   });
 
-  describe('after import (Task 137)', () => {
+  describe('after import', () => {
     /**
-     * The drop folder and the exports on different devices (`stat` reports it): the link fast path (Task 138) needs one device,
+     * The drop folder and the exports on different devices (`stat` reports it): the link fast path needs one device,
      * so the exporter copies and the step moves the originals itself. Without it, a test machine's one disk links them in.
      */
     let devices: { mockRestore(): void } | undefined;
@@ -402,13 +402,13 @@ describe('drop folder', () => {
       expect(job).toMatchObject({ status: 'success', files_done: 2 });
       expect(await tree(nas)).toEqual(['2026/2026-10-23/REC001.MP4', '2026/2026-10-23/REC002.MP4']);
       expect(await readdir(dropDir)).toEqual([]);
-      // The Folder exporter may already have linked the originals into the destination and removed their names (Task 138): then the step finds them gone.
+      // The Folder exporter may already have linked the originals into the destination and removed their names: then the step finds them gone.
       expect(logOf(job.id).filter((line) => /^After import: .*, the emptied folder removed$/.test(line))).toHaveLength(1);
       await walk();
       expect(await deviceOf('drop-deleted')).toBeUndefined();
     });
 
-    it('removes a card folder left holding only the marker, and names a file already in the done folder _1 (R656, R666)', { timeout: 30_000 }, async () => {
+    it('removes a card folder left holding only the marker, and names a file already in the done folder _1', { timeout: 30_000 }, async () => {
       apart();
       await importedWith('twice', { after_import: 'move' }, async (dir) => {
         await writeFile(path.join(dir, '.aim-ready'), '');
@@ -426,7 +426,7 @@ describe('drop folder', () => {
       expect(await tree(dropDir)).toEqual(['.aim-done/twice/REC001_1.MP4', '.aim-done/twice/REC001.MP4']);
     });
 
-    describe('the link fast path (Task 138): on one device the exporter links what the step would move anyway', () => {
+    describe('the link fast path: on one device the exporter links what the step would move anyway', () => {
       const REC001 = path.join(fixtureCard('nodcim'), 'REC001.MP4');
 
       it.each(['move', 'delete'] as const)(
@@ -485,7 +485,7 @@ describe('drop folder', () => {
         worker.plugins.register(audioOnly);
       });
 
-      it('copies when another destination takes the same files too: one that fails leaves the originals for a Retry (R704)', { timeout: 30_000 }, async () => {
+      it('copies when another destination takes the same files too: one that fails leaves the originals for a Retry', { timeout: 30_000 }, async () => {
         configure([folderExporter(`nas-${tests}`), instance('down', 'failing', 1)]);
         const job = await importedWith('sole-not', { after_import: 'delete' });
         expect(job.status).not.toBe('success');
@@ -526,7 +526,7 @@ describe('a drop folder that keeps receiving files (FTP push from a camera)', ()
   const GENERAL = { auto_import: true, poll_interval_s: 1, drop_settle_s: 60, drop_rescan_s: 300 };
   const REC001 = path.join(fixtureCard('nodcim'), 'REC001.MP4');
   const VIDEO = path.join(fixtureCard('basic'), 'DCIM', '100MSDCF', 'MOV00004.MP4');
-  /** Each file is dated by hand, so no copy reads as a rename of another (R345). */
+  /** Each file is dated by hand, so no copy reads as a rename of another. */
   const DATED = { REC001: new Date('2026-10-23T11:00:00.000Z'), REC002: new Date('2026-10-23T12:00:00.000Z'), REC003: new Date('2026-10-23T13:00:00.000Z'), NEXT_DAY: new Date('2026-10-24T11:00:00.000Z') };
   let worker: TestWorker;
   let ftp: string;
@@ -585,7 +585,7 @@ describe('a drop folder that keeps receiving files (FTP push from a camera)', ()
       settleMs: () => GENERAL.drop_settle_s * 1000,
       rescanMs: () => GENERAL.drop_rescan_s * 1000,
       continuousMs: INTERVAL_MS,
-      // The walker's own timer is parked: this test walks by `walkNow` on its injected clock, and a real tick after `clock += INTERVAL_MS` would count as an extra poll (R501).
+      // The walker's own timer is parked: this test walks by `walkNow` on its injected clock, and a real tick after `clock += INTERVAL_MS` would count as an extra poll.
       tickMs: () => PARKED_MS,
       now: () => clock,
       storedState: () => undefined,
@@ -791,7 +791,7 @@ describe('upload', () => {
     expect((await worker.state()).devices.map((d) => d.id)).not.toContain(volumeId);
   });
 
-  it('answers a second check of the same files, and of the same photos under new names and mtimes, with nothing to send (R239)', async () => {
+  it('answers a second check of the same files, and of the same photos under new names and mtimes, with nothing to send', async () => {
     const expected = { send: [], skipped: WANTED.map((n) => ({ n, job_id: firstJob })), ignored: IGNORED, bytes_to_send: 0 };
     expect(await check(manifestOf(PHONE))).toEqual(expected);
 

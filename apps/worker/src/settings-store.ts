@@ -16,7 +16,7 @@ function shortName(name: string | undefined): string | undefined {
 }
 
 /**
- * One repair of the lenient read in short words for the owner (SW-A-01), worded here from the structured repair, not from core's log
+ * One repair of the lenient read in short words for the owner, worded here from the structured repair, not from core's log
  * line: an invalid instance is not in use at all ("Destination 'NAS' (folder) was not in use: ..."), any other invalid field falls
  * back to its default. The stored name and type of an instance are text and no secret; the message is the schema's own.
  */
@@ -37,7 +37,7 @@ function whoOf(repair: Extract<SettingsRepair, { kind: 'instance_dropped' }>): s
 const EVERY_DESTINATION = 'every destination';
 
 /**
- * The destination a repair took away, worded for the job log, or undefined when it took none (D58). Only the exporters matter: a
+ * The destination a repair took away, worded for the job log, or undefined when it took none. Only the exporters matter: a
  * dropped exporter instance is a copy the owner configured and the job no longer makes; a whole document that could not be read, or an
  * `exporters` field that is not a list, took them all. A dropped transform, notifier or source, or a general field that fell back to
  * its default, loses no copy of a file.
@@ -51,7 +51,7 @@ function destinationLost(repair: SettingsRepair): string | undefined {
 /**
  * Settings are one JSON document in the `settings` table; the web app is its
  * only writer, apart from the worker's seed and its one write-back (a retired
- * default extensions list, R661). The worker reads it at start-up and on
+ * default extensions list). The worker reads it at start-up and on
  * `reload()`. On the very first run (no row) it seeds the row from AIM_* env
  * vars; after that the stored values win.
  */
@@ -65,7 +65,7 @@ export class SettingsStore {
   private readonly log: (line: string) => void;
   private readonly platform: Platform;
 
-  /** `platform`: what a NEW install's defaults depend on (the seed only, Task 192); the worker passes its own, default `linux`. */
+  /** `platform`: what a NEW install's defaults depend on (the seed only); the worker passes its own, default `linux`. */
   constructor(db: Db, env: NodeJS.ProcessEnv, opts: { log?: (line: string) => void; platform?: Platform } = {}) {
     this.db = db;
     this.env = env;
@@ -111,9 +111,9 @@ export class SettingsStore {
   }
 
   /**
-   * What the lenient read of the stored document repaired, in short words (SW-A-01): an instance it dropped is not in use, so a job
+   * What the lenient read of the stored document repaired, in short words: an instance it dropped is not in use, so a job
    * can run without a destination the owner configured. The repairs are not written back, so they stay until the owner saves the
-   * document again; a reload recomputes them. The earlier-default extensions list is not among them (it loses nothing, R661).
+   * document again; a reload recomputes them. The earlier-default extensions list is not among them (it loses nothing).
    */
   repairs(): string[] {
     this.load();
@@ -121,7 +121,7 @@ export class SettingsStore {
   }
 
   /**
-   * The destinations the lenient read took away (D58), each by its stored name or place (`'NAS'`, `number 2`), `every destination` when the
+   * The destinations the lenient read took away, each by its stored name or place (`'NAS'`, `number 2`), `every destination` when the
    * document could not be read or its exporters were not a list; empty when nothing was lost. While any is listed, the after-import step
    * of a drop folder moves and deletes nothing: the files stay until the owner saves Settings again, and the reload that follows clears it.
    * Harmless repairs (a dropped notifier, transform or source, a field back at its default) are not listed.
@@ -145,7 +145,7 @@ export class SettingsStore {
   /**
    * First run: defaults plus env, inserted as the settings row unless one appeared since the
    * read (the web saved in between); the row is then read back so that save wins. The platform decides two defaults, here and
-   * nowhere else (design 6.6): the sources a new install starts with and "Unmount when done" (off on Windows, D71); an env value
+   * nowhere else: the sources a new install starts with and "Unmount when done" (off on Windows); an env value
    * wins over the platform's general default. A stored document is never changed by the platform.
    */
   private seed(): AppSettings {
@@ -166,7 +166,7 @@ export class SettingsStore {
 
   /**
    * Parse the stored text, repairing it field by field and logging each repair. The repairs are not written back, with one
-   * exception (R661): a stored extensions list that was a retired default is replaced by the current one in the row, once, so the
+   * exception: a stored extensions list that was a retired default is replaced by the current one in the row, once, so the
    * line that says so is logged once and not at every start and every Settings save.
    */
   private parseStored(text: string): AppSettings {

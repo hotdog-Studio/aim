@@ -135,7 +135,7 @@ describe('stop() with a job running', () => {
     await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
     const doc = {
       version: 1,
-      // The job is started by hand; with auto_import on, the reload would start the card (R33).
+      // The job is started by hand; with auto_import on, the reload would start the card.
       general: { auto_import: false },
       exporters: [
         { id: 'nas', type: 'slow-folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(configDir, 'nas') } },
@@ -164,7 +164,7 @@ describe('stop() with a job running', () => {
       db.sqlite.close();
     }
     expect(existsSync(path.join(configDir, 'work', String(jobId)))).toBe(false);
-    // The job ended at a file boundary inside the grace: no copy was cut off, so nothing marks the shutdown (C1-06).
+    // The job ended at a file boundary inside the grace: no copy was cut off, so nothing marks the shutdown.
     expect(hasDirtyShutdown(configDir)).toBe(false);
   }, 60_000);
 });
@@ -201,7 +201,7 @@ describe('stop() with a job that outlives the grace', () => {
     const worker = await startRaw(configDir, { AIM_FAKE_DEVICES: fakeDir });
     worker.plugins.register(deaf);
     // A notifier that answers once the released run has written its late end (its files_done), so its delivery needs the drain after
-    // failRunning (R223) and the late write is sure to come before the database closes, however slow the box is.
+    // failRunning and the late write is sure to come before the database closes, however slow the box is.
     let lateJob = 0;
     const lateEndWritten = (): boolean => worker.db.select().from(jobs).where(eq(jobs.id, lateJob)).get()?.files_done === 1;
     worker.plugins.register(
@@ -237,7 +237,7 @@ describe('stop() with a job that outlives the grace', () => {
     });
     const dispatch = vi.spyOn(worker.notify, 'dispatch');
 
-    // The marker must be down before the jobs are failed: a kill between the two steps cannot lose it (C1-06).
+    // The marker must be down before the jobs are failed: a kill between the two steps cannot lose it.
     const real = await vi.importActual<typeof import('./lifecycle.ts')>('./lifecycle.ts');
     let markedBeforeFail: boolean | undefined;
     vi.mocked(failUnfinished).mockImplementationOnce((...args) => {
@@ -253,7 +253,7 @@ describe('stop() with a job that outlives the grace', () => {
     // return, and the case's own bound ends it). No wall-clock figure: it would only measure the box.
     expect(terminal.map((v) => v.status)).toEqual(['failed']);
     const rowAtStop = readJob(configDir, jobId);
-    // failRunning cut a job off mid-copy: the next start sweeps the partial copies it may have left (C1-06).
+    // failRunning cut a job off mid-copy: the next start sweeps the partial copies it may have left.
     expect(hasDirtyShutdown(configDir)).toBe(true);
     // The run, released, has ended too: the queue holds nothing.
     await worker.queue.drain();
@@ -285,7 +285,7 @@ describe('stop() with a job that outlives the grace', () => {
     expect(fileStatuses(configDir, jobId)).toEqual(['imported']);
   }, 60_000);
 
-  it('keeps the end failRunning wrote while the after-export step ran (R224)', async () => {
+  it('keeps the end failRunning wrote while the after-export step ran', async () => {
     const configDir = await tempDir();
     const fakeDir = path.join(configDir, 'fake');
     await mkdir(path.join(fakeDir, 'card', DCIM), { recursive: true });
@@ -340,7 +340,7 @@ describe('stop() with a job that outlives the grace', () => {
   }, 60_000);
 });
 
-describe('an orderly stop finishes the file in flight, however long it takes (D154)', () => {
+describe('an orderly stop finishes the file in flight, however long it takes', () => {
   /** A worker with a card of one file and an exporter whose first file ends only on `release()`, having moved PARTIAL_BYTES of it. */
   async function holdingOne(reports: FinishingReport[], movesBytes = true, finishingQuietMs?: number) {
     const state = { stuck: false, release: (): void => {} };
@@ -481,7 +481,7 @@ describe('an orderly stop finishes the file in flight, however long it takes (D1
   }, 30_000);
 });
 
-describe('an orderly stop is soft, a cancel and Quit now are hard (D154)', () => {
+describe('an orderly stop is soft, a cancel and Quit now are hard', () => {
   /**
    * A card of two files and an exporter that sends both at once, like Immich or rclone: each file ends when its own gate opens (`gates[i]()`) or, aborted, when the
    * job's hard signal fires. `ends` counts the files the hard signal cut off; `returned` is set when the importer stopped reading the exporter before it ended.
@@ -621,7 +621,7 @@ describe('an orderly stop is soft, a cancel and Quit now are hard (D154)', () =>
   }, 30_000);
 });
 
-describe('stop() and notifications still going out (R116)', () => {
+describe('stop() and notifications still going out', () => {
   /** A worker with one instance of `type` taking system errors, one of which is already on its way. */
   async function sending(type: NotifierType, lines: string[]): Promise<{ worker: WorkerHandle; configDir: string }> {
     const configDir = await tempDir();
@@ -666,7 +666,7 @@ describe('stop() and notifications still going out (R116)', () => {
     expect(lines).toContain('1 notification dropped at shutdown');
   });
 
-  it('leaves a dropped delivery sending on its entry, and the next start-up settles it as interrupted (R329)', async () => {
+  it('leaves a dropped delivery sending on its entry, and the next start-up settles it as interrupted', async () => {
     const { worker, configDir } = await sending(notifierType('hang', () => new Promise<void>(() => {})), []);
     await worker.stop(500);
     readDb(configDir, (db) => {
@@ -714,7 +714,7 @@ describe('start-up recovery', () => {
     const queued = add('queued', null);
     const ancient = add('success', old);
     first.db.insert(jobLog).values({ job_id: ancient, ts: old, level: 'info', line: 'old' }).run();
-    // The running job had finished two files (R23 wrote them as they completed) when the process died.
+    // The running job had finished two files (wrote them as they completed) when the process died.
     const file = (relpath: string, status: string, size: number, taken_at: string | null, reason: string | null = null) =>
       first.db.insert(jobFiles).values({ job_id: running, relpath, status, size, taken_at, reason }).returning({ id: jobFiles.id }).get().id;
     for (const id of [file('DCIM/A.JPG', 'imported', 100, '2026-10-23T14:30:01'), file('DCIM/B.JPG', 'imported', 200, '2026-10-23T14:30:05')]) {
@@ -739,7 +739,7 @@ describe('start-up recovery', () => {
       ['job.problem', running],
       ['job.problem', queued],
     ]);
-    // To the notifier the settings name, each failing at once as the comment above says (R329) ...
+    // To the notifier the settings name, each failing at once as the comment above says ...
     expect(sent).toMatchObject([
       { notifier_id: 'phone', ok: 0, error: expect.any(String) },
       { notifier_id: 'phone', ok: 0, error: expect.any(String) },
@@ -760,7 +760,7 @@ describe('start-up recovery', () => {
     expect(second.db.select().from(jobLog).where(eq(jobLog.job_id, ancient)).all()).toEqual([]);
     expect(existsSync(path.join(configDir, 'work', String(running)))).toBe(false);
 
-    // R40: the files it never got to are cancelled and the counters come from the rows.
+    // The files it never got to are cancelled and the counters come from the rows.
     const statuses = Object.fromEntries(
       second.db.select().from(jobFiles).where(eq(jobFiles.job_id, running)).all().map((f) => [f.relpath, f.status]),
     );
@@ -787,7 +787,7 @@ describe('start-up recovery', () => {
     expect(second.db.select().from(jobs).where(eq(jobs.id, queued)).get()).toMatchObject({ files_done: 0, date_min: null });
   });
 
-  it('fails an upload stopped while receiving as interrupted; its work dir and its upload are gone (review focus 4)', async () => {
+  it('fails an upload stopped while receiving as interrupted; its work dir and its upload are gone', async () => {
     const configDir = await tempDir();
     const first = await startRaw(configDir, {}, []);
     const exporters = [{ id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root: path.join(configDir, 'nas') } }];
@@ -823,7 +823,7 @@ describe('start-up recovery', () => {
   });
 });
 
-describe('a drop folder across a restart (review focus 2)', () => {
+describe('a drop folder across a restart', () => {
   /** How far the drop walker's clock runs ahead of the real one, so a test reaches a settle at once. */
   let skew = 0;
 
@@ -922,7 +922,7 @@ describe('a drop folder across a restart (review focus 2)', () => {
     }),
   };
 
-  it('shows a folder whose job a user cancelled as Cancelled after a restart: no job, no card.detected (R344)', { timeout: 20_000 }, async () => {
+  it('shows a folder whose job a user cancelled as Cancelled after a restart: no job, no card.detected', { timeout: 20_000 }, async () => {
     const configDir = await tempDir();
     const dropDir = await tempDir();
     await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'phone'));
@@ -950,7 +950,7 @@ describe('a drop folder across a restart (review focus 2)', () => {
   });
 });
 
-describe('a drop folder\'s originals under an orderly stop: the after-import step stays off, and the next start\'s job takes the files (D154)', () => {
+describe('a drop folder\'s originals under an orderly stop: the after-import step stays off, and the next start\'s job takes the files', () => {
   let skew = 0;
 
   async function startDrop(configDir: string, dropDir: string): Promise<WorkerHandle> {
@@ -1070,7 +1070,7 @@ describe('a drop folder\'s originals under an orderly stop: the after-import ste
 describe('stop() and the event stream', () => {
   it('closes /events before it resolves', async () => {
     const worker = await startWorker();
-    // The device manager listens for a card's last job to end (Task 158): the stream is the one more.
+    // The device manager listens for a card's last job to end: the stream is the one more.
     const before = worker.bus.listenerCount();
     const res = await worker.get('/events');
     const reader = res.body!.getReader();
@@ -1093,7 +1093,7 @@ describe('stop() and the event stream', () => {
   });
 });
 
-describe('what an orderly stop makes of a job that has nothing left to do, and of one that has (D154)', () => {
+describe('what an orderly stop makes of a job that has nothing left to do, and of one that has', () => {
   /** A worker over a card of two photos, a folder exporter, and a stop (soft, as the shutdown makes it) the moment the job enters `phase`. */
   async function stoppedAt(phase: string) {
     const configDir = await tempDir();

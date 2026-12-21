@@ -12,7 +12,7 @@ import type { TestWorker } from '../test/harness.ts';
 import { declared } from '../test/helpers/entries.ts';
 import { DirSession } from './sources/dir-session.ts';
 
-/** A drop folder's rename rule (R345, R728): a file is a copy of an imported one by its name or its bytes, never by size and mtime alone. */
+/** A drop folder's rename rule: a file is a copy of an imported one by its name or its bytes, never by size and mtime alone. */
 describe('a drop folder file with the size and mtime of an imported one', () => {
   const SHOT_AT = new Date('2026-10-23T14:30:01.000Z');
   let worker: TestWorker;

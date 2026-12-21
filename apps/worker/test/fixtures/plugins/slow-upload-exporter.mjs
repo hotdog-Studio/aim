@@ -18,7 +18,7 @@ function pause(ms, ctx) {
 }
 
 /**
- * A drop-in exporter for the demo and the showcase (Task 178, SH-07): the slow-exporter with no local copy. Like a hosted service's
+ * A drop-in exporter for the demo and the showcase: the slow-exporter with no local copy. Like a hosted service's
  * exporter it declares no `producesLocalCopy`, so its job shows the `uploading` phase where slow-exporter's shows `copying`. It waits
  * `delay_ms` before each file (the default is a minute), then reports it done at `slow-upload://<instance>/<relpath>` and copies
  * nothing. A cancel ends the wait at once and reports nothing more. A file it cannot read fails, and a second export of the same files

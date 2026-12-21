@@ -1,5 +1,5 @@
 /**
- * What the worker tells the supervisor while an orderly stop waits for the file in flight to land (D154): the supervisor takes it as the
+ * What the worker tells the supervisor while an orderly stop waits for the file in flight to land: the supervisor takes it as the
  * worker's sign of life (its kill bounds count from the last one) and passes it on as the status line `finishing`.
  */
 export interface FinishingReport {

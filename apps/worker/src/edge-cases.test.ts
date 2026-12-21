@@ -263,7 +263,7 @@ describe('edge cases of an import', { timeout: 15_000 }, () => { // whole-worker
     expect(await tree(root)).toEqual(BASIC_MEDIA.map((name) => `2026/2026-10-23/${name}`));
   });
 
-  it('answers 409 Nothing to retry for a job partial only from transform failures, and queues nothing (R141)', async () => {
+  it('answers 409 Nothing to retry for a job partial only from transform failures, and queues nothing', async () => {
     const failing: TransformerType = {
       pluginKind: 'transformer',
       typeId: 'always-fails',
@@ -432,7 +432,7 @@ describe('start-up after a crash', { timeout: 15_000 }, () => { // whole-worker 
     return roots;
   }
 
-  it('removes the stale .part files from the enabled folder roots after a crash (R131)', async () => {
+  it('removes the stale .part files from the enabled folder roots after a crash', async () => {
     const lines: string[] = [];
     let roots: Awaited<ReturnType<typeof seedRoots>> | undefined;
     worker = await startWorker({

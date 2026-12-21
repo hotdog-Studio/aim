@@ -9,7 +9,7 @@ import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { WORK_RESERVE_BYTES } from './fsutil.ts';
 
-/** D5, C4-04: when the transforms' outputs will not fit in the work dir, the job exports the originals with one warning. */
+/** When the transforms' outputs will not fit in the work dir, the job exports the originals with one warning. */
 
 // What `freeBytes` says of a job's work dir (`…/work/<id>`) while a test sets `space.free`: the harness cannot hand the worker's import deps a
 // `freeBytes`, so the module is mocked, for the work dirs alone (no other reader of the disk, the Folder exporter's, sees it).
@@ -117,7 +117,7 @@ const skipLines = (jobId: number): string[] => logOf(jobId).filter((l) => l.incl
 const variantsOf = (jobId: number): string[] => [...new Set(worker.db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all().map((r) => r.variant ?? ''))].sort();
 
 // A real worker, a real import and the transforms' child processes: the 20 s the conventions give such a case, not vitest's 5 s a loaded machine runs out of.
-describe('the work-space estimate before the transforms (D5, C4-04)', { timeout: 20_000 }, () => {
+describe('the work-space estimate before the transforms', { timeout: 20_000 }, () => {
   it('skips the transforms and exports the originals, with one warning that names the estimate and the free space, when the outputs do not fit', async () => {
     configure(false);
     space.free = WORK_RESERVE_BYTES; // nothing beyond the reserve is free

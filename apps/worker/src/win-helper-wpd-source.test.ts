@@ -1,4 +1,4 @@
-// A camera's card is read-only to AIM (Task 204). The helper's portable-device code is guarded by what it CONTAINS, on every
+// A camera's card is read-only to AIM. The helper's portable-device code is guarded by what it CONTAINS, on every
 // platform: no API that creates, deletes, moves, formats or sets anything on a device may appear in Wpd.cs, and the file that
 // copies to the PC (WpdCopy.cs) holds no COM at all. This is a source test, so a later edit that adds a mutating call fails here
 // before any camera meets it. The list is the brief's five names plus every other mutating WPD interface, method and command met
@@ -104,7 +104,7 @@ describe('Wpd.cs (the COM file) holds nothing that changes a device', () => {
     );
   });
 
-  it('does not touch the job (device commands are the second helper\'s: R1076)', () => {
+  it('does not touch the job (device commands are the second helper\'s)', () => {
     expect(code).not.toMatch(/\bJob\b/);
   });
 });
@@ -171,7 +171,7 @@ describe('every C# file of the helper (the self-test folder excluded)', () => {
   });
 });
 
-describe('the refusal wait (M3) delays only the idle list, never a copy or a listing the user started', () => {
+describe('the refusal wait delays only the idle list, never a copy or a listing the user started', () => {
   const code = codeOf(readFileSync(path.join(DIR, 'Wpd.cs'), 'utf8'));
   const bodyOf = (signature: string): string => {
     const at = code.indexOf(signature);

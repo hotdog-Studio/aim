@@ -62,7 +62,7 @@ describe('markInterruptedJobs', () => {
 });
 
 describe('failUnfinished with ids (the forced shutdown path)', () => {
-  it('fails and settles only the named running jobs: pending rows cancelled, counters from the rows (R40)', () => {
+  it('fails and settles only the named running jobs: pending rows cancelled, counters from the rows', () => {
     const db = memoryDb();
     const running = () => db.insert(jobs).values({ volume_id: 'v1', status: 'running' }).returning({ id: jobs.id }).get().id;
     const named = running();
@@ -92,7 +92,7 @@ describe('failUnfinished with ids (the forced shutdown path)', () => {
   });
 });
 
-describe('failUnfinished and a card-mirror job (M7)', () => {
+describe('failUnfinished and a card-mirror job', () => {
   it('tallies a support file by the marker its inventory row carries, not as a photo: the crash path has no run state', () => {
     const db = memoryDb();
     const jobId = db.insert(jobs).values({ volume_id: 'v1', status: 'running' }).returning({ id: jobs.id }).get().id;
@@ -107,10 +107,10 @@ describe('failUnfinished and a card-mirror job (M7)', () => {
   });
 });
 
-describe('failUnfinished and an interrupted drop job (C1-08)', () => {
+describe('failUnfinished and an interrupted drop job', () => {
   it('keeps the skipped files the scan counted without rows, and the bytes of the support files and sidecars that landed', () => {
     const db = memoryDb();
-    // The scan stored the folder's 7 already-imported files, which have no rows (R285).
+    // The scan stored the folder's 7 already-imported files, which have no rows.
     const jobId = db.insert(jobs).values({ volume_id: 'v1', status: 'running', files_skipped: 7 }).returning({ id: jobs.id }).get().id;
     db.insert(jobFiles).values({ job_id: jobId, relpath: 'A.MP4', status: 'imported', size: 10, taken_at: '2026-10-23T14:30:01' }).run();
     db.insert(jobFiles).values({ job_id: jobId, relpath: 'B.MP4', status: 'skipped', size: 5 }).run();
@@ -152,7 +152,7 @@ describe('failUnfinished and an interrupted drop job (C1-08)', () => {
   });
 });
 
-describe('the dirty-shutdown marker (C1-06)', () => {
+describe('the dirty-shutdown marker', () => {
   it('is absent until a forced shutdown marks it, and is gone once cleared', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'aim-dirty-'));
     try {
@@ -182,7 +182,7 @@ describe('the dirty-shutdown marker (C1-06)', () => {
   });
 });
 
-describe('sweepPartRoots (C1-06): which roots it could not sweep', () => {
+describe('sweepPartRoots: which roots it could not sweep', () => {
   const PART = '.clip.mp4.0123456789ab.part';
 
   it('counts a missing root as swept (nothing was left there) and removes what a walkable root holds', async () => {
@@ -216,7 +216,7 @@ describe('sweepPartRoots (C1-06): which roots it could not sweep', () => {
   });
 });
 
-describe('sweepPartRoots on Windows (fix round 1, Task 184)', () => {
+describe('sweepPartRoots on Windows (fix round 1)', () => {
   const PART = '.clip.mp4.0123456789ab.part';
   const gone = (code: string) => (): Promise<unknown> => Promise.reject(Object.assign(new Error(`${code}: gone`), { code }));
 
@@ -260,7 +260,7 @@ describe('sweepPartRoots on Windows (fix round 1, Task 184)', () => {
   });
 });
 
-describe('stopOnceOf: the stop request of a worker with no process around it (ledger 299)', () => {
+describe('stopOnceOf: the stop request of a worker with no process around it', () => {
   it('starts the shutdown once, says every later request is ignored, and reports a shutdown that fails', async () => {
     const lines: string[] = [];
     let begun = 0;
@@ -305,7 +305,7 @@ describe('pruneJobLog', () => {
   });
 });
 
-describe('settleInterruptedDeliveries (R329)', () => {
+describe('settleInterruptedDeliveries', () => {
   it('fails the deliveries still sending after a restart, and only those', () => {
     const db = memoryDb();
     const log = (notifier_id: string, ok: number | null, notification_id: number | null) =>
@@ -348,7 +348,7 @@ describe('cleanWorkDirs', () => {
   });
 });
 
-describe('detectWorkDirCase (R786)', () => {
+describe('detectWorkDirCase', () => {
   let dir: string;
   beforeEach(async () => {
     dir = await mkdtemp(path.join(tmpdir(), 'aim-case-'));
@@ -424,7 +424,7 @@ describe('detectWorkDirCase (R786)', () => {
   });
 });
 
-describe('sweepAliasFolders (C4-05)', () => {
+describe('sweepAliasFolders', () => {
   let dir: string;
   beforeEach(async () => {
     dir = await mkdtemp(path.join(tmpdir(), 'aim-alias-'));
@@ -475,7 +475,7 @@ describe('sweepAliasFolders (C4-05)', () => {
   });
 });
 
-describe('sweepPartFiles (R131)', () => {
+describe('sweepPartFiles', () => {
   let dir: string;
   beforeEach(async () => {
     dir = await mkdtemp(path.join(tmpdir(), 'aim-sweep-'));
@@ -586,7 +586,7 @@ describe('shutdown and signal handlers', () => {
     await vi.advanceTimersByTimeAsync(29_999);
     expect(calls).toEqual(['stopAccepting']);
     await vi.advanceTimersByTimeAsync(1);
-    // The grace is spent, yet the job.problem failRunning raised gets 5 s of its own (R223).
+    // The grace is spent, yet the job.problem failRunning raised gets 5 s of its own.
     expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:5000', 'close']);
     expect(exit).toHaveBeenCalledWith(0);
   });
@@ -597,7 +597,7 @@ describe('shutdown and signal handlers', () => {
     expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000', 'close']);
   });
 
-  it('gives notifications min(5 s, the grace left) between the job wait and close (R116)', async () => {
+  it('gives notifications min(5 s, the grace left) between the job wait and close', async () => {
     const { calls, target } = stub({
       waitForFileBoundary: () => new Promise((resolve) => setTimeout(() => resolve(true), 1000)),
     });
@@ -607,7 +607,7 @@ describe('shutdown and signal handlers', () => {
     expect(calls).toEqual(['stopAccepting', 'drainNotifications:2000', 'close']);
   });
 
-  it('holds a drain that never settles to its bound, then closes (R116)', async () => {
+  it('holds a drain that never settles to its bound, then closes', async () => {
     const { calls, target } = stub({
       runningJobs: () => 0,
       drainNotifications: (ms) => {
@@ -624,7 +624,7 @@ describe('shutdown and signal handlers', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('after a forced fail, holds a drain that never settles to 5 s of its own, then closes (R223)', async () => {
+  it('after a forced fail, holds a drain that never settles to 5 s of its own, then closes', async () => {
     const { calls, target } = stub({
       waitForFileBoundary: () => new Promise<boolean>(() => {}),
       drainNotifications: (ms) => {
@@ -662,7 +662,7 @@ describe('shutdown and signal handlers', () => {
   });
 });
 
-describe('an orderly stop waits for the file in flight with no time limit (D154)', () => {
+describe('an orderly stop waits for the file in flight with no time limit', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -866,7 +866,7 @@ describe('stopRequests: the one place the rules of a stop request live', () => {
   });
 });
 
-describe('a stop requested through the route (Task 189)', () => {
+describe('a stop requested through the route', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -939,7 +939,7 @@ describe('a stop requested through the route (Task 189)', () => {
   });
 });
 
-describe('the parent-death watch (design 6.2)', () => {
+describe('the parent-death watch', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -1048,7 +1048,7 @@ describe('the parent-death watch (design 6.2)', () => {
   });
 });
 
-describe('the crash policy (R161)', () => {
+describe('the crash policy', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });

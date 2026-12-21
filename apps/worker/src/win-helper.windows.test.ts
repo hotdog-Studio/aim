@@ -185,7 +185,7 @@ describe.skipIf(skip !== undefined)('the real aim-helper.exe (Windows only, with
     });
   });
 
-  describe('the job (review focus 3)', { timeout: 20_000 }, () => {
+  describe('the job', { timeout: 20_000 }, () => {
     /** Starts the stand-in worker, waits for its one line, and notes every pid for the clean-up. */
     async function startWorker(...flags: string[]) {
       const child = spawn(process.execPath, [JOB_WORKER, exe, ...flags], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });

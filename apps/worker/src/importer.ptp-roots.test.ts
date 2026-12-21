@@ -13,7 +13,7 @@ import { requestRetry } from './retry.ts';
 import { DirSession } from './sources/dir-session.ts';
 
 /**
- * Over PTP/MTP the camera-folders rule applies only when the device's store holds a known camera root (Task 133, R662):
+ * Over PTP/MTP the camera-folders rule applies only when the device's store holds a known camera root:
  * a Sony in MTP mode lists date folders and is read whole; a phone with `DCIM` and `Download` keeps the rule. The
  * importer asks the session (`cameraRootsPresent`); a session that does not answer (a card reader) keeps the rule.
  */
@@ -52,7 +52,7 @@ describe('the camera-folders rule over PTP/MTP through the worker', () => {
 
   beforeAll(async () => {
     scratch = await mkdtemp(path.join(tmpdir(), 'aim-ptp-roots-'));
-    // Each picture has its own capture time, so no two are one body's identical bytes (R545).
+    // Each picture has its own capture time, so no two are one body's identical bytes.
     let second = 0;
     await Promise.all(
       Object.entries(CARDS).flatMap(([name, card]) =>

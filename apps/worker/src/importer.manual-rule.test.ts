@@ -18,7 +18,7 @@ import { requestRetry } from './retry.ts';
 import { DirSession } from './sources/dir-session.ts';
 
 /**
- * D54 (makes D42 true): a MANUAL Import of a card the Dashboard shows as "No camera folders" scans that one job with "Only camera
+ * A MANUAL Import of a card the Dashboard shows as "No camera folders" scans that one job with "Only camera
  * folders" off. An automatic import, a camera card and a Retry of an ordinary job keep the rule; a Retry of such an import reads the
  * card as its original did.
  */
@@ -43,7 +43,7 @@ const flaky: ExporterType = {
   }),
 };
 
-describe('D54: a manual Import of a "No camera folders" card', () => {
+describe('a manual Import of a "No camera folders" card', () => {
   let worker: TestWorker;
 
   const stateOf = (s: StateSnapshot, id: string) => s.devices.find((d) => d.id === id);
@@ -154,7 +154,7 @@ describe('D54: a manual Import of a "No camera folders" card', () => {
 });
 
 /**
- * D54: a Retry reads the card as its original job did. With a Card mirror, the original of a rule-off import classifies the note at the
+ * A Retry reads the card as its original job did. With a Card mirror, the original of a rule-off import classifies the note at the
  * card's root as a support file and copies it; the retry that copies the note again must find it a support file too, which it does
  * only with the original's rule: read with the rule on, nothing on a card without camera folders is a support file.
  */

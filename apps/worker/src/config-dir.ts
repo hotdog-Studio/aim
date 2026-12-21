@@ -1,4 +1,4 @@
-// The config folder at start-up (design 5.2, 5.4): private on Windows, and one AIM per folder on every platform.
+// The config folder at start-up: private on Windows, and one AIM per folder on every platform.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { link, mkdir as fsMkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
@@ -11,7 +11,7 @@ import type { Platform } from '@aim/core/platform';
 import type { SourceRunner } from '@aim/core/plugins';
 import { messageOf } from './errors.ts';
 
-/** The lock file in the config folder; `node start.mjs stop` reads it and waits for it to go (Task 189). */
+/** The lock file in the config folder; `node start.mjs stop` reads it and waits for it to go. */
 export const LOCK_FILE = 'aim.lock';
 
 /** The exit code of a start that finds another AIM on the same config folder. */
@@ -61,7 +61,7 @@ export class AlreadyRunning extends Error {
   }
 }
 
-/** `AIM_DESKTOP=1` on a system other than Windows: the desktop app runs on Windows only (D144), so a Linux or macOS worker does not start with it. */
+/** `AIM_DESKTOP=1` on a system other than Windows: the desktop app runs on Windows only, so a Linux or macOS worker does not start with it. */
 export class DesktopWindowsOnly extends Error {
   constructor() {
     super('the AIM desktop app runs on Windows only; on Linux, run the server image (docker)');
@@ -222,7 +222,7 @@ async function savedList(dir: string, icacls: string, deps: ConfigDirDeps): Prom
   }
 }
 
-/** Whether the import folder is one AIM may be using: `AIM_ALLOWED_ROOTS` is unset, blank or `*` (any folder; D113). */
+/** Whether the import folder is one AIM may be using: `AIM_ALLOWED_ROOTS` is unset, blank or `*` (any folder). */
 function importRootInUse(env: NodeJS.ProcessEnv, platform: Platform): boolean {
   return !env.AIM_ALLOWED_ROOTS?.trim() || anyRootAllowed(env, platform);
 }

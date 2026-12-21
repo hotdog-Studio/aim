@@ -88,7 +88,7 @@ export async function writeRcloneConf(file: string, port: number): Promise<void>
 /**
  * An `Rcd` on `configPath` already started on a free port, and that port's address, which a test that probes the port itself
  * needs. Started here, not on first use: a port taken between `freePort()` and rclone's bind fails the start, and a start
- * made here is tried again on a new port (R650). A suite whose rcd starts lazily passes `freeAddr` as the `addr` instead (R735).
+ * made here is tried again on a new port. A suite whose rcd starts lazily passes `freeAddr` as the `addr` instead.
  */
 export async function startRcd(configPath: string, extraFlags?: string[]): Promise<{ rcd: Rcd; addr: string }> {
   return startOnFreePort(async (addr) => ({
@@ -99,7 +99,7 @@ export async function startRcd(configPath: string, extraFlags?: string[]): Promi
 
 /**
  * A real rclone for a suite: `rclone serve sftp` of `served`, the rclone.conf for it in `dir` and an
- * `Rcd` already started on a free port (once more on a new one when the first was taken, R650). Only where rclone is on PATH (the suites gate on `commandExists`).
+ * `Rcd` already started on a free port (once more on a new one when the first was taken). Only where rclone is on PATH (the suites gate on `commandExists`).
  */
 export async function startRcloneFixture(dir: string, served: string, serveArgs: string[] = []): Promise<RcloneFixture> {
   const sftp = await serveSftp(served, path.join(dir, 'serve.conf'), serveArgs);

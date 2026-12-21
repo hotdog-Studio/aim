@@ -4,9 +4,9 @@ import type { Db } from '@aim/core/db';
 import { ConflictError } from './errors.ts';
 import { planRetry, requestRetry, retriedAs } from './retry.ts';
 
-/** D7, C1-09, R823: a Retry of a job that already has a retry is refused, naming the latest retry of its chain, whatever its outcome. */
+/** A Retry of a job that already has a retry is refused, naming the latest retry of its chain, whatever its outcome. */
 
-/** The instances the stored settings enable, in this order (a retry's owed instances are the enabled ones, R838). */
+/** The instances the stored settings enable, in this order (a retry's owed instances are the enabled ones). */
 const INSTANCES = ['nas', 'backup', 'cloud'];
 
 /** Stores settings in which exactly `enabled` of the instances are enabled. */
@@ -61,7 +61,7 @@ describe('retriedAs', () => {
     expect(retriedAs(db, third)).toBeUndefined();
   });
 
-  it('counts a retry whatever its outcome: queued, running, success, partial, cancelled, or failed with nothing left to retry (R823)', () => {
+  it('counts a retry whatever its outcome: queued, running, success, partial, cancelled, or failed with nothing left to retry', () => {
     for (const status of ['queued', 'running', 'success', 'partial', 'cancelled', 'failed']) {
       const db = memoryDb();
       const first = job(db, 'partial');
@@ -96,7 +96,7 @@ describe('retriedAs', () => {
   });
 });
 
-describe('requestRetry of a job that was retried (D7)', () => {
+describe('requestRetry of a job that was retried', () => {
   it('answers 409 naming the latest retry, and queues nothing', async () => {
     const db = memoryDb();
     const enqueued: unknown[][] = [];
@@ -128,7 +128,7 @@ describe('requestRetry of a job that was retried (D7)', () => {
     await expect(requestRetry(deps(db), second)).resolves.toBe(99);
   });
 
-  it('answers 409 for the older job when the latest retry was cancelled, and for the latest with nothing retryable it says so (R823)', async () => {
+  it('answers 409 for the older job when the latest retry was cancelled, and for the latest with nothing retryable it says so', async () => {
     const db = memoryDb();
     const first = job(db, 'partial');
     const second = job(db, 'cancelled', { retryOf: first, retryable: false });
@@ -137,7 +137,7 @@ describe('requestRetry of a job that was retried (D7)', () => {
   });
 });
 
-describe('the files a cut retry never reached (R838)', () => {
+describe('the files a cut retry never reached', () => {
   /**
    * Job 1 landed three files at nas and failed them at backup; its retry (retry_of 1, ending `status`) landed A at backup and was cut
    * off, leaving B and C `cancelled`. Returns both ids.

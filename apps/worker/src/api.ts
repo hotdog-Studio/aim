@@ -48,7 +48,7 @@ export interface ApiDeps {
   pluginErrors: () => PluginLoadError[];
   validateInstanceConfig: PluginRegistry['validateInstanceConfig'];
   commands: WorkerCommands;
-  /** Where a tool is, for the save-time warnings; default `resolveTool` (the tools folder, then PATH). The Windows worker adds its helper (Task 205). */
+  /** Where a tool is, for the save-time warnings; default `resolveTool` (the tools folder, then PATH). The Windows worker adds its helper. */
   toolLookup?: ToolLookup;
   /** The platform the worker was built for (`WorkerOptions.platform`), which the save-time warnings read the tool needs for; default the tool resolver's own. */
   platform?: Platform;
@@ -63,7 +63,7 @@ export interface ApiDeps {
   pingMs: number;
   /**
    * Starts the worker's shutdown (the one a SIGTERM starts) for `POST /shutdown`; called once the 202 has gone out, and again for each
-   * further request, which the stopper ignores unless it is Quit now (`{ now: true }`, from the body `{ "now": true }`, D154). Its answer (false: one
+   * further request, which the stopper ignores unless it is Quit now (`{ now: true }`, from the body `{ "now": true }`). Its answer (false: one
    * was already under way) does not change the response.
    */
   requestStop: (source: string, options?: StopOptions) => unknown;
@@ -120,7 +120,7 @@ function authorized(header: string | undefined, expected: Buffer): boolean {
  * unchecked while the stored document has it in the same list with that id and type, so it never
  * blocks the save of anything else; a new instance of such a type, or one switched to it, is refused.
  * A source type may check its config against the whole document too (`SourceType.validate`: the
- * drop folder's `dir` against the exporter roots, at `sources.<i>.config.dir`, R491). Then a
+ * drop folder's `dir` against the exporter roots, at `sources.<i>.config.dir`). Then a
  * folder exporter root inside the drop folder, or holding it, is refused at its field
  * (spec: Drop source, Edges).
  */
@@ -128,7 +128,7 @@ async function validateSettings(body: unknown, deps: ApiDeps): Promise<FieldErro
   const parsed = AppSettingsSchema.safeParse(body);
   if (!parsed.success) return fieldErrors(parsed.error.issues);
   const stored = deps.settings.get();
-  // A type's `validate` hook may be asynchronous (R533): every instance is checked at once, the errors kept in list order.
+  // A type's `validate` hook may be asynchronous: every instance is checked at once, the errors kept in list order.
   const checks = INSTANCE_LISTS.flatMap(({ list, kind }) =>
     parsed.data[list].map(async (instance, i): Promise<FieldError[]> => {
       const result = await deps.validateInstanceConfig(kind, instance.type, instance.config, parsed.data);
@@ -251,7 +251,7 @@ function chunkRoute(commands: WorkerCommands): FastifyPluginCallback {
       const range = parseContentRange(request.headers['content-range']);
       if (range === undefined) return reply.code(400).send({ error: RANGE_REQUIRED });
       if (range.end - range.start + 1 > MAX_CHUNK_BYTES) throw new TooLargeError(`A chunk carries at most ${MAX_CHUNK_BYTES} bytes`);
-      // No Content-Type and no body: Fastify runs no parser, so there is no stream to append (SW-B-13).
+      // No Content-Type and no body: Fastify runs no parser, so there is no stream to append.
       if (request.body === undefined) return reply.code(415).send({ error: 'Chunks must be sent as application/octet-stream' });
       return reply.send(await commands.uploadChunk(job, n, range, request.body));
     });
@@ -351,7 +351,7 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   });
 
   app.post('/settings/reload', (_request, reply) => {
-    // A tool installed since the last look is found by the check the reload starts (Task 190).
+    // A tool installed since the last look is found by the check the reload starts.
     forgetTools();
     deps.settings.reload();
     return reply.code(204).send();
@@ -361,7 +361,7 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
     errors: await validateSettings(request.body, deps),
   }));
 
-  // The warnings a save answers: each enabled instance in the document whose tool is not installed. Never an error (Task 190).
+  // The warnings a save answers: each enabled instance in the document whose tool is not installed. Never an error.
   app.post('/settings/tool-warnings', async (request) => {
     const parsed = AppSettingsSchema.safeParse(request.body);
     const platform = deps.platform ?? toolsPlatform();

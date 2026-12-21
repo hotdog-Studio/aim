@@ -299,7 +299,7 @@ describe('endExiftool', () => {
   }, 20_000); // two real exiftool starts under the lane's load (1.7 s measured)
 });
 
-describe('bracketOf (Task 109)', () => {
+describe('bracketOf', () => {
   const tags = (t: Record<string, unknown>): Tags => t as unknown as Tags;
   const bracketRead = async (t: Record<string, unknown>) => {
     const [r] = await readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC', read: async () => tags(t) });
@@ -322,7 +322,7 @@ describe('bracketOf (Task 109)', () => {
     expect(bracketOf(tags({ ExposureCompensation: 'a lot' }))).toBeUndefined();
   });
 
-  it('reads the fractions exiftool prints for third- and half-stop compensations ("+1/3", "-2/3", "+1/2", "+4/3"), R579', () => {
+  it('reads the fractions exiftool prints for third- and half-stop compensations ("+1/3", "-2/3", "+1/2", "+4/3")', () => {
     const cases: Array<[string | number, number]> = [['+1/3', 1 / 3], ['-2/3', -2 / 3], ['+1/2', 0.5], ['+4/3', 4 / 3], ['-1/3', -1 / 3], ['2/3', 2 / 3], [' -1/2 ', -0.5], ['+2', 2], ['+1', 1], [-1, -1], [0, 0], ['0', 0]];
     for (const [value, ev] of cases) {
       expect(bracketOf(tags({ ExposureCompensation: value }))).toEqual({ ev });
@@ -381,7 +381,7 @@ describe('bracketOf (Task 109)', () => {
     expect(bracketOf(tags({ FocusBracketing: 'On', SequenceLength: 8 }))).toEqual({ kind: 'focus', size: 8 });
   });
 
-  it('reads a fractional compensation written into a real JPEG back as a number (R579: exiftool-vendored returns "-2/3" as a string)', async () => {
+  it('reads a fractional compensation written into a real JPEG back as a number (exiftool-vendored returns "-2/3" as a string)', async () => {
     const stops = [-0.6667, 0.3333, 0.5, 0, 1, -1];
     const files = await Promise.all(
       stops.map(async (stop, i) => {

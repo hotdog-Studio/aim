@@ -9,7 +9,7 @@ import { shareCopyArgs } from './transforms/share.ts';
 import { twinSidecarArgs } from './transforms/same-shot.ts';
 
 /**
- * C4-05: exiftool reads `-TagsFromFile SRC` (and `-W DEST`) as a FMT string, so a `%d` in a card path expands. `%%` is NOT an
+ * exiftool reads `-TagsFromFile SRC` (and `-W DEST`) as a FMT string, so a `%d` in a card path expands. `%%` is NOT an
  * escape in exiftool 13.59 (the review's suggested fix), so the paths go through a `%`-free alias. These cases run the real exiftool.
  */
 

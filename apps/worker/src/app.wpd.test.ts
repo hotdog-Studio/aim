@@ -13,7 +13,7 @@ import { spawnHelper } from './win-helper.ts';
 import type { HelperChild } from './win-helper.ts';
 
 /**
- * The USB camera in the worker (Task 205): the `wpd` type is registered on win32 only, and only when the device helper has `wpd.list`; a new
+ * The USB camera in the worker: the `wpd` type is registered on win32 only, and only when the device helper has `wpd.list`; a new
  * Windows install seeds a `wpd` instance, which is then built and polled through the device helper; Linux and macOS register, seed and run
  * nothing of it. Both helpers are the fake helper (a Node script) with request logs of their own.
  */
@@ -149,7 +149,7 @@ describe('the USB camera type in the worker', { timeout: 20_000 }, () => {
   });
 });
 
-describe('the helper in the tools report (Task 205)', { timeout: 20_000 }, () => {
+describe('the helper in the tools report', { timeout: 20_000 }, () => {
   const helperTool = (h: HealthView): HealthView['tools'][number] | undefined => h.tools.find((t) => t.name === 'aim-helper');
 
   it('on win32 with the helper there: found at its path, needed by the card reader and the USB camera', async () => {
@@ -180,7 +180,7 @@ describe('the helper in the tools report (Task 205)', { timeout: 20_000 }, () =>
   });
 });
 
-describe('what to install, through GET /state (Task 230)', { timeout: 20_000 }, () => {
+describe('what to install, through GET /state', { timeout: 20_000 }, () => {
   // The module-level resolver is pinned to an empty PATH, so every tool is missing whatever this machine has installed.
   beforeEach(() => setToolResolver(createToolResolver({ platform: 'linux', env: { PATH: '' }, toolsDir: undefined })));
 
@@ -217,7 +217,7 @@ describe('what to install, through GET /state (Task 230)', { timeout: 20_000 }, 
   });
 });
 
-describe('the helper in the save-time warnings (Task 205)', { timeout: 20_000 }, () => {
+describe('the helper in the save-time warnings', { timeout: 20_000 }, () => {
   // The module-level resolver is pinned to Linux, as it is on the Linux lane: the route must take its platform from the worker, not from it.
   beforeEach(() => setToolResolver(createToolResolver({ platform: 'linux', env: { PATH: '' }, toolsDir: undefined })));
 

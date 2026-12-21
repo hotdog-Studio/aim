@@ -128,7 +128,7 @@ describe('CancelToken: a soft interruption and a hard cancel', () => {
   });
 });
 
-describe('CancelToken.orderlyStop and QueuedJob.stopped (D154)', () => {
+describe('CancelToken.orderlyStop and QueuedJob.stopped', () => {
   it('is true only for the orderly stop that never became hard', () => {
     const fresh = new CancelToken();
     expect(fresh.orderlyStop).toBe(false);
@@ -377,7 +377,7 @@ describe('JobQueue', () => {
     expect(t.events.slice(before).filter((e) => e.type === 'job' && e.job.id === a)).toEqual([]);
   });
 
-  it('leaves the row and the notifications of an abandoned job whose run then rejects (R224)', async () => {
+  it('leaves the row and the notifications of an abandoned job whose run then rejects', async () => {
     const t = setup(1);
     const a = await t.queue.enqueue('v1', 'auto');
     await settle();
@@ -422,7 +422,7 @@ describe('JobQueue', () => {
     await t.queue.drain();
   });
 
-  it('updateView removes a key patched to undefined, so the next frame does not carry it (R248c)', async () => {
+  it('updateView removes a key patched to undefined, so the next frame does not carry it', async () => {
     const t = setup(1);
     const a = await t.queue.enqueue('v1', 'auto');
     await settle();
@@ -485,7 +485,7 @@ describe('JobQueue', () => {
   });
 });
 
-describe('cancelOutcome (R6)', () => {
+describe('cancelOutcome', () => {
   it('is cancelled for a user cancel and failed with the reason otherwise', () => {
     expect(cancelOutcome('Cancelled')).toEqual({ status: 'cancelled', message: 'Cancelled' });
     expect(cancelOutcome(undefined)).toEqual({ status: 'cancelled', message: 'Cancelled' });
@@ -650,7 +650,7 @@ describe('JobQueue cancel reasons and safety net', () => {
   });
 });
 
-describe('JobQueue holds the destinations a job claims until the job has ended (R791)', () => {
+describe('JobQueue holds the destinations a job claims until the job has ended', () => {
   const DEST = path.join(tmpdir(), 'aim-r791', '2026', 'IMG_0001.JPG');
 
   type Ending = 'success' | 'failed' | 'cancelled' | 'a rejected run' | 'a failing onFinished';

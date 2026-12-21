@@ -178,7 +178,7 @@ describe('an already-imported clip', () => {
 });
 
 describe('with the sidecars option off', () => {
-  it('still keeps an importable proxy out of the media, lists nothing on the clip, and leaves the essential audio channels media (R517)', async () => {
+  it('still keeps an importable proxy out of the media, lists nothing on the clip, and leaves the essential audio channels media', async () => {
     const layout = layoutOf('Panasonic P2');
     const out = await scanStub([layout.media, ...layout.sidecars], { ...defaults, sidecars: false });
     expect({
@@ -340,7 +340,7 @@ describe('a Blackmagic card at its top level', () => {
   });
 });
 
-describe('support files (R482)', () => {
+describe('support files', () => {
   const marking = { ...defaults, supportInstances: ['mirror'] };
   const supportOf = (files: ScannedFile[]): string[] => files.filter((x) => x.support !== undefined).map((x) => x.relpath);
 
@@ -386,7 +386,7 @@ describe('support files (R482)', () => {
     expect(supportOf(out)).toEqual(['DCIM/100A/notes.txt']);
   });
 
-  describe('top-level files of a volume with a camera root (R522)', () => {
+  describe('top-level files of a volume with a camera root', () => {
     it('lists a regular file beside a DCIM root as support, and no hidden one, no importable one and no sidecar-less folder', async () => {
       const out = await scanStub(['DCIM/100A/A.JPG', 'NOTES.TXT', '.Trashes', '._NOTES.TXT', 'REC001.MP4', 'Backup/b.txt'], marking);
       expect(out.map((x) => x.relpath)).toEqual(['DCIM/100A/A.JPG', 'NOTES.TXT']);

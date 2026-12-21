@@ -3,7 +3,7 @@ import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 
 /*
- * A PTP/IP responder (a "camera") for the tests of the PTP/IP client (Task 202): a real TCP server on 127.0.0.1 and an ephemeral port,
+ * A PTP/IP responder (a "camera") for the tests of the PTP/IP client: a real TCP server on 127.0.0.1 and an ephemeral port,
  * speaking the init handshake on two connections and answering PTP operations. It is written from the PTP/IP packet layouts and the PTP
  * datasets as the public descriptions give them (the gPhoto project's PTP/IP notes, the packet-type table of Wireshark's `ptpip`
  * dissector, the PTP dataset listings of the public MTP/PTP headers) and shares NO code with the client: its own encoders, its own

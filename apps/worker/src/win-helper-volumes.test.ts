@@ -1,4 +1,4 @@
-// The fake helper's volume commands (Task 194): Task 193's tests script `volume.info` and `volume.eject` replies through it, on
+// The fake helper's volume commands: the tests script `volume.info` and `volume.eject` replies through it, on
 // every platform. The real commands are in win-helper-volumes.windows.test.ts.
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';

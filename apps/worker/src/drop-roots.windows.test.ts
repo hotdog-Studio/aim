@@ -4,7 +4,7 @@ type Exporter = Parameters<typeof dropRootProblems>[0]['exporters'][number];
 
 const folder = (name: string, config: Record<string, unknown>): Exporter => ({ id: name.toLowerCase(), type: 'folder', name, enabled: true, order: 0, config });
 
-// Task 184: the overlap with the drop folder is judged on Windows roots whatever they are spelled, on every machine.
+// The overlap with the drop folder is judged on Windows roots whatever they are spelled, on every machine.
 describe('dropRootProblems by platform', () => {
   const drop = 'D:\\Drop';
 

@@ -18,9 +18,9 @@ import { JOB_BUSY_MESSAGE, JobQueue } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
 
 /**
- * Task 158 (Sprint 17, wave 2): a card plugged back in while its last job runs waits for it (C2-04), an
- * auto drop job waits for its folder to settle (C2-05, D6), an unmount during the gate's open releases
- * the session (C2-07), and the devices' stop is bounded (C2-08).
+ * Sprint 17, wave 2: a card plugged back in while its last job runs waits for it, an
+ * auto drop job waits for its folder to settle, an unmount during the gate's open releases
+ * the session, and the devices' stop is bounded.
  */
 
 const FOLDER = { id: 'f1', type: 'folder', name: 'Folder', enabled: true, order: 0, config: {} };
@@ -131,7 +131,7 @@ function fakeTimer() {
   };
 }
 
-describe('a card plugged back in while its last job runs waits for that job (C2-04)', () => {
+describe('a card plugged back in while its last job runs waits for that job', () => {
   const ID = 'cam';
   const source = (closed: string[] = []): Source => ({
     kind: 'fake',
@@ -192,7 +192,7 @@ describe('a card plugged back in while its last job runs waits for that job (C2-
     expect(dm.get(ID)?.state).toBe('error');
   });
 
-  it('is started by the next poll tick when the end event never comes (R807)', async () => {
+  it('is started by the next poll tick when the end event never comes', async () => {
     enqueueBusy = 1;
     const dm = make([source()]);
     await dm.tick();
@@ -225,7 +225,7 @@ describe('a card plugged back in while its last job runs waits for that job (C2-
   });
 });
 
-describe('an unmount while the gate opens the card releases the session (C2-07)', () => {
+describe('an unmount while the gate opens the card releases the session', () => {
   const ID = 'slow';
   /** A source whose open, and then its camera-folders check, wait until the test settles them. */
   function slow(closed: string[]) {
@@ -286,7 +286,7 @@ describe('an unmount while the gate opens the card releases the session (C2-07)'
     expect(enqueued).toEqual([]);
   });
 
-  it('releases the session when something else takes the card from the gate during the camera-folders check (C2-07)', async () => {
+  it('releases the session when something else takes the card from the gate during the camera-folders check', async () => {
     const closed: string[] = [];
     const { src, gates } = slow(closed);
     const dm = make([src]);
@@ -356,7 +356,7 @@ describe('an unmount while the gate opens the card releases the session (C2-07)'
   });
 });
 
-describe("the devices' stop is bounded (C2-08)", () => {
+describe("the devices' stop is bounded", () => {
   const hung = (): Source => ({
     kind: 'fake',
     poll: async (): Promise<DeviceInfo[]> => [{ id: 'A', sourceKind: 'fake', sourceInstance: 'fake' }],
@@ -399,7 +399,7 @@ describe("the devices' stop is bounded (C2-08)", () => {
   });
 });
 
-describe('an auto drop job waits, queued, for its folder to settle at start (C2-05, D6, R806)', () => {
+describe('an auto drop job waits, queued, for its folder to settle at start', () => {
   const ID = 'drop-phone';
   const A = '1:10:1000';
   const B = '2:30:2000';
@@ -578,7 +578,7 @@ describe('an auto drop job waits, queued, for its folder to settle at start (C2-
     ]);
   });
 
-  it('keeps a job held when its hold hook throws (fails closed, R829), logging one warning and trying again at the next wake', async () => {
+  it('keeps a job held when its hold hook throws (fails closed), logging one warning and trying again at the next wake', async () => {
     const started: number[] = [];
     let broken = true;
     const queue = new JobQueue({
@@ -611,7 +611,7 @@ describe('an auto drop job waits, queued, for its folder to settle at start (C2-
     expect(started).toEqual([1]);
   });
 
-  it('keeps the hold, and the held job queued, when the device event cannot be emitted (R829)', async () => {
+  it('keeps the hold, and the held job queued, when the device event cannot be emitted', async () => {
     const src = drop(folder(A));
     const { queue, dm, started, ids } = wired([src]);
     await queue.enqueue('blocker', 'manual');

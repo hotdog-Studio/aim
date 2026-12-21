@@ -16,7 +16,7 @@ import { isWorkDirCaseInsensitive } from './transforms/paths.ts';
 
 /**
  * What the worker's start-up recovery does about the work dir, through a real worker: it must sweep the exiftool alias folders a killed
- * worker left behind (C4-05) and probe once whether the work dir ignores case (R786). A start-up that stopped calling either fails here.
+ * worker left behind and probe once whether the work dir ignores case. A start-up that stopped calling either fails here.
  */
 
 let worker: TestWorker | undefined;
@@ -26,7 +26,7 @@ afterEach(async () => {
   worker = undefined;
 });
 
-describe('start-up recovery of the notifications (R421)', () => {
+describe('start-up recovery of the notifications', () => {
   it('marks unfinished deliveries failed and prunes the notifications past their limits, and says how many of each', async () => {
     const lines: string[] = [];
     worker = await startWorker({
@@ -92,7 +92,7 @@ describe('start-up recovery of the work dir', () => {
   }, 20_000);
 });
 
-describe('start-up sweep of partial copies after a forced shutdown (C1-06, C3-04)', () => {
+describe('start-up sweep of partial copies after a forced shutdown', () => {
   const MEDIA = { server: 'jellyfin', url: 'http://jellyfin.lan:8096', api_key: 'k', library: 'Home' };
 
   /** A worker on `configDir` with no sources, started and stopped cleanly; `lines` collects its log. */
@@ -131,7 +131,7 @@ describe('start-up sweep of partial copies after a forced shutdown (C1-06, C3-04
       };
       const remaining = async (): Promise<number> => (await Promise.all(roots.map((root) => readdir(path.join(root, 'sub'))))).flat().length;
 
-      // No running job at the last stop and no marker: R131's rule, nothing is walked.
+      // No running job at the last stop and no marker: nothing is walked.
       await leave();
       const quiet: string[] = [];
       await startStop(configDir, quiet);

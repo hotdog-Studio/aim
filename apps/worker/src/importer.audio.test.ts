@@ -15,7 +15,7 @@ import { immichExporter } from './exporters/immich.ts';
 import { rcloneExporter } from './exporters/rclone.ts';
 
 /**
- * Audio recorders as a third media kind (Task 94, R474): an exporter type that does not take a kind is never handed
+ * Audio recorders as a third media kind: an exporter type that does not take a kind is never handed
  * a file of it and owes no result for it, and a file no instance takes is skipped, never a failure.
  */
 

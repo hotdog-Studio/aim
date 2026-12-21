@@ -18,7 +18,7 @@ import { planRetry, requestRetry } from './retry.ts';
 import { walkDir } from './sources/walk.ts';
 
 /**
- * Identical dual-slot content is skipped (Decision 5, R545): a file whose xxh128 matches a file already imported from the
+ * Identical dual-slot content is skipped: a file whose xxh128 matches a file already imported from the
  * same camera body, in this job or an earlier one, is `skipped` / `duplicate` at every destination, never a `_1` copy.
  */
 
@@ -152,7 +152,7 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
           { relpath: IMG('200A', 1), copyOf: `dual/${IMG('100A', 1)}` },
           { relpath: IMG('100A', 2), tags: { ...BODY_A, ...desc('dual'), DateTimeOriginal: '2026:10:23 10:00:02' } },
         ]);
-        // Same size, different content, rendering to one path: both land, the second as _1 (Review Focus 2).
+        // Same size, different content, rendering to one path: both land, the second as _1.
         await writeCard(fakeDir, 'sizes', [
           { relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('sz-a') } },
           { relpath: IMG('200A', 1), tags: { ...BODY_A, ...desc('sz-b') } },
@@ -162,7 +162,7 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
         await writeCard(fakeDir, 'slot-b', [{ relpath: IMG('100B', 1), copyOf: `slot-a/${IMG('100A', 1)}` }]);
         // Same body and size as slot-a's, other content.
         await writeCard(fakeDir, 'slot-c', [{ relpath: IMG('100C', 1), tags: { ...BODY_A, ...desc('sl-c') } }]);
-        // Two cards holding one shot each, for the twins that never landed (C1-03).
+        // Two cards holding one shot each, for the twins that never landed.
         await writeCard(fakeDir, 'merged-a', [
           { relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('mrg1') } },
           { relpath: IMG('100A', 2), tags: { ...BODY_A, ...desc('mrg2'), DateTimeOriginal: '2026:10:23 10:00:01' } },
@@ -207,7 +207,7 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
     await worker?.stop();
   });
 
-  describe('a twin that never reached a destination is no twin (C1-03)', () => {
+  describe('a twin that never reached a destination is no twin', () => {
     it('treats the second slot’s copy of a shot whose first copy was a merge member as a file of its own: the index holds the member, but its bytes are in no destination', async () => {
       configure(worker, [folder('nas', root('merged-nas'))], [{ id: 'join', type: 'joiner', name: 'join', enabled: true, order: 0, keep_original: false, config: {} }]);
       const first = await importCard(worker, 'fake-merged-a');
@@ -346,7 +346,7 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
       expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-blank-a')).all()[0]).toMatchObject({ body: null });
     });
 
-    it('are not matched across jobs by a make and model alone (R552)', async () => {
+    it('are not matched across jobs by a make and model alone', async () => {
       configure(worker, [folder('nas', root('model-nas-a'))]);
       const first = await importCard(worker, 'fake-model-a');
       configure(worker, [folder('nas', root('model-nas-b'))]);
@@ -592,7 +592,7 @@ describe('a camera listing both slots under one path', () => {
   });
 });
 
-describe('a camera whose two slots hold one name and size with different content (171, R613)', () => {
+describe('a camera whose two slots hold one name and size with different content (171)', () => {
   let worker: TestWorker;
   let cards: string;
   let cam: TwoSlotSource;

@@ -11,9 +11,9 @@ import { NO_FILES_MESSAGE } from './importer/empty.ts';
 import { DirSession } from './sources/dir-session.ts';
 
 /**
- * R673 (Task 170): an empty or camera-folder-less PTP store is admitted and starts an import instead of "No camera folders".
+ * An empty or camera-folder-less PTP store is admitted and starts an import instead of "No camera folders".
  * The PTP session answers the gate's "camera folders?" with yes for every camera (ptp.test.ts), so the card waits for its
- * import like any other; the import then lists nothing and ends `success` with no file. Since Task w10empty such a check leaves no
+ * import like any other; the import then lists nothing and ends `success` with no file. Such a check leaves no
  * job: a camera with no pictures no longer shows in the job list at each plug, and its row says it was checked.
  */
 
@@ -23,7 +23,7 @@ const STORES: Record<string, { dirs: string[]; roots: boolean }> = {
   'ptp-dcim-empty': { dirs: ['DCIM/100CANON'], roots: true },
 };
 
-describe('an empty PTP store through the worker (R673)', () => {
+describe('an empty PTP store through the worker', () => {
   let scratch: string;
   let worker: TestWorker;
 
@@ -55,13 +55,13 @@ describe('an empty PTP store through the worker (R673)', () => {
     await rm(scratch, { recursive: true, force: true });
   }, 20_000);
 
-  it.each(Object.keys(STORES))('R673: admits %s as waiting, not "No camera folders"', { timeout: 20_000 }, async (id) => {
+  it.each(Object.keys(STORES))('admits %s as waiting, not "No camera folders"', { timeout: 20_000 }, async (id) => {
     const device = (await worker.state()).devices.find((d) => d.id === id);
     expect(device).toMatchObject({ state: 'waiting' });
     expect(device?.message).not.toMatch(/No camera folders/);
   });
 
-  it.each(Object.keys(STORES))('R673: starts an import for %s that finds no file, succeeds and leaves no job', { timeout: 20_000 }, async (id) => {
+  it.each(Object.keys(STORES))('starts an import for %s that finds no file, succeeds and leaves no job', { timeout: 20_000 }, async (id) => {
     const jobId = await worker.queue.enqueue(id, 'manual', {});
     await worker.queue.drain();
     expect(worker.db.select().from(jobs).where(eq(jobs.id, jobId)).get()).toBeUndefined();

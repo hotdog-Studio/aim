@@ -12,7 +12,7 @@ import type { Runner } from './sys.ts';
 import { PtpSource } from './sources/ptp.ts';
 
 /**
- * The camera-folders rule over PTP/MTP, composed end to end (Task 147, deferred 113): a real worker with a real
+ * The camera-folders rule over PTP/MTP, composed end to end: a real worker with a real
  * `PtpSource` whose gphoto2 is a stub that prints listings in gphoto2's words. The camera's listing → `cameraRootsPresent`
  * → the importer's `ruleForStore` → the scan, each half having its own tests (`ptp.test.ts`, `importer.ptp-roots.test.ts`).
  */
@@ -69,7 +69,7 @@ function gphoto2Stub(cameras: StubCamera[]): Runner {
     if (camera === undefined) throw new SysError(cmd, args, 1, '*** Error: No camera found. ***');
     if (args.includes('--summary')) return done(`Camera summary:\nModel: ${camera.model}\n  Serial Number: ${camera.serial}\n`);
     if (args.includes('--list-files')) return done(listing(camera));
-    // A download: each picture gets its own capture time, so no two are one body's identical bytes (R545).
+    // A download: each picture gets its own capture time, so no two are one body's identical bytes.
     const folder = flag(args, '--folder').slice(STORE.length + 1);
     const pattern = flag(args, '--filename');
     const indices = args.flatMap((a, i) => (args[i - 1] === '--get-file' ? [Number(a)] : []));

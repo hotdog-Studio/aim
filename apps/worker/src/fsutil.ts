@@ -15,7 +15,7 @@ const DRIVE_PATH = /^([A-Za-z]):\\/;
 const SYSTEM_DRIVE = /^([A-Za-z]):/;
 
 /**
- * Design 5.3 on Windows: the drive root (`E:\`) or share root (`\\host\share\`) of a path that is "mounted" in the sense of
+ * On Windows: the drive root (`E:\`) or share root (`\\host\share\`) of a path that is "mounted" in the sense of
  * `require_mountpoint`: on a UNC share, or on a drive other than the system drive (`SystemDrive`, `C:` when unset; compared without
  * case). Undefined for the system drive and for a relative, drive-relative (`E:photos`) or drive-less (`\photos`) path. Pure string
  * work: the disk is not asked.
@@ -56,14 +56,14 @@ const unrefTimer: StatTimer = (fn, ms) => {
 };
 
 /**
- * `stat(root)` raced against `timeoutMs`: the one bounded stat (R1055). A refusal is an answer of its own, not a rejection. A stat of a mapped network drive that is down
+ * `stat(root)` raced against `timeoutMs`: the one bounded stat. A refusal is an answer of its own, not a rejection. A stat of a mapped network drive that is down
  * can hold a libuv thread for a minute or more; the bound frees the CALLER, not the thread, so a caller that asks again must not start a
  * second stat of the same root while the first is still open (the card readers' lister keeps one per letter).
  */
 export async function boundedStat<T>(root: string, stat: (root: string) => Promise<T>, timeoutMs: number, timer: StatTimer = unrefTimer): Promise<BoundedStat<T>> {
   let cancel: (() => void) | undefined;
   const silent = new Promise<BoundedStat<T>>((resolve) => {
-    // A timer that fires gives the stat one more turn (D94): Node runs due timers before it hands out the file-system calls that finished
+    // A timer that fires gives the stat one more turn: Node runs due timers before it hands out the file-system calls that finished
     // meanwhile, so after a long-held event loop a stat whose answer is already there would lose to its own timer. `setImmediate` runs after
     // that delivery; an answer that has arrived wins the race (it is first in it), a stat that is still open is a timeout one turn later.
     cancel = timer(() => {
@@ -118,7 +118,7 @@ export async function isMountpoint(p: string, platform: Platform = currentPlatfo
 }
 
 /**
- * True when `p` sits on a mounted filesystem other than the root one (R114): the nearest
+ * True when `p` sits on a mounted filesystem other than the root one: the nearest
  * mountpoint at or above `p` is not the filesystem root (`/`, `C:\`). So `/import/photos` on a
  * mounted `/import` is true, and a folder on the container's own disk is false. A path that cannot
  * be read is false. `probe` is `mountedNow`; tests pass their own. On Windows the probe already judges the whole path by its
@@ -155,13 +155,13 @@ export async function emptyDir(dir: string): Promise<void> {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw e;
   }
-  // maxRetries/retryDelay: a file an antivirus scanner or the indexer still holds is retried, not a failed start (design 5.3).
+  // maxRetries/retryDelay: a file an antivirus scanner or the indexer still holds is retried, not a failed start.
   await Promise.all(
     entries.map((name) => fs.promises.rm(path.join(dir, name), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })),
   );
 }
 
-/** The waits before each retry of a refused rename: six retries, about one second in all (design 5.3). */
+/** The waits before each retry of a refused rename: six retries, about one second in all. */
 export const RENAME_RETRY_WAITS_MS = [20, 40, 80, 160, 320, 400];
 
 /** What a rename answers while an antivirus scanner, the indexer or a sync tool still holds a file for a moment. */
@@ -205,7 +205,7 @@ export async function copyDirPreservingMtimes(src: string, dst: string): Promise
 }
 
 /**
- * Bytes of the config volume AIM keeps free beyond a job's own needs (D5, C4-04, C3-03): the volume holds `aim.db` and its WAL, so a
+ * Bytes of the config volume AIM keeps free beyond a job's own needs: the volume holds `aim.db` and its WAL, so a
  * job's work dir never plans to fill it. The transform estimate and the Immich (CLI) staging both leave this much.
  */
 export const WORK_RESERVE_BYTES = 1024 ** 3;

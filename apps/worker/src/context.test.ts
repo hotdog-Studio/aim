@@ -139,10 +139,10 @@ describe('makeExportContext', () => {
       appVersion: '1.13.0',
     });
     expect(ctx.cancelled()).toBe(false);
-    // The job's cancel signal is the context's (R531): a plugin can hand it to a child process.
+    // The job's cancel signal is the context's: a plugin can hand it to a child process.
     expect(ctx.signal).toBe(token.signal);
     expect(ctx.signal?.aborted).toBe(false);
-    // An orderly stop is soft: the job's signal aborts and cancelled() holds, but the hard signal (what is in flight) does not, until a cancel makes it hard (D154).
+    // An orderly stop is soft: the job's signal aborts and cancelled() holds, but the hard signal (what is in flight) does not, until a cancel makes it hard.
     expect(ctx.hardSignal).toBe(token.hardSignal);
     token.interrupt('interrupted');
     expect(ctx.cancelled()).toBe(true);

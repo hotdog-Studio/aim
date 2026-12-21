@@ -76,7 +76,7 @@ describe('hashingCopy', () => {
     expect((await readdir(dir)).sort((a, b) => a.localeCompare(b))).toEqual(['dst.bin', 'src.bin']);
   });
 
-  it('writes each copy to its own hidden .part beside dst (R38)', async () => {
+  it('writes each copy to its own hidden .part beside dst', async () => {
     const src = path.join(dir, 'src.bin');
     await writeFile(src, 'abc');
     const parts: string[] = [];

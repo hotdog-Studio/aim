@@ -15,7 +15,7 @@ export interface SinkRequest {
 
 export interface SinkState {
   requests: SinkRequest[];
-  /** Replaces `Date.now()` as the clock (a test injects a fixed one, R501). */
+  /** Replaces `Date.now()` as the clock (a test injects a fixed one). */
   now: () => number;
 }
 
@@ -49,7 +49,7 @@ function page(state: SinkState): Response {
 }
 
 /**
- * A webhook sink (Task 179, SH-09): records every POST or PUT at any path and answers 200 `{ ok: true }`, after `?delay=<ms>` when the
+ * A webhook sink: records every POST or PUT at any path and answers 200 `{ ok: true }`, after `?delay=<ms>` when the
  * request carries one (so a "sending..." row can be held), `GET /` lists what it holds as a page, `GET /requests` as JSON and
  * `DELETE /` clears it.
  */
@@ -72,7 +72,7 @@ export function sinkHandlers(state: SinkState): RequestHandler[] {
 }
 
 /**
- * Gotify's `POST /message` (Task 179, SH-09): the app token travels in `X-Gotify-Key` and is checked against `appToken`; a
+ * Gotify's `POST /message`: the app token travels in `X-Gotify-Key` and is checked against `appToken`; a
  * message is recorded and answered as Gotify answers it. `GET /message` lists what it holds, for a person.
  */
 export function gotifyHandlers(state: SinkState, appToken: string): RequestHandler[] {

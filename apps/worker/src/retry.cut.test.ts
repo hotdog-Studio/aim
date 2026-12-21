@@ -12,7 +12,7 @@ import { folderExporter } from './exporters/folder.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
 import { requestRetry } from './retry.ts';
 
-/** R838: a retry cut short by a Cancel leaves the files it never reached retryable, from that retry, for the instances it meant. */
+/** A retry cut short by a Cancel leaves the files it never reached retryable, from that retry, for the instances it meant. */
 
 const DCIM = 'DCIM/100MSDCF';
 const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'];

@@ -10,7 +10,7 @@ import type { TestWorker } from '../test/harness.ts';
 import { DirSession } from './sources/dir-session.ts';
 
 /**
- * A card's history across a clock or time-zone change (design 6.5, Task 196): a file whose time moved by whole quarter-hours and
+ * A card's history across a clock or time-zone change: a file whose time moved by whole quarter-hours and
  * whose bytes are an imported file's is already imported, and the next plug reads nothing. Made-up times only: the files get their
  * times from `utimes`, never from a clock.
  */

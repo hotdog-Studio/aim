@@ -151,7 +151,7 @@ describe('retry failed files', () => {
     const nas = { root: path.join(worker.configDir, card), ...layout };
     worker.writeSettings({
       version: 1,
-      // Jobs are started by hand; with auto_import on, the reload would start the waiting cards (R33).
+      // Jobs are started by hand; with auto_import on, the reload would start the waiting cards.
       general: { auto_import: false },
       exporters: [
         { id: 'nas', type: 'spy-folder', name: 'NAS', order: 0, enabled: true, config: nas },
@@ -290,7 +290,7 @@ describe('retry failed files', () => {
     });
   });
 
-  describe("a Retry's exporters see what the chain's earlier jobs landed (final review I-1)", () => {
+  describe("a Retry's exporters see what the chain's earlier jobs landed", () => {
     const [first, second] = FAILING as [string, string];
     const sees = (jobId: number) => probed.filter((p) => p.jobId === jobId).map((p) => [p.relpath, p.earlier.map((e) => e.exporter_id)]);
 
@@ -377,7 +377,7 @@ describe('retry failed files', () => {
     });
   });
 
-  it('keeps a file another instance landed retryable after a card read error in the retry (R22)', async () => {
+  it('keeps a file another instance landed retryable after a card read error in the retry', async () => {
     const [misread] = FAILING;
     const original = await failedImport('misread', { backup: [misread] });
     expect(original).toMatchObject({ status: 'partial', files_done: 4, files_partial: 1 });
@@ -452,7 +452,7 @@ describe('retry failed files', () => {
       expect(filesOf(worker, job.id).map((r) => r.checksum).slice(1)).toEqual(carried);
     });
 
-    it('are recorded as held by an instance that holds the first file only by its record, as by one that landed it in the chain (R232)', async () => {
+    it('are recorded as held by an instance that holds the first file only by its record, as by one that landed it in the chain', async () => {
       configure('holder');
       const original = await seedMergedGroup('holder');
       const first = filesOf(worker, original).find((r) => r.relpath === head)!;
@@ -517,7 +517,7 @@ describe('retry failed files', () => {
     expect(backupCalls).toEqual([{ jobId: job.id, files: [kept] }]);
     expect(dedupeOf(worker, 'fake-missing').map((r) => r.relpath)).not.toContain(gone);
 
-    // Each missing file is failed for the instances it was retried against (R29) ...
+    // Each missing file is failed for the instances it was retried against ...
     const missingResults = resultsOf(worker, job.id).filter((r) => r.status === 'failed');
     expect(missingResults).toEqual(
       [gone, changed].map((relpath) => ({
@@ -593,7 +593,7 @@ interface SlotFile extends SourceFile {
 }
 
 /**
- * A camera whose two card slots hold one relpath (R163): the listing gives both with the same
+ * A camera whose two card slots hold one relpath: the listing gives both with the same
  * relpath, a size rounded to whole KiB and no mtime, as a PTP camera does, and each downloads
  * from its own slot.
  */
@@ -629,7 +629,7 @@ class TwoSlotCamera implements Source {
   }
 }
 
-describe('retry on a camera whose two slots hold one relpath (R163)', () => {
+describe('retry on a camera whose two slots hold one relpath', () => {
   let worker: TestWorker;
   let cards: string;
   /** While set, the reader fails every file. */
@@ -698,7 +698,7 @@ describe('retry on a camera whose two slots hold one relpath (R163)', () => {
   });
 });
 
-describe("a retry chain's landed results (R636)", () => {
+describe("a retry chain's landed results", () => {
   const FILE = { relpath: 'D/IMG_0001.JPG', size: 5, mtime: 7 };
 
   /**
@@ -924,7 +924,7 @@ describe('the members a retry plans for a merged first row (O10)', () => {
     ]);
   });
 
-  it('still marks a first file whose members all landed in the first retry: it is no group to form again (M-1)', () => {
+  it('still marks a first file whose members all landed in the first retry: it is no group to form again', () => {
     const { files } = planFor(['D/IMG_0001.JPG'], pair, {
       later: ['D/IMG_0001.JPG', ['D/IMG_0002.JPG', 2, 3], ['D/IMG_0003.JPG', 2, 3]],
       laterLanded: ['D/IMG_0002.JPG', 'D/IMG_0003.JPG'],
@@ -932,7 +932,7 @@ describe('the members a retry plans for a merged first row (O10)', () => {
     expect(shape(files)).toEqual([['D/IMG_0001.JPG', 0, undefined]]);
   });
 
-  it('still marks the members that failed in the first retry when the first file landed there (M-1)', () => {
+  it('still marks the members that failed in the first retry when the first file landed there', () => {
     const { files } = planFor(['D/IMG_0001.JPG'], pair, {
       later: ['D/IMG_0001.JPG', ['D/IMG_0002.JPG', 2, 3], ['D/IMG_0003.JPG', 2, 3]],
       laterLanded: ['D/IMG_0001.JPG'],

@@ -10,13 +10,13 @@ import { USER_CANCEL } from './jobs.ts';
 import { INTERRUPTED } from './lifecycle.ts';
 
 /**
- * The body of `POST /test/seed` (Task 178, SH-07, D35): history a test could otherwise reach only through hundreds of real jobs.
- * Every time is counted back from `at`, which the caller names, so the rows are the same on every run (R501).
+ * The body of `POST /test/seed`: history a test could otherwise reach only through hundreds of real jobs.
+ * Every time is counted back from `at`, which the caller names, so the rows are the same on every run.
  */
 
 /** The most jobs one seed writes. */
 const MAX_JOBS = 2000;
-/** The most notifications one seed writes: the notifications page keeps the newest this many (R321), so a seed of more would lose its oldest at the next real event. */
+/** The most notifications one seed writes: the notifications page keeps the newest this many, so a seed of more would lose its oldest at the next real event. */
 const MAX_NOTIFICATIONS = NOTIFICATION_KEEP_MAX;
 /** The most files a seeded job lists. */
 const MAX_FILES = 50;
@@ -110,7 +110,7 @@ export interface SeedResult {
  * The body as zod parses it; anything it refuses is the usual 400 with its field paths. Also refused (path `at`): a seed whose oldest
  * row is more than `KEEP_DAYS` before `nowMs`. The worker prunes notifications older than that after every real event and job-log lines
  * at start-up and daily, so such a row would be written and silently lost; a caller counts `at` back from today instead. `nowMs` is the
- * clock of the check alone (a test injects one, R501): no time is written from it.
+ * clock of the check alone (a test injects one): no time is written from it.
  */
 export function parseSeedBody(body: unknown, nowMs: number = Date.now()): SeedBody {
   const parsed = SeedBodySchema.safeParse(body);

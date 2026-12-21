@@ -41,7 +41,7 @@ async function copyOne(file, root, ctx) {
 }
 
 /**
- * A drop-in exporter for the e2e suite (R185), mounted into the e2e stack's /config/plugins: it
+ * A drop-in exporter for the e2e suite, mounted into the e2e stack's /config/plugins: it
  * copies each file to `<root>/<relpath>` after waiting `delay_ms`, so a job that runs it stays
  * `Importing` long enough to watch its live progress or to cancel it mid-job. A cancel ends the
  * wait at once and nothing more is copied, so `<root>` then holds exactly the files reported

@@ -1,4 +1,4 @@
-// An in-process stand-in for the device helper's portable-device commands (Task 205): the part of `WinHelper` the WPD transport uses
+// An in-process stand-in for the device helper's portable-device commands: the part of `WinHelper` the WPD transport uses
 // (`has`, `request`), answering from what a test sets and holding a `wpd.copy` open until the test settles it, so a test decides
 // when each event and each reply arrives. Nothing here starts a process or touches a device; every test using it runs on every platform.
 import { HelperError } from '../../src/win-helper.ts';

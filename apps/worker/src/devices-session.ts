@@ -3,7 +3,7 @@ import type { LogLevel } from './bus.ts';
 import type { Device } from './devices.ts';
 import { messageOf } from './errors.ts';
 
-/** Why a job fails when its card is pulled (R6), and why an open that ended after the pull fails. */
+/** Why a job fails when its card is pulled, and why an open that ended after the pull fails. */
 export const DEVICE_REMOVED = 'Device removed';
 
 /**

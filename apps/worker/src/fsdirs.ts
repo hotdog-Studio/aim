@@ -17,7 +17,7 @@ export interface DirListing {
   free_bytes: number;
   is_mountpoint: boolean;
   roots: string[];
-  /** The worker's operating system: the picker notes "not a mountpoint" only for a Linux worker (design 5.3). */
+  /** The worker's operating system: the picker notes "not a mountpoint" only for a Linux worker. */
   platform: Platform;
 }
 
@@ -60,14 +60,14 @@ const realPathOf = (p: string, platform: Platform): string | undefined => resolv
 /**
  * Whether the absolute path `abs` is one of `roots` or lies below one, judged on real paths: a
  * symlink inside a root that leads out of it does not pass, and `..` cannot climb out. `abs` need
- * not exist yet. A built-in transform's path option is checked with this (R533), as the
+ * not exist yet. A built-in transform's path option is checked with this, as the
  * directory picker is. On Windows (`platform`) the comparison ignores case and treats `/` as `\` (`isWithinRoot`): a root typed
  * `d:/Photos/` is the root `D:\Photos`.
  */
 export function underAllowedRoots(abs: string, roots: string[], platform: Platform = currentPlatform(), anyRoot = false): boolean {
   const real = realPathOf(abs, platform);
   if (real === undefined) return false;
-  // Any folder allowed (D113): every absolute path that resolves passes. The caller says so, from `anyRootAllowed`.
+  // Any folder allowed: every absolute path that resolves passes. The caller says so, from `anyRootAllowed`.
   if (anyRoot) return pathFor(platform).isAbsolute(abs);
   return roots.some((root) => {
     const base = realPathOf(root, platform);
@@ -159,7 +159,7 @@ export async function pickerRoots(env: NodeJS.ProcessEnv, platform: Platform = c
 
 /**
  * Whether the absolute path `abs` is the config folder (`AIM_CONFIG_DIR`, the platform's config folder when unset) or lies below it, on real paths like
- * `underAllowedRoots`. A path that cannot be resolved is not reported as inside: the roots policy is not this check's to enforce (D12).
+ * `underAllowedRoots`. A path that cannot be resolved is not reported as inside: the roots policy is not this check's to enforce.
  */
 export function underConfigDir(abs: string, env: NodeJS.ProcessEnv, platform: Platform = currentPlatform()): boolean {
   const real = realPathOf(abs, platform);

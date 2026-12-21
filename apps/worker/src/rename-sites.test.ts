@@ -8,13 +8,13 @@ import { appendGeneration } from './exporters/ascmhl.ts';
 import { manifestExporter } from './exporters/manifest.ts';
 import { hashingCopy } from './hash.ts';
 
-// `renameRetry` with its waits skipped (R501): the schedule itself is driven through the injected `wait` in fsutil.rename.test.ts.
+// `renameRetry` with its waits skipped: the schedule itself is driven through the injected `wait` in fsutil.rename.test.ts.
 vi.mock('./fsutil.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./fsutil.ts')>();
   return { ...actual, renameRetry: (src: string, dst: string, deps?: Parameters<typeof actual.renameRetry>[2]) => actual.renameRetry(src, dst, { wait: async () => undefined, ...deps }) };
 });
 
-// Task 185: every site that renames a finished file into place goes through `renameRetry`. The spy makes the
+// Every site that renames a finished file into place goes through `renameRetry`. The spy makes the
 // first rename Windows-style refused (EPERM) and lets the next through; the retry's wait is instant (the mock above).
 
 const refused = (code = 'EPERM'): NodeJS.ErrnoException => Object.assign(new Error(`${code}: operation not permitted, rename`), { code });
@@ -108,7 +108,7 @@ describe('the exporters rename through renameRetry', () => {
 
 describe('no product code renames a finished file around renameRetry', () => {
   /** Product files that may call a rename themselves: the helper's own home. */
-  // config-dir.ts moves a stale instance lock aside in one step (Task 182): not a finished file put into place, and a retried
+  // config-dir.ts moves a stale instance lock aside in one step: not a finished file put into place, and a retried
   // rename there would only widen the takeover's window.
   // The desktop shell has no runtime dependency and cannot import fsutil.ts, so rename-retry.ts is its own renameRetry: the same codes and
   // waits, pinned equal to this file's by apps/desktop/src/rename-retry.test.ts. The shell's settings save goes through it.

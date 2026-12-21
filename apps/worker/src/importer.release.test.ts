@@ -18,13 +18,13 @@ import { CancelToken } from './jobs.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
 
 /**
- * When the importer tells the device manager a card is released (R6): only once the job reads nothing more from it, the finish
- * phase's checksum and thumbnail reads included (C1-07), a file's sidecars read from the card by a later instance included
- * (SW-B-03), and a drop folder like any card (R824, which amends R801: its After import step runs after the job and a missing folder only leaves its files).
+ * When the importer tells the device manager a card is released: only once the job reads nothing more from it, the finish
+ * phase's checksum and thumbnail reads included, a file's sidecars read from the card by a later instance included
+ *, and a drop folder like any card (its After import step runs after the job and a missing folder only leaves its files).
  */
 
 const DCIM = 'DCIM/100MSDCF';
-/** One body per card: the same bytes from the same body would be a duplicate of the card before (R552). */
+/** One body per card: the same bytes from the same body would be a duplicate of the card before. */
 const bodyOf = (serial: string) => ({ 'XMP-aux:SerialNumber': serial, Make: 'SONY', Model: 'ILCE-9M3' });
 
 /** A non-local exporter, as Immich and rclone are: it reads each file from where it is and keeps no copy. */
@@ -109,7 +109,7 @@ describe('a card read by the job', () => {
     await worker?.stop();
   });
 
-  it('is released after the finish phase has read it for checksums and thumbnails when only a non-local exporter used it (C1-07)', async () => {
+  it('is released after the finish phase has read it for checksums and thumbnails when only a non-local exporter used it', async () => {
     configure([{ id: 'far', type: 'remote', name: 'Far', order: 0, enabled: true, config: {} }]);
     const release = worker.devices.cardReleased.bind(worker.devices);
     const seen: Array<{ phase: string | null | undefined; checksums: number; thumbs: number }> = [];
@@ -135,7 +135,7 @@ describe('a card read by the job', () => {
     expect(seen).toEqual([{ phase: 'finishing', checksums: 2, thumbs: 2 }]);
   }, 20_000);
 
-  it('is not released before the checksums are read even with no after-export step set (C1-07)', async () => {
+  it('is not released before the checksums are read even with no after-export step set', async () => {
     configure([{ id: 'far', type: 'remote', name: 'Far', order: 0, enabled: true, config: {} }]);
     const deps: ImportDeps = {
       db: worker.db,
@@ -162,7 +162,7 @@ describe('a card read by the job', () => {
     expect(seen).toEqual([2]);
   }, 20_000);
 
-  it("is held while a later instance reads a file's sidecar from it, so not released after the first instance's local copy (SW-B-03)", async () => {
+  it("is held while a later instance reads a file's sidecar from it, so not released after the first instance's local copy", async () => {
     const spy = vi.spyOn(worker.devices, 'cardReleased');
     /** How often the card had been released as the second instance's results came in. */
     const releasedAtSecond: number[] = [];
@@ -190,7 +190,7 @@ describe('a card read by the job', () => {
   }, 20_000);
 });
 
-describe('a drop folder (R824)', () => {
+describe('a drop folder', () => {
   const SETTLE_MS = 5000;
   let worker: TestWorker;
   let skew = 0;
@@ -243,7 +243,7 @@ describe('a drop folder (R824)', () => {
     }
   }, 30_000);
 
-  it('does not fail the job when the folder is pulled right after the release, under a delete rule: the step finds nothing to take (R824)', async () => {
+  it('does not fail the job when the folder is pulled right after the release, under a delete rule: the step finds nothing to take', async () => {
     const release = worker.devices.cardReleased.bind(worker.devices);
     const spy = vi.spyOn(worker.devices, 'cardReleased').mockImplementation((volumeId, jobId) => {
       release(volumeId, jobId);

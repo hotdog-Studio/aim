@@ -7,7 +7,7 @@ import { Bus } from './bus.ts';
 import { JobQueue } from './jobs.ts';
 import type { JobQueueDeps } from './jobs.ts';
 
-// The queue's own warnings and errors about a job (R904, Task 169c): each one is a `job_log` row (the job page and its download read the
+// The queue's own warnings and errors about a job: each one is a `job_log` row (the job page and its download read the
 // table) as well as a bus frame. They were bus-only (SSE) before, so a reload lost them.
 
 // One test makes the claim hold of a job's start throw, which `start` cannot reach any other way.

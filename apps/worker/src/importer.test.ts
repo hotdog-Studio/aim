@@ -84,7 +84,7 @@ async function writeBasicCard(cardDir: string): Promise<void> {
 
 /**
  * Jobs here are started by hand: with auto_import on, the reload would start every waiting card
- * (R33), so it is off unless `general` turns it on.
+ *, so it is off unless `general` turns it on.
  */
 async function configure(
   worker: TestWorker,
@@ -271,7 +271,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
         '._DSC00001.JPG': 'ignored',
       });
       const byName = new Map(rows.map((r) => [path.posix.basename(r.relpath!), r]));
-      // A file under a camera folder that is neither media nor a sidecar is a support file (R482).
+      // A file under a camera folder that is neither media nor a sidecar is a support file.
       expect(byName.get('GOPR0005.LRV')?.reason).toBe('support');
       expect(byName.get('._DSC00001.JPG')?.reason).toBe('hidden');
       expect(byName.get('DSC00001.JPG')).toMatchObject({ taken_at: '2026-10-23T14:30:01', camera: 'ILCE-7M4' });
@@ -296,7 +296,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
       expect(dedupeOf(worker, 'fake-basic')).toHaveLength(5);
     });
 
-    it('records files already at the destination as skipped at_destination and indexes them again (R25)', async () => {
+    it('records files already at the destination as skipped at_destination and indexes them again', async () => {
       forget(worker, 'fake-basic');
       const third = await importCard(worker, 'fake-basic');
 
@@ -330,7 +330,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     expect(logOf(worker, job.id).some((l) => l.startsWith('error:') && l.includes('BACKUP'))).toBe(true);
   });
 
-  it('records every broken instance per file and still runs the others (Review Focus 4)', async () => {
+  it('records every broken instance per file and still runs the others', async () => {
     const simple = (typeId: string, impl: Partial<ReturnType<ExporterType['create']>>): ExporterType => ({
       pluginKind: 'exporter',
       typeId,
@@ -429,7 +429,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     expect(dedupeOf(worker, 'fake-landed')).toHaveLength(4);
   });
 
-  it('inventories a sidecar as such and copies it only when the instance asks (R26)', async () => {
+  it('inventories a sidecar as such and copies it only when the instance asks', async () => {
     const off = path.join(worker.configDir, 'nas-sidecar-off');
     await configure(worker, [folder('nas', off)]);
     const first = await importCard(worker, 'fake-sidecar');
@@ -463,7 +463,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     expect(logOf(worker, job.id).filter((line) => line.includes('Sidecar'))).toEqual([]);
   });
 
-  it('leaves a file whose name holds a different file under collision skip failed, unindexed and retryable (R39)', async () => {
+  it('leaves a file whose name holds a different file under collision skip failed, unindexed and retryable', async () => {
     const root = path.join(worker.configDir, 'nas-clash');
     const taken = path.join(root, '2026', '2026-10-23', 'DSC00001.JPG');
     await mkdir(path.dirname(taken), { recursive: true });
@@ -484,7 +484,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     expect(planRetry(worker.db, job.id).files.map((f) => path.posix.basename(f.relpath))).toEqual(['DSC00001.JPG']);
   });
 
-  it('masks a secret config field in the settings snapshot (R8)', async () => {
+  it('masks a secret config field in the settings snapshot', async () => {
     worker.plugins.register({
       pluginKind: 'exporter',
       typeId: 'vault',
@@ -566,7 +566,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
       expect(await tree(backup)).toEqual(copied);
     });
 
-    it('a card read error on a file re-run for a new exporter leaves it failed and retryable, not read_error (R22)', async () => {
+    it('a card read error on a file re-run for a new exporter leaves it failed and retryable, not read_error', async () => {
       // `backup` cannot read DSC00002.JPG from the card; `nas` landed it in the first job, which is why it runs for `backup` alone.
       worker.plugins.register({
         pluginKind: 'exporter',
@@ -604,7 +604,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     let indexedBeforeFinish = -1;
     worker.plugins.register(
       tapped('tap-cancel', (_r, ctx) => {
-        // R23: the dedupe row is written as the file completes, not when the job finishes.
+        // The dedupe row is written as the file completes, not when the job finishes.
         indexedBeforeFinish = dedupeOf(worker, 'fake-cancel').length;
         return worker.queue.cancel(ctx.jobId);
       }),
@@ -621,7 +621,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     expect(dedupeOf(worker, 'fake-cancel')).toHaveLength(1);
   });
 
-  describe('the first result after a cancel (SW-A-06)', () => {
+  describe('the first result after a cancel', () => {
     /** An exporter that cancels its job after its first file, then reports its second as `late`. */
     const cancelsThenReports = (typeId: string, late: Omit<FileResult, 'file'>): void => {
       worker.plugins.register({
@@ -722,7 +722,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     expect(await tree(backup)).toHaveLength(5);
   });
 
-  it('lets a released job finish when its card is pulled and plugged in again meanwhile, and leaves the plugged-in card waiting, never done (R6)', async () => {
+  it('lets a released job finish when its card is pulled and plugged in again meanwhile, and leaves the plugged-in card waiting, never done', async () => {
     const card = path.join(worker.fakeDir, 'replug');
     const nas = path.join(worker.configDir, 'nas-replug');
     const backup = path.join(worker.configDir, 'backup-replug');
@@ -868,7 +868,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     return { id, status, events };
   }
 
-  it('a cancel or a pulled card while afterExport runs stops it and leaves the outcome to the files (R120)', async () => {
+  it('a cancel or a pulled card while afterExport runs stops it and leaves the outcome to the files', async () => {
     for (const reason of ['Device removed', USER_CANCEL]) {
       const token = new CancelToken();
       // Recorded, not asserted, in the hook: the importer logs a throwing hook and goes on.
@@ -891,7 +891,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     }
   });
 
-  it('a job cancelled or failed by a pulled card before it finishes skips the after-export step (R134)', async () => {
+  it('a job cancelled or failed by a pulled card before it finishes skips the after-export step', async () => {
     let afterFirstResult: (() => void) | undefined;
     worker.plugins.register(
       tapped('tap-late', async () => {
@@ -977,7 +977,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
   });
 });
 
-describe('Review Focus 1: a worker in Pacific/Auckland', () => {
+describe('a worker in Pacific/Auckland', () => {
   let worker: TestWorker;
 
   afterAll(async () => {
@@ -1131,7 +1131,7 @@ describe('source read errors', () => {
     expect(dedupeOf(worker, 'stub-bad')).toHaveLength(2);
   });
 
-  it('has nothing to retry when every failed file is a card read error (R141)', async () => {
+  it('has nothing to retry when every failed file is a card read error', async () => {
     const job = await importCard(worker, 'stub-bad');
     expect(Object.values(statusOf(worker, job.id))).toContain('failed');
 
@@ -1223,7 +1223,7 @@ class BatchSource implements Source {
   }
 }
 
-describe('a camera that downloads in batches (R147, R159)', () => {
+describe('a camera that downloads in batches', () => {
   const OCT_25 = new Date('2026-10-25T09:00:00Z');
   let worker: TestWorker;
   let cards: string;
@@ -1287,7 +1287,7 @@ describe('a camera that downloads in batches (R147, R159)', () => {
     expect(patches.slice(from, to)).toContainEqual({ files_total: 3, bytes_total: copied + LISTED_SIZE });
   });
 
-  it("hands on each copy's own size and time, while the inventory and dedupe keep the listing's (R159)", async () => {
+  it("hands on each copy's own size and time, while the inventory and dedupe keep the listing's", async () => {
     const one = exported.find((f) => f.relpath.endsWith('IMG_0001.JPG'));
     const three = exported.find((f) => f.relpath.endsWith('IMG_0003.JPG'));
     expect(one?.size).toBe((await real('IMG_0001.JPG')).size);
@@ -1416,7 +1416,7 @@ describe('a camera that downloads in batches (R147, R159)', () => {
     return original;
   }
 
-  it('keeps a retried file another instance landed retryable when its download fails (R22)', async () => {
+  it('keeps a retried file another instance landed retryable when its download fails', async () => {
     const relpath = `${DCIM}/IMG_0002.JPG`;
     const original = landedOnOtherOnly(relpath);
 
@@ -1501,7 +1501,7 @@ describe('a camera that downloads in batches (R147, R159)', () => {
     expect(await tree(root)).toEqual(['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-25/IMG_0003.JPG']);
   });
 
-  it('logs a camera sidecar that could not be downloaded once, not again when the exporter finds it missing (SW-B-06)', async () => {
+  it('logs a camera sidecar that could not be downloaded once, not again when the exporter finds it missing', async () => {
     await sidecarsOn('nas-sidecar-once');
     cam.fail = 'IMG_0001.XMP';
     const { row } = await withSidecar(() => importAgain()).finally(() => {
@@ -1512,7 +1512,7 @@ describe('a camera that downloads in batches (R147, R159)', () => {
     expect(about[0]).toContain('not downloaded');
   });
 
-  it("fails the clip when an essential sidecar (a P2 audio channel) cannot be downloaded: the importer's line and the exporter's both stay (SW-B-06)", async () => {
+  it("fails the clip when an essential sidecar (a P2 audio channel) cannot be downloaded: the importer's line and the exporter's both stay", async () => {
     await sidecarsOn('nas-sidecar-essential');
     const contents = path.join(cards, 'cam', 'CONTENTS');
     await mkdir(path.join(contents, 'VIDEO'), { recursive: true });
@@ -1557,7 +1557,7 @@ describe('a camera that downloads in batches (R147, R159)', () => {
   });
 });
 
-describe('a drop folder job lists only the files it acted on (R245, R285)', { timeout: 20_000 }, () => {
+describe('a drop folder job lists only the files it acted on', { timeout: 20_000 }, () => {
   let worker: TestWorker;
   let folders: string;
   /** `files_skipped` on the job's row as each file is exported by the `peek` exporter. */
@@ -1605,7 +1605,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', { ti
     await rm(folders, { recursive: true, force: true });
   });
 
-  it('inserts a row for the new file only and counts the one already imported as skipped (review focus 4)', async () => {
+  it('inserts a row for the new file only and counts the one already imported as skipped', async () => {
     const first = await importCard(worker, 'drop-roll');
     expect(first).toMatchObject({ status: 'success', files_done: 1, files_skipped: 0 });
     await writeTinyJpeg(path.join(folders, 'roll', 'IMG_0002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
@@ -1632,7 +1632,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', { ti
     expect(statusOf(worker, second.id)).toEqual({ 'PXL_0002.JPG': 'imported', 'GOPR0001.LRV': 'ignored', '.stignore': 'ignored' });
   });
 
-  it('shows the files skipped without rows on the job while it runs, and keeps the count at the finish (R307)', async () => {
+  it('shows the files skipped without rows on the job while it runs, and keeps the count at the finish', async () => {
     await importCard(worker, 'drop-live');
     await writeTinyJpeg(path.join(folders, 'live', 'DJI_0002.JPG'), { DateTimeOriginal: '2026:10:25 08:00:02' });
     // The same instance, so the file it imported counts as imported; its type now reads the job's row as it exports.
@@ -1643,7 +1643,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', { ti
     expect(second).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
   });
 
-  it('lists an ignored file once per card: a later job counts it as skipped, with no row (R347)', async () => {
+  it('lists an ignored file once per card: a later job counts it as skipped, with no row', async () => {
     const first = await importCard(worker, 'drop-basic');
     expect(first).toMatchObject({ status: 'success', files_done: 5, files_skipped: 0, files_ignored: 2 });
     expect(statusOf(worker, first.id)).toMatchObject({ 'GOPR0005.LRV': 'ignored', '._DSC00001.JPG': 'ignored' });
@@ -1652,7 +1652,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', { ti
     expect((await importFindingNothing(worker, 'drop-basic')).left).toBe(0);
   });
 
-  it("lists the ignored files again after Forget history: the card's jobs below the floor no longer count (decision 4)", async () => {
+  it("lists the ignored files again after Forget history: the card's jobs below the floor no longer count", async () => {
     const first = await importCard(worker, 'drop-floor');
     expect(first).toMatchObject({ files_ignored: 2 });
     expect((await worker.send('DELETE', '/volumes/drop-floor/history')).status).toBe(200);
@@ -1665,7 +1665,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', { ti
     expect((await importFindingNothing(worker, 'drop-floor')).left).toBe(0);
   });
 
-  it('lists a support file again for an instance that copies every file, though an earlier job listed it as ignored (Task 96)', async () => {
+  it('lists a support file again for an instance that copies every file, though an earlier job listed it as ignored', async () => {
     const first = await importCard(worker, 'drop-support');
     expect(statusOf(worker, first.id)).toMatchObject({ 'GOPR0005.LRV': 'ignored' });
     const everything = path.join(worker.configDir, 'nas-everything');
@@ -1676,7 +1676,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', { ti
     expect([statusOf(worker, second.id)['GOPR0005.LRV'], (await tree(everything)).some((p) => p.endsWith(' support/DCIM/100MSDCF/GOPR0005.LRV'))]).toEqual(['ignored', true]);
   });
 
-  it('lists a file no exporter takes once: the first job has its row, a later job counts it as skipped with none (406, R347)', async () => {
+  it('lists a file no exporter takes once: the first job has its row, a later job counts it as skipped with none (406)', async () => {
     await configure(worker, [folder('only', path.join(worker.configDir, 'only-photos'), 0, 'photos-only')]);
     const first = await importCard(worker, 'drop-untaken');
     expect(first).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1, audio: 1 });
@@ -1693,7 +1693,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', { ti
     expect(statusOf(worker, third.id)).toMatchObject({ 'TAKE_0001.WAV': 'imported' });
   });
 
-  it('never imports a renamed file again, moved into a subfolder or not (R345)', async () => {
+  it('never imports a renamed file again, moved into a subfolder or not', async () => {
     const nas = path.join(worker.configDir, 'nas');
     await importCard(worker, 'drop-moved');
     const copies = await tree(nas);
@@ -1705,7 +1705,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', { ti
   });
 });
 
-describe('an upload (R238–R255)', () => {
+describe('an upload', () => {
   const BROWSER = 'c'.repeat(32);
   const VOLUME = uploadVolumeId(BROWSER);
   const MTIME = Date.UTC(2026, 9, 24, 8, 0, 0);
@@ -1734,7 +1734,7 @@ describe('an upload (R238–R255)', () => {
   });
 
   /**
-   * Task 77's create sequence over the worker's registry: classify against the card's history,
+   * The create sequence over the worker's registry: classify against the card's history,
    * register, attach the device, queue the job, track it and bind it.
    */
   async function create(files: ManifestFile[]): Promise<{ jobId: number; check: UploadCheck }> {
@@ -1788,7 +1788,7 @@ describe('an upload (R238–R255)', () => {
     await rm(photos, { recursive: true, force: true });
   });
 
-  it('receives the files in chunks, then exports them as a camera download is (R244, R251a)', async () => {
+  it('receives the files in chunks, then exports them as a camera download is', async () => {
     const spy = vi.spyOn(worker.queue, 'updateView');
     const third = Math.ceil(a.bytes.length / 3);
     let patches: Array<Partial<JobView>> = [];
@@ -1825,8 +1825,8 @@ describe('an upload (R238–R255)', () => {
     expect(worker.uploads.entries()).toEqual([]);
   });
 
-  it('sends nothing for the same photos under new names and times, nor for a type it ignores (R253)', async () => {
-    // Its own earlier import (SW-B-13): no other case's job or copies are needed.
+  it('sends nothing for the same photos under new names and times, nor for a type it ignores', async () => {
+    // Its own earlier import: no other case's job or copies are needed.
     const e = await photo('e.jpg', { DateTimeOriginal: '2026:10:24 10:00:00' });
     const g = await photo('g.jpg', { DateTimeOriginal: '2026:10:24 10:00:01' });
     const earlier = await create([entry(0, 'Old/IMG_8001.JPG', e), entry(1, 'Old/IMG_8002.JPG', g)]);
@@ -1889,7 +1889,7 @@ describe('an upload (R238–R255)', () => {
   /** The `nas` folder as the other cases have it, restored after a case that gave it `sidecars`. */
   const restoreNas = (): Promise<void> => configure(worker, [folder('nas', nas)]);
 
-  it('sends a sidecar with its RAW and copies it beside the RAW as a card import does (D15, R254)', async () => {
+  it('sends a sidecar with its RAW and copies it beside the RAW as a card import does', async () => {
     const raw = await photo('raw1.jpg', { DateTimeOriginal: '2026:10:29 10:00:00' });
     const xmp = await text('IMG_0020.xmp', '<x:xmpmeta><rdf:Description xmp:Rating="5"/></x:xmpmeta>');
     const root = path.join(worker.configDir, 'nas-upload-sidecar');
@@ -1922,7 +1922,7 @@ describe('an upload (R238–R255)', () => {
           exporter_id: 'nas',
           job_id: jobId,
           copied_at: expect.any(String),
-          // Where it was placed and the hash it was written with, so a later step can look again (R869); a Folder's identity is its location (R870).
+          // Where it was placed and the hash it was written with, so a later step can look again; a Folder's identity is its location.
           location: path.join(root, copies[1]!),
           xxh128: expect.stringMatching(/^[0-9a-f]{32}$/),
           destination: null,
@@ -1933,7 +1933,7 @@ describe('an upload (R238–R255)', () => {
     }
   });
 
-  it('copies no sidecar to a destination that does not take them, though the browser sent it, as a card’s is (R26)', async () => {
+  it('copies no sidecar to a destination that does not take them, though the browser sent it, as a card’s is', async () => {
     const photoBytes = await photo('raw2.jpg', { DateTimeOriginal: '2026:10:29 11:00:00' });
     const xmp = await text('IMG_0021.xmp', '<x:xmpmeta/>');
     const { jobId } = await create([entry(0, 'IMG_0021.JPG', photoBytes), entry(1, 'IMG_0021.xmp', xmp)]);
@@ -1964,10 +1964,10 @@ describe('an upload (R238–R255)', () => {
     }
   });
 
-  /** The work dir of an upload's job, where each file lands under its own number (R255). */
+  /** The work dir of an upload's job, where each file lands under its own number. */
   const workOf = (jobId: number, n: number, ...segments: string[]): string => path.join(worker.configDir, 'work', String(jobId), String(n), ...segments);
 
-  describe('a P2 clip with its essential audio channel (R860, R861)', { timeout: 30_000 }, () => {
+  describe('a P2 clip with its essential audio channel', { timeout: 30_000 }, () => {
     const CLIP = 'CONTENTS/VIDEO/0001AB.MXF';
     const AUDIO = 'CONTENTS/AUDIO/0001AB00.MXF';
     const root = (): string => path.join(worker.configDir, 'nas-upload-p2');
@@ -2033,7 +2033,7 @@ describe('an upload (R238–R255)', () => {
     });
   });
 
-  it('fails two P2 clips of one path, never imports them without their audio, when the channels share a path too (R860, R881)', async () => {
+  it('fails two P2 clips of one path, never imports them without their audio, when the channels share a path too', async () => {
     const root = path.join(worker.configDir, 'nas-upload-p2-same-path');
     await configure(worker, [{ ...folder('nas', root), config: { root, sidecars: false } }]);
     try {
@@ -2066,7 +2066,7 @@ describe('an upload (R238–R255)', () => {
     }
   });
 
-  it('sends no sidecar when only one of two clips of one path has one: it cannot be told whose it is (D50)', async () => {
+  it('sends no sidecar when only one of two clips of one path has one: it cannot be told whose it is', async () => {
     const rawA = await photo('rawE.jpg', { DateTimeOriginal: '2026:11:01 09:00:00' });
     const rawB = await photo('rawF.jpg', { DateTimeOriginal: '2026:11:01 09:00:01' });
     const xmp = await text('E-IMG_0003.xmp', '<x:xmpmeta>edits of one of them</x:xmpmeta>');
@@ -2090,7 +2090,7 @@ describe('an upload (R238–R255)', () => {
     }
   });
 
-  it('sends no sidecar for a clip path the pick holds twice when one of the twins was imported by an earlier job (D50, R882)', async () => {
+  it('sends no sidecar for a clip path the pick holds twice when one of the twins was imported by an earlier job', async () => {
     const rawA = await photo('rawG.jpg', { DateTimeOriginal: '2026:11:02 09:00:00' });
     const rawB = await photo('rawH.jpg', { DateTimeOriginal: '2026:11:02 09:00:01' });
     const xmp = await text('G-IMG_0004.xmp', '<x:xmpmeta>edits of one of them</x:xmpmeta>');
@@ -2121,7 +2121,7 @@ describe('an upload (R238–R255)', () => {
     }
   });
 
-  it('fails both clips of one path when only one of them has its essential audio channel: it cannot be told whose it is (R860, R881)', async () => {
+  it('fails both clips of one path when only one of them has its essential audio channel: it cannot be told whose it is', async () => {
     const root = path.join(worker.configDir, 'nas-upload-p2-one-sided');
     await configure(worker, [{ ...folder('nas', root), config: { root, sidecars: false } }]);
     try {
@@ -2169,7 +2169,7 @@ describe('an upload (R238–R255)', () => {
     }
   });
 
-  it('gives each of two same-named RAW + XMP pairs from different folders its own sidecar (R255)', async () => {
+  it('gives each of two same-named RAW + XMP pairs from different folders its own sidecar', async () => {
     const rawA = await photo('rawA.jpg', { DateTimeOriginal: '2026:10:31 09:00:00' });
     const rawB = await photo('rawB.jpg', { DateTimeOriginal: '2026:10:31 09:00:01' });
     const xmpA = await text('A-IMG_0001.xmp', '<x:xmpmeta>edits of A</x:xmpmeta>');
@@ -2230,7 +2230,7 @@ describe('an upload (R238–R255)', () => {
     }
   });
 
-  it('receives two picked files with one name and exports both (R255)', async () => {
+  it('receives two picked files with one name and exports both', async () => {
     const f = await photo('f.jpg', { DateTimeOriginal: '2026:10:27 09:00:00', Model: 'iPhone 15' });
     const g = await photo('g.jpg', { DateTimeOriginal: '2026:10:27 09:00:00', Model: 'iPhone 16' });
     const { jobId } = await create([entry(0, 'IMG_0001.JPG', f), entry(1, 'IMG_0001.JPG', g, MTIME + 1000)]);
@@ -2263,7 +2263,7 @@ describe('an upload (R238–R255)', () => {
     );
   });
 
-  it('keeps the manifest hash on the rows when no exporter hashes the files (R251a)', async () => {
+  it('keeps the manifest hash on the rows when no exporter hashes the files', async () => {
     // An exporter that sends files on without reading them, so it computes no checksum.
     worker.plugins.register({
       pluginKind: 'exporter',

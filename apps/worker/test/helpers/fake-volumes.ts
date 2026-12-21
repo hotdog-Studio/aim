@@ -1,4 +1,4 @@
-// A pretend Windows machine for the card reader tests (Task 193): drive letters with volumes in them, a stat that answers from them (the
+// A pretend Windows machine for the card reader tests: drive letters with volumes in them, a stat that answers from them (the
 // `dev` of a volume is the low 32 bits of its serial, as on Windows), and a device helper that answers `volume.info` and `volume.eject` from
 // them. Every test using it runs on every platform: nothing here touches a real volume.
 import { HelperError } from '../../src/win-helper.ts';

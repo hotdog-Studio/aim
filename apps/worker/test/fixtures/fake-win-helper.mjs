@@ -12,7 +12,7 @@
 // Arguments: `--exit-on-start` exits before answering `hello`; `--log=<file>` appends every request line it receives to the
 // file (so a test sees what reached the helper, in order); `--no-release` leaves `job.release` out of `hello`'s commands; `--fail-release` makes `job.release` fail.
 //
-// Volume commands (Task 194), answered only when started with `--volumes=<file>` (and then listed in `hello`):
+// Volume commands, answered only when started with `--volumes=<file>` (and then listed in `hello`):
 //   volume.info { letter }    the scripted `info` of the letter, or NOT_FOUND
 //   volume.eject { letter }   the scripted `eject` of the letter (default: ok), or NOT_FOUND
 // The file holds JSON `{ "<LETTER>": { "info": {...}, "eject": { "code", "message" }?, "afterEject": {...}? } }`, read again for
@@ -22,7 +22,7 @@
 // empty slot, hasMedia false), or is gone (NOT_FOUND, a USB stick) when there is none; the effect lasts until the file changes.
 // A letter is one letter A-Z with an optional colon, in either case; anything else is BAD_REQUEST, as in the real helper.
 //
-// Portable-device commands (Task 204), answered only when started with `--wpd=<file>` (and then listed in `hello`: wpd.cancel, wpd.copy,
+// Portable-device commands, answered only when started with `--wpd=<file>` (and then listed in `hello`: wpd.cancel, wpd.copy,
 // wpd.files, wpd.list). The device id is sent as `device`, because `id` is the request's own number. The file holds JSON
 //   { "devices": [ { "id", "vendor", "model", "serial", "name", "protocol"?: "MTP: 1.00", "busy"?: true, "noStorage"?: true,
 //                    "filesHold"?: true, "files"?: [ <file> ] } ],
@@ -42,7 +42,7 @@
 //                                 answers (a camera hung in Open), so a test can pile up polls.
 //   wpd.files { device }          { files: [ { handle, relpath, store, size, modified } ], storages: <number of stores with a DCIM>, storageCount: <number of
 //                                 stores>, whole: <no store has a DCIM> }: the files of the stores that have a file under a top-level DCIM/ are
-//                                 listed; when NO store has one the device is read whole (D92): every store's files are listed, `storages` is 0 and
+//                                 listed; when NO store has one the device is read whole: every store's files are listed, `storages` is 0 and
 //                                 `whole` true, as the real helper answers (Wpd.StoresToRead). A device scripted with no files has one store
 //                                 holding nothing. NOT_FOUND for an id that is not a camera of the script; BUSY (or the entry's own code) for an id in
 //                                 "unreadable" (a locked phone the helper never identified) and for a "busy" or "noStorage" device;
@@ -64,7 +64,7 @@
 //                                 until a wpd.cancel; a cancelled copy answers CANCELLED (no event for the file it hit, no .part). A second
 //                                 copy while one runs is BUSY. When stdin closes a running copy is cancelled and the fake exits.
 //   "canonicalDir": true          the `path` of every file event is built on the folder as the file system spells it (`fs.realpathSync.native`: long
-//                                 names for an 8.3 spelling, the real folder for a link), as the real helper's path is (Task 204 fix round 1, B2), while
+//                                 names for an 8.3 spelling, the real folder for a link), as the real helper's path is (fix round 1, B2), while
 //                                 the file is still written through the folder as it was sent. Off by default: the event path is `dir` as sent.
 //   tag                           (any wpd request) a string, or BAD_REQUEST; a tag that a running request already has is BAD_REQUEST.
 //   wpd.cancel { request } | { tag }   { cancelled: true } when a running wpd request has that number (or tag), else { cancelled: false };

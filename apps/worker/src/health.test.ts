@@ -127,7 +127,7 @@ describe('HealthMonitor', () => {
     expect(tested).toEqual([]);
   });
 
-  describe('the settings repairs (SW-A-01)', () => {
+  describe('the settings repairs', () => {
     it('are the settings store’s, read at every view(); none without a source of them', () => {
       expect(monitorWith([]).view().settings_repairs).toEqual([]);
       let repairs = ['exporters[0]: Invalid input; this one is not in use'];
@@ -159,7 +159,7 @@ describe('HealthMonitor', () => {
     });
   });
 
-  describe('the tools report (Task 190)', () => {
+  describe('the tools report', () => {
     const dnglabTransform = (extra: Record<string, unknown> = {}) => ({ id: 'dng1', type: 'dng', name: 'DNG', config: {}, ...extra });
     const withTransforms = (transforms: unknown[], extra: Partial<HealthMonitorDeps> = {}): HealthMonitor => {
       const m = monitorWith([], extra);
@@ -441,7 +441,7 @@ describe('HealthMonitor', () => {
       expect(plain.view().tools.some((t) => 'left_out' in t)).toBe(false);
     });
 
-    it('reads the fetch record from the environment the monitor was built with, as the lookups do, not from the process (final review M8)', async () => {
+    it('reads the fetch record from the environment the monitor was built with, as the lookups do, not from the process', async () => {
       const bundled = await mkdtemp(path.join(tmpdir(), 'aim-health-bundled-'));
       try {
         await writeFile(path.join(bundled, '.fetch-state.json'), JSON.stringify({ schema: 1, tools: { hugin: { status: 'not-unpacked' } } }));
@@ -513,20 +513,20 @@ describe('HealthMonitor', () => {
   it('reports each enabled folder root with its free space and mount state', async () => {
     const m = monitorWith([nas(dir), nas(dir, { id: 'off', enabled: false })], { lowDiskBytes: 0 });
     await m.check();
-    // A temp dir sits on the filesystem the root is mounted from, not on a mount of its own (R114).
+    // A temp dir sits on the filesystem the root is mounted from, not on a mount of its own.
     expect(m.view().roots).toEqual({ nas: { path: dir, free_bytes: expect.any(Number), mounted: false } });
     expect(m.view().roots.nas?.free_bytes).toBeGreaterThan(0);
     expect(dispatched).toEqual([]);
   });
 
-  it('reports a root that is the filesystem root itself as not mounted: that is the container disk (R114)', async () => {
+  it('reports a root that is the filesystem root itself as not mounted: that is the container disk', async () => {
     const top = path.parse(dir).root;
     const m = monitorWith([nas(top)], { lowDiskBytes: 0 });
     await m.check();
     expect(m.view().roots).toEqual({ nas: { path: top, free_bytes: expect.any(Number), mounted: false } });
   });
 
-  it('a root that does not exist yet, below a mounted filesystem, is exists false and raises no alert (SW-A-16)', async () => {
+  it('a root that does not exist yet, below a mounted filesystem, is exists false and raises no alert', async () => {
     const missing = path.join(dir, 'missing', 'deeper');
     const asked: string[] = [];
     const m = monitorWith([nas(missing)], {
@@ -543,7 +543,7 @@ describe('HealthMonitor', () => {
     expect(dispatched).toEqual([]);
   });
 
-  it('a root below an unmounted share, whose mountpoint is missing, still reads not mounted: no exists flag (SW-A-16)', async () => {
+  it('a root below an unmounted share, whose mountpoint is missing, still reads not mounted: no exists flag', async () => {
     const missing = path.join(dir, 'share', 'AIM');
     const m = monitorWith([nas(missing)], {
       lowDiskBytes: Number.MAX_SAFE_INTEGER,
@@ -638,7 +638,7 @@ describe('HealthMonitor', () => {
     expect(dispatched).toEqual([]);
   });
 
-  describe('a require_mountpoint root that is not a mountpoint (D22, G-005)', () => {
+  describe('a require_mountpoint root that is not a mountpoint', () => {
     const cfg = (root: string, extra: Record<string, unknown> = {}, top: Record<string, unknown> = {}) =>
       nas(root, { config: { root, require_mountpoint: true, ...extra }, ...top });
     const message = (root: string) => `Destination not mounted: ${root} is not a mountpoint`;
@@ -661,7 +661,7 @@ describe('HealthMonitor', () => {
       expect(dispatched).toEqual([]);
     });
 
-    it('on Windows reads D:\\Photos and d:/photos/ as one root: one probe and one alert, then none within the hour (Task 184)', async () => {
+    it('on Windows reads D:\\Photos and d:/photos/ as one root: one probe and one alert, then none within the hour', async () => {
       const asked: string[] = [];
       const probe = (p: string) => {
         asked.push(p);
@@ -680,7 +680,7 @@ describe('HealthMonitor', () => {
       expect(dispatched.map((e) => e.message)).toEqual([message('D:\\Photos')]);
     });
 
-    describe('on Windows a drive that went away is not mounted (fix round 1, Task 184)', () => {
+    describe('on Windows a drive that went away is not mounted (fix round 1)', () => {
       const gone = (code: string) => (): Promise<unknown> => Promise.reject(Object.assign(new Error(`${code}: gone`), { code }));
       const disk = { freeBytes: () => Promise.reject(Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' })) };
 
@@ -711,7 +711,7 @@ describe('HealthMonitor', () => {
       });
     });
 
-    describe('the low-disk alert reads one Windows root spelled two ways as one (fix round 1, Task 184)', () => {
+    describe('the low-disk alert reads one Windows root spelled two ways as one (fix round 1)', () => {
       const low = { freeBytes: () => Promise.resolve(1), onMounted: never };
 
       it('on Windows a respelled root does not alert again within the hour', async () => {
@@ -1170,7 +1170,7 @@ describe('health in the worker', () => {
   }, 15_000);
 });
 
-describe('the Immich check against a server of another major (R819)', () => {
+describe('the Immich check against a server of another major', () => {
   const mock = setupServer();
   beforeAll(() => mock.listen({ onUnhandledRequest: 'error' }));
   afterAll(() => mock.close());

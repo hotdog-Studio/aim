@@ -12,7 +12,7 @@ import type { TestWorker } from '../test/harness.ts';
 import { NOTHING_NEW_MESSAGE, NO_FILES_MESSAGE } from './importer/empty.ts';
 
 /**
- * A job that succeeds with nothing imported says nothing (Task w10empty, D161), also when it is kept: a card whose files no exporter takes
+ * A job that succeeds with nothing imported says nothing, also when it is kept: a card whose files no exporter takes
  * keeps a job the first time, to say why, and no more than once for the same files.
  */
 let worker: TestWorker;

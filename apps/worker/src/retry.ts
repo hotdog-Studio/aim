@@ -28,7 +28,7 @@ const MISSING_FROM_CARD = 'missing from card';
 /**
  * The rows a retry of `jobId` takes, each with the instances it is owed to (`retryRows` in core, which the web app's Retry button
  * also asks): `partial`, and `failed` with no reason, and in a retry job the files its cut left `cancelled` that still owe an
- * enabled instance (R838). `app` defaults to the stored settings.
+ * enabled instance. `app` defaults to the stored settings.
  */
 function retryTargets(db: Db, jobId: number, app?: AppSettings): RetryRow[] {
   let enabled: string[] | undefined;
@@ -79,7 +79,7 @@ type LandedRows = ReturnType<typeof landedRows>;
 /**
  * The instances that hold each file of the chain's jobs by their per-instance record (GC7, `imported_file_exporters`), keyed by
  * `fileKey`, in the order recorded. A re-run for new instances is a job of its own, whose chain holds none of the results of the
- * instances that landed the file in an earlier job (R232): their records are what says they have it.
+ * instances that landed the file in an earlier job: their records are what says they have it.
  */
 function recordedInstances(db: Db, jobId: number, chain: readonly number[]): Map<string, string[]> {
   const volume = db.select({ id: jobs.volume_id }).from(jobs).where(eq(jobs.id, jobId)).get()?.id;
@@ -104,9 +104,9 @@ function recordedInstances(db: Db, jobId: number, chain: readonly number[]): Map
 }
 
 /**
- * Each file's landed instances (R22): those that did or skipped it in `jobId` or in a job it
+ * Each file's landed instances: those that did or skipped it in `jobId` or in a job it
  * retries, in the order they were recorded, keyed by `fileKey`, then the other instances whose per-instance record says they hold
- * the file (R232). `rows` are the chain's `landedRows` when the caller already holds them (`planRetry` reads them once for the
+ * the file. `rows` are the chain's `landedRows` when the caller already holds them (`planRetry` reads them once for the
  * instances and the results). `chain` is the retry chain when the caller has walked it already.
  */
 export function landedInstances(
@@ -126,13 +126,13 @@ export function landedInstances(
 }
 
 /**
- * Each file's landed results (final review I-1): what those instances reported, oldest job first and in the order recorded, keyed by
+ * Each file's landed results: what those instances reported, oldest job first and in the order recorded, keyed by
  * `fileKey`. A retry's exporters that describe the job's destinations (the webhook, the script, the manifest) read them through
  * `ExportContext.earlierResults`, since the instances that landed the file ran in an earlier job of the chain. The location is as
- * stored, with a derived file's variant prefix (R127), which `earlierResults` strips for the file it is asked about.
+ * stored, with a derived file's variant prefix, which `earlierResults` strips for the file it is asked about.
  *
  * A destination the chain reports twice (an instance that answered the same location again in a later retry: a webhook's URL, the
- * manifest's path) appears once, where the oldest job put it (R636): the key is the exporter and the location as stored.
+ * manifest's path) appears once, where the oldest job put it: the key is the exporter and the location as stored.
  */
 export function landedResults(db: Db, jobId: number, rows: LandedRows = landedRows(db, jobId)): Map<string, LandedResult[]> {
   const byFile = new Map<string, Map<string, LandedResult>>();
@@ -300,7 +300,7 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
   if (targets.length === 0) return { files: [] };
   const rows = targets.map((t) => t.row);
   const owed = new Map(targets.map((t) => [t.row.id, t.instances]));
-  // One query for the instances and the results alike (R636).
+  // One query for the instances and the results alike.
   // The chain is walked once for the results, the records and the merge members.
   const chain = retryChain(db, jobId);
   const landedAll = landedRows(db, jobId, chain);
@@ -328,7 +328,7 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
 }
 
 /**
- * The latest retry of `jobId`'s chain, the job to retry instead, or undefined when none retried it (D7, C1-09, R823): Retry is offered
+ * The latest retry of `jobId`'s chain, the job to retry instead, or undefined when none retried it: Retry is offered
  * only on the latest job of a chain, whatever its outcome (cancelled, failed, partial), because re-running an older job would run again
  * the files its retry already landed, and on a move/delete drop card find them taken. Walks from the job to its retry, and that
  * one's, to the end. When the latest has nothing retryable, no job of the chain can be retried. Its web twin is `retriedAs` in
@@ -355,7 +355,7 @@ export function retriedAs(db: Db, jobId: number): number | undefined {
 /**
  * Queues a retry of `jobId` on its card and returns the new job's id. NotFoundError for an
  * unknown job; ConflictError for an upload's job ("Upload the files again"), for a job that was already retried
- * ("Retried as #N", the latest retry of its chain, D7), when the card is not
+ * ("Retried as #N", the latest retry of its chain), when the card is not
  * connected, when it is ignored (as for an import), when nothing is retryable, or (from the
  * queue) when the card is busy.
  */
@@ -373,7 +373,7 @@ export async function requestRetry(
   const { volumeId } = job;
   // An upload's files come from the browser, which sends them again with its next upload.
   if (volumeId !== null && isUploadVolume(volumeId)) throw new ConflictError('Upload the files again');
-  // The job's retry already took its files; the latest of the chain is the one to retry (D7).
+  // The job's retry already took its files; the latest of the chain is the one to retry.
   const later = retriedAs(deps.db, jobId);
   if (later !== undefined) throw new ConflictError(`Retried as #${later}`);
   // An ejected card is still on the dashboard but no longer in its reader: its jobs cannot be retried.
@@ -409,7 +409,7 @@ function isSameFile(f: PlannedFile, listed: ScannedFile): boolean {
 /**
  * Each planned file's own listed file, or none: in plan order, each takes the first listed file
  * that is the same file and that no planned file took before it. A camera's two card slots can
- * hold one relpath (R163), listed in slot order as the job's rows were; keyed by relpath alone,
+ * hold one relpath, listed in slot order as the job's rows were; keyed by relpath alone,
  * both rows would read the last slot's file.
  */
 function pairWithListing(plan: PlannedFile[], listed: ScannedFile[]): Map<PlannedFile, ScannedFile> {
@@ -434,7 +434,7 @@ function unlisted(f: PlannedFile): ScannedFile {
 
 /**
  * The new job's row: pending, or failed when not on the card (`found` is its listed file). Only the checksum is carried over
- * (the copy still verifies against it); dates and camera are read again (R28).
+ * (the copy still verifies against it); dates and camera are read again.
  */
 function copiedRow(jobId: number, f: PlannedFile, checksum: string | null, found: ScannedFile | undefined) {
   return {
@@ -444,14 +444,14 @@ function copiedRow(jobId: number, f: PlannedFile, checksum: string | null, found
     mtime: f.mtime,
     checksum,
     ...(found === undefined ? { status: 'failed', error: MISSING_FROM_CARD } : { status: 'pending' }),
-    // A support file a retry re-runs keeps its marker, so a crash during the retry never takes it for a photo (M7).
+    // A support file a retry re-runs keeps its marker, so a crash during the retry never takes it for a photo.
     ...(found?.support === undefined ? {} : { support: 1 }),
   };
 }
 
 /**
  * A file's failure, before any export, for one instance it was run for: the original's result, with the reason in `error`. A later
- * Retry asks only the instances that have one (R29, R233).
+ * Retry asks only the instances that have one.
  */
 export function failedResult(jobId: number, rowId: number, instanceId: string, error: string): ExportResultRow {
   return {
@@ -467,7 +467,7 @@ export function failedResult(jobId: number, rowId: number, instanceId: string, e
   };
 }
 
-/** A missing file's failure for one instance it was retried against (R29). */
+/** A missing file's failure for one instance it was retried against. */
 const missingResult = (jobId: number, rowId: number, instanceId: string): ExportResultRow => failedResult(jobId, rowId, instanceId, MISSING_FROM_CARD);
 
 /** A planned file as the job retries it: a merge's first file and its members are exported as the originals they are (O10). */
@@ -486,16 +486,16 @@ function retriedOf(f: PlannedFile, instances: string[], checksum: string | null)
 /**
  * A retry's inventory, in place of the scan: one `job_files` row per planned file that an
  * instance of this job retries. The card is listed once (as a scan lists it, so sidecars still
- * go with their media file, R26, and a camera downloads them with it, DO5). A planned file it no
+ * go with their media file, and a camera downloads them with it, DO5). A planned file it no
  * longer holds as the same file fails `missing from card` with no reason, so it stays retryable,
- * and gets a failed result for each of its instances, so a later retry asks only them again (R29).
+ * and gets a failed result for each of its instances, so a later retry asks only them again.
  */
 export async function retryInventory(st: JobState, card: MountedCard, plan: RetryPlan): Promise<PendingFile[]> {
   const { db } = st.deps;
   const listed = await scanVolume(card.session, {
     requireDcim: false,
     extensions: card.resolved.extensions,
-    // As the original job's scan: sidecars listed on their clips, an upload's included (D15).
+    // As the original job's scan: sidecars listed on their clips, an upload's included.
     sidecars: true,
     // A support file a retry re-runs is still one: it stays `ignored` / `support` once it lands. No instance is due it here; the plan names them.
     supportInstances: card.session.kind === 'upload' ? undefined : [],
@@ -506,7 +506,7 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
   keepSidecarSources(st, listed);
   const onCard = pairWithListing(plan.files, listed);
   const running = new Set(card.instances.map((i) => i.id));
-  // A support file is copied only by an instance whose layout keeps the card's tree (decision 2): one whose layout changed since is left alone.
+  // A support file is copied only by an instance whose layout keeps the card's tree: one whose layout changed since is left alone.
   const mirrors = new Set(instancesCopyingAll(card.instances, st.deps.plugins));
   const left = new Map<string, number>();
   const work = plan.files.flatMap((f) => {
@@ -536,7 +536,7 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
         seq: i + 1,
         localPath: '',
         results: [],
-        // A card read error on a file another instance landed is not the card's (R22).
+        // A card read error on a file another instance landed is not the card's.
         retry: retriedOf(f, instances, checksum),
       };
       if (found === undefined) {

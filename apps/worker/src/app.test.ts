@@ -186,7 +186,7 @@ describe('createWorker config folder and instance lock', { timeout: 20_000 }, ()
   });
 });
 
-describe('createWorker platform (Task 192)', { timeout: 20_000 }, () => {
+describe('createWorker platform', { timeout: 20_000 }, () => {
   it('seeds and registers for the platform it is given: linux (the default) the card reader and the camera, darwin neither', async () => {
     const linux = await createWorker(options());
     try {
@@ -257,7 +257,7 @@ describe('createWorker rclone rcd', () => {
     expect(rcdOptions.map((o) => o.env)).toEqual([env]);
   });
 
-  it('keeps its config under <configDir>/rclone, refreshes it on a settings change and stops it at shutdown (R90)', async () => {
+  it('keeps its config under <configDir>/rclone, refreshes it on a settings change and stops it at shutdown', async () => {
     const worker = await createWorker(options());
     expect(rcds).toHaveLength(1);
     const [rcd] = rcds;
@@ -405,7 +405,7 @@ describe('createWorker sources', { timeout: 20_000 }, () => {
     }
   });
 
-  it('lets AIM_FAKE_DEVICES replace the stored instances, and AIM_PTP=1 add the camera beside the fake cards (R156)', async () => {
+  it('lets AIM_FAKE_DEVICES replace the stored instances, and AIM_PTP=1 add the camera beside the fake cards', async () => {
     const fake = await createWorker(options());
     try {
       store(fake, { version: 1, sources: [{ id: 'cards', type: 'block', name: 'USB readers' }] });
@@ -484,7 +484,7 @@ describe('createWorker sources', { timeout: 20_000 }, () => {
   });
 });
 
-describe('createWorker settings repairs (SW-A-01)', { timeout: 20_000 }, () => {
+describe('createWorker settings repairs', { timeout: 20_000 }, () => {
   /** A configuration folder whose stored settings hold an exporter instance the lenient read has to drop. */
   function seedDamaged(): void {
     const db = openDb(path.join(configDir, 'aim.db'));

@@ -14,12 +14,12 @@ export interface TransformerFixture {
   teardown(): Promise<void>;
   /** Makes a file unreadable (the usual fixture removes it from disk). */
   breakFile?(f: MediaFile): Promise<void>;
-  /** What the transform must be seen to do on these files: `sidecars` it yields at least one `{ path, role: 'sidecar' }` (R537). */
+  /** What the transform must be seen to do on these files: `sidecars` it yields at least one `{ path, role: 'sidecar' }`. */
   expect?: { sidecars?: true };
   /**
-   * A grouped transform (R538): the suite calls `transform(files, ctx)` once over the whole fixture, as the stage does for one group,
+   * A grouped transform: the suite calls `transform(files, ctx)` once over the whole fixture, as the stage does for one group,
    * instead of once per file, and expects at least one derived file (the merged one, which the stage puts on the first file's row).
-   * It may hand back only some of the originals, the members it consumed (R570): a member it leaves out is left as it is by the stage.
+   * It may hand back only some of the originals, the members it consumed: a member it leaves out is left as it is by the stage.
    */
   groups?: true;
 }
@@ -35,7 +35,7 @@ const isAnyOriginal = (out: Partial<MediaFile>, sources: MediaFile[]): boolean =
 /** A derived file's variant is a lower-case token, or none (the stage names it after the instance then). */
 const VARIANT_TOKEN = /^[a-z0-9_-]+$/;
 
-/** What each call is given, as the stage calls the transform: one file per call, or the whole fixture as one group (R538). */
+/** What each call is given, as the stage calls the transform: one file per call, or the whole fixture as one group. */
 const callsOf = (fixture: TransformerFixture): MediaFile[][] => (fixture.groups === true ? [fixture.files] : fixture.files.map((f) => [f]));
 
 /** The outputs of one call of the transform: deep copies of `sources` go in (one file, or a group). */
@@ -93,7 +93,7 @@ export function describeTransformer(name: string, setup: () => Promise<Transform
       expect(fixture.files.length).toBeGreaterThanOrEqual(2);
       for (const sources of callsOf(fixture)) {
         const outputs = filesAmong(await outputsOf(transformer, sources, fixture));
-        // A group call may leave members out (R570); none may be yielded twice, and one at least is handed back.
+        // A group call may leave members out; none may be yielded twice, and one at least is handed back.
         const times = sources.map((source) => outputs.filter((out) => isOriginal(out, source)).length);
         if (fixture.groups === true) {
           expect(Math.max(...times)).toBe(1);
@@ -104,7 +104,7 @@ export function describeTransformer(name: string, setup: () => Promise<Transform
       }
     }, 15_000); // a real tool per transformer under the lane's load (1.5 s measured, the share transform)
 
-    it('yields at least one derived file for a group (R538)', async (t) => {
+    it('yields at least one derived file for a group', async (t) => {
       if (fixture.groups !== true) return t.skip();
       const outputs = filesAmong(await outputsOf(transformer, fixture.files, fixture));
       expect(outputs.filter((out) => !isAnyOriginal(out, fixture.files)).length).toBeGreaterThanOrEqual(1);
@@ -123,7 +123,7 @@ export function describeTransformer(name: string, setup: () => Promise<Transform
       }
     });
 
-    it('gives every sidecar output a path that exists, and never also yields that path as a file (R537)', async () => {
+    it('gives every sidecar output a path that exists, and never also yields that path as a file', async () => {
       let seen = 0;
       for (const sources of callsOf(fixture)) {
         const outputs = await outputsOf(transformer, sources, fixture);

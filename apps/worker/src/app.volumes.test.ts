@@ -11,7 +11,7 @@ import { spawnHelper } from './win-helper.ts';
 import type { HelperChild } from './win-helper.ts';
 
 /**
- * The card readers' wiring in the worker (Task 193, ruling R1076): the volume commands run in a SECOND, job-less instance of the helper
+ * The card readers' wiring in the worker: the volume commands run in a SECOND, job-less instance of the helper
  * that starts after the job helper and stops before it; the `volumes` type is registered on win32 only; a seeded `volumes` instance is a
  * known source type. Both helpers are the fake helper (a Node script) with their own request logs.
  */
@@ -44,7 +44,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-/** A spawn that starts the fake helper with a log of its own; the device helper's fake also answers the volume commands and the portable-device ones (Task 205). */
+/** A spawn that starts the fake helper with a log of its own; the device helper's fake also answers the volume commands and the portable-device ones. */
 function spawner(role: string, withVolumes: boolean): (file: string) => HelperChild {
   return () => {
     const log = path.join(dir, `${role}-${started.length}.log`);
@@ -78,7 +78,7 @@ const systemErrors = (w: WorkerHandle): string[] =>
     .filter((n) => n.event === 'system.error')
     .map((n) => n.body);
 
-/** The commands a helper received, without `volume.info` and `wpd.list` (the poll of the USB camera, Task 205; app.wpd.test.ts pins it): the lister asks it about every drive letter this machine has (none on Linux), which is not what is pinned here. */
+/** The commands a helper received, without `volume.info` and `wpd.list` (the poll of the USB camera; app.wpd.test.ts pins it): the lister asks it about every drive letter this machine has (none on Linux), which is not what is pinned here. */
 const requestsOf = async (log: string): Promise<string[]> =>
   (await readFile(log, 'utf8').catch(() => ''))
     .split('\n')

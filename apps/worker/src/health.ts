@@ -36,16 +36,16 @@ export interface HealthMonitorDeps {
   statRoot?: RootStat;
   /** A root's free space in bytes. Default: the filesystem's (`statfs`). */
   freeBytes?: (root: string) => Promise<number>;
-  /** Whether a path sits on a mounted filesystem other than the root one. Default: `onMountedFilesystem` (R114). */
+  /** Whether a path sits on a mounted filesystem other than the root one. Default: `onMountedFilesystem`. */
   onMounted?: (p: string) => Promise<boolean>;
   /**
-   * Whether a path's filesystem is there right now, for the "Destination not mounted" alert of a `require_mountpoint` root. Default: `mountedNow` (D22):
+   * Whether a path's filesystem is there right now, for the "Destination not mounted" alert of a `require_mountpoint` root. Default: `mountedNow`:
    * the device test on Linux and macOS, and on Windows the drive or share root has to answer a stat.
    */
   isMountpoint?: (p: string) => Promise<boolean>;
   /** Run by the first check at least a day after the last run (or after `start()`); never rejects the check. The job log prune (GC8). */
   daily?: () => void | Promise<void>;
-  /** The repairs the settings store made reading the stored document (`SettingsStore.repairs`), shown as `settings_repairs` (SW-A-01). Default none. */
+  /** The repairs the settings store made reading the stored document (`SettingsStore.repairs`), shown as `settings_repairs`. Default none. */
   repairs?: () => readonly string[];
   /** Where a tool is: file-system lookups only, nothing is started. Default: `resolveTool` (the tools folder, then PATH). A test passes its own. */
   resolveTool?: ToolLookup;
@@ -96,7 +96,7 @@ const IMMICH = 'immich';
 const FOLDER = 'folder';
 /** How many distinct failure messages of one part of a check are remembered as said. */
 const MAX_SAID = 8;
-/** How many repair lines `/state` carries; the rest is counted (SW-A-01). */
+/** How many repair lines `/state` carries; the rest is counted. */
 const MAX_REPAIRS = 10;
 /** How much of a failed tools report's message `/state` carries. */
 const TOOLS_ERROR_CHARS = 200;
@@ -154,7 +154,7 @@ function byId<T>(entries: ReadonlyArray<readonly [string, T | undefined]>): Reco
  * Checks every enabled Immich instance's connection and every enabled folder instance's root,
  * once at `start()` and then every interval, for `/state.health`. A root short of space raises a
  * `system.error`, at most once an hour per instance and root; so does a `require_mountpoint` root
- * that is not a mountpoint (D22). The same timer runs `daily` once a day (GC8).
+ * that is not a mountpoint. The same timer runs `daily` once a day (GC8).
  */
 export class HealthMonitor {
   private readonly deps: HealthMonitorDeps;
@@ -363,10 +363,10 @@ export class HealthMonitor {
 
   /**
    * Free space of the instance's root, and whether it sits on a mounted filesystem other than the
-   * root one (R114, R117: not the folder exporter's literal `require_mountpoint`); a root that
+   * root one (not the folder exporter's literal `require_mountpoint`); a root that
    * cannot be read is empty and unmounted and raises no alert. One that is not there yet is also
    * `exists: false`, but only when its nearest existing ancestor is on a mounted filesystem: below
-   * an unmounted share's missing mountpoint it still reads "not mounted" (SW-A-16). A folder
+   * an unmounted share's missing mountpoint it still reads "not mounted". A folder
    * instance whose config does not parse is left out.
    */
   private async checkRoot(instance: ExporterInstance): Promise<RootHealth | undefined> {
@@ -379,7 +379,7 @@ export class HealthMonitor {
       const [free, mounted] = await Promise.all([this.freeBytes(root), this.onMounted(root)]);
       health = { path: root, free_bytes: free, mounted };
     } catch (e) {
-      // A root that is not there yet is not an alarm: the Folder exporter creates it on the first copy (SW-A-16).
+      // A root that is not there yet is not an alarm: the Folder exporter creates it on the first copy.
       const gone = (e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
       const notCreated = gone && (await this.onMounted(await nearestExisting(root)));
       return { path: root, free_bytes: 0, mounted: false, ...(notCreated ? { exists: false as const } : {}) };

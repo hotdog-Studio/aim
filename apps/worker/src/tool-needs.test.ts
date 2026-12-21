@@ -340,7 +340,7 @@ describe('tools with no Windows build (windows: false)', () => {
   });
 });
 
-describe('the HEIC/HEIF transform needs no tool (D114: the built-in decoder serves every platform)', () => {
+describe('the HEIC/HEIF transform needs no tool (the built-in decoder serves every platform)', () => {
   const none = lookupOf({});
   const heifOn = doc({ transforms: [instance('h1', 'heif')] });
   /** What the strip counts: not usable, not unavailable, and needed by something that is on. */
@@ -385,7 +385,7 @@ describe('a bundled program is reported as bundled (W3-fetch)', () => {
   });
 });
 
-describe("Hugin's tools on Windows: 'Not available on Windows' only when its installer did not unpack (windows: 'when-found'; D75)", () => {
+describe("Hugin's tools on Windows: 'Not available on Windows' only when its installer did not unpack (windows: 'when-found')", () => {
   const HUGIN = ['align_image_stack', 'enfuse', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'];
   const hugin = (names: string[]): ToolLookup => lookupOf(Object.fromEntries(names.map((n) => [n, path.win32.join('C:\\', 'vendor', 'hugin', 'bin', `${n}.exe`)])));
   const on = doc({ transforms: [instance('t1', 'hdr'), instance('t2', 'focus-stack'), instance('t3', 'panorama')] });
@@ -470,7 +470,7 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
   });
 });
 
-describe('toolsReport on Linux: what is fetched, what a person installs (design 6.8)', () => {
+describe('toolsReport on Linux: what is fetched, what a person installs', () => {
   const everything = doc({
     transforms: [instance('v', 'video'), instance('d', 'dng'), instance('t', 'timelapse'), instance('h', 'hdr'), instance('f', 'focus-stack'), instance('p', 'panorama')],
     exporters: [instance('i', 'immich-cli'), instance('r', 'rclone'), instance('s', 'restic')],
@@ -687,7 +687,7 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
   }, 20_000);
 });
 
-describe('the Windows helper as a need of the Windows sources (Task 205)', () => {
+describe('the Windows helper as a need of the Windows sources', () => {
   const sources = (...types: string[]): AppSettings => doc({ sources: types.map((type) => instance(type, type)) });
   const helper = (report: ToolView[]): ToolView | undefined => report.find((t) => t.name === HELPER_TOOL);
   const FILE = String.raw`C:\aim\helper\aim-helper.exe`;

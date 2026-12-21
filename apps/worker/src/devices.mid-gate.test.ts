@@ -12,7 +12,7 @@ import { Bus } from './bus.ts';
 import { DeviceManager } from './devices.ts';
 
 /**
- * R361 (Task 170): the gate's mid-gate settle check sits just before `card.detected`, after every await. A drop folder polled
+ * The gate's mid-gate settle check sits just before `card.detected`, after every await. A drop folder polled
  * settling again while the gate was opening it takes no `card.detected` and no job; the check clears the revision the folder was
  * acted on at (so it is gated again once it has settled, even back at that revision), and the session the gate opened is kept,
  * not closed. `devices.test.ts` holds the settle cases among the drop folder's; these are the ones that name the ordering.
@@ -126,8 +126,8 @@ async function gateHeldOpen() {
   return { src, dm, admitting };
 }
 
-describe('the mid-gate settle check of a drop folder (R361)', () => {
-  it('R361: a settle polled during the gate’s last await is seen after it: no card.detected, no job, Settling…, and the opened session is kept', async () => {
+describe('the mid-gate settle check of a drop folder', () => {
+  it('a settle polled during the gate’s last await is seen after it: no card.detected, no job, Settling…, and the opened session is kept', async () => {
     const { src, dm, admitting } = await gateHeldOpen();
     src.info = folder(B, true);
     await dm.tick();
@@ -140,7 +140,7 @@ describe('the mid-gate settle check of a drop folder (R361)', () => {
     expect({ enqueued, notified, closed }).toEqual({ enqueued: [], notified: [], closed: [] });
   });
 
-  it('R361: the check clears the revision acted on: the folder settling back at the revision it was gated at is gated again, card.detected once', async () => {
+  it('the check clears the revision acted on: the folder settling back at the revision it was gated at is gated again, card.detected once', async () => {
     const { src, dm, admitting } = await gateHeldOpen();
     src.info = folder(B, true);
     await dm.tick();
@@ -154,7 +154,7 @@ describe('the mid-gate settle check of a drop folder (R361)', () => {
     expect({ enqueued, notified: notified.map((n) => n.name), opens: src.opens }).toEqual({ enqueued: [[ID, 'auto']], notified: ['card.detected'], opens: 2 });
   });
 
-  it('R361: reads the poll as it is at the check, not as it was when the gate began: a settle that already ended is no settle', async () => {
+  it('reads the poll as it is at the check, not as it was when the gate began: a settle that already ended is no settle', async () => {
     const { src, dm, admitting } = await gateHeldOpen();
     src.info = folder(B, true);
     await dm.tick();

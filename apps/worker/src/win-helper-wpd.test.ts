@@ -1,4 +1,4 @@
-// The fake helper's portable-device commands (Task 204): Task 205's tests script `wpd.list`, `wpd.files`, `wpd.copy` (with its per-file
+// The fake helper's portable-device commands: the tests script `wpd.list`, `wpd.files`, `wpd.copy` (with its per-file
 // events, a busy device, an unplug in the middle of a copy) and `wpd.cancel` through it, on every platform. The real commands are in
 // win-helper-wpd.windows.test.ts and the helper's self-test. The script format is documented at the top of fake-win-helper.mjs.
 import { spawn } from 'node:child_process';
@@ -228,7 +228,7 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
     });
   });
 
-  describe('as the real helper answers (fix round 1: Task 205 trusts the fake field by field)', () => {
+  describe('as the real helper answers (fix round 1: the fake is trusted field by field)', () => {
     it('answers BUSY, with the entry\'s own code, for an id the script lists as unreadable (a locked phone the helper never identified), not NOT_FOUND', async () => {
       const helper = await startFake({ devices: [CAMERA], unreadable: [{ id: 'locked-phone', name: 'Pixel', code: 'BUSY' }, { id: 'sleeping', name: 'Old camera', code: 'FAILED' }] });
       await expect(helper.request('wpd.files', { device: 'locked-phone' })).rejects.toMatchObject({ code: 'BUSY' });
@@ -243,7 +243,7 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       await expect(helper.request('wpd.files', { device: 'wia-scanner' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
 
-    it('D92: counts the storages that have a DCIM; a device with none on any storage is read whole (every file listed, storages 0, whole true); one with no storage is BUSY', async () => {
+    it('counts the storages that have a DCIM; a device with none on any storage is read whole (every file listed, storages 0, whole true); one with no storage is BUSY', async () => {
       const elsewhere = { ...CAMERA, id: 'phone', files: [{ handle: 'p1', relpath: 'Music/song.mp3', size: 3 }] };
       const nothing = { ...CAMERA, id: 'blank', files: [] };
       const helper = await startFake({ devices: [CAMERA, elsewhere, nothing, { ...CAMERA, id: 'empty', noStorage: true }] });

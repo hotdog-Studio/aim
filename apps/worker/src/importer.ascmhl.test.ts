@@ -15,7 +15,7 @@ import { FolderConfigSchema, folderExporter } from './exporters/folder.ts';
 import { requestRetry } from './retry.ts';
 
 /**
- * The end-of-job hook (`Exporter.afterJob`, R469) and the Folder exporter's ASC MHL generations (Task 97b), through the worker:
+ * The end-of-job hook (`Exporter.afterJob`) and the Folder exporter's ASC MHL generations, through the worker:
  * a Panasonic P2 card is offloaded whole by a Card mirror instance, one generation per job in the card's own folder.
  */
 

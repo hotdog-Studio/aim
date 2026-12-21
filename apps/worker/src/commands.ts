@@ -55,19 +55,19 @@ import type { ChunkAnswer, ChunkRange } from './uploads/types.ts';
  */
 export interface WorkerCommands {
   import(deviceId: string, body: ImportCommand): Promise<{ job_id: number }>;
-  /** ConflictError for a card whose source is not `removable` (a drop folder or an upload has nothing to unmount, R288) and while importing. */
+  /** ConflictError for a card whose source is not `removable` (a drop folder or an upload has nothing to unmount) and while importing. */
   unmount(deviceId: string): Promise<void>;
   cancel(jobId: number): Promise<void>;
   retry(jobId: number): Promise<{ job_id: number }>;
   /**
-   * Unknown exporters or transforms, an override key the exporter's type does not offer (R124), or
-   * an override value its config schema refuses (R136), in new rules → ValidationError;
+   * Unknown exporters or transforms, an override key the exporter's type does not offer, or
+   * an override value its config schema refuses, in new rules → ValidationError;
    * `clock_offset` is stored inside the rules.
    */
   patchVolume(id: string, patch: VolumePatch): Promise<VolumeRow>;
   /**
    * Forgets the card's dedupe index, and a drop folder's stored fingerprint, so its next job
-   * imports it in full (R304); ConflictError while a job for it is queued or running.
+   * imports it in full; ConflictError while a job for it is queued or running.
    */
   forgetHistory(id: string): Promise<{ deleted: number }>;
   /**
@@ -79,7 +79,7 @@ export interface WorkerCommands {
    */
   deleteVolume(id: string): Promise<{ deleted: { files: number } }>;
   /**
-   * Marks notifications read: the body's `ids`, or everything up to its `up_to` (R319); a
+   * Marks notifications read: the body's `ids`, or everything up to its `up_to`; a
    * ZodError (400) for anything else. Answers how many are unread now and puts
    * `notifications_read` on the bus.
    */
@@ -94,16 +94,16 @@ export interface WorkerCommands {
   clearThumbs(): Promise<void>;
   /**
    * Classifies an upload manifest against its card's history and creates nothing: no job, card,
-   * device or registry entry (R248a). The instances are the manifest's `exporters` among the
+   * device or registry entry. The instances are the manifest's `exporters` among the
    * enabled ones, else every enabled one, after the card's rules when the card exists.
-   * ConflictError when the card is ignored (R270).
+   * ConflictError when the card is ignored.
    */
   checkUpload(body: unknown): Promise<UploadCheck>;
   /**
-   * Starts an upload from the same manifest, classified again (R238): the card's row and device,
-   * then its job. An existing card keeps its stored label (R265). ConflictError when the card is
-   * ignored (R270), while it has an upload running (review focus 3) or when the work dir cannot
-   * hold the bytes to send (R244).
+   * Starts an upload from the same manifest, classified again: the card's row and device,
+   * then its job. An existing card keeps its stored label. ConflictError when the card is
+   * ignored, while it has an upload running or when the work dir cannot
+   * hold the bytes to send.
    */
   createUpload(body: unknown): Promise<{ job_id: number; send: number[] }>;
   /** Each wanted file's received offset, for a resuming browser; NotFoundError once the job ended. */
@@ -114,7 +114,7 @@ export interface WorkerCommands {
    * `receiving`), NotFoundError (404) once the job ended.
    */
   uploadChunk(jobId: number, n: number, range: ChunkRange, body: Readable): Promise<ChunkAnswer>;
-  /** Goes on with what has arrived: the files not received fail `not_received` (R248b). */
+  /** Goes on with what has arrived: the files not received fail `not_received`. */
   finishUpload(jobId: number): Promise<void>;
 }
 
@@ -128,11 +128,11 @@ export interface CommandDeps {
   bus: Bus;
   configDir: string;
   env: NodeJS.ProcessEnv;
-  /** The worker's operating system, for the roots and the picker (design 5.3); this machine's when omitted. */
+  /** The worker's operating system, for the roots and the picker; this machine's when omitted. */
   platform?: Platform;
   /** Zone for the samples' mtime and import wall clocks (process zone when omitted). */
   tz?: string;
-  /** The worker's shared rclone rcd (R90). */
+  /** The worker's shared rclone rcd. */
   rcd: () => RcClient;
   /** The browser uploads in progress. */
   uploads: UploadRegistry;
@@ -145,16 +145,16 @@ export interface CommandDeps {
 /** How many of the last successful job's files the layout preview renders. */
 const PREVIEW_SAMPLES = 40;
 const NO_TEST = 'No connection test for this type';
-/** One upload per card at a time (R244, review focus 3). */
+/** One upload per card at a time. */
 const UPLOAD_RUNNING = 'An upload from this device is already running';
 /** Deleting a card that is present: a drop folder is a card for as long as its folder exists. */
 const CARD_PRESENT = 'Unplug it first';
 const DROP_PRESENT = 'Remove or disable its folder first';
-/** An ignored card takes no upload: the check says so, and so does the create (R270). */
+/** An ignored card takes no upload: the check says so, and so does the create. */
 const UPLOAD_IGNORED = 'This device is ignored. Un-ignore it on Cards.';
-/** An upload card's model, and its device's message until its job starts (R238). */
+/** An upload card's model, and its device's message until its job starts. */
 const UPLOAD_MODEL = 'Upload';
-/** What an unmount of a drop folder answers (R288). */
+/** What an unmount of a drop folder answers. */
 const NOTHING_TO_UNMOUNT = 'Nothing to unmount';
 
 const PreviewBodySchema = LayoutPreviewBodySchema.extend({ layout: FolderLayoutSchema });
@@ -168,7 +168,7 @@ const volumeRow = (db: Db, id: string): VolumeRow | undefined =>
   db.select().from(volumes).where(eq(volumes.id, id)).get();
 
 /**
- * How many files the card's dedupe index holds, as the Cards page counts them (a file recognised under a second time, Task 196, is one file,
+ * How many files the card's dedupe index holds, as the Cards page counts them (a file recognised under a second time, is one file,
  * not two rows; a file only some instances covered counts too). Asked BEFORE the card's `imported_file_exporters` rows are deleted: the
  * answer of Forget history and Delete card is the number the page showed.
  */
@@ -205,10 +205,10 @@ function volumeChanges(patch: VolumePatch, rules: CardRules | null): Partial<Vol
 }
 
 /**
- * The card's `after_import` rule (Task 137): it belongs to a drop folder card only, and `move` or
+ * The card's `after_import` rule: it belongs to a drop folder card only, and `move` or
  * `delete` needs a folder that can be written to. The check runs while the card is connected, as the
  * source knows its folder; a rule for a card that is absent is accepted, and a folder that is read-only
- * when it next ends a job fails that step with one warn line and leaves the files (R665).
+ * when it next ends a job fails that step with one warn line and leaves the files.
  */
 async function afterImportErrors(rules: CardRules, id: string, devices: DeviceManager): Promise<FieldError[]> {
   if (rules.after_import === undefined) return [];
@@ -221,7 +221,7 @@ async function afterImportErrors(rules: CardRules, id: string, devices: DeviceMa
 
 /**
  * Each exporter override merged onto its instance's stored config and checked with the type's
- * config schema, as Settings checks an instance (R136). An issue on a key the override does not
+ * config schema, as Settings checks an instance. An issue on a key the override does not
  * set is the instance's (Settings reports it), not the card's. An instance whose type no plugin
  * provides cannot be checked, so its override is refused.
  */
@@ -311,9 +311,9 @@ async function runPluginTest(plugins: PluginRegistry, body: PluginTestBody): Pro
 
 /**
  * The manifest's card and its classification against that card's history; nothing is written
- * (R248a). An ignored card is refused (R270). The instances are picked as the job will pick them
+ *. An ignored card is refused. The instances are picked as the job will pick them
  * (`mountPhase`): the card's rules, then the manifest's `exporters` among the enabled instances.
- * `manifest` is the one given with the card named by its stored label when the card exists (R265):
+ * `manifest` is the one given with the card named by its stored label when the card exists:
  * the manifest's `card.name` names only a new card, so the registry entry, the polled device, the
  * attach and the row all carry one name.
  */
@@ -328,7 +328,7 @@ function classifyUpload(db: Db, app: AppSettings, given: UploadManifest): { volu
   return { volumeId, manifest, check: classifyManifest(db, volumeId, manifest.files, resolved.extensions, instances) };
 }
 
-/** ConflictError when the work dir's filesystem cannot hold the bytes to send (R244). */
+/** ConflictError when the work dir's filesystem cannot hold the bytes to send. */
 async function ensureWorkSpace(deps: CommandDeps, need: number): Promise<void> {
   const workDir = workRootOf(deps.configDir);
   // A worker that has run no job yet may have no work dir to ask about.
@@ -338,7 +338,7 @@ async function ensureWorkSpace(deps: CommandDeps, need: number): Promise<void> {
 }
 
 /**
- * The create sequence after its checks (R238): the registry entry, then the card's row and device,
+ * The create sequence after its checks: the registry entry, then the card's row and device,
  * in one synchronous stretch (a poll in between would find the entry and add the device itself),
  * then the job. A failed attach or enqueue undoes what came before it: no entry without a device,
  * no device without a job.
@@ -358,7 +358,7 @@ async function startUpload(deps: CommandDeps, volumeId: string, manifest: Upload
     return await deps.queue.enqueue(volumeId, 'manual', { exporters: manifest.exporters });
   } catch (e) {
     uploads.unregister(volumeId);
-    // An upload's device leaves the dashboard when its job ends (R243); this one's job never began.
+    // An upload's device leaves the dashboard when its job ends; this one's job never began.
     await devices.jobFinished(volumeId, 'failed');
     throw e;
   }
@@ -370,10 +370,10 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
     async import(deviceId, body) {
       const { exporters } = ImportCommandSchema.parse(body);
       const device = devices.require(deviceId);
-      // An ejected card is no longer in its reader: it starts no job (design 6.2).
+      // An ejected card is no longer in its reader: it starts no job.
       if (device.state === 'ejected') throw new ConflictError(EJECTED_MESSAGE);
       if (device.ejecting === true) throw new ConflictError(UNMOUNTING_MESSAGE);
-      // A camera another program holds may have no row yet, and a job needs one (R162).
+      // A camera another program holds may have no row yet, and a job needs one.
       if (device.info.busy === true) throw new ConflictError(CAMERA_BUSY_MESSAGE);
       if (device.info.unreachable === true) throw new ConflictError(CAMERA_UNREACHABLE_MESSAGE);
       // The add-time gate is still opening and checking the card; it decides first. A drop folder
@@ -392,7 +392,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
     },
 
     async unmount(deviceId) {
-      // A drop folder is read in place, never mounted: an unmount would only mark it "Unmounted" (R288).
+      // A drop folder is read in place, never mounted: an unmount would only mark it "Unmounted".
       if (!devices.require(deviceId).entry.capabilities.removable) throw new ConflictError(NOTHING_TO_UNMOUNT);
       await devices.unmount(deviceId);
     },
@@ -430,7 +430,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         const card = volumeRow(db, id);
         if (card === undefined) throw new NotFoundError(`Unknown card ${id}`);
         // The per-instance rows go too, or the next import would still skip the files for those instances (GC7).
-        // So does a drop folder's stored fingerprint, or it would stay "Imported" (R304). The card's
+        // So does a drop folder's stored fingerprint, or it would stay "Imported". The card's
         // newest job becomes the history floor, so the ignored files its jobs listed are listed again.
         const deleted = db.transaction((tx) => {
           const files = indexedFiles(db, id);
@@ -496,7 +496,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       } catch (e) {
         // rclone would not start or did not answer: its own words (the address, its last error lines) reach the page, as a 503 and not "Internal error".
         // What reaches the browser is rclone's own text, which can repeat an address with `user:pass@` in it, and is bounded: the arguments of its
-        // start hold no credential by design (R115), its stderr is rclone's. `scrubUserinfo` is the repo's means for an address in a text.
+        // start hold no credential by design, its stderr is rclone's. `scrubUserinfo` is the repo's means for an address in a text.
         throw new UnavailableError(scrubUserinfo(messageOf(e)).slice(0, RCLONE_ERROR_CHARS));
       }
     },
@@ -507,7 +507,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
 
     async createUpload(body) {
       const { volumeId, manifest, check } = classifyUpload(db, settings.get(), UploadManifestSchema.parse(body));
-      // Two tabs uploading as the same card (review focus 3).
+      // Two tabs uploading as the same card.
       if (uploads.entries().some((e) => e.volumeId === volumeId) || queue.isBusy(volumeId)) {
         throw new ConflictError(UPLOAD_RUNNING);
       }
@@ -525,7 +525,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       try {
         return await uploads.appendChunk(jobId, n, range, body);
       } catch (e) {
-        // Not receiving yet (queued, mounting or scanning): the browser keeps polling (409 `queued`, R263).
+        // Not receiving yet (queued, mounting or scanning): the browser keeps polling (409 `queued`).
         const queued = e instanceof NotReceivingError && beforeReceiving(queue.view(jobId));
         throw queued ? new UploadQueuedError() : e;
       }

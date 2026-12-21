@@ -66,7 +66,7 @@ export const isPartFile = (name: string): boolean => PART_NAME.test(name);
  * taken) and the rename then replaces only that empty placeholder. That leaves a small window: a
  * writer that renames over `dst` between the two (another process, or an `overwrite` copy) loses
  * its file to this one, and a reader may see the empty placeholder: for as long as the rename takes,
- * which is up to about a second when the system refuses it for a moment (`renameRetry`, design 5.3).
+ * which is up to about a second when the system refuses it for a moment (`renameRetry`).
  */
 async function reserveAndRename(part: string, dst: string): Promise<void> {
   const handle = await fs.promises.open(dst, 'wx');
@@ -257,7 +257,7 @@ export interface LinkOptions extends CopyOptions {
 }
 
 /**
- * The rename fast path's placement (Task 138, R706): puts `src` at `dst` WITHOUT a copy and WITHOUT ever leaving the file under a
+ * The rename fast path's placement: puts `src` at `dst` WITHOUT a copy and WITHOUT ever leaving the file under a
  * name a crash sweep deletes. `src` is hard-linked to a hidden `.part` beside `dst` (so the source name stays), the `.part` is
  * checked (`expect`), read once to hash it (xxh128, sha1 when wanted, the bytes counted through `onBytes`), passed to `verify`
  * (a `reread` reads it again), given `mtime`, and only then takes the name `dst` by a copy's final-placement rules (`place`:

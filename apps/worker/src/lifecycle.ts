@@ -32,8 +32,8 @@ function sidecarBytesPlaced(db: Queries, jobId: number): number {
 /**
  * An interrupted job's files still `pending` never got their results: they end `cancelled`. The
  * counters and capture range are then derived from the rows, which already hold every file the
- * job finished (R23), as the importer's own finish would have (R40). What the rows do not hold stays, as the finish adds
- * it (C1-08): the skipped count the scan stored for a drop folder's already-imported files, which have no rows (R285), and
+ * job finished, as the importer's own finish would have. What the rows do not hold stays, as the finish adds
+ * it: the skipped count the scan stored for a drop folder's already-imported files, which have no rows, and
  * the bytes of the support files that landed and of the sidecars the instances placed (`movedExtraBytes`).
  */
 function settleInterrupted(db: Queries, jobId: number): void {
@@ -52,7 +52,7 @@ function settleInterrupted(db: Queries, jobId: number): void {
 
 /**
  * The sizes of the support files that landed, as the finish counts them (`movedExtraBytes`): the inventory row's marker tells a support
- * file without any run state (M7). It ends `ignored` whether an instance copied it or found it already at the destination, so a copy
+ * file without any run state. It ends `ignored` whether an instance copied it or found it already at the destination, so a copy
  * is told by a `done` result; a `partial` one landed somewhere too.
  */
 function supportBytes(rows: JobFileRow[], results: ExportResultRow[]): number {
@@ -94,7 +94,7 @@ export function cleanWorkDirs(configDir: string): Promise<void> {
   return emptyDir(workRootOf(configDir));
 }
 
-/** The marker `failRunning` leaves in the config dir: a job was cut off while it may have had a copy in flight (C1-06). */
+/** The marker `failRunning` leaves in the config dir: a job was cut off while it may have had a copy in flight. */
 const DIRTY_MARKER = '.dirty-shutdown';
 
 /**
@@ -137,7 +137,7 @@ const defaultProbeOps: CaseProbeOps = {
 };
 
 /**
- * Probes once whether the work dir's file system ignores case (R786) and tells the work-path builder: a file with upper-case letters in its
+ * Probes once whether the work dir's file system ignores case and tells the work-path builder: a file with upper-case letters in its
  * name is created under `<configDir>/work` and looked up by its lower-cased name. Only on such a file system do a cased folder or stem
  * get a hash in the work path (`paths.ts`); everywhere else the work path keeps its cased names, which restic snapshots and the job UI
  * show. Only a clean "the lower-cased name does not exist" (ENOENT) means case sensitive: the case-insensitive mode is the safe one (two
@@ -265,7 +265,7 @@ async function removeStale(file: string, log: (line: string) => void): Promise<b
 }
 
 /**
- * Start-up after a crash (R131): removes the copies the folder exporter had in flight, its own
+ * Start-up after a crash: removes the copies the folder exporter had in flight, its own
  * `.part` files (`isPartFile`) under each of `roots`, with a log line each, and returns how many
  * went. Nothing else under a root is touched.
  */
@@ -275,7 +275,7 @@ export async function sweepPartFiles(roots: string[], log: (line: string) => voi
 
 /**
  * `sweepPartFiles` over roots that may need to be mounted, which also says which roots it could not sweep (not mounted, or not
- * walkable): the start-up keeps its dirty marker for those, so the next start tries them again (C1-06).
+ * walkable): the start-up keeps its dirty marker for those, so the next start tries them again.
  */
 export async function sweepPartRoots(
   roots: SweepRoot[],
@@ -304,7 +304,7 @@ export function pruneJobLog(db: Db, days = 90, now: Date = new Date()): number {
 }
 
 /**
- * Start-up: a delivery still sending when the last process stopped (R329) never got its outcome;
+ * Start-up: a delivery still sending when the last process stopped never got its outcome;
  * it fails with "Interrupted by a restart". Returns how many. Only an entry's deliveries are
  * pending rows, so nothing else is touched.
  */
@@ -316,11 +316,11 @@ export function settleInterruptedDeliveries(db: Db, now: Date = new Date()): num
     .run().changes;
 }
 
-/** The most a shutdown waits for notifications still going out, and never more than the grace left (R116). */
+/** The most a shutdown waits for notifications still going out, and never more than the grace left. */
 export const NOTIFY_DRAIN_MS = 5000;
 
 /**
- * What notifications get after `failRunning` (R223): the grace is spent by then, and the
+ * What notifications get after `failRunning`: the grace is spent by then, and the
  * `job.problem` it raised gets this much of its own.
  */
 export const NOTIFY_DRAIN_FLOOR_MS = 5000;
@@ -349,8 +349,8 @@ export function quitSignal(): { promise: Promise<void>; fire(): void } {
 /**
  * The one shutdown sequence: stop taking work, give running jobs `graceMs` to end, give the
  * notifications they raised what is left of it (at most 5 s), then close. Jobs that outlive the
- * grace are failed, and their notifications get 5 s of their own (R223). An orderly stop passes `NO_TIME_LIMIT`: the file in flight
- * is waited for however long it takes (D154), and only the other steps keep their short bounds; the crash passes its short grace.
+ * grace are failed, and their notifications get 5 s of their own. An orderly stop passes `NO_TIME_LIMIT`: the file in flight
+ * is waited for however long it takes, and only the other steps keep their short bounds; the crash passes its short grace.
  * `quitNow` ends the wait at once: the jobs are failed as interrupted, as the grace's end does.
  */
 export async function shutdown(target: Stoppable, graceMs: number, quitNow?: Promise<void>): Promise<void> {
@@ -369,7 +369,7 @@ function fileLanded(target: Stoppable, graceMs: number, quitNow: Promise<void> |
   return quitNow === undefined ? landed : Promise.race([landed, quitNow.then(() => false)]);
 }
 
-/** What a stop request may carry: `now` is Quit now (D154), which ends the wait for the file in flight. */
+/** What a stop request may carry: `now` is Quit now, which ends the wait for the file in flight. */
 export interface StopOptions {
   now?: boolean;
 }
@@ -426,7 +426,7 @@ export function stopOnceOf(log: (line: string) => void, begin: (quitNow: Promise
   return stopRequests(log, begin).request;
 }
 
-/** R161: what a crash gives running jobs before they are marked interrupted. */
+/** What a crash gives running jobs before they are marked interrupted. */
 export const CRASH_GRACE_MS = 5000;
 /** The whole crash shutdown (unmounts, rcd) is cut here, so a hung close still exits. */
 const CRASH_LIMIT_MS = 15_000;
@@ -454,14 +454,14 @@ export interface StopHandlers {
   off(): void;
   /**
    * Starts the shutdown a signal starts (then exit 0, or 1 when it throws). False when one is already under way: the request is logged and ignored, except
-   * `{ now: true }` (Quit now, D154): that ends the wait for the file in flight, whether it began the stop or came during one.
+   * `{ now: true }` (Quit now): that ends the wait for the file in flight, whether it began the stop or came during one.
    */
   requestStop: StopRequest;
 }
 
 /**
- * Runs `shutdown` on the first of `signals` or of `requestStop` (the route `POST /shutdown`, Task 189), then exits 0 (1 when it
- * throws); whichever comes first, every later one is ignored. An unhandled rejection or uncaught exception (R161) is logged at error
+ * Runs `shutdown` on the first of `signals` or of `requestStop` (the route `POST /shutdown`), then exits 0 (1 when it
+ * throws); whichever comes first, every later one is ignored. An unhandled rejection or uncaught exception is logged at error
  * level with its stack, gets the same shutdown with a 5 s grace and exits 1, so the supervisor restarts the container; any failure
  * while a shutdown runs exits 1 at once.
  */
@@ -532,7 +532,7 @@ export function installSignalHandlers(
   return installStopHandlers(target, graceMs, signals, seam).off;
 }
 
-/** Set to 1 by the supervisor (scripts/start.mjs) in the environment of a child whose standard input is a pipe it holds and never writes to (every platform but Windows, design 6.2). */
+/** Set to 1 by the supervisor (scripts/start.mjs) in the environment of a child whose standard input is a pipe it holds and never writes to (every platform but Windows). */
 export const PARENT_WATCH_ENV = 'AIM_PARENT_WATCH';
 
 /** What `watchParentPipe` needs of standard input. */
@@ -549,7 +549,7 @@ export interface ParentWatchOptions {
 }
 
 /**
- * The parent-death watch (design 6.2): with `AIM_PARENT_WATCH=1` the end of `input` (it closes or fails: the supervisor that held the other end of the pipe
+ * The parent-death watch: with `AIM_PARENT_WATCH=1` the end of `input` (it closes or fails: the supervisor that held the other end of the pipe
  * is gone, however it went, even SIGKILL) is a stop request, the one a signal makes (`requestStop`, the shutdown of `installStopHandlers`). Whatever arrives on the
  * pipe is thrown away. Without the variable standard input is not even touched, for `inputOf` is not called (a worker started by hand, in a container or by a test never takes a closed standard input
  * as a stop). Returns whether the watch is on.

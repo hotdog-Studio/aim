@@ -102,12 +102,12 @@ export interface WorkerOptions {
    * set) and the upload source are always added after them.
    */
   sources?: SourceList;
-  /** The drop walker's clock, for its settle and rescan times; default `performance.now()` (monotonic, R348). Tests run it ahead. */
+  /** The drop walker's clock, for its settle and rescan times; default `performance.now()` (monotonic). Tests run it ahead. */
   dropNow?: () => number;
   /**
    * The rclone rc API's loopback `host:port`. Default (production): 127.0.0.1:5572 at every start, and when that port is taken one
    * free loopback port, once (the worker's log line `rclone rcd answered on <addr>` says which). A function is asked each time the rcd
-   * starts, and once more when that start finds the port taken (R735): the test harness passes one over a free-port pick.
+   * starts, and once more when that start finds the port taken: the test harness passes one over a free-port pick.
    */
   rcloneAddr?: string | (() => string | Promise<string>);
   /** The drizzle migrations; default: the bundle's copy beside the entry file, else core's own. */
@@ -123,13 +123,13 @@ export interface WorkerOptions {
   /** The runner for `icacls`; default the system runner. Tests pass a recorder. */
   run?: SourceRunner;
   /**
-   * Where aim-helper.exe is, for a `win32` worker (design 5.8). Default: `AIM_HELPER_PATH` when set, else `helper/aim-helper.exe` in the
+   * Where aim-helper.exe is, for a `win32` worker. Default: `AIM_HELPER_PATH` when set, else `helper/aim-helper.exe` in the
    * folder that holds `worker/` (`appDirOf`); a worker run from source has none, so it starts without the helper.
    */
   helperPath?: string;
   /** Starts the helper process; default the real exe. Tests pass a stand-in. */
   helperSpawn?: (file: string) => HelperChild;
-  /** Starts the second, job-less helper of the card readers (R1076); default `helperSpawn`, then the real exe. */
+  /** Starts the second, job-less helper of the card readers; default `helperSpawn`, then the real exe. */
   deviceHelperSpawn?: (file: string) => HelperChild;
   /**
    * What `POST /shutdown` calls once its answer is sent (`main.ts` passes the signal handlers' stopper, so the route, SIGTERM, SIGINT and
@@ -138,7 +138,7 @@ export interface WorkerOptions {
    */
   requestStop?: StopRequest;
   /**
-   * Told what the stop is waiting for while it waits for the file in flight (D154), at once and then every second: the file, its bytes, how many files. `main.ts` sends it
+   * Told what the stop is waiting for while it waits for the file in flight, at once and then every second: the file, its bytes, how many files. `main.ts` sends it
    * to the supervisor, which counts its kill bounds from the last one; a worker started with no supervisor leaves it out.
    */
   reportFinishing?: (report: FinishingReport) => void;
@@ -185,7 +185,7 @@ function messageOfFinished(db: Db, job: QueuedJob): string | undefined {
 }
 
 /**
- * Reports a finished job to its card, with the job it retries (R350), unless the card has moved
+ * Reports a finished job to its card, with the job it retries, unless the card has moved
  * on: a late callback after a re-plug must not mark the new card done.
  */
 async function reportToDevice(db: Db, devices: DeviceManager, job: QueuedJob, status: JobStatus): Promise<void> {
@@ -234,7 +234,7 @@ function onPausedChange(settings: SettingsStore, changed: () => void): () => voi
 
 /**
  * Stops every running job with the reason `interrupted`, softly: no new file starts and each ends at its next file boundary, but the files already being sent
- * land and are recorded (D154). `failRunning` (Quit now, or a stop that ran out of time) is what makes it hard.
+ * land and are recorded. `failRunning` (Quit now, or a stop that ran out of time) is what makes it hard.
  */
 async function interruptRunning(queue: JobQueue): Promise<void> {
   await Promise.all(queue.running().map((v) => queue.cancel(v.id, INTERRUPTED, { soft: true }).catch(() => undefined)));
@@ -265,7 +265,7 @@ async function drainedWithin(queue: JobQueue, ms: number, filesInFlight: () => n
 }
 
 /**
- * The shutdown's notification drain (R116): from now on a failed send is final, and the queue gets
+ * The shutdown's notification drain: from now on a failed send is final, and the queue gets
  * `ms` to empty; what is still queued or in delivery then is dropped, and the log says how much.
  */
 async function drainNotifications(notify: NotifyQueue, ms: number, log: (line: string) => void): Promise<boolean> {
@@ -293,8 +293,8 @@ async function recover(
 ): Promise<number[]> {
   const interrupted = markInterruptedJobs(db);
   if (interrupted.length > 0) log(`${interrupted.length} interrupted jobs marked failed`);
-  // Only a job that was running can have had a copy in flight (R131): one found running now, or one a forced shutdown or a crash
-  // already marked failed before this start, which left the dirty marker (C1-06). The marker is cleared once the sweep has run.
+  // Only a job that was running can have had a copy in flight: one found running now, or one a forced shutdown or a crash
+  // already marked failed before this start, which left the dirty marker. The marker is cleared once the sweep has run.
   if (interrupted.length > 0 || hasDirtyShutdown(configDir)) {
     const { unswept } = await sweepPartRoots(partSweepTargets(app.exporters), log);
     if (unswept.length === 0) clearDirtyShutdown(configDir);
@@ -343,7 +343,7 @@ function reportInterrupted(db: Db, ids: readonly number[], notify: NotifyQueue):
 }
 
 /**
- * One `system.error` for the start when the stored settings needed repairs (SW-A-01): a dropped exporter instance means jobs run
+ * One `system.error` for the start when the stored settings needed repairs: a dropped exporter instance means jobs run
  * without a destination the owner configured, so it is said once here as well as shown in `/state` `health` until it is fixed.
  */
 function reportSettingsRepairs(repairs: readonly string[], notify: NotifyQueue): void {
@@ -406,11 +406,11 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     report: (message) => reportProblem(message),
     env,
   });
-  // One AIM per config folder, taken before the database is opened and before recovery empties the work folder (design 5.4).
+  // One AIM per config folder, taken before the database is opened and before recovery empties the work folder.
   // On Windows the holder also answers on a named pipe, so the next start can tell a holder that ended from a pid some other program took (a shutdown with Fast Startup).
   const releaseLock = await acquireInstanceLock(opts.configDir, { log, ...(platform === 'win32' ? { proof: namedPipeProof } : {}) });
   // On Windows the worker joins the helper's kill-on-close job before it opens the database or starts any tool, so a hard end of
-  // the worker (a crash, a killed process) ends everything it started (design 5.4). Without the helper it goes on, with one system.error.
+  // the worker (a crash, a killed process) ends everything it started. Without the helper it goes on, with one system.error.
   const helperFile = opts.helperPath ?? helperPathOf(appDirOf(import.meta.dirname), env);
   const helper =
     platform === 'win32'
@@ -421,7 +421,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           report: (message) => reportProblem(message),
         })
       : undefined;
-  // The card readers' commands run in a SECOND instance of the same exe that holds no job and is restarted once a minute (R1076), so a
+  // The card readers' commands run in a SECOND instance of the same exe that holds no job and is restarted once a minute, so a
   // crash in device code ends nothing but the card readers. It starts after the job helper, only when that one is running (a missing or
   // broken exe is already reported), and stops before it.
   const deviceHelper =
@@ -433,7 +433,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           log,
           report: (message) => reportProblem(message),
         });
-  // Where a tool is, for the tools report and the save-time warnings: the helper (Windows only) is found by its own path (Task 205).
+  // Where a tool is, for the tools report and the save-time warnings: the helper (Windows only) is found by its own path.
   const toolLookup: ToolLookup = platform === 'win32' ? withHelperTool(resolveTool, helperFile) : resolveTool;
   let db: Db;
   try {
@@ -479,7 +479,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       updateView: (id, patch) => queue.updateView(id, patch),
       jobView: (id) => queue.view(id),
       log,
-      // Stored in job_log as well as sent on the bus: the job page and its download read the table (R904).
+      // Stored in job_log as well as sent on the bus: the job page and its download read the table.
       jobLog: (id, level, line) => jobLogger(db, bus, id)(level, line),
     });
     // The create command attaches each upload's card with this same source, the one polled.
@@ -495,7 +495,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           ownRoots: () => ownRootsOf({ configDir: opts.configDir, env, platform, settings: () => settings.get() }),
           systemDrive: env.SystemDrive || 'C:',
         }),
-      // The USB camera of Windows (Task 205): registered on every win32 worker, as the card reader is.
+      // The USB camera of Windows: registered on every win32 worker, as the card reader is.
       wpd: (platform) => wpdTypeFor(platform, { helper: () => deviceHelper, log, tz: env.TZ }),
       mountRoot: MOUNT_ROOT,
       allowLoop: env.AIM_ALLOW_LOOP === '1',
@@ -553,7 +553,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     reportProblem = (message) => notify.dispatch({ name: 'system.error', at: new Date().toISOString(), message });
     for (const message of earlyProblems) reportProblem(message);
     reportInterrupted(db, interrupted, notify);
-    // Settings saved before a drop folder was set never met the save-time check (review focus 5): the source set
+    // Settings saved before a drop folder was set never met the save-time check: the source set
     // left such a drop folder out and reported it (sources/instances.ts).
     const dropDir = env.AIM_DROP_DIR || undefined;
     // A changed health or paused reaches open streams as a fresh state frame; the stream itself
@@ -591,19 +591,19 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       bus,
       settings: () => settings.get(),
       enqueue: (volumeId, trigger, o) => queue.enqueue(volumeId, trigger, o),
-      // The spec fails a job whose card is pulled (R6); a queued one never starts.
+      // The spec fails a job whose card is pulled; a queued one never starts.
       onDeviceRemoved: (jobId) => {
         queue.cancel(jobId, DEVICE_REMOVED).catch((e: unknown) => {
           log(`cancel of job ${jobId} after removal failed: ${messageOf(e)}`);
         });
       },
-      // A drop folder's auto job the queue held while the folder settled may start now (D6, R806).
+      // A drop folder's auto job the queue held while the folder settled may start now.
       onSettled: () => queue.wake(),
       notify: (ev) => notify.dispatch(ev),
       log: opts.log && ((_level, line) => opts.log?.(line)),
-      // The after-import step proves a drop file against the card's enabled exporters that keep bytes, by the settings of the moment (D1, R744).
+      // The after-import step proves a drop file against the card's enabled exporters that keep bytes, by the settings of the moment.
       keepers: (rules) => keepersOf(resolveSettings(settings.get(), rules).exporters, plugins),
-      // While a settings repair has dropped a destination the step takes nothing (D58): a file would be proven against the others only.
+      // While a settings repair has dropped a destination the step takes nothing: a file would be proven against the others only.
       droppedDestinations: () => settings.droppedDestinations(),
       jobSignal: (jobId) => queue.signalOf(jobId),
     });
@@ -612,7 +612,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       bus,
       maxConcurrent: () => settings.get().general.max_concurrent_jobs,
       run: (job, token) => runImport(importDeps, job, token),
-      // An auto job of a drop folder that is settling again stays queued, holding no slot (D6, R806).
+      // An auto job of a drop folder that is settling again stays queued, holding no slot.
       held: (job) => devices.holdsJob(job.volumeId, job.id),
       onFinished: async (job, status) => {
         try {
@@ -625,7 +625,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       notify: (ev) => notify.dispatch(ev),
       log,
     });
-    // The file each running job is finishing, for the reports of a stop that waits for it (D154); a worker with nobody to tell sends none.
+    // The file each running job is finishing, for the reports of a stop that waits for it; a worker with nobody to tell sends none.
     const flights = new FlightBoard();
     const { reportFinishing } = opts;
     const finishing =
@@ -649,7 +649,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     log(`aim v${version} starting`);
     // Right after the start line, so it stays the first of the worker's own lines; one line each, once per start.
     for (const line of proxyWarnings(env)) log(line);
-    // Never echoes the value: it may carry a password (user:pw@host). The notifications treat it as unset (R792).
+    // Never echoes the value: it may carry a password (user:pw@host). The notifications treat it as unset.
     if (env.AIM_PUBLIC_URL && !parsePublicUrl(env.AIM_PUBLIC_URL)) log(IGNORED_PUBLIC_URL_WARNING);
     // The sources' own walkers first, so the drop folders are on their way when the first poll asks for them.
     sourceSet.start();
@@ -660,12 +660,12 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       log(`device tick failed: ${e instanceof Error ? e.message : String(e)}`);
     });
     undo.push(
-      // Bounded (C2-08): `stop()` waits for the first poll and every admission with it, so the first tick is not awaited on its own.
+      // Bounded: `stop()` waits for the first poll and every admission with it, so the first tick is not awaited on its own.
       () => devices.stop(),
       settings.onChange((s) => {
         devices.start(s.general.poll_interval_s * 1000);
         rcd.refresh();
-        // A card left waiting by the old settings (no exporter yet, say) gets the new answer (R33).
+        // A card left waiting by the old settings (no exporter yet, say) gets the new answer.
         devices.reevaluate().catch((e: unknown) => log(`re-evaluating cards failed: ${messageOf(e)}`));
         // An added or changed exporter shows in /state.health now, not at the next interval.
         health.check().catch((e: unknown) => log(`health check failed: ${messageOf(e)}`));
@@ -745,7 +745,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       waitForFileBoundary: async (ms) => {
         try {
           await interruptRunning(queue);
-          // While the file lands the worker says so: the supervisor counts its bounds from the last of these, so a worker that is alive and finishing is never ended (D154).
+          // While the file lands the worker says so: the supervisor counts its bounds from the last of these, so a worker that is alive and finishing is never ended.
           finishing.start();
           return await drainedWithin(queue, ms, () => flights.report().files, opts.finishingQuietMs ?? FINISHING_QUIET_MS);
         } catch {
@@ -760,12 +760,12 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         queue.hardStop(message);
         const now = new Date();
         const views = queue.running();
-        // Those jobs may have copies in flight that will never be unlinked: the next start sweeps for them (C1-06). Marked first, so a
+        // Those jobs may have copies in flight that will never be unlinked: the next start sweeps for them. Marked first, so a
         // kill between the two steps cannot lose it.
         if (views.length > 0) markDirtyShutdown(configDir);
         const ids = failUnfinished(db, message, now, views.map((v) => v.id));
         // These runs may still end late: the queue forgets them, so failRunning's frame is their
-        // one terminal event and its job.problem their one notification (R209).
+        // one terminal event and its job.problem their one notification.
         queue.abandon(ids);
         for (const view of views.filter((v) => ids.includes(v.id))) {
           bus.emit({ type: 'job', job: { ...view, status: 'failed' } });

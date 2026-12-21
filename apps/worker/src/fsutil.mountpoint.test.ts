@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isMountpoint, onMountedFilesystem } from './fsutil.ts';
 
-// Windows judges a path by its drive alone (design 5.3): nothing here touches a disk, so every case runs on every machine.
+// Windows judges a path by its drive alone: nothing here touches a disk, so every case runs on every machine.
 const env = { SystemDrive: 'C:' };
 
 describe('isMountpoint on Windows', () => {

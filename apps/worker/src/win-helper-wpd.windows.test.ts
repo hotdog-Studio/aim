@@ -1,4 +1,4 @@
-// The real aim-helper.exe's portable-device commands (Task 204; Windows only, skipped with a reason elsewhere or without the in-box
+// The real aim-helper.exe's portable-device commands (Windows only, skipped with a reason elsewhere or without the in-box
 // C# compiler). NO DEVICE IS NEEDED and none is written to: `wpd.copy` is only ever run here against ids that do not exist, or with
 // arguments refused before a device is looked up, and its folders are this file's own temp folders. If a real portable device happens
 // to be plugged in, `wpd.list` reads it (opening it with read access only, which the helper's trace proves) and nothing else is

@@ -10,7 +10,7 @@ import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 
 /**
- * The media-server exporter through the real importer (Task 115, R597): its `takes` follows its config, so a photo is
+ * The media-server exporter through the real importer: its `takes` follows its config, so a photo is
  * `skipped / not_taken` unless `photos` is on; the importer calls its `afterJob` once the files are copied, which rescans; and a
  * rescan that fails is one warning in the job log while the job stays a success.
  */
@@ -136,7 +136,7 @@ describe('a media-server instance in a job', { timeout: 15_000 }, () => { // who
   });
 });
 
-describe('a Plex instance in a job (Task 135)', () => {
+describe('a Plex instance in a job', () => {
   const PLEX = 'http://plex.importer.test:32400';
   const plex = { server: 'plex', url: PLEX, library: '7' };
 

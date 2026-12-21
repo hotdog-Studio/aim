@@ -10,7 +10,7 @@ import { CancelToken } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
 
 /**
- * The finish of a job whose scan listed nothing new, run for real on a job row and its rows (Task w10empty): what removes it, and each
+ * The finish of a job whose scan listed nothing new, run for real on a job row and its rows: what removes it, and each
  * thing that keeps it. A kept job ends as any other job does, a removed one leaves no row.
  */
 let worker: TestWorker;

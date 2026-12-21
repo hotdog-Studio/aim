@@ -9,7 +9,7 @@ import { builtinRegistry } from './plugins/load.ts';
 import { planRetry } from './retry.ts';
 
 /**
- * What the per-instance records mean to a Retry (R232, R833) and a camera download error on a file no instance runs for (R832): unit
+ * What the per-instance records mean to a Retry and a camera download error on a file no instance runs for: unit
  * cases over a real migrated database; the worker-level cases are in `importer.download-retry.test.ts` and `retry.test.ts`.
  */
 
@@ -29,7 +29,7 @@ afterEach(() => {
   db.sqlite.close();
 });
 
-describe('an instance known only by its per-instance record (R232, R833)', () => {
+describe('an instance known only by its per-instance record', () => {
   it('is landed in the retry plan, but is not one of its landed results, and proves nothing to the after-import step', () => {
     // The first job imported the file at `a`; `a` has its record, but this test gives no job a `done` result for it.
     db.insert(jobFiles).values({ id: 1, job_id: 1, ...FILE, status: 'imported' }).run();
@@ -57,7 +57,7 @@ describe('an instance known only by its per-instance record (R232, R833)', () =>
   });
 });
 
-describe('failRead (R832, R233)', () => {
+describe('failRead', () => {
   const fileRow = (): { status: string | null; reason: string | null } => db.select().from(jobFiles).where(eq(jobFiles.id, 1)).get()!;
   const failures = (): number => db.select().from(exportResults).all().length;
 

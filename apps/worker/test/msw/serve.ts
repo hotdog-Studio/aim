@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { getResponse } from 'msw';
 import type { RequestHandler } from 'msw';
 
-/** Where to listen: the loopback and any free port by default; the demo's services container (Task 179) asks for `0.0.0.0` and a fixed port. */
+/** Where to listen: the loopback and any free port by default; the demo's services container asks for `0.0.0.0` and a fixed port. */
 export interface ServeOptions {
   host?: string;
   port?: number;

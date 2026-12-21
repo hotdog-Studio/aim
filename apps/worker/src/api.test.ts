@@ -96,7 +96,7 @@ describe('auth', () => {
   });
 });
 
-describe('POST /shutdown (Task 189)', () => {
+describe('POST /shutdown', () => {
   it('needs the token like every route', async () => {
     const asked: string[] = [];
     worker = await startWorker({ requestStop: (source) => asked.push(source) > 0 });
@@ -121,7 +121,7 @@ describe('POST /shutdown (Task 189)', () => {
     await vi.waitFor(() => expect(asked).toEqual(['POST /shutdown', 'POST /shutdown']));
   });
 
-  it('with the body { "now": true } it is Quit now: the stop is asked with now (D154); without a body, or with now false, it is the orderly stop', async () => {
+  it('with the body { "now": true } it is Quit now: the stop is asked with now; without a body, or with now false, it is the orderly stop', async () => {
     const asked: Array<[string, unknown]> = [];
     worker = await startWorker({ requestStop: (source, options) => asked.push([source, options]) > 0 });
     for (const body of [undefined, {}, { now: false }]) {
@@ -161,7 +161,7 @@ describe('POST /shutdown (Task 189)', () => {
   }, 20_000);
 });
 
-describe('the proxy variables at start-up (Task 135)', () => {
+describe('the proxy variables at start-up', () => {
   const NOT_USED =
     "proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the proxy (docs/deploy.md, Behind a proxy)";
   const LOOPBACK = "NODE_USE_ENV_PROXY=1 without 127.0.0.1,localhost in NO_PROXY: AIM's loopback calls would go to the proxy";
@@ -199,7 +199,7 @@ describe('the proxy variables at start-up (Task 135)', () => {
     expect(second).toEqual(['aim v1.1.7 starting', LOOPBACK]);
   });
 
-  // R792: the value is never echoed; it may carry a password.
+  // The value is never echoed; it may carry a password.
   it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'user:pw@aim.lan:8090', 'https://u:p@aim.lan'])(
     'warns once, without the value, that AIM_PUBLIC_URL %s is ignored',
     async (bad) => {
@@ -287,7 +287,7 @@ describe('health and state', () => {
     await expect(worker.waitFor(() => true)).rejects.toThrow(/GET \/state answered 500.*Internal error/);
   });
 
-  it('relays only Fastify’s own 4xx: an error with a 4xx statusCode from anywhere else is a 500 that leaks nothing (SW-A-05)', async () => {
+  it('relays only Fastify’s own 4xx: an error with a 4xx statusCode from anywhere else is a 500 that leaks nothing', async () => {
     worker = await startWorker();
     // 404 as a library or the code itself might set it; 400 as Fastify's payload-stream error (a body the client broke off) does,
     // with no FST_ERR code: its client is gone, so the 500 and the log line are all it costs.
@@ -342,7 +342,7 @@ describe('health and state', () => {
     worker.db.sqlite.prepare("update settings set value = ? where key = 'app'").run(
       JSON.stringify({
         version: 1,
-        // auto_import off: the reload re-evaluates the waiting cards (R33) and would start both.
+        // auto_import off: the reload re-evaluates the waiting cards and would start both.
         general: { max_concurrent_jobs: 1, auto_import: false },
         exporters: [{ id: 'g', type: 'gated', name: 'G' }],
       }),
@@ -535,7 +535,7 @@ describe('settings routes', () => {
     expect(worker.settings.get().general.auto_import).toBe(false);
   });
 
-  it('POST /settings/reload drops the remembered tool answers, so a tool installed since is found (Task 190)', async () => {
+  it('POST /settings/reload drops the remembered tool answers, so a tool installed since is found', async () => {
     worker = await startWorker();
     const folder = await mkdtemp(path.join(tmpdir(), 'aim-reload-tools-'));
     try {
@@ -551,7 +551,7 @@ describe('settings routes', () => {
     }
   }, 20_000);
 
-  describe('POST /settings/tool-warnings (Task 190)', () => {
+  describe('POST /settings/tool-warnings', () => {
     const nothingInstalled = (): void => setToolResolver(createToolResolver({ platform: 'linux', env: { PATH: '' }, toolsDir: undefined }));
     const warningsOf = async (doc: unknown): Promise<string[]> => ((await (await worker!.post('/settings/tool-warnings', doc)).json()) as { warnings: string[] }).warnings;
 
@@ -701,7 +701,7 @@ describe('settings routes', () => {
     expect(await validate([camera('a', 'ptpip', '192.168.1.5'), camera('b', 'ptpip', '192.168.1.6')])).toEqual([]);
   });
 
-  it('POST /settings/validate refuses a folder root inside the drop folder or containing it, at its key (review focus 5)', async () => {
+  it('POST /settings/validate refuses a folder root inside the drop folder or containing it, at its key', async () => {
     worker = await startWorker({ dropDir: true });
     const dropDir = worker.dropDir!;
     const folder = (id: string, config: Record<string, unknown>, enabled = true) => ({ id, type: 'folder', name: id, enabled, config });
@@ -722,7 +722,7 @@ describe('settings routes', () => {
     });
   });
 
-  it("POST /settings/validate refuses a stored drop folder instance whose dir overlaps a folder exporter's root, at its dir field (R491)", async () => {
+  it("POST /settings/validate refuses a stored drop folder instance whose dir overlaps a folder exporter's root, at its dir field", async () => {
     worker = await startWorker();
     const root = path.join(worker.configDir, 'nas');
     const inside = path.join(root, 'in');
@@ -737,7 +737,7 @@ describe('settings routes', () => {
     });
   });
 
-  it("POST /settings/validate refuses an rclone source whose remote rclone.conf lacks, at its remote field, through the source's async hook (R496)", async () => {
+  it("POST /settings/validate refuses an rclone source whose remote rclone.conf lacks, at its remote field, through the source's async hook", async () => {
     worker = await startWorker();
     setCommandExists(() => Promise.resolve(true));
     setRcdProvider(() => ({ ensure: async () => undefined, listRemotes: async () => ['sftp'] }) as unknown as RcClient);
@@ -920,7 +920,7 @@ describe('upload routes', () => {
     expect(await res.json()).toEqual({ error: expect.stringContaining('Unsupported Media Type') });
   });
 
-  it('answers a chunk with no Content-Type and no body with 415, not a 500 (SW-B-13)', async () => {
+  it('answers a chunk with no Content-Type and no body with 415, not a 500', async () => {
     worker = await startWorker();
     const append = vi.spyOn(worker.uploads, 'appendChunk').mockResolvedValue({ offset: 2, done: true });
     // Fastify runs no body parser when there is neither a type nor a body; the handler must not take the missing stream for one.

@@ -15,7 +15,7 @@ function fakeProbe(mounts: string[]) {
   return { probe, asked };
 }
 
-describe('onMountedFilesystem (R114)', () => {
+describe('onMountedFilesystem', () => {
   let dir: string;
 
   beforeEach(async () => {

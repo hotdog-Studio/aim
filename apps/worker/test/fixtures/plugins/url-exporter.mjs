@@ -5,7 +5,7 @@ import { z } from 'zod';
  * A drop-in exporter for the e2e suite, mounted into the e2e stack's /config/plugins: it copies
  * nothing and reports each file done at a web address, `<base><variant or "original">/<relpath>`,
  * as a hosted service's exporter would. The job page links such a location, and a derived file's
- * (`proxy:https://…`, R127) by its variant (R139).
+ * (`proxy:https://…`) by its variant.
  */
 export default {
   pluginKind: 'exporter',

@@ -38,13 +38,13 @@ import type { DropSource } from './sources/drop.ts';
  *                               row and re-seeds settings from env, then forgets the drop cards
  *                               and walks the drop folder before its poll, so every card goes and
  *                               a drop folder still present is admitted again as a new card
- *                               (R305, R311); empties thumbs/ and work/. It works without
- *                               AIM_FAKE_DEVICES (the fake folder is emptied only when set, SH-05).
+ *                              ; empties thumbs/ and work/. It works without
+ *                               AIM_FAKE_DEVICES (the fake folder is emptied only when set).
  *   POST /test/interrupt { signal? } emits SIGINT (the default) or SIGBREAK on the worker process after the 204 has gone out, as the console would;
- *                               it reaches the handlers the worker registered for it. Windows cannot send one to another process (Task 189)
+ *                               it reaches the handlers the worker registered for it. Windows cannot send one to another process
  *   POST /test/seed { at, ... } writes finished jobs (with files, results and log), volumes and
  *                               notifications at fixed times counted back from `at`; answers 200
- *                               with the ids it wrote (SH-07, D35; test-seed.ts)
+ *                               with the ids it wrote (test-seed.ts)
  * The others answer 204 once the device poll has seen the change.
  */
 export interface TestHookDeps {
@@ -54,7 +54,7 @@ export interface TestHookDeps {
   settings: SettingsStore;
   configDir: string;
   env: NodeJS.ProcessEnv;
-  /** The drop folder's source while AIM_DROP_DIR is set: a reset walks it before its poll (R305). */
+  /** The drop folder's source while AIM_DROP_DIR is set: a reset walks it before its poll. */
   drop?: Pick<DropSource, 'walkNow'>;
   /** The clock of the seed's "too old" check (epoch ms); default `Date.now`. No time is written from it. */
   now?: () => number;
@@ -141,11 +141,10 @@ async function resetWorker(deps: TestHookDeps): Promise<void> {
   // A job may end between the listing and its cancel; that one needs nothing more.
   await Promise.all(ids.map((id) => queue.cancel(id, RESET).catch(() => undefined)));
   await queue.drain();
-  // Plug and unplug need the fake folder; a stack with the stored sources and no fake devices has none to empty (SH-05).
+  // Plug and unplug need the fake folder; a stack with the stored sources and no fake devices has none to empty.
   if (deps.env.AIM_FAKE_DEVICES) await emptyDir(deps.env.AIM_FAKE_DEVICES);
-  // The rows and the settings go before the poll (R311): the drop folder is not emptied here (the e2e
-  // runner empties it before the hook, R291; production mounts it read-only by default and the e2e stack has mounted it read-write
-  // since Task 137), so a folder still in it comes back as a first start sees it, a new card with a row under the seeded
+  // The rows and the settings go before the poll: the drop folder is not emptied here (the e2e
+  // runner empties it before the hook; production mounts it read-only by default and the e2e stack has mounted it read-write), so a folder still in it comes back as a first start sees it, a new card with a row under the seeded
   // settings, never as "Imported" from a fingerprint about to be deleted.
   db.transaction((tx) => {
     for (const table of RESET_TABLES) tx.delete(table).run();
@@ -153,9 +152,9 @@ async function resetWorker(deps: TestHookDeps): Promise<void> {
     tx.run(sql`delete from sqlite_sequence where name = 'jobs'`);
   });
   deps.settings.reset();
-  // Its cards are forgotten with the revisions they acted on (R305). Then a walk that began after
+  // Its cards are forgotten with the revisions they acted on. Then a walk that began after
   // the reset: `walkNow()` may hand back a walk already in flight, begun before the e2e runner
-  // emptied the folder (R291), so the second call waits for one that began after the first ended.
+  // emptied the folder, so the second call waits for one that began after the first ended.
   await devices.forgetDrops();
   await deps.drop?.walkNow();
   await deps.drop?.walkNow();

@@ -1,4 +1,4 @@
-// The words for the exit code a Windows program leaves when the loader could not start it (Task w3vcrt, Jenkins build 13): 0xC0000135, STATUS_DLL_NOT_FOUND.
+// The words for the exit code a Windows program leaves when the loader could not start it (Jenkins build 13): 0xC0000135, STATUS_DLL_NOT_FOUND.
 // The one seam of the worker is the default head of a SysError (apps/worker/src/sys.ts), through which every failed tool run passes.
 import { describe, expect, it } from 'vitest';
 import { DLL_NOT_FOUND_WORDS, exitCodeWords, exitedWithCode, exitWordsAfter } from './exit-words.ts';

@@ -1,4 +1,4 @@
-// The real Windows access lists, for the tests that stand in for POSIX modes (Task 199): who a path's list names, and a deny entry for
+// The real Windows access lists, for the tests that stand in for POSIX modes: who a path's list names, and a deny entry for
 // the account running the test. Windows only; every caller skips elsewhere. icacls and whoami are the System32 ones, by SID, so the
 // answers do not depend on the language of Windows.
 import { randomUUID } from 'node:crypto';

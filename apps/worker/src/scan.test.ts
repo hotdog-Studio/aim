@@ -65,7 +65,7 @@ describe('classifyFile', () => {
     });
   });
 
-  it('ignores a file in a Windows system folder at the top of the volume, like a hidden one (D63)', () => {
+  it('ignores a file in a Windows system folder at the top of the volume, like a hidden one', () => {
     expect(classifyFile(f('System Volume Information/x.jpg'), opts)).toEqual({ status: 'ignored', reason: 'hidden' });
     expect(classifyFile(f('$RECYCLE.BIN/S-1-5/x.jpg'), opts)).toEqual({ status: 'ignored', reason: 'hidden' });
     expect(classifyFile(f('recycler/x.jpg'), opts)).toEqual({ status: 'ignored', reason: 'hidden' });
@@ -109,7 +109,7 @@ describe('classifyFile', () => {
     });
   });
 
-  describe('with the imported files by size and mtime (a drop folder, R345, R728)', () => {
+  describe('with the imported files by size and mtime (a drop folder)', () => {
     const imported = { relpath: 'Camera/A.JPG', jobId: 4, checksum: HASH };
     const bySizeMtime = new Map([[sizeMtimeKey(10, 100), [imported]]]);
     const skipped = { status: 'skipped', reason: 'already_imported', previousJobId: 4 };
@@ -186,7 +186,7 @@ describe('classifyFile', () => {
     });
   });
 
-  describe('with the card’s hashes (an upload, R251)', () => {
+  describe('with the card’s hashes (an upload)', () => {
     const hashes = new Map([[HASH, [dedupeKey('vol', 'DCIM/100/A.JPG', 10, 100)]]]);
     /** A fresh copy of A.JPG as a phone hands it over: a new name and modified time, the same bytes. */
     const copy: SourceFile = { relpath: 'IMG_0001.JPG', size: 10, mtime: 999, xxh128: HASH };
@@ -211,7 +211,7 @@ describe('classifyFile', () => {
       expect(classifyFile({ ...copy, xxh128: OTHER_HASH }, { ...two, imported })).toEqual({ status: 'pending' });
     });
 
-    it('merges every key the hash was imported under with its own key: an instance that has the bytes under any name has them (R253)', () => {
+    it('merges every key the hash was imported under with its own key: an instance that has the bytes under any name has them', () => {
       const [k1, k2, own] = [dedupeKey('vol', 'IMG_0001.JPG', 10, 1), dedupeKey('vol', 'IMG_0001.JPG', 10, 2), dedupeKey('vol', copy.relpath, 10, 999)];
       const across = new Map([[HASH, [k1, k2]]]);
       const entries = (...e: Array<[string, ImportedEntry]>) => new Map<string, ImportedEntry>(e);
@@ -230,7 +230,7 @@ describe('classifyFile', () => {
     });
   });
 
-  describe('three uploads of the same bytes, each with a new modified time (R253)', () => {
+  describe('three uploads of the same bytes, each with a new modified time', () => {
     let db: Db | undefined;
     afterEach(() => {
       db?.sqlite.close();
@@ -263,7 +263,7 @@ describe('classifyFile', () => {
 });
 
 describe('scanVolume', () => {
-  it('hands the job’s cancel to the session’s listing (Task 202 fix round 2), so a listing that can stop is stopped by it', async () => {
+  it('hands the job’s cancel to the session’s listing (fix round 2), so a listing that can stop is stopped by it', async () => {
     const seen: Array<AbortSignal | undefined> = [];
     const session: SourceSession = {
       ...stub([f('DCIM/100/A.JPG')]),
@@ -336,7 +336,7 @@ describe('scanVolume', () => {
     expect(out.map((x) => x.relpath)).toEqual(['DCIM/100/A.JPG', 'REC001.MP4']);
   });
 
-  describe('a drop folder’s file with the size and mtime of an imported one (R345, R728)', () => {
+  describe('a drop folder’s file with the size and mtime of an imported one', () => {
     const SIZE = 10;
     const MTIME = 100;
     let dir: string | undefined;
@@ -392,7 +392,7 @@ describe('scanVolume', () => {
       expect(reads).toEqual(['Holiday/Day 1.JPG']);
     });
 
-    it('carries the XXH128 that proved a renamed copy, and none for a moved file matched by its name alone (RX-11, R720)', async () => {
+    it('carries the XXH128 that proved a renamed copy, and none for a moved file matched by its name alone', async () => {
       const { session } = await dropOf({ 'Holiday/Day 1.JPG': BYTES, 'Trip/IMG_1.JPG': OTHER_BYTES });
       const files = await scanVolume(session, opts(importedWith(await sumOf(BYTES))));
       expect(files.map((x) => [x.relpath, x.contentSum])).toEqual([
@@ -431,7 +431,7 @@ describe('scanVolume', () => {
       expect(reads).toEqual(['Day 1.JPG']);
     });
 
-    it('reads a renamed copy once per worker run: a later scan takes its hash from the cache (R742)', async () => {
+    it('reads a renamed copy once per worker run: a later scan takes its hash from the cache', async () => {
       const { session, reads } = await dropOf({ 'Day 1.JPG': BYTES });
       const hashCache = new ContentHashes();
       const checksum = await sumOf(BYTES);
@@ -727,7 +727,7 @@ describe('loadImportedIndex', () => {
     db = undefined;
   });
 
-  it('lists the keys as loadImportedKeys does, and every imported file by size and mtime with its checksum (R345, R728)', () => {
+  it('lists the keys as loadImportedKeys does, and every imported file by size and mtime with its checksum', () => {
     db = openDb(':memory:');
     migrateDb(db);
     db.insert(importedFileExporters)
@@ -769,7 +769,7 @@ describe('loadListedIgnored', () => {
     db = undefined;
   });
 
-  it("keys the files the volume's earlier jobs listed as ignored, whatever the reason (R347)", () => {
+  it("keys the files the volume's earlier jobs listed as ignored, whatever the reason", () => {
     db = openDb(':memory:');
     migrateDb(db);
     db.insert(volumes).values([{ id: 'v1' }, { id: 'v2' }]).run();
@@ -798,7 +798,7 @@ describe('loadListedIgnored', () => {
     );
   });
 
-  it("looks only at jobs above the card's history floor, which Forget history sets (decision 4)", () => {
+  it("looks only at jobs above the card's history floor, which Forget history sets", () => {
     db = openDb(':memory:');
     migrateDb(db);
     db.insert(volumes).values([{ id: 'v1', history_floor: 2 }, { id: 'v2' }]).run();
@@ -834,7 +834,7 @@ describe('loadImportedRows', () => {
     db = undefined;
   });
 
-  it("keys the files some job of the volume imported, or skipped as the duplicate of one that landed (R724), and no other", () => {
+  it("keys the files some job of the volume imported, or skipped as the duplicate of one that landed, and no other", () => {
     db = openDb(':memory:');
     migrateDb(db);
     db.insert(volumes).values([{ id: 'v1', history_floor: 5 }, { id: 'v2' }]).run();
@@ -887,7 +887,7 @@ describe('loadImportedHashes', () => {
     return db;
   }
 
-  it('maps a hash to every key it was imported under, in job order, each once (R253)', () => {
+  it('maps a hash to every key it was imported under, in job order, each once', () => {
     const d = withJobs({ 1: 'v1', 2: 'v1' });
     // The later job's row goes in first: the job, not the row order, decides; job 2 also re-lists job 1's key.
     d.insert(jobFiles)
@@ -902,7 +902,7 @@ describe('loadImportedHashes', () => {
     );
   });
 
-  it('maps only the card’s imported, partial and at-destination rows: a later skipped, ignored or failed row never hides the key (R251)', () => {
+  it('maps only the card’s imported, partial and at-destination rows: a later skipped, ignored or failed row never hides the key', () => {
     const d = withJobs({ 1: 'v1', 2: 'v1', 3: 'v2' });
     const partialHash = 'c'.repeat(32);
     d.insert(jobFiles)
@@ -924,9 +924,9 @@ describe('loadImportedHashes', () => {
     );
   });
 
-  it('maps a row skipped as already at the destination, so the next pick of the same bytes is skipped (R251)', () => {
+  it('maps a row skipped as already at the destination, so the next pick of the same bytes is skipped', () => {
     const d = withJobs({ 1: 'v1' });
-    // The phone's Immich already held the photo: every instance skipped it, and its key was indexed (R25).
+    // The phone's Immich already held the photo: every instance skipped it, and its key was indexed.
     const key = { volume_id: 'v1', relpath: 'IMG_0001.JPG', size: 5, mtime: 1000 };
     d.insert(jobFiles).values({ job_id: 1, relpath: key.relpath, size: 5, mtime: 1000, checksum: HASH, status: 'skipped', reason: 'at_destination' }).run();
     d.insert(importedFiles).values({ ...key, job_id: 1 }).run();
@@ -949,7 +949,7 @@ describe('scanVolume over the fixture cards', () => {
       .map((x) => x.relpath);
 
   const CLIPS: Array<[string, string[]]> = [
-    ['sony-xavc', ['DCIM/100MSDCF/DSC00001.JPG', 'PRIVATE/M4ROOT/CLIP/C0001.MP4']], // the SUB proxy is its sidecar (Task 95)
+    ['sony-xavc', ['DCIM/100MSDCF/DSC00001.JPG', 'PRIVATE/M4ROOT/CLIP/C0001.MP4']], // the SUB proxy is its sidecar
     ['avchd', ['PRIVATE/AVCHD/BDMV/STREAM/00000.MTS', 'PRIVATE/AVCHD/BDMV/STREAM/00001.MTS']],
     [
       'canon-cinema',
@@ -997,7 +997,7 @@ describe('scanVolume over the fixture cards', () => {
   });
 });
 
-describe('the card as a whole under "Only camera folders" off (decision 3)', () => {
+describe('the card as a whole under "Only camera folders" off', () => {
   const marking = { ...base, supportInstances: ['mirror'] };
   const supportOf = (files: ScannedFile[]): string[] => files.filter((x) => x.support !== undefined).map((x) => x.relpath);
   const SONY = [
@@ -1028,7 +1028,7 @@ describe('the card as a whole under "Only camera folders" off (decision 3)', () 
     expect(out[0]?.support).toEqual({ due: ['mirror'] });
   });
 
-  it('changes nothing with the option on: the camera roots and the top-level files of a card with a root, as today (R522)', async () => {
+  it('changes nothing with the option on: the camera roots and the top-level files of a card with a root, as today', async () => {
     const out = await scanVolume(stub(SONY.map((r) => f(r))), marking);
     expect(supportOf(out)).toEqual(['PRIVATE/M4ROOT/MEDIAPRO.XML']);
   });
@@ -1039,7 +1039,7 @@ describe('the card as a whole under "Only camera folders" off (decision 3)', () 
   });
 });
 
-describe('a drop subfolder is a card root (decision 4, R522 amended)', () => {
+describe('a drop subfolder is a card root', () => {
   const marking = { ...base, requireDcim: false, supportInstances: ['mirror'] };
   const supportOf = (files: ScannedFile[]): string[] => files.filter((x) => x.support !== undefined).map((x) => x.relpath);
   const HOLIDAY = [

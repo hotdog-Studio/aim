@@ -14,7 +14,7 @@ import { planRetry, requestRetry } from './retry.ts';
 import { walkDir } from './sources/walk.ts';
 
 /**
- * A camera download that fails for a file another instance already holds (R232, R233, SW-B-04, SW-B-18, SW-B-19): the file keeps the
+ * A camera download that fails for a file another instance already holds: the file keeps the
  * instances it was run for, as failed results, so its Retry asks only them, and it stays retryable where something holds it.
  */
 
@@ -101,7 +101,7 @@ const stub = (typeId: string): ExporterType<z.ZodObject<{ refuse: z.ZodDefault<z
   }),
 });
 
-describe('a camera download that fails for a file that landed elsewhere (R232, R233, SW-B-04)', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (0.5 s measured)
+describe('a camera download that fails for a file that landed elsewhere', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (0.5 s measured)
   let worker: TestWorker;
   let cards: string;
   let cam: Camera;
@@ -154,7 +154,7 @@ describe('a camera download that fails for a file that landed elsewhere (R232, R
     for (const table of [importedFileExporters, importedFiles, exportResults, jobFiles, jobs]) worker.db.delete(table).run();
   });
 
-  it('SW-B-04, R233: a retried file whose download fails records a failed result for each instance it was retried against, and its next Retry asks only them', async () => {
+  it('a retried file whose download fails records a failed result for each instance it was retried against, and its next Retry asks only them', async () => {
     configure(['a', 'b', 'c'], ['b']);
     const first = await importCard();
     expect(first.status).toBe('partial');
@@ -171,7 +171,7 @@ describe('a camera download that fails for a file that landed elsewhere (R232, R
     expect(planRetry(worker.db, second.id).files.map((f) => [f.relpath, f.instances, f.landed])).toEqual([[FILE, ['b'], ['a', 'c']]]);
   });
 
-  it('R233, SW-B-19: a per-instance re-run file whose download fails keeps its instance set, not every enabled instance', async () => {
+  it('a per-instance re-run file whose download fails keeps its instance set, not every enabled instance', async () => {
     configure(['a']);
     const first = await importCard();
     expect(first).toMatchObject({ status: 'success', files_done: 1 });
@@ -189,7 +189,7 @@ describe('a camera download that fails for a file that landed elsewhere (R232, R
     expect(planRetry(worker.db, rerun.id).files.map((f) => [f.relpath, f.instances])).toEqual([[FILE, ['b', 'c']]]);
   });
 
-  it('R232, SW-B-18: the instances that hold a file (their per-instance records) count as landed for a Retry of a re-run, so a read error again stays retryable', async () => {
+  it('the instances that hold a file (their per-instance records) count as landed for a Retry of a re-run, so a read error again stays retryable', async () => {
     configure(['a']);
     await importCard();
     configure(['a', 'b']);
@@ -216,7 +216,7 @@ describe('a camera download that fails for a file that landed elsewhere (R232, R
     expect(failuresOf(first.id)).toEqual([]);
   });
 
-  it('R151: the job’s cancel reaches the camera session: a running download ends at once, and the job and its rows end cancelled with no result', async () => {
+  it('the job’s cancel reaches the camera session: a running download ends at once, and the job and its rows end cancelled with no result', async () => {
     configure(['a']);
     cam.hold = true;
     const id = await worker.queue.enqueue('cam-dl', 'manual', {});

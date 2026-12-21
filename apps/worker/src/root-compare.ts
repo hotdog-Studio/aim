@@ -1,4 +1,4 @@
-// The one place the worker decides "same root" and "inside this root" (Task 184, design 5.3). It takes the platform, so a
+// The one place the worker decides "same root" and "inside this root". It takes the platform, so a
 // Windows root typed `d:/Photos/` is the root `D:\Photos` whatever machine the code runs on, and Linux and macOS keep the exact
 // comparison they always had. Pure string work: nothing here touches the disk.
 import path from 'node:path';

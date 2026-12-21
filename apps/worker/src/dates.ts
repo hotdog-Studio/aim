@@ -11,12 +11,12 @@ export interface FileDates {
   camera?: string;
   make?: string;
   /**
-   * The camera body (Decision 5, R552): the serial number the file carries, the first of `SerialNumber`, `BodySerialNumber`,
+   * The camera body: the serial number the file carries, the first of `SerialNumber`, `BodySerialNumber`,
    * `InternalSerialNumber` and `CameraSerialNumber`; absent when it has none (make and model do not identify a body).
    * Identical content from one body is a duplicate, across jobs too.
    */
   body?: string;
-  /** What the capture says about bracketing (Task 109): see `MediaBracket`; absent when the file says nothing. */
+  /** What the capture says about bracketing: see `MediaBracket`; absent when the file says nothing. */
   bracket?: MediaBracket;
   suspicious: boolean;
 }
@@ -128,7 +128,7 @@ function serialOf(tags: Tags): string | undefined {
   return undefined;
 }
 
-// --- Bracketing (Task 109) -------------------------------------------------------------------------------
+// --- Bracketing -------------------------------------------------------------------------------
 // The makers' tags are read from the one exiftool read the dates already make. The names are the ones exiftool documents
 // per maker (Canon's AEB/Bracket tags, Nikon's ExposureBracketValue, Sony's ReleaseMode and Sequence* tags, Fujifilm's
 // AutoBracketing and SequenceNumber, Canon's FocusBracketing; Olympus's drive mode is read only for the word "bracket"); they are best effort and the owner's check on real files
@@ -144,8 +144,8 @@ const BRACKET_VALUE_TAGS = ['AEBBracketValue', 'ExposureBracketValue', 'AEBracke
 const tagOf = (tags: Tags, name: string): unknown => (tags as Record<string, unknown>)[name];
 /**
  * A number, a signed decimal in a string, or a signed fraction in a string. exiftool-vendored hands a positive compensation over as
- * `'+2'` (Task 110, found in the Linux lane) and prints a fractional one through `PrintFraction` as `'+1/3'`, `'-2/3'`, `'+1/2'`,
- * `'+4/3'` (R579: the final review proved it with the vendored exiftool), which is how a third- or half-stop bracket reads. A
+ * `'+2'` (found in the Linux lane) and prints a fractional one through `PrintFraction` as `'+1/3'`, `'-2/3'`, `'+1/2'`,
+ * `'+4/3'` (proved with the vendored exiftool), which is how a third- or half-stop bracket reads. A
  * fraction with a zero denominator is no number.
  */
 const numberOf = (v: unknown): number | undefined => {

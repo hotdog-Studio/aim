@@ -7,7 +7,7 @@ export function workRootOf(configDir: string): string {
 
 /**
  * `<config>/work/<job>`: a job's own work dir, the `ExportContext.workDir`. The importer reads from it, an upload writes into it,
- * and the work-space check measures its filesystem, so the formula lives here once (SW-B-11 c).
+ * and the work-space check measures its filesystem, so the formula lives here once.
  */
 export function workDirOf(configDir: string, jobId: number): string {
   return path.join(workRootOf(configDir), String(jobId));

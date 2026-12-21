@@ -66,24 +66,24 @@ export interface DeviceManagerDeps {
     opts?: { exporters?: string[] },
   ) => Promise<number>;
   onDeviceRemoved: (jobId: number) => void;
-  /** A drop folder's auto job the queue held while the folder settled may start now (D6, R806): the app wakes its queue. */
+  /** A drop folder's auto job the queue held while the folder settled may start now: the app wakes its queue. */
   onSettled?: () => void;
   notify?: (ev: NotifyEvent) => void;
   now?: () => number;
   log?: (level: LogLevel, line: string) => void;
-  /** Schedules a poll's deadline (R494, R501); `setTimeout` when omitted. A test fires it by the `what` label. */
+  /** Schedules a poll's deadline; `setTimeout` when omitted. A test fires it by the `what` label. */
   timer?: PollTimer;
   /**
-   * The card's enabled exporter instances that keep bytes, per media kind, by its rules (`keepersOf`, D1, R744): what the after-import step of a
+   * The card's enabled exporter instances that keep bytes, per media kind, by its rules (`keepersOf`): what the after-import step of a
    * drop folder proves each file against. Omitted: no instance keeps bytes, so the step takes nothing.
    */
   keepers?: (rules: CardRules | null) => Keepers;
   /**
-   * The destinations a settings repair dropped, by name (D58): while any is listed the after-import step of a drop folder moves and deletes
+   * The destinations a settings repair dropped, by name: while any is listed the after-import step of a drop folder moves and deletes
    * nothing and says why in the job log. Omitted: the step cannot tell, so it takes nothing (fail closed, like `keepers`).
    */
   droppedDestinations?: () => readonly string[];
-  /** The cancel signal of a running job, which the after-import step claims destinations for and stops its reads on (R871). Omitted: none. */
+  /** The cancel signal of a running job, which the after-import step claims destinations for and stops its reads on. Omitted: none. */
   jobSignal?: (jobId: number) => AbortSignal | undefined;
 }
 
@@ -100,7 +100,7 @@ const realTimer: PollTimer = (fn, ms) => {
 };
 
 /**
- * How long one source's `poll()` may take before the manager gives up on it (R494, R528): longer than
+ * How long one source's `poll()` may take before the manager gives up on it: longer than
  * the rclone source's 60 s listing bound, which is the slowest answer a source legitimately gives. A
  * source that outlives it fails its poll, and the others' cards stop waiting for it. It is 90 s of awake time, taken in slices of
  * `AWAKE_SLICE_MS`: the time a PC spends asleep is not a hang.
@@ -108,13 +108,13 @@ const realTimer: PollTimer = (fn, ms) => {
 export const POLL_DEADLINE_MS = 90_000;
 
 /**
- * How long `stop()` waits for the poll and the admissions in progress (C2-08): well inside Docker's 40 s grace, as the drop
- * walker's stop is (R353). A camera listing a phone, or a mount still pending, may take longer than that and is left behind.
+ * How long `stop()` waits for the poll and the admissions in progress: well inside Docker's 40 s grace, as the drop
+ * walker's stop is. A camera listing a phone, or a mount still pending, may take longer than that and is left behind.
  */
 export const DEVICES_STOP_CAP_MS = 10_000;
 
 /**
- * How long an ejected card's row stays after its volume has left the poll (design 6.2): until the same key reports media again, which
+ * How long an ejected card's row stays after its volume has left the poll: until the same key reports media again, which
  * is a new plug, or this long from the eject. In memory only, so a worker restart forgets it.
  */
 export const EJECTED_KEEP_MS = 24 * 60 * 60 * 1000;
@@ -180,7 +180,7 @@ interface Tick {
 }
 
 /**
- * Set aside because its camera was busy (R149) or, for a network camera, did not answer, and no job
+ * Set aside because its camera was busy or, for a network camera, did not answer, and no job
  * holds it: a poll that finds it free and answering admits it again.
  */
 function heldAside(device: Device): boolean {
@@ -191,7 +191,7 @@ function heldAside(device: Device): boolean {
 /**
  * The message a poll's flags put on an idle device: a network camera that does not answer always reads
  * "not reachable"; one that turns busy replaces that message (a free card that turns busy keeps its
- * state and shows the flag, R149).
+ * state and shows the flag).
  */
 function flaggedMessage(device: Device, info: DeviceInfo): string | undefined {
   if (info.unreachable === true) return CAMERA_UNREACHABLE_MESSAGE;
@@ -217,7 +217,7 @@ export class DeviceManager {
   /**
    * The polls that outlived `POLL_DEADLINE_MS` and have not settled yet, by source: a source is not
    * polled again while its last poll is still out, so a hung one costs the deadline once and not on
-   * every tick, and its calls do not pile up (R494).
+   * every tick, and its calls do not pile up.
    */
   private readonly pendingPolls = new Map<Source, Promise<void>>();
   private readonly deps: DeviceManagerDeps;
@@ -233,7 +233,7 @@ export class DeviceManager {
   /** The drop folders' part of the manager: how a folder settles, is gated and remembers its jobs. */
   private readonly drops: DropFolders;
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** Ends the listener for the volume's last job (C2-04); set by the constructor, called by `stop()`. */
+  /** Ends the listener for the volume's last job; set by the constructor, called by `stop()`. */
   private readonly unlisten: () => void;
   private inflight: Tick | null = null;
   /** Set by `stop()` for good: nothing is polled, mounted or enqueued after it. */
@@ -283,22 +283,22 @@ export class DeviceManager {
       jobSignal: (jobId) => deps.jobSignal?.(jobId),
     });
     // A card waiting for its volume's previous job starts when that job's terminal event comes: the queue has taken it off its
-    // running list by then (C2-04).
+    // running list by then.
     this.unlisten = deps.bus.on((e) => {
       if (e.type === 'job' && ENDED.has(e.job.status)) this.previousJobEnded(e.job.volume_id);
     });
   }
 
   /**
-   * Whether the queue must keep the queued job `jobId` of `volumeId` waiting: an auto drop job while its folder is settling (D6,
-   * R806). The queue asks before it starts a job; a job held this way holds no slot.
+   * Whether the queue must keep the queued job `jobId` of `volumeId` waiting: an auto drop job while its folder is settling.
+   * The queue asks before it starts a job; a job held this way holds no slot.
    */
   holdsJob(volumeId: string, jobId: number): boolean {
     const device = this.get(volumeId);
     return device?.entry.flow === 'drop' && this.drops.holdsAuto(device, jobId);
   }
 
-  /** Waiting for its volume's previous job, and not in a gate: it starts when that job is gone (C2-04). */
+  /** Waiting for its volume's previous job, and not in a gate: it starts when that job is gone. */
   private waitsForPreviousJob(device: Device): boolean {
     return device.state === 'waiting' && device.message === PREVIOUS_JOB_MESSAGE && !this.gate.isGating(device);
   }
@@ -311,7 +311,7 @@ export class DeviceManager {
       .catch((e: unknown) => this.log('error', `starting ${device.info.id} after its previous job failed: ${messageOf(e)}`));
   }
 
-  /** A job of `volumeId` ended: a card of that volume waiting for it is tried at once (a poll tick tries it too, R807). */
+  /** A job of `volumeId` ended: a card of that volume waiting for it is tried at once (a poll tick tries it too). */
   private previousJobEnded(volumeId: string): void {
     const device = this.get(volumeId);
     if (device !== undefined && this.waitsForPreviousJob(device)) void this.retryPrevious(device);
@@ -362,7 +362,7 @@ export class DeviceManager {
     const present = new Map<string, PolledDevice>();
     const entries = this.entries();
     this.forgetRetiredSources(entries);
-    // In turn by design (R494), so S9382 (await in a loop) is waived: block and PTP both touch USB, and `present` fills in order.
+    // In turn by design, so S9382 (await in a loop) is waived: block and PTP both touch USB, and `present` fills in order.
     for (const entry of entries) await this.pollSource(entry, present); // NOSONAR
 
     await this.removeGone(present, entries);
@@ -373,7 +373,7 @@ export class DeviceManager {
       const admission = known ? this.refresh(key, known, info, entry) : this.handleAdded(key, info, entry);
       if (admission !== undefined) admitted.push(admission);
     }
-    // Every tick tries the cards waiting for their previous job, so an end event that was missed never strands one (R807).
+    // Every tick tries the cards waiting for their previous job, so an end event that was missed never strands one.
     for (const device of this.devices.values()) if (this.waitsForPreviousJob(device)) admitted.push(this.retryPrevious(device));
     return admitted;
   }
@@ -418,8 +418,8 @@ export class DeviceManager {
 
   /**
    * Takes a connected card's polled info; a change of `busy` alone is announced. A camera held busy
-   * that the poll finds free is detected again as if just plugged in (R149): its row is written now
-   * (R162) and it is queued for the add-time gate, which keeps `isNew` from the plug-in.
+   * that the poll finds free is detected again as if just plugged in: its row is written now
+   * and it is queued for the add-time gate, which keeps `isNew` from the plug-in.
    */
   private refresh(key: string, device: Device, info: DeviceInfo, entry: SourceEntry): Promise<void> | undefined {
     const { source } = entry;
@@ -438,7 +438,7 @@ export class DeviceManager {
     const message = flaggedMessage(device, info);
     if (message !== undefined && device.message !== message && this.idle(device)) {
       this.fail(device, message);
-      // A camera that waited with its session open and stopped answering lets the session go (R528),
+      // A camera that waited with its session open and stopped answering lets the session go,
       // so the poll that finds it answering admits it afresh instead of leaving a session on a dead link.
       return device.session === undefined || message !== CAMERA_UNREACHABLE_MESSAGE
         ? undefined
@@ -481,7 +481,7 @@ export class DeviceManager {
   private async pollSource(entry: SourceEntry, present: Map<string, PolledDevice>): Promise<void> {
     const { source } = entry;
     const listedAt = ++this.seq;
-    // Its last poll is still out: still failing, its cards kept, and no second call or error (R494).
+    // Its last poll is still out: still failing, its cards kept, and no second call or error.
     if (this.pendingPolls.has(source)) {
       this.keepCards(entry, present);
       return;
@@ -517,7 +517,7 @@ export class DeviceManager {
 
   /**
    * `poll`, or a rejection once `POLL_DEADLINE_MS` has passed: a source whose poll hangs fails like one
-   * whose poll throws (R494). The poll going on in the background settles into nothing.
+   * whose poll throws. The poll going on in the background settles into nothing.
    */
   private withinDeadline(poll: Promise<DeviceInfo[]>, entry: SourceEntry): Promise<DeviceInfo[]> {
     let cancel: (() => void) | undefined;
@@ -548,7 +548,7 @@ export class DeviceManager {
   /**
    * Tells the source, before it is polled, which of its cards hold a session only because they wait for
    * the user: a network camera in that state can be asked again, and one that stopped answering has its
-   * session released (R528).
+   * session released.
    */
   private tellSessions(entry: SourceEntry): void {
     const { sessionIdle } = hooksOf(entry.source);
@@ -583,7 +583,7 @@ export class DeviceManager {
     const device: Device = { info, entry, state: 'detected', seenAt: this.now(), isNew: false };
     this.devices.set(key, device);
     // A busy camera's ID may stand in for a serial number it has not given yet, so it gets no row
-    // until it is admitted free (R162); it is not opened meanwhile (R149).
+    // until it is admitted free; it is not opened meanwhile.
     const hold = polledHold(info);
     if (hold !== undefined) {
       this.fail(device, hold);
@@ -624,7 +624,7 @@ export class DeviceManager {
 
   /**
    * Runs the add-time gate again for the connected cards that wait or are ignored (all of them,
-   * or the one with volume id `id`), after the settings or a card's row changed (R33). True when
+   * or the one with volume id `id`), after the settings or a card's row changed. True when
    * some card's state or message changed.
    */
   reevaluate(id?: string): Promise<boolean> {
@@ -633,7 +633,7 @@ export class DeviceManager {
 
   /**
    * Takes every drop folder off the dashboard, with the revision it acted on, as if its folder had
-   * gone (the test reset, R305): the next poll treats what the drop folder holds as new.
+   * gone (the test reset): the next poll treats what the drop folder holds as new.
    */
   async forgetDrops(): Promise<void> {
     const drops = [...this.devices].filter(([, d]) => d.entry.flow === 'drop');
@@ -647,7 +647,7 @@ export class DeviceManager {
   }
 
   private async handleRemoved(key: string, device: Device): Promise<void> {
-    // A job still reading the card fails with it (R6); one that only reads its local copies finishes.
+    // A job still reading the card fails with it; one that only reads its local copies finishes.
     if (device.state === 'importing' && device.jobId !== undefined && device.releasedBy !== device.jobId) {
       this.deps.onDeviceRemoved(device.jobId);
     }
@@ -742,7 +742,7 @@ export class DeviceManager {
 
   /**
    * Returns the open session, opening one when needed (or joining an open in progress). A job
-   * opens its card here, so a drop folder's revision is taken now (R278): what lands later is
+   * opens its card here, so a drop folder's revision is taken now: what lands later is
    * the next walk's change.
    */
   async openSession(id: string): Promise<SourceSession> {
@@ -761,7 +761,7 @@ export class DeviceManager {
   }
 
   /**
-   * Unmount: closes the card's session; for a source that can eject, then asks it to (design 6.2). Ejected: the row reads `ejected` and
+   * Unmount: closes the card's session; for a source that can eject, then asks it to. Ejected: the row reads `ejected` and
    * stays. Refused (or a throw, or an eject that does not answer in time): the card keeps its state and shows the source's message, and is
    * never marked safe. A source that cannot eject this card, or has no `eject`, leaves it `done` and "Unmounted" as always. A session that
    * will not close is no eject. For a source that ejects the whole sequence is exclusive: the card is `ejecting` from the first line, so a
@@ -917,7 +917,7 @@ export class DeviceManager {
 
   /**
    * A job of the card has started (an auto import as it runs, a manual one as it is enqueued): the
-   * card is no longer new, so `ask_on_new_card` has asked once (R346).
+   * card is no longer new, so `ask_on_new_card` has asked once.
    */
   jobStarted(volumeId: string, jobId: number): void {
     const device = this.get(volumeId); // the card may have been pulled while the job was queued
@@ -933,7 +933,7 @@ export class DeviceManager {
   /**
    * The job importing the card reads nothing more from it: what it still exports reads local
    * copies, or a camera's downloads have ended. Pulling the card then lets the job finish instead
-   * of failing it (R6). Ignored unless that job is the card's.
+   * of failing it. Ignored unless that job is the card's.
    */
   cardReleased(volumeId: string, jobId: number): void {
     const device = this.get(volumeId);
@@ -941,7 +941,7 @@ export class DeviceManager {
     device.releasedBy = jobId;
   }
 
-  /** `retryOf`: the job a retry job retries, as the queue holds it (R350); absent for any other job. */
+  /** `retryOf`: the job a retry job retries, as the queue holds it; absent for any other job. */
   async jobFinished(volumeId: string, status: JobStatus, message?: string, opts: { retryOf?: number; removed?: boolean; stopped?: boolean } = {}): Promise<void> {
     const device = this.get(volumeId); // the runner reports 'Device removed' after the entry is gone
     if (!device) return;
@@ -950,7 +950,7 @@ export class DeviceManager {
     else if (status === 'failed') state = 'error';
     else return;
     hooksOf(device.entry.source).jobEnded(device.info, status);
-    // R243: an upload's row exists only while its job runs; it has nothing to release and is never
+    // An upload's row exists only while its job runs; it has nothing to release and is never
     // "Safe to remove".
     if (device.entry.flow === 'upload') {
       this.forget(keyOf(device.info), device);
@@ -975,9 +975,9 @@ export class DeviceManager {
   }
 
   /**
-   * What a finished job does with its card: "Safe to remove" (R111) once the device is released, a card only once this finish actually
+   * What a finished job does with its card: "Safe to remove" once the device is released, a card only once this finish actually
    * unmounted it, a camera after every finished job as its session has nothing to unmount. A source that can eject is asked to only
-   * with "Unmount when done" on (D71), only for a card that finished, and only once nothing of AIM holds the volume: its session
+   * with "Unmount when done" on, only for a card that finished, and only once nothing of AIM holds the volume: its session
    * closed now, or already. Ejected is what makes it safe to remove; a refusal is not, and its message joins the job's. True when the
    * card is safe to remove.
    */
@@ -1030,7 +1030,7 @@ export class DeviceManager {
   }
 
   /**
-   * Forget history for a drop folder (R304): with its stored fingerprint gone, its revisions are
+   * Forget history for a drop folder: with its stored fingerprint gone, its revisions are
    * forgotten too, so the next poll admits it as new and its job imports it in full. A job running
    * keeps the revision it opened at.
    */

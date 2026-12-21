@@ -8,7 +8,7 @@ import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 
 /**
- * SC-05 (Task 170): "Changes apply to the next job, not to a running one". A job is running; the user saves Settings (another
+ * "Changes apply to the next job, not to a running one". A job is running; the user saves Settings (another
  * layout, an exporter disabled); the running job finishes as it started (its resolved exporters, its layout, its snapshot), and the
  * next job uses the new settings. The documented exceptions have tests of their own (the after-import rule, `devices.test.ts`; a
  * Retry reads the settings in force, `06-retry.cy.ts`).
@@ -57,7 +57,7 @@ const recorder: ExporterType = {
   }),
 };
 
-describe('a Settings change applies to the next job, not to a running one (SC-05)', () => {
+describe('a Settings change applies to the next job, not to a running one', () => {
   let worker: TestWorker;
   let nas: string;
 
@@ -78,7 +78,7 @@ describe('a Settings change applies to the next job, not to a running one (SC-05
     await worker?.stop();
   });
 
-  it('SC-05: the running job lands every file under the layout it started with and runs its exporters to the end; the next job follows the new settings', { timeout: 60_000 }, async () => {
+  it('the running job lands every file under the layout it started with and runs its exporters to the end; the next job follows the new settings', { timeout: 60_000 }, async () => {
     const reached = Promise.withResolvers<void>();
     const open = Promise.withResolvers<void>();
     gate = { reached: reached.resolve, open: open.promise };

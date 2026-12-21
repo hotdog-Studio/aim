@@ -18,7 +18,7 @@ export function workerPortOf(env: NodeJS.ProcessEnv): number {
   }
 }
 
-/** The signals that start the graceful shutdown. On Windows SIGBREAK is Ctrl+Break and SIGHUP is the console window being closed (the process gets about 5 s then, design 5.6). */
+/** The signals that start the graceful shutdown. On Windows SIGBREAK is Ctrl+Break and SIGHUP is the console window being closed (the process gets about 5 s then). */
 export function stopSignalsOf(platform: Platform): NodeJS.Signals[] {
   return platform === 'win32' ? ['SIGTERM', 'SIGINT', 'SIGBREAK', 'SIGHUP'] : ['SIGTERM', 'SIGINT'];
 }

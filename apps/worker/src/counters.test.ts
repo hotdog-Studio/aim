@@ -105,7 +105,7 @@ describe('countsFromRows', () => {
     expect(countsFromRows(rows, []).photos).toBe(2);
   });
 
-  it('leaves out of the tallies a row marked support in the database, whatever its reason or status (M7: the crash path has no run state)', () => {
+  it('leaves out of the tallies a row marked support in the database, whatever its reason or status (the crash path has no run state)', () => {
     const lost = row('XDROOT/MEDIAPRO.XML', 'failed', { reason: 'read_error', taken_at: null, support: 1 });
     const waiting = row('XDROOT/INDEX.BIN', 'cancelled', { support: 1 });
     const rows = [row('DCIM/100/A.JPG', 'imported'), lost, waiting];
@@ -210,7 +210,7 @@ describe('fileStatusFrom', () => {
     expect(fileStatusFrom([r('nas', 'done'), r('usb', 'skipped')], ids, false)).toBe('imported');
   });
 
-  it('is skipped (at_destination) only when every instance skipped it (R25)', () => {
+  it('is skipped (at_destination) only when every instance skipped it', () => {
     expect(fileStatusFrom([r('nas', 'skipped'), r('usb', 'skipped')], ids, false)).toBe('skipped');
     expect(fileStatusFrom([r('nas', 'skipped'), r('usb', 'skipped')], ids, true)).toBe('skipped');
     expect(fileStatusFrom([r('nas', 'skipped'), r('usb', 'done')], ids, false)).toBe('imported');
@@ -238,7 +238,7 @@ describe('fileStatusFrom', () => {
     expect(fileStatusFrom([], ids, false)).toBe('failed');
   });
 
-  it('takes every row of an instance for the file: any failure fails it, done and skipped make done (R127)', () => {
+  it('takes every row of an instance for the file: any failure fails it, done and skipped make done', () => {
     // Two rows per instance: the original's and its proxy's.
     const two = (nas: string[], usb: string[]) =>
       fileStatusFrom([...nas.map((s) => r('nas', s)), ...usb.map((s) => r('usb', s))], ids, false, 2);

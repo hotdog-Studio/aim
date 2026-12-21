@@ -1,4 +1,4 @@
-// The client of aim-helper.exe, the small Windows program that holds the kill-on-close job (design 5.4, 5.8). The helper speaks
+// The client of aim-helper.exe, the small Windows program that holds the kill-on-close job. The helper speaks
 // one JSON object per line: a request `{ id, cmd, ...args }` is answered by `{ id, ok: true, ...result }` or
 // `{ id, ok: false, code, message }`; a command that streams sends `{ id, event, ... }` lines before its final reply. This class
 // is platform-neutral: it is handed a `spawn` and a path, so the tests run it on the fake helper (test/fixtures/fake-win-helper.mjs)
@@ -365,7 +365,7 @@ export class WinHelper {
   }
 
   /**
-   * Restarts the helper on request (Task 205: a camera copy of it is wedged and does not answer its cancel, so every later copy would be refused as busy).
+   * Restarts the helper on request (a camera copy of it is wedged and does not answer its cancel, so every later copy would be refused as busy).
    * Only a helper that may be restarted (`restart: 'once-a-minute'`: the device helper; the one that holds the worker's job has no rule and is never
    * touched), only while it is up, and never while a `volume.eject` is in flight on it (an eject must finish or fail on its own; the helper knows, it
    * keeps what it was asked and has not been answered). The running process is ended, a new one is started as after a crash, but without the minute rule
@@ -515,7 +515,7 @@ export interface OwnHelperDeps {
 
 /**
  * The worker's helper: starts aim-helper.exe and puts this process in its kill-on-close job before the worker spawns anything
- * else (design 5.4). A missing, relative or failing helper is one `system.error` and the worker goes on without job protection:
+ * else. A missing, relative or failing helper is one `system.error` and the worker goes on without job protection:
  * the result is undefined then. The helper is never restarted: its death ends the worker with it.
  */
 export async function startOwnHelper(deps: OwnHelperDeps): Promise<WinHelper | undefined> {
@@ -559,7 +559,7 @@ export interface DeviceHelperDeps {
 }
 
 /**
- * The second helper (ruling R1076): a job-less instance of the same exe for the device commands (`volume.info`, `volume.eject`, later
+ * The second helper: a job-less instance of the same exe for the device commands (`volume.info`, `volume.eject`, later
  * `wpd.*`), started with `restart: 'once-a-minute'` and no `job.adopt`, so a crash in device code ends nothing but the card readers.
  * Undefined when it cannot start (one report): the worker goes on without card readers.
  */

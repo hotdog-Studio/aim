@@ -13,7 +13,7 @@ import { ConflictError, DeviceManager } from './devices.ts';
 import type { SourceEntry } from './sources/entries.ts';
 
 /**
- * The eject contract in the device manager (Task 192, design 6.2): Unmount for a source that has `eject` closes the session and then asks the
+ * The eject contract in the device manager: Unmount for a source that has `eject` closes the session and then asks the
  * source; `ejected` keeps the card's row in the state `ejected` although its volume left the poll, until the same key reports media again or
  * 24 hours pass; `in_use` and a throw leave the card as it was; after a job `eject` is asked only with "Unmount when done" on. A source without
  * `eject` is the existing tests' (`devices.test.ts`).
@@ -70,7 +70,7 @@ function plain(): Source {
   };
 }
 
-/** The same with `eject`, as Task 193's `volumes` will be, standing in for it. */
+/** The same with `eject`, as `volumes` will be, standing in for it. */
 function ejecting(): Source {
   return {
     ...plain(),
@@ -378,7 +378,7 @@ describe('an ejected card in the polls', () => {
     expect(opened).toBe(1);
   });
 
-  describe('when its source instance is removed in the settings (ledger 445)', () => {
+  describe('when its source instance is removed in the settings', () => {
     /** The instance 'volumes' lists the card; any other lists nothing, so the card is only ever the first one's. */
     const entryOf = (instance = 'volumes'): SourceEntry =>
       declared(instance === 'volumes' ? ejecting() : { ...plain(), poll: async () => [] }, { capabilities: CAPS, instance, name: 'Card reader' });
@@ -420,7 +420,7 @@ describe('an ejected card in the polls', () => {
   });
 });
 
-describe('a source that changes to one that cannot eject while the card is being unmounted (ledger 457 M1)', () => {
+describe('a source that changes to one that cannot eject while the card is being unmounted', () => {
   it('leaves the card unmounted and not ejecting, so its Import is not refused for ever', async () => {
     let entries = [declared(ejecting(), { capabilities: CAPS, instance: 'volumes', name: 'Card reader' })];
     const dm = make(undefined, () => entries);

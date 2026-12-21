@@ -250,7 +250,7 @@ describe('POSIX lookups', () => {
   });
 });
 
-describe('pathEntries: a PATH entry that is not an absolute path is never searched (final review M7)', () => {
+describe('pathEntries: a PATH entry that is not an absolute path is never searched', () => {
   it.each<Platform>(['linux', 'win32'])('drops ., a bare folder name, an unexpanded variable and empty entries, keeps the absolute ones (%s)', (platform) => {
     const here = path.resolve('keep-me');
     const entries = ['.', '', 'bin', '..', `%${'SystemRoot'}%`, here].join(path.delimiter);
@@ -636,7 +636,7 @@ describe('the bundled copy in the worker\'s own resolver', () => {
   });
 });
 
-describe.each<Platform>(['linux', 'win32'])('the programs that ship with AIM (the bundled folder) in the lookup order on %s (D75)', (platform) => {
+describe.each<Platform>(['linux', 'win32'])('the programs that ship with AIM (the bundled folder) in the lookup order on %s', (platform) => {
   const file = (name: string): string => fileOf(platform, name);
   /** A resolver over the temp tree whose bundled folder is the given one (or none), with an optional Immich package entry. */
   const withBundledDir = (bundled: string | undefined, immich?: string, pathDirs: string[] = ['onpath']) => {
@@ -707,7 +707,7 @@ describe.each<Platform>(['linux', 'win32'])('the programs that ship with AIM (th
   });
 });
 
-// A Linux worker with a bundled tools folder carries no gphoto2 and uses the distribution's package, so the worker finds it on PATH, in /usr/bin, and starts it by that absolute path (D131).
+// A Linux worker with a bundled tools folder carries no gphoto2 and uses the distribution's package, so the worker finds it on PATH, in /usr/bin, and starts it by that absolute path.
 describe('gphoto2 on a Linux worker: the distribution\'s own, found on PATH after the bundled folder, which has none', () => {
   const linuxResolver = (pathDirs: string[]) =>
     createToolResolver({
@@ -839,7 +839,7 @@ describe('AIM_BUNDLED_TOOLS_DIR: the bundled folder named by the environment (th
   });
 });
 
-describe('a fetched Linux tool: where its programs are and the environment its marker names (design 6.8)', () => {
+describe('a fetched Linux tool: where its programs are and the environment its marker names', () => {
   const BUNDLED = (): string => path.join(root, 'vendor', 'tools', 'linux-x64');
   const RUN = { libraryPath: ['usr/lib/x86_64-linux-gnu', 'lib/x86_64-linux-gnu', 'usr/lib/hugin'], path: ['usr/bin'] };
   /** Writes `<bundled>/<tool>/.aim-tool.json`; a string is written as it is (garbled text), an object as JSON. */

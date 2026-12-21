@@ -11,7 +11,7 @@ export const hasNoCredentials = (url: string): boolean => {
 };
 
 /**
- * The schema of every address a plugin's settings hold (R748, C3-05): http or https, and no `user:pass@`. Node's fetch refuses an
+ * The schema of every address a plugin's settings hold: http or https, and no `user:pass@`. Node's fetch refuses an
  * address with credentials and repeats the whole address in its error, which is stored and shown, so such an address never worked and
  * the refusal costs nothing that did. Chain `.meta()` or `.default()` after it as on any string schema.
  */
@@ -39,7 +39,7 @@ function authorityEnd(text: string, from: number): number {
 }
 
 /**
- * `text` without the `user:pass@` of any address in it: fetch repeats the whole address in the errors it throws (C3-05). Each
+ * `text` without the `user:pass@` of any address in it: fetch repeats the whole address in the errors it throws. Each
  * `scheme://` is found by a plain scan; its authority runs to the first `/`, `?`, `#` or whitespace, and everything up to the LAST
  * `@` inside it goes, as the WHATWG URL parser reads it (so a password holding an unencoded `@` leaves nothing behind). A `//a@b` in
  * a path (`/srv//a@b`, `http://host//a@b`) is not an authority and stays.

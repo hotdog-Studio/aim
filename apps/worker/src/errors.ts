@@ -77,7 +77,7 @@ export function fieldErrors(
 }
 
 /**
- * An instance config its type's schema refused, worded once for every caller (R155): each issue
+ * An instance config its type's schema refused, worded once for every caller: each issue
  * as `path: message`, the path dotted, `config` for the object itself.
  */
 export function invalidSettings(issues: ReadonlyArray<{ path: PropertyKey[]; message: string }>): string {

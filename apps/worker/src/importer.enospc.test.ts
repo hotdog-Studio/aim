@@ -7,7 +7,7 @@ import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 
 /**
- * SC-08 (Task 170), the job's half: the pre-check passed, then the destination filled while one file was being written (the
+ * The job's half: the pre-check passed, then the destination filled while one file was being written (the
  * write stream fails with ENOSPC). The file fails with the destination's error and its `.part` goes, the other files land, the
  * job is `partial`, and a Retry made once there is room lands the file and ends `success`. The exporter's half (the error is no
  * `read error:`, the next file is attempted) is in `exporters/folder.enospc.test.ts`; the loop lane's real vfat image is the
@@ -25,7 +25,7 @@ async function tree(root: string): Promise<string[]> {
     .sort((a, b) => a.localeCompare(b));
 }
 
-describe('a destination that fills while a file is written, through the worker (SC-08)', () => {
+describe('a destination that fills while a file is written, through the worker', () => {
   let worker: TestWorker;
   let nas: string;
 
@@ -48,7 +48,7 @@ describe('a destination that fills while a file is written, through the worker (
     await worker?.stop();
   });
 
-  it('SC-08: ends partial with the file failed, no .part left, the others landed; a Retry with room lands it', { timeout: 30_000 }, async () => {
+  it('ends partial with the file failed, no .part left, the others landed; a Retry with room lands it', { timeout: 30_000 }, async () => {
     const create = fs.createWriteStream;
     const spy = vi.spyOn(fs, 'createWriteStream').mockImplementation((file, options) => {
       const stream = create(file, options);

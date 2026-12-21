@@ -15,7 +15,7 @@ export async function freePort(): Promise<number> {
 
 /**
  * A loopback `host:port` on a free port, for an option that takes an address function (`WorkerOptions.rcloneAddr`,
- * `RcdOptions.addr`): the rcd asks it at each start and once more when the port was taken in between (R735).
+ * `RcdOptions.addr`): the rcd asks it at each start and once more when the port was taken in between.
  */
 export async function freeAddr(): Promise<string> {
   return `127.0.0.1:${await freePort()}`;

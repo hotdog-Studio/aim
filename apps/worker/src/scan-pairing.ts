@@ -2,7 +2,7 @@ import { extOf } from '@aim/core/media';
 
 /**
  * The pairing table: which files belong to a clip. A file that pairs is not a media file of its own: it travels with
- * the clip, whatever the clip's exporters do with the name, and an exporter that copies sidecars copies it (Task 95).
+ * the clip, whatever the clip's exporters do with the name, and an exporter that copies sidecars copies it.
  * One row per device; a row holds one rule per way a file of that device can belong to a clip. Adding a maker is
  * adding a row here and a layout case to `scan-pairing.test.ts` (which fails until both exist).
  *
@@ -28,7 +28,7 @@ export interface PairingRule {
   /**
    * The file is part of the clip itself, not an extra: without it the clip cannot be played (a P2 clip's audio
    * channels). The exporters copy an essential file whenever they copy the clip, whatever their `sidecars` option says
-   * (R517), and verify the copy. An essential rule pairs only when the clip will list the file (the `sidecars` scan
+   *, and verify the copy. An essential rule pairs only when the clip will list the file (the `sidecars` scan
    * option): otherwise the file would go nowhere, so it stays a media file of its own.
    */
   readonly essential: boolean;
@@ -187,7 +187,7 @@ export const RULES_BY_EXT: ReadonlyMap<string, readonly PairingRule[]> = (() => 
 export const pairedExtensions: ReadonlySet<string> = new Set(RULES_BY_EXT.keys());
 
 /**
- * Whether the pairing table counts `relpath` as essential to its clip (R517): a file some essential rule matches by
+ * Whether the pairing table counts `relpath` as essential to its clip: a file some essential rule matches by
  * name. Exporters copy such a file with its clip even when their `sidecars` option is off.
  */
 export function isEssentialSidecar(relpath: string): boolean {

@@ -199,7 +199,7 @@ describe('parseLsblk', () => {
   });
 });
 
-describe('parseLsblk: disks behind own mounts (C2-03, D4)', () => {
+describe('parseLsblk: disks behind own mounts', () => {
   /** A USB disk with two partitions; `mounts` are the mount points lsblk lists for each. */
   const disk = (mounts: { p1?: Array<string | null>; p2?: Array<string | null>; disk?: Array<string | null> }): unknown => ({
     blockdevices: [

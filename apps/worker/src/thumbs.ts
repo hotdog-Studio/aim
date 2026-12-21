@@ -129,7 +129,7 @@ async function fromImage(src: string, out: string, size: number): Promise<string
 /**
  * The camera's embedded JPEG, so no RAW (or HEVC) decoding is needed: `PreviewImage`, else (none,
  * or one sharp cannot decode) the smaller `ThumbnailImage`, turned upright by the file's own
- * orientation, which the preview does not carry. Throws why there is none. R121: exiftool writes
+ * orientation, which the preview does not carry. Throws why there is none. exiftool writes
  * each to a temp file beside the thumb, removed here.
  */
 async function fromPreview(src: string, out: string, size: number): Promise<void> {
@@ -225,7 +225,7 @@ interface ThumbRun {
   made: number;
   /** A cancel (or a pulled card with its job) aborted the signal: no further file was started. */
   stopped: boolean;
-  /** The card was pulled under the thumbnails (SW-B-05): one line says so, and no further file is tried. */
+  /** The card was pulled under the thumbnails: one line says so, and no further file is tried. */
   vanished: boolean;
 }
 
@@ -275,7 +275,7 @@ function closingLine(run: ThumbRun, total: number): [level: 'info' | 'warn', lin
 /**
  * Thumbnails for a job's landed files, `concurrency` at a time; each one made sets its row's
  * `job_files.thumb`, and each one that could not be made or flagged is a warn line. Stops
- * starting new ones once `signal` aborts, or once a file's folder is gone (one line then, SW-B-05).
+ * starting new ones once `signal` aborts, or once a file's folder is gone (one line then).
  * Resolves with how many were made once every one started has ended, so none still reads a file
  * its job has moved on from.
  */

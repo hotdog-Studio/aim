@@ -70,7 +70,7 @@ export function buildMediaFile(s: ScannedFile, d: FileDates, localPath: string, 
   return file;
 }
 
-/** The secret-masked settings snapshot (R8), each config masked with its plugin type's schema. */
+/** The secret-masked settings snapshot, each config masked with its plugin type's schema. */
 function snapshotOf(plugins: PluginRegistry, resolved: ResolvedSettings): string {
   // An unknown type or one whose schema cannot be rendered has none: masked as if unknown, every string leaf.
   const schemaFor: PluginSchemaLookup = (kind, typeId) => plugins.schemaOf(kind, typeId);
@@ -78,7 +78,7 @@ function snapshotOf(plugins: PluginRegistry, resolved: ResolvedSettings): string
 }
 
 /**
- * Over PTP/MTP "Only camera folders" applies only when the camera's store holds a known camera root (R662): a store without one
+ * Over PTP/MTP "Only camera folders" applies only when the camera's store holds a known camera root: a store without one
  * (Sony's MTP view lists date folders) is read whole, as with the rule off. Only a rule that is on is asked about, so a camera
  * with it off is not listed for this; a session that does not answer (a card in a reader) keeps the rule.
  */
@@ -103,7 +103,7 @@ function ruleWasOff(db: Db, jobId: number): boolean {
 const withoutCameraRule = (resolved: ResolvedSettings): ResolvedSettings => ({ ...resolved, general: { ...resolved.general, require_dcim: false } });
 
 /**
- * A Retry reads the card as the job it retries did (D54): the files it plans are that job's, whatever the rule says now. Decided
+ * A Retry reads the card as the job it retries did: the files it plans are that job's, whatever the rule says now. Decided
  * before the card is opened, from the retried job's settings snapshot.
  */
 function retryRule(st: JobState, resolved: ResolvedSettings): ResolvedSettings {
@@ -114,7 +114,7 @@ function retryRule(st: JobState, resolved: ResolvedSettings): ResolvedSettings {
 }
 
 /**
- * D54 (makes D42 true), decided at job start from the open session: a MANUAL Import (not a Retry) of a card whose source has camera
+ * Decided at job start from the open session: a MANUAL Import (not a Retry) of a card whose source has camera
  * folders but which holds none is the one-off way past "Only camera folders": that job scans the whole card with the rule off, and its
  * settings snapshot and log say so. An automatic job, a card with camera folders and the card's own rules keep the rule; a session
  * that cannot answer keeps it too. Asked here, not taken from the Dashboard state at the click, so every manual Import of the card
@@ -157,17 +157,17 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   if (retry?.files.length === 0) throw new Error('Nothing to retry');
   if (instances.length === 0) throw new Error('No exporters enabled');
   const session = await deps.devices.openSession(job.volumeId);
-  // SHA-1 only when an enabled instance's type reads it (R657); the Folder exporter hashes it beside the xxh128 over bytes it streams anyway.
+  // SHA-1 only when an enabled instance's type reads it; the Folder exporter hashes it beside the xxh128 over bytes it streams anyway.
   const wantSha1 = instances.some((i) => deps.plugins.exporters.get(i.type)?.wantsSha1 === true);
   // Only a source that has camera folders is held to them: a drop folder, an upload or a drop-in source that says otherwise is scanned whole.
   const capabilities = deps.devices.get(job.volumeId)?.entry.capabilities;
   const cameraFolders = capabilities?.cameraFolders === true;
-  // A drop folder card tells its exporters the policy for its originals (R668): a Folder exporter renames them into place when they are moved or deleted anyway.
-  // While a settings repair has dropped a destination the policy told is keep, and the step holds (D58).
+  // A drop folder card tells its exporters the policy for its originals: a Folder exporter renames them into place when they are moved or deleted anyway.
+  // While a settings repair has dropped a destination the policy told is keep, and the step holds.
   const entry = deps.devices.get(job.volumeId)?.entry;
   const rules = parseRules(volume.rules);
   const source = exportSourceOf(entry, rules, deps.settings.droppedDestinations().length > 0);
-  // The after-import step is the drop folder's alone (D63): a stored move or delete on any other source is ignored, said once for the job.
+  // The after-import step is the drop folder's alone: a stored move or delete on any other source is ignored, said once for the job.
   const ignored = ignoredAfterImport(entry, rules);
   if (ignored !== undefined) st.log('warn', `This card's stored after-import rule (${ignored}) is ignored: only a drop folder can move or delete its files after an import, so the files stay on the card`);
   const ruled = await manualRule(st, resolved, session, cameraFolders, capabilities?.camera === true);
@@ -182,7 +182,7 @@ function inventoryRow(jobId: number, s: ScannedFile) {
     case 'pending':
       return { ...base, status: 'pending' };
     case 'ignored':
-      // A support file carries its marker from the start, so a crash recovery never takes it for a photo (M7).
+      // A support file carries its marker from the start, so a crash recovery never takes it for a photo.
       return { ...base, status: 'ignored', reason: c.reason, ...(s.support === undefined ? {} : { support: 1 }) };
     case 'skipped':
       return {
@@ -190,7 +190,7 @@ function inventoryRow(jobId: number, s: ScannedFile) {
         status: 'skipped',
         reason: c.reason,
         previous_job_id: c.reason === 'already_imported' && c.previousJobId > 0 ? c.previousJobId : null,
-        // The bytes of a renamed copy the scan proved by content (RX-11): the after-import step looks for a file with them that landed.
+        // The bytes of a renamed copy the scan proved by content: the after-import step looks for a file with them that landed.
         checksum: s.contentSum ?? s.knownSum ?? null,
       };
     case 'failed':
@@ -226,22 +226,22 @@ function scanSummary(scanned: ScannedFile[], pending: PendingFile[]): string {
 
 /**
  * The files that get a row: every one listed, except in a drop folder, whose job lists only the
- * files it acts on (R245), and an ignored file once (R347): there the ones already imported, and
- * the ignored ones an earlier job of the card listed, are counted as skipped instead (R285).
+ * files it acts on, and an ignored file once: there the ones already imported, and
+ * the ignored ones an earlier job of the card listed, are counted as skipped instead.
  *
  * A drop card whose after-import policy was `move` or `delete` when the job started
  * (`card.source.after_import`) also lists what its step takes with the new files: (a) a file the scan
  * skipped as already imported when some job of the card IMPORTED it under its own relpath, size and
- * mtime (`loadImportedRows`, R724: a re-delivered file, a card switched from `keep`, the walker's job
+ * mtime (`loadImportedRows`: a re-delivered file, a card switched from `keep`, the walker's job
  * over leftovers; being in the dedupe index is not enough, a merged member or a file found at the
  * destination is indexed too and stays), (b) a renamed copy the scan proved equal BY CONTENT to an
- * imported file (R728; D2, RX-11), and (c) a sidecar an earlier job listed, again, when it is
- * attached to a clip pending in this job (R719, R725: a re-copied RAW's `.xmp`). A file (a) or (b) is listed
+ * imported file, and (c) a sidecar an earlier job listed, again, when it is
+ * attached to a clip pending in this job (a re-copied RAW's `.xmp`). A file (a) or (b) is listed
  * only when its own bytes, or those of a file with its bytes, are proven at every enabled destination of
- * the card that keeps bytes (D1, R744): one that is not stays unlisted, and the card's later jobs do not list it again. A file the scan
- * took for a moved or renamed copy of an imported one by its NAME alone (R345: basename, size and mtime) has
- * no imported row under its own key and no proof by content, so it is never listed for the step (R720).
- * A `keep` card, an upload and every other card list as before (R245, R347).
+ * the card that keeps bytes: one that is not stays unlisted, and the card's later jobs do not list it again. A file the scan
+ * took for a moved or renamed copy of an imported one by its NAME alone (basename, size and mtime) has
+ * no imported row under its own key and no proof by content, so it is never listed for the step.
+ * A `keep` card, an upload and every other card list as before.
  */
 function rowsToList(st: JobState, card: MountedCard, scanned: ScannedFile[]): ScannedFile[] {
   if (card.session.kind !== 'drop') return scanned;
@@ -264,20 +264,20 @@ function rowsToList(st: JobState, card: MountedCard, scanned: ScannedFile[]): Sc
   return listed;
 }
 
-/** What a move or delete card's after-import step needs listed beyond the job's new files (R719). */
+/** What a move or delete card's after-import step needs listed beyond the job's new files. */
 interface StepListing {
   volumeId: string;
-  /** The keys some job of the card imported (`loadImportedRows`, R724), each with the checksum its row carries. */
+  /** The keys some job of the card imported (`loadImportedRows`), each with the checksum its row carries. */
   importedBefore: ReadonlyMap<string, string | null>;
-  /** What landed at the card's destinations that keep bytes (D1, R744). */
+  /** What landed at the card's destinations that keep bytes. */
   landing: Landing;
-  /** The sidecars attached to a clip pending in this job (R725). */
+  /** The sidecars attached to a clip pending in this job. */
   attached: ReadonlySet<string>;
 }
 
 /**
  * A file skipped as already imported that some job imported under its own key carries the checksum that job's row has (`knownSum`): its row
- * records it, and a duplicate's twin has the same bytes (D1). Set before the listing is decided, so `listedForStep` only reads.
+ * records it, and a duplicate's twin has the same bytes. Set before the listing is decided, so `listedForStep` only reads.
  */
 function noteKnownSums(scanned: readonly ScannedFile[], step: StepListing): void {
   for (const s of scanned) {
@@ -288,8 +288,8 @@ function noteKnownSums(scanned: readonly ScannedFile[], step: StepListing): void
 }
 
 /**
- * Whether the step takes `s` with the new files: an already-imported file some job imported (R724) whose bytes landed at every destination
- * that keeps them (D1), a renamed copy proven equal by content to one that did (D2), or a sidecar of a clip new in this job (R725; whether
+ * Whether the step takes `s` with the new files: an already-imported file some job imported whose bytes landed at every destination
+ * that keeps them, a renamed copy proven equal by content to one that did, or a sidecar of a clip new in this job (whether
  * it was placed is the step's question, answered from its own copy records).
  */
 function listedForStep(s: ScannedFile, step: StepListing): boolean {
@@ -305,7 +305,7 @@ function listedForStep(s: ScannedFile, step: StepListing): boolean {
   return s.contentSum !== undefined && landing.twin(s.contentSum, s.kind);
 }
 
-/** A drop job's own rule (R245, R347): no skipped file; an ignored or untaken one (406) only once per card. */
+/** A drop job's own rule: no skipped file; an ignored or untaken one (406) only once per card. */
 function listedByRule(s: ScannedFile, volumeId: string, listedEarlier: ReadonlySet<string>): boolean {
   const c = s.classification;
   if (c.status !== 'ignored' && !(c.status === 'skipped' && c.reason === 'not_taken')) return c.status !== 'skipped';
@@ -314,7 +314,7 @@ function listedByRule(s: ScannedFile, volumeId: string, listedEarlier: ReadonlyS
   return !listedBefore;
 }
 
-/** One per worker (its database handle): the XXH128s the drop scan read, so a renamed copy is read once per worker run (R742). */
+/** One per worker (its database handle): the XXH128s the drop scan read, so a renamed copy is read once per worker run. */
 const contentHashesOf = new WeakMap<object, ContentHashes>();
 
 function contentHashes(db: object): ContentHashes {
@@ -326,7 +326,7 @@ function contentHashes(db: object): ContentHashes {
   return hashes;
 }
 
-/** One warning per sidecar an upload's pick holds more than once under one path (D50): it is not sent. */
+/** One warning per sidecar an upload's pick holds more than once under one path: it is not sent. */
 function warnAmbiguousSidecars(st: JobState, listed: ScannedFile[]): void {
   const { paths, essential } = unpairAmbiguous(listed);
   for (const relpath of paths) {
@@ -362,7 +362,7 @@ function pendingOf(st: JobState, card: MountedCard, scanned: ScannedFile[]): Pen
 
 /**
  * The files the scan proved by their bytes to be imported ones whose time moved (`shiftedFrom`) get their own index row now, so the next plug
- * finds them by key and reads nothing; the job log says so once, with the count, never per file (design 6.5). Written only for a file that
+ * finds them by key and reads nothing; the job log says so once, with the count, never per file. Written only for a file that
  * passed the proof, and no `job_files` row, file or other index row changes.
  */
 function rememberShifted(st: JobState, listed: readonly ScannedFile[]): void {
@@ -375,9 +375,9 @@ function rememberShifted(st: JobState, listed: readonly ScannedFile[]): void {
 
 /**
  * The full scan: every listed file gets a row (a drop folder's already imported and once-ignored
- * ones aside, unless its after-import step takes them, R719/R724/R725); the new ones, and the known
+ * ones aside, unless its after-import step takes them); the new ones, and the known
  * ones an instance lacks, are the job's work. A drop folder or an upload is scanned whole
- * (`scanVolume`), and a drop folder's moved files and renamed copies are already imported (R345, R728).
+ * (`scanVolume`), and a drop folder's moved files and renamed copies are already imported.
  */
 async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]> {
   const { db } = st.deps;
@@ -385,11 +385,11 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
   const listed = await scanVolume(card.session, {
     requireDcim: card.cameraFolders && card.resolved.general.require_dcim,
     extensions: card.resolved.extensions,
-    // Inventoried as sidecars of their media file (R26); copying them is each exporter's choice. An upload's too
-    // (D15, R254): the browser sends the `.xmp` and `.wav` a clip's pairing makes its sidecars with it.
+    // Inventoried as sidecars of their media file; copying them is each exporter's choice. An upload's too
+    //: the browser sends the `.xmp` and `.wav` a clip's pairing makes its sidecars with it.
     sidecars: true,
     // The files under the camera folders that are neither media nor sidecars are support files; the instances that copy
-    // every file are the only ones that take them (R482). An upload has no camera folders.
+    // every file are the only ones that take them. An upload has no camera folders.
     supportInstances: card.session.kind === 'upload' ? undefined : instancesCopyingAll(card.instances, st.deps.plugins),
     // A card with camera folders scanned whole ("Only camera folders" off): everything on it is the card's, support files included.
     wholeTree: card.cameraFolders && !card.resolved.general.require_dcim,
@@ -397,7 +397,7 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     bySizeMtime: index.bySizeMtime,
     signal: st.token.signal,
     hashCache: contentHashes(db),
-    // A card file whose time moved by whole quarter-hours (a clock or zone change) is confirmed by its bytes (design 6.5): every source that is read in place.
+    // A card file whose time moved by whole quarter-hours (a clock or zone change) is confirmed by its bytes: every source that is read in place.
     shifted: card.session.root === undefined ? undefined : loadShiftIndex(db, st.job.volumeId),
     warn: (line) => st.log('warn', line),
     // Only an upload's files carry a hash (their manifest's), so only an upload reads the card's hashes.
@@ -416,7 +416,7 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
 }
 
 /**
- * One line per instance that copies every file but whose layout is no card mirror: the support files it leaves (decision 2).
+ * One line per instance that copies every file but whose layout is no card mirror: the support files it leaves.
  * Only the ones this card has not shown before count: a support file an earlier job already listed, or one some instance
  * has recorded, was said once, so a re-scan of an unchanged card adds no line (134).
  */
@@ -442,10 +442,10 @@ async function scanPhase(st: JobState, card: MountedCard): Promise<void> {
   st.pending = pending;
   // A cancel before this point may have cut the listing short: only one that is not there yet means the job knows all its files.
   st.scanFinished = !st.token.cancelled;
-  // The sidecars the exporters will copy count too: their room is checked against this total (R517).
+  // The sidecars the exporters will copy count too: their room is checked against this total.
   const extra = sidecarCounter(st, card);
   const bytes = pending.reduce((sum, p) => sum + p.scanned.size + extra(p), 0);
-  // A drop folder's files already imported have no rows: their count shows while the job runs (R307).
+  // A drop folder's files already imported have no rows: their count shows while the job runs.
   // The support files are in the bytes (and their room), not in the files: the job counts its media.
   const files = countedFiles(pending).length;
   updateJob(st, { files_total: files, bytes_total: bytes, files_skipped: st.unlistedSkipped });
@@ -476,7 +476,7 @@ function markNotReceived(st: JobState, p: PendingFile): void {
 
 /**
  * A file the camera could not download: `markReadError`, and, when a file that landed elsewhere stays retryable (a Retry, or a re-run
- * for new instances), a failed result for each instance that runs for it, as "missing from card" writes them (R233, SW-B-04): a later
+ * for new instances), a failed result for each instance that runs for it, as "missing from card" writes them: a later
  * Retry asks those instances alone, not every enabled one, and the reason stays in the results. A file nothing landed, or one no instance
  * runs for, stays `read_error`.
  */
@@ -493,7 +493,7 @@ export function failRead(st: JobState, p: PendingFile, error: string): void {
 
 /**
  * Where the file can be read, or its read error. A downloaded copy carries its own size and time
- * (R159): the listing's stay the dedupe key, but dates and exporters read the copy.
+ *: the listing's stay the dedupe key, but dates and exporters read the copy.
  */
 async function useLocal(st: JobState, p: PendingFile, result: Materialized, copied: boolean): Promise<void> {
   if ('error' in result) {
@@ -535,7 +535,7 @@ function sidecarsOf(st: JobState, p: PendingFile, sidecarOf: Map<SourceFile, Pen
 
 /**
  * A camera sidecar that could not be downloaded is logged here, with the camera's reason, and a clip's optional sidecar is then taken
- * off the clip, so the exporters do not look for a file that is not there and log the same loss again (SW-B-06). An essential one
+ * off the clip, so the exporters do not look for a file that is not there and log the same loss again. An essential one
  * stays: its clip fails at the exporter, which says why.
  *
  * This prunes the scan's own `sidecars` list in place, so it relies on an order: the list is read again only after the download phase
@@ -573,9 +573,9 @@ async function takeResult(
 }
 
 /**
- * Moves each sidecar that arrived beside its clip (D15, `placeBesideClip`), once the whole receive is in, so the order the
+ * Moves each sidecar that arrived beside its clip (`placeBesideClip`), once the whole receive is in, so the order the
  * two arrived in does not matter. One that cannot be placed is logged and leaves its clip as it is: an optional sidecar
- * is missed, an essential one fails the clip at its exporter, as one that was not downloaded does (R860).
+ * is missed, an essential one fails the clip at its exporter, as one that was not downloaded does.
  */
 async function placeSidecars(st: JobState, sidecarOf: ReadonlyMap<SourceFile, PendingFile>, arrived: ReadonlyMap<SourceFile, string>): Promise<void> {
   for (const [sidecar, from] of arrived) {
@@ -602,7 +602,7 @@ async function* receivedFiles(st: JobState, session: UploadSession, files: Sourc
 
 /**
  * Each file's local path, or why it has none: an upload's as the browser sends them (the job's
- * cancel ends the wait); all at once when the session downloads in batches (R147); else one by one.
+ * cancel ends the wait); all at once when the session downloads in batches; else one by one.
  */
 function materializeAll(st: JobState, session: SourceSession, files: SourceFile[]): AsyncIterable<Materialized> {
   if (session instanceof UploadSession) return receivedFiles(st, session, files);
@@ -610,7 +610,7 @@ function materializeAll(st: JobState, session: SourceSession, files: SourceFile[
 }
 
 /**
- * The work dir, checked for room for every file (an upload's too, R244), then the phase: set
+ * The work dir, checked for room for every file (an upload's too), then the phase: set
  * last, so a browser told `receiving` finds its chunks taken from that moment.
  */
 async function prepareWorkDir(st: JobState, session: SourceSession, files: SourceFile[]): Promise<void> {
@@ -648,18 +648,18 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
     if (p.final === undefined && p.localPath === '') failRead(st, p, 'No download result');
   }
   if (downloads) {
-    // The live total now counts the copies' real sizes, as the exporters will (R159).
+    // The live total now counts the copies' real sizes, as the exporters will.
     const extra = sidecarCounter(st, card);
     st.progress.totals(countedFiles(st.pending).length, st.pending.reduce((sum, p) => sum + (p.local?.size ?? p.scanned.size) + extra(p), 0));
-    // Everything after this reads the work dir: unplugging the camera now lets the job finish (R6).
+    // Everything after this reads the work dir: unplugging the camera now lets the job finish.
     st.deps.devices.cardReleased(st.job.volumeId, st.job.id);
   }
 }
 
 /**
- * The file as exporters get it: a downloaded copy with its own size and time (R159), a retried
+ * The file as exporters get it: a downloaded copy with its own size and time, a retried
  * file with the checksum its original job recorded, and an upload's with its manifest hash, which
- * the registry checked the received bytes against (R251a): the exporters compare it, never replace it.
+ * the registry checked the received bytes against: the exporters compare it, never replace it.
  */
 function mediaOf(p: PendingFile, d: FileDates): MediaFile {
   const media = buildMediaFile(p.scanned, d, p.localPath, p.rowId);
@@ -706,7 +706,7 @@ async function datesPhase(st: JobState, card: MountedCard): Promise<void> {
 }
 
 /**
- * The group members a merge replaced (R538, `keep_original` off) are settled before the export: `skipped` / `merged`, their row
+ * The group members a merge replaced (`keep_original` off) are settled before the export: `skipped` / `merged`, their row
  * naming the merged file, which sits on the group's first file's row. They are exported nowhere, so no instance owes them a result.
  */
 function settleMerged(st: JobState, dated: Array<PendingFile & { media: MediaFile }>, merged: MergedMember[]): void {
@@ -726,7 +726,7 @@ function settleMerged(st: JobState, dated: Array<PendingFile & { media: MediaFil
 }
 
 /**
- * Whether the transforms' outputs fit in the work dir (D5, C4-04): the estimate (`estimateOutputBytes`) against the free space less
+ * Whether the transforms' outputs fit in the work dir: the estimate (`estimateOutputBytes`) against the free space less
  * the reserve. When they do not, ONE warning names both, and the caller skips the phase: the job exports the originals, the files the
  * transforms would have made are absent, and the outcome is unchanged. A free-space reading that fails says nothing, and the phase runs.
  */
@@ -741,7 +741,7 @@ async function outputsFit(st: JobState, estimate: number): Promise<boolean> {
   }
   if (estimate <= free - WORK_RESERVE_BYTES) return true;
   // The way back is Forget history on the card, then Import again: the job succeeded, so every file is `imported` and neither a Retry nor a
-  // plain import offers it again (R822); the destinations that hold the originals skip them, and the transforms run.
+  // plain import offers it again; the destinations that hold the originals skip them, and the transforms run.
   st.log(
     'warn',
     `Transforms skipped: they need about ${formatBytes(estimate)}, ${formatBytes(Math.max(0, free - WORK_RESERVE_BYTES))} free in ${st.workDir} beyond the 1 GiB reserve; ` +
@@ -752,8 +752,8 @@ async function outputsFit(st: JobState, estimate: number): Promise<boolean> {
 
 /**
  * The card's transforms, in `order`, over the dated files; a derived file rides its source's row
- * (R127). A file a transform failed for goes on as it was and makes the job `partial`; an instance
- * that cannot run also raises a `system.error` (R126). With no transform, nothing runs.
+ *. A file a transform failed for goes on as it was and makes the job `partial`; an instance
+ * that cannot run also raises a `system.error`. With no transform, nothing runs.
  */
 async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
   const { transforms } = card.resolved;
@@ -766,7 +766,7 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
   const originalOnly = new Set(dated.filter((p) => p.retry?.originalOnly === true).map((p) => p.rowId));
   if (!(await outputsFit(st, estimateOutputBytes(transforms, files, st.deps.plugins, originalOnly)))) return;
   setPhase(st, 'transforming');
-  // R532: a transform reports deltas proportional to its source's size, so the phase counts the sizes of the files each instance
+  // A transform reports deltas proportional to its source's size, so the phase counts the sizes of the files each instance
   // applies to, summed over the instances (96); the contexts' own total stays the stage's input.
   const inputBytes = bytesOf(files);
   st.progress.beginTransforms(transformPassBytes(transforms, files, st.deps.plugins, originalOnly));
@@ -825,7 +825,7 @@ export function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken
     progress: new JobProgress(
       (patch) => deps.queue.updateView(job.id, patch),
       () => now().getTime(),
-      // The size of the file progress names, for what a stop that waits for it reports (D154).
+      // The size of the file progress names, for what a stop that waits for it reports.
       (relpath) => st.pending.find((p) => p.scanned.relpath === relpath)?.scanned.size,
     ),
     pending: [],

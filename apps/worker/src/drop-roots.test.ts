@@ -21,7 +21,7 @@ const folder = (name: string, config: Record<string, unknown>, enabled = true): 
   config,
 });
 
-describe('dropRootProblems (review focus 5)', () => {
+describe('dropRootProblems', () => {
   it('refuses a root inside the drop folder or equal to it, and one that contains it', () => {
     const exporters = [
       folder('Inside', { root: path.join(DROP, 'phone', 'out') }),

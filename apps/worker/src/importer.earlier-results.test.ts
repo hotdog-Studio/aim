@@ -10,7 +10,7 @@ import type { TestWorker } from '../test/harness.ts';
 import { requestRetry } from './retry.ts';
 
 /**
- * `ExportContext.earlierResults` (R591): an instance reads what the instances before it in the job reported for a file, never its
+ * `ExportContext.earlierResults`: an instance reads what the instances before it in the job reported for a file, never its
  * own, with a derived file's results apart from its source's.
  */
 
@@ -161,7 +161,7 @@ describe('earlierResults for a derived file', () => {
   });
 });
 
-describe('earlierResults in a Retry (final review I-1)', { timeout: 15_000 }, () => { // a whole-worker import with a real exiftool under the lane's load (0.7 s measured)
+describe('earlierResults in a Retry', { timeout: 15_000 }, () => { // a whole-worker import with a real exiftool under the lane's load (0.7 s measured)
   it("shows the retried instance the chain's results for the original and for the derived file, each apart", async () => {
     configure(
       [
@@ -193,7 +193,7 @@ describe('earlierResults in a Retry (final review I-1)', { timeout: 15_000 }, ()
   });
 });
 
-describe('earlierResults in a Retry that derives a different set of variants (R636 b, migration 0014)', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (0.5 s measured)
+describe('earlierResults in a Retry that derives a different set of variants (b, migration 0014)', { timeout: 15_000 }, () => { // whole-worker imports with a real exiftool under the lane's load (0.5 s measured)
   const FIRST_ORIGINAL = { exporter_id: 'first', status: 'done', location: 'first://original/DSC00001.JPG', verified: true };
 
   /** An import with the proxies transform in which `second` fails every file, original and proxy alike. */
@@ -225,13 +225,13 @@ describe('earlierResults in a Retry that derives a different set of variants (R6
     await worker.queue.drain();
   }
 
-  it("stores the variant of a derived file's result in its own column, an empty one for an original (R733)", async () => {
+  it("stores the variant of a derived file's result in its own column, an empty one for an original", async () => {
     const original = await proxiedImport();
     const rows = worker.db.select().from(exportResults).where(eq(exportResults.job_id, original.id)).all();
     const first = rows.filter((r) => r.exporter_id === 'first');
     expect(first.filter((r) => r.variant === '' && r.location?.startsWith('proxy:') === false)).toHaveLength(5);
     expect(first.filter((r) => r.variant === 'proxy' && r.location?.startsWith('proxy:') === true)).toHaveLength(5);
-    // A failed derived result carries its variant too (R143), so it never reads as the original's.
+    // A failed derived result carries its variant too, so it never reads as the original's.
     expect(rows.filter((r) => r.exporter_id === 'second' && r.variant === 'proxy')).toHaveLength(5);
   });
 
@@ -250,7 +250,7 @@ describe('earlierResults in a Retry that derives a different set of variants (R6
     expect(viewOf('second', 'DSC00001.JPG', 'proxy')?.earlier).toEqual([{ ...FIRST_ORIGINAL, location: 'first://proxy/DSC00001.JPG' }]);
   });
 
-  it('classifies one chain that mixes null (pre-0014), empty and named variants, each by its own rule (R733)', async () => {
+  it('classifies one chain that mixes null (pre-0014), empty and named variants, each by its own rule', async () => {
     const original = await proxiedImport();
     // One file's rows read as written before 0014 (null); the other files' keep the '' and 'proxy' the importer wrote.
     const legacy = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, original.id)).all().find((f) => f.relpath?.endsWith('DSC00001.JPG') === true);

@@ -13,7 +13,7 @@ import { CLOSE_TIMEOUT_MESSAGE, ConflictError, DeviceManager, EJECT_DEADLINE_MS,
 import type { PollTimer } from './devices.ts';
 
 /**
- * The eject against its races (Task 192, fix round 1): a poll whose listing was taken before the eject answered, commands that arrive
+ * The eject against its races (fix round 1): a poll whose listing was taken before the eject answered, commands that arrive
  * while an eject is in flight, and an eject that never answers. The stand-in source's `poll()` and `eject()` return promises the test
  * settles by hand, in the order the race needs; the clock and the timers are injected, nothing waits.
  */
@@ -167,7 +167,7 @@ async function unmounting(dm: DeviceManager): Promise<{ done: Promise<void> }> {
   return { done }; // wrapped: an async function would otherwise wait for the Unmount itself
 }
 
-describe('a poll whose listing was taken before the eject answered (Important 1)', () => {
+describe('a poll whose listing was taken before the eject answered', () => {
   it('does not drop the fresh ejected row nor re-admit the card: a listing begun while the eject was in flight', async () => {
     const dm = await plugged();
     const { done: pending } = await unmounting(dm);
@@ -276,7 +276,7 @@ describe('a poll whose listing was taken before the eject answered (Important 1)
   });
 });
 
-describe('commands while an eject is in flight (Important 2)', () => {
+describe('commands while an eject is in flight', () => {
   it('a second Unmount is refused with 409 and asks the source nothing: one eject, one close; the first decides the row', async () => {
     const dm = await plugged();
     const { done: first } = await unmounting(dm);
@@ -590,7 +590,7 @@ describe('a session that will not close (the eject window is bounded)', () => {
   });
 });
 
-describe('a listing taken before the eject, with a second card in it (ledger 457 M4)', () => {
+describe('a listing taken before the eject, with a second card in it', () => {
   const OTHER = '9Z8Y-7X6W';
 
   it('keeps the ejected card out of the dashboard and the other card in it, and lists both again afterwards without a second admission', async () => {

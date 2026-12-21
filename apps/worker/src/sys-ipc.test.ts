@@ -30,7 +30,7 @@ function holdings(): Promise<{ parent: Held; tool: Held }> {
 
 const socketsOf = (held: Held): Array<[string, string]> => held.open.flatMap(([fd, target]) => (target?.startsWith('socket:') === true ? [[fd, target] as [string, string]] : []));
 
-// The worker's channel to the supervisor (D154) is a socket Node keeps open in the worker, its descriptor 3. A tool the worker starts must not inherit it: it would keep the
+// The worker's channel to the supervisor is a socket Node keeps open in the worker, its descriptor 3. A tool the worker starts must not inherit it: it would keep the
 // channel open after the worker ended and could write to it. Linux only: the descriptors are read from /proc/self/fd.
 // A tool's own piped standard input, output and error are sockets on Linux (Node makes them so), so descriptors 0 to 2 are not what is looked at: the tool holds no socket above them,
 // and none of its sockets is one of the worker's (the same `socket:[inode]`).

@@ -51,7 +51,7 @@ export interface TestWorker extends WorkerHandle {
   /**
    * The card's `nth` job (1-based; default its latest) once it has left the queued and running
    * states, in its row and in the queue: the importer writes the terminal row before the queue
-   * lets the job go (R37). Waits up to 15 s.
+   * lets the job go. Waits up to 15 s.
    */
   finishedJob(volumeId: string, nth?: number): Promise<JobRow>;
 }
@@ -90,7 +90,7 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
     port: 0,
     log: () => {},
     // Never the real 5572: parallel test files each get their own rcd. The worker starts it itself on its first rclone job
-    // and asks for the address then, once more when that port was taken in between (R735).
+    // and asks for the address then, once more when that port was taken in between.
     rcloneAddr: freeAddr,
     ...rest,
     env: {

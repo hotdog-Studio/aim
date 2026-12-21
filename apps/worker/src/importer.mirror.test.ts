@@ -18,7 +18,7 @@ import { planRetry, requestRetry } from './retry.ts';
 import { DirSession } from './sources/dir-session.ts';
 
 /**
- * The card-mirror layout (Task 96): a card's whole tree is offloaded byte for byte, the files that are neither media nor
+ * The card-mirror layout: a card's whole tree is offloaded byte for byte, the files that are neither media nor
  * sidecars (the `support` files) included, by the instances that copy every file; every other instance of the job
  * receives none.
  */
@@ -201,7 +201,7 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
       expect(job.bytes_total).toBe(await sizeOf(card('p2')));
     });
 
-    it('finishes with bytes_done equal to bytes_total: the sidecars and the support file the run moved are counted (M8)', async () => {
+    it('finishes with bytes_done equal to bytes_total: the sidecars and the support file the run moved are counted', async () => {
       expect([job.bytes_done, job.bytes_done === job.bytes_total]).toEqual([await sizeOf(card('p2')), true]);
     });
 
@@ -221,7 +221,7 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
       expect(await snapshot(nas)).toEqual(before);
     });
 
-    it('adds no bytes for what it found already at the destination: a job that moved nothing ends with bytes_done 0 (M8)', async () => {
+    it('adds no bytes for what it found already at the destination: a job that moved nothing ends with bytes_done 0', async () => {
       // The mirror alone: the recording exporter would call the clip done again.
       configure(worker, [mirror('mirror', nas)]);
       worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-p2')).run();
@@ -277,7 +277,7 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
     });
   });
 
-  describe('a card with files outside its camera roots (decision 3)', () => {
+  describe('a card with files outside its camera roots', () => {
     it('mirrors the whole card byte for byte with "Only camera folders" off: MP_ROOT, AVF_INFO and the loose files included', async () => {
       const nas = root('mirror-whole');
       configure(worker, [mirror('mirror', nas)], { require_dcim: false });
@@ -288,7 +288,7 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
       expect(job.bytes_done).toBe(job.bytes_total);
     });
 
-    it('mirrors only the camera roots and the top-level files with the option on, as before (R522)', async () => {
+    it('mirrors only the camera roots and the top-level files with the option on, as before', async () => {
       const nas = root('mirror-roots');
       configure(worker, [mirror('mirror', nas)], { require_dcim: true });
       worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-sony-whole')).run();
@@ -343,7 +343,7 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
     await worker.queue.drain();
     const retry = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
     expect(before).toEqual(['partial', 1, 0, 'failed/support']);
-    // The support file that failed to copy is not in the bytes done: the clip and its sidecars that landed are (M8).
+    // The support file that failed to copy is not in the bytes done: the clip and its sidecars that landed are.
     expect(first.bytes_done).toBe(first.bytes_total! - Buffer.byteLength('0001AB'));
     expect([retry.status, statusByPath(worker, id)['LASTCLIP.TXT'], await text(path.join(await mirrorFolder(nas), 'LASTCLIP.TXT'))]).toEqual([
       'success',
@@ -352,7 +352,7 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
     ]);
   });
 
-  it('leaves a failed support file alone on retry when the instance’s layout is no card mirror any more, and says so (decision 2)', async () => {
+  it('leaves a failed support file alone on retry when the instance’s layout is no card mirror any more, and says so', async () => {
     const nas = root('mirror-left');
     configure(worker, [mirror('mirror', nas, { verify: 'reread' })]);
     const create = fs.createWriteStream;
@@ -407,7 +407,7 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
     expect(planRetry(worker.db, job.id).files).toEqual([]);
   });
 
-  it('copies no support file under a date layout even with the option on, logs one line for it once, and lists the file as ignored (decision 2, 2026-11-08)', async () => {
+  it('copies no support file under a date layout even with the option on, logs one line for it once, and lists the file as ignored', async () => {
     const nas = root('dates-copy-all');
     configure(worker, [folder('dates', nas, { copy_all_files: true })]);
     const job = await importCard(worker, 'fake-p2-dates');
@@ -425,7 +425,7 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
     expect(everywhere.filter((l) => l.includes('dates: support files are copied only by a card-mirror layout'))).toHaveLength(1);
   });
 
-  it('gives the support file to the mirror instance of a job and not to its date-layout copy-all instance (decision 2)', async () => {
+  it('gives the support file to the mirror instance of a job and not to its date-layout copy-all instance', async () => {
     const mirrored = root('both-mirror');
     const dated = root('both-dates');
     configure(worker, [mirror('mirror', mirrored), folder('dates', dated, { copy_all_files: true }, 1)]);
@@ -435,7 +435,7 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
   });
 });
 
-describe('a card copied into a drop folder’s subfolder (decision 4, R522 amended)', () => {
+describe('a card copied into a drop folder’s subfolder', () => {
   let worker: TestWorker;
   let folders: string;
   const source: Source = {

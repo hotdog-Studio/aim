@@ -1,4 +1,4 @@
-// The Windows helper in the tools report (Task 205): `aim-helper.exe` is found by its own path, as a file, the way the worker starts it
+// The Windows helper in the tools report: `aim-helper.exe` is found by its own path, as a file, the way the worker starts it
 // (`startOwnHelper` refuses a relative path and a missing file), never by looking for it in the tools folder or on PATH. Like every other
 // answer of the report it is a file-system fact: nothing is started, so a helper that is there but too old for cameras (it lists no
 // `wpd.*` command in its `hello`) is found; the `wpd` source type is then registered all the same and an instance of it is refused (`sources/wpd.ts`), which the worker says in its log and in one report.

@@ -4,7 +4,7 @@ import { jobLog, jobs } from '@aim/core/db';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 
-// A line written after a removed job's finish has no job log to go to (Task w10empty): the work folder that cannot be removed at the end of the run,
+// A line written after a removed job's finish has no job log to go to: the work folder that cannot be removed at the end of the run,
 // which the importer warns of after the finish, is the one such line a run itself writes.
 const fs = vi.hoisted(() => ({ failRemoval: false }));
 vi.mock('node:fs/promises', async (importOriginal) => {

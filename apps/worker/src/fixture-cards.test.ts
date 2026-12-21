@@ -146,7 +146,7 @@ describe('ensureCards', () => {
     expect(await ensureCards(root, [NAME])).toEqual([]);
   }, 40_000); // two concurrent builds of a card under the lane's load (3.2 s measured)
 
-  describe('the final rename into place, which Windows refuses while a scanner still holds a fresh file (R717)', () => {
+  describe('the final rename into place, which Windows refuses while a scanner still holds a fresh file', () => {
     /** A rename that fails with `code` for the first `failures` moves of a build directory, then moves for real. */
     const flaky = (code: string, failures: number) => {
       const waits: number[] = [];

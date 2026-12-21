@@ -794,7 +794,7 @@ describe('acquireInstanceLock', () => {
     });
   });
 
-  describe('a holder that answers is told alive, and one that does not is gone whatever its pid says (Windows: final review I1)', () => {
+  describe('a holder that answers is told alive, and one that does not is gone whatever its pid says (Windows)', () => {
     const none = { startTimeOf: () => undefined, bootIdOf: () => undefined };
     /** The shape of a token AIM makes (a random UUID): only such a token is put into a pipe name. */
     const TOKEN_100 = '5d1c4f0e-3a52-4c7e-9b1a-0b6f2d8e7a10';
@@ -846,7 +846,7 @@ describe('acquireInstanceLock', () => {
       await release();
     });
 
-    it('says it when the listener of a running holder fails after it started: the lock would otherwise still claim a pipe nobody answers (final review m1)', async () => {
+    it('says it when the listener of a running holder fails after it started: the lock would otherwise still claim a pipe nobody answers', async () => {
       const logs: string[] = [];
       let fail: ((error: Error) => void) | undefined;
       const proof: LockProof = {
@@ -933,7 +933,7 @@ describe('acquireInstanceLock', () => {
     });
   });
 
-  describe('the files an ended start left behind are swept once a start holds the lock (ledger 188)', () => {
+  describe('the files an ended start left behind are swept once a start holds the lock', () => {
     const none = { startTimeOf: () => undefined, bootIdOf: () => undefined };
     const left = async (name: string, ageMs: number) => {
       const file = path.join(base, name);
@@ -962,7 +962,7 @@ describe('acquireInstanceLock', () => {
     });
   });
 
-  describe('a displaced lock is never removed while it may be the only copy (ledger 197)', () => {
+  describe('a displaced lock is never removed while it may be the only copy', () => {
     const none = { startTimeOf: () => undefined, bootIdOf: () => undefined };
     const stale = JSON.stringify({ pid: 9, started: '2026-11-13T11:59:00.000Z', token: 'tok-stale' });
     const live = JSON.stringify({ pid: 500, started: new Date().toISOString(), token: 'tok-500' });
@@ -1139,7 +1139,7 @@ describe('the lock under two real processes', () => {
   }, 20_000);
 });
 
-describe('prepareConfigDir makes the import folder when AIM_ALLOWED_ROOTS is unset or * (D113)', () => {
+describe('prepareConfigDir makes the import folder when AIM_ALLOWED_ROOTS is unset or *', () => {
   const USER = { USERPROFILE: 'C:\\Users\\José Müller', HOME: '/home/jose' };
 
   /** The folders `prepareConfigDir` asked the file system to make, in order, for `env` on `platform`. */

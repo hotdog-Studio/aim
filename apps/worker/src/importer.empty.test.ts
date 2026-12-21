@@ -10,7 +10,7 @@ import type { TestWorker } from '../test/harness.ts';
 import { NOTHING_NEW_MESSAGE } from './importer/empty.ts';
 
 /**
- * A check that finds nothing leaves no job (Task w10empty): the card was scanned, every file on it was imported before, and nothing
+ * A check that finds nothing leaves no job: the card was scanned, every file on it was imported before, and nothing
  * failed. The row exists while the scan runs and is removed at the finish, with everything that hangs on it, and with no
  * notification of any kind.
  */

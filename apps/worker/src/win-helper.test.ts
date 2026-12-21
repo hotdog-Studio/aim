@@ -22,7 +22,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-/** Timers the test fires by hand, so no test waits on the clock (R501). */
+/** Timers the test fires by hand, so no test waits on the clock. */
 function manualTimers() {
   const timers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
   return {

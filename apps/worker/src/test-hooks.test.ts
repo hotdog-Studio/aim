@@ -1,6 +1,6 @@
-// POST /test/reset with a drop folder (R305, R311). The hook never empties the drop folder (production
-// mounts it read-only by default; the e2e stack has mounted it read-write since Task 137, and the e2e
-// runner empties it before the hook, R291), so a reset leaves it as it is: it deletes every row first,
+// POST /test/reset with a drop folder. The hook never empties the drop folder (production
+// mounts it read-only by default; the e2e stack has mounted it read-write, and the e2e
+// runner empties it before the hook), so a reset leaves it as it is: it deletes every row first,
 // then forgets the drop cards with the revisions they acted on and walks the folder before its poll,
 // so whatever the folder holds then comes back as a new card with a row, and nothing "Imported"
 // survives without one. The other hooks are tested beside the commands (commands.test.ts).
@@ -21,7 +21,7 @@ import { pruneNotifications } from './notifiers/retention.ts';
 import { RESET_TABLES, registerTestHooks } from './test-hooks.ts';
 import type { TestHookDeps } from './test-hooks.ts';
 
-describe('POST /test/reset with a drop folder (R305, R311)', () => {
+describe('POST /test/reset with a drop folder', () => {
   const SETTLE_MS = 5000;
   /** How far the drop walker's clock runs ahead of the real one, so a folder settles at once. */
   let skew = 0;
@@ -87,7 +87,7 @@ describe('POST /test/reset with a drop folder (R305, R311)', () => {
     expect(rowOf('drop-phone')).toMatchObject({ id: 'drop-phone', source_state: null });
   });
 
-  // SH-07: how a stack holds a card at "Settling…": a drop_settle_s of an hour (the settings' maximum), no hook needed.
+  // How a stack holds a card at "Settling…": a drop_settle_s of an hour (the settings' maximum), no hook needed.
   it('holds a dropped folder at "Settling…" for as long as drop_settle_s says', { timeout: 20_000 }, async () => {
     worker.writeSettings({ version: 1, general: { auto_import: true, drop_settle_s: 3600 } });
     await copyCard(fixtureCard('nodcim'), phone, { staged: true });
@@ -183,7 +183,7 @@ describe('POST /test/plug, the rename', () => {
   });
 });
 
-// The hooks exist only with AIM_TEST_HOOKS=1 (Task 178, D35): without it every one answers 404 as a route that does not exist, and
+// The hooks exist only with AIM_TEST_HOOKS=1: without it every one answers 404 as a route that does not exist, and
 // leaves the database as it was. The production image never sets the variable.
 describe('the hooks without AIM_TEST_HOOKS=1', () => {
   const BODIES = [
@@ -220,9 +220,9 @@ describe('the hooks without AIM_TEST_HOOKS=1', () => {
   });
 });
 
-// Windows cannot send a console interrupt to another process (a signal sent to it ends it outright), so the stop tests of Task 189
+// Windows cannot send a console interrupt to another process (a signal sent to it ends it outright), so the stop tests
 // reach the worker's own SIGINT/SIGBREAK handler through this hook: it emits the signal on the process, as the console would.
-describe('POST /test/interrupt (Task 189)', () => {
+describe('POST /test/interrupt', () => {
   async function app(emit: TestHookDeps['emit']) {
     const fastify = Fastify();
     registerTestHooks(fastify, { env: { AIM_TEST_HOOKS: '1' }, emit } as unknown as TestHookDeps);
@@ -253,9 +253,9 @@ describe('POST /test/interrupt (Task 189)', () => {
   });
 });
 
-// SH-05: the stored sources (a drop folder, an rclone remote, a network camera) poll only while AIM_FAKE_DEVICES is unset, so the demo
+// The stored sources (a drop folder, an rclone remote, a network camera) poll only while AIM_FAKE_DEVICES is unset, so the demo
 // and the showcase run with it unset, and the reset hook must work there. Plug and unplug act on the fake folder and still need it.
-describe('POST /test/reset without AIM_FAKE_DEVICES (SH-05)', () => {
+describe('POST /test/reset without AIM_FAKE_DEVICES', () => {
   let worker: TestWorker;
 
   beforeEach(async () => {
@@ -292,9 +292,9 @@ describe('POST /test/reset without AIM_FAKE_DEVICES (SH-05)', () => {
   });
 });
 
-// Task 178, D35, SH-07: history no test could produce without hundreds of real jobs, written at fixed timestamps taken from the body
-// (never from a clock, R501), so two seeds of one body give the same rows and a screenshot reads the same every run.
-describe('POST /test/seed (SH-07)', () => {
+// History no test could produce without hundreds of real jobs, written at fixed timestamps taken from the body
+// (never from a clock), so two seeds of one body give the same rows and a screenshot reads the same every run.
+describe('POST /test/seed', () => {
   const MIN = 60_000;
   const DAY = 24 * 60 * MIN;
   // A whole minute two days before this run: the seed refuses a row the worker would prune (90 days), so the instant is counted from today.
@@ -353,7 +353,7 @@ describe('POST /test/seed (SH-07)', () => {
     expect(worker.db.select().from(jobLog).where(eq(jobLog.job_id, 1)).all().map((l) => l.ts)).toEqual([iso(-30 * MIN), iso(-28 * MIN)]);
   });
 
-  // Task 178 ruling: a seed writes no landing proof. The dedupe index, the per-instance index and the sidecar copies stay empty, every result names
+  // A seed writes no landing proof. The dedupe index, the per-instance index and the sidecar copies stay empty, every result names
   // the exporter "seed-folder" under /seed/, and no file row carries a checksum (the content-twin lookups read it).
   it('writes no dedupe, per-instance or sidecar record, no checksum, and only results of "seed-folder" under /seed/', async () => {
     await seed({ at: AT, jobs: [{ volume: 'cardA', count: 3, files: 4, status: 'partial' }, { volume: 'cardA', status: 'success', files: 2 }] });
@@ -501,7 +501,7 @@ describe('POST /test/seed (SH-07)', () => {
     expect(worker.db.select().from(volumes).all()).toEqual([]);
   });
 
-  // What the worker deletes later (the docs block states it): every real event prunes notifications to 90 days and the newest 1000 (R321),
+  // What the worker deletes later (the docs block states it): every real event prunes notifications to 90 days and the newest 1000,
   // and the job-log pruner drops the lines of jobs that finished more than 90 days ago while the jobs and their files stay.
   describe('what the worker prunes after a seed', () => {
     const at = (days: number): Date => new Date(Date.parse(AT) + days * DAY);

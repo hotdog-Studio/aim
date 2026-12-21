@@ -11,7 +11,7 @@ export const LSBLK_ARGS = [
 /**
  * `MOUNTPOINTS` needs util-linux 2.37. What the block source asks when lsblk does not know it: the singular `MOUNTPOINT` (one mount
  * per device, which `parseLsblk` reads too: a partial own-disk skip), and when it does not know that either, neither. The own-disk
- * skip is off then (C2-03 fails safe: every device is a card, as before).
+ * skip is off then (fails safe: every device is a card, as before).
  */
 export const LSBLK_ARGS_ONE_MOUNT = LSBLK_ARGS.map((arg) => arg.replace(',MOUNTPOINTS', ',MOUNTPOINT'));
 export const LSBLK_ARGS_NO_MOUNTS = LSBLK_ARGS.map((arg) => arg.replace(',MOUNTPOINTS', ''));
@@ -134,7 +134,7 @@ export interface ParseLsblkOptions {
   allowLoop?: boolean;
   /** Where AIM mounts its cards: a mount under it is the worker's card, not a disk it uses. */
   mountRoot?: string;
-  /** Called for each candidate left out because its disk backs one of the worker's own mounts (C2-03, D4). */
+  /** Called for each candidate left out because its disk backs one of the worker's own mounts. */
   onOwn?: (devPath: string, mountpoint: string) => void;
   /** Called once when devices are listed and none of them has a mount point field at all (lsblk older than 2.37): no disk can be told own. */
   onNoMounts?: () => void;
@@ -205,7 +205,7 @@ export function parseLsblk(json: unknown, opts: ParseLsblkOptions = {}): BlockCa
   return out;
 }
 
-/** Filesystem UUID when there is one, else label plus size. The Windows card reader forms its ids through this too (Task 193), so a card has one id on both systems. */
+/** Filesystem UUID when there is one, else label plus size. The Windows card reader forms its ids through this too, so a card has one id on both systems. */
 export function volumeIdFor(c: Pick<BlockCandidate, 'uuid' | 'label' | 'size'>): string {
   return c.uuid ?? `${c.label ?? 'nolabel'}-${c.size}`;
 }

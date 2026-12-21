@@ -210,7 +210,7 @@ describe('commandExists', () => {
       await rm(empty, { recursive: true, force: true });
     }
   });
-  describe('on a PATH holding a directory and a non-executable file (SW-A-04)', () => {
+  describe('on a PATH holding a directory and a non-executable file', () => {
     let dir = '';
     let savedPath: string | undefined;
     beforeEach(async () => {
@@ -230,7 +230,7 @@ describe('commandExists', () => {
       expect(await commandExists('a-directory')).toBe(false);
       expect(await commandExists(path.join(dir, 'a-directory'))).toBe(false);
     });
-    it.skipIf(process.platform !== 'win32')('on Windows PATHEXT decides: an extensionless file is no command, a .cmd is, bare or named (SW-A-04) (Windows only: PATHEXT, the twin of the exec-bit case)', async () => {
+    it.skipIf(process.platform !== 'win32')('on Windows PATHEXT decides: an extensionless file is no command, a .cmd is, bare or named (Windows only: PATHEXT, the twin of the exec-bit case)', async () => {
       await writeFile(path.join(dir, 'shim'), 'x');
       await writeFile(path.join(dir, 'tool.cmd'), 'x');
       expect(await commandExists('shim')).toBe(false);
@@ -305,7 +305,7 @@ describe('stream', () => {
     expect(err.kind).toBe('aborted');
   }, 30_000); // a cold Node start, then the kill (a PowerShell process list, up to 10 s, and taskkill) under the lane's load
 
-  describe.skipIf(process.platform === 'win32')('and what the tool started (R576) (POSIX only: sh, /proc and process groups; the Windows twin is "on Windows (Task 187)")', () => {
+  describe.skipIf(process.platform === 'win32')('and what the tool started (POSIX only: sh, /proc and process groups; the Windows twin is "on Windows")', () => {
     /** Whether a process is running: it exists and is not a zombie waiting for a reaper (a container's PID 1 may not reap). */
     const alive = (pid: number): boolean => {
       try {
@@ -402,7 +402,7 @@ describe('stream', () => {
       }
     }, 15_000);
 
-    it('ends a sleeper that ignores SIGTERM, leads a group of its own and outlives the tool that started it, when the signal aborts (Task 212, the real /proc)', async () => {
+    it('ends a sleeper that ignores SIGTERM, leads a group of its own and outlives the tool that started it, when the signal aborts (the real /proc)', async () => {
       // The tool dies on SIGTERM; its child (own group, SIGTERM ignored) is then adopted by init or a subreaper and only the SIGKILL of the
       // pid-and-start-time record can end it. Which adopter this box has is not decided here: on Linux the real /proc readers run.
       const sleeper = 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 30000)';
@@ -421,7 +421,7 @@ describe('stream', () => {
       expect(await goneWithin(grandchild, 300)).toBe(true);
     }, 20_000);
 
-    it('signals again, at SIGKILL, what a surviving descendant started during the grace (R582)', async () => {
+    it('signals again, at SIGKILL, what a surviving descendant started during the grace', async () => {
       // pids no process holds on any box this runs on: the fake process.kill below never lets a signal reach them.
       const first = 4_100_001;
       const later = 4_100_002;
@@ -476,7 +476,7 @@ describe('stream', () => {
     expect(err.kind).toBe('aborted');
   });
 
-  it('gives a SysError built by hand a kind from its code: an exit for a number, a failure for none (ledger 94)', () => {
+  it('gives a SysError built by hand a kind from its code: an exit for a number, a failure for none', () => {
     expect(new SysError('x', [], 2, '').kind).toBe('exit');
     expect(new SysError('x', [], null, '', 'x went away').kind).toBe('failed');
     expect(new SysError('x', [], null, '', 'x timed out after 5ms', 'timeout').kind).toBe('timeout');
@@ -508,7 +508,7 @@ describe('stream', () => {
     expect((err as Error).message).toBe('definitely-not-here not found');
   });
 
-  it('writes stdin to the child and closes it (R589); a string and bytes alike', async () => {
+  it('writes stdin to the child and closes it; a string and bytes alike', async () => {
     const echo = 'process.stdin.pipe(process.stdout)';
     const text = await lines(echo, { stdin: '{"a":"é"}\nsecond' });
     expect(text.out).toEqual(['{"a":"é"}', 'second']);
@@ -536,7 +536,7 @@ describe('stream', () => {
   }, 15_000); // two cold Node starts under the lane's load
 });
 
-describe('descendantsOf and where the process table comes from (R582)', () => {
+describe('descendantsOf and where the process table comes from', () => {
   it('reads the table from /proc when it answers, and never runs ps then', () => {
     setProcessTable({
       proc: () => new Map([[11, 10], [12, 11], [20, 1]]),
@@ -588,7 +588,7 @@ describe('setStreamRunner', () => {
   }, 15_000); // one cold Node start under the lane's load
 });
 
-describe('endTree (Task 187)', () => {
+describe('endTree', () => {
   /** The calls a fake taskkill saw, and what it answers. */
   const fakeTaskkill = (answer: { code: number | null; stderr: string } | Error = { code: 0, stderr: '' }) => {
     const calls: Array<[string, string[]]> = [];
@@ -641,7 +641,7 @@ describe('endTree (Task 187)', () => {
       expect(wait).not.toHaveBeenCalled();
     });
 
-    it('starts PowerShell once per end, with the bound it was given, even for a tool whose list shows no descendants (final review I2 (4))', async () => {
+    it('starts PowerShell once per end, with the bound it was given, even for a tool whose list shows no descendants', async () => {
       const { taskkill } = fakeTaskkill();
       const once = listing(toolOnly, family);
       await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: once, fallback: () => undefined, listTimeoutMs: 1234 });
@@ -688,7 +688,7 @@ describe('endTree (Task 187)', () => {
       expect(calls).toEqual([]);
     });
 
-    it('still ends the tool through its handle when a list that read cleanly does not hold it (a line with no readable creation time is left out) (final review I2 (2))', async () => {
+    it('still ends the tool through its handle when a list that read cleanly does not hold it (a line with no readable creation time is left out)', async () => {
       const { calls, taskkill } = fakeTaskkill();
       const killed: string[] = [];
       await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing([{ pid: 100, ppid: 4, started: '10' }]), fallback: (signal) => killed.push(signal) });
@@ -715,7 +715,7 @@ describe('endTree (Task 187)', () => {
       expect(calls).toEqual([]);
     });
 
-    it('ends nothing of a stranger that recycled the pid of a tool that has exited: the tool is gone, and its entry and its children are the stranger’s (final review N1)', async () => {
+    it('ends nothing of a stranger that recycled the pid of a tool that has exited: the tool is gone, and its entry and its children are the stranger’s', async () => {
       const { calls, taskkill } = fakeTaskkill();
       const killed: string[] = [];
       const warn = vi.fn();
@@ -729,7 +729,7 @@ describe('endTree (Task 187)', () => {
       expect(String(warn.mock.calls[0]?.[0])).toContain('may still be running');
     });
 
-    it('ends none of the children of a tool that is gone from the snapshot, whatever their recorded parent pid and time, and says they may still run (final review N1)', async () => {
+    it('ends none of the children of a tool that is gone from the snapshot, whatever their recorded parent pid and time, and says they may still run', async () => {
       const { calls, taskkill } = fakeTaskkill();
       const warn = vi.fn();
       // The tool began at tick 1000 and ended before the list was read; two processes still name its pid as their parent, one born after it, one before.
@@ -755,13 +755,13 @@ describe('endTree (Task 187)', () => {
       }
     });
 
-    it('proves descendants of a tool that exited after the list was read against its own entry when that entry is not later than the spawn bound (final review I2 (3))', async () => {
+    it('proves descendants of a tool that exited after the list was read against its own entry when that entry is not later than the spawn bound', async () => {
       const { calls, taskkill } = fakeTaskkill();
       await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing(family), startedAt: Date.now(), exited: () => true });
       expect(calls.map(([, args]) => args)).toEqual([['/F', '/PID', '4400', '/PID', '4500']]);
     });
 
-    it('still ends the descendants the list proved when the tool exited while the list was made, and does not end the tool by its pid (final review I2 (3))', async () => {
+    it('still ends the descendants the list proved when the tool exited while the list was made, and does not end the tool by its pid', async () => {
       const { calls, taskkill } = fakeTaskkill();
       const killed: string[] = [];
       await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing(family), exited: () => true, fallback: (signal) => killed.push(signal) });
@@ -772,7 +772,7 @@ describe('endTree (Task 187)', () => {
       expect(direct.calls.map(([, args]) => args)).toEqual([['/F', '/PID', '4400', '/PID', '4500']]);
     });
 
-    it('ends the tool through its handle, and says in words that what it started may be left running, when the list cannot be read (final review I2 (1))', async () => {
+    it('ends the tool through its handle, and says in words that what it started may be left running, when the list cannot be read', async () => {
       const { calls, taskkill } = fakeTaskkill();
       const warn = vi.fn();
       const killed: string[] = [];
@@ -910,7 +910,7 @@ describe('endTree (Task 187)', () => {
       return found[1]!;
     };
 
-    it('reads creation times as UTC ticks from the raw CIM date, with the very conversion the native supervisor’s reader uses, so the two cannot disagree (final review I1)', () => {
+    it('reads creation times as UTC ticks from the raw CIM date, with the very conversion the native supervisor’s reader uses, so the two cannot disagree', () => {
       expect(WINDOWS_LISTING).toContain(supervisorsConversion());
       expect(CIM_UTC_TICKS).toBe(supervisorsConversion());
       expect(WINDOWS_LISTING).toContain('Get-WmiObject Win32_Process');
@@ -982,7 +982,7 @@ describe('endTree (Task 187)', () => {
       ]);
     });
 
-    it('at SIGKILL signals an old pid only while the fresh table still shows it under the parent it had, or under init: a pid a stranger took is left alone (worker M2, POSIX)', async () => {
+    it('at SIGKILL signals an old pid only while the fresh table still shows it under the parent it had, or under init: a pid a stranger took is left alone (POSIX)', async () => {
       const sent: Array<[number, string]> = [];
       let reads = 0;
       const stranger = 5003;
@@ -1061,7 +1061,7 @@ describe('endTree (Task 187)', () => {
     });
   });
 
-  describe('on Linux a process is a pid and a start time (Task 212, design §6.2)', () => {
+  describe('on Linux a process is a pid and a start time', () => {
     const tool = 5000;
     const child = 5001;
     const grandchild = 5002;
@@ -1185,7 +1185,7 @@ describe('endTree (Task 187)', () => {
   }, 20_000);
 });
 
-describe('a timed-out run ends its whole tree (Task 187, design 5.4)', () => {
+describe('a timed-out run ends its whole tree', () => {
   it('arms endTree itself (grace, the host platform) and still reports a timeout with the old text and a null code', async () => {
     const seen: Array<[number, EndTreeOptions]> = [];
     setTreeEnd(async (pid, opts) => {
@@ -1233,11 +1233,11 @@ describe('a timed-out run ends its whole tree (Task 187, design 5.4)', () => {
 });
 
 /**
- * The Windows twins of the real process-tree cases above (R576): a Node parent that starts a Node grandchild; the tool and the grandchild are ended by pid (`taskkill /F`)
+ * The Windows twins of the real process-tree cases above: a Node parent that starts a Node grandchild; the tool and the grandchild are ended by pid (`taskkill /F`)
  * from the process list's proof. The POSIX cases run only off Windows and these only on it, so each machine runs one real set; the branch logic is covered on
  * both by the injected-runner tests of `endTree`.
  */
-describe.skipIf(process.platform !== 'win32')('and what the tool started, on Windows (Task 187) (Windows only: taskkill and real process trees)', () => {
+describe.skipIf(process.platform !== 'win32')('and what the tool started, on Windows (Windows only: taskkill and real process trees)', () => {
   const alive = (pid: number): boolean => {
     try {
       process.kill(pid, 0);
@@ -1269,7 +1269,7 @@ describe.skipIf(process.platform !== 'win32')('and what the tool started, on Win
     'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" }); console.log(c.pid); setTimeout(() => {}, 30000)',
   ];
 
-  it('turns the raw CIM date into UTC ticks with the offset it carries, so the repeated autumn hour keeps its order (final review I1, run by the real PowerShell)', async () => {
+  it('turns the raw CIM date into UTC ticks with the offset it carries, so the repeated autumn hour keeps its order', async () => {
     // 01:50 on 1 Nov 2026 at UTC-4 (the first pass of the hour) and 01:10 at UTC-5 (the second, 25 real minutes later): 05:50 UTC and 06:10 UTC.
     const convert = async (raw: string): Promise<bigint> => {
       const { stdout } = await run(
@@ -1366,7 +1366,7 @@ describe.skipIf(process.platform !== 'win32')('and what the tool started, on Win
   }, 50_000); // two cold Node starts, the 3 s limit, then the kill (a PowerShell process list, up to 10 s, and taskkill) under the lane's load
 });
 
-describe.skipIf(process.platform === 'win32')('a timed-out run ends what the tool started, on POSIX (Task 187) (POSIX only: sh and process groups)', () => {
+describe.skipIf(process.platform === 'win32')('a timed-out run ends what the tool started, on POSIX (POSIX only: sh and process groups)', () => {
   it('ends a child the tool of a `run` started when the run times out', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'aim-run-timeout-tree-'));
     const pidFile = path.join(dir, 'pid');
@@ -1394,7 +1394,7 @@ describe.skipIf(process.platform === 'win32')('a timed-out run ends what the too
   }, 20_000);
 });
 
-describe('a tool that has already exited is never aimed at (Task 187 fix round 1)', () => {
+describe('a tool that has already exited is never aimed at (fix round 1)', () => {
   /** A stand-in child: a pid, whether it has exited, and stdio whose destroy is counted. */
   const standIn = (exit: { exitCode: number | null; signalCode: NodeJS.Signals | null }) => {
     const destroyed: string[] = [];
@@ -1418,7 +1418,7 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     expect(destroyed.toSorted()).toEqual(['stderr', 'stdin', 'stdout']);
   });
 
-  it('takes the creation bound right after the spawn and hands it to the killer as startedAt (final review N1)', () => {
+  it('takes the creation bound right after the spawn and hands it to the killer as startedAt', () => {
     const ended = vi.fn(async () => {});
     setTreeEnd(ended);
     setTreePlatform('win32');
@@ -1461,7 +1461,7 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     expect(notes).toEqual(['The tool had already ended when it was to be stopped: what it started may still be running.']);
   });
 
-  it('hands the killer a warning that reaches the caller’s note as well as stderr, so a list that could not be read is in the job log (final review I2 (1))', () => {
+  it('hands the killer a warning that reaches the caller’s note as well as stderr, so a list that could not be read is in the job log', () => {
     const ended = vi.fn(async () => {});
     setTreeEnd(ended);
     setTreePlatform('win32');
@@ -1621,7 +1621,7 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
   }, 20_000);
 });
 
-describe('a timed-out run with allowNonZero keeps the exit code of a tool that answered the kill itself (Task 187 fix round 1)', () => {
+describe('a timed-out run with allowNonZero keeps the exit code of a tool that answered the kill itself (fix round 1)', () => {
   /** A tool that waits for `stopFile` and then exits with `code`; the stand-in tree killer creates the file. */
   const waitsForStop = (stopFile: string, code: number): string[] => [
     '-e',
@@ -1668,7 +1668,7 @@ describe('a timed-out run with allowNonZero keeps the exit code of a tool that a
   }, 20_000);
 });
 
-describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', () => {
+describe('tools resolve through the one resolver', () => {
   const resolverFor = (platform: 'linux' | 'win32', answer: Awaited<ReturnType<typeof resolveTool>>) => {
     const asked: string[] = [];
     setToolResolver({
@@ -1816,7 +1816,7 @@ describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', (
     expect(((await stream('faketool', [], { signal: controller.signal }).catch((e: unknown) => e)) as SysError).kind).toBe('aborted');
   });
 
-  describe('the run settings of a bundled program are the environment of its spawn only (design 6.8)', () => {
+  describe('the run settings of a bundled program are the environment of its spawn only', () => {
     const lib = path.join(path.sep, 'fetched', 'hugin', 'usr', 'lib');
     const bin = path.join(path.sep, 'fetched', 'hugin', 'usr', 'bin');
     const withRun = { ...fakeNode, via: 'bundled' as const, run: { libraryPath: [lib], path: [bin] } };
@@ -1861,7 +1861,7 @@ describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', (
   });
 });
 
-describe('how a tool was ended reaches its caller, on every path (final review I2 (1), N2)', () => {
+describe('how a tool was ended reaches its caller, on every path', () => {
   /** A killer that says what a failed process list says, then really ends the child. */
   const sayingKiller = (): void => {
     setTreeEnd(async (_pid, opts) => {

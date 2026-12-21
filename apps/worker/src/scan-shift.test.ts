@@ -324,7 +324,7 @@ describe('scanVolume: a file whose time moved by whole quarter-hours', () => {
     expect(reads).toEqual([RELPATH]);
   });
 
-  it('reads the file once per worker run: a second scan takes the hash from the cache (R742)', async () => {
+  it('reads the file once per worker run: a second scan takes the hash from the cache', async () => {
     const hashCache = new ContentHashes();
     const { session, reads } = await cardOf({ [RELPATH]: { bytes: BYTES, mtime: REMEMBERED + HOUR } });
     const row = await rowAt(REMEMBERED);

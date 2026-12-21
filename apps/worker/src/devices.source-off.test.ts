@@ -11,7 +11,7 @@ import type { TestWorker } from '../test/harness.ts';
 import type { DropSource } from './sources/drop.ts';
 
 /**
- * SC-07 (Task 170): a source switched off or removed while a job reads its card. The user disables or removes the instance in
+ * A source switched off or removed while a job reads its card. The user disables or removes the instance in
  * Settings; the source is dropped at the next poll, the card leaves, and the running job fails "Device removed" (spec :942,
  * operations :882-883). `sources/instances.test.ts` stops the source; `SourceList.cy.tsx` shows the warning; this runs the whole chain
  * with a real worker and a stored drop-folder instance.
@@ -29,7 +29,7 @@ const held: ExporterType = {
   create: () => ({
     validate: async () => [],
     export: async function* (_files, ctx) {
-      // The job's cancel (R531) ends the wait: an event, not a poll.
+      // The job's cancel ends the wait: an event, not a poll.
       const { signal } = ctx;
       if (signal !== undefined && !signal.aborted) await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
       yield* []; // cancelled: it reports no file
@@ -37,7 +37,7 @@ const held: ExporterType = {
   }),
 };
 
-describe('a source switched off or removed while a job reads its card (SC-07)', () => {
+describe('a source switched off or removed while a job reads its card', () => {
   let worker: TestWorker;
   let dropDir: string;
   let skew = 0;
@@ -92,7 +92,7 @@ describe('a source switched off or removed while a job reads its card (SC-07)', 
   it.each([
     ['switched off', (): unknown[] => [instance(false)]],
     ['removed', (): unknown[] => []],
-  ])('SC-07: the instance %s in Settings fails the running job "Device removed" and the card leaves /state', { timeout: 40_000 }, async (name, after) => {
+  ])('the instance %s in Settings fails the running job "Device removed" and the card leaves /state', { timeout: 40_000 }, async (name, after) => {
     const id = dropVolumeId(`card-${name.replace(' ', '-')}`);
     await copyCard(fixtureCard('nodcim'), path.join(dropDir, `card-${name.replace(' ', '-')}`), { staged: true });
     await walk();

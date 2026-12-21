@@ -18,16 +18,16 @@ export interface TestContextOptions {
   host?: string;
   appVersion?: string;
   /**
-   * What `earlierResults(file)` answers (R591): a function of the file, or a Map by `fileRowId`. Absent, the file has no earlier
+   * What `earlierResults(file)` answers: a function of the file, or a Map by `fileRowId`. Absent, the file has no earlier
    * results (the instance is the first of its job).
    */
   earlierResults?: ((file: MediaFile) => readonly EarlierResult[]) | ReadonlyMap<number, readonly EarlierResult[]>;
-  /** The context's `source` (R668): set for a file that comes from a drop folder card. Absent, the context has none. */
+  /** The context's `source`: set for a file that comes from a drop folder card. Absent, the context has none. */
   source?: ExportContext['source'];
 }
 
 export type TestExportContext = ExportContext & {
-  /** Cancels the job hard (a person's cancel, Quit now): `cancelled()` turns true and `signal` and `hardSignal` abort (R531). */
+  /** Cancels the job hard (a person's cancel, Quit now): `cancelled()` turns true and `signal` and `hardSignal` abort. */
   cancel(): void;
   /** Stops the job softly (an orderly stop): `cancelled()` turns true and `signal` aborts, `hardSignal` does not; `cancel()` after it makes it hard. */
   interrupt(): void;

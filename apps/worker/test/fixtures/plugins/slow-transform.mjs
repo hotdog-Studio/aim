@@ -19,7 +19,7 @@ function pause(ms, ctx) {
 }
 
 /**
- * A drop-in transformer for the demo and the showcase (Task 178, SH-07): the `transforming` phase otherwise lasts under a second.
+ * A drop-in transformer for the demo and the showcase: the `transforming` phase otherwise lasts under a second.
  * It waits `delay_ms` before each file, then copies it to `<stem>.slow<ext>` in the job's work dir as the `slow` variant, so a job
  * that runs it holds `transforming` as long as the delay says (the default is a minute: a screenshot, then a cancel). A cancel ends
  * the wait at once and nothing more is produced.
@@ -36,7 +36,7 @@ export default {
         ctx.progress(0, file.relpath);
         await pause(delayMs, ctx);
         if (ctx.cancelled()) return;
-        // Named by the card path, not the file name: two files of one name in different folders must not share a derived file (C4-02).
+        // Named by the card path, not the file name: two files of one name in different folders must not share a derived file.
         const { name, ext } = path.parse(file.relpath.replaceAll('/', '_'));
         const copy = path.join(ctx.workDir, `${name}.slow${ext}`);
         await copyFile(file.path, copy);

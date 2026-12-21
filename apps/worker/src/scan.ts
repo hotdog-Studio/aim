@@ -20,7 +20,7 @@ export type Classification =
   | { status: 'pending'; only?: string[] }
   | { status: 'ignored'; reason: 'file_type' | 'hidden' | 'sidecar' | 'support' }
   | { status: 'skipped'; reason: 'already_imported'; previousJobId: number }
-  // No exporter instance of the job takes the file's kind (R474); set by the importer, never by the scan.
+  // No exporter instance of the job takes the file's kind; set by the importer, never by the scan.
   | { status: 'skipped'; reason: 'not_taken' }
   | { status: 'failed'; reason: 'read_error'; error: string };
 
@@ -29,13 +29,13 @@ export interface ScannedFile extends SourceFile {
   ext: string;
   kind: MediaKind;
   /**
-   * Set on a drop file the scan found to have the bytes of an imported file (R728: a renamed copy matched by its content): its XXH128.
-   * The row records it, so the after-import step can look for a file with those bytes that landed everywhere (RX-11, D2).
+   * Set on a drop file the scan found to have the bytes of an imported file (a renamed copy matched by its content): its XXH128.
+   * The row records it, so the after-import step can look for a file with those bytes that landed everywhere.
    */
   contentSum?: string;
   /**
-   * Set on a card file the scan found to be an imported one whose time moved by whole quarter-hours (a clock or time-zone change,
-   * design 6.5): the time of the remembered row whose checksum its bytes equal. `contentSum` carries the proof's XXH128, and the
+   * Set on a card file the scan found to be an imported one whose time moved by whole quarter-hours (a clock or time-zone change):
+   * the time of the remembered row whose checksum its bytes equal. `contentSum` carries the proof's XXH128, and the
    * importer writes the file's own index row from the remembered one (`recordShifted`).
    */
   shiftedFrom?: number;
@@ -66,7 +66,7 @@ export interface ImportedEntry {
 }
 
 /**
- * An imported file of a volume as a drop folder's rename finds it (R345, R728): where it was, its job, and its XXH128
+ * An imported file of a volume as a drop folder's rename finds it: where it was, its job, and its XXH128
  * as `imported_files` recorded it (null when none was: the file is never matched by its content).
  */
 export interface ImportedFile {
@@ -86,7 +86,7 @@ export interface ImportedIndex {
 const CONTENT_HASHES_MAX = 50_000;
 
 /**
- * The XXH128 the scan read for a drop file, by its dedupe key (volume, relpath, size, mtime; R742). A renamed copy that is
+ * The XXH128 the scan read for a drop file, by its dedupe key (volume, relpath, size, mtime). A renamed copy that is
  * skipped has no key of its own in the index, so without this every later job would read it again; with it the file is
  * read once per worker run (a restart reads it once more). Nothing is stored in the database. Bounded: the oldest entry
  * goes first.
@@ -153,7 +153,7 @@ export function loadImportedKeys(db: Db, volumeId: string): Map<string, Imported
 /**
  * The dedupe keys of the files the volume's jobs before `jobId` listed as ignored, whatever the
  * reason, or as skipped because no exporter takes them (`not_taken`, 406): a drop folder's job lists
- * each such file once (R347). Jobs at or below the volume's `history_floor` (set by Forget history)
+ * each such file once. Jobs at or below the volume's `history_floor` (set by Forget history)
  * are not counted, so the next import lists them again.
  */
 export function loadListedIgnored(db: Db, volumeId: string, jobId: number): Set<string> {
@@ -175,7 +175,7 @@ export function loadListedIgnored(db: Db, volumeId: string, jobId: number): Set<
 }
 
 /**
- * The dedupe keys of the files some job of the volume IMPORTED (R724): a `job_files` row with status `imported`,
+ * The dedupe keys of the files some job of the volume IMPORTED: a `job_files` row with status `imported`,
  * or `skipped` as a `duplicate` (its twin landed: the same bytes). Every job counts, retries included, and no
  * history floor applies. Being in the dedupe index is not enough: a member a merge replaced (`skipped` / `merged`)
  * and a file found at the destination (`skipped` / `at_destination`) are indexed without their own bytes reaching a
@@ -198,9 +198,9 @@ export function loadImportedRows(db: Db, volumeId: string): Map<string, string |
 
 /**
  * Every XXH128 a card's job rows carry, mapped to each dedupe key it was imported under, in job
- * order and once each (R253): a phone hands over the same bytes with a new modified time on every
+ * order and once each: a phone hands over the same bytes with a new modified time on every
  * pick, and each instance's record sits under the key of the upload that exported it. Only
- * imported, partial and at-destination rows count, whose keys the index holds (R251, R25): an
+ * imported, partial and at-destination rows count, whose keys the index holds: an
  * already-imported skip or a failed row adds no key of its own.
  */
 export function loadImportedHashes(db: Db, volumeId: string): Map<string, string[]> {
@@ -238,7 +238,7 @@ interface ClassifyOptions {
   instances: readonly string[];
   hashes?: Map<string, string[]>;
   bySizeMtime?: Map<string, ImportedFile[]>;
-  /** By relpath: the imported file a listed file was found to be a copy of by its bytes, which `scanVolume` reads (R728). */
+  /** By relpath: the imported file a listed file was found to be a copy of by its bytes, which `scanVolume` reads. */
   sameContent?: ReadonlyMap<string, ImportedFile>;
 }
 
@@ -255,7 +255,7 @@ function mergeEntries(entries: readonly ImportedEntry[]): ImportedEntry {
 
 /**
  * The index entry for a file: the entries of every key its hash was imported under and of its own
- * key, merged (R253), so an instance that has the bytes under any name counts as having them.
+ * key, merged, so an instance that has the bytes under any name counts as having them.
  * Undefined when none of those keys is known.
  */
 function knownEntry(f: SourceFile, opts: ClassifyOptions): ImportedEntry | undefined {
@@ -270,9 +270,9 @@ function knownEntry(f: SourceFile, opts: ClassifyOptions): ImportedEntry | undef
  * (by every key its hash was imported under and its own) runs only for the job's instances without
  * a record of it (`only`, in the job's order); with none missing it is already imported. A file
  * unknown by those keys with the size, mtime and basename of an imported file (`bySizeMtime`) was moved
- * (R345), and one found to have its bytes (`sameContent`, set by `scanVolume`) was renamed (R728): it is classified
+ *, and one found to have its bytes (`sameContent`, set by `scanVolume`) was renamed: it is classified
  * by that file's record, so it too runs for an instance added since. The size and mtime alone prove nothing: a
- * burst's shots share both (R728).
+ * burst's shots share both.
  */
 export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classification {
   if (isHiddenPath(f.relpath)) return { status: 'ignored', reason: 'hidden' };
@@ -295,7 +295,7 @@ function classifyKnown(entry: ImportedEntry, instances: readonly string[]): Clas
 
 /**
  * The entry of the imported file a moved or renamed one (unknown by its own key) was: among the imported files with its
- * size and mtime, the one with its basename, else the one `scanVolume` found with its bytes (R345, R728). Its
+ * size and mtime, the one with its basename, else the one `scanVolume` found with its bytes. Its
  * per-instance record, so the file still runs for an instance added since its import; the file's job alone (every
  * instance counted) when the index holds no record under that name.
  */
@@ -317,7 +317,7 @@ interface ContentCheck {
 }
 
 /**
- * The file's XXH128: the one this worker read before for the same key, else read now through the session and kept (R742).
+ * The file's XXH128: the one this worker read before for the same key, else read now through the session and kept.
  * A read that fails says so once through `warn` and gives undefined; under the job's cancel the error is thrown.
  */
 async function contentHash(check: ContentCheck, entry: ScannedFile, volumeId: string): Promise<string | undefined> {
@@ -338,7 +338,7 @@ async function contentHash(check: ContentCheck, entry: ScannedFile, volumeId: st
 /**
  * For a file the name rule left pending (new by its key, no imported file of its basename with its size and mtime):
  * when an imported file with that size and mtime has a recorded checksum, reads the file once through the session and
- * classifies it again as that file's copy if its XXH128 equals one (R728). An unreadable file stays unmatched, and
+ * classifies it again as that file's copy if its XXH128 equals one. An unreadable file stays unmatched, and
  * imports (its export reports the read error); a cancel ends the scan.
  */
 async function matchByContent(check: ContentCheck, entry: ScannedFile, opts: ClassifyOptions): Promise<void> {
@@ -356,7 +356,7 @@ async function matchByContent(check: ContentCheck, entry: ScannedFile, opts: Cla
 /**
  * For a file no exact key and no name or content rule matched: when the card remembers an imported file with its path and size whose
  * time moved by whole quarter-hours (`shiftCandidates`), reads the file once through the session and takes it for that file only if
- * its XXH128 equals the remembered checksum (design 6.5). Size and time alone prove nothing. Any doubt leaves it pending: no
+ * its XXH128 equals the remembered checksum. Size and time alone prove nothing. Any doubt leaves it pending: no
  * checksum on a remembered row, two remembered rows that disagree (neither costs a read), an unreadable file, a hash that differs.
  * A cancel ends the scan. A match is classified by the remembered row's own record, so the file still runs for an instance added
  * since the import, and carries the proof (`contentSum`) and the time it was remembered at (`shiftedFrom`).
@@ -419,7 +419,7 @@ function sidecarParents(files: ScannedFile[], extensions: Set<string>): Map<stri
  * one (an importable extension) whatever the option says, whose rule says it is still a sidecar (`alsoMedia`): a voice
  * memo beside its photo, a camera proxy beside its clip, is never imported as a file of its own. A rule that is
  * `essential` (a P2 audio channel) pairs a pending file only when `attach` is on: with the clip not listing it, the
- * channel would be lost, so it stays a media file. Every source attaches, an upload's too (D15); the case is for a caller that does not.
+ * channel would be lost, so it stays a media file. Every source attaches, an upload's too; the case is for a caller that does not.
  */
 function rulesFor(f: ScannedFile, attach: boolean): readonly PairingRule[] {
   const c = f.classification;
@@ -485,7 +485,7 @@ function couldPairInside(f: SourceFile): boolean {
 interface Aside {
   /** Those that may pair with a clip inside the roots (a Blackmagic `.sidecar`). */
   outside: ScannedFile[];
-  /** Every top-level regular file, listed only as support (R522). */
+  /** Every top-level regular file, listed only as support. */
   topLevel: ScannedFile[];
 }
 
@@ -506,10 +506,10 @@ function isRootFailure(f: SourceFile): boolean {
  * Lists the volume (only the camera roots when `requireDcim`, which the caller sets only for a
  * source that has camera folders: a drop folder or an upload is scanned whole), classifies every entry for the job's `instances` and
  * attaches sidecars to their pending parents, a file re-run for some instances included. Only a
- * drop folder's scan finds a moved file by `bySizeMtime` (R345) and a renamed copy by its content (R728), reading the
+ * drop folder's scan finds a moved file by `bySizeMtime` and a renamed copy by its content, reading the
  * file under `signal` (once per worker run: `hashCache`) only when its size and mtime match an imported file of another basename that has a checksum.
  * A file of any session with a `root` whose path and size match an imported file of the card whose time moved by whole quarter-hours
- * (`shifted`, design 6.5) is read the same way and is already imported only when its bytes are that file's.
+ * (`shifted`) is read the same way and is already imported only when its bytes are that file's.
  * Output is sorted by relpath. Throws when the card root cannot be read.
  */
 export async function scanVolume(
@@ -524,24 +524,24 @@ export async function scanVolume(
     bySizeMtime?: Map<string, ImportedFile[]>;
     /** The job's cancel: a drop folder's content check stops under it. */
     signal?: AbortSignal;
-    /** The worker's content hashes (R742): a file read in an earlier job is not read again. */
+    /** The worker's content hashes: a file read in an earlier job is not read again. */
     hashCache?: ContentHashes;
     /**
      * A card's remembered imported files (`loadShiftIndex`): set, a file of a session with a `root` whose time moved by whole quarter-hours
-     * from a remembered one of its path and size is read once and counted as imported when its bytes are that file's (design 6.5).
+     * from a remembered one of its path and size is read once and counted as imported when its bytes are that file's.
      * Unset (a retry's scan), the rule is off.
      */
     shifted?: ShiftIndex;
     /** Where a drop file that could not be read for its content is said (a job-log warning). */
     warn?: (line: string) => void;
     /**
-     * Set to mark the support files (R482): the job's instances with `copy_all_files`, possibly none. Unset (an upload
+     * Set to mark the support files: the job's instances with `copy_all_files`, possibly none. Unset (an upload
      * has no camera folders), a file under a camera root that nothing claimed stays `file_type`.
      */
     supportInstances?: readonly string[];
     /**
      * The scan runs without the camera-folders rule on a card that has camera folders ("Only camera folders" is off):
-     * every non-hidden file nothing claimed is then a support file, so a card-mirror copy is byte-complete (decision 3).
+     * every non-hidden file nothing claimed is then a support file, so a card-mirror copy is byte-complete.
      */
     wholeTree?: boolean;
   },

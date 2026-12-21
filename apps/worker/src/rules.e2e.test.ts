@@ -162,7 +162,7 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     expect(filesOf(job.id).map((f) => [f.relpath, f.status])).toEqual([['REC001.MP4', 'imported']]);
   });
 
-  it('answers 409 to forgetting a card’s history while its import runs (Review Focus 5)', async () => {
+  it('answers 409 to forgetting a card’s history while its import runs', async () => {
     configure([nas, backup, { id: 'hold', type: 'held', name: 'Hold', order: 2, enabled: true, config: {} }]);
     try {
       await plug('dupes', 'dupes', 'waiting');
@@ -201,14 +201,14 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     await patchOk('fake-strict', { rules: { auto_import: false } });
 
     expect((await worker.send('PATCH', '/volumes/fake-strict', { rules: { bogus: 1 } })).status).toBe(400);
-    // R124: a card may override only the key its exporter's type offers (folder: folder_template).
+    // A card may override only the key its exporter's type offers (folder: folder_template).
     const root = await worker.send('PATCH', '/volumes/fake-strict', { rules: { exporter_overrides: { nas: { root: '/elsewhere' } } } });
     expect(root.status).toBe(400);
     expect(await root.json()).toEqual({ errors: [{ path: 'rules', message: 'Override "root" is not allowed for exporter "nas"' }] });
     expect(volumeOf('fake-strict')?.rules).toBe(JSON.stringify({ auto_import: false }));
   });
 
-  it('answers 400 to an override value its exporter type’s config schema refuses (R136)', async () => {
+  it('answers 400 to an override value its exporter type’s config schema refuses', async () => {
     await plug('values', 'noexif', 'waiting');
     await patchOk('fake-values', { rules: { auto_import: false } });
 
@@ -244,7 +244,7 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     }
   });
 
-  it('lets a card override the Media server’s folder template and checks it as the Folder’s (D20)', async () => {
+  it('lets a card override the Media server’s folder template and checks it as the Folder’s', async () => {
     await plug('media-card', 'noexif', 'waiting');
     await patchOk('fake-media-card', { rules: { auto_import: false } });
     const media = {

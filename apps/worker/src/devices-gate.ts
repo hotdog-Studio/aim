@@ -12,7 +12,7 @@ import { JOB_BUSY_MESSAGE } from './jobs.ts';
 import { isoAt } from './timing.ts';
 import { volumeRow } from './volume-rows.ts';
 
-/** What a card shows while its volume's last job still runs: it starts when that job ends (C2-04). */
+/** What a card shows while its volume's last job still runs: it starts when that job ends. */
 export const PREVIOUS_JOB_MESSAGE = 'Waiting for the previous job';
 
 /** What the add-time gate shows on a card that shares a connected card's id. */
@@ -28,7 +28,7 @@ export function duplicateWarning(device: Device, other: Device | undefined): str
   return owner !== undefined && owner.instance !== device.entry.instance ? `${DUPLICATE_ID_WARNING} (${owner.name})` : DUPLICATE_ID_WARNING;
 }
 
-/** What a camera a poll lists as busy (R149) or, over the network, unreachable shows; undefined for one free and answering. */
+/** What a camera a poll lists as busy or, over the network, unreachable shows; undefined for one free and answering. */
 export function polledHold(info: DeviceInfo): string | undefined {
   if (info.unreachable === true) return CAMERA_UNREACHABLE_MESSAGE;
   return info.busy === true ? CAMERA_BUSY_MESSAGE : undefined;
@@ -177,7 +177,7 @@ export class AdmissionGate {
       this.wait(device, warning);
       return;
     }
-    // Another program holds the camera: it is not opened until a poll finds it free (R149).
+    // Another program holds the camera: it is not opened until a poll finds it free.
     const hold = polledHold(device.info);
     if (hold !== undefined) {
       this.host.fail(device, hold);
@@ -233,7 +233,7 @@ export class AdmissionGate {
 
   /**
    * The gate lost the card while it awaited the open or the camera-folders check: an unmount or any other
-   * change left it holding a session nothing will close (C2-07). A card a job holds, one pulled (the open
+   * change left it holding a session nothing will close. A card a job holds, one pulled (the open
    * already undid its mount), one still `detected` (`stop()` began) keep theirs; any other releases it, so
    * the row never stays open while it reads Unmounted.
    */
@@ -274,13 +274,13 @@ export class AdmissionGate {
     } else if (resolved.general.auto_import) {
       try {
         device.jobId = await this.host.enqueue(device.info.id, 'auto');
-        // The job's own open waits for a drop folder still settling (D6); a manual job has no such mark and imports at once.
+        // The job's own open waits for a drop folder still settling; a manual job has no such mark and imports at once.
         if (device.drop !== undefined) device.drop.autoJob = device.jobId;
         device.state = 'importing';
         this.host.emit(device);
       } catch (e) {
         // The volume's previous job still runs (a re-plugged camera whose uploads go on, a card re-seated while its cancelled job winds
-        // down): the card waits and starts when that job ends (`DeviceManager`), instead of ending in error (C2-04).
+        // down): the card waits and starts when that job ends (`DeviceManager`), instead of ending in error.
         if (e instanceof ConflictError && e.message === JOB_BUSY_MESSAGE) this.wait(device, PREVIOUS_JOB_MESSAGE);
         else this.host.fail(device, messageOf(e));
       }
@@ -316,7 +316,7 @@ export class AdmissionGate {
 
   /**
    * Runs the add-time gate again for the connected cards that wait or are ignored (all of them,
-   * or the one with volume id `id`), after the settings or a card's row changed (R33). A card
+   * or the one with volume id `id`), after the settings or a card's row changed. A card
    * ignored now is released; one no longer ignored is opened again; a waiting one starts or
    * waits afresh. Each change is emitted. True when some card's state or message changed.
    */

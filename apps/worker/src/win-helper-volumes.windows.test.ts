@@ -1,4 +1,4 @@
-// The real aim-helper.exe's volume commands (Task 194; Windows only, skipped with a reason elsewhere or without the in-box C#
+// The real aim-helper.exe's volume commands (Windows only, skipped with a reason elsewhere or without the in-box C#
 // compiler). CARD SAFETY: this file must be incapable of locking, dismounting, ejecting or writing to any volume of the machine
 // it runs on. `volume.info` only ever opens a volume asking for no access rights (desired access 0), and `volume.eject` is only called here on letters
 // that the helper itself classifies (through volume.info) as refused, or that do not exist, so the refusal rule answers before
@@ -130,7 +130,7 @@ describe.skipIf(skip !== undefined)('the real aim-helper.exe volume commands (Wi
       else expect(reply.serialBits).toBeUndefined();
     });
 
-    it('gives the full 64-bit serial of an NTFS volume without administrator rights (design 6.1, to verify: no fallback needed)', async () => {
+    it('gives the full 64-bit serial of an NTFS volume without administrator rights (to verify: no fallback needed)', async () => {
       const h = await startHelper();
       const found = await survey(h);
       const ntfs = [...found.values()].filter((v) => v.fstype === 'NTFS');

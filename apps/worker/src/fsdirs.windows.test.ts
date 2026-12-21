@@ -13,7 +13,7 @@ const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
 // Roots on a drive no machine here has, so nothing resolves and the answer is the spelling alone: the same on a Windows host and a Linux one.
 const win = 'win32';
 
-describe('roots on Windows are compared case-insensitively, with / the same as \\ (Task 184)', () => {
+describe('roots on Windows are compared case-insensitively, with / the same as \\', () => {
   // A share is not looked up: on a Windows host that would ask the network. Drive Q: is refused by the mock itself, so a PC that has a Q: (a mapped
   // share) answers as one that has not.
   beforeEach(() => {

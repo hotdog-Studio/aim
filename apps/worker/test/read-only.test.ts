@@ -19,12 +19,12 @@ import { CARD, FakeVolumes } from './helpers/fake-volumes.ts';
 import { ACLS_ON_TEMP, denyOwnAccount, restoreAllDenies } from './helpers/win-acl.ts';
 
 /**
- * AIM never writes to a card (D63, design 6.4). A card tree with the awkward cases in it (a read-only file, a zero-byte file, a nested
+ * AIM never writes to a card. A card tree with the awkward cases in it (a read-only file, a zero-byte file, a nested
  * folder, the folders Windows keeps at the top of a volume) is read through each source that reads a mounted volume, and every path of it
  * is the same afterwards: its type, size, bytes' hash, mode, modified time AND change time (a file written and put back, or a time set
  * back with `utimes`, still moves the change time, which no program can set), and each folder's listing. The jobs: a good one, one whose
  * destination breaks halfway, one that is cancelled, an Unmount, and a second plug of files whose times moved by whole quarter-hours (the
- * rule of Task 196 reads the card's bytes: it must write nothing either). Access times are left out: a read may update them.
+ * recognition rule reads the card's bytes: it must write nothing either). Access times are left out: a read may update them.
  * `fake` and `volumes` (the Windows card reader over a pretend machine's drive letters and helper, its mount pointed at the temp tree) run
  * on every platform; `block` runs its real source with its commands stubbed, and a junction (a symlink on Linux) standing in for the mount.
  * Nothing here mounts, unmounts, ejects or reads a volume of the machine.

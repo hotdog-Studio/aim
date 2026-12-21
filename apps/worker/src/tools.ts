@@ -1,8 +1,8 @@
-// One resolver for every external tool name (design 5.5, D66, D74, D75): the tools folder first, then what ships with AIM (the Immich CLI
+// One resolver for every external tool name: the tools folder first, then what ships with AIM (the Immich CLI
 // package, and the programs `corepack pnpm tools:fetch` put in the checkout's `vendor` folder or a build copied into the app folder's
 // `tools` folder), then PATH, always to an absolute path.
 // `sys.ts` runs everything through it, so a bare name is never handed to `execFile` or `spawn` (Sonar S4036), and a `.cmd` or `.bat`
-// shim, which Node cannot start without a shell, is reported instead of run (design 5.4).
+// shim, which Node cannot start without a shell, is reported instead of run.
 import { constants, readFileSync, statSync } from 'node:fs';
 import { access, lstat, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';

@@ -4,7 +4,7 @@ import { getExiftool } from './dates.ts';
 import { withFormatSafeOutput } from './exiftool-fmt.ts';
 
 /**
- * The JPEGs a camera file carries inside itself, shared by the thumbnailer and the RAW/MPO transform (Task 105): a RAW holds
+ * The JPEGs a camera file carries inside itself, shared by the thumbnailer and the RAW/MPO transform: a RAW holds
  * the camera's own rendering as an embedded JPEG (`JpgFromRaw`, `PreviewImage`, `OtherImage`, `ThumbnailImage`), so no RAW
  * decoding is needed to show it. exiftool lists their sizes without reading them out, which lets the biggest be picked
  * before anything is extracted. An `.mpo` is a different case, two JPEG streams in one file, found by `jpegImages`.
@@ -91,7 +91,7 @@ export async function embeddedPreviews(src: string): Promise<EmbeddedPreview[]> 
 
 /**
  * Writes one embedded tag of `src` to `dest`; false when there is no such tag or the file cannot be read. exiftool reads the `-W`
- * destination as a FMT string (`%d` expands), so a `dest` with a `%` in it (a stem from a card) goes through a name without one (C4-05).
+ * destination as a FMT string (`%d` expands), so a `dest` with a `%` in it (a stem from a card) goes through a name without one.
  */
 export async function extractPreview(tag: PreviewTag, src: string, dest: string): Promise<boolean> {
   try {
@@ -204,7 +204,7 @@ function streamEnd(data: Buffer, start: number): number {
 
 /**
  * The JPEG streams of a file that holds several, one after another (an MPO): each from its SOI to its EOI, found by
- * walking the marker segments by their lengths and the entropy-coded data by its byte stuffing (R536), never by looking
+ * walking the marker segments by their lengths and the entropy-coded data by its byte stuffing, never by looking
  * for `ff d8` bytes (the EXIF thumbnail in the first image has its own) and never through the MPF index. A stream that is
  * cut off ends the list; a file that does not start with SOI has none.
  */

@@ -19,7 +19,7 @@ function flaky(failures: number, code: string) {
   return { calls, waits, deps: { rename, wait } };
 }
 
-describe('renameRetry (Task 185, design 5.3)', () => {
+describe('renameRetry', () => {
   it.each(['EPERM', 'EBUSY', 'EACCES'])('retries %s and succeeds once the rename goes through', async (code) => {
     const { calls, waits, deps } = flaky(2, code);
     await renameRetry('a', 'b', deps);
@@ -65,7 +65,7 @@ describe('renameRetry (Task 185, design 5.3)', () => {
   });
 });
 
-describe('renameRetry keeps nothing once it is told not to (Task 202 fix round 2)', () => {
+describe('renameRetry keeps nothing once it is told not to (fix round 2)', () => {
   it('does not rename at all when keep() is false from the start, and says so', async () => {
     const { calls, deps } = flaky(0, 'EPERM');
     expect(await renameRetry('a', 'b', { ...deps, keep: () => false })).toBe(false);
@@ -141,7 +141,7 @@ describe('renameRetry with the real file system', () => {
   });
 });
 
-describe('emptyDir (Task 185)', () => {
+describe('emptyDir', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });

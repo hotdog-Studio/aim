@@ -7,7 +7,7 @@ import type { WorkerHandle } from './app.ts';
 import { setTreeEnd, stream } from './sys.ts';
 
 // The worker's log gets how any tool was ended (what was left running), through `setKillNote` that `createWorker` sets, and stops getting it
-// once the worker has stopped (final review, re-review 2).
+// once the worker has stopped.
 const NOTE = 'The process list could not be read: what it started may be left running.';
 let dir: string;
 let worker: WorkerHandle | undefined;

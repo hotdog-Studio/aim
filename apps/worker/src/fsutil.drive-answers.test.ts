@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ROOT_STAT_TIMEOUT_MS, driveRootOf, mountedNow, onMountedFilesystem } from './fsutil.ts';
 
-// Fix round 1 (Task 184): "is this destination's filesystem there right now" on Windows is a stat of the drive or share root, injected
+// Fix round 1: "is this destination's filesystem there right now" on Windows is a stat of the drive or share root, injected
 // here, so every case runs on every machine. `isMountpoint` itself stays pure string work (require_mountpoint at export time).
 const env = { SystemDrive: 'C:' };
 const errno = (code: string): Error => Object.assign(new Error(`${code}: gone`), { code });
@@ -66,7 +66,7 @@ describe('mountedNow on Windows', () => {
   });
 
   it('treats a stat that never answers as not mounted, after the bound', async () => {
-    // Only the timeout is faked: the one turn a timer that fires gives the stat (D94) is a real `setImmediate`.
+    // Only the timeout is faked: the one turn a timer that fires gives the stat is a real `setImmediate`.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const hung = (): Promise<unknown> => new Promise(() => {});
     const answer = mountedNow('\\\\nas\\share\\x', 'win32', env, hung);

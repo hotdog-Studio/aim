@@ -155,7 +155,7 @@ async function withPath<T>(dirs: string[], fn: () => Promise<T>): Promise<T> {
 async function fakeFfmpegDir(): Promise<string> {
   const bin = path.join(dir, 'bin');
   await mkdir(bin);
-  // Executable, and with an extension PATHEXT knows on Windows: `commandExists` wants a file it could run (SW-A-04).
+  // Executable, and with an extension PATHEXT knows on Windows: `commandExists` wants a file it could run.
   await writeFile(path.join(bin, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'), '', { mode: 0o755 });
   return bin;
 }
@@ -774,7 +774,7 @@ describe('thumbsForJob', () => {
     ]);
   });
 
-  describe('when the card is pulled meanwhile (SW-B-05)', () => {
+  describe('when the card is pulled meanwhile', () => {
     const cardFiles = (db: ReturnType<typeof memoryDb>['db'], jobId: number, n: number) =>
       Array.from({ length: n }, (_, i) => ({
         rowid: addRow(db, jobId, `${i}.JPG`),

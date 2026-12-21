@@ -34,18 +34,18 @@ export function showsSettling(device: Device): boolean {
 /** What the device manager remembers of a drop folder (`Device.drop`). */
 export interface DropMemory {
   /**
-   * The revision the manager last acted on: sent through the gate, found imported (R279), or
-   * finished a job at (R284). A settled poll at this revision never admits the folder again.
+   * The revision the manager last acted on: sent through the gate, found imported, or
+   * finished a job at. A settled poll at this revision never admits the folder again.
    */
   actedRevision?: string;
-  /** The revision when its job opened it (R278): the fingerprint the job's finish stores. */
+  /** The revision when its job opened it: the fingerprint the job's finish stores. */
   jobRevision?: string;
   /** What the folder showed at `actedRevision` before it began to settle again. */
   beforeSettling?: { state: DeviceState; message?: string };
   /**
    * Its latest finished job with a revision (a cancelled one aside), the revision its files stand
    * for and the job it retried, if it was a retry, while this process knows it: what a retry of that
-   * job, or of the job it retried, stores when it succeeds (R308, R312, R350).
+   * job, or of the job it retried, stores when it succeeds.
    */
   lastJob?: { id: number; revision: string; retryOf?: number };
   /**
@@ -55,7 +55,7 @@ export interface DropMemory {
   annotated?: { message?: string };
   /**
    * The job the gate enqueued for the folder as an auto import: the queue keeps it waiting, as `queued`, while the folder is
-   * settling (`holdsAuto`, D6, R806). A manual job (Import ▾ during "Settling…") and a retry are never this one and import at once.
+   * settling (`holdsAuto`). A manual job (Import ▾ during "Settling…") and a retry are never this one and import at once.
    */
   autoJob?: number;
   /** The auto job whose first hold wrote its job-log line (once per job). */
@@ -69,7 +69,7 @@ const UNPROVEN_LINES = 10;
 const DROPPED_NAMED = 3;
 
 /**
- * The job-log line of a step that is held because a settings repair dropped a destination (D58): the files were proven only against the
+ * The job-log line of a step that is held because a settings repair dropped a destination: the files were proven only against the
  * destinations that survived, so none may leave the folder until the owner saves Settings again.
  */
 function heldLine(dropped: readonly string[]): string {
@@ -79,7 +79,7 @@ function heldLine(dropped: readonly string[]): string {
   return `After import: the files stay until Settings are saved, because ${which} dropped from the settings: ${shown}${more}`;
 }
 
-/** The job-log line of an auto job's first hold: why it is not starting (R829's companion, the review's Minor 3). */
+/** The job-log line of an auto job's first hold: why it is not starting. */
 export const HELD_LOG_LINE = 'Waiting for the drop folder to settle';
 
 /** How a drop folder's job ended: the device's new state and the job's message; `retried`, the job a retry retries; `jobId`, the job that ended (its rows say which files landed). */
@@ -91,7 +91,7 @@ export interface DropJobEnd {
   jobId?: number;
   /** The job found nothing and was removed at its finish: it has no log, so what the step says goes to the worker's log. */
   removed?: boolean;
-  /** The job ended under an orderly stop: the after-import step does not run for it and no fingerprint says the folder was imported, so the next start's job takes the files (D154). */
+  /** The job ended under an orderly stop: the after-import step does not run for it and no fingerprint says the folder was imported, so the next start's job takes the files. */
   stopped?: boolean;
 }
 
@@ -122,16 +122,16 @@ export interface DropHost {
   /** A line in the worker's own log, for a job that was removed and has no log of its own. */
   note(level: LogLevel, line: string): void;
   gate: DropGate;
-  /** The card's keepers (D1, R744): the enabled instances that keep bytes, per kind, by the card's rules. */
+  /** The card's keepers: the enabled instances that keep bytes, per kind, by the card's rules. */
   keepers(rules: CardRules | null): Keepers;
-  /** The destinations a settings repair dropped, by name (D58); empty when none: the after-import step takes nothing while any is listed. */
+  /** The destinations a settings repair dropped, by name; empty when none: the after-import step takes nothing while any is listed. */
   droppedDestinations(): readonly string[];
-  /** The cancel signal of a running job (R871). */
+  /** The cancel signal of a running job. */
   jobSignal(jobId: number): AbortSignal | undefined;
 }
 
 /**
- * What a drop card's stored state holds (R279, R344): the revision its last job imported, or a
+ * What a drop card's stored state holds: the revision its last job imported, or a
  * user cancelled its job at, and which of the two.
  */
 function storedDrop(row: VolumeRow): { revision: string; cancelled: boolean } | undefined {
@@ -145,7 +145,7 @@ const shownOf = (device: Device): string => `${device.state}\n${device.message ?
 /**
  * The drop folders' part of the device manager, which delegates to it (spec: Drop source): a
  * folder settles, is gated once per revision and remembers what it imported or a user cancelled
- * (R278, R279, R284, R344).
+ *.
  */
 export class DropFolders {
   private readonly host: DropHost;
@@ -160,20 +160,20 @@ export class DropFolders {
     return device.drop;
   }
 
-  /** A job opens the folder (R278): the revision it opens at is the fingerprint its finish stores. */
+  /** A job opens the folder: the revision it opens at is the fingerprint its finish stores. */
   opened(device: Device): void {
     this.memoryOf(device).jobRevision = device.info.revision;
   }
 
   /**
-   * Whether the queue must keep job `jobId` of the folder waiting (D6, C2-05, R806): the folder's AUTO job while the folder reads
+   * Whether the queue must keep job `jobId` of the folder waiting: the folder's AUTO job while the folder reads
    * settling again, so it never scans a folder that is still being written and, queued, holds no slot. The row reads "Settling…"
    * meanwhile (its state stays what the queue sees, `importing`); the poll that finds the folder settled gives the note back and
    * wakes the queue (`released`). Any other job (a manual Import ▾, a retry) is never held.
    */
   holdsAuto(device: Device, jobId: number): boolean {
     if (device.drop?.autoJob !== jobId || device.jobId !== jobId || device.info.settling !== true) return false;
-    // The hold is decided first: telling the dashboard and the job's log is best effort, so a failure there never lets the job start (R829).
+    // The hold is decided first: telling the dashboard and the job's log is best effort, so a failure there never lets the job start.
     try {
       if (device.message !== SETTLING_MESSAGE) {
         device.message = SETTLING_MESSAGE;
@@ -267,11 +267,11 @@ export class DropFolders {
 
   /**
    * What the polled revision means for the folder (spec: Drop source, Settling). A job (which stores
-   * the revision it opened at, R278) and the gate leave it be; a settling folder shows "Settling…",
+   * the revision it opened at) and the gate leave it be; a settling folder shows "Settling…",
    * except an ignored one; a settled revision the folder was not acted on yet is `done` at the
-   * stored fingerprint (R279) or admitted again; one it settled back at shows again what it showed
+   * stored fingerprint or admitted again; one it settled back at shows again what it showed
    * then, and a waiting folder is then re-evaluated on the settings of the moment, as a settings
-   * change would have, with no second `card.detected` (R309).
+   * change would have, with no second `card.detected`.
    */
   private followRevision(key: string, device: Device, source: Source): Promise<void> | undefined {
     if (device.state === 'importing' || this.host.gate.holds(device)) return undefined;
@@ -311,7 +311,7 @@ export class DropFolders {
 
   /**
    * A settled drop folder at a revision it was not acted on: `done` at once when that revision is
-   * its stored fingerprint (R279: no open, no job, no `card.detected`; its caller announces it),
+   * its stored fingerprint (no open, no job, no `card.detected`; its caller announces it),
    * else queued for the add-time gate. An ignored folder goes to the gate, which sets it aside.
    */
   private admitSettled(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> | undefined {
@@ -322,7 +322,7 @@ export class DropFolders {
 
   /**
    * `done` when the folder's settled revision is its stored fingerprint and it is not ignored
-   * (R279): "Cancelled" when a user cancelled its job at that revision (R344). Its row's size and
+   *: "Cancelled" when a user cancelled its job at that revision. Its row's size and
    * last_seen follow the live view, as at an admission. True when it is done.
    */
   private doneAtStored(device: Device, row: VolumeRow): boolean {
@@ -356,11 +356,11 @@ export class DropFolders {
   }
 
   /**
-   * The gate again for a drop folder (R33), by the drop rules: a settling one shows "Settling…" and
+   * The gate again for a drop folder, by the drop rules: a settling one shows "Settling…" and
    * is not opened (an un-ignored one has no state to go back to, so it is decided once it has
    * settled); a waiting one at the revision it was gated at starts or waits afresh; any other (an
    * un-ignored folder, one that settled at another revision while it waited) is `done` at its
-   * stored fingerprint (R279) or goes through the gate.
+   * stored fingerprint or goes through the gate.
    */
   async regate(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
     const memory = this.memoryOf(device);
@@ -386,16 +386,16 @@ export class DropFolders {
   }
 
   /**
-   * A drop folder's job ended (R284): `done` or `error` with the job's message, released (its
+   * A drop folder's job ended: `done` or `error` with the job's message, released (its
    * session holds nothing) and never "Safe to remove". A success or partial stores the revision its
    * files stand for (`jobRevisionOf`); a retry of a job that is not the folder's latest stores none,
-   * so a later job's fingerprint is never moved back (R312). A user cancel stores the revision acted
-   * on as cancelled, so the folder stays "Cancelled" across a restart (R344); a failure stores
+   * so a later job's fingerprint is never moved back. A user cancel stores the revision acted
+   * on as cancelled, so the folder stays "Cancelled" across a restart; a failure stores
    * nothing. Whatever the end, the folder is not admitted again until its revision changes: a job
    * that never opened it counts as acting on the revision polled. A retry (`retried`, the job it
    * retries) walked nothing, so it leaves the revision acted on, and a cancelled one the stored
-   * state, as they were. A success or partial runs the source's after-import step first (Task 137),
-   * and what the step left in the folder is the revision stored and acted on when nothing arrived meanwhile (R703, which amends R699; R721: no file
+   * state, as they were. A success or partial runs the source's after-import step first,
+   * and what the step left in the folder is the revision stored and acted on when nothing arrived meanwhile (no file
    * is newer than the job opened the folder with either).
    */
   async finish(device: Device, end: DropJobEnd): Promise<void> {
@@ -406,7 +406,7 @@ export class DropFolders {
     const moved = end.stopped === true ? undefined : await this.afterImport(device, end, revision);
     if (moved?.cardRemoved === true) revision = undefined;
     else if (revision !== undefined && moved?.revision !== undefined) {
-      // The source vouches that nothing arrived during the job or the step (R703, R721): the folder as it is now is what the job imported.
+      // The source vouches that nothing arrived during the job or the step: the folder as it is now is what the job imported.
       revision = moved.revision;
       this.followStep(device, revision);
     }
@@ -426,13 +426,13 @@ export class DropFolders {
    * The source's after-import step for a job that ended well: the files it landed are moved or deleted
    * as the card's rule, else the instance's setting, says (`keep` runs nothing). Written to the job's
    * log, one line; a step that fails leaves the files and the job as they were. `jobRevision` is the
-   * revision the job's files stand for (undefined when nothing may be stored, R312). The card's rule is
+   * revision the job's files stand for (undefined when nothing may be stored). The card's rule is
    * read here, when the job ends, so a rule edited while the job ran applies to its step. Returns the
    * outcome only when it changed the folder.
    */
   private async afterImport(device: Device, end: DropJobEnd, jobRevision: string | undefined): Promise<AfterImportOutcome | undefined> {
     const { jobId, status } = end;
-    // The place the step acts: only the built-in drop folder is asked (D63), whatever the card's stored rule says.
+    // The place the step acts: only the built-in drop folder is asked, whatever the card's stored rule says.
     const source = dropSourceOf(device.entry);
     if (jobId === undefined || (status !== 'success' && status !== 'partial') || source === undefined) return undefined;
     // A job removed at its finish has no log to hold what the step says: the worker's log does, with the job's number, and no row of `job_log` names it.
@@ -445,7 +445,7 @@ export class DropFolders {
     if (policy === 'keep') return undefined;
     try {
       // A destination the owner configured is missing from the settings in use (a repair dropped it): a file would be proven against the others only, so
-      // nothing is moved or deleted until Settings are saved again (D58). Asked now, when the job ends, so a save while the job ran lifts it; an error
+      // nothing is moved or deleted until Settings are saved again. Asked now, when the job ends, so a save while the job ran lifts it; an error
       // here ends in "the files stay" below, like any other failure of the step. The line is for a job that had something the step would take.
       const dropped = this.host.droppedDestinations();
       const listed = this.host.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
@@ -454,11 +454,11 @@ export class DropFolders {
         return undefined;
       }
       const jobRows = [...listed, ...(await this.groupRows(device, source, listed, jobId))];
-      // Each row is proven against the destinations that keep bytes before the source sees it: a file whose own bytes are not at every one stays (D1).
-      // An earlier job's proof for a destination that may overwrite is looked at again first (R794 1).
+      // Each row is proven against the destinations that keep bytes before the source sees it: a file whose own bytes are not at every one stays.
+      // An earlier job's proof for a destination that may overwrite is looked at again first.
       // Each location it looks at is claimed for the job before it is read, so a job running now that renders the same path takes `_n` instead of
-      // replacing a copy the step has just confirmed (R871); the claims go with the job. A cancel of the job stops the reads (R871).
-      // With no job signal (the step runs outside its job) nothing earlier is trusted and nothing is copied (R893).
+      // replacing a copy the step has just confirmed; the claims go with the job. A cancel of the job stops the reads.
+      // With no job signal (the step runs outside its job) nothing earlier is trusted and nothing is copied.
       const signal = this.host.jobSignal(jobId);
       const keys = new ClaimKeys();
       const claims = new DestinationClaims(keys.keyOf, signal);
@@ -468,7 +468,7 @@ export class DropFolders {
       };
       let rows;
       try {
-        // An owed sidecar of a clip imported before or a duplicate that no destination holds yet is copied beside the clip's copy first (D52, R889).
+        // An owed sidecar of a clip imported before or a duplicate that no destination holds yet is copied beside the clip's copy first.
         const topUp = locatesFiles(source)
           ? { fileOf: (relpath: string) => source.fileOf(device.info, relpath), now: () => isoAt(this.host.now()), log: (level: 'info' | 'warn', line: string) => say(level, line) }
           : undefined;
@@ -478,7 +478,7 @@ export class DropFolders {
       }
       this.logUnproven(say, rows);
       const outcome = await source.afterImport(device.info, rows, policy, jobRevision);
-      // A file AIM moved and could not account for is a line of its own, whatever else the step did (Task 214): never folded into the summary's first error.
+      // A file AIM moved and could not account for is a line of its own, whatever else the step did: never folded into the summary's first error.
       for (const warning of outcome.warnings ?? []) say('warn', warning);
       if (outcome.handled > 0 || outcome.stayed > 0 || outcome.kept > 0) say(outcome.stayed > 0 ? 'warn' : 'info', outcome.summary);
       return outcome.handled > 0 ? outcome : undefined;
@@ -488,7 +488,7 @@ export class DropFolders {
     }
   }
 
-  /** Why a group stays: a sidecar that some destination was to hold and is not proven there keeps its clips (D48), said once per sidecar, ten lines at most. */
+  /** Why a group stays: a sidecar that some destination was to hold and is not proven there keeps its clips, said once per sidecar, ten lines at most. */
   private logUnproven(say: (level: LogLevel, line: string) => void, rows: readonly AfterImportRow[]): void {
     const unproven = rows.flatMap((r) => (r.owed === true && r.landed !== true && r.relpath !== null ? [r.relpath] : []));
     for (const relpath of unproven.slice(0, UNPROVEN_LINES)) {
@@ -500,7 +500,7 @@ export class DropFolders {
   /**
    * The sidecars of every clip the step may take (imported, imported before, a duplicate) that are in the folder but have no row in the job (a Retry
    * lists none, a clip imported before has none, one may have arrived since), as `ignored` / `sidecar` rows of the job, so the step judges a clip and
-   * its sidecars as one group (D48, D52, R883, R889). The rows are not stored.
+   * its sidecars as one group. The rows are not stored.
    */
   private async groupRows(device: Device, source: Source, listed: readonly JobFileRow[], jobId: number): Promise<JobFileRow[]> {
     if (!listsGroups(source)) return [];
@@ -520,9 +520,9 @@ export class DropFolders {
   }
 
   /**
-   * The revision a drop job's files stand for: the revision it opened the folder at (R278), or a
+   * The revision a drop job's files stand for: the revision it opened the folder at, or a
    * retry's, that of the job it retries when that job, or the job that job retried, is the
-   * folder's latest (`lastJob`) and this process finished it (R308, R312, R350). The job becomes the
+   * folder's latest (`lastJob`) and this process finished it. The job becomes the
    * latest unless it was cancelled: its files were left and a retry runs none of them.
    */
   private jobRevisionOf(device: Device, retried: number | undefined, status: JobStatus): string | undefined {
@@ -540,7 +540,7 @@ export class DropFolders {
   }
 
   /**
-   * Forget history for a drop folder (R304): with its stored fingerprint gone, its revisions are
+   * Forget history for a drop folder: with its stored fingerprint gone, its revisions are
    * forgotten too, so the next poll admits it as new and its job imports it in full. A job running
    * keeps the revision it opened at.
    */
@@ -552,7 +552,7 @@ export class DropFolders {
     if (device.state !== 'importing') memory.jobRevision = undefined;
   }
 
-  /** `volumes.source_state` = the fingerprint `revision` stands for, imported or cancelled now (R246, R344). */
+  /** `volumes.source_state` = the fingerprint `revision` stands for, imported or cancelled now. */
   private storeFingerprint(volumeId: string, revision: string | undefined, outcome: 'imported' | 'cancelled'): void {
     const fingerprint = revision === undefined ? undefined : parseRevision(revision);
     if (fingerprint === undefined) return;
