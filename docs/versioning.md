@@ -11,7 +11,7 @@ Every green build of `main`, and of the current sprint's branch, has a `1.<sprin
 | part | where it comes from |
 |---|---|
 | MAJOR | pinned to `1` (`EXPECTED_MAJOR` in the script; the script refuses any other value) |
-| MINOR | the sprint number: the root `package.json` `version` is `1.<sprint>.0` and the first commit of each sprint bumps it (Sprint 0 → `1.0.0`, Sprint 1 → `1.1.0`, …). The workspace packages (`packages/core`, `apps/worker`, `apps/web` and `apps/desktop`) carry the same value |
+| MINOR | the sprint number: the root `package.json` `version` is `1.<sprint>.0` and the first commit of each sprint bumps it (sprint 0 gives `1.0.0`, sprint 1 gives `1.1.0`, …). The workspace packages (`packages/core`, `apps/worker`, `apps/web` and `apps/desktop`) carry the same value |
 | PATCH | the newest reachable `v1.<sprint>.*` git tag plus one, or `0` for the sprint's first build |
 
 Commit prefixes (`feat`, `fix`, …) are still required by convention but no longer move the number. One

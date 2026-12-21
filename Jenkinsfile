@@ -151,8 +151,8 @@ def onAgent(String label, int minutes, Closure body) {
 }
 
 // A stage's own bound inside the lane's: `timeout`, and when THIS bound is what ended the stage, the failure names the stage and its bound ("<stage> did not finish within <n> minutes"). A
-// timeout aborts its body with no word about whose it was, so the lane's failure line (onAgent's) named only the lane's total, which is the wrong bound to look at: it did so for the hand-over of
-// build 37, the stage that ran out of 15. Only an interruption that ran the whole bound (less 5 seconds: this is the wall clock, `timeout` runs on its own) is the stage's own: a step that failed, the lane's total running out while the stage was still inside
+// timeout aborts its body with no word about whose it was, so the lane's failure line (onAgent's) named only the lane's total, which is the wrong bound to look at: it did so for the hand-over, the
+// stage that ran out of 15. Only an interruption that ran the whole bound (less 5 seconds: this is the wall clock, `timeout` runs on its own) is the stage's own: a step that failed, the lane's total running out while the stage was still inside
 // its bound, and a user's abort all pass on as they were. The stage's expiry becomes a failure (`error`) where it was an abort.
 def stageTimeout(String name, int minutes, Closure body) {
     def started = System.currentTimeMillis()
@@ -380,7 +380,7 @@ node {
                     withEnv(laneEnv) {
                         stage('Windows app: free the workspace') {
                             // Before the checkout deletes the workspace: whatever still holds it is ended by exact pid and what is in it is deleted (scripts/ci-holders.mjs, unstashed from the controller: the workspace may hold an older copy of the repository, or none).
-                            // A packaging step cut off by the end of its stage left the packager's 7za, run from the packager's cache, writing dist/desktop/*.zip, and the next build's checkout failed with "Unable to delete ... Tried 3 times" (builds 45 and 46).
+                            // A packaging step cut off by the end of its stage left the packager's 7za, run from the packager's cache, writing dist/desktop/*.zip, and the next build's checkout failed with "Unable to delete ... Tried 3 times".
                             // A holder is ended with the processes it started, deepest first, each by its exact pid; what is held by a current folder is read from the process's own memory. It tries again for four minutes from its start (at least one more time after a first pass that failed) and never works longer than 13, and then fails naming what still holds the workspace. 15: the delete of the install's files (about a hundred thousand) takes minutes on this agent, the 13 minutes at most, and two over.
                             // AIM_CI_GUARD=lane is the opt-in the script requires beside the JENKINS_URL and WORKSPACE Jenkins sets: it deletes the contents of the folder it runs in
                             stageTimeout('Windows app: free the workspace', 15) {
@@ -434,14 +434,14 @@ node {
                                 }
                             }
                             stage('Windows app: preflight:app') {
-                                // the app's smoke, on the real desktop: it builds the unpacked app itself and may fetch what the packager needs. 45: it takes 2.7 minutes on the development PC, and it passed in 19.7 minutes on this agent in build 26 (2026-11-27)
-                                // (build 16's figures: about 2.5 times slower for sequential work, 8 to 10 times for parallel work), about seven starts of the app and the first fetch of Electron's zip and the builder's programs
+                                // the app's smoke, on the real desktop: it builds the unpacked app itself and may fetch what the packager needs. 45: it takes 2.7 minutes on the development PC, and it passed in 19.7 minutes on this agent (2026-11-27)
+                                // (measured: about 2.5 times slower for sequential work, 8 to 10 times for parallel work), about seven starts of the app and the first fetch of Electron's zip and the builder's programs
                                 stageTimeout('Windows app: preflight:app', 45) {
                                     bat 'corepack pnpm preflight:app --fetch'
                                 }
                             }
                             stage('Windows app: build:desktop') {
-                                // 60: a 7z payload at -mx=9 and a zip at -mx=7 of about 1.1 GB in 11,000 files take about 6 minutes on the development PC; this agent has two slower cores and a virus scanner that reads every file, and the stage took about 37 minutes on it in build 26 (2026-11-27), with the installer
+                                // 60: a 7z payload at -mx=9 and a zip at -mx=7 of about 1.1 GB in 11,000 files take about 6 minutes on the development PC; this agent has two slower cores and a virus scanner that reads every file, and the stage took about 37 minutes on it (2026-11-27), with the installer
                                 stageTimeout('Windows app: build:desktop', 60) {
                                     bat 'corepack pnpm build:desktop --fetch'
                                 }
@@ -472,7 +472,7 @@ node {
                             }
                         }
                         stage('Windows app: test:scripts') {
-                            // 30: it took about 14.5 minutes in build 16 (a mostly sequential stage runs about 2.5 times slower on this agent than on the development PC), and has more tests since
+                            // 30: it took about 14.5 minutes when measured (a mostly sequential stage runs about 2.5 times slower on this agent than on the development PC), and has more tests since
                             stageTimeout('Windows app: test:scripts', 30) {
                                 bat 'corepack pnpm test:scripts'
                             }
@@ -495,7 +495,7 @@ node {
                         }
                         stage('Windows app: hand over') {
                             // the stash alone, LAST: several hundred megabytes go to the controller only when every stage before it passed, and not while the controller may still be in its SonarQube analysis (its memory is shared with that server). What the controller unstashes, checks before the tag and archives after it
-                            // 45: the controller measured the link from this agent at 0.73 MB/s (a 100 MB stash took 136 s), so the 680 MB of the installer and the zip need about 15.5 minutes, and 15 ran out in build 37.
+                            // 45: the controller measured the link from this agent at 0.73 MB/s (a 100 MB stash took 136 s), so the 680 MB of the installer and the zip need about 15.5 minutes, and 15 ran out.
                             // The stage says what it hands over before the stash and how long it took and at what rate after it, so every platform build measures the link. The two lines are printed by scripts/ci-desktop.mjs
                             // (the record's sizes; the sandbox refuses a JSON parser, and the Groovy here is a clock and a subtraction), are information only, and a failure to print one never fails the hand-over:
                             // each command asks for its exit status (no catch: a catch would also swallow an abort, or the bound expiring during the command) and a non-zero one is only echoed. The stash itself is in no catch; when it runs out of its bound the finally says how long it had run
@@ -704,7 +704,7 @@ node {
             // must be HOST paths (AIM_E2E_ROOT from scripts/ci-host-path.sh), and a port published
             // on the host's loopback is out of the agent's reach, so docker-compose.e2e.ci.yml joins
             // the stack to the agent's `nginx_net` and the smoke and Cypress dial it by this executor's
-            // alias there. Build #14 (2026-10-30) failed on exactly this: healthy stack, ECONNREFUSED.
+            // alias there. A build (2026-10-30) failed on exactly this: healthy stack, ECONNREFUSED.
             env.AIM_E2E_ROOT = sh(returnStdout: true, script: 'bash scripts/ci-host-path.sh').trim()
             echo "e2e bind sources under ${env.AIM_E2E_ROOT}, stack ${env.AIM_E2E_ALIAS}"
             def stackUrl = "http://${env.AIM_E2E_ALIAS}:8000"

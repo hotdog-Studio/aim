@@ -246,7 +246,7 @@ If `start.mjs` itself is ended outright (`kill -9`, an out-of-memory kill), the 
 
 ### To 1.19.x
 
-Sprint 19 added the Windows desktop app ([The desktop app](#the-desktop-app)) and changed these things for an install in the image, on Linux or in a native run (the changes inside the app are described under the desktop app):
+1.19 added the Windows desktop app ([The desktop app](#the-desktop-app)) and changed these things for an install in the image, on Linux or in a native run (the changes inside the app are described under the desktop app):
 
 - **Migration `0017` (`jobs_autoincrement`).** The first start of a release from `1.19.25` on rebuilds the `jobs` table so job numbers are never reused, and the schema goes from version 17 to 18. After it, an older AIM refuses to open the database, as with every migration: keep a copy of `aim.db` if you may go back.
 - **The Windows container image is gone** and no `-win` tag is pushed; the images are Linux (amd64 and arm64) ([The two images](#the-two-images)). The build parameter that asks a branch build for the platform image is `BUILD_PLATFORMS`.
@@ -260,7 +260,7 @@ Sprint 19 added the Windows desktop app ([The desktop app](#the-desktop-app)) an
 
 ### To 1.19
 
-`1.19.0` is the first release of Sprint 19, which prepared the ground for a desktop app (the first release of the Windows app is `1.19.1`, [To 1.19.x](#to-119x)). Nothing in it needs a setting or a migration. For an install on Linux or in the image these are the changes:
+`1.19.0` is the first release of 1.19, which prepared the ground for a desktop app (the first release of the Windows app is `1.19.1`, [To 1.19.x](#to-119x)). Nothing in it needs a setting or a migration. For an install on Linux or in the image these are the changes:
 
 - **Two images, not three.** The Windows container image of `v1.18.2` to `v1.18.6` is gone, and no `-win` tag is pushed any more ([The two images](#the-two-images)). The build parameter that asks a branch build for the platform image is now `BUILD_PLATFORMS` (it was `BUILD_PLATFORM_IMAGES`); a branch learns the new name from its first build. Nothing about the Linux x64 or arm64 image's tags changes.
 - **One HEIC decoder.** The HEIC/HEIF to JPEG transform decodes with the decoder built into AIM (libheif 1.23.5 as WebAssembly, `libheif-js`) on every system, the image included. The image no longer installs `libheif-examples`, so it has no `heif-convert`, `heif-info` or `heif-enc`, and no program is needed for the transform: Settings, Tools no longer lists libheif's programs, and its "Built in on this system" row is gone (`health.tools[].builtIn` is gone from the API, [api.md](api.md#state)). What it costs: on a Linux machine the whole transform of a photo-sized picture took 2.0 to 2.8 times as long as it did with `heif-convert` (measured once, on Docker on Linux; [operations.md](operations.md#heic-and-heif-to-jpeg) has the figures and what they do not say). A 4032 x 3024 picture took about 1.8 s instead of 0.9 s. A picture that is a grid of tiles with the colour description on the grid item only, which `heif-convert` 1.15 turned out with the wrong colours, is now read right on Linux too.

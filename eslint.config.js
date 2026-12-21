@@ -3,7 +3,7 @@ import sonarjs from 'eslint-plugin-sonarjs';
 import unicorn from 'eslint-plugin-unicorn';
 import tseslint from 'typescript-eslint';
 
-// The Sonar rules that failed the quality gate in sprints 8-16. `corepack pnpm lint` catches them in an
+// The Sonar rules that failed the quality gate in releases 1.8 to 1.16. `corepack pnpm lint` catches them in an
 // implementer's own run instead of at the end of a 15-minute gate. The Sonar rule key is in the comment on each line.
 // Not turned on: S9382 (an `await` in a loop; ESLint's core `no-await-in-loop` is the same check but flags about 500 places, most of them
 // sequences that are meant) stays a same-line `// NOSONAR` with the reason, or the owner turns it off in the SonarQube quality profile.
@@ -31,7 +31,7 @@ const sonarRules = {
 
 // S2871: a `.sort()` / `.toSorted()` with no compare function sorts by UTF-16 code unit, not alphabetically. Sonar fires it in product code and scripts, so
 // that is where it is an error. sonarjs's rule reads types (the typed files); in the scripts, which have none, a syntax check stands in for it.
-// The test files (88 places at Sprint 17 Wave 4) sort lists to compare them, where any one order does.
+// The test files (88 places at 1.17) sort lists to compare them, where any one order does.
 const NO_COMPARE_SORT = "CallExpression[callee.property.name=/^(sort|toSorted)$/][arguments.length=0]";
 
 const testFiles = ['**/*.test.{ts,tsx,mjs}', '**/*.cy.{ts,tsx}', 'apps/worker/test/**', 'apps/desktop/test/**', 'apps/web/test/**', 'apps/web/cypress/**', 'test/**'];
@@ -87,7 +87,7 @@ export default tseslint.config(
       'require-await': 'error', // S7503
       // `ticker.every(ms, fn)` (apps/web/src/server/event-guard.ts) is a timer with an `every` method, not an array method; the rule cannot tell.
       'unicorn/no-array-callback-reference': ['error', { ignore: ['ticker'] }], // S7727
-      // Sprint 18 wave 1's gate (the test files are exempt: Sonar raised none in them, and the tests spell Windows paths with escaped backslashes).
+      // The 1.18 gate (the test files are exempt: Sonar raised none in them, and the tests spell Windows paths with escaped backslashes).
       'unicorn/prefer-string-raw': 'error', // S7780 (a Windows path, SID or SDDL written with `\`)
       'unicorn/prefer-set-has': 'error', // S7776 (a constant list used only with `.includes()`)
       'sonarjs/regex-complexity': 'error', // S5843 (complexity above 20: split the pattern)

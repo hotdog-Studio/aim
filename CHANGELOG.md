@@ -3,11 +3,11 @@
 All notable changes to AIM are in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow AIM's own scheme, `1.<sprint>.<patch>` ([docs/versioning.md](docs/versioning.md)): the minor number is the sprint, and each
 green release build is a patch release. There is one section per minor version, with its patch releases summarised. The releases are the git tags
-`v1.0.0` onward; sprints 19 and later are released from `main`.
+`v1.0.0` onward; 1.19 and later are released from `main`.
 
-## [1.19.x] - Sprint 19, released up to `v1.19.28`
+## [1.19.x] - released up to `v1.19.28`
 
-Sprint 19, AIM as a Windows desktop app. The 1.19 releases are tagged from `v1.19.0`; the GitHub releases with the Windows installer, the zip and `SHA256SUMS` start at `v1.19.27`; the full per-release history of this sprint is kept outside the repository. What a user meets, in short:
+AIM as a Windows desktop app. The 1.19 releases are tagged from `v1.19.0`; the GitHub releases with the Windows installer, the zip and `SHA256SUMS` start at `v1.19.27`; the full per-release history of this sprint is kept outside the repository. What a user meets, in short:
 
 ### Added
 
@@ -52,7 +52,7 @@ Sprint 19, AIM as a Windows desktop app. The 1.19 releases are tagged from `v1.1
 
 ## [1.18.x] - 2026-11-13
 
-Sprint 18, AIM runs natively on Windows 10 and 11 (x64) with Node 24: starting, importing and stopping (`v1.18.0`), card readers (`v1.18.1`), the real tools through one fetch command with the Immich CLI and a HEIC decoder inside AIM (`v1.18.2`), cameras (`v1.18.3`: a USB camera or phone on Windows and a network camera on any system, built and tested against stand-ins), and a final wave of fixes and checks (`v1.18.4`). There was no Windows service or installer in this sprint, no macOS or Windows on Arm, and video transforms encode in software on Windows.
+In 1.18, AIM runs natively on Windows 10 and 11 (x64) with Node 24: starting, importing and stopping (`v1.18.0`), card readers (`v1.18.1`), the real tools through one fetch command with the Immich CLI and a HEIC decoder inside AIM (`v1.18.2`), cameras (`v1.18.3`: a USB camera or phone on Windows and a network camera on any system, built and tested against stand-ins), and a final wave of fixes and checks (`v1.18.4`). There was no Windows service or installer in this sprint, no macOS or Windows on Arm, and video transforms encode in software on Windows.
 
 ### Added
 
@@ -182,7 +182,7 @@ These are the changes to how a Linux install (the image) behaves. Of the Added i
 
 ## [1.17.4] - 2026-11-12
 
-The final wave of Sprint 17, tag `v1.17.4`; the rest of Sprint 17 is under [1.17.x].
+The final wave of 1.17, tag `v1.17.4`; the rest of 1.17 is under [1.17.x].
 
 ### Changed
 
@@ -208,7 +208,7 @@ The final wave of Sprint 17, tag `v1.17.4`; the rest of Sprint 17 is under [1.17
 
 ## [1.17.x] - 2026-11-11
 
-Sprint 17, hardening from a full review of the project. The tags are `v1.17.0`, `v1.17.1`, `v1.17.2` and `v1.17.3`; the final wave is `v1.17.4`, above.
+1.17, hardening across the whole project. The tags are `v1.17.0`, `v1.17.1`, `v1.17.2` and `v1.17.3`; the final wave is `v1.17.4`, above.
 
 ### Security
 
@@ -295,7 +295,7 @@ Sprint 17, hardening from a full review of the project. The tags are `v1.17.0`, 
 
 ## [1.16.x] - 2026-11-10
 
-Sprint 16 (`v1.16.0` to `v1.16.3`), clean-up and quality.
+1.16 (`v1.16.0` to `v1.16.3`), clean-up and quality.
 
 ### Added
 
@@ -315,7 +315,7 @@ Sprint 16 (`v1.16.0` to `v1.16.3`), clean-up and quality.
 
 ## [1.15.x] - 2026-11-09
 
-Sprint 15 (`v1.15.0` to `v1.15.4`), built-in exporters.
+1.15 (`v1.15.0` to `v1.15.4`), built-in exporters.
 
 ### Added
 
@@ -330,7 +330,7 @@ Sprint 15 (`v1.15.0` to `v1.15.4`), built-in exporters.
 
 ## [1.14.x] - 2026-11-08
 
-Sprint 14 (`v1.14.0` to `v1.14.9`), built-in transforms.
+1.14 (`v1.14.0` to `v1.14.9`), built-in transforms.
 
 ### Added
 
@@ -342,7 +342,7 @@ Sprint 14 (`v1.14.0` to `v1.14.9`), built-in transforms.
 
 ## [1.13.x] - 2026-11-07
 
-Sprint 13 (`v1.13.0` to `v1.13.2`), sources as plugins and pro devices.
+1.13 (`v1.13.0` to `v1.13.2`), sources as plugins and pro devices.
 
 ### Added
 
@@ -355,7 +355,7 @@ Sprint 13 (`v1.13.0` to `v1.13.2`), sources as plugins and pro devices.
 
 ## [1.12.x] - 2026-11-07
 
-Sprint 12 (`v1.12.0`), notifications in the web app.
+1.12 (`v1.12.0`), notifications in the web app.
 
 ### Added
 
@@ -364,7 +364,7 @@ Sprint 12 (`v1.12.0`), notifications in the web app.
 
 ## [1.11.x] - 2026-11-06
 
-Sprint 11 (`v1.11.0`), the drop folder.
+1.11 (`v1.11.0`), the drop folder.
 
 ### Added
 
@@ -373,7 +373,7 @@ Sprint 11 (`v1.11.0`), the drop folder.
 
 ## [1.10.x] - 2026-11-05
 
-Sprint 10 (`v1.10.0` and `v1.10.1`), browser upload.
+1.10 (`v1.10.0` and `v1.10.1`), browser upload.
 
 ### Added
 
@@ -382,7 +382,7 @@ Sprint 10 (`v1.10.0` and `v1.10.1`), browser upload.
 
 ## [1.9.x] - 2026-11-04
 
-Sprint 9 (`v1.9.0` and `v1.9.1`), hardening from an audit of every ruling made so far.
+1.9 (`v1.9.0` and `v1.9.1`), hardening from an audit of the design decisions made so far.
 
 ### Added
 
@@ -400,7 +400,7 @@ Sprint 9 (`v1.9.0` and `v1.9.1`), hardening from an audit of every ruling made s
 
 ## [1.8.x] - 2026-11-04
 
-Sprint 8 (`v1.8.0`), end-to-end tests, nightly lanes and hardening.
+1.8 (`v1.8.0`), end-to-end tests, nightly lanes and hardening.
 
 ### Added
 
@@ -410,7 +410,7 @@ Sprint 8 (`v1.8.0`), end-to-end tests, nightly lanes and hardening.
 
 ## [1.7.x] - 2026-10-30
 
-Sprint 7 (`v1.7.0`), PTP cameras and the container.
+1.7 (`v1.7.0`), PTP cameras and the container.
 
 ### Added
 
@@ -419,7 +419,7 @@ Sprint 7 (`v1.7.0`), PTP cameras and the container.
 
 ## [1.6.x] - 2026-10-29
 
-Sprint 6 (`v1.6.0`), thumbnails, per-card rules and transforms.
+1.6 (`v1.6.0`), thumbnails, per-card rules and transforms.
 
 ### Added
 
@@ -429,7 +429,7 @@ Sprint 6 (`v1.6.0`), thumbnails, per-card rules and transforms.
 
 ## [1.5.x] - 2026-10-29
 
-Sprint 5 (`v1.5.0`), Immich, rclone and notifications.
+1.5 (`v1.5.0`), Immich, rclone and notifications.
 
 ### Added
 
@@ -439,7 +439,7 @@ Sprint 5 (`v1.5.0`), Immich, rclone and notifications.
 
 ## [1.4.x] - 2026-10-29
 
-Sprint 4 (`v1.4.0`), the four screens.
+1.4 (`v1.4.0`), the four screens.
 
 ### Added
 
@@ -447,7 +447,7 @@ Sprint 4 (`v1.4.0`), the four screens.
 
 ## [1.3.x] - 2026-10-28
 
-Sprint 3 (`v1.3.0`), the secured API over the shared database.
+1.3 (`v1.3.0`), the secured API over the shared database.
 
 ### Added
 
@@ -456,7 +456,7 @@ Sprint 3 (`v1.3.0`), the secured API over the shared database.
 
 ## [1.2.x] - 2026-10-28
 
-Sprint 2 (`v1.2.0`), Folder import end to end.
+1.2 (`v1.2.0`), Folder import end to end.
 
 ### Added
 
@@ -466,7 +466,7 @@ Sprint 2 (`v1.2.0`), Folder import end to end.
 
 ## [1.1.x] - 2026-10-26
 
-Sprint 1 (`v1.1.0`), detect, mount and scan.
+1.1 (`v1.1.0`), detect, mount and scan.
 
 ### Added
 
@@ -475,7 +475,7 @@ Sprint 1 (`v1.1.0`), detect, mount and scan.
 
 ## [1.0.x] - 2026-10-25
 
-Sprint 0 (`v1.0.0`), the core that compiles and tests.
+1.0 (`v1.0.0`), the core that compiles and tests.
 
 ### Added
 

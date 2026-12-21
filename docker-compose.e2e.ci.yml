@@ -4,7 +4,7 @@
 #   SMOKE_URL="http://$AIM_E2E_ALIAS:8000" node scripts/smoke.mjs
 #
 # The agent is itself a container on the CI host (Jenkins with the host's Docker socket), so a port
-# published on the host's loopback is out of its reach: build #14 saw ECONNREFUSED on 127.0.0.1:8000
+# published on the host's loopback is out of its reach: a build saw ECONNREFUSED on 127.0.0.1:8000
 # while the stack was healthy. Instead the stack joins the host's shared `nginx_net` bridge (the
 # usual pattern for such test stacks), where the Jenkins container already sits, and the smoke and
 # Cypress dial the service by AIM_E2E_ALIAS. That name is this executor's alias (the Jenkinsfile sets it):
