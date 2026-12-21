@@ -11,7 +11,7 @@ export function countUnread(db: Db): number {
   return db.select({ n: count() }).from(notifications).where(isNull(notifications.read_at)).get()?.n ?? 0;
 }
 
-/** Keeps `ev` as a new unread entry (R316) and returns its id. */
+/** Keeps `ev` as a new unread entry and returns its id. */
 export function insertNotification(db: Db, ev: NotifyEvent): number {
   const { title, body } = inAppText(ev);
   return db
@@ -40,7 +40,7 @@ export interface DeliveryKey {
   ts: string;
 }
 
-/** The row of a delivery just queued: `ok` is null until it has an outcome (R329). */
+/** The row of a delivery just queued: `ok` is null until it has an outcome. */
 export function insertPendingDelivery(db: Db, d: DeliveryKey & { notificationId: number }): void {
   db.insert(notificationLog)
     .values({ ts: d.ts, notifier_id: d.notifierId, event: d.event, job_id: d.jobId, ok: null, error: null, notification_id: d.notificationId })
@@ -59,7 +59,7 @@ export type DeliveryOutcome = Omit<DeliveryKey, 'notificationId'> &
  * The outcome of a delivery: it ends the pending row when there is one, else (an instance that
  * could not be built, a pending row that could not be written, or an event the inbox did not keep)
  * it is a row of its own. The id is stored only while its entry (the same id and `ts`) still
- * exists, so a delivery that outlives the prune leaves no orphan (R330: there is no foreign key
+ * exists, so a delivery that outlives the prune leaves no orphan (there is no foreign key
  * to refuse one) and never lands on a later entry that took the id (rowids are reused).
  */
 export function recordDelivery(db: Db, d: DeliveryOutcome, error: string | undefined): void {
@@ -127,8 +127,8 @@ export function notificationView(db: Db, id: number, notifiers: readonly Notifie
 }
 
 /**
- * Marks unread entries read: the listed `ids`, or everything up to `up_to` (R319), of one event only
- * when `event` is given (C5-04, D11). An entry read already keeps its time. The ids go in as one JSON parameter, so a long list meets no SQLite
+ * Marks unread entries read: the listed `ids`, or everything up to `up_to`, of one event only
+ * when `event` is given. An entry read already keeps its time. The ids go in as one JSON parameter, so a long list meets no SQLite
  * variable limit. Answers how many are unread now.
  */
 export function markRead(db: Db, body: MarkReadBody, now: Date): { unread: number } {

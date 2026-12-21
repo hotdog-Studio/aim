@@ -5,8 +5,8 @@ import { NOTIFICATION_KEEP_DAYS, NOTIFICATION_KEEP_MAX } from '@aim/core/notific
 import { DAY_MS } from '../timing.ts';
 
 /**
- * Keeps the notifications page to `days` days and the newest `max` entries (R321): removes the
- * rest, read or not, oldest first, with their `notification_log` rows (R330: no foreign key, so
+ * Keeps the notifications page to `days` days and the newest `max` entries: removes the
+ * rest, read or not, oldest first, with their `notification_log` rows (no foreign key, so
  * both are deleted here, in one transaction). The log rows no entry holds (an event the inbox did
  * not keep, an outcome that finished after its entry was pruned, a row from before migration
  * 0005) go once `days` days old by their own time. Returns how many entries went.

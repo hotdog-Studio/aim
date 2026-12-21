@@ -129,7 +129,7 @@ describe('built-in notifiers', () => {
     expect(WebhookConfigSchema.safeParse({ url: 'http://ha.lan/hook' }).success).toBe(true);
   });
 
-  it('refuse a user name or password in the address, which fetch would echo into the log and the stored error (C3-05)', () => {
+  it('refuse a user name or password in the address, which fetch would echo into the log and the stored error', () => {
     const userinfo = 'https://user:s3cret@ntfy.test/';
     const failure = (r: { error?: { issues: Array<{ message: string }> } }) => r.error?.issues.map((i) => i.message);
     const expected = ['Leave the user name and password out of the address'];
@@ -195,7 +195,7 @@ describe('built-in notifiers', () => {
     ['ntfy', () => ntfy({ server: NTFY, topic: 'aim' })],
     ['gotify', () => gotify()],
     ['webhook', () => webhook()],
-  ])('%s: a redirect is a failure that names the final address, and is never followed (C3-02)', async (_name, make) => {
+  ])('%s: a redirect is a failure that names the final address, and is never followed', async (_name, make) => {
     // Followed, a 301 would turn the POST into a body-less GET that counts as delivered, and a custom header would go to the other origin.
     mock.server.use(
       http.all('https://elsewhere.test/*', async ({ request }) => {
@@ -292,7 +292,7 @@ describe('ntfy', () => {
 });
 
 describe('gotify', () => {
-  it('posts JSON to /message with the app token in X-Gotify-Key, never in the query (R113); a problem gets priority_problem', async () => {
+  it('posts JSON to /message with the app token in X-Gotify-Key, never in the query; a problem gets priority_problem', async () => {
     await gotify({ server: `${GOTIFY}/`, app_token: 'A/b&c' }).send(PROBLEM);
     const req = only();
     expect(req).toMatchObject({ method: 'POST', url: `${GOTIFY}/message` });
@@ -320,7 +320,7 @@ describe('gotify', () => {
     expect(mock.requests).toEqual([]);
   });
 
-  it('gives an event its own priority from priority_by_event, over both levels; an event not named keeps its level (G-006)', async () => {
+  it('gives an event its own priority from priority_by_event, over both levels; an event not named keeps its level', async () => {
     const notifier = gotify({ priority_by_event: { 'job.problem': 10, 'card.detected': 1 } });
     await notifier.send(PROBLEM);
     await notifier.send(DETECTED);

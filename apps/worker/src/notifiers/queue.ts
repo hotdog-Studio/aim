@@ -120,7 +120,7 @@ export class NotifyQueue {
    * Keeps `ev` on the notifications page when `inbox_events` holds it, then queues it for every
    * enabled instance that picked it; returns at once and never throws. The entry and the
    * deliveries' pending rows are written here, not behind the queue, and the page hears of them
-   * once they all exist (R329). A failed write only costs the entry its id.
+   * once they all exist. A failed write only costs the entry its id.
    */
   dispatch(ev: NotifyEvent): void {
     const seq = ++this.dispatched;
@@ -162,7 +162,7 @@ export class NotifyQueue {
   }
 
   /**
-   * The worker is stopping (R116): from now on a failed attempt is final, with no backoff and no
+   * The worker is stopping: from now on a failed attempt is final, with no backoff and no
    * retry, and a retry wait in progress ends at once with its last failure; so every message
    * left gets at most one attempt (one timeout) and the shutdown's drain bound holds.
    */
@@ -187,7 +187,7 @@ export class NotifyQueue {
 
   /**
    * Writes `ev`'s entry and applies the limits; its id, or undefined when the entry could not be written or the prune removed it at
-   * once (its `ts` is the event's `at`, which the prune judges against the queue's clock: R419).
+   * once (its `ts` is the event's `at`, which the prune judges against the queue's clock).
    */
   private keep(ev: NotifyEvent): number | undefined {
     let id: number;

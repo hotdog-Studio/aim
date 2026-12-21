@@ -37,7 +37,7 @@ export const AppriseConfigSchema = z
 export type AppriseConfig = z.infer<typeof AppriseConfigSchema>;
 
 /**
- * Posts one message to an Apprise API server (G-010): `<url>/notify/<key>` for a configuration the server holds, else the stateless
+ * Posts one message to an Apprise API server: `<url>/notify/<key>` for a configuration the server holds, else the stateless
  * `<url>/notify` with the Apprise URLs in the body. A message with problems is a `failure`, any other `info`; Apprise has no
  * click action, so the job link goes under the text. Redirects are not followed and a failure names only the status
  * (`sendRequest`): the URLs hold the credentials of the services behind them.

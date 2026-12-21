@@ -11,7 +11,7 @@ function memoryDb(): Db {
   return db;
 }
 
-describe('pruneNotifications (R321)', () => {
+describe('pruneNotifications', () => {
   const entry = (ts: string) => ({
     ts,
     event: 'job.finished',

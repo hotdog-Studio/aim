@@ -228,7 +228,7 @@ describe('markRead', () => {
     expect(readAt().map((r) => r.read_at)).toEqual([LATER, LATER, LATER, null]);
   });
 
-  it('with an event marks only that event up to the id and leaves the other events unread (C5-04, D11)', () => {
+  it('with an event marks only that event up to the id and leaves the other events unread', () => {
     db.insert(notifications)
       .values([
         { ...entry, event: 'job.problem' },

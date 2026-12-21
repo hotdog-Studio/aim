@@ -148,7 +148,7 @@ describe('NotifyQueue', () => {
     expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(0) } });
   });
 
-  // R792: an AIM_PUBLIC_URL without a scheme is treated as unset, so no scheme-less link goes out.
+  // An AIM_PUBLIC_URL without a scheme is treated as unset, so no scheme-less link goes out.
   it.each(['aim.lan:8090', 'ftp://x', 'user:pw@aim.lan:8090', 'https://u:p@aim.lan'])('sends no job link for AIM_PUBLIC_URL %s', async (bad) => {
     const q = queueWith([phone({ events: ['job.finished'], title: '{card}', body: 'Link [{job_url}]' })], { publicUrl: bad });
     const ev = jobEvent('job.finished', 'success');
@@ -252,7 +252,7 @@ describe('NotifyQueue', () => {
     expect(busEvents).toContainEqual(expect.objectContaining({ type: 'log', job_id: ev.job?.id, level: 'warn', line }));
   });
 
-  it('once shutting down, a failed attempt is final: an ok 0 row after one attempt, no backoff (R116)', async () => {
+  it('once shutting down, a failed attempt is final: an ok 0 row after one attempt, no backoff', async () => {
     sendImpl = async () => {
       throw new Error('ntfy answered 500');
     };
@@ -268,7 +268,7 @@ describe('NotifyQueue', () => {
     ]);
   });
 
-  it('shuttingDown() ends a retry wait at once with the last attempt failed (R116)', async () => {
+  it('shuttingDown() ends a retry wait at once with the last attempt failed', async () => {
     sendImpl = async () => {
       throw new Error('offline');
     };
@@ -752,7 +752,7 @@ describe('NotifyQueue and the notifications page (Sprint 12)', () => {
     expect(lines).toEqual(['notifications: could not keep job.finished on the notifications page: disk full']);
   });
 
-  it('answers no entry id for an event stamped over 90 days old: the prune removed it at once (R419)', async () => {
+  it('answers no entry id for an event stamped over 90 days old: the prune removed it at once', async () => {
     const q = queueWith([phone()]);
     const old = { ...jobEvent('job.finished', 'success'), at: iso(-91 * 86_400_000) };
     q.dispatch(old);

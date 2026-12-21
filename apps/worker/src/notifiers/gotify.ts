@@ -30,9 +30,9 @@ export const GotifyConfigSchema = z.object({
 export type GotifyConfig = z.infer<typeof GotifyConfigSchema>;
 
 /**
- * Pushes through one Gotify application. The priority is the event's own when `priority_by_event` names it (G-006), else the
+ * Pushes through one Gotify application. The priority is the event's own when `priority_by_event` names it, else the
  * problem level for a message with problems and the default level for any other. The app token goes in
- * the `X-Gotify-Key` header, so no proxy's access log records it with the URL (R113).
+ * the `X-Gotify-Key` header, so no proxy's access log records it with the URL.
  */
 async function push(cfg: GotifyConfig, msg: NotifyMessage): Promise<void> {
   const level = msg.priority === 'high' ? cfg.priority_problem : cfg.priority_default;

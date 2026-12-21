@@ -58,7 +58,7 @@ export interface HttpRequest {
 }
 
 /**
- * Sends one request; a non-2xx answer throws `<status> <statusText>`. A redirect is not followed (C3-02, as for the exporters, R590):
+ * Sends one request; a non-2xx answer throws `<status> <statusText>`. A redirect is not followed (as for the exporters):
  * fetch would re-send a 301/302/303 answer to a POST as a body-less GET that passes `res.ok`, recorded as delivered, and would carry
  * a custom header (`X-Gotify-Key`, a webhook's own) to another origin. A 3xx fails and tells the user to set the final address.
  * The answer's body is read to the end so the connection is released, and not used: once a 2xx came, the message was
