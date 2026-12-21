@@ -338,7 +338,7 @@ describe('the allow-list', () => {
   });
 });
 
-describe('the deny-list and a maker’s extra operations (Task 203’s door, shaped here)', () => {
+describe('the deny-list and a maker’s extra operations', () => {
   const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i);
   const DENIED = [...range(0x100a, 0x101f), ...range(0x9804, 0x9806), 0x9808, 0x9811, ...range(0x95c2, 0x95c5)];
 

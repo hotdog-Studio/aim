@@ -26,17 +26,17 @@ const UNREADABLE_NAMED = 5;
 const WALK_LANES = 16;
 /**
  * The drop folder's listing may fail this many ticks in a row (a share's transient EIO) before
- * its cards go; until then they stay as their last walks left them (R349).
+ * its cards go; until then they stay as their last walks left them.
  */
 const FAILED_LISTINGS_KEPT = 3;
 /**
  * The marker file: a card folder holding it at its top level is complete, said by whatever put the
  * files there (a sync script, a tool), and is settled on the tick that sees it. Hidden, so it is
  * never a card and never a file of a job; AIM never removes it by itself: it goes only with a card
- * folder the after-import step emptied (R700).
+ * folder the after-import step emptied.
  */
 export const DROP_READY_MARKER = '.aim-ready';
-/** How long `stop()` waits for a walk in flight (a hung network share) before it resolves anyway (R353). */
+/** How long `stop()` waits for a walk in flight (a hung network share) before it resolves anyway. */
 const WALK_STOP_CAP_MS = 10_000;
 
 /**
@@ -58,7 +58,7 @@ export interface DropSourceDeps {
   tickMs?(): number;
   /**
    * The settle clock; default `performance.now`, monotonic, so a wall-clock jump never settles a
-   * folder early or late. Only the time between two of its readings counts (R348).
+   * folder early or late. Only the time between two of its readings counts.
    */
   now?(): number;
   /** The stat-walk; default `fingerprintDir`. Rejecting with ENOENT means the card folder is gone. */
@@ -77,7 +77,7 @@ export interface DropSourceDeps {
   afterImport?: AfterImport;
   /** The instance's done folder name under `dir`; default `.aim-done`. */
   doneDir?: string;
-  /** Whether `dir` can be written to; default `canWrite` (a file made and removed, D116). */
+  /** Whether `dir` can be written to; default `canWrite` (a file made and removed). */
   canWrite?(dir: string): Promise<WriteCheck>;
   log(line: string): void;
 }
@@ -87,7 +87,7 @@ interface Card { id: string; label: string; folder: string; maxDepth?: number }
 
 /**
  * What listing the drop folder came to: its `cards`; `keep`, it could not be listed and the cards
- * stay as their last walks left them (R349); or `none`, it could not be listed and every card goes.
+ * stay as their last walks left them; or `none`, it could not be listed and every card goes.
  */
 type Listing = { kind: 'cards'; cards: Card[] } | { kind: 'keep' } | { kind: 'none' };
 
@@ -98,11 +98,11 @@ type Listing = { kind: 'cards'; cards: Card[] } | { kind: 'keep' } | { kind: 'no
 interface Walked { card: Card; fp: DropFingerprint; heldSince: number; walkedAt: number; unreadable: readonly string[]; receiving?: Receiving; marked?: boolean }
 
 /**
- * Whether `fp` is the folder as the job opened it (`jobRevision`) minus `taken`: the same count and bytes (R703), and a
- * newest mtime no newer than the job's (R721). A file that arrived raises the count, one that left without the step taking it lowers it, and
+ * Whether `fp` is the folder as the job opened it (`jobRevision`) minus `taken`: the same count and bytes, and a
+ * newest mtime no newer than the job's. A file that arrived raises the count, one that left without the step taking it lowers it, and
  * one rewritten in place at the same size keeps both but raises the newest mtime, so each is caught. The step does not raise the
  * newest mtime (it removes entries; the link fast path writes back the source's own mtime), so it can only fall, or at worst
- * rise by a sub-millisecond rounding: one extra job, which R721 accepts.
+ * rise by a sub-millisecond rounding: one extra job, which is accepted.
  */
 function isOpenedMinus(fp: DropFingerprint, jobRevision: string | undefined, taken: { count: number; bytes: number }): boolean {
   const opened = jobRevision === undefined ? undefined : parseRevision(jobRevision);
@@ -152,7 +152,7 @@ async function listInto(folder: Entry, found: Entry[], opts: FingerprintOptions)
   try {
     names = await readdir(folder.abs);
   } catch (e) {
-    // The root gone: the card vanished since the drop folder was listed, and is no card to measure (R351).
+    // The root gone: the card vanished since the drop folder was listed, and is no card to measure.
     if (isMissing(e) && folder.depth === 0) throw e;
     // A folder below it deleted mid-walk is a change the next walk sees, not an error.
     if (!isMissing(e)) opts.onUnreadable?.(folder.rel === '' ? '.' : folder.rel, errorText(e));
@@ -175,13 +175,13 @@ async function addEntry(entry: Entry, fp: DropFingerprint, opts: FingerprintOpti
     opts.onUnreadable?.(entry.rel, errorText(e));
     return;
   }
-  // The file the write test makes is nobody's data: the fingerprint never counts it (D116).
+  // The file the write test makes is nobody's data: the fingerprint never counts it.
   if (isWriteTestFile(path.basename(entry.abs), st)) return;
   const enter = st.isDirectory();
   if (enter && opts.maxDepth !== undefined && entry.depth >= opts.maxDepth) return;
   fp.count += 1;
   if (st.isFile()) fp.bytes += st.size;
-  // A folder's mtime moves when an entry in it is renamed: left out, a rename changes nothing (R345).
+  // A folder's mtime moves when an entry in it is renamed: left out, a rename changes nothing.
   if (enter) folders.push(entry);
   else fp.newest = Math.max(fp.newest, Math.round(st.mtimeMs));
 }
@@ -203,10 +203,10 @@ async function walkLevel(folders: readonly Entry[], fp: DropFingerprint, opts: F
  * A folder's fingerprint by lstat alone (spec: Drop source, Settling): every entry under it at any
  * depth, files and folders, hidden ones included (an in-flight `.syncthing.*.tmp` holds it back);
  * the bytes of its files; the newest mtime of any entry that is not a folder, so a pure rename
- * anywhere under it, which moves only a folder's mtime, changes nothing (R345). A symlink is an
+ * anywhere under it, which moves only a folder's mtime, changes nothing. A symlink is an
  * empty entry, never followed. An entry that cannot be read counts as empty and is reported to
  * `onUnreadable`; an entry gone since its folder was listed is not counted; the folder itself gone
- * rejects with ENOENT (R351). With `maxDepth` 1 only the folder's own entries count, its folders
+ * rejects with ENOENT. With `maxDepth` 1 only the folder's own entries count, its folders
  * left out (the drop folder's root card). At most `WALK_LANES` lstat (or readdir) calls are in
  * flight at once, however large the folder.
  */
@@ -238,7 +238,7 @@ const stampOf = (f: SourceFile): string => `${f.size}:${f.mtime}`;
 /** A file as the batch it was offered in knows it. */
 const offeredKey = (f: SourceFile): string => `${f.relpath}\0${stampOf(f)}`;
 
-/** The unreadable entries a listing holds; one of the card's folder itself gone rejects with ENOENT, as a fingerprint walk does (R351). */
+/** The unreadable entries a listing holds; one of the card's folder itself gone rejects with ENOENT, as a fingerprint walk does. */
 function unreadableIn(files: readonly SourceFile[]): Unreadable[] {
   const found = files.filter((f) => f.readError !== undefined);
   if (found.some((f) => f.relpath === '.' && f.readError === 'ENOENT')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -283,10 +283,10 @@ export const DROP_CAPABILITIES: SourceCapabilities = { mounts: false, camera: fa
 /**
  * The drop folder (spec: Sources, Drop source): each non-hidden top-level folder is a card
  * `drop-<folder>`, and the files at the top are the card `drop-` while one of them is not hidden
- * (R287). A walker on its own timer stat-walks the cards, one after another: a settling one on
- * every tick, a settled one every `rescanMs` (R289); it lists the top level on every tick, so a
- * deleted folder is gone at the next one (R286), while a listing that fails keeps the cards for up
- * to `FAILED_LISTINGS_KEPT` ticks (R349). `poll()` answers from the last walk at once, never
+ *. A walker on its own timer stat-walks the cards, one after another: a settling one on
+ * every tick, a settled one every `rescanMs`; it lists the top level on every tick, so a
+ * deleted folder is gone at the next one, while a listing that fails keeps the cards for up
+ * to `FAILED_LISTINGS_KEPT` ticks. `poll()` answers from the last walk at once, never
  * waiting for a walk.
  */
 export class DropSource implements Source, ManagerHooks, AfterImportHook {
@@ -301,7 +301,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
   /** Volume id → the card's last walk, for the cards the last tick listed. */
   private readonly walked = new Map<string, Walked>();
   /**
-   * Card id → how often the after-import step has refreshed the card's record (R729). A tick's walk stores
+   * Card id → how often the after-import step has refreshed the card's record. A tick's walk stores
    * its result only when this still reads as it did when the walk began: a walk that began before the step
    * moved files would otherwise end after the step's record and replace it with a mid-move fingerprint.
    */
@@ -312,11 +312,11 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
   private failedListings = 0;
   /** Why the last write test of the drop folder failed; undefined while it passed (or was not made). */
   private unwritable: string | undefined;
-  /** When the scan-time write test last ran (the settle clock); the next waits for `rescanMs`, whatever the ticks do (R1251). */
+  /** When the scan-time write test last ran (the settle clock); the next waits for `rescanMs`, whatever the ticks do. */
   private testedAt: number | undefined;
   /** Continuous mode: card id → the files (`offeredKey`) a job opened the card with, so the poll counts only the others as ready for the next batch. */
   private readonly offered = new Map<string, ReadonlySet<string>>();
-  /** Continuous mode: the cards whose ready files changed without a file no job has had, so the poll kept their revision (R543); one line is logged per such change. */
+  /** Continuous mode: the cards whose ready files changed without a file no job has had, so the poll kept their revision; one line is logged per such change. */
   private readonly heldBack = new Set<string>();
 
   constructor(deps: DropSourceDeps) {
@@ -352,7 +352,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
 
   /**
    * A card's job ended (the manager tells every source). One that did not succeed leaves the files it
-   * was opened with as ready for the next batch, as they are still to import (376); the note then
+   * was opened with as ready for the next batch, as they are still to import; the note then
    * counts them again.
    */
   jobEnded(info: DeviceInfo, status: JobStatus): void {
@@ -361,7 +361,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
 
   /**
    * The policy for a card: its rule's `after_import` over this instance's setting (`keep` when neither
-   * says). The device manager asks it at a job's end, and the link fast path reads it too (Task 138).
+   * says). The device manager asks it at a job's end, and the link fast path reads it too.
    */
   afterImportFor(rules: { after_import?: AfterImport } | null | undefined): AfterImport {
     return effectiveAfterImport(this.deps.afterImport, rules?.after_import);
@@ -394,14 +394,14 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
   }
 
   /**
-   * The files in the card's folder that pair with `clips` as sidecars (`AfterImportHook.groupSidecars`, R883). The root card is the files at the
+   * The files in the card's folder that pair with `clips` as sidecars (`AfterImportHook.groupSidecars`). The root card is the files at the
    * top of the drop folder only; a card is its folder, all the way down.
    */
   async groupSidecars(info: DeviceInfo, clips: readonly string[]): Promise<AfterImportEntry[]> {
     return await sidecarsOfClips(this.cardFolder(info), info.id !== DROP_ROOT_VOLUME_ID, clips);
   }
 
-  /** The path of the card's file `relpath` in the drop folder (`AfterImportHook.fileOf`, D52: the step copies an owed sidecar from it). */
+  /** The path of the card's file `relpath` in the drop folder (`AfterImportHook.fileOf`: the step copies an owed sidecar from it). */
   fileOf(info: DeviceInfo, relpath: string): string {
     return path.join(this.cardFolder(info), ...relpath.split('/'));
   }
@@ -411,13 +411,13 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
    * under the card's folder and the emptied folders with them, then walks what is left. The outcome's
    * `revision`, the fingerprint of what is left, is set only when nothing arrived meanwhile: the folder
    * now holds exactly what the job opened (`jobRevision`) minus what the step took, files already gone
-   * included (R703), and no file is newer than the job saw (R721). Otherwise the job's own revision stands, so the next walk sees the change and a new
-   * job imports the newcomer; with no `jobRevision` (R312) nothing may be stored. A card folder removed
+   * included, and no file is newer than the job saw. Otherwise the job's own revision stands, so the next walk sees the change and a new
+   * job imports the newcomer; with no `jobRevision` nothing may be stored. A card folder removed
    * leaves the dashboard at the next poll. Never rejects.
    */
   async afterImport(info: DeviceInfo, rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>, jobRevision?: string): Promise<AfterImportOutcome> {
     const root = info.id === DROP_ROOT_VOLUME_ID;
-    // A folder that cannot be written to now takes nothing: the files stay where they are and the job says why (D116).
+    // A folder that cannot be written to now takes nothing: the files stay where they are and the job says why.
     const check = await this.testWrite();
     if (!check.ok) return this.refusedStep(rows, policy, check.reason);
     // A walk that began before the step must not store its result either way; `walkedAfter` bumps again when it refreshes the record, but a card
@@ -506,7 +506,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
 
   /**
    * Walks at once, then every `tickMs`, read before each tick so a new interval applies from the
-   * next one (R354); called again, starts over. The timer never keeps the process alive.
+   * next one; called again, starts over. The timer never keeps the process alive.
    */
   start(): void {
     clearTimeout(this.timer);
@@ -526,7 +526,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
   /**
    * Stops the timer; resolves once a walk in flight has ended, so the shutdown closes the database
    * only after the walk's last read of the stored fingerprints, or after `WALK_STOP_CAP_MS` when it
-   * has not (a hung share), logged (R353). Never rejects.
+   * has not (a hung share), logged. Never rejects.
    */
   async stop(): Promise<void> {
     clearTimeout(this.timer);
@@ -546,7 +546,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
 
   private async tick(): Promise<void> {
     const listing = await this.listCards();
-    // The drop folder could not be listed: its cards stay as their last walks left them (R349).
+    // The drop folder could not be listed: its cards stay as their last walks left them.
     if (listing.kind === 'keep') return;
     const cards = listing.kind === 'cards' ? listing.cards : [];
     const listed = new Set(cards.map((c) => c.id));
@@ -554,7 +554,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
       if (!listed.has(id)) this.forget(id);
     }
     // Before a scan of a source that moves or deletes: its folder is proven writable first, and when it is not the scan still runs (the import
-    // happens) and only the step that would take files is held back (D116).
+    // happens) and only the step that would take files is held back.
     if (this.takesFiles() && cards.some((card) => this.isDue(card)) && this.testDue()) {
       this.testedAt = this.now();
       await this.testWrite();
@@ -565,7 +565,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
 
   /**
    * Whether the scan-time write test is due: at most one per rescan interval, so a synced drop folder (Syncthing, a cloud client) does not see a hidden
-   * file made and removed every few seconds. The save-time test and the step's own test are not limited (R1251).
+   * file made and removed every few seconds. The save-time test and the step's own test are not limited.
    */
   private testDue(): boolean {
     return this.testedAt === undefined || this.now() - this.testedAt >= this.deps.rescanMs();
@@ -604,7 +604,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
   /**
    * After a failed listing of the drop folder: `keep` its cards for up to `FAILED_LISTINGS_KEPT`
    * ticks in a row, then `none`; `none` at once when the drop folder is missing, as a deleted card
-   * folder goes at once (R286). The first failure of a streak is logged, and so are cards dropped
+   * folder goes at once. The first failure of a streak is logged, and so are cards dropped
    * after being kept.
    */
   private unlisted(e: unknown): Listing {
@@ -623,7 +623,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
 
   /**
    * Walks a card when it is due and records its fingerprint; a failed walk keeps the last one, and
-   * a card folder gone since the listing is skipped until the next listing drops it (R351). Never
+   * a card folder gone since the listing is skipped until the next listing drops it. Never
    * rejects.
    */
   private async visit(card: Card): Promise<void> {
@@ -632,7 +632,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
       if (last !== undefined && !this.due(last)) return;
       const began = this.generation.get(card.id);
       const next = this.deps.continuousMs === undefined ? await this.walkFolder(card, last) : await this.pollFiles(card, last);
-      // The after-import step refreshed the card while this walk ran: its record is the newer, and this walk may have seen the folder mid-move (R729).
+      // The after-import step refreshed the card while this walk ran: its record is the newer, and this walk may have seen the folder mid-move.
       if (this.generation.get(card.id) === began) this.walked.set(card.id, next);
     } catch (e) {
       if (!isMissing(e)) this.deps.log(`drop: cannot walk ${card.folder}: ${messageOf(e)}`);
@@ -663,7 +663,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
   /**
    * The fingerprint of the ready files, except when they changed without a file that no job has had:
    * the card is then not offered again, because a job would only find every file already imported
-   * (R543, 376). Its last fingerprint stands and one line is logged until the files change in a way
+   *. Its last fingerprint stands and one line is logged until the files change in a way
    * that matters.
    */
   private readyFingerprint(card: Card, receiving: Receiving, last: Walked | undefined): DropFingerprint {
@@ -710,7 +710,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
 
   /**
    * Walked at this tick: a continuous card every `continuousMs`; a settling card always, a settled
-   * one once `rescanMs` has passed since its last walk (R289).
+   * one once `rescanMs` has passed since its last walk.
    */
   private due(w: Walked): boolean {
     const every = this.deps.continuousMs;
@@ -720,7 +720,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
 
   /**
    * Settled: the folder holds the marker file (`.aim-ready`), whatever its fingerprint and however
-   * long it has been held; its fingerprint is the one its last job imported (R279); or a walk found
+   * long it has been held; its fingerprint is the one its last job imported; or a walk found
    * it unchanged `settleMs` after it was first seen so. A continuous card is settled once it has been polled
    * twice: what is not ready is settled file by file.
    */

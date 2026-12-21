@@ -17,7 +17,7 @@ import type { GuidStore, LocalCopy, LocalStore } from './transport.ts';
 /**
  * The PTP/IP transport against the test responder over real loopback sockets: a listing, a batch copied to real files, a cancel in the middle
  * of an object, a busy camera, one that is not there, a camera that lies, and (through the real session and transport, with a store that
- * counts instead of writing) an object of 4 GiB and more. Every timeout is driven by the injected clock (R501).
+ * counts instead of writing) an object of 4 GiB and more. Every timeout is driven by the injected clock.
  */
 
 const STORE = 0x10001;
@@ -242,7 +242,7 @@ describe('list', () => {
   });
 });
 
-describe('dates (design 8.4): a card’s history must match across transports and machines', () => {
+describe('dates: a card’s history must match across transports and machines', () => {
   const expected = Date.UTC(2026, 0, 2, 3, 4, 5);
 
   it.each(['UTC', 'America/New_York', 'Asia/Tokyo'])('reads a camera’s wall-clock date as if UTC, the same under TZ=%s, whatever the suffix', async (tz) => {
@@ -317,7 +317,7 @@ describe('fetch: files into the work folder', () => {
     expect(responder.seen.at(-1)?.op).toBe(OP.CloseSession);
   });
 
-  it('I1: a copy shows the camera’s wall clock in the worker’s zone, not that wall clock shifted by the zone’s offset', async () => {
+  it('a copy shows the camera’s wall clock in the worker’s zone, not that wall clock shifted by the zone’s offset', async () => {
     await start({ objects: [folder(1, 'DCIM'), jpg(2, 'A.JPG', content(1), 1, { modificationDate: '20260315T050000' })] });
     const transport = transportOf({ tz: 'America/Los_Angeles' });
     const { files, results } = await copied(transport);
@@ -545,7 +545,7 @@ describe('the initiator GUID', () => {
     expect(new Set(saves).size).toBe(1);
   });
 
-  it('M1: a card that is deleted after its GUID was saved makes the camera a stranger again, and the new row of the same camera gets the new GUID', async () => {
+  it('a card that is deleted after its GUID was saved makes the camera a stranger again, and the new row of the same camera gets the new GUID', async () => {
     await start({ serial: 'SN9' });
     let row = true;
     const stored = new Map<string, string>();
@@ -633,7 +633,7 @@ describe('the initiator GUID', () => {
     expect(used.size).toBe(1);
   });
 
-  it('M2: a store that throws while saving does not leave the camera held by an open session', async () => {
+  it('a store that throws while saving does not leave the camera held by an open session', async () => {
     await start({ serial: 'SN9' });
     const transport = transportOf({
       guids: {
@@ -664,7 +664,7 @@ describe('what the transport says and asks while it lists', () => {
     expect(lines[0]).not.toContain('SN-SECRET-9');
   });
 
-  it('M7: asks for the 64-bit size only of a file whose ObjectInfo size is all ones', async () => {
+  it('asks for the 64-bit size only of a file whose ObjectInfo size is all ones', async () => {
     await start({ objects: [jpg(1, 'SMALL.JPG', 'abc'), { handle: 2, storage: STORE, parent: 0, name: 'BIG.MP4', size: 2n ** 32n + 7n }] });
     const { files } = await listOf(transportOf());
     expect(files.map((f) => f.size).toSorted((a, b) => a - b)).toEqual([3, 2 ** 32 + 7]);
@@ -672,7 +672,7 @@ describe('what the transport says and asks while it lists', () => {
   });
 });
 
-describe('an object of 4 GiB and more arrives whole, over the real session and transport (review focus 5)', () => {
+describe('an object of 4 GiB and more arrives whole, over the real session and transport', () => {
   /**
    * A store that counts and checks instead of writing: nothing of this size is ever put on a disk. `crc` hashes every byte; `wrong` counts the
    * chunks that differ from the pattern the responder generates at that offset (a byte-exact check of the whole object, cheaper than a hash).

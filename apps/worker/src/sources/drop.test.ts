@@ -147,7 +147,7 @@ async function peakLstats(walk: () => Promise<unknown>): Promise<number> {
 describe('fingerprintDir', () => {
   afterEach(restoreAllDenies);
 
-  it('counts every entry under the folder, hidden ones and folders included, sums the file bytes and takes the newest mtime of any entry but a folder (R345)', async () => {
+  it('counts every entry under the folder, hidden ones and folders included, sums the file bytes and takes the newest mtime of any entry but a folder', async () => {
     await put({ 'phone/DCIM/A.JPG': 'abc' }, 30_000);
     await put({ 'phone/.syncthing.B.JPG.tmp': 'xy' }, 20_000);
     const newer = new Date(T0 - 5_000);
@@ -155,7 +155,7 @@ describe('fingerprintDir', () => {
     expect(await fingerprintDir(path.join(dir, 'phone'), {})).toEqual({ count: 3, bytes: 5, newest: T0 - 20_000 });
   });
 
-  it('keeps the same fingerprint through a rename at the top of the folder and inside a subfolder, which move only folder mtimes (R345)', async () => {
+  it('keeps the same fingerprint through a rename at the top of the folder and inside a subfolder, which move only folder mtimes', async () => {
     await put({ 'phone/A.JPG': 'abc', 'phone/DCIM/B.JPG': 'de' });
     // Dated before the files, so the rename's move of the subfolder's mtime would show.
     const older = new Date(T0 - 60_000);
@@ -186,7 +186,7 @@ describe('fingerprintDir', () => {
     expect(await fingerprintDir(dir, { maxDepth: 1 })).toEqual({ count: 2, bytes: 4, newest: T0 - 20_000 });
   });
 
-  it('rejects with ENOENT for a folder deleted before its walk, never fingerprinting it as empty, and reports nothing (R351)', async () => {
+  it('rejects with ENOENT for a folder deleted before its walk, never fingerprinting it as empty, and reports nothing', async () => {
     const reported: string[] = [];
     const walk = fingerprintDir(path.join(dir, 'gone'), { onUnreadable: (relpath, error) => reported.push(`${relpath} ${error}`) });
     await expect(walk).rejects.toMatchObject({ code: 'ENOENT' });
@@ -302,7 +302,7 @@ describe('DropSource poll', () => {
     });
   });
 
-  it('keeps a folder with a growing .syncthing tmp file settling (review focus 1)', async () => {
+  it('keeps a folder with a growing .syncthing tmp file settling', async () => {
     await put({ 'phone/IMG_1.JPG': 'abc', 'phone/.syncthing.IMG_2.JPG.tmp': 'x' });
     const src = make();
     await src.walkNow();
@@ -329,7 +329,7 @@ describe('DropSource poll', () => {
     expect([before, (await only(src)).settling]).toEqual([true, undefined]);
   });
 
-  it('polls a folder whose stored fingerprint matches settled at once (R279)', async () => {
+  it('polls a folder whose stored fingerprint matches settled at once', async () => {
     await put({ 'phone/A.JPG': 'abc' });
     await storeFingerprintOf('drop-phone', path.join(dir, 'phone'));
     const src = make();
@@ -337,7 +337,7 @@ describe('DropSource poll', () => {
     expect('settling' in (await only(src))).toBe(false);
   });
 
-  it('times settling by a monotonic clock unless given one: a jump of the wall clock settles nothing (R348)', async () => {
+  it('times settling by a monotonic clock unless given one: a jump of the wall clock settles nothing', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     await put({ 'phone/A.JPG': 'abc' });
     const src = make({ now: undefined });
@@ -365,7 +365,7 @@ describe('DropSource poll', () => {
     ]);
   });
 
-  it('never makes a hidden folder a card, nor a root card from hidden files alone (R287)', async () => {
+  it('never makes a hidden folder a card, nor a root card from hidden files alone', async () => {
     await mkdir(path.join(dir, '.stfolder'));
     await put({ '.stignore': 'x', '.stversions/old.jpg': 'abc' });
     const src = make();
@@ -386,7 +386,7 @@ describe('DropSource poll', () => {
     expect((await src.poll()).map((d) => [d.id, d.settling])).toEqual([['drop-pixel', true]]);
   });
 
-  it('drops a deleted folder at the next tick, though it is not due for a walk (R286)', async () => {
+  it('drops a deleted folder at the next tick, though it is not due for a walk', async () => {
     await put({ 'phone/A.JPG': 'abc' });
     await storeFingerprintOf('drop-phone', path.join(dir, 'phone'));
     const src = make();
@@ -397,7 +397,7 @@ describe('DropSource poll', () => {
     expect({ before, after: await ids(src) }).toEqual({ before: ['drop-phone'], after: [] });
   });
 
-  it('polls no card for a folder deleted between the listing and its first walk, with no "Settling…" at 0 B and no log (R351)', async () => {
+  it('polls no card for a folder deleted between the listing and its first walk, with no "Settling…" at 0 B and no log', async () => {
     await put({ 'phone/A.JPG': 'abc', 'pixel/B.JPG': 'abc' });
     failReaddir(path.join(dir, 'phone'), 'ENOENT');
     const src = make();
@@ -405,7 +405,7 @@ describe('DropSource poll', () => {
     expect({ ids: await ids(src), logs }).toEqual({ ids: ['drop-pixel'], logs: [] });
   });
 
-  it('polls a walked card as its last walk left it when its folder is deleted between the listing and the walk (R351)', async () => {
+  it('polls a walked card as its last walk left it when its folder is deleted between the listing and the walk', async () => {
     await put({ 'phone/A.JPG': 'abc' });
     const src = make();
     await src.walkNow();
@@ -415,7 +415,7 @@ describe('DropSource poll', () => {
     expect({ after: await src.poll(), logs }).toEqual({ after: before, logs: [] });
   });
 
-  it('keeps its cards, unwalked, through up to three failed listings of the drop folder in a row, logging each streak once (R349)', async () => {
+  it('keeps its cards, unwalked, through up to three failed listings of the drop folder in a row, logging each streak once', async () => {
     await put({ 'phone/A.JPG': 'abc', 'pixel/B.JPG': 'abc' });
     const walks: number[] = [];
     const src = make({
@@ -449,7 +449,7 @@ describe('DropSource poll', () => {
     });
   });
 
-  it('drops its cards at the fourth failed listing of the drop folder in a row, and says so once (R349)', async () => {
+  it('drops its cards at the fourth failed listing of the drop folder in a row, and says so once', async () => {
     await put({ 'phone/A.JPG': 'abc' });
     const src = make();
     await src.walkNow();
@@ -545,7 +545,7 @@ describe('DropSource walker', () => {
     return { src, walks };
   }
 
-  it('walks a settling folder on every tick, then a settled one only once rescanMs has passed (R289)', async () => {
+  it('walks a settling folder on every tick, then a settled one only once rescanMs has passed', async () => {
     await put({ 'phone/A.JPG': 'abc' });
     const { src, walks } = counted();
     await src.walkNow();
@@ -557,7 +557,7 @@ describe('DropSource walker', () => {
     expect(walks).toEqual([0, 2_000, SETTLE_MS, SETTLE_MS + RESCAN_MS]);
   });
 
-  it('puts a folder changed at a rescan back to settling, walked on every tick again (R289)', async () => {
+  it('puts a folder changed at a rescan back to settling, walked on every tick again', async () => {
     await put({ 'phone/A.JPG': 'abc' });
     await storeFingerprintOf('drop-phone', path.join(dir, 'phone'));
     const { src, walks } = counted();
@@ -667,7 +667,7 @@ describe('DropSource walker', () => {
     expect({ timers, walks: walks.length, after: vi.getTimerCount() }).toEqual({ timers: 1, walks: 2, after: 0 });
   });
 
-  it('reads tickMs before each tick, so a new interval applies from the next tick on, without a restart (R354)', async () => {
+  it('reads tickMs before each tick, so a new interval applies from the next tick on, without a restart', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let tickMs = 1_000;
     const src = make({ tickMs: () => tickMs });
@@ -699,7 +699,7 @@ describe('DropSource walker', () => {
     expect(refs).toEqual([false, false, false]);
   });
 
-  it('stop() waits at most 10 s for a walk that never ends, then resolves and logs it (R353)', async () => {
+  it('stop() waits at most 10 s for a walk that never ends, then resolves and logs it', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await put({ 'phone/A.JPG': 'abc' });
     let started = (): void => {};
@@ -1061,7 +1061,7 @@ describe('DropSource in continuous mode (a folder that keeps receiving files)', 
     expect(await noteOf(src)).toBeUndefined();
   });
 
-  describe('a job that ended (376)', () => {
+  describe('a job that ended', () => {
     /** A card with A and B ready, a job opened on it. */
     async function opened(): Promise<DropSource> {
       await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'def' });
@@ -1094,7 +1094,7 @@ describe('DropSource in continuous mode (a folder that keeps receiving files)', 
     });
   });
 
-  describe('a card whose files changed but every one is already imported (R543)', () => {
+  describe('a card whose files changed but every one is already imported', () => {
     /** A and B ready, a job opened on both and succeeded: they are imported. */
     async function imported(): Promise<DropSource> {
       await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'def' });
@@ -1161,7 +1161,7 @@ describe('DropSource in continuous mode (a folder that keeps receiving files)', 
   });
 });
 
-describe('DropSource after import (Task 137)', () => {
+describe('DropSource after import', () => {
   const INTERVAL_MS = 60_000;
   const row = (relpath: string, size: number, status = 'imported'): AfterImportRow => ({ relpath, size, mtime: T0 - WRITTEN_AGO, status, reason: null, landed: true });
   const treeOf = async (root = dir): Promise<string[]> =>
@@ -1240,7 +1240,7 @@ describe('DropSource after import (Task 137)', () => {
     expect(await treeOf()).toEqual(['cam1/A.JPG']);
   });
 
-  describe.each(['move', 'delete'] as const)('a file that arrives (%s, R703)', (policy) => {
+  describe.each(['move', 'delete'] as const)('a file that arrives (%s)', (policy) => {
     it('while the job runs is not stored as seen: no revision is vouched for, and the walker reports the folder as changed', async () => {
       await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'x' });
       const src = await settledSource();
@@ -1272,7 +1272,7 @@ describe('DropSource after import (Task 137)', () => {
     });
   });
 
-  describe.each(['move', 'delete'] as const)('a file already gone at the step, renamed into the export by the exporter (%s, R703)', (policy) => {
+  describe.each(['move', 'delete'] as const)('a file already gone at the step, renamed into the export by the exporter (%s)', (policy) => {
     it('is counted as taken at the size the job read, so the revision is still vouched for: no second job', async () => {
       await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'defg', 'cam1/notes.txt': 'n' });
       const src = await settledSource();
@@ -1297,7 +1297,7 @@ describe('DropSource after import (Task 137)', () => {
     });
   });
 
-  describe.each(['move', 'delete'] as const)('a file rewritten in place during the job (%s, R721)', (policy) => {
+  describe.each(['move', 'delete'] as const)('a file rewritten in place during the job (%s)', (policy) => {
     it('at the same size with a newer mtime, and left by the step, is not vouched for: the next walk sees it', async () => {
       await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'defg' });
       const src = await settledSource();
@@ -1322,7 +1322,7 @@ describe('DropSource after import (Task 137)', () => {
     });
   });
 
-  it('is not vouched for when the job had no revision to store (R312): the outcome carries none', async () => {
+  it('is not vouched for when the job had no revision to store: the outcome carries none', async () => {
     await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'x' });
     const src = await settledSource();
     const out = await src.afterImport(await only(src), [row('A.JPG', 3)], 'move', undefined);
@@ -1364,7 +1364,7 @@ describe('DropSource after import (Task 137)', () => {
     return { src, parkNextTick, release };
   }
 
-  it("keeps the step's record of the card when a tick's walk began before the step and ended after it (deferred 215, R729)", async () => {
+  it("keeps the step's record of the card when a tick's walk began before the step and ended after it", async () => {
     await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'x' });
     const { src, parkNextTick, release } = await settledWithParkedWalk();
     const info = await only(src);
@@ -1376,7 +1376,7 @@ describe('DropSource after import (Task 137)', () => {
     expect((await only(src)).revision).toBe(out.revision);
   });
 
-  it("does not bring back a card the step removed when a walk that began before the step ends after it: the step's own bump covers the path with no record to refresh (R729)", async () => {
+  it("does not bring back a card the step removed when a walk that began before the step ends after it: the step's own bump covers the path with no record to refresh", async () => {
     await put({ 'cam1/DCIM/A.JPG': 'abc', 'cam1/.aim-ready': '' });
     const { src, parkNextTick, release } = await settledWithParkedWalk();
     const info = await only(src);
@@ -1484,7 +1484,7 @@ describe('DropSource after import (Task 137)', () => {
   });
 });
 
-describe('DropSource proves the folder writable before it takes files (D116)', () => {
+describe('DropSource proves the folder writable before it takes files', () => {
   const EXACT = '.aim-write-test-0123456789abcdef';
   const row = (relpath: string, size: number): AfterImportRow => ({ relpath, size, mtime: T0 - WRITTEN_AGO, status: 'imported', reason: null, landed: true });
   const treeOf = async (): Promise<string[]> =>
@@ -1566,7 +1566,7 @@ describe('DropSource proves the folder writable before it takes files (D116)', (
       expect(write.asked).toHaveLength(before + 1);
     });
 
-    it('makes one scan-time test per rescan interval however many ticks an unsettled card takes, and the next interval one more (R1251)', async () => {
+    it('makes one scan-time test per rescan interval however many ticks an unsettled card takes, and the next interval one more', async () => {
       await put({ 'cam1/A.JPG': 'abc' });
       const write = scripted();
       const src = make({ afterImport: policy, canWrite: (folder) => write.canWrite(folder) });
@@ -1577,7 +1577,7 @@ describe('DropSource proves the folder writable before it takes files (D116)', (
       expect(write.asked).toEqual([dir, dir]);
     });
 
-    it('remembers a failed answer for the interval: one log line, not one per tick, and "again" once when it clears (R1251)', async () => {
+    it('remembers a failed answer for the interval: one log line, not one per tick, and "again" once when it clears', async () => {
       await put({ 'cam1/A.JPG': 'abc' });
       const write = scripted();
       write.answer = { ok: false, reason: 'EACCES' };
@@ -1593,7 +1593,7 @@ describe('DropSource proves the folder writable before it takes files (D116)', (
       expect(logs).toEqual([expect.stringContaining('AIM cannot write to'), `drop: ${dir} can be written to again`]);
     });
 
-    it('makes one scan-time test per interval for a card whose walk keeps throwing (R1251)', async () => {
+    it('makes one scan-time test per interval for a card whose walk keeps throwing', async () => {
       await put({ 'cam1/A.JPG': 'abc' });
       const write = scripted();
       const src = make({ afterImport: policy, canWrite: (folder) => write.canWrite(folder), fingerprint: () => Promise.reject(new Error('EIO')) });
@@ -1603,7 +1603,7 @@ describe('DropSource proves the folder writable before it takes files (D116)', (
       expect(write.asked).toHaveLength(2);
     });
 
-    it('tests again at every run of the step, whatever the scan-time test did a moment ago (R1251)', async () => {
+    it('tests again at every run of the step, whatever the scan-time test did a moment ago', async () => {
       await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'defg' });
       const write = scripted();
       const src = make({ afterImport: policy, canWrite: (folder) => write.canWrite(folder) });

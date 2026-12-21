@@ -25,8 +25,8 @@ import type { Runner } from '../sys.ts';
 import { BlockSource, mountFsType, mountReadOnly } from './block.ts';
 
 // The worker's real block path, lsblk → blkid → blockdev --setro → mount -o ro → import, on exFAT, FAT32, NTFS and HFS+ loop
-// images (the spec's Linux-only suite), and the refusal of an ext4 one with a journal to replay (Task 153). Only inside `corepack pnpm preflight:loop`'s privileged
-// throwaway container (R191), which sets AIM_LOOP_CONTAINER, and there as root on Linux with
+// images (the spec's Linux-only suite), and the refusal of an ext4 one with a journal to replay. Only inside `corepack pnpm preflight:loop`'s privileged
+// throwaway container, which sets AIM_LOOP_CONTAINER, and there as root on Linux with
 // AIM_ALLOW_LOOP=1 (loopSuiteEnabled). Never on a real host: the worker mounts under its own
 // /media/aim and empties that at every start.
 
@@ -53,7 +53,7 @@ interface LsblkNode {
 /**
  * The commands the test worker's block source runs: the real ones, with lsblk's output cut down to
  * the plugged loop devices. So the host's own (snap loops, Docker Desktop's ISOs) never reach the
- * worker, and an image stays out of sight until it is built and filled (R190). `hold()` makes every
+ * worker, and an image stays out of sight until it is built and filled. `hold()` makes every
  * lsblk and blkid wait until `resume()`, so no poll can look at a card between its pull and the
  * moment the test lets the worker see it go.
  */
@@ -150,8 +150,8 @@ function pullingFolder(root: string, pull: Pull): { exporter: ExporterType<typeo
 const enabled = loopSuiteEnabled();
 
 /**
- * Why a filesystem is left out of this run, or undefined: AIM_LOOP_SKIP names it (R191), or, for HFS+ alone, the image has no
- * mkfs.hfsplus or the kernel no hfsplus driver (SC-10). Always printed below, never silent.
+ * Why a filesystem is left out of this run, or undefined: AIM_LOOP_SKIP names it, or, for HFS+ alone, the image has no
+ * mkfs.hfsplus or the kernel no hfsplus driver. Always printed below, never silent.
  */
 const skipReasons = new Map<LoopFs, string>([...skippedFilesystems].map((name) => [name, 'AIM_LOOP_SKIP']));
 const hfsplusMissing = enabled && !skippedFilesystems.has('hfsplus') ? await hfsplusSkipReason() : undefined;
@@ -175,7 +175,7 @@ if (enabled && skippedFilesystems.size > 0) {
       '',
       '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!',
       `!!! AIM_LOOP_SKIP=${[...skippedFilesystems].join(',')}: the loop suite does NOT cover ${[...skippedFilesystems].join(' or ')} on this run.`,
-      '!!! Only for a kernel without those drivers (R191); never on CI.',
+      '!!! Only for a kernel without those drivers; never on CI.',
       '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!',
       '',
     ].join('\n'),
@@ -241,7 +241,7 @@ describe.runIf(enabled)('the block source on loop images: lsblk → blkid → mo
         configure(root);
         const image = await cardImage('basic', 64);
 
-        // The card's bytes before AIM sees it: nothing AIM does may change them (GC2, D3).
+        // The card's bytes before AIM sees it: nothing AIM does may change them.
         const hashBefore = await sha256File(image.img);
 
         const uuid = await plug(image);
@@ -263,7 +263,7 @@ describe.runIf(enabled)('the block source on loop images: lsblk → blkid → mo
         expect(await mountAt(mountpoint)).toBeUndefined();
         expect(existsSync(mountpoint)).toBe(false);
         expect(await sha256File(image.img)).toBe(hashBefore);
-        // The partition was made read-only before the mount and stays so until it is plugged in again (R747).
+        // The partition was made read-only before the mount and stays so until it is plugged in again.
         expect((await run('blockdev', ['--getro', image.dev])).stdout.trim()).toBe('1');
       });
 
@@ -302,7 +302,7 @@ describe.runIf(enabled)('the block source on loop images: lsblk → blkid → mo
   }
 });
 
-describe.runIf(enabled)('an ext4 drive whose journal needs recovery (C2-02, D3)', { timeout: 60_000 }, () => {
+describe.runIf(enabled)('an ext4 drive whose journal needs recovery', { timeout: 60_000 }, () => {
   const devices = new LoopDevices();
   const images: LoopImage[] = [];
   let worker: TestWorker;
@@ -359,7 +359,7 @@ describe.runIf(enabled)('an ext4 drive whose journal needs recovery (C2-02, D3)'
     expect(await sha256File(image.img)).toBe(hashBefore);
   });
 
-  it('control: the same mount without setro replays the journal and changes the image (what C2-02 found)', async () => {
+  it('control: the same mount without setro replays the journal and changes the image', async () => {
     const image = await dirtyImage();
     const hashBefore = await sha256File(image.img);
     const mp = path.join(worker.configDir, 'ext4-control');
@@ -372,7 +372,7 @@ describe.runIf(enabled)('an ext4 drive whose journal needs recovery (C2-02, D3)'
   });
 });
 
-describe.runIf(enabled)('a drive the worker itself has bound outside its mount root, seen by real lsblk (C2-03, D4)', { timeout: 60_000 }, () => {
+describe.runIf(enabled)('a drive the worker itself has bound outside its mount root, seen by real lsblk', { timeout: 60_000 }, () => {
   const devices = new LoopDevices();
   const images: LoopImage[] = [];
   const lines: string[] = [];
@@ -495,7 +495,7 @@ async function waitUntilHeld(dev: string, holder: Holder): Promise<void> {
   }
 }
 
-describe.runIf(enabled)('a partition something else holds (R783)', { timeout: 60_000 }, () => {
+describe.runIf(enabled)('a partition something else holds', { timeout: 60_000 }, () => {
   const devices = new LoopDevices();
   const images: LoopImage[] = [];
   const lines: string[] = [];
@@ -542,7 +542,7 @@ describe.runIf(enabled)('a partition something else holds (R783)', { timeout: 60
     const image = await makeLoopImage('vfat', 64, (mnt) => copyCard(fixtureCard('basic'), mnt));
     images.push(image);
     // The holder is a mount outside AIM's mount namespace, as a desktop's auto-mount of a USB card is. The worker's own mounts do not
-    // list it (one it could see would make the disk the worker's own, C2-03), but the kernel's claim on the device is global.
+    // list it (one it could see would make the disk the worker's own), but the kernel's claim on the device is global.
     const holder = path.join(worker.configDir, 'holder');
     await mkdir(holder, { recursive: true });
     // The real exclusive open, on a real kernel: free before the holder, EBUSY (held) once it holds.

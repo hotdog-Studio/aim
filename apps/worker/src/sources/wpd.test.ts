@@ -80,7 +80,7 @@ describe('the type', () => {
   });
 });
 
-describe('registration (design 6.6, 8.3)', () => {
+describe('registration', () => {
   const wired = (platform: Platform, sink: string[] = []) => wpdTypeFor(platform, { helper: () => helper, log: (l) => sink.push(l) });
 
   it.each(['linux', 'darwin'] as const)('registers nothing on %s and never asks the helper', (platform) => {
@@ -189,7 +189,7 @@ describe('a camera through the source', () => {
     await session.close();
   });
 
-  it('I1: the worker’s zone given to the type reaches the copy’s time: 05:00 on the camera is 05:00 in that zone', async () => {
+  it('the worker’s zone given to the type reaches the copy’s time: 05:00 on the camera is 05:00 in that zone', async () => {
     listing([{ relpath: 'DCIM/A.JPG', modified: '2026-03-15T05:00:00' }]);
     const type = wpdType({ helper: () => helper, log: (l) => lines.push(l), tz: 'Europe/Berlin' });
     const source = type.create('usb', {}, { run: () => Promise.reject(new Error('no commands')), log: (l) => lines.push(l) }) as unknown as WpdSource;

@@ -77,7 +77,7 @@ const taken = (dest: string, cause: unknown): Error => new Error(`${path.basenam
  * What AIM made at `dest` and cannot vouch for (a failed or short copy, a size that cannot be read) is removed again, the
  * original left alone. A copy that is whole but whose times could not be set is in place: the answer says so.
  * Only a `dest` this call created is ever removed: a name that is there before the copy is refused as taken, and one whose
- * state cannot be read is not removed after a failed copy either (`created`, Task 165's re-review).
+ * state cannot be read is not removed after a failed copy either (`created`).
  */
 async function copyBeside(fs: PlaceFs, from: string, dest: string): Promise<string | undefined> {
   const undo = (): Promise<void> => fs.rm(dest).catch(() => undefined);
@@ -114,11 +114,11 @@ async function copyBeside(fs: PlaceFs, from: string, dest: string): Promise<stri
 }
 
 /**
- * An upload lands each file under its own number (`<work>/<n>/<relpath>`, R255), so a sidecar that arrived is moved beside the
- * clip it travels with (D15): where the exporters look for it, the clip's folder plus the sidecar's path relative to the
+ * An upload lands each file under its own number (`<work>/<n>/<relpath>`), so a sidecar that arrived is moved beside the
+ * clip it travels with: where the exporters look for it, the clip's folder plus the sidecar's path relative to the
  * clip's, as a camera download keeps the card's folders. `clip.path` is the clip's received copy. It never leaves the clip's
  * `<work>/<n>` folder (both paths are root-relative and validated) and never replaces a file: a name that is taken is
- * refused, the sidecar stays where it arrived, and it throws (R876). It throws too when the sidecar is not there.
+ * refused, the sidecar stays where it arrived, and it throws. It throws too when the sidecar is not there.
  * The move is a hard link and the removal of the arrived name; on a file system without hard links (EPERM, ENOTSUP, EXDEV,
  * ENOSYS) it is an exclusive copy, checked for its size, and then the removal. The arrived file is removed only after the
  * sidecar is in place; when that removal fails, or the copy's times could not be set, the sidecar still is, and the answer

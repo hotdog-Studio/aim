@@ -142,7 +142,7 @@ function ptpFile(folder: string, index: number, file: { name: string; kb?: numbe
 
 /**
  * Files from `gphoto2 --list-files`. The printed `#N` runs on across folders, but
- * `--folder F --get-file N` counts within F, so `index` restarts at 1 in every folder (R148).
+ * `--folder F --get-file N` counts within F, so `index` restarts at 1 in every folder.
  */
 export function parseListFiles(out: string): PtpFile[] {
   const files: PtpFile[] = [];
@@ -203,7 +203,7 @@ export const FORBIDDEN_GPHOTO2_ARGS = [
   '--trigger-capture',
   '--reset',
   '--storage-info' /* harmless but unused */,
-  // R157: writing to the card and the remaining capture actions.
+  // Writing to the card and the remaining capture actions.
   '--upload-file',
   '-u',
   '--upload-metadata',

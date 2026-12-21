@@ -10,7 +10,7 @@ export interface ManagerHooks {
   /**
    * Called before each poll for every card of the source that is connected: `idle` is true when the
    * card holds a session only because it is waiting for the user (no job, not in its gate), false
-   * otherwise. A network camera in that state can be asked again (R528).
+   * otherwise. A network camera in that state can be asked again.
    */
   sessionIdle?(info: DeviceInfo, idle: boolean): void;
   /** Called when a card's job ended with `status`, after the manager has updated the card. */

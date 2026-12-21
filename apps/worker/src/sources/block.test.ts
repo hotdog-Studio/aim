@@ -219,7 +219,7 @@ describe('BlockSource.poll', () => {
       ],
     });
 
-  it('skips the disk behind one of the worker mounts and logs one line per device for the whole run (D4)', async () => {
+  it('skips the disk behind one of the worker mounts and logs one line per device for the whole run', async () => {
     const { runner } = recorder(mountedDisk(['/import']));
     const lines: string[] = [];
     const src = new BlockSource({ run: runner, mountRoot, log: (l) => lines.push(l) });
@@ -332,7 +332,7 @@ describe('BlockSource.open', () => {
     const src = new BlockSource({ run: runner, mountRoot, deviceHeld: free });
     const mp = path.join(mountRoot, 'ABCD-1234');
     const s = await src.open(dev());
-    // The partition goes read-only first (D3): `mount -o ro` alone still replays a dirty journal.
+    // The partition goes read-only first: `mount -o ro` alone still replays a dirty journal.
     expect(calls).toEqual([
       { cmd: 'blockdev', args: ['--setro', '/dev/sdb1'], allowNonZero: undefined },
       { cmd: 'mount', args: ['-o', 'ro', '-t', 'exfat', '/dev/sdb1', mp], allowNonZero: undefined },
@@ -380,7 +380,7 @@ describe('BlockSource.open', () => {
   });
 
   it.each(['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'f2fs', 'LVM2_member', 'crypto_LUKS', 'zfs_member', 'minix'])(
-    'refuses a %s card as "Unsupported filesystem", with no setro, no mount and no mount directory (C2-02)',
+    'refuses a %s card as "Unsupported filesystem", with no setro, no mount and no mount directory',
     async (fstype) => {
       const { calls, runner } = recorder('{}');
       const src = new BlockSource({ run: runner, mountRoot, deviceHeld: free });
@@ -390,7 +390,7 @@ describe('BlockSource.open', () => {
     },
   );
 
-  it('asks whether something holds the partition before it makes it read-only (R783)', async () => {
+  it('asks whether something holds the partition before it makes it read-only', async () => {
     const order: string[] = [];
     const runner: Runner = async (cmd) => {
       order.push(cmd);
@@ -612,7 +612,7 @@ describe('BlockSource.forceUnmount', () => {
 });
 
 describe('an ext4 drive in the device manager', () => {
-  it('reads "Unsupported filesystem ext4" as the card row, with nothing mounted and nothing made read-only (C2-02)', async () => {
+  it('reads "Unsupported filesystem ext4" as the card row, with nothing mounted and nothing made read-only', async () => {
     const db = openDb(':memory:');
     migrateDb(db);
     try {
@@ -645,7 +645,7 @@ describe('an ext4 drive in the device manager', () => {
 });
 
 describe('a card whose blockdev --setro fails, in the device manager', () => {
-  it('reads "Cannot make <dev> read-only, so it is not mounted: …" as the card row, with nothing mounted (D3)', async () => {
+  it('reads "Cannot make <dev> read-only, so it is not mounted: …" as the card row, with nothing mounted', async () => {
     const db = openDb(':memory:');
     migrateDb(db);
     try {

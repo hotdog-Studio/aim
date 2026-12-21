@@ -1,6 +1,6 @@
-// A drop folder's `delete` step under a skipped transform phase (D5, C4-04): the transforms' outputs do not fit in the work dir, so the job
+// A drop folder's `delete` step under a skipped transform phase: the transforms' outputs do not fit in the work dir, so the job
 // exports the originals; a keep_original-off transform that was skipped leaves the ORIGINAL as the file's own result, and the step takes it
-// on its own `done` rows (D1, R744), never because "a transform replaced it".
+// on its own `done` rows, never because "a transform replaced it".
 import { copyFile, mkdir, readdir, stat, utimes, appendFile } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
@@ -49,7 +49,7 @@ const replacer: TransformerType = {
   }),
 };
 
-describe('after_import delete under a skipped transform phase (D5, D1)', () => {
+describe('after_import delete under a skipped transform phase', () => {
   let worker: TestWorker;
   let dropDir: string;
   let nas: string;

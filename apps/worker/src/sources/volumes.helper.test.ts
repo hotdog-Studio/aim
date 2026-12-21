@@ -12,7 +12,7 @@ import { EJECT_ACCESS_DENIED_MESSAGE, EJECT_FAILED_MESSAGE, EJECT_REFUSED_MESSAG
 import { VolumesSource } from './volumes.ts';
 
 /**
- * The Windows lister over the real client and the fake helper's wire protocol (Task 194's `--volumes=<file>`), on every platform: the helper's
+ * The Windows lister over the real client and the fake helper's wire protocol (`--volumes=<file>`), on every platform: the helper's
  * reply shapes and error codes as they arrive through `WinHelper`, not as the in-process stand-in builds them. The stat is a stand-in that
  * reads the same script file (a letter present with media answers with the `dev` its serial implies).
  */
@@ -115,7 +115,7 @@ describe('the volumes source over the helper protocol', { timeout: 20_000 }, () 
     expect(await requests()).toContain('volume.eject');
   });
 
-  it('review focus 2: rewriting the script with another serial under the same letter is one poll: the old id gone, the new one listed', async () => {
+  it('rewriting the script with another serial under the same letter is one poll: the old id gone, the new one listed', async () => {
     const source = await start({ E: { info: CARD } });
     const [before] = await source.poll();
     await write({ E: { info: SECOND } });
@@ -132,7 +132,7 @@ describe('the volumes source over the helper protocol', { timeout: 20_000 }, () 
     expect(await requests()).not.toContain('volume.eject');
   });
 
-  it('a helper without volume commands (the job helper, a fake started without --volumes) lists nothing and its eject is a refusal (R1119)', async () => {
+  it('a helper without volume commands (the job helper, a fake started without --volumes) lists nothing and its eject is a refusal', async () => {
     helper = await WinHelper.start({
       path: FAKE,
       spawn: () => spawn(process.execPath, [FAKE], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }) as HelperChild,

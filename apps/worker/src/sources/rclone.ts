@@ -21,7 +21,7 @@ const RELIST_MS = 10_000;
 /** After a failed listing the same error answers every poll for this long, so a remote that hangs costs one wait, not one per poll. */
 const RETRY_MS = 30_000;
 /**
- * R494: the device manager awaits each source's `poll()` in turn, so every rc call the source makes
+ * The device manager awaits each source's `poll()` in turn, so every rc call the source makes
  * is bounded here and a call that outlives its bound is an error, not a stall. A listing walks a
  * whole tree and gets longer.
  */
@@ -122,7 +122,7 @@ const cleaned = (name: string): string => name.replaceAll(/\p{Cc}/gu, '_');
 /**
  * The remote as it goes into a volume id. A `-` in a remote's name is written `~`, which no remote name
  * holds, so remote `a-b` with folder `c` and remote `a` with folder `b-c` are two ids and not one
- * (R528). A name without a `-` is as it was, so its cards keep their history.
+ *. A name without a `-` is as it was, so its cards keep their history.
  */
 const remoteInId = (remote: string): string => remote.replaceAll('-', '~');
 
@@ -273,7 +273,7 @@ export class RcloneSource implements Source {
 
   private async relist(): Promise<void> {
     try {
-      // One deadline over the whole fetch (R494): the per-call bounds add up, one hang must not cost them all, every poll.
+      // One deadline over the whole fetch: the per-call bounds add up, one hang must not cost them all, every poll.
       const items = await bounded(this.fetch(), this.deps.timeouts?.total ?? FETCH_TIMEOUT_MS, 'the remote', this.timer);
       const at = this.now();
       this.failure = undefined;
@@ -293,7 +293,7 @@ export class RcloneSource implements Source {
     const rcd = (this.deps.rcd ?? installedRcd)();
     if (rcd === undefined) throw new Error(NO_RCD);
     await bounded(rcd.ensure(), call, 'rcd start', this.timer);
-    // A name rclone.conf lacks never reaches a listing, which would build a backend from it (R105).
+    // A name rclone.conf lacks never reaches a listing, which would build a backend from it.
     const remotes = await bounded(rcd.listRemotes(), call, 'the remote list', this.timer);
     if (!remotes.includes(this.deps.config.remote)) throw new Error(`Unknown rclone remote "${this.deps.config.remote}"`);
     try {
@@ -475,7 +475,7 @@ class RcloneSession implements SourceSession {
     if (this.closed) throw new Error(`Card ${this.volumeId} is closed`);
   }
 
-  /** Where `file` comes from and goes to, or why it is not downloaded: whatever the remote's names, a target outside the work dir is refused (R164). */
+  /** Where `file` comes from and goes to, or why it is not downloaded: whatever the remote's names, a target outside the work dir is refused. */
   private target(file: SourceFile, workDir: string): Wanted | string {
     if (file.readError !== undefined) return file.readError;
     const segments = file.relpath.split('/');
@@ -505,7 +505,7 @@ class RcloneSession implements SourceSession {
   private async start(rcd: RcClient, wanted: Wanted): Promise<Started> {
     try {
       await mkdir(wanted.dir, { recursive: true });
-      // IgnoreChecksum per copy, so an `--ignore-checksum` another instance gave rcd never turns the post-transfer check off (R104).
+      // IgnoreChecksum per copy, so an `--ignore-checksum` another instance gave rcd never turns the post-transfer check off.
       const copy = rcd.copyFile(this.deps.fs, wanted.src, wanted.dir, wanted.name, { IgnoreChecksum: false });
       try {
         return { wanted, id: await bounded(copy, this.deps.call, `the copy of ${wanted.file.relpath}`, this.deps.timer) };
@@ -571,11 +571,11 @@ class RcloneSession implements SourceSession {
   }
 }
 
-/** How long a save waits for rclone's answer about the remote before it lets the save through (R496). */
+/** How long a save waits for rclone's answer about the remote before it lets the save through. */
 const VALIDATE_TIMEOUT_MS = 10_000;
 
 /**
- * The save-time check of the remote (R496): a name `rclone.conf` lacks is a problem on the `remote` field, as the first poll would
+ * The save-time check of the remote: a name `rclone.conf` lacks is a problem on the `remote` field, as the first poll would
  * report it. Anything else (rclone not installed, rcd not started, no answer in time) is no problem here: a save never fails
  * because the tool is missing or slow, and the first poll says so as it does today.
  */

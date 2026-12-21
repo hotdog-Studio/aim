@@ -35,7 +35,7 @@ interface Built {
 }
 
 /**
- * The sources the device manager polls, as the settings and the environment say (R156):
+ * The sources the device manager polls, as the settings and the environment say:
  * `AIM_FAKE_DEVICES` replaces the stored instances with the fake cards (and the camera when
  * `AIM_PTP=1`); otherwise every enabled stored instance is built from its type. An instance whose
  * type is unknown, whose settings fail its type's schema or whose `create()` throws is reported once

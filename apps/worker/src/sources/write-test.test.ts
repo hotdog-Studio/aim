@@ -143,7 +143,7 @@ describe('canWrite', () => {
   );
 });
 
-describe('canWrite, tests of one folder at once and a folder that cannot be cleaned (Task 214, review 1)', () => {
+describe('canWrite, tests of one folder at once and a folder that cannot be cleaned', () => {
   it('answers ok for every one of many tests of one folder started together, however many rounds', async () => {
     for (let round = 0; round < 10; round += 1) {
       const answers = await Promise.all(Array.from({ length: 12 }, () => canWrite(dir)));
@@ -200,7 +200,7 @@ describe('canWrite, tests of one folder at once and a folder that cannot be clea
     expect(await listing()).toEqual([]);
   });
 
-  describe('two names for one folder (Task 214, review 2)', () => {
+  describe('two names for one folder', () => {
     let alias: string;
 
     beforeEach(async () => {

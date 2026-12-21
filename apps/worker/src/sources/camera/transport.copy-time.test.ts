@@ -1,7 +1,7 @@
 import { wallClockFromEpoch } from '@aim/core/layout';
 import { copyTimeOf } from './transport.ts';
 
-// The time a copy is given (I1): the instant at which the worker's zone shows the camera's wall clock.
+// The time a copy is given: the instant at which the worker's zone shows the camera's wall clock.
 const asIfUtc = (y: number, mo: number, d: number, h = 0, mi = 0, s = 0): number => Date.UTC(y, mo - 1, d, h, mi, s);
 
 describe('copyTimeOf', () => {

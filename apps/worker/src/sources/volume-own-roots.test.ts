@@ -4,7 +4,7 @@ import type { VolumeInfo } from './volume-lister.ts';
 import { drivePathsIn, ownRootsOf } from './volume-own-roots.ts';
 import { VolumesSource } from './volumes.ts';
 
-/** The folders AIM keeps (Task 193): what the `volumes` source reads to keep their drives out of the card list. Pure string work, both machines. */
+/** The folders AIM keeps: what the `volumes` source reads to keep their drives out of the card list. Pure string work, both machines. */
 
 const paths = (settings: AppSettings, env: NodeJS.ProcessEnv = { AIM_ALLOWED_ROOTS: 'D:\\Import' }): string[] =>
   ownRootsOf({ configDir: 'C:\\ProgramData\\AIM', env, platform: 'win32', settings: () => settings }).map((r) => r.path);
@@ -70,7 +70,7 @@ describe('ownRootsOf', () => {
   });
 });
 
-describe('ownRootsOf with any folder allowed (D113, review focus 5)', () => {
+describe('ownRootsOf with any folder allowed', () => {
   const USER = { USERPROFILE: 'C:\\Users\\José Müller', LOCALAPPDATA: 'C:\\Users\\José Müller\\AppData\\Local' };
   const IMPORT = 'C:\\Users\\José Müller\\Pictures\\AIM';
   const CONFIG = 'C:\\Users\\José Müller\\AppData\\Local\\AIM\\config';

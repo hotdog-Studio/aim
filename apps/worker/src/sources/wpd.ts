@@ -6,7 +6,7 @@ import { STAGING_SUFFIX, WpdTransport } from './camera/wpd-transport.ts';
 import type { WpdClock, WpdHelper, WpdTransportDeps } from './camera/wpd-transport.ts';
 
 /*
- * The "Camera (USB)" source of Windows (design §8.3, Task 205): cameras and phones plugged in over USB in PTP or MTP mode, read through
+ * The "Camera (USB)" source of Windows: cameras and phones plugged in over USB in PTP or MTP mode, read through
  * Windows Portable Devices by the device helper (`aim-helper.exe`). The camera rules are the core's (`camera/core.ts`), so its cards, ids
  * (`ptp-<serial>`, the same as the gphoto2 and PTP/IP types': a card's nickname and rules carry across the three, and its history between this
  * type and PTP/IP, but a camera first imported through gphoto2 is read again once: its files are keyed by a rounded size and no time), back-offs and

@@ -21,12 +21,12 @@ async function filesByName(root: string): Promise<Map<string, string>> {
 }
 
 /**
- * M13: a worker started with an rclone source instance imports a card of the remote end to end: the
+ * A worker started with an rclone source instance imports a card of the remote end to end: the
  * source lists it through the worker's own rcd, offers it once it has settled, the job downloads its
  * files into the work dir and the folder exporter lands them. A real rclone (`serve sftp`, the rcd the
  * worker starts), so it runs only where rclone is on PATH: the Linux lane (`preflight:linux`).
  */
-describe.skipIf(!(await commandExists('rclone')))('the importer and an rclone card (M13)', () => {
+describe.skipIf(!(await commandExists('rclone')))('the importer and an rclone card', () => {
   let tmp: string;
   let sftp: Awaited<ReturnType<typeof serveSftp>>;
   let worker: TestWorker | undefined;

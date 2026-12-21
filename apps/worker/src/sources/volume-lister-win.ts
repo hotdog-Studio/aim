@@ -1,4 +1,4 @@
-// The Windows volume lister (Task 193, design 6.1, 6.2). CARD SAFETY: nothing here writes, renames, deletes or locks anything. Each poll
+// The Windows volume lister. CARD SAFETY: nothing here writes, renames, deletes or locks anything. Each poll
 // `stat`s the root of every drive letter (bounded, never twice at once for one letter); only when a letter's answer changes does it ask the
 // device helper, whose `volume.info` uses queries only. The one request that touches a volume is `volume.eject`, sent by `eject` alone.
 import fs from 'node:fs';
@@ -36,7 +36,7 @@ export const EJECT_FAILED_MESSAGE = 'Windows could not eject this card. Eject it
 export const EJECT_NO_ANSWER_MESSAGE = 'Windows did not answer the eject. Eject it in Windows before removing it.';
 export const EJECT_STILL_THERE_MESSAGE = 'Windows still shows this drive. Eject it in Windows before removing it.';
 export const EJECT_CHANGED_MESSAGE = 'The card in this slot has changed. Check it, then press Unmount again.';
-/** R1119: this source never answers `unsupported`; a volume stays mounted until Windows ejects it. */
+/** This source never answers `unsupported`; a volume stays mounted until Windows ejects it. */
 export const EJECT_NO_HELPER_MESSAGE = 'The Windows helper is not running, so AIM cannot eject this card now. Eject it in Windows before removing it.';
 export const EJECT_UNKNOWN_CARD_MESSAGE = 'AIM no longer lists this card. Eject it in Windows before removing it.';
 
@@ -166,8 +166,8 @@ class WindowsLister implements VolumeLister {
   }
 
   async list(): Promise<VolumeInfo[]> {
-    // The helper is needed to IDENTIFY a volume, not to keep one (R1118 A): without it a card already identified stays listed while its
-    // root still answers with the same dev, and a new or changed volume waits, unlisted, until the helper is back (R1115: no guess from stat alone).
+    // The helper is needed to IDENTIFY a volume, not to keep one: without it a card already identified stays listed while its
+    // root still answers with the same dev, and a new or changed volume waits, unlisted, until the helper is back (no guess from stat alone).
     const running = this.deps.helper();
     const helper = running?.has('volume.info') === true ? running : undefined;
     const found = await Promise.all(LETTERS.map((letter) => this.refresh(letter, helper)));
@@ -238,7 +238,7 @@ class WindowsLister implements VolumeLister {
 
   private async refresh(letter: string, helper: VolumeHelper | undefined): Promise<VolumeInfo | undefined> {
     const probe = await this.probe(letter);
-    // Unknown is not gone (R1118 B): a stat that timed out keeps a card already identified for this poll, and admits none.
+    // Unknown is not gone: a stat that timed out keeps a card already identified for this poll, and admits none.
     if (probe.kind === 'timeout') return this.remembered.get(letter)?.info;
     if (probe.kind === 'none') {
       // No media, no letter: not a card now, and asked again when the root answers.
@@ -291,7 +291,7 @@ class WindowsLister implements VolumeLister {
   private async probe(letter: string, timeoutMs: number = this.deps.statTimeoutMs ?? ROOT_STAT_TIMEOUT_MS): Promise<Probe> {
     const root = rootOfLetter(letter);
     if (this.statting.has(letter)) {
-      // D94: the line is said only now, when the poll after the one whose timer ran out finds that letter's stat still open: a stat that
+      // The line is said only now, when the poll after the one whose timer ran out finds that letter's stat still open: a stat that
       // answered late (a held event loop, a busy thread pool at start) says nothing; a real hang is reported one poll later.
       this.said.delete(`${root}:threw`);
       this.say(`${root}:timeout`, `volumes: ${root} did not answer a stat in time; a card already identified there stays listed, nothing new is admitted until it answers`);

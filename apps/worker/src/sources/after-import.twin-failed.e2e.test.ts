@@ -1,4 +1,4 @@
-// R724 (Task 170): the after-import step takes a duplicate (a file skipped as identical to one imported from the same camera body)
+// The after-import step takes a duplicate (a file skipped as identical to one imported from the same camera body)
 // only when its twin's own bytes landed at every destination that keeps bytes. A duplicate whose twin failed stays in the drop folder.
 // Each case runs the real pipeline: a drop folder, a job, the Folder exporter and the step.
 import { copyFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
@@ -20,7 +20,7 @@ const GENERAL = { auto_import: true, poll_interval_s: 1, drop_settle_s: SETTLE_M
 const BODY = { Make: 'SONY', Model: 'ILCE-9M3', 'XMP-aux:SerialNumber': '3012345', DateTimeOriginal: '2026:10:23 10:00:00' };
 const SHOT_AT = new Date('2026-10-23T10:00:00.000Z');
 
-describe('the step and a duplicate whose twin did not land (after_import delete, R724)', () => {
+describe('the step and a duplicate whose twin did not land (after_import delete)', () => {
   let worker: TestWorker;
   let dropDir: string;
   let scratch: string;
@@ -90,7 +90,7 @@ describe('the step and a duplicate whose twin did not land (after_import delete,
     await rm(scratch, { recursive: true, force: true });
   });
 
-  it('R724: leaves the duplicate in the drop folder when its twin failed at the destination, and takes the shot that landed', { timeout: 60_000 }, async () => {
+  it('leaves the duplicate in the drop folder when its twin failed at the destination, and takes the shot that landed', { timeout: 60_000 }, async () => {
     const nas = path.join(worker.configDir, 'nas-failed');
     // Another file holds the pair's name at the destination and the instance skips on collision: the twin fails.
     await mkdir(path.join(nas, '2026', '2026-10-23'), { recursive: true });
@@ -106,7 +106,7 @@ describe('the step and a duplicate whose twin did not land (after_import delete,
     expect(stepLine(job.id)).toContain('kept (not at every destination)');
   });
 
-  it('R724: takes the duplicate with its twin when the twin landed (the control: the same card without the blocker)', { timeout: 60_000 }, async () => {
+  it('takes the duplicate with its twin when the twin landed (the control: the same card without the blocker)', { timeout: 60_000 }, async () => {
     const nas = path.join(worker.configDir, 'nas-landed');
     configure(nas);
 

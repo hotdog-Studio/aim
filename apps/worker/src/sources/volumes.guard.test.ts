@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 /**
- * Card safety, as a source guard (Task 193): the files of the `volumes` source reach the file system through exactly the read-only calls
+ * Card safety, as a source guard: the files of the `volumes` source reach the file system through exactly the read-only calls
  * named below, and import no write API. A card is read in place by `DirSession` (which only reads); the only thing that ever alters a volume
  * is the Windows helper's `volume.eject`, sent by the Windows lister's `eject` alone. No file of it starts a program.
  */
@@ -54,7 +54,7 @@ describe('the volumes source never writes to a card (source guard)', () => {
     expect(ejectBody).toContain("'volume.eject'");
   });
 
-  it.each(FILES)("%s never answers an eject as 'unsupported' (R1119): a volume stays mounted until Windows ejects it", (file) => {
+  it.each(FILES)("%s never answers an eject as 'unsupported': a volume stays mounted until Windows ejects it", (file) => {
     expect(code(file)).not.toMatch(/reason:\s*'unsupported'/);
   });
 

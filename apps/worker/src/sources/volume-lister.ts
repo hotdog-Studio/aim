@@ -1,4 +1,4 @@
-// What a platform can say about the volumes it has already mounted (Task 193, design 6.1). The `volumes` card source asks a lister
+// What a platform can say about the volumes it has already mounted. The `volumes` card source asks a lister
 // which volumes are there and turns the ones that are cards into devices; the lister knows nothing of settings, ids or sessions. The
 // one lister is Windows's. Any other run gets no `volumes` type at all (`listerFor` answers undefined), which is how a Linux run keeps
 // its `block` source and a Mac gets a lister of its own later.
@@ -51,7 +51,7 @@ export interface VolumeHelper {
 
 export interface VolumeListerDeps {
   /** The running device helper, or undefined while there is none (never started, restarting, down): a card already identified stays listed while its root answers with the same `dev`; a new or changed
-   * volume is not listed until the helper has answered for it (R1118). Windows only. */
+   * volume is not listed until the helper has answered for it. Windows only. */
   helper: () => VolumeHelper | undefined;
   log: (line: string) => void;
   /** `fs.promises.stat` by default. A test passes one that never settles. */

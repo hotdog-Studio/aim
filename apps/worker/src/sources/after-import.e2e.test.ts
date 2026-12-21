@@ -1,5 +1,5 @@
 // A file that arrives while a drop folder's job runs is never stored as already seen by the after-import
-// step (R703, which amends R699; R721 adds that the folder's newest mtime has not risen): with `move` or
+// step (the folder's newest mtime has not risen): with `move` or
 // `delete` the next job imports it, for a folder that settles and for one that keeps receiving files.
 import { appendFile, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -148,7 +148,7 @@ describe.each(['move', 'delete'] as const)('a file that arrives while a continuo
       settleMs: () => GENERAL.drop_settle_s * 1000,
       rescanMs: () => GENERAL.drop_rescan_s * 1000,
       continuousMs: INTERVAL_MS,
-      // The walker's own timer is parked: this test walks by `walkNow` on its injected clock, and a real tick after `clock += INTERVAL_MS` would count as an extra poll (R501).
+      // The walker's own timer is parked: this test walks by `walkNow` on its injected clock, and a real tick after `clock += INTERVAL_MS` would count as an extra poll.
       tickMs: () => PARKED_MS,
       afterImport: policy,
       now: () => clock,
@@ -201,7 +201,7 @@ describe.each(['move', 'delete'] as const)('a file that arrives while a continuo
   });
 });
 
-describe.each(['move', 'delete'] as const)('the step takes the files imported before (after_import %s, R719, R720)', (policy) => {
+describe.each(['move', 'delete'] as const)('the step takes the files imported before (after_import %s)', (policy) => {
   let worker: TestWorker;
   let dropDir: string;
   let skew = 0;
@@ -263,7 +263,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     await worker?.stop();
   });
 
-  it('takes the clip imported before with the newcomer; the sidecar no destination copies moves with it under move and stays under delete (R724, D51, R889)', { timeout: 40_000 }, async () => {
+  it('takes the clip imported before with the newcomer; the sidecar no destination copies moves with it under move and stays under delete', { timeout: 40_000 }, async () => {
     const id = await importedThenSwitched('before');
     await writeNewcomer(path.join(dropDir, 'before', 'REC002.MP4'));
     await rescanAndSettle();
@@ -275,7 +275,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect(rows).toContainEqual({ relpath: 'REC001.MP4', status: 'skipped', reason: 'already_imported' });
     expect(rows.map((r) => r.relpath)).not.toContain('REC001.xmp');
 
-    // Under move the pair goes into the done folder together and nothing is left alone (D51); under delete the clip goes and the sidecar nobody
+    // Under move the pair goes into the done folder together and nothing is left alone; under delete the clip goes and the sidecar nobody
     // copied stays, because AIM never deletes bytes it did not copy.
     const left = await tree(dropDir);
     expect(left.filter((f) => f.startsWith('before/'))).toEqual(policy === 'move' ? [] : ['before/REC001.xmp']);
@@ -300,7 +300,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
   const copiesOf = (volumeId: string) => worker.db.select().from(sidecarCopies).where(eq(sidecarCopies.volume_id, volumeId)).all();
   const inFolder = async (prefix: string): Promise<string[]> => (await tree(dropDir)).filter((f) => f.startsWith(prefix));
 
-  it('D52: a folder imported under keep and then switched takes the sidecar job 1 copied with its clip: the pair goes together (R889)', { timeout: 60_000 }, async () => {
+  it('a folder imported under keep and then switched takes the sidecar job 1 copied with its clip: the pair goes together', { timeout: 60_000 }, async () => {
     folderWith({ sidecars: true });
     const id = await importedThenSwitched('sw-pair', 15);
     const first = await worker.finishedJob(id, 1);
@@ -316,7 +316,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect(logOf(job.id).filter((l) => l.includes('kept (not at every destination)') || l.startsWith('Copied'))).toEqual([]);
   });
 
-  it('D52: Sidecars off in job 1 and on in job 2: job 2 copies the .xmp beside the existing copy of the clip, then the pair goes together (R889)', { timeout: 60_000 }, async () => {
+  it('Sidecars off in job 1 and on in job 2: job 2 copies the .xmp beside the existing copy of the clip, then the pair goes together', { timeout: 60_000 }, async () => {
     const id = await importedThenSwitched('sw-topup', 17);
     expect(copiesOf(id)).toEqual([]);
     const first = await worker.finishedJob(id, 1);
@@ -333,7 +333,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect(logOf(job.id).some((l) => l.startsWith(`Copied REC001.xmp beside ${path.basename(clipCopyOf(first.id))}`))).toBe(true);
   });
 
-  it('D52: the same with the name taken at the destination: nothing is overwritten and the pair stays, with the log saying why (R889)', { timeout: 60_000 }, async () => {
+  it('the same with the name taken at the destination: nothing is overwritten and the pair stays, with the log saying why', { timeout: 60_000 }, async () => {
     const id = await importedThenSwitched('sw-taken', 19);
     folderWith({ sidecars: true });
     const taken = xmpBeside(clipCopyOf((await worker.finishedJob(id, 1)).id));
@@ -351,7 +351,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect(logOf(job.id).some((l) => l.includes('2 kept (not at every destination)'))).toBe(true);
   });
 
-  it('D52: a duplicate clip with its .xmp: the .xmp is copied beside the twin copy and the pair goes with the twin (R889)', { timeout: 60_000 }, async () => {
+  it('a duplicate clip with its .xmp: the .xmp is copied beside the twin copy and the pair goes with the twin', { timeout: 60_000 }, async () => {
     folderWith({ sidecars: true });
     const id = dropVolumeId('dup');
     const plug = await stageCard(fixtureCard('nodcim'), path.join(dropDir, 'dup'), async (dir) => {
@@ -381,7 +381,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect(await inFolder('.aim-done/dup/')).toEqual(policy === 'move' ? ['.aim-done/dup/REC001.MP4', '.aim-done/dup/REC001.xmp'] : []);
   });
 
-  it('lists a sidecar an earlier job listed again when its clip is new in this job, and takes both when the Folder exporter copied the sidecar (R725, M-2, C1-01)', { timeout: 40_000 }, async () => {
+  it('lists a sidecar an earlier job listed again when its clip is new in this job, and takes both when the Folder exporter copied the sidecar', { timeout: 40_000 }, async () => {
     // The sidecar goes to the destination only when the exporter's `sidecars` option is on; otherwise it stays (the next case).
     worker.writeSettings({ version: 1, general: GENERAL, exporters: [{ id: 'nas', type: 'folder', name: 'nas', order: 0, enabled: true, config: { root: path.join(worker.configDir, 'nas'), sidecars: true } }] });
     const id = await importedThenSwitched('recopied', 11);
@@ -402,7 +402,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect((await tree(path.join(worker.configDir, 'nas'))).some((file) => file.endsWith('.xmp'))).toBe(true);
   });
 
-  it('handles the sidecar of a re-copied clip by the policy when no destination copied it: the Folder exporter’s sidecars option is off (C1-01, D51)', { timeout: 40_000 }, async () => {
+  it('handles the sidecar of a re-copied clip by the policy when no destination copied it: the Folder exporter’s sidecars option is off', { timeout: 40_000 }, async () => {
     const id = await importedThenSwitched('recopied-off', 13);
     const card = path.join(dropDir, 'recopied-off');
     await appendFile(path.join(card, 'REC001.MP4'), Buffer.alloc(5, 0x44));
@@ -410,14 +410,14 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     const job = await worker.finishedJob(id, 2);
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
     const xmps = (await tree(dropDir)).filter((f) => f.endsWith('.xmp') && f.includes('recopied-off/'));
-    // Under move the sidecar nobody copied goes into the done folder with its clip and nothing is left alone; under delete AIM never deletes bytes it did not copy (D51).
+    // Under move the sidecar nobody copied goes into the done folder with its clip and nothing is left alone; under delete AIM never deletes bytes it did not copy.
     expect(xmps).toEqual([policy === 'move' ? '.aim-done/recopied-off/REC001.xmp' : 'recopied-off/REC001.xmp']);
   });
 
-  it('takes a renamed copy whose bytes the scan proved equal to an imported file that landed, and leaves the sidecar nobody copied (RX-11, D2, R720)', { timeout: 40_000 }, async () => {
+  it('takes a renamed copy whose bytes the scan proved equal to an imported file that landed, and leaves the sidecar nobody copied', { timeout: 40_000 }, async () => {
     const id = await importedThenSwitched('renamed', 7);
     const card = path.join(dropDir, 'renamed');
-    // The same bytes and mtime under a new name: R728 proves it equal to REC001.MP4 by its XXH128, and REC001.MP4 landed at every destination.
+    // The same bytes and mtime under a new name: the step proves it equal to REC001.MP4 by its XXH128, and REC001.MP4 landed at every destination.
     const original = await stat(path.join(card, 'REC001.MP4'));
     await copyFile(path.join(card, 'REC001.MP4'), path.join(card, 'COPY.MP4'));
     await utimes(path.join(card, 'COPY.MP4'), original.atime, original.mtime);
@@ -427,11 +427,11 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
 
     expect(rowsOf(job.id)).toContainEqual({ relpath: 'COPY.MP4', status: 'skipped', reason: 'already_imported' });
-    // The copy and both clips are out; the sidecar no destination copied goes with its clip under move (D51) and stays under delete.
+    // The copy and both clips are out; the sidecar no destination copied goes with its clip under move and stays under delete.
     expect((await tree(dropDir)).filter((f) => f.startsWith('renamed/'))).toEqual(policy === 'move' ? [] : ['renamed/REC001.xmp']);
   });
 
-  it('leaves a file the scan took for a moved one by its name alone: same basename, size and mtime, other bytes (R720)', { timeout: 40_000 }, async () => {
+  it('leaves a file the scan took for a moved one by its name alone: same basename, size and mtime, other bytes', { timeout: 40_000 }, async () => {
     const id = await importedThenSwitched('moved', 9);
     const card = path.join(dropDir, 'moved');
     const original = await stat(path.join(card, 'REC001.MP4'));
@@ -449,7 +449,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
   });
 });
 
-describe('a file found at the destination is not taken by a later job (after_import delete, R724, R697)', () => {
+describe('a file found at the destination is not taken by a later job (after_import delete)', () => {
   let worker: TestWorker;
   let dropDir: string;
   let skew = 0;
@@ -471,7 +471,7 @@ describe('a file found at the destination is not taken by a later job (after_imp
     worker = await startWorker({ dropDir: true, sources: [], dropNow: () => Date.now() + skew });
     dropDir = worker.dropDir!;
     const root = path.join(worker.configDir, 'nas');
-    // `verify: off` takes a same-size file at the destination for the clip (R39): it may be another file of that size.
+    // `verify: off` takes a same-size file at the destination for the clip: it may be another file of that size.
     worker.writeSettings({ version: 1, general: GENERAL, exporters: [{ id: 'nas', type: 'folder', name: 'nas', order: 0, enabled: true, config: { root, verify: 'off' } }] });
   }, 60_000);
 

@@ -27,7 +27,7 @@ import { WPD_CANCEL_WAIT_MS, WPD_STALL_WINDOW_MS } from './camera/wpd-transport.
 import type { WpdHelper } from './camera/wpd-transport.ts';
 
 /**
- * The USB camera source over the REAL client (`WinHelper`) and the fake helper's wire protocol (Task 204's `--wpd=<file>`), on every platform:
+ * The USB camera source over the REAL client (`WinHelper`) and the fake helper's wire protocol (`--wpd=<file>`), on every platform:
  * the helper's reply shapes, codes and events as they arrive through the client, not as an in-process stand-in builds them. The first part
  * is the camera journey of `importer.download-retry.test.ts` through a worker; the rest are the cases of the brief, each through the source.
  * Nothing here touches a device: the script file is the camera, and the helper's request log shows what it was asked.
@@ -198,7 +198,7 @@ describe('the camera journey of importer.download-retry.test.ts, over wpd', { ti
     expect(typeof copy?.tag).toBe('string');
   });
 
-  it('SW-B-04, R233: a retried file whose download fails records a failed result for each instance it was retried against, and its next Retry asks only them', async () => {
+  it('a retried file whose download fails records a failed result for each instance it was retried against, and its next Retry asks only them', async () => {
     configure(['a', 'b', 'c'], ['b']);
     const first = await importCard();
     expect(first.status).toBe('partial');
@@ -215,7 +215,7 @@ describe('the camera journey of importer.download-retry.test.ts, over wpd', { ti
     expect(planRetry(worker.db, second.id).files.map((f) => [f.relpath, f.instances, f.landed])).toEqual([[FILE, ['b'], ['a', 'c']]]);
   });
 
-  it('R233, SW-B-19: a per-instance re-run file whose download fails keeps its instance set, not every enabled instance', async () => {
+  it('a per-instance re-run file whose download fails keeps its instance set, not every enabled instance', async () => {
     configure(['a']);
     const first = await importCard();
     expect(first).toMatchObject({ status: 'success', files_done: 1 });
@@ -245,7 +245,7 @@ describe('the camera journey of importer.download-retry.test.ts, over wpd', { ti
     expect(await importCard()).toMatchObject({ status: 'success', files_done: 1 });
   });
 
-  it('R151: the job’s cancel reaches the camera: wpd.cancel is sent with the copy’s tag, the job and its rows end cancelled, and the camera is free for the next job', async () => {
+  it('the job’s cancel reaches the camera: wpd.cancel is sent with the copy’s tag, the job and its rows end cancelled, and the camera is free for the next job', async () => {
     configure(['a']);
     await write([camera([photo(1, { hold: true })])]);
     const id = await worker.queue.enqueue(CARD, 'manual', {});
@@ -305,7 +305,7 @@ describe('a camera through the source and the real client', { timeout: 30_000 },
     ]);
   });
 
-  it('review focus 5: a clip of 4 GiB and one byte survives the JSON round trip, in the listing and in the copy’s event', async () => {
+  it('a clip of 4 GiB and one byte survives the JSON round trip, in the listing and in the copy’s event', async () => {
     await write([camera([photo(1, { size: GIB4_PLUS_ONE })])]);
     await startHelper();
     const seen: string[] = [];

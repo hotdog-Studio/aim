@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 /**
- * Card safety, as a source guard (Task 195, D63): no file of `sources/` but `after-import.ts` (the drop folder's step) makes a call that
+ * Card safety, as a source guard: no file of `sources/` but `after-import.ts` (the drop folder's step) makes a call that
  * can write, rename, delete, change the time of, truncate or create anything with a path that comes from a session's root. It is a guard
  * against the obvious regression, not a proof; `test/read-only.test.ts` is the proof (a card tree hashed and timestamped before and after
  * each kind of job). What the scan sees: a write-capable call (the names below, and `open` with a write flag) whose arguments name the
@@ -41,7 +41,7 @@ const ALLOWED: ReadonlyArray<{ file: string; call: string }> = [
   { file: 'camera/gphoto2-transport.ts', call: 'mkdir(dir, { recursive: true })' },
   { file: 'rclone.ts', call: 'mkdir(wanted.dir, { recursive: true })' },
   { file: 'rclone.ts', call: 'copyFile(this.deps.fs, wanted.src, wanted.dir, wanted.name, { IgnoreChecksum: false })' },
-  // The drop folder's write test (Task 214, D116) makes one empty hidden file in the folder it is asked about and removes it, and removes an empty
+  // The drop folder's write test makes one empty hidden file in the folder it is asked about and removes it, and removes an empty
   // leftover of its own name. It is asked only for a drop folder whose source moves or deletes after import (the save of one, its scans, its step)
   // and for the done folder inside it, never for a card, a camera or a remote; the source types that read only never call it.
   { file: 'write-test.ts', call: "open(file, 'wx')" },
@@ -175,7 +175,7 @@ describe('the scan finds a planted violation (so the guard above can fail)', () 
 });
 
 /**
- * The drop folder's write test makes a file, so who may reach it is fixed here (Task 214): only the drop source, the drop type's save check, the
+ * The drop folder's write test makes a file, so who may reach it is fixed here: only the drop source, the drop type's save check, the
  * after-import step and (for its predicate alone, to hide the test file from a walk) the walker import `write-test.ts`. A card, camera or remote
  * source that imported `canWrite` would pass the call scan above, because `canWrite` is not a name it looks for.
  */

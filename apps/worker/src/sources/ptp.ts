@@ -81,9 +81,9 @@ export const cameraAddressesField = (meta: { title: string; description: string 
 
 /**
  * The camera source's config. `network_cameras` is a list of strings, which the Settings form draws as
- * its one-per-line control (D41); text saved before that, separated by commas or line breaks, is read
+ * its one-per-line control; text saved before that, separated by commas or line breaks, is read
  * as the list it was. `reprobe_s` is how long an idle network camera is left before it is asked again
- * (decision 7 of Task 129; it was a constant before).
+ * (it was a constant before).
  */
 export const PtpConfigSchema = z.object({
   network_cameras: cameraAddressesField({
@@ -122,7 +122,7 @@ function sameCamera(a: string, aType: CameraType, b: string, bType: CameraType):
   return portKeyOf(a) === portKeyOf(b);
 }
 
-/** The refusal of an address that two enabled camera instances would both poll, whatever their types (the hook of Tasks 91 and 202). */
+/** The refusal of an address that two enabled camera instances would both poll, whatever their types. */
 function addressProblems(addresses: string[], own: CameraType, settings: AppSettings): SourceConfigProblem[] {
   const polled = settings.sources
     .filter((instance) => (instance.type === 'ptp' || instance.type === 'ptpip') && instance.enabled)
@@ -136,9 +136,9 @@ function addressProblems(addresses: string[], own: CameraType, settings: AppSett
 }
 
 /**
- * An address two camera instances both poll would be two devices fighting over one camera, so the save is refused (the hook of Task 91). A
+ * An address two camera instances both poll would be two devices fighting over one camera, so the save is refused. A
  * network camera is reached through gphoto2 (`ptp`) or through the PTP/IP client (`ptpip`), and the same address on both is the same refusal
- * (Task 202); the duplicate-id hold of the device manager is the second net. Disabled instances poll nothing and do not count.
+ *; the duplicate-id hold of the device manager is the second net. Disabled instances poll nothing and do not count.
  */
 export function networkCameraProblems(config: { network_cameras: string[] }, settings: AppSettings): SourceConfigProblem[] {
   return addressProblems(config.network_cameras, 'ptp', settings);

@@ -8,8 +8,8 @@ import { CANCEL_GRACE_MS, CancelledError, OPERATION_TIMEOUT_MS, PtpIpSession, RA
 import type { ByteSink } from './session.ts';
 
 /**
- * Task 202 fix round 2, the session: a slow DISK of ours is never the camera's fault (the peer's clocks measure only the time spent waiting
- * for the peer), and what bounds a sink that never returns is the job's cancel. Every timeout is the injected clock's (R501).
+ * Fix round 2, the session: a slow DISK of ours is never the camera's fault (the peer's clocks measure only the time spent waiting
+ * for the peer), and what bounds a sink that never returns is the job's cancel. Every timeout is the injected clock's.
  */
 
 const GUID = Buffer.alloc(16, 7);
@@ -155,7 +155,7 @@ describe('a handle list too long for one answer says what happened', () => {
 });
 
 describe('the real clock of the session', () => {
-  it('M5: measures with a clock that only runs forward, not the wall clock, so a clock change during a transfer cannot miscount the sink', () => {
+  it('measures with a clock that only runs forward, not the wall clock, so a clock change during a transfer cannot miscount the sink', () => {
     const reading = realTimers.now?.() ?? Number.NaN;
     // The wall clock reads about 1.7e12 ms; a monotonic one reads the time since the process began.
     expect(Math.abs(reading - performance.now())).toBeLessThan(1000);

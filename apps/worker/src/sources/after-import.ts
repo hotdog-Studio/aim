@@ -15,7 +15,7 @@ import type { WriteCheck } from './write-test.ts';
 /** The done folder's name when an instance sets none: hidden, so it is never a card. */
 export const DEFAULT_DONE_DIR = '.aim-done';
 
-/** What the Settings form says when a drop folder is read-only and "after import" is not `keep` (R665 uses it for a card's rule too). */
+/** What the Settings form says when a drop folder is read-only and "after import" is not `keep` (it serves a card's rule too). */
 export const READ_ONLY_MESSAGE = 'The drop folder is read-only; mount it read-write, or keep "after import" at keep';
 
 /** The most `_n` names tried for a file in the done folder before it is given up as taken. */
@@ -32,13 +32,13 @@ export interface AfterImportRow {
   reason: string | null;
   /**
    * Whether the worker proved that this file's OWN bytes are at every enabled destination of the card that keeps bytes and takes its
-   * kind (D1, R744; `importer/landing.ts`): for a clip or a file, a `done` result for the original at each such instance; for a
+   * kind (`importer/landing.ts`): for a clip or a file, a `done` result for the original at each such instance; for a
    * duplicate or a renamed copy matched by content, the same of a file with its bytes; for a sidecar, a record that each such
    * instance placed it. Undefined is not proven: the file stays.
    */
   landed?: boolean;
   /**
-   * For a sidecar (D48, R869): whether it is owed, i.e. some enabled destination that keeps the clip and can place the sidecar exists. An owed
+   * For a sidecar: whether it is owed, i.e. some enabled destination that keeps the clip and can place the sidecar exists. An owed
    * sidecar that is not `landed` keeps its clips in the folder with it; a sidecar nobody can place stays alone and holds nothing back.
    */
   owed?: boolean;
@@ -46,7 +46,7 @@ export interface AfterImportRow {
 
 /**
  * A file the step handles: its relpath under the card, and the size and mtime the job saw (null: not checked). `sidecar` marks a sidecar of a
- * clip the step also takes: it is handled only after its clip went (R890).
+ * clip the step also takes: it is handled only after its clip went.
  */
 export interface AfterImportEntry {
   relpath: string;
@@ -63,13 +63,13 @@ export interface AfterImportOutcome {
   stayed: number;
   /** The first error text, when a file stayed for an error. */
   error?: string;
-  /** Files the step left because their own bytes are not proven at every destination that keeps them (D1): counted in the summary, not in `stayed`. */
+  /** Files the step left because their own bytes are not proven at every destination that keeps them: counted in the summary, not in `stayed`. */
   kept: number;
   /** The relpaths handled, in order. */
   done: string[];
   /**
    * Files of a group that stayed in the folder (clips and sidecars) although another member of it moved or was deleted: the first member that could not go
-   * stopped the group, and everything not yet moved stayed with it. A split group, named in the summary (R890, N-9).
+   * stopped the group, and everything not yet moved stayed with it. A split group, named in the summary.
    */
   split: string[];
   /** Whether the card's folder was removed (it held only the marker and known junk afterwards). */
@@ -89,7 +89,7 @@ export interface AfterImportOutcome {
   takenFiles: { count: number; bytes: number };
   /**
    * The card's revision after the step, set only when its fingerprint is exactly the one the job opened it
-   * at minus what the step took (R703): nothing arrived during the job or the step. Undefined otherwise, and
+   * at minus what the step took: nothing arrived during the job or the step. Undefined otherwise, and
    * once the card folder is gone: the job's own revision then stands.
    */
   revision?: string;
@@ -109,22 +109,22 @@ export interface AfterImportOutcome {
 export interface AfterImportHook {
   /**
    * The effective policy for a card: its rule's `after_import` when it has one, else the instance's
-   * setting (`keep` by default). Task 138's link fast path reads it too.
+   * setting (`keep` by default). The link fast path reads it too.
    */
   afterImportFor(rules: { after_import?: AfterImport } | null | undefined): AfterImport;
   /**
    * Moves or deletes the files the job `rows` say landed; never rejects. `jobRevision` is the revision the
-   * job's files stand for (undefined: nothing may be stored, R312); the outcome's `revision` is set only
+   * job's files stand for (undefined: nothing may be stored); the outcome's `revision` is set only
    * when the folder now holds exactly that revision minus what the step took.
    */
   afterImport(info: DeviceInfo, rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>, jobRevision?: string): Promise<AfterImportOutcome>;
   /**
    * The files in the card's folder that pair with the clips `clips` (relpaths) as sidecars by the pairing table, with the size and mtime they
-   * have now: the step's group of a clip is what is in the folder, not only what the job's rows list (R883), so a Retry's step, whose job lists no
+   * have now: the step's group of a clip is what is in the folder, not only what the job's rows list, so a Retry's step, whose job lists no
    * sidecar, still judges a clip and its sidecars together. Never rejects.
    */
   groupSidecars?(info: DeviceInfo, clips: readonly string[]): Promise<AfterImportEntry[]>;
-  /** The path in the drop folder of the card's file `relpath`: where the step reads an owed sidecar it copies to a destination (D52, R889). */
+  /** The path in the drop folder of the card's file `relpath`: where the step reads an owed sidecar it copies to a destination. */
   fileOf?(info: DeviceInfo, relpath: string): string;
 }
 
@@ -136,7 +136,7 @@ export function hasAfterImport(source: Source): source is Source & AfterImportHo
 
 /**
  * The source of `entry` when it is the built-in drop folder and carries the step: the ONE place the worker decides that a card has an
- * after-import step at all (D63: AIM never writes to a card, and the drop folder is the one exception). The entry is the authority, not
+ * after-import step at all (AIM never writes to a card, and the drop folder is the one exception). The entry is the authority, not
  * the source object: `flow: 'drop'` is kept only for the worker's own types (`sources/instances.ts` removes a drop-in's), so a drop-in
  * source that copies the hook's method names, an upload, a block device and a card reader are none of them asked, whatever a stored rule says.
  */
@@ -165,7 +165,7 @@ export function locatesFiles(source: Source): source is Source & Required<Pick<A
   return typeof (source as Partial<AfterImportHook>).fileOf === 'function';
 }
 
-/** Whether `source` can say if its folder is writable (a drop source: R665's check at a card rule's save). */
+/** Whether `source` can say if its folder is writable (a drop source: the check at a card rule's save). */
 export function checksWritable(source: Source): source is Source & { isWritable(): Promise<boolean> } {
   return typeof (source as { isWritable?: unknown }).isWritable === 'function';
 }
@@ -209,12 +209,12 @@ function followsParent(relpath: string, parents: ReadonlySet<string>): boolean {
 type NamedRow = AfterImportRow & { relpath: string };
 
 /**
- * The rows the step takes under `policy`. `proven` false is the rule as it stood before D1 (every file the job reached): `keptRows` counts the
+ * The rows the step takes under `policy`. `proven` false is the old rule (every file the job reached): `keptRows` counts the
  * difference. A file is taken only when the worker proved its own bytes landed (`AfterImportRow.landed`). A sidecar that is OWED
  * (`owed`: some destination was to receive it) and is not proven keeps the clips it pairs with in the folder with it, whatever those clips'
- * status (imported, imported before, a duplicate: D48, D52, R889), so a clip never goes while one of its sidecars stays. A sidecar
+ * status (imported, imported before, a duplicate), so a clip never goes while one of its sidecars stays. A sidecar
  * nobody can place (`owed` false) holds nothing back: under `move` it moves with a clip that goes, since nothing is
- * lost and nothing is left alone (D51); under `delete` it stays, because AIM never deletes bytes it did not copy (D47, R744).
+ * lost and nothing is left alone; under `delete` it stays, because AIM never deletes bytes it did not copy.
  */
 function selectRows(rows: readonly AfterImportRow[], proven: boolean, policy: Exclude<AfterImport, 'keep'>): NamedRow[] {
   const named = rows.filter((row): row is NamedRow => row.relpath !== null && row.relpath !== '');
@@ -222,7 +222,7 @@ function selectRows(rows: readonly AfterImportRow[], proven: boolean, policy: Ex
   const heldBack = new Set(proven ? named.filter((row) => isSidecar(row) && row.owed === true && row.landed !== true).flatMap((row) => parentKeysOf(row.relpath)) : []);
   const taken0 = (row: AfterImportRow): boolean => reached(row) && (!proven || (row.landed === true && !heldBack.has(stemKey(row.relpath ?? ''))));
   // A sidecar and every clip it pairs with are one group: when any clip of the stems it pairs with stays, they all stay, so the JPG goes with a CR2
-  // that failed only if neither has a sidecar, and a sidecar is never left beside the one clip that stayed while the others went (Note 3).
+  // that failed only if neither has a sidecar, and a sidecar is never left beside the one clip that stayed while the others went.
   const stays = new Set(named.filter((row) => row.status !== 'ignored' && !taken0(row)).map((row) => stemKey(row.relpath)));
   const clipStems = new Set(named.filter((row) => row.status !== 'ignored').map((row) => stemKey(row.relpath)));
   const links = named.filter((row) => isSidecar(row)).map((row) => parentKeysOf(row.relpath).filter((key) => clipStems.has(key)));
@@ -250,20 +250,20 @@ function selectRows(rows: readonly AfterImportRow[], proven: boolean, policy: Ex
 }
 
 /**
- * The files to move or delete from a job's rows (R664, D1, D48, D51, D52): a file the job reached whose own bytes the worker proved at every enabled
+ * The files to move or delete from a job's rows: a file the job reached whose own bytes the worker proved at every enabled
  * destination of the card that keeps bytes and takes its kind, and the sidecars of the clips it takes (imported, imported before, a duplicate)
  * that were themselves placed at each of them (an `ignored` row with reason `sidecar` whose clip is taken; the step adds the rows of the sidecars it
- * finds in the folder, `AfterImportHook.groupSidecars`, R883, and copies an owed one a clip imported before never had, D52). A
+ * finds in the folder, `AfterImportHook.groupSidecars`, and copies an owed one a clip imported before never had). A
  * sidecar also stays while any clip of the job it pairs with stays: a non-ignored row the step does not take (failed, partial,
  * pending, merged, at the destination, untaken, held back by an owed sidecar that is not proven, or not proven). Failed, ignored (extension,
- * hidden), merged and never-listed files are left. Under `move` a sidecar no destination copies goes with its clip (D51). `policy` defaults
+ * hidden), merged and never-listed files are left. Under `move` a sidecar no destination copies goes with its clip. `policy` defaults
  * to `delete`, the one that moves nothing but what was copied. A sidecar entry carries `sidecar: true`.
  */
 export function entriesToHandle(rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'> = 'delete'): AfterImportEntry[] {
   return selectRows(rows, true, policy).map(({ relpath, size, mtime, status, reason }) => ({ relpath, size, mtime, ...(status === 'ignored' && reason === 'sidecar' ? { sidecar: true as const } : {}) }));
 }
 
-/** How many files the step leaves only for want of proof that their own bytes landed at every destination that keeps them (D1): the rule before D1 would have taken them. */
+/** How many files the step leaves only for want of proof that their own bytes landed at every destination that keeps them: the old rule would have taken them. */
 export function keptRows(rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'> = 'delete'): number {
   const now = new Set(selectRows(rows, true, policy).map((row) => row.relpath));
   return selectRows(rows, false, policy).filter((row) => !now.has(row.relpath)).length;
@@ -329,7 +329,7 @@ const suffixed = (target: string, n: number): string => (n === 0 ? target : with
 
 /**
  * The first suffix `n` (0 is none) at which every one of `targets` is free in the done folder: itself, else `_1`, `_2`, … before the extension
- * (R666). A group of files takes ONE suffix for all its members, so a clip and its sidecars stay paired there (R894).
+ *. A group of files takes ONE suffix for all its members, so a clip and its sidecars stay paired there.
  */
 async function freeSuffix(targets: readonly string[]): Promise<number> {
   for (let n = 0; n <= DONE_SUFFIXES; n += 1) {
@@ -377,7 +377,7 @@ function chainTo(folder: string, abs: string): string[] {
   return chain;
 }
 
-/** What AIM removes with an emptied folder besides its own marker: the junk a desktop or a file manager leaves, never a sync tool's or an FTP server's in-flight file (R700). */
+/** What AIM removes with an emptied folder besides its own marker: the junk a desktop or a file manager leaves, never a sync tool's or an FTP server's in-flight file. */
 export function isJunkName(name: string): boolean {
   const lower = name.toLowerCase();
   return name === DROP_MARKER || name === '.DS_Store' || name.startsWith('._') || lower === 'thumbs.db' || lower === 'desktop.ini';
@@ -387,7 +387,7 @@ export function isJunkName(name: string): boolean {
 interface Taken { count: number; bytes: number }
 
 /**
- * Removes `dir` when it holds nothing but the AIM marker and known junk (R656, R700), those with it. Any
+ * Removes `dir` when it holds nothing but the AIM marker and known junk, those with it. Any
  * other entry, hidden or not, keeps the folder and is never touched. Answers what it took out, undefined when
  * the folder stayed.
  */
@@ -625,7 +625,7 @@ function groupsOf(entries: readonly AfterImportEntry[]): Group[] {
   for (const entry of entries.filter((e) => e.sidecar !== true)) (byStem.get(stemKey(entry.relpath)) ?? open(stemKey(entry.relpath))).clips.push(entry);
   for (const entry of entries.filter((e) => e.sidecar === true)) {
     const owners = [...new Set(parentKeysOf(entry.relpath).map((key) => byStem.get(key)).filter((g) => g !== undefined))];
-    // A sidecar that pairs with clips of several stems joins their groups into one (Note 3).
+    // A sidecar that pairs with clips of several stems joins their groups into one.
     const [owner, ...rest] = owners;
     const target = owner ?? open(`sidecar:${entry.relpath}`);
     for (const other of rest) {
@@ -686,7 +686,7 @@ async function lookAtFolder(at: string, dir: string): Promise<string> {
   }
 }
 
-/** Whether `folder` can be written to, proven by writing a file as the drop folder is (D116); one proof per folder in a run, so a large move does not make a file per member. */
+/** Whether `folder` can be written to, proven by writing a file as the drop folder is; one proof per folder in a run, so a large move does not make a file per member. */
 async function writeProof(where: Where, folder: string): Promise<WriteCheck> {
   const known = where.writes.get(folder);
   if (known !== undefined) return known;
@@ -711,7 +711,7 @@ async function memberProblem(plan: AfterImportPlan, where: Where, entry: AfterIm
 }
 
 /**
- * Why a group must stay whole, judged before its first member moves (R926, N-8): any member that changed since the job read it, that cannot be
+ * Why a group must stay whole, judged before its first member moves: any member that changed since the job read it, that cannot be
  * looked at (an error other than "not there"), whose folder is a link out of the card folder, or whose done folder is a link out of the drop folder or
  * cannot be written. A member that is already gone is not a problem: it counts as handled. `''` is a change; undefined is none.
  */
@@ -727,7 +727,7 @@ async function groupProblem(plan: AfterImportPlan, where: Where, members: readon
   return undefined;
 }
 
-/** The suffix a group's move gets in the done folder (R894); undefined when none is free or the folder cannot be read, and the group stays. */
+/** The suffix a group's move gets in the done folder; undefined when none is free or the folder cannot be read, and the group stays. */
 async function suffixOf(plan: AfterImportPlan, where: Where, tally: Tally, members: readonly AfterImportEntry[]): Promise<number | undefined> {
   if (plan.policy !== 'move') return 0;
   try {
@@ -740,10 +740,10 @@ async function suffixOf(plan: AfterImportPlan, where: Where, tally: Tally, membe
 }
 
 /**
- * Handles the plan's files group by group (R890, R926): a group that cannot be judged whole stays whole (`groupProblem`). Otherwise its clips go first
+ * Handles the plan's files group by group: a group that cannot be judged whole stays whole (`groupProblem`). Otherwise its clips go first
  * and its sidecars only once every clip went. The first member that stays (a failed folder or rename) stops the group: every member not yet moved stays
- * with it, so no stem-mate moves behind a clip that stayed (N-9). Members that had already moved leave a split: what stayed behind them is kept in
- * `tally.split` for the log. A move gives a group ONE free suffix in the done folder (R894).
+ * with it, so no stem-mate moves behind a clip that stayed. Members that had already moved leave a split: what stayed behind them is kept in
+ * `tally.split` for the log. A move gives a group ONE free suffix in the done folder.
  */
 async function handleEntries(plan: AfterImportPlan, where: Where, tally: Tally): Promise<void> {
   for (const group of groupsOf(plan.entries)) {
@@ -826,7 +826,7 @@ export async function runAfterImport(plan: AfterImportPlan): Promise<AfterImport
   return { handled, stayed, error, done, split, cardRemoved, taken, takenFiles, gone, kept, summary: withKept(summaryOf(plan, handled - gone, gone, stayed, error, cardRemoved, split), kept), ...warnings };
 }
 
-/** The summary with how many files were kept for want of proof (D1): "; 2 kept (not at every destination)". */
+/** The summary with how many files were kept for want of proof: "; 2 kept (not at every destination)". */
 function withKept(summary: string, kept: number): string {
   return kept > 0 ? `${summary}; ${kept} kept (not at every destination)` : summary;
 }

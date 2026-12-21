@@ -40,13 +40,13 @@ describe('isHiddenPath', () => {
     expect(isHiddenPath('a/.b/c.jpg')).toBe(true);
     expect(isHiddenPath('DCIM/100X/A.JPG')).toBe(false);
     expect(isHiddenPath('a/b_.jpg')).toBe(false);
-    // Path steps are not hidden names (R164): a camera listing one shows it as a read error.
+    // Path steps are not hidden names: a camera listing one shows it as a read error.
     expect(isHiddenPath('DCIM/../../x.jpg')).toBe(false);
     expect(isHiddenPath('DCIM/100X/..')).toBe(false);
     expect(isHiddenPath('../.Trashes/x')).toBe(true);
   });
 
-  it('flags the three Windows system folders at the top of a volume, in any case, and nowhere else (D63)', () => {
+  it('flags the three Windows system folders at the top of a volume, in any case, and nowhere else', () => {
     for (const name of ['System Volume Information', '$RECYCLE.BIN', 'RECYCLER']) {
       expect(isHiddenPath(`${name}/x.jpg`)).toBe(true);
       expect(isHiddenPath(`${name.toLowerCase()}/deep/x.jpg`)).toBe(true);
@@ -95,7 +95,7 @@ describe('walkDir', () => {
     expect(names(exact)).toEqual(['DCIM/100X/A.JPG']);
   });
 
-  it('does not enter a system folder at the root, but reads the same name deeper down (D63)', async () => {
+  it('does not enter a system folder at the root, but reads the same name deeper down', async () => {
     await mkdir(path.join(root, 'System Volume Information'));
     await mkdir(path.join(root, '$RECYCLE.BIN', 'S-1-5'), { recursive: true });
     await mkdir(path.join(root, 'recycler'));
@@ -191,7 +191,7 @@ describe('walkDir', () => {
   }, 20_000);
 });
 
-describe('walkDir and the file the write test makes (D116)', () => {
+describe('walkDir and the file the write test makes', () => {
   const EXACT = '.aim-write-test-0123456789abcdef';
 
   it('never yields the zero-byte file of the exact name, hidden files or not, and yields a user file that only looks like it', async () => {

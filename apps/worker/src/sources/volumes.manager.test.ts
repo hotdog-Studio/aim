@@ -15,8 +15,8 @@ import { EJECT_NO_HELPER_MESSAGE } from './volume-lister-win.ts';
 import { VOLUMES_CAPABILITIES, VolumesSource } from './volumes.ts';
 
 /**
- * The `volumes` source under the real device manager (Task 193 with Task 192): a pretend machine's drive letters, the real Windows lister
- * and source over it, and the manager that admits, ejects and removes cards. What Task 192's review asked for: an eject is never undone by
+ * The `volumes` source under the real device manager: a pretend machine's drive letters, the real Windows lister
+ * and source over it, and the manager that admits, ejects and removes cards. What it checks: an eject is never undone by
  * the next poll, a card put back is a new plug, and "Unmount when done" is not an eject → relist → job loop.
  */
 
@@ -164,7 +164,7 @@ describe('the volumes source under the device manager', () => {
     expect(dm.get('1A2B-3C4D')?.message).toContain('has changed');
   });
 
-  it('review focus 2: a second card in the slot whose letter never went away replaces the first in one poll', async () => {
+  it('a second card in the slot whose letter never went away replaces the first in one poll', async () => {
     const dm = make();
     await dm.tick();
     world.put('E', SECOND);
@@ -185,7 +185,7 @@ describe('the volumes source under the device manager', () => {
     expect(rows.map((d) => d.message).toSorted()).toEqual(['Another connected card has the same ID', 'Auto-import is off']);
   });
 
-  it('R1118: a helper that is down or restarting during a poll does not read as the card being pulled: the row stays and its session stays open', async () => {
+  it('a helper that is down or restarting during a poll does not read as the card being pulled: the row stays and its session stays open', async () => {
     const dm = make();
     await dm.tick();
     helperUp = false;
@@ -199,7 +199,7 @@ describe('the volumes source under the device manager', () => {
     expect(removed()).toEqual([]);
   });
 
-  describe('R1119: when AIM did not get a confirmed eject, the card is never declared safe', () => {
+  describe('when AIM did not get a confirmed eject, the card is never declared safe', () => {
     const noSafeSign = (dm: DeviceManager): void => {
       expect(notified.map((n) => n.name)).not.toContain('card.removable');
       expect(dm.list()[0]?.message ?? '').not.toBe('Unmounted');

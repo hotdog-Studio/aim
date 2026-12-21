@@ -7,7 +7,7 @@ import { volumesTypeFor } from './volumes.ts';
 
 const ids = (ctx: BuiltinSourceContext): string[] => builtinSourceTypes(ctx).map((t) => t.typeId);
 
-/** A stand-in for the `volumes` type Task 193 builds: what the seam is given and what it must be registered as. */
+/** A stand-in for the `volumes` type: what the seam is given and what it must be registered as. */
 const volumes: SourceType = {
   pluginKind: 'source',
   typeId: 'volumes',
@@ -17,7 +17,7 @@ const volumes: SourceType = {
   create: (): Source => ({ kind: 'volumes', poll: async () => [], open: () => Promise.reject(new Error('not opened')) }),
 };
 
-describe('the built-in source types by platform (Task 192, design 6.1)', () => {
+describe('the built-in source types by platform', () => {
   it('registers block and ptp on linux, with the network camera, the drop folder and rclone', () => {
     expect(ids({ platform: 'linux' })).toEqual(['block', 'ptp', 'ptpip', 'drop', 'rclone']);
   });
@@ -53,7 +53,7 @@ describe('the built-in source types by platform (Task 192, design 6.1)', () => {
   });
 });
 
-describe('the volumes type through the real wiring (Task 193)', () => {
+describe('the volumes type through the real wiring', () => {
   /** What `app.ts` hands the seam: `volumesTypeFor` over a lister's dependencies. */
   const wired = (platform: Platform): SourceType | undefined =>
     volumesTypeFor(platform, { helper: () => undefined, log: () => {}, ownRoots: () => [], systemDrive: 'C:' });

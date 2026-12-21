@@ -25,7 +25,7 @@ const APFS_FSTYPE = 'apfs';
 const APFS_MESSAGE = 'APFS is not supported';
 
 /**
- * The filesystems a card is mounted with (D3, spec "Cards"): FAT, exFAT, NTFS, HFS+ and the optical-disc ones. Everything else,
+ * The filesystems a card is mounted with (spec "Cards"): FAT, exFAT, NTFS, HFS+ and the optical-disc ones. Everything else,
  * ext2/3/4, XFS, btrfs, f2fs, a LUKS or LVM member, an unknown type, is never mounted: a journaled one is replayed by the kernel,
  * a write, unless the device itself is read-only, and AIM has no business in a Linux disk. APFS is refused first, with its own message.
  */
@@ -43,11 +43,11 @@ export function mountFsType(fstype: string): string {
 }
 
 /**
- * Mounts `devPath` at `mp` so that nothing can write to it (C2-02, D3): the partition itself is made read-only first
+ * Mounts `devPath` at `mp` so that nothing can write to it: the partition itself is made read-only first
  * (`blockdev --setro`), because `mount -o ro` alone still replays a dirty ext3/4, XFS or btrfs journal, a write; then
  * `mount -o ro`. When the device cannot be made read-only nothing is mounted, and the card row says so. The flag stays
- * until the card is plugged in again; nothing sets it back (R747). The filesystem allowlist is the caller's: this runs
- * whatever `fstype` it is given. `setro` false (R783: something else holds the partition) leaves the device's flag alone and only
+ * until the card is plugged in again; nothing sets it back. The filesystem allowlist is the caller's: this runs
+ * whatever `fstype` it is given. `setro` false (something else holds the partition) leaves the device's flag alone and only
  * mounts `-o ro`.
  */
 export async function mountReadOnly(run: Runner, devPath: string, fstype: string, mp: string, setro = true): Promise<void> {
@@ -154,7 +154,7 @@ export class BlockSource implements Source {
   /**
    * lsblk's output. A lsblk that does not know the `MOUNTPOINTS` column (util-linux before 2.37) is asked again with the singular
    * `MOUNTPOINT` (a partial own-disk skip), and when it does not know that either, without a mount column: the skip is off
-   * then (every device is a card, as before C2-03), never a poll that fails. What it learns it keeps for the next polls.
+   * then (every device is a card, as before), never a poll that fails. What it learns it keeps for the next polls.
    */
   private async lsblk(): Promise<string> {
     try {
@@ -167,14 +167,14 @@ export class BlockSource implements Source {
     }
   }
 
-  /** The one line that says the own-disk skip cannot work here (C2-03 fails safe). */
+  /** The one line that says the own-disk skip cannot work here (it fails safe). */
   private noMounts(): void {
     if (this.noMountsLogged) return;
     this.noMountsLogged = true;
     this.log('lsblk lists no mount points (util-linux older than 2.37?), so a disk the worker itself uses cannot be told from a card');
   }
 
-  /** A device behind one of the worker's own mounts is no card (C2-03, D4); the line is logged once per device per run. */
+  /** A device behind one of the worker's own mounts is no card; the line is logged once per device per run. */
   private skipOwn(devPath: string, mountpoint: string): void {
     if (this.skippedOwn.has(devPath)) return;
     this.skippedOwn.add(devPath);
@@ -217,7 +217,7 @@ export class BlockSource implements Source {
     // Linux has no APFS driver: say so, rather than let `mount` print its own error. The device
     // manager shows an open failure as the card's error message.
     if (dev.fstype === APFS_FSTYPE) throw new Error(APFS_MESSAGE);
-    // Never mounted: what the card row reads for a filesystem outside the allowlist (C2-02, D3).
+    // Never mounted: what the card row reads for a filesystem outside the allowlist.
     if (!MOUNTABLE_FSTYPES.has(dev.fstype)) throw new Error(`Unsupported filesystem ${dev.fstype}`);
     const mp = this.mountPoint(dev.id);
     const setro = !(await this.heldOutside(dev.devPath));
@@ -239,9 +239,9 @@ export class BlockSource implements Source {
   }
 
   /**
-   * Whether something other than AIM holds the partition (R783): `blockdev --setro` changes the kernel's flag for the device, which
+   * Whether something other than AIM holds the partition: `blockdev --setro` changes the kernel's flag for the device, which
    * would reach a mount held outside the container (a desktop's read-write auto-mount, the EFI partition of a USB-booted host). Then
-   * the flag is left alone and the card is mounted `-o ro` as it was before Task 153: the holder has replayed any journal already.
+   * the flag is left alone and the card is mounted `-o ro` as it was before: the holder has replayed any journal already.
    * When that cannot be found out, the card is not mounted.
    */
   private async heldOutside(devPath: string): Promise<boolean> {

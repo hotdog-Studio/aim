@@ -25,7 +25,7 @@ import type { ByteSink, Connect } from './session.ts';
 
 /**
  * The PTP/IP session against the test responder over real loopback sockets (127.0.0.1, an ephemeral port): the handshake, every operation it
- * may send, and every way a hostile or broken camera can answer. Every timeout is driven through the injected clock (R501).
+ * may send, and every way a hostile or broken camera can answer. Every timeout is driven through the injected clock.
  */
 
 const GUID = Buffer.alloc(16, 7);

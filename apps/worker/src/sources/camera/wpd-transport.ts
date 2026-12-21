@@ -11,8 +11,8 @@ import { cameraLocalPath, copyTimeOf } from './transport.ts';
 import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTransport } from './transport.ts';
 
 /*
- * The USB camera transport of Windows (design §8.3, Task 205): `CameraTransport` over the device helper's portable-device commands
- * (`wpd.list`, `wpd.files`, `wpd.copy`, `wpd.cancel`, Task 204). It decides nothing the camera core decides (when to ask, back-off,
+ * The USB camera transport of Windows: `CameraTransport` over the device helper's portable-device commands
+ * (`wpd.list`, `wpd.files`, `wpd.copy`, `wpd.cancel`). It decides nothing the camera core decides (when to ask, back-off,
  * batching, path safety, ids); it reports what the helper said and throws what went wrong.
  *
  * READ-ONLY: the only commands this file names are the four above (`wpd.guard.test.ts` pins the set and that `volume.eject` is not one
@@ -194,7 +194,7 @@ function fileOf(entry: unknown): CameraFile | undefined {
   const parents = relpath.split('/');
   const name = parents.pop() ?? '';
   // The card slot the file is on, as the helper names it: it writes the file to <dir>/<store>/<relpath>, so the store is part of the folder, as
-  // the PTP/IP transport's is (R163), while relpath stays store-less (history keys match across transports). No store (an older helper): none.
+  // the PTP/IP transport's is, while relpath stays store-less (history keys match across transports). No store (an older helper): none.
   const store = text(entry.store);
   const folder = store === undefined ? parents : [store, ...parents];
   return { relpath, size: sizeOf(entry.size), mtime: mtimeOf(entry.modified), handle, folder: `/${folder.join('/')}`, name };
@@ -405,7 +405,7 @@ export class WpdTransport implements CameraTransport {
   /** The one `wpd.list` that is outstanding, if any. */
   private listing: Promise<void> | undefined;
   private tags = 0;
-  /** A restart the transport gave up on (a card reader eject that never ended): asked again before the next copy (M9). */
+  /** A restart the transport gave up on (a card reader eject that never ended): asked again before the next copy. */
   private restartOwed: { helper: WpdHelper; afterAllDone: boolean } | undefined;
   /** What was last said about the helper being unavailable or a list failing, so a poll every few seconds says it once. */
   private said: string | undefined;
@@ -448,7 +448,7 @@ export class WpdTransport implements CameraTransport {
    * The cameras plugged in, from the helper's list. While the helper is down or restarting, or a list is slow, the last list stands
    * (so nothing is announced as gone); a list that worked and no longer holds a camera is what takes it away. At most one list is asked
    * at a time, and only the poll that STARTED a list waits for it (`WPD_LIST_TIMEOUT_MS`): a later poll that finds it still outstanding goes on with
-   * the last list at once, so a camera that hangs the helper in `Open` does not make every poll of every source take that long (I3). The late
+   * the last list at once, so a camera that hangs the helper in `Open` does not make every poll of every source take that long. The late
    * reply is still accepted when it comes.
    */
   async detect(): Promise<CameraPort[]> {
@@ -738,7 +738,7 @@ export class WpdTransport implements CameraTransport {
     let looks = 0;
     while (helper.ejectMayBeRunning?.() === true) {
       if (looks++ >= WPD_RESTART_RECHECKS) {
-        // The helper still has the wedged copy: the next copy would be refused as busy. It is asked again before that copy starts (M9).
+        // The helper still has the wedged copy: the next copy would be refused as busy. It is asked again before that copy starts.
         this.restartOwed = { helper, afterAllDone };
         this.say('wpd: a copy did not answer its cancel and the Windows helper was not restarted: the card reader may still be ejecting a card');
         return;
@@ -833,14 +833,14 @@ export class WpdTransport implements CameraTransport {
   /** The copy is a file of the size the helper wrote, at the path the core asked for; its time becomes the camera's. A problem in words, or undefined. */
   private async accepted(file: CameraFile, target: string, size: unknown): Promise<string | undefined> {
     // The helper reads the object's name and size again at copy time: when the listing knew the size and the helper wrote another, the object id
-    // names another file now (a card changed behind a cable that stayed in), and this copy must not enter the history under the listed key (I5).
+    // names another file now (a card changed behind a cable that stayed in), and this copy must not enter the history under the listed key.
     if (typeof size === 'number' && file.size !== SIZE_UNKNOWN && size !== file.size) {
       return `the file on the camera is no longer the one that was listed (listed ${file.size} bytes, the camera gave ${size})`;
     }
     const problem = await problemWith(target, size, this.stat);
     if (problem !== undefined || file.mtime <= 0) return problem;
     try {
-      // The listing's `mtime` (the dedupe key) is the camera's wall clock read as if UTC; the copy shows that wall clock in the worker's zone (I1).
+      // The listing's `mtime` (the dedupe key) is the camera's wall clock read as if UTC; the copy shows that wall clock in the worker's zone.
       const stamp = copyTimeOf(file.mtime, this.tz) / 1000;
       await utimes(target, stamp, stamp);
     } catch (e) {

@@ -22,7 +22,7 @@ import {
 } from './volume-lister-win.ts';
 
 /**
- * The Windows volume lister (Task 193, design 6.1): the cheap stat poll, the helper asked only when a letter's `dev` changes, the card
+ * The Windows volume lister: the cheap stat poll, the helper asked only when a letter's `dev` changes, the card
  * safety of the eject. It runs on a pretend machine (`FakeVolumes`) on every platform; the real helper is `volumes.windows.test.ts`.
  */
 
@@ -66,7 +66,7 @@ describe('listerFor', () => {
   });
 });
 
-describe('the Windows lister without a device helper (R1115, amended by R1118)', () => {
+describe('the Windows lister without a device helper', () => {
   it('lists nothing for a volume it never identified, whether the helper is gone or lacks volume.info, and asks it nothing', async () => {
     world.put('E', CARD);
     helperUp = false;
@@ -78,7 +78,7 @@ describe('the Windows lister without a device helper (R1115, amended by R1118)',
     expect(world.requests).toEqual([]);
   });
 
-  it('R1118 A: a card already identified stays listed, unchanged, while the helper is down, restarting or gone, and nothing is asked', async () => {
+  it('a card already identified stays listed, unchanged, while the helper is down, restarting or gone, and nothing is asked', async () => {
     world.put('E', CARD);
     const lister = makeLister();
     const [card] = await lister.list();
@@ -91,7 +91,7 @@ describe('the Windows lister without a device helper (R1115, amended by R1118)',
     expect(world.infos()).toEqual(['E']);
   });
 
-  it('R1118 A: a new volume is not listed while the helper is down (no guess from stat alone), and is identified when the helper is back', async () => {
+  it('a new volume is not listed while the helper is down (no guess from stat alone), and is identified when the helper is back', async () => {
     world.put('E', CARD);
     const lister = makeLister();
     await lister.list();
@@ -104,7 +104,7 @@ describe('the Windows lister without a device helper (R1115, amended by R1118)',
     expect(world.infos()).toEqual(['E', 'F']);
   });
 
-  it('R1118 A: a card whose dev changed while the helper is down is removed and nothing new is listed in its place, until the helper answers', async () => {
+  it('a card whose dev changed while the helper is down is removed and nothing new is listed in its place, until the helper answers', async () => {
     world.put('E', CARD);
     const lister = makeLister();
     await lister.list();
@@ -116,7 +116,7 @@ describe('the Windows lister without a device helper (R1115, amended by R1118)',
     expect(fresh?.serial).toBe('5E6F7A8B');
   });
 
-  it('R1118 A: a card pulled while the helper is down is gone at once (the stat fails)', async () => {
+  it('a card pulled while the helper is down is gone at once (the stat fails)', async () => {
     world.put('E', CARD);
     const lister = makeLister();
     await lister.list();
@@ -126,7 +126,7 @@ describe('the Windows lister without a device helper (R1115, amended by R1118)',
   });
 });
 
-describe('R1118 B: a stat that times out is not a card gone', () => {
+describe('a stat that times out is not a card gone', () => {
   const hungPoll = async (lister: VolumeLister): Promise<VolumeInfo[]> => {
     const poll = lister.list();
     // Every letter that can answer has answered (its timer is cancelled); only the hung one is left to give up on.
@@ -142,7 +142,7 @@ describe('R1118 B: a stat that times out is not a card gone', () => {
     world.hang('E');
     const [kept] = await hungPoll(lister);
     expect(kept).toBe(card);
-    // D94: the poll whose timer ran out says nothing; the next one finds the stat still open and says it.
+    // The poll whose timer ran out says nothing; the next one finds the stat still open and says it.
     expect(log.some((l) => l.includes('did not answer'))).toBe(false);
     expect((await lister.list())[0]).toBe(card);
     expect(log.some((l) => l.includes('E:\\') && l.includes('did not answer'))).toBe(true);
@@ -195,7 +195,7 @@ describe('R1118 B: a stat that times out is not a card gone', () => {
   });
 });
 
-describe('R1118: never listed after an eject, whatever the helper or the stat do next', () => {
+describe('never listed after an eject, whatever the helper or the stat do next', () => {
   it('an ok eject, then the helper goes down and the stat of the slot times out: the card is not listed', async () => {
     world.put('E', CARD);
     const lister = makeLister();
@@ -305,7 +305,7 @@ describe('the cheap poll', () => {
     expect(world.infos()).toEqual(['F', 'F']);
   });
 
-  it('review focus 2: a second card in a slot whose letter never went away is a new description at once, in one poll', async () => {
+  it('a second card in a slot whose letter never went away is a new description at once, in one poll', async () => {
     world.put('E', CARD);
     const lister = makeLister();
     const [old] = await lister.list();
@@ -405,7 +405,7 @@ describe('a letter whose stat never answers (a dead network drive)', () => {
     expect(log.some((l) => l.includes('Q:\\') && l.includes('did not answer'))).toBe(true);
   });
 
-  it('D94: a stat that answers after its timer ran out leaves no line at all, once the next poll finds it settled', async () => {
+  it('a stat that answers after its timer ran out leaves no line at all, once the next poll finds it settled', async () => {
     world.put('E', CARD);
     world.hang('E');
     const lister = makeLister();
@@ -590,7 +590,7 @@ describe('eject', () => {
     expect(await result).toEqual({ ejected: false, reason: 'in_use', message: EJECT_STILL_THERE_MESSAGE });
   });
 
-  it('review focus 2: a card swapped in the slot since the last poll is never ejected under the old card: nothing is sent', async () => {
+  it('a card swapped in the slot since the last poll is never ejected under the old card: nothing is sent', async () => {
     const { lister, card } = await listed();
     world.put('E', SECOND);
     // The lister has not polled again; the eject re-checks the stat first.
@@ -630,7 +630,7 @@ describe('eject', () => {
     expect(world.ejects()).toEqual([]);
   });
 
-  it('R1119: without a running helper, or with one that has no volume.eject, is a refusal that says what to do, never unsupported, and sends nothing', async () => {
+  it('without a running helper, or with one that has no volume.eject, is a refusal that says what to do, never unsupported, and sends nothing', async () => {
     const { lister, card } = await listed();
     const refusal = { ejected: false, reason: 'in_use', message: EJECT_NO_HELPER_MESSAGE };
     world.commands.delete('volume.eject');
@@ -642,7 +642,7 @@ describe('eject', () => {
     expect(EJECT_NO_HELPER_MESSAGE).toMatch(/Eject it in Windows before removing it\.$/);
   });
 
-  it('R1119: a helper that goes away while the identity check runs gets no eject: it is asked only if it is running NOW, and nothing waits for a restart', async () => {
+  it('a helper that goes away while the identity check runs gets no eject: it is asked only if it is running NOW, and nothing waits for a restart', async () => {
     const { lister, card } = await listed();
     world.onStat = () => {
       helperUp = false;
@@ -651,7 +651,7 @@ describe('eject', () => {
     expect(world.ejects()).toEqual([]);
   });
 
-  it('R1119 minor 2: the whole eject is one budget: identity stat 2 s, request the rest less the confirming stat, and the sum is inside the manager\'s 15 s with margin', async () => {
+  it('the whole eject is one budget: identity stat 2 s, request the rest less the confirming stat, and the sum is inside the manager\'s 15 s with margin', async () => {
     expect(EJECT_STAT_TIMEOUT_MS + EJECT_REQUEST_TIMEOUT_MS).toBeLessThanOrEqual(EJECT_BUDGET_MS);
     expect(EJECT_BUDGET_MS).toBeLessThanOrEqual(EJECT_DEADLINE_MS - 3000);
     expect(EJECT_REQUEST_TIMEOUT_MS).toBeGreaterThanOrEqual(EJECT_MIN_REQUEST_MS);
@@ -666,7 +666,7 @@ describe('eject', () => {
     expect(world.requests.filter((r) => r.cmd === 'volume.eject').map((r) => r.timeoutMs)).toEqual([EJECT_BUDGET_MS - 1500 - EJECT_STAT_TIMEOUT_MS]);
   });
 
-  it('R1119 minor 2: the confirming stat after NOT_FOUND is bounded by the same 2 s, so the worst case is stat + request + stat inside the budget', async () => {
+  it('the confirming stat after NOT_FOUND is bounded by the same 2 s, so the worst case is stat + request + stat inside the budget', async () => {
     const { lister, card } = await listed();
     timer.delays.length = 0;
     world.ejectRefusals.set('E', { code: 'NOT_FOUND', effect: () => world.pull('E') });
@@ -674,7 +674,7 @@ describe('eject', () => {
     expect(timer.delays).toEqual([EJECT_STAT_TIMEOUT_MS, EJECT_STAT_TIMEOUT_MS]);
   });
 
-  it('R1119 minor 2: when too little of the budget is left for the helper to finish, nothing is sent (a late ok after the manager gave up cannot happen)', async () => {
+  it('when too little of the budget is left for the helper to finish, nothing is sent (a late ok after the manager gave up cannot happen)', async () => {
     const { lister, card } = await listed();
     world.onStat = () => {
       clock += EJECT_BUDGET_MS - EJECT_STAT_TIMEOUT_MS - EJECT_MIN_REQUEST_MS + 1;
@@ -683,7 +683,7 @@ describe('eject', () => {
     expect(world.ejects()).toEqual([]);
   });
 
-  it('R1119 minor 2: the identity check of an eject gives up after 2 s, not the poll\'s 5 s', async () => {
+  it('the identity check of an eject gives up after 2 s, not the poll\'s 5 s', async () => {
     const { lister, card } = await listed();
     world.hang('E');
     timer.delays.length = 0;
@@ -726,7 +726,7 @@ describe('eject', () => {
     expect(log.filter((l) => l.includes('did not answer'))).toEqual([]);
   });
 
-  it('R1119 minor 3: a stat that throws synchronously leaves nothing outstanding and is tried again at the next poll', async () => {
+  it('a stat that throws synchronously leaves nothing outstanding and is tried again at the next poll', async () => {
     world.put('E', CARD);
     const state = { throwing: true, calls: 0 };
     const lister = throwingLister(state);

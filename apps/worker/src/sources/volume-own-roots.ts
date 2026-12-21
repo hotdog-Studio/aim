@@ -1,5 +1,5 @@
 // The folders AIM itself keeps on a machine whose cards are mounted volumes (Windows), for the `volumes` source: the volume that holds any of them is never offered as a
-// card, so a library on a removable disk, or the config folder on a USB stick, is not imported from (Task 193, design 6.1).
+// card, so a library on a removable disk, or the config folder on a USB stick, is not imported from.
 import { anyRootAllowed } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import type { AppSettings } from '@aim/core/settings';

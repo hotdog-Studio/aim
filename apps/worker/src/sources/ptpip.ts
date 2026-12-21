@@ -8,7 +8,7 @@ import type { GuidStore, LocalStore } from './ptpip/transport.ts';
 import type { Connect, Timers } from './ptpip/session.ts';
 
 /*
- * The "Network camera" source (design §8.2, Task 202): cameras reached by address over PTP/IP, through the client in `ptpip/`, with no
+ * The "Network camera" source: cameras reached by address over PTP/IP, through the client in `ptpip/`, with no
  * external program; registered on every platform and seeded on none (no default instance). The camera rules are the core's, so its
  * cards, ids (`ptp-<serial>`, the same as the gphoto2 type's: a card's nickname and rules carry across the two, and its history between this type and
  * the USB one, but a camera first imported through gphoto2 is read again once: its files are keyed by a rounded size and no time) and

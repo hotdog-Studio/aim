@@ -26,11 +26,11 @@ const GPHOTO2_CHECK_MS = 30_000;
 export interface DropContext {
   /** `drop_settle_s`, `drop_rescan_s` and `poll_interval_s`, read on every decision. */
   settings(): { general: { drop_settle_s: number; drop_rescan_s: number; poll_interval_s: number } };
-  /** What `volumes.source_state` holds for a card (R279). */
+  /** What `volumes.source_state` holds for a card. */
   storedState(volumeId: string): DropState | undefined;
   /** The walker's clock; default monotonic. */
   now?: () => number;
-  /** Whether a drop folder can be written to, proven by making and removing a file (D116): `after_import` other than `keep` is refused at save without it. Default `canWrite`. */
+  /** Whether a drop folder can be written to, proven by making and removing a file: `after_import` other than `keep` is refused at save without it. Default `canWrite`. */
   canWrite?: (dir: string) => Promise<WriteCheck>;
 }
 
@@ -54,12 +54,12 @@ export interface BuiltinSourceContext {
    */
   platform?: Platform;
   /**
-   * The seam of the `volumes` card reader (Task 193): given the platform, the type when a volume lister exists for it, else `undefined`
+   * The seam of the `volumes` card reader: given the platform, the type when a volume lister exists for it, else `undefined`
    * (`volumesTypeFor`; the worker fills it, Windows only). Absent, no platform registers `volumes`.
    */
   volumes?: (platform: Platform) => SourceType | undefined;
   /**
-   * The seam of the Windows "Camera (USB)" source (Task 205): given the platform, the type when the platform has a device helper that can read
+   * The seam of the Windows "Camera (USB)" source: given the platform, the type when the platform has a device helper that can read
    * portable devices (`wpdTypeFor`; the worker fills it, Windows only), else `undefined`. Absent, no platform registers `wpd`.
    */
   wpd?: (platform: Platform) => SourceType | undefined;

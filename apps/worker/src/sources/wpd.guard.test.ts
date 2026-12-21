@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 /**
- * A camera's card is read-only to AIM (Task 205, the first review focus), as a source guard: the two files of the USB camera source name
+ * A camera's card is read-only to AIM, as a source guard: the two files of the USB camera source name
  * exactly four helper commands, `wpd.list`, `wpd.files`, `wpd.copy` and `wpd.cancel`, and no other (no `volume.eject`: a camera is not
  * ejected; no job command), and reach the file system through two calls, `lstat` of a finished copy and `utimes` of its time. The helper's
  * own source is held to read-only by `win-helper-wpd-source.test.ts`; this pins what the worker may ask of it.
@@ -55,7 +55,7 @@ describe('the USB camera source asks the helper for reading only (source guard)'
     for (const file of FILES) expect(code(file)).not.toMatch(/startOwnHelper|job\.adopt|jobHelper|\bownHelper\b/);
   });
 
-  it('R1076 for the card readers too: the volumes type is given `() => deviceHelper`, never the job helper, so a crash in device code ends nothing but the devices', () => {
+  it('for the card readers too: the volumes type is given `() => deviceHelper`, never the job helper, so a crash in device code ends nothing but the devices', () => {
     const app = readFileSync(path.join(import.meta.dirname, '..', 'app.ts'), 'utf8');
     const given = /volumesTypeFor\(platform, \{\s*helper: \(\) => (\w+),/.exec(app);
     expect(given?.[1]).toBe('deviceHelper');

@@ -121,7 +121,7 @@ describe('UploadSession', () => {
   });
 });
 
-describe('placeBesideClip (D15, R876)', () => {
+describe('placeBesideClip', () => {
   const work = (...segments: string[]): string => path.join(dir, 'place', ...segments);
   const put = async (file: string, body: string): Promise<string> => {
     await mkdir(path.dirname(file), { recursive: true });
@@ -297,7 +297,7 @@ describe('placeBesideClip (D15, R876)', () => {
     expect(await readFile(arrived, 'utf8')).toBe('edits');
   });
 
-  it('never removes a name that was taken, whatever error the copy fails with (R876)', async () => {
+  it('never removes a name that was taken, whatever error the copy fails with', async () => {
     const clip = await clipAt(0, 'Trip/IMG_13.CR2');
     const taken = await put(work('0', 'Trip', 'IMG_13.xmp'), 'the one already there');
     const arrived = await put(work('1', 'Trip', 'IMG_13.xmp'), 'edits');
@@ -316,7 +316,7 @@ describe('placeBesideClip (D15, R876)', () => {
     expect(await readFile(arrived, 'utf8')).toBe('edits');
   });
 
-  it('leaves a file it cannot tell is there alone when the copy then fails (R902: an unknown state is never removed)', async () => {
+  it('leaves a file it cannot tell is there alone when the copy then fails (an unknown state is never removed)', async () => {
     const clip = await clipAt(0, 'Trip/IMG_14.CR2');
     const there = await put(work('0', 'Trip', 'IMG_14.xmp'), 'the one already there');
     const arrived = await put(work('1', 'Trip', 'IMG_14.xmp'), 'edits');

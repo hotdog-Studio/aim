@@ -13,7 +13,7 @@ import { CancelledError, ConnectionClosedError, PtpIpSession, PtpIpTimeoutError,
 import type { ByteSink, Connect, MakerSteps, Timers } from './session.ts';
 
 /*
- * The PTP/IP transport of the camera core (design §8.2, Task 202): `CameraTransport` over `PtpIpSession`. It decides nothing the core
+ * The PTP/IP transport of the camera core: `CameraTransport` over `PtpIpSession`. It decides nothing the core
  * decides (when to ask, back-off, batching, path safety, ids); it reports what the camera said and throws what went wrong.
  *
  * READ-ONLY: the session can send nine operations and no data phase (packets.ts, session.ts); files are written only below the `workDir`
@@ -189,7 +189,7 @@ export function identityOf(info: DeviceInfo): CameraIdentity {
   return { serial: serialOf(info.serialNumber), model: parseSummaryModel(summary), label: parseSummaryLabel(summary), vendor: info.manufacturer.trim() || undefined };
 }
 
-/** `store_00010001`: the store as a folder name, as gphoto2 names it (the local copy keeps the store, R163). */
+/** `store_00010001`: the store as a folder name, as gphoto2 names it (the local copy keeps the store). */
 const storeFolder = (storageId: number): string => `store_${storageId.toString(16).padStart(8, '0')}`;
 
 const isRoot = (handle: number): boolean => handle === 0 || handle === 0xffffffff;
@@ -241,7 +241,7 @@ export interface PtpIpTransportDeps {
   connect?: Connect;
   timers?: Timers;
   store?: LocalStore;
-  /** The maker modules (Task 203) a session may pick one of after DeviceInfo; none exists yet. */
+  /** The maker modules a session may pick one of after DeviceInfo; none exists yet. */
   makers?: readonly MakerSteps[];
   /** The zone the worker renders dates in (its `TZ`); default this process's own. A copy's time is the camera's wall clock in this zone (`copyTimeOf`). */
   tz?: string;
@@ -288,7 +288,7 @@ export class PtpIpTransport implements CameraTransport {
 
   /** The GUID for `key`: the one in use, else the one remembered, else a fresh one. */
   private guidFor(key: string): Buffer {
-    // A card that was deleted after its GUID was saved with it: the camera meets AIM as a stranger again, from this connection on (M1).
+    // A card that was deleted after its GUID was saved with it: the camera meets AIM as a stranger again, from this connection on.
     if (this.saved.has(key) && this.rowGone(key)) {
       this.saved.delete(key);
       this.guidOf.delete(key);
@@ -316,8 +316,8 @@ export class PtpIpTransport implements CameraTransport {
    * Keeps the GUID with the camera's card once the camera has told us which card it is. The store is asked on every connection (it answers at
    * once when the row already holds this GUID), so a card that was deleted and is listed again gets the GUID saved with its new row. A deleted
    * card whose GUID was saved is seen before the next connection (`guidFor`), which then presents a new one; a connection already open when the
-   * card is deleted is the last to present the old one (M1). A store that throws is the connection's failure only while the GUID has never been
-   * saved (the session is closed by the caller, M2): once it has been, a store that is busy or full for a moment is said in the log and the
+   * card is deleted is the last to present the old one. A store that throws is the connection's failure only while the GUID has never been
+   * saved (the session is closed by the caller): once it has been, a store that is busy or full for a moment is said in the log and the
    * connection, which already works, goes on (the next one offers the GUID again).
    */
   private remember(port: CameraPort, info: DeviceInfo): void {
@@ -343,7 +343,7 @@ export class PtpIpTransport implements CameraTransport {
     try {
       this.remember(port, session.deviceInfo);
     } catch (e) {
-      // A store that throws (the database busy, a full disk) must not leave the camera held by a session nobody will close (M2).
+      // A store that throws (the database busy, a full disk) must not leave the camera held by a session nobody will close.
       await session.close().catch(() => undefined);
       throw e;
     }
@@ -447,7 +447,7 @@ export class PtpIpTransport implements CameraTransport {
       if (entries.has(handle)) continue;
       if (++budget.objects > MAX_OBJECTS) throw new Error(`The camera lists more than ${MAX_OBJECTS} files and folders`);
       const info = await session.objectInfo(handle); // NOSONAR S9382: one transaction at a time on a session
-      // The 64-bit size is asked for only when ObjectInfo's 32 bits say "4 GiB or more" (all ones): that halves the requests of a listing (M7).
+      // The 64-bit size is asked for only when ObjectInfo's 32 bits say "4 GiB or more" (all ones): that halves the requests of a listing.
       const size = info.format === FORMAT_ASSOCIATION ? 0 : await this.sizeOf(session, handle, info); // NOSONAR S9382: one transaction at a time on a session
       const entry: Entry = { handle, info, size };
       entries.set(handle, entry);

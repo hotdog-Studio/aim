@@ -2,7 +2,7 @@ import type { Db } from '@aim/core/db';
 import type { GuidStore } from './ptpip/transport.ts';
 
 /*
- * Where the PTP/IP client's initiator GUID is kept (design §8.2, Task 202): `volumes.source_state` of the camera's own card, as
+ * Where the PTP/IP client's initiator GUID is kept: `volumes.source_state` of the camera's own card, as
  * `{"ptpip":{"guid":"<32 hex digits>","port":"ptpip:<host>:<port>"}}`. The GUID names AIM to a camera; one that pairs remembers it, so it
  * must not change between connections or restarts. It is not a secret (it crosses the network in the clear). The card's row exists once
  * the camera has been listed; until then the client keeps the GUID in memory and saves it at its next connection.

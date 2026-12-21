@@ -1,4 +1,4 @@
-// The USB camera source against the REAL helper on a real Windows machine (Task 205; Windows only, skipped with a reason elsewhere or without the
+// The USB camera source against the REAL helper on a real Windows machine (Windows only, skipped with a reason elsewhere or without the
 // in-box C# compiler). CARD SAFETY: this file asks the helper for `wpd.list` and nothing else. It opens no device for reading files and writes
 // nothing; the helper's trace (AIM_HELPER_TRACE=1) shows every device it opened was opened with read access only. What the source lists is
 // judged against an independent `wpd.list` of the helper's own, so a PC that does have a camera or a phone plugged in still passes; on the

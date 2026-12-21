@@ -9,7 +9,7 @@ import type { CameraFile } from './transport.ts';
 import { NO_ANSWER_MESSAGE, STAGING_SUFFIX, WPD_CANCEL_WAIT_MS, WPD_RESTART_RECHECKS, WPD_RESTART_RECHECK_MS, WPD_STALL_WINDOW_MS, WpdTransport } from './wpd-transport.ts';
 
 /**
- * Fix round 3 of Task 205: the restart of a wedged device helper waits while the card reader may still be inside an eject on it (asking again, bounded), and says
+ * Fix round 3: the restart of a wedged device helper waits while the card reader may still be inside an eject on it (asking again, bounded), and says
  * why it was asked and whether it is a failure the user should hear of; a restart caused only by a missing FINAL reply after every file succeeded is not.
  * Also two cases of the progress look: a finished file whose event never comes, and a stale `.part`.
  */
@@ -104,7 +104,7 @@ describe('the restart waits for an eject that may still be running on the helper
   });
 
   it('gives up after the rechecks when an eject is somehow in flight for ever: no restart, said in the log, the line is freed so the next copy goes on', async () => {
-    // An eject is "running" for as many looks as the first restart makes, and no more: M9, the next copy asks again and finds it ended.
+    // An eject is "running" for as many looks as the first restart makes, and no more: the next copy asks again and finds it ended.
     let looks = 0;
     helper.ejectMayBeRunning = () => looks++ <= WPD_RESTART_RECHECKS;
     const [port] = await transport.detect();

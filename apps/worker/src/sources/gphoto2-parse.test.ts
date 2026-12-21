@@ -278,7 +278,7 @@ describe('assertSafeArgs', () => {
     }
   });
 
-  it('refuses upload, directory and tethered or sound capture flags (R157)', () => {
+  it('refuses upload, directory and tethered or sound capture flags', () => {
     expect(() => assertSafeArgs(['--upload-file', '/w/DSC_0001.JPG'])).toThrow(
       'forbidden gphoto2 argument',
     );
@@ -301,7 +301,7 @@ describe('assertSafeArgs', () => {
     expect(() => assertSafeArgs(['-L', '-q'])).not.toThrow();
   });
 
-  it('does not mistake a value for a short forbidden flag (R157)', () => {
+  it('does not mistake a value for a short forbidden flag', () => {
     expect(() =>
       assertSafeArgs([
         '--port',

@@ -12,7 +12,7 @@ import { VOLUMES_CAPABILITIES, VolumesSource, isCardVolume, volumeIdOf, volumesT
 import type { OwnRoot } from './volumes.ts';
 
 /**
- * The `volumes` source (Task 193, design 6.1) over a fake lister: what is a card, the id, the drives AIM keeps out, sessions that only
+ * The `volumes` source over a fake lister: what is a card, the id, the drives AIM keeps out, sessions that only
  * read, and `eject`. Platform-neutral: the lister is a stand-in, and the roots are compared as Windows paths on every machine.
  */
 
@@ -147,7 +147,7 @@ describe('poll', () => {
     ]);
   });
 
-  it('review focus 2: a second card in the same letter is the same key with another id, which the manager reads as removal plus add', async () => {
+  it('a second card in the same letter is the same key with another id, which the manager reads as removal plus add', async () => {
     const s = source();
     const [first] = await s.poll();
     listed = [volume({ serial: '5E6F7A8B', label: 'SECOND' })];
@@ -379,7 +379,7 @@ describe('eject', () => {
     expect(ejectCalls).toEqual([]);
   });
 
-  it('R1119: is a refusal, never unsupported, when the lister cannot eject', async () => {
+  it('is a refusal, never unsupported, when the lister cannot eject', async () => {
     const s = source();
     await s.poll();
     expect(await s.eject('1A2B-3C4D')).toEqual({ ejected: false, reason: 'in_use', message: EJECT_NO_HELPER_MESSAGE });

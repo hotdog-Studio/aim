@@ -1,5 +1,5 @@
 // While a settings repair has dropped a destination, a drop folder's After import moves and deletes nothing, and the job log says why in one
-// line (the owner's D58). Each case runs the real pipeline: a drop folder, a job, the Folder exporter and the step, with the stored settings
+// line. Each case runs the real pipeline: a drop folder, a job, the Folder exporter and the step, with the stored settings
 // document written as the web would have saved it before the repair.
 import { appendFile, stat, utimes } from 'node:fs/promises';
 import path from 'node:path';
@@ -17,7 +17,7 @@ const GENERAL = { auto_import: true, poll_interval_s: 1, drop_settle_s: SETTLE_M
 /** The line the job log gets while a dropped destination holds the step. */
 const HOLD = 'dropped from the settings';
 
-describe('After import holds while a settings repair has dropped a destination (D58)', () => {
+describe('After import holds while a settings repair has dropped a destination', () => {
   let worker: TestWorker;
   let dropDir: string;
   let nas: string;

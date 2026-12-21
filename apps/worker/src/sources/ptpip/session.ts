@@ -111,7 +111,7 @@ export const realTimers: Timers = {
     const timer = setTimeout(fn, ms);
     return () => clearTimeout(timer);
   },
-  // A clock that only runs forward: a change of the wall clock during a transfer must not miscount the time spent in AIM's own sink (M5).
+  // A clock that only runs forward: a change of the wall clock during a transfer must not miscount the time spent in AIM's own sink.
   now: () => performance.now(),
 };
 
@@ -331,7 +331,7 @@ export interface SessionOptions {
   /** Ends the session's connections when it aborts (a deadline of the caller's). */
   signal?: AbortSignal;
   /**
-   * The registry of maker modules (Task 203's door). After DeviceInfo the session picks the FIRST module whose pure `matches` is true (at most
+   * The registry of maker modules. After DeviceInfo the session picks the FIRST module whose pure `matches` is true (at most
    * one), freezes THAT module's `extraOperations` and only then runs its hooks. Every module's list is checked before any connection is made, so
    * a list that names a denied code (or one that is not a 16-bit code) makes `open` throw at once, a module that would never match included.
    * An empty or absent registry changes nothing.
@@ -343,7 +343,7 @@ export interface SessionOptions {
 export type DeviceInfoDataset = DeviceInfo;
 
 /**
- * What a maker's network connection needs beyond standard PTP/IP. Task 203's findings built no module (Sony and Nikon's current bodies are not
+ * What a maker's network connection needs beyond standard PTP/IP. The findings built no module (Sony and Nikon's current bodies are not
  * reachable without the maker's own program, Canon needs nothing beyond the standard client), so the registry is empty today; a module is added
  * with its row in `makers/guard.test.ts`. `matches` is PURE and TOTAL (no I/O, never throws: it is asked of each module in turn and the first
  * match wins). `extraOperations` are read-only operation codes that join the allow-list for this module's session only; none may be on the

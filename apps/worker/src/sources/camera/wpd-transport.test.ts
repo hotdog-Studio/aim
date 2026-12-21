@@ -22,8 +22,8 @@ import {
 } from './wpd-transport.ts';
 
 /**
- * The WPD transport against a scripted helper (Task 205): what each helper reply and event means to the camera core, with the helper's
- * `wpd.cancel` and outage rules of Task 204. The real helper over the wire (and the fake exe) is `wpd.journey.test.ts`.
+ * The WPD transport against a scripted helper: what each helper reply and event means to the camera core, with the helper's
+ * `wpd.cancel` and outage rules. The real helper over the wire (and the fake exe) is `wpd.journey.test.ts`.
  */
 
 const ID = String.raw`\\?\usb#vid_04a9&pid_32b4#0000a1b2c3d4#{6ac27878-a6fa-4155-ba85-f98f491d4f33}`;
@@ -164,7 +164,7 @@ describe('detect and identify', () => {
     const first = transport.detect();
     await timers.whenArmed(WPD_LIST_TIMEOUT_MS);
     const second = transport.detect();
-    // I3: the poll that found the list outstanding does not wait for it: it has the last list at once, with no timer of its own.
+    // The poll that found the list outstanding does not wait for it: it has the last list at once, with no timer of its own.
     expect(await second).toEqual([]);
     expect(timers.pending.filter((ms) => ms === WPD_LIST_TIMEOUT_MS)).toHaveLength(1);
     timers.fire(WPD_LIST_TIMEOUT_MS);
@@ -244,7 +244,7 @@ describe('list', () => {
     expect(said.join('\n')).toContain('3 entries');
   });
 
-  it('D92: a device read whole (no storage has a DCIM) lists its files and folders, with no DCIM folder invented, for the importer’s camera-folder rule to judge', async () => {
+  it('a device read whole (no storage has a DCIM) lists its files and folders, with no DCIM folder invented, for the importer’s camera-folder rule to judge', async () => {
     const port = await camera();
     helper.files = () =>
       Promise.resolve({
@@ -259,7 +259,7 @@ describe('list', () => {
     expect(said).toEqual([]);
   });
 
-  it('D92: tells a device with storages and nothing on them from one with no storage at all, in the log', async () => {
+  it('tells a device with storages and nothing on them from one with no storage at all, in the log', async () => {
     const port = await camera();
     helper.files = () => Promise.resolve({ files: [], storages: 0, storageCount: 2, whole: true });
     expect(await transport.list(port)).toEqual({ files: [], folders: [] });
@@ -452,7 +452,7 @@ describe('fetch', () => {
     expect(second).toMatchObject({ file: b, error: expect.stringContaining('not in the work folder') });
   });
 
-  it('I5: fails a file the helper wrote at another size than its listing gave (the object id names another file now), and keeps one whose size the listing did not know', async () => {
+  it('fails a file the helper wrote at another size than its listing gave (the object id names another file now), and keeps one whose size the listing did not know', async () => {
     const port = await camera();
     const swapped = file('DCIM/100CANON/IMG_0001.JPG', { size: 11 });
     const unknown = file('DCIM/100CANON/IMG_0002.MP4', { size: SIZE_UNKNOWN });

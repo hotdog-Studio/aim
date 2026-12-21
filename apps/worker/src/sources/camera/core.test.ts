@@ -11,7 +11,7 @@ import { UnreachableError, cameraLocalPath } from './transport.ts';
 import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTransport } from './transport.ts';
 
 /**
- * The camera core against a fake transport: this is how the PTP/IP and WPD transports test their rules (Tasks 202, 205), and the
+ * The camera core against a fake transport: this is how the PTP/IP and WPD transports test their rules, and the
  * gphoto2 transport's own behaviour is pinned by `../ptp.test.ts`, which drives the same core through the real gphoto2 argument lists.
  */
 
@@ -354,7 +354,7 @@ describe('CameraSession', () => {
   });
 });
 
-describe('CameraSession path safety (R164): every transport passes through it', () => {
+describe('CameraSession path safety: every transport passes through it', () => {
   const sessionOf = (transport: FakeTransport, batchSize?: number): CameraSession => new CameraSession({ volumeId: CAMERA.id, port: USB, transport, batchSize });
 
   it('lists a file whose folder or name could leave its folder as unreadable, whatever transport listed it', async () => {
@@ -409,7 +409,7 @@ describe('CameraSession path safety (R164): every transport passes through it', 
   });
 });
 
-describe('CameraSession.materializeMany batching (R147, R151)', () => {
+describe('CameraSession.materializeMany batching', () => {
   const MIB = 1024 * 1024;
   const sessionOf = (transport: FakeTransport, batchSize?: number): CameraSession => new CameraSession({ volumeId: CAMERA.id, port: USB, transport, batchSize });
   const named = (folder: string, names: string[], size = 1000): CameraFile[] => names.map((n) => file(folder, n, size));
@@ -494,7 +494,7 @@ describe('CameraSession.materializeMany batching (R147, R151)', () => {
   });
 });
 
-describe('CameraSession path safety on Windows (Task 202): the names a camera sends are judged by the platform the copy lands on', () => {
+describe('CameraSession path safety on Windows: the names a camera sends are judged by the platform the copy lands on', () => {
   const sessionOf = (transport: FakeTransport, platform: Platform): CameraSession => new CameraSession({ volumeId: CAMERA.id, port: USB, transport, platform });
 
   /** A name each Windows rule refuses: a stream (`:`), a device (with and without an extension), a trailing dot or space, a forbidden character, a padded step. */
@@ -567,7 +567,7 @@ describe('CameraSession path safety on Windows (Task 202): the names a camera se
   });
 });
 
-describe('what a transport’s errors mean to the core (pinned for the PTP/IP transport, Task 202)', () => {
+describe('what a transport’s errors mean to the core (pinned for the PTP/IP transport)', () => {
   const NETWORK_ID = 'ptp-net:192.168.1.5';
   const asError = (e: unknown): Error => (e instanceof Error ? e : new Error(String(e)));
   const netFailing = (failure: Error): FakeTransport => {
@@ -630,7 +630,7 @@ describe('what a transport’s errors mean to the core (pinned for the PTP/IP tr
   });
 });
 
-describe('CameraSession.materializeMany matches results to the files it was given by object identity (Task 202)', () => {
+describe('CameraSession.materializeMany matches results to the files it was given by object identity', () => {
   it('tells a file whose transport answered with a copy that the camera did not hand it over', async () => {
     const transport = new FakeTransport();
     const one = file(DCIM, '1.JPG');
@@ -642,7 +642,7 @@ describe('CameraSession.materializeMany matches results to the files it was give
   });
 });
 
-describe('a camera with no usable serial number (Task 202)', () => {
+describe('a camera with no usable serial number', () => {
   it.each([
     ['empty', ''],
     ['blank', '   '],
@@ -664,7 +664,7 @@ describe('a camera with no usable serial number (Task 202)', () => {
   });
 });
 
-describe('two camera files that would be one file on disk (Task 202 fix round 1): refused by the core, whatever transport staged them', () => {
+describe('two camera files that would be one file on disk: refused by the core, whatever transport staged them', () => {
   const sessionOf = (transport: FakeTransport, platform: Platform, stagingSuffix: string | null = '.part'): CameraSession =>
     new CameraSession({ volumeId: CAMERA.id, port: USB, transport, platform, stagingSuffix: stagingSuffix ?? undefined });
   const errors = async (session: CameraSession): Promise<Array<string | undefined>> => (await collect(session.list())).map((f) => f.readError);
@@ -758,7 +758,7 @@ describe('two camera files that would be one file on disk (Task 202 fix round 1)
   });
 });
 
-describe('the twin key folds names as far as a file system might (Task 202 fix round 2)', () => {
+describe('the twin key folds names as far as a file system might', () => {
   const sessionOf = (transport: FakeTransport, platform: Platform): CameraSession =>
     new CameraSession({ volumeId: CAMERA.id, port: USB, transport, platform, stagingSuffix: '.part' });
   const errorsOf = async (names: string[], platform: Platform): Promise<Array<string | undefined>> => {
@@ -800,7 +800,7 @@ describe('the twin key folds names as far as a file system might (Task 202 fix r
   });
 });
 
-describe('a hand-back by relpath resolves to the file that was accepted (Task 202 fix round 2)', () => {
+describe('a hand-back by relpath resolves to the file that was accepted', () => {
   it('resolves two files of one relpath to the first listed, never to the refused twin, and refuses a hand-back with no accepted file', async () => {
     const transport = new FakeTransport();
     const first = file(DCIM, 'A.JPG', 1);
@@ -823,7 +823,7 @@ describe('a hand-back by relpath resolves to the file that was accepted (Task 20
   });
 });
 
-describe('a cancel reaches a listing (Task 202 fix round 2)', () => {
+describe('a cancel reaches a listing', () => {
   it('hands the job’s signal to the transport’s list, and nothing when there is none', async () => {
     const transport = new FakeTransport();
     const session = new CameraSession({ volumeId: CAMERA.id, port: USB, transport });

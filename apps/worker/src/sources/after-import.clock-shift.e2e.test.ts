@@ -1,5 +1,5 @@
-// A drop folder whose after-import step deletes: a file re-sent with its time moved by a clock or zone change (design 6.5, Task 196)
-// is recognised by its bytes as one already imported, and the step takes it only when its bytes are proven at the destination (D1).
+// A drop folder whose after-import step deletes: a file re-sent with its time moved by a clock or zone change
+// is recognised by its bytes as one already imported, and the step takes it only when its bytes are proven at the destination.
 import { copyFile, mkdir, rm, stat, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';

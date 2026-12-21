@@ -7,9 +7,9 @@ import { HOOK_TIMEOUT_MS, OPERATION_TIMEOUT_MS, PtpIpSession, PtpIpTimeoutError,
 import type { MakerSteps, SessionOptions } from './session.ts';
 
 /**
- * Task 203 (the first thing, from Task 202's review, M4): a maker's hook is raced against the session's abort and bounded as a whole by
+ * A maker's hook is raced against the session's abort and bounded as a whole by
  * `HOOK_TIMEOUT_MS` on the injected clock, so a hook that waits for anything other than `session.send` can never hang `open` (or a listing).
- * Every wait here is the manual clock's; nothing waits in real time (R501).
+ * Every wait here is the manual clock's; nothing waits in real time.
  */
 
 const GUID = Buffer.alloc(16, 7);
@@ -34,7 +34,7 @@ afterEach(async () => {
   await responder.close();
 });
 
-describe('the bound on a maker hook (R501: the injected clock)', () => {
+describe('the bound on a maker hook (the injected clock)', () => {
   it('is its own number, apart from the transaction deadline and the stall wait, so a test (and a reader) can tell the timers apart', () => {
     expect(HOOK_TIMEOUT_MS).toBe(90_000);
     expect([TRANSACTION_DEADLINE_MS, OPERATION_TIMEOUT_MS]).not.toContain(HOOK_TIMEOUT_MS);

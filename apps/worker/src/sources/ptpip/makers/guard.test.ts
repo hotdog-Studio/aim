@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ALLOWED_OPERATIONS, isDeniedOperation } from '../packets.ts';
 
 /**
- * The static guard on the maker modules (Task 203). A maker's own operation codes are the one place where the read-only rule could leak:
+ * The static guard on the maker modules. A maker's own operation codes are the one place where the read-only rule could leak:
  * the session's deny-list cannot know which vendor codes (0x9000 and up) change a camera, so each maker file is pinned here to its EXACT
  * set of operation codes.
  *
@@ -27,7 +27,7 @@ import { ALLOWED_OPERATIONS, isDeniedOperation } from '../packets.ts';
  *  - an operation name that writes, deletes, captures, switches a mode, or sends a profile or a firmware, and any data-phase builder.
  *  - any code on the deny-list, even when somebody pins it.
  *
- * Task 203's findings built NO maker module: Sony and current Nikon bodies are "not supported over the network; use USB", and Canon and
+ * The findings built NO maker module: Sony and current Nikon bodies are "not supported over the network; use USB", and Canon and
  * older Nikon use the standard client only, so the pinned table is empty and any file in `makers/` fails here.
  */
 

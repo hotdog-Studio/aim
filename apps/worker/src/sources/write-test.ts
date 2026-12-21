@@ -159,7 +159,7 @@ async function queueKeyOf(dir: string, platform: Platform): Promise<string> {
 const turns = new Map<string, Promise<unknown>>();
 
 /**
- * Whether AIM can write to `dir`, proven by doing it on every platform (D116): a file is created there with exclusive create
+ * Whether AIM can write to `dir`, proven by doing it on every platform: a file is created there with exclusive create
  * (`.aim-write-test-<16 hex digits>`, no bytes) and removed again, and a leftover of an earlier test is removed first. A folder
  * that does not exist counts as writable: there is nothing in it to move or delete yet. A failure carries the system's words. A folder that
  * lets AIM make the file but not remove it keeps the one file and is given no second. Tests of one folder, by its real path whatever name it

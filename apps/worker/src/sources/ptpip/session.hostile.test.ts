@@ -23,9 +23,9 @@ import {
 import type { ByteSink, Channel, Connect, MakerSteps, SessionOptions } from './session.ts';
 
 /**
- * Task 202 fix round 1: what keeps a transaction alive (only its own progress), what a cancel does at every stage, the size checks that come
+ * Fix round 1: what keeps a transaction alive (only its own progress), what a cancel does at every stage, the size checks that come
  * as early as a mismatch is certain, the stream-level behaviour of the channel (fragmentation, back-pressure) and a maker's door
- * (extra operations, the hook before OpenSession). Every timeout is the injected clock's (R501).
+ * (extra operations, the hook before OpenSession). Every timeout is the injected clock's.
  */
 
 const GUID = Buffer.alloc(16, 7);
@@ -410,7 +410,7 @@ describe('what the channel does with the stream', () => {
   }, 20_000);
 });
 
-describe('a registry of maker modules, the door Task 203 builds on (round 2: one is picked after DeviceInfo, its codes frozen, then its hooks run)', () => {
+describe('a registry of maker modules, the door (round 2: one is picked after DeviceInfo, its codes frozen, then its hooks run)', () => {
   beforeEach(() => start());
 
   const maker = (over: Partial<MakerSteps> = {}): MakerSteps => ({ name: 'test', matches: () => true, extraOperations: [], ...over });

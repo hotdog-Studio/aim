@@ -14,7 +14,7 @@ import { PtpIpTransport, memoryGuids } from './transport.ts';
 import type { LocalStore } from './transport.ts';
 
 /**
- * Task 202 fix round 2, the transport: a cancel reaches a LISTING (it ends within one request's bound, the session is closed, nothing is
+ * Fix round 2, the transport: a cancel reaches a LISTING (it ends within one request's bound, the session is closed, nothing is
  * listed), a cancel reaches a copy whose sink is stuck, and a maker's beforeList hook runs between the open and the first request.
  */
 
@@ -166,7 +166,7 @@ describe('a maker’s beforeList and afterInit hooks (hook points only; no maker
     expect(ops.slice(at, at + 5)).toEqual([OP.GetDeviceInfo, OP.OpenSession, 0x9801, 0x9801, OP.GetStorageIDs]);
   });
 
-  it('ends a listing whose beforeList never settles when the job is cancelled, and, with no cancel, at the hook’s own bound (Task 203, M4)', async () => {
+  it('ends a listing whose beforeList never settles when the job is cancelled, and, with no cancel, at the hook’s own bound', async () => {
     await start({ objects: files(1) });
     const hung = (): MakerSteps => ({ name: 'hung', matches: () => true, extraOperations: [], beforeList: () => new Promise<void>(() => undefined) });
     const transport = transportOf({ makers: [hung()] });

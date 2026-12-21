@@ -6,7 +6,7 @@ import { isWriteTestFile } from './write-test.ts';
 
 /**
  * The folders Windows keeps at the top of a volume (lower case, compared in any case): the volume's index and tracking data and the
- * recycle bin. A card that carries one is read without it, on every platform (D63); only the FIRST segment is looked at, so a folder
+ * recycle bin. A card that carries one is read without it, on every platform; only the FIRST segment is looked at, so a folder
  * of that name deeper down, or a longer name that starts with one, is the user's own.
  */
 const SYSTEM_FOLDERS: ReadonlySet<string> = new Set(['system volume information', '$recycle.bin', 'recycler']);
@@ -14,7 +14,7 @@ const SYSTEM_FOLDERS: ReadonlySet<string> = new Set(['system volume information'
 /**
  * True when any segment starts with '.', or the basename starts with '._' (AppleDouble), or the first segment is a Windows system folder
  * (`SYSTEM_FOLDERS`). `.` and `..` are path steps, not hidden names: a camera that lists one has the file marked unsafe and
- * read as an error (R164), which hiding it would bury.
+ * read as an error, which hiding it would bury.
  */
 export function isHiddenPath(relpath: string): boolean {
   const segments = relpath.split('/').filter((s) => s !== '' && s !== '.' && s !== '..');
@@ -53,7 +53,7 @@ async function* visit(abs: string, rel: string, depth: number, opts: WalkOptions
     if (st.isDirectory()) {
       yield* walk(abs, rel, depth, opts);
     } else if (st.isFile() && !isWriteTestFile(path.basename(abs), st)) {
-      // The file `canWrite` makes (or a crash left) is nobody's data and no walk lists it (D116). This walker is shared with the card scans
+      // The file `canWrite` makes (or a crash left) is nobody's data and no walk lists it. This walker is shared with the card scans
       // (block cards, Windows drive cards, fake cards): a zero-byte regular file of that exact name is hidden from every walk, which is harmless on a
       // card because AIM never makes one there and a hidden file without an extension is never imported anyway.
       await access(abs, constants.R_OK);

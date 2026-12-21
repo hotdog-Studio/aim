@@ -31,7 +31,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }),
   };
 });
-// The move goes through `renameRetry` (Task 185), which calls the file system's rename itself: the break is injected there.
+// The move goes through `renameRetry`, which calls the file system's rename itself: the break is injected there.
 vi.mock('../fsutil.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../fsutil.ts')>();
   return {
@@ -47,7 +47,7 @@ vi.mock('../fsutil.ts', async (importOriginal) => {
       if (broken.failNth === broken.calls && broken.failWithNothing) throw undefined;
       if (broken.failNth === broken.calls) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
       if (broken.rename !== undefined && String(src).endsWith(broken.rename)) throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
-      const moved = await actual.renameRetry(src, dst, { wait: async () => undefined, ...deps }); // instant waits (R501)
+      const moved = await actual.renameRetry(src, dst, { wait: async () => undefined, ...deps }); // instant waits
       if (broken.after !== undefined) {
         const hook = broken.after;
         broken.after = undefined;
@@ -58,7 +58,7 @@ vi.mock('../fsutil.ts', async (importOriginal) => {
   };
 });
 
-// The write test is let through, and the folders it is asked about are recorded: none may lie outside the drop folder (Task 214, review 1).
+// The write test is let through, and the folders it is asked about are recorded: none may lie outside the drop folder.
 const writeTests = vi.hoisted(() => ({ asked: [] as string[] }));
 vi.mock('./write-test.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./write-test.ts')>();
@@ -116,7 +116,7 @@ function plan(over: Partial<AfterImportPlan> & Pick<AfterImportPlan, 'entries'>)
   return { dropDir: drop, doneDir: DEFAULT_DONE_DIR, card: 'phone', policy: 'move', removeCardFolder: true, ...over };
 }
 
-/** A row of the job; `landed` is what the worker proved for it (own bytes at every enabled destination that keeps them, D1). */
+/** A row of the job; `landed` is what the worker proved for it (own bytes at every enabled destination that keeps them). */
 const row = (relpath: string, status: string, reason: string | null = null, landed = true): AfterImportRow => ({ relpath, size: 3, mtime: MTIME, status, reason, landed });
 
 describe('effectiveAfterImport', () => {
@@ -155,7 +155,7 @@ describe('entriesToHandle', () => {
     expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
   });
 
-  it('lets a sidecar row follow a clip the step takes: imported, imported before or a duplicate (R664, R725, R889)', () => {
+  it('lets a sidecar row follow a clip the step takes: imported, imported before or a duplicate', () => {
     const rows = [
       row('DCIM/IMG_1.CR3', 'imported'),
       row('DCIM/IMG_1.xmp', 'ignored', 'sidecar'),
@@ -166,11 +166,11 @@ describe('entriesToHandle', () => {
       row('DCIM/IMG_4.XMP', 'ignored', 'sidecar'),
       row('DCIM/notes.txt', 'ignored', 'file_type'),
     ];
-    // IMG_4.CR3 is taken (imported before) and its sidecar row (the step finds it in the folder, R883) is proven: they go together (D52, R889).
+    // IMG_4.CR3 is taken (imported before) and its sidecar row (the step finds it in the folder) is proven: they go together.
     expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/IMG_1.CR3', 'DCIM/IMG_4.CR3', 'DCIM/IMG_1.xmp', 'DCIM/IMG_4.XMP']);
   });
 
-  it('keeps the whole stem when one clip of it stays: a sidecar that pairs with several clips makes them one group (R725, Note 3)', () => {
+  it('keeps the whole stem when one clip of it stays: a sidecar that pairs with several clips makes them one group', () => {
     const rows = [
       row('DCIM/A.CR3', 'imported'),
       row('DCIM/A.JPG', 'failed', 'read_error'),
@@ -195,7 +195,7 @@ describe('entriesToHandle', () => {
   });
 });
 
-describe('entriesToHandle: a sidecar and every clip it pairs with are one group (Note 3)', () => {
+describe('entriesToHandle: a sidecar and every clip it pairs with are one group', () => {
   const owed = (relpath: string): AfterImportRow => ({ ...row(relpath, 'ignored', 'sidecar', true), owed: true });
 
   it('keeps the JPG and the sidecar with a CR2 that failed', () => {
@@ -215,7 +215,7 @@ describe('entriesToHandle: a sidecar and every clip it pairs with are one group 
   });
 });
 
-describe('entriesToHandle: a clip goes only together with its owed sidecars (D48, R869)', () => {
+describe('entriesToHandle: a clip goes only together with its owed sidecars', () => {
   /** A sidecar row; `owed`: some destination can place it, `landed`: every such destination holds it as recorded. */
   const sidecar = (relpath: string, landed: boolean, owed: boolean): AfterImportRow => ({ ...row(relpath, 'ignored', 'sidecar', landed), owed });
 
@@ -235,7 +235,7 @@ describe('entriesToHandle: a clip goes only together with its owed sidecars (D48
     expect(keptRows(rows)).toBe(3);
   });
 
-  it('leaves a sidecar nobody can place alone: it stays and the clip goes (D47, R744)', () => {
+  it('leaves a sidecar nobody can place alone: it stays and the clip goes', () => {
     const rows = [row('DCIM/A.CR3', 'imported'), sidecar('DCIM/A.xmp', false, false)];
     expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/A.CR3']);
     expect(keptRows(rows)).toBe(1);
@@ -247,7 +247,7 @@ describe('entriesToHandle: a clip goes only together with its owed sidecars (D48
   });
 });
 
-describe('entriesToHandle: a sidecar no destination copies moves with its clip and stays on delete (D51, R883)', () => {
+describe('entriesToHandle: a sidecar no destination copies moves with its clip and stays on delete', () => {
   const unowed = (relpath: string): AfterImportRow => ({ ...row(relpath, 'ignored', 'sidecar', false), owed: false });
 
   it('moves the un-owed sidecar with a clip that goes: nothing is left alone', () => {
@@ -271,7 +271,7 @@ describe('entriesToHandle: a sidecar no destination copies moves with its clip a
   it.each([
     ['imported before', 'already_imported'],
     ['a duplicate', 'duplicate'],
-  ])('moves it with a clip that is %s: the step finds the sidecar in the folder, so nothing is left alone (D51, R889)', (_label, reason) => {
+  ])('moves it with a clip that is %s: the step finds the sidecar in the folder, so nothing is left alone', (_label, reason) => {
     const rows = [row('DCIM/A.CR3', 'skipped', reason), unowed('DCIM/A.xmp')];
     expect(entriesToHandle(rows, 'move').map((e) => e.relpath)).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
     expect(keptRows(rows, 'move')).toBe(0);
@@ -280,13 +280,13 @@ describe('entriesToHandle: a sidecar no destination copies moves with its clip a
   it.each([
     ['imported before', 'already_imported'],
     ['a duplicate', 'duplicate'],
-  ])('leaves it under delete with a clip that is %s: AIM never deletes bytes it did not copy (D51)', (_label, reason) => {
+  ])('leaves it under delete with a clip that is %s: AIM never deletes bytes it did not copy', (_label, reason) => {
     const rows = [row('DCIM/A.CR3', 'skipped', reason), unowed('DCIM/A.xmp')];
     expect(entriesToHandle(rows, 'delete').map((e) => e.relpath)).toEqual(['DCIM/A.CR3']);
   });
 });
 
-describe('entriesToHandle: the group covers every clip the step may take (D52, R889)', () => {
+describe('entriesToHandle: the group covers every clip the step may take', () => {
   const owed = (relpath: string, landed: boolean): AfterImportRow => ({ ...row(relpath, 'ignored', 'sidecar', landed), owed: true });
 
   it.each([
@@ -319,14 +319,14 @@ describe('entriesToHandle: the group covers every clip the step may take (D52, R
   });
 });
 
-describe('entriesToHandle: only a file whose own bytes landed at every destination that keeps them (D1, R724)', () => {
-  it('leaves a row the worker did not prove, whatever its status (C1-04, C2-01, C2-06, C4-01, C1-05)', () => {
+describe('entriesToHandle: only a file whose own bytes landed at every destination that keeps them', () => {
+  it('leaves a row the worker did not prove, whatever its status', () => {
     const rows = [
       row('whole.jpg', 'imported'),
-      row('replaced.arw', 'imported', null, false), // keep_original off: only the DNG landed (C4-01, C2-06)
-      row('head.jpg', 'imported', null, false), // the first file of a merge (C1-04)
-      row('manifest-only.wav', 'imported', null, false), // only a Manifest handled it (C2-01)
-      row('partial-run.jpg', 'imported', null, false), // an Import ▾ to some instances only (C1-05)
+      row('replaced.arw', 'imported', null, false), // keep_original off: only the DNG landed
+      row('head.jpg', 'imported', null, false), // the first file of a merge
+      row('manifest-only.wav', 'imported', null, false), // only a Manifest handled it
+      row('partial-run.jpg', 'imported', null, false), // an Import ▾ to some instances only
     ];
     expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['whole.jpg']);
   });
@@ -336,7 +336,7 @@ describe('entriesToHandle: only a file whose own bytes landed at every destinati
     expect(entriesToHandle([unproven])).toEqual([]);
   });
 
-  it('takes a duplicate or an already-imported row only when its own proof holds (C1-03, RX-11)', () => {
+  it('takes a duplicate or an already-imported row only when its own proof holds', () => {
     const rows = [
       row('dup-ok.jpg', 'skipped', 'duplicate'),
       row('dup-twin-kept.jpg', 'skipped', 'duplicate', false),
@@ -346,7 +346,7 @@ describe('entriesToHandle: only a file whose own bytes landed at every destinati
     expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['dup-ok.jpg', 'renamed-ok.jpg']);
   });
 
-  it('takes a sidecar only when it landed itself, and only with a clip the step takes (C1-01)', () => {
+  it('takes a sidecar only when it landed itself, and only with a clip the step takes', () => {
     const rows = [
       row('DCIM/A.RAF', 'imported'),
       row('DCIM/A.xmp', 'ignored', 'sidecar', false), // the Folder exporter's sidecars option is off: never copied
@@ -399,7 +399,7 @@ describe('runAfterImport: move', () => {
     expect(out.summary).toBe('After import: 0 files deleted; 1 kept (not at every destination)');
   });
 
-  it('names a file that is already in the done folder with _1, then _2, before the extension (R666)', async () => {
+  it('names a file that is already in the done folder with _1, then _2, before the extension', async () => {
     await put('.aim-done/phone/B.JPG', 'old');
     await put('.aim-done/phone/B_1.JPG', 'older');
     const entries = [await put('phone/B.JPG', 'new')];
@@ -454,7 +454,7 @@ describe('runAfterImport: what stays', () => {
     expect(await tree()).toEqual(['phone/A.JPG']);
   });
 
-  it('does nothing when the card folder is gone by the time the step runs: its files stay, the outcome says why, and it never rejects (R824)', async () => {
+  it('does nothing when the card folder is gone by the time the step runs: its files stay, the outcome says why, and it never rejects', async () => {
     const entries = [await put('phone/A.JPG')];
     await rm(path.join(drop, 'phone'), { recursive: true, force: true });
     const out = await runAfterImport(plan({ entries, policy: 'delete' }));
@@ -478,7 +478,7 @@ describe('runAfterImport: what stays', () => {
     expect(await folders()).toEqual(['phone']);
   });
 
-  it('removes a card folder holding only hidden files, the marker included (R656), and a folder inside it holding only a hidden file', async () => {
+  it('removes a card folder holding only hidden files, the marker included, and a folder inside it holding only a hidden file', async () => {
     const entries = [await put('phone/DCIM/A.JPG')];
     await put('phone/.aim-ready', '');
     await put('phone/DCIM/.DS_Store', 'x');
@@ -488,7 +488,7 @@ describe('runAfterImport: what stays', () => {
   });
 
   it.each(['.syncthing.A.JPG.tmp', '.pureftpd-upload.1f2e', '.hidden-by-the-user', 'notes.txt'])(
-    'never unlinks %s, a file AIM does not know: the emptied folder and the card folder stay with it (R700)',
+    'never unlinks %s, a file AIM does not know: the emptied folder and the card folder stay with it',
     async (name) => {
       const entries = [await put('phone/DCIM/100/A.JPG')];
       await put(`phone/DCIM/100/${name}`, 'in flight');
@@ -547,7 +547,7 @@ describe('runAfterImport: what stays', () => {
   });
 });
 
-describe('runAfterImport: a clip and its sidecars are one group at run time (R890, R894)', () => {
+describe('runAfterImport: a clip and its sidecars are one group at run time', () => {
   const side = (e: AfterImportEntry): AfterImportEntry => ({ ...e, sidecar: true });
 
   it.each(['move', 'delete'] as const)('keeps the sidecar when its clip changed since the job read it (%s): both stay', async (policy) => {
@@ -603,7 +603,7 @@ describe('runAfterImport: a clip and its sidecars are one group at run time (R89
     expect(await tree()).toEqual(['phone/A.xmp']);
   });
 
-  it.each(['move', 'delete'] as const)('keeps the whole group in place when a sidecar changed since the job read it (%s): the clip does not go first (N-8)', async (policy) => {
+  it.each(['move', 'delete'] as const)('keeps the whole group in place when a sidecar changed since the job read it (%s): the clip does not go first', async (policy) => {
     const clip = await put('phone/A.CR3', 'raw');
     const xmp = side(await put('phone/A.xmp', '<x/>'));
     await writeFile(path.join(drop, 'phone', 'A.xmp'), '<x>edited meanwhile</x>');
@@ -612,7 +612,7 @@ describe('runAfterImport: a clip and its sidecars are one group at run time (R89
     expect(await tree()).toEqual(['phone/A.CR3', 'phone/A.xmp']);
   });
 
-  it('keeps every clip and sidecar of a merged group when one member changed, and gives the merged group one suffix when it moves (Note 3)', async () => {
+  it('keeps every clip and sidecar of a merged group when one member changed, and gives the merged group one suffix when it moves', async () => {
     const entries = [await put('phone/GX010001.MP4', 'gx'), await put('phone/GH010001.MP4', 'gh'), side(await put('phone/GL010001.LRV', 'lrv'))];
     await writeFile(path.join(drop, 'phone', 'GH010001.MP4'), 'gh rewritten longer');
     const stayed = await runAfterImport(plan({ entries }));
@@ -624,7 +624,7 @@ describe('runAfterImport: a clip and its sidecars are one group at run time (R89
     expect(await tree()).toEqual(['.aim-done/phone/GH010001_1.MP4', '.aim-done/phone/GL010001.LRV', '.aim-done/phone/GL010001_1.LRV', '.aim-done/phone/GX010001_1.MP4']);
   });
 
-  it('gives a moved group ONE free suffix: the clip and its sidecars stay paired when the done folder holds an older clip (R894)', async () => {
+  it('gives a moved group ONE free suffix: the clip and its sidecars stay paired when the done folder holds an older clip', async () => {
     await put('.aim-done/phone/A.CR3', 'older');
     const clip = await put('phone/A.CR3', 'raw');
     const xmp = side(await put('phone/A.xmp', '<x/>'));
@@ -633,7 +633,7 @@ describe('runAfterImport: a clip and its sidecars are one group at run time (R89
     expect(await tree()).toEqual(['.aim-done/phone/A.CR3', '.aim-done/phone/A_1.CR3', '.aim-done/phone/A_1.xmp']);
   });
 
-  it('takes the suffix a sidecar needs too: a free clip name does not pair it with a taken sidecar name (R894)', async () => {
+  it('takes the suffix a sidecar needs too: a free clip name does not pair it with a taken sidecar name', async () => {
     await put('.aim-done/phone/A.xmp', 'older sidecar');
     const clip = await put('phone/A.CR3', 'raw');
     const xmp = side(await put('phone/A.xmp', '<x/>'));
@@ -649,7 +649,7 @@ describe('runAfterImport: a clip and its sidecars are one group at run time (R89
   });
 });
 
-describe('runAfterImport: once a group has a member it cannot move, no member moves after it (N-9)', () => {
+describe('runAfterImport: once a group has a member it cannot move, no member moves after it', () => {
   const side = (e: AfterImportEntry): AfterImportEntry => ({ ...e, sidecar: true });
 
   it.each([
@@ -671,7 +671,7 @@ describe('runAfterImport: once a group has a member it cannot move, no member mo
   it.each([
     ['the second clip', 'GH010001.MP4', ['GX010001.MP4', 'GH010001.MP4'], 1, ['phone/GH010001.MP4', 'phone/GL010001.LRV'], ['GH010001.MP4', 'GL010001.LRV']],
     ['the first clip', 'GX010001.MP4', ['GX010001.MP4', 'GH010001.MP4'], 0, ['phone/GH010001.MP4', 'phone/GL010001.LRV', 'phone/GX010001.MP4'], []],
-  ])('under delete, nothing after %s that fails to be deleted is deleted, and the member already deleted is the split (N-9)', async (_label, failing, clips, handled, left, split) => {
+  ])('under delete, nothing after %s that fails to be deleted is deleted, and the member already deleted is the split', async (_label, failing, clips, handled, left, split) => {
     const entries = [] as AfterImportEntry[];
     for (const name of clips) entries.push(await put(`phone/${name}`, name));
     entries.push(side(await put('phone/GL010001.LRV', 'lrv')));
@@ -683,7 +683,7 @@ describe('runAfterImport: once a group has a member it cannot move, no member mo
   });
 });
 
-describe('runAfterImport: the whole group is judged before its first member moves (R926)', () => {
+describe('runAfterImport: the whole group is judged before its first member moves', () => {
   const side = (e: AfterImportEntry): AfterImportEntry => ({ ...e, sidecar: true });
   const CLIP = 'private/M4ROOT/CLIP/C0001.MP4';
   const PROXY = 'private/M4ROOT/SUB/C0001S03.MP4';
@@ -742,7 +742,7 @@ describe('runAfterImport: the whole group is judged before its first member move
     expect(await tree()).toEqual([`phone/${CLIP}`, `phone/${PROXY}`]);
   });
 
-  describe('on Windows, an ACL that denies writing in a done folder (Task 214)', () => {
+  describe('on Windows, an ACL that denies writing in a done folder', () => {
     afterEach(restoreAllDenies);
 
     it.skipIf(process.platform !== 'win32' || !ACLS_ON_TEMP)(
@@ -843,7 +843,7 @@ describe('runAfterImport: the whole group is judged before its first member move
     expect(await readdir(outside, { recursive: true })).toEqual([]);
   });
 
-  describe('a file AIM moved out of the drop folder and could not put back is always reported (Task 214, review 3)', () => {
+  describe('a file AIM moved out of the drop folder and could not put back is always reported', () => {
     const instant = (): Promise<void> => Promise.resolve();
     const swapDoneFolder = (): (() => Promise<void>) => async () => {
       const done = path.join(drop, '.aim-done', 'phone', 'DCIM');
@@ -971,7 +971,7 @@ describe('runAfterImport: the whole group is judged before its first member move
     });
   });
 
-  it('has no done folder under delete: a done folder that is a link out does not keep a group that is deleted (R928)', async () => {
+  it('has no done folder under delete: a done folder that is a link out does not keep a group that is deleted', async () => {
     const entries = await pair();
     await mkdir(path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT'), { recursive: true });
     await symlink(outside, path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT', 'SUB'), 'junction');
@@ -988,7 +988,7 @@ describe('runAfterImport: the whole group is judged before its first member move
   });
 });
 
-describe('sidecarsOfClips: the group of a clip in the folder (R883)', () => {
+describe('sidecarsOfClips: the group of a clip in the folder', () => {
   it('finds the files the pairing table ties to the clips, with their size and time now, and nothing else', async () => {
     await put('phone/DCIM/A.CR3');
     await put('phone/DCIM/A.xmp', '<x/>');
@@ -1009,7 +1009,7 @@ describe('sidecarsOfClips: the group of a clip in the folder (R883)', () => {
   });
 });
 
-describe('runAfterImport: a move the system refuses for a moment is retried (Task 185)', () => {
+describe('runAfterImport: a move the system refuses for a moment is retried', () => {
   const refused = (code: string): NodeJS.ErrnoException => Object.assign(new Error(`${code}: operation not permitted, rename`), { code });
 
   /** Refuses the first `failures` renames of the file system with `code`, then calls through. */

@@ -117,7 +117,7 @@ describe('the drop folder source type', () => {
   });
 });
 
-describe('the drop folder source type: after import (Task 137)', () => {
+describe('the drop folder source type: after import', () => {
   const ctx = { exporters: [] } as never;
 
   it.each(['keep', 'move', 'delete'])('accepts after_import %s', (value) => {
@@ -131,7 +131,7 @@ describe('the drop folder source type: after import (Task 137)', () => {
   it('titles and describes after import and the done folder, each in one line', () => {
     expect(propertiesOf().after_import).toMatchObject({ title: 'After import' });
     expect(propertiesOf().after_import?.description).toMatch(/^[^\n]+$/);
-    // D1: the help text carries the rule, a file leaves only once it is at every destination that keeps a copy.
+    // The help text carries the rule, a file leaves only once it is at every destination that keeps a copy.
     expect(propertiesOf().after_import?.description).toContain('every enabled destination that keeps a copy');
     expect(propertiesOf().done_dir).toMatchObject({ title: 'Done folder' });
     expect(propertiesOf().done_dir?.description).toMatch(/^[^\n]+$/);

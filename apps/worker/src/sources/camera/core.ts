@@ -24,7 +24,7 @@ const NETWORK_PROBE_TIMEOUT_MS = 10_000;
 const FAILED_PROBE_RETRY_MS = 30_000;
 /**
  * A camera whose listing was busy is listed busy, and not asked again, until this has passed since
- * that listing (R149): one whose `identify` answers while its listing stays busy would otherwise be
+ * that listing: one whose `identify` answers while its listing stays busy would otherwise be
  * admitted on every poll. Each further busy listing waits the next entry, the last repeating; a
  * listing that works, or the port left, starts it over. A network camera that does not answer waits
  * the same way between its probes.
@@ -33,14 +33,14 @@ const BUSY_LISTING_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000];
 
 /**
  * An idle network camera that answered is asked again once the `reprobe_s` setting has passed since its
- * last answer (R542, decision 7 of Task 129): it has no USB port to leave, so a camera switched off and on
+ * last answer: it has no USB port to leave, so a camera switched off and on
  * again is only noticed by being asked. The default is the ladder's cap, so a camera that sleeps is woken
  * no oftener than a silent one is tried.
  */
 export const DEFAULT_REPROBE_S = (BUSY_LISTING_BACKOFF_MS.at(-1) ?? 300_000) / 1000;
 
 /**
- * A busy listing that is older than this when the next one comes no longer counts toward the streak (SW-B-07): a camera that was busy
+ * A busy listing that is older than this when the next one comes no longer counts toward the streak: a camera that was busy
  * once an hour ago starts at the first rung, not at the 300 s one an earlier evening's streak left. Twice the top rung.
  */
 const BUSY_LISTING_DECAY_MS = 2 * (BUSY_LISTING_BACKOFF_MS.at(-1) ?? 300_000);
@@ -84,14 +84,14 @@ const detailOf = (e: unknown): string => (e instanceof Error ? e.message : messa
 /**
  * `ptp-<serial>`, or `ptp-<model>-<port>` for a camera that reports no serial number; `ptp-<port>` for a
  * network camera that has not answered yet, whose model is not known (`''`). The id is the same whatever transport
- * reached the camera, so a camera's nickname, rules and history carry over (design §8.4).
+ * reached the camera, so a camera's nickname, rules and history carry over.
  */
 export function ptpVolumeId(model: string, port: string, serial: string | null): string {
   if (serial !== null) return `ptp-${serial}`;
   return model === '' ? `ptp-${port}` : `ptp-${model}-${port}`;
 }
 
-/** The camera as the manager lists it: `label` is the name its card shows (O1, R663), left out when no name is known. */
+/** The camera as the manager lists it: `label` is the name its card shows, left out when no name is known. */
 function ptpDevice(kind: string, model: string, port: string, serial: string | null, instance: string, label?: string): DeviceInfo {
   const device: DeviceInfo = { id: ptpVolumeId(model, port, serial), sourceKind: kind, sourceInstance: instance, port };
   return { ...device, ...(model === '' ? {} : { model }), ...(label === undefined ? {} : { label }) };
@@ -120,9 +120,9 @@ interface Probe {
   serial: string | null;
   /** The name its card shows (`cameraName`); undefined when none is known. */
   label: string | undefined;
-  /** An open or a listing found the camera busy, so a later poll asks again (R149). */
+  /** An open or a listing found the camera busy, so a later poll asks again. */
   stale: boolean;
-  /** When the camera last answered an `identify`; an idle network camera is asked again `reprobeMs` after it (R542). */
+  /** When the camera last answered an `identify`; an idle network camera is asked again `reprobeMs` after it. */
   at: number;
 }
 
@@ -169,9 +169,9 @@ export interface CameraSessionDeps {
    * that stages nothing (gphoto2) leaves it out and is judged exactly as before.
    */
   stagingSuffix?: string;
-  /** Called before a busy listing throws BusyError, so the source backs off asking the camera (R149). */
+  /** Called before a busy listing throws BusyError, so the source backs off asking the camera. */
   onBusyListing?: () => void;
-  /** Called once a listing has worked, so that back-off starts over (R149). */
+  /** Called once a listing has worked, so that back-off starts over. */
   onListed?: () => void;
   /** Called once, when the session is closed. */
   onClose?: () => void;
@@ -202,15 +202,15 @@ export class CameraSource implements Source, ManagerHooks {
   private readonly probes = new Map<string, Probe>();
   /** By port: the model whose `identify` last failed (not busy), when that try ended, and how many failed in a row. */
   private readonly failedProbes = new Map<string, { model: string; at: number; attempts: number }>();
-  /** By port: the model whose listing was last busy, when that listing ended, and how many in a row (R149). */
+  /** By port: the model whose listing was last busy, when that listing ended, and how many in a row. */
   private readonly busyListings = new Map<string, { model: string; at: number; attempts: number }>();
-  /** By port: how many sessions are open, a job holding the camera while it runs; an idle camera is one with none (R542). */
+  /** By port: how many sessions are open, a job holding the camera while it runs; an idle camera is one with none. */
   private readonly openSessions = new Map<string, number>();
   /** The network cameras whose streak of failures was logged, so the next failure says nothing until one answers. */
   private readonly unreachable = new Set<string>();
-  /** The network port whose open sessions are all held by a card that only waits for the user: no job runs there (R528). */
+  /** The network port whose open sessions are all held by a card that only waits for the user: no job runs there. */
   private readonly idlePorts = new Set<string>();
-  /** How long an idle network camera is left before it is asked again (`reprobe_s`, R542). */
+  /** How long an idle network camera is left before it is asked again (`reprobe_s`). */
   private readonly reprobeMs: number;
   /** By port: the tail of its `identify` calls, which never rejects, so two claims never overlap on one camera (396). */
   private readonly summaryQueue = new Map<string, Promise<unknown>>();
@@ -255,7 +255,7 @@ export class CameraSource implements Source, ManagerHooks {
   /**
    * The camera on `port`, by the serial number its summary gave. A busy camera is still listed,
    * as busy, under the ID it was last known by; after a busy listing it is listed so without being
-   * asked until its back-off has passed (R149). A USB camera that does not answer is left out, and
+   * asked until its back-off has passed. A USB camera that does not answer is left out, and
    * asked again once `FAILED_PROBE_RETRY_MS` has passed. A network camera has no port that
    * goes away, so one that does not answer is listed, as unreachable, and asked again after the
    * back-off ladder's next wait; its model is `''` until it has answered once, and the listing
@@ -283,10 +283,10 @@ export class CameraSource implements Source, ManagerHooks {
   }
 
   /**
-   * An idle network camera whose last answer is `reprobeMs` old (R542): not while a session is open
+   * An idle network camera whose last answer is `reprobeMs` old: not while a session is open
    * that a job may hold, and never a USB camera, which leaves its port when it goes. A session held
    * only by a card that waits for the user (`sessionIdle`) does not count: a camera switched off
-   * meanwhile is noticed, and the manager releases that session (R528).
+   * meanwhile is noticed, and the manager releases that session.
    */
   private reprobeDue(port: CameraPort, probe: Probe): boolean {
     const held = this.openSessions.has(port.key) && !this.idlePorts.has(port.key);
@@ -325,7 +325,7 @@ export class CameraSource implements Source, ManagerHooks {
 
   /**
    * A busy answer: a camera that was free and merely re-probed stays free; one not yet known is listed
-   * busy; a network camera not yet known (or stale) is then not asked again until the busy ladder's next wait (395), as after a busy listing, where a USB one is asked on every poll (R149).
+   * busy; a network camera not yet known (or stale) is then not asked again until the busy ladder's next wait (395), as after a busy listing, where a USB one is asked on every poll.
    */
   private busyDevice(model: string, port: CameraPort, probe: Probe | undefined): DeviceInfo {
     if (probe === undefined || probe.stale) {
@@ -381,14 +381,14 @@ export class CameraSource implements Source, ManagerHooks {
     return this.now() - failed.at < (port.network ? backoffMs(failed.attempts) : FAILED_PROBE_RETRY_MS);
   }
 
-  /** Whether this model's last listing on `port` was busy and its back-off has not passed yet (R149). */
+  /** Whether this model's last listing on `port` was busy and its back-off has not passed yet. */
   private listedBusyRecently(model: string, port: string): boolean {
     const last = this.busyListings.get(port);
     if (last?.model !== model) return false;
     return this.now() - last.at < backoffMs(last.attempts);
   }
 
-  /** A session's listing found the camera busy: the next poll that asks claims it afresh, after the next wait (R149). */
+  /** A session's listing found the camera busy: the next poll that asks claims it afresh, after the next wait. */
   private listedBusy(model: string, port: string): void {
     this.markStale(port);
     const last = this.busyListings.get(port);
@@ -480,7 +480,7 @@ export class CameraSource implements Source, ManagerHooks {
     return new CameraSession(deps);
   }
 
-  /** A session on `port` ended: with none left open, the camera is idle again (R542). */
+  /** A session on `port` ended: with none left open, the camera is idle again. */
   private sessionClosed(port: string): void {
     const left = (this.openSessions.get(port) ?? 1) - 1;
     if (left > 0) {
@@ -533,7 +533,7 @@ export function unsafeSegment(s: string, platform: Platform = currentPlatform())
   return control || (platform === 'win32' && windowsCannotHold(s));
 }
 
-/** PATH SAFETY, part 2 of 3 (R164): a listed file whose folder or name could lead its download anywhere but its own folder. */
+/** PATH SAFETY, part 2 of 3: a listed file whose folder or name could lead its download anywhere but its own folder. */
 export function unsafePath(f: { folder: string; name: string }, platform: Platform = currentPlatform()): boolean {
   return folderSegments(f.folder).some((segment) => unsafeSegment(segment, platform)) || unsafeSegment(f.name, platform);
 }
@@ -598,7 +598,7 @@ export class CameraSession implements SourceSession {
 
   /**
    * Always true: a camera is never "No camera folders". Over PTP/MTP the rule applies only when the store holds a known
-   * camera root (`cameraRootsPresent`), and a Sony in MTP mode lists date folders and is read whole (R662). The listing is
+   * camera root (`cameraRootsPresent`), and a Sony in MTP mode lists date folders and is read whole. The listing is
    * still made, so a camera that cannot list is released here (a busy one backs off), and the scan takes it once.
    */
   async hasCameraFolders(): Promise<boolean> {
@@ -608,7 +608,7 @@ export class CameraSession implements SourceSession {
 
   /**
    * Whether the store holds a known camera root: the importer holds a scan to those folders only then ("Only camera
-   * folders"); a store without one is read whole. Decided from the folders the listing names (R676), so a `DCIM` that is
+   * folders"); a store without one is read whole. Decided from the folders the listing names, so a `DCIM` that is
    * empty still marks the device; answers from the gate's listing while it is fresh, else lists the camera.
    */
   async cameraRootsPresent(): Promise<boolean> {
@@ -645,7 +645,7 @@ export class CameraSession implements SourceSession {
     }
     this.onListed?.();
     const { files: listed, folders } = Array.isArray(answer) ? { files: answer, folders: [] } : answer;
-    // R164: a file that could be written outside its folder is listed as unreadable, never downloaded.
+    // A file that could be written outside its folder is listed as unreadable, never downloaded.
     const files = this.markCollisions(listed.map((f) => (unsafePath(f, this.platform) ? { ...f, readError: UNSAFE_PATH } : f)));
     // Two files of one relpath: a hand-back by relpath resolves to the first that was accepted (else the first listed), never to a refused twin.
     const byRelpath = new Map<string, CameraFile>();
@@ -689,7 +689,7 @@ export class CameraSession implements SourceSession {
 
   /**
    * PATH SAFETY, part 3 of 3: the listed file behind `f`, or why it is not downloaded. Whatever the listing said, a target
-   * outside the work dir is refused here too (R164), before any transport is asked.
+   * outside the work dir is refused here too, before any transport is asked.
    */
   private downloadable(f: SourceFile, workDir: string): CameraFile | string {
     const camera = isCameraFile(f) ? f : this.listed.get(f.relpath);
@@ -701,11 +701,11 @@ export class CameraSession implements SourceSession {
 
   /**
    * Downloads `files` to `<workDir>/<camera folder>/<name>`: each folder's files, in their order, in
-   * calls of at most `batchSize` files and `BATCH_BYTES` (R147), however the folders
+   * calls of at most `batchSize` files and `BATCH_BYTES`, however the folders
    * interleave (two mirrored stores do under a relpath sort). A failed call still returns the files
    * that landed; the others come back as errors. The next call starts only when the consumer asks
    * for more, and not at all once `signal` (the job's cancel) has aborted; the running call is ended by it (the child and what it
-   * started, `sys.ts`), so a cancel never waits out a batch (R151, SW-A-25).
+   * started, `sys.ts`), so a cancel never waits out a batch.
    */
   async *materializeMany(files: SourceFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized> {
     const byFolder = new Map<string, Batch['items']>();

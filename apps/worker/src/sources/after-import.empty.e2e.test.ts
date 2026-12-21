@@ -1,4 +1,4 @@
-// A drop folder's job whose only listed file was imported before and is sent again (Task w10empty): it finds nothing new, yet it stays,
+// A drop folder's job whose only listed file was imported before and is sent again: it finds nothing new, yet it stays,
 // because the after-import step reads the job's rows to take the file out of the folder. A job removed at its finish would leave the file where it is.
 import { copyFile, mkdir, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';

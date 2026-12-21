@@ -1,5 +1,5 @@
 // A drop folder's move/delete step takes a file only when its own bytes landed at every enabled destination of the card that keeps
-// bytes and takes its kind (D1, R744). Each case runs the real pipeline: a drop folder, a job, the exporters and the step.
+// bytes and takes its kind. Each case runs the real pipeline: a drop folder, a job, the exporters and the step.
 import { existsSync } from 'node:fs';
 import { appendFile, copyFile, mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -93,7 +93,7 @@ const archive: ExporterType = {
 /** What the `reporter` exporter saw of `sidecar_copies` while it ran: after its first result was consumed, and when its job hook ran. */
 const seen: { midJob: number[]; atEnd: number[]; count: () => number } = { midJob: [], atEnd: [], count: () => 0 };
 
-/** Keeps the clip and says it placed its sidecar; it looks at the records after its result went out and again at its job hook (R787). */
+/** Keeps the clip and says it placed its sidecar; it looks at the records after its result went out and again at its job hook. */
 const reporter: ExporterType = {
   pluginKind: 'exporter',
   typeId: 'reporter',
@@ -117,7 +117,7 @@ const reporter: ExporterType = {
 };
 
 /**
- * The order of two jobs that run side by side (R791), injected: the job of the volume `held` stops at the gate (its second destination,
+ * The order of two jobs that run side by side, injected: the job of the volume `held` stops at the gate (its second destination,
  * after its Folder export has reported done) until the other job reaches the gate, i.e. until the other job's Folder export has ended.
  */
 let pairing: { held: string; reached: () => void; release: Promise<void>; let: () => void } | undefined;
@@ -202,7 +202,7 @@ const merger: TransformerType = {
 /** What the `witness` exporter found: whether each original's drop-folder name still existed when it ran. */
 const witnessed: boolean[] = [];
 
-/** Keeps nothing (it never counts for the step) and notes whether the original is still in the drop folder when its turn comes (R749). */
+/** Keeps nothing (it never counts for the step) and notes whether the original is still in the drop folder when its turn comes. */
 const witness: ExporterType = {
   pluginKind: 'exporter',
   typeId: 'witness',
@@ -220,7 +220,7 @@ const witness: ExporterType = {
   }),
 };
 
-describe('the step takes only what landed at every destination that keeps bytes (after_import delete, D1)', () => {
+describe('the step takes only what landed at every destination that keeps bytes (after_import delete)', () => {
   let worker: TestWorker;
   let dropDir: string;
   let nas: string;
@@ -301,7 +301,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     await Promise.all([worker?.stop(), endExiftool()]);
   });
 
-  it('C1-01: leaves a sidecar the Folder exporter never copied (its sidecars option is off), takes the clip', { timeout: 40_000 }, async () => {
+  it('leaves a sidecar the Folder exporter never copied (its sidecars option is off), takes the clip', { timeout: 40_000 }, async () => {
     configure([folder('nas', nas)]);
     const { id, job } = await imported('sidecar-off', async (dir) => {
       await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
@@ -314,7 +314,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(worker.db.select().from(sidecarCopies).all().filter((r) => r.volume_id === id)).toEqual([]);
   });
 
-  it('C1-01: takes the sidecar with its clip when the Folder exporter copied it, and records what it placed', { timeout: 40_000 }, async () => {
+  it('takes the sidecar with its clip when the Folder exporter copied it, and records what it placed', { timeout: 40_000 }, async () => {
     configure([folder('nas', nas, { sidecars: true })]);
     const { id, job } = await imported('sidecar-on', async (dir) => {
       await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
@@ -323,12 +323,12 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect((await readdir(dropDir)).includes('sidecar-on')).toBe(false);
     expect(stepLine(job.id)).not.toContain('kept (not at every destination)');
     expect(worker.db.select().from(sidecarCopies).all().map((r) => [r.volume_id, r.relpath, r.exporter_id, r.job_id])).toEqual([[id, 'REC001.xmp', 'nas', job.id]]);
-    // The sidecar's row stays an ignored sidecar and the job's totals count the clip alone (R745).
+    // The sidecar's row stays an ignored sidecar and the job's totals count the clip alone.
     expect(worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all().map((r) => `${r.relpath}:${r.status}:${r.reason}`).sort()).toEqual(['REC001.MP4:imported:null', 'REC001.xmp:ignored:sidecar']);
     expect(job).toMatchObject({ files_done: 1, files_ignored: 1 });
   });
 
-  it('D47: with two Folder instances, only the one with sidecars on counts for a sidecar: the other cannot place it', { timeout: 40_000 }, async () => {
+  it('with two Folder instances, only the one with sidecars on counts for a sidecar: the other cannot place it', { timeout: 40_000 }, async () => {
     configure([folder('nas', nas, { sidecars: true }), folder('backup', backup, { sidecars: false }, 1)]);
     const { job } = await imported('sidecar-one-capable', async (dir) => {
       await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
@@ -340,7 +340,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect((await tree(nas)).some((f) => f.endsWith('.xmp'))).toBe(true);
   });
 
-  it('D47: a destination that keeps the clip but places no card sidecar (an archive) does not hold the sidecar back', { timeout: 40_000 }, async () => {
+  it('a destination that keeps the clip but places no card sidecar (an archive) does not hold the sidecar back', { timeout: 40_000 }, async () => {
     configure([folder('nas', nas, { sidecars: true }), instance('vault', 'archive', 1)]);
     const { job } = await imported('sidecar-archive', async (dir) => {
       await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
@@ -349,7 +349,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(stepLine(job.id)).not.toContain('kept (not at every destination)');
   });
 
-  it('D47: with no instance able to place the sidecar (an archive alone), the clip goes and the sidecar stays', { timeout: 40_000 }, async () => {
+  it('with no instance able to place the sidecar (an archive alone), the clip goes and the sidecar stays', { timeout: 40_000 }, async () => {
     configure([instance('vault', 'archive', 0)]);
     const { job } = await imported('sidecar-archive-only', async (dir) => {
       await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
@@ -358,7 +358,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(stepLine(job.id)).toContain('1 kept (not at every destination)');
   });
 
-  it('D51: under move, a sidecar no destination copies moves with its clip into the done folder; nothing is left alone', { timeout: 40_000 }, async () => {
+  it('under move, a sidecar no destination copies moves with its clip into the done folder; nothing is left alone', { timeout: 40_000 }, async () => {
     // A second destination that records the job, so the Folder is not the file's only destination: it copies (no link fast path) and the step moves the clip.
     configure([folder('nas', nas), instance('witness', 'witness', 1)]);
     const { job } = await imported('unowed-move', async (dir) => {
@@ -370,7 +370,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(await tree(nas)).not.toContain('2026/2026-10-23/REC001.xmp');
   });
 
-  it('D51: under delete, the same sidecar stays: AIM never deletes bytes it did not copy', { timeout: 40_000 }, async () => {
+  it('under delete, the same sidecar stays: AIM never deletes bytes it did not copy', { timeout: 40_000 }, async () => {
     configure([folder('nas', nas)]);
     const { job } = await imported('unowed-delete', async (dir) => {
       await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
@@ -379,7 +379,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(await left('unowed-delete')).toEqual(['unowed-delete/REC001.xmp']);
   });
 
-  describe('a clip whose card sidecar the transform’s sidecar replaced stays with it (D48, D56, D57, I-1 of the final review)', () => {
+  describe('a clip whose card sidecar the transform’s sidecar replaced stays with it', () => {
     const ARW_FIXTURE = path.join(fixtureCard('pair-sidecar'), 'DCIM', '100MSDCF', 'DSC.ARW');
     const XMP_FIXTURE = path.join(fixtureCard('pair-sidecar'), 'DCIM', '100MSDCF', 'DSC.xmp');
     const stamp = { id: 'stamp', type: 'metadata', name: 'Stamp', apply_to: { kinds: ['photo'], extensions: ['arw'] }, config: { artist: 'Jane Doe' } };
@@ -422,7 +422,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     });
   });
 
-  describe('a Retry’s step treats a clip and its sidecars in the drop folder as one group (R883)', () => {
+  describe('a Retry’s step treats a clip and its sidecars in the drop folder as one group', () => {
     /** A card with a clip and its `.xmp`, whose first job is `partial` (the flaky destination refuses it): both stay for a Retry. */
     async function firstJob(name: string): Promise<{ id: string; job: JobRow }> {
       configure([folder('nas', nas, { sidecars: true }), instance('shaky', 'flaky', 1)]);
@@ -471,7 +471,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     });
   });
 
-  it('C1-01: a default Folder takes the RAW and leaves its voice memo and edits; with sidecars on all three go', { timeout: 60_000 }, async () => {
+  it('a default Folder takes the RAW and leaves its voice memo and edits; with sidecars on all three go', { timeout: 60_000 }, async () => {
     const photoCard = (name: string) => async (dir: string): Promise<void> => {
       await rm(path.join(dir, 'REC001.MP4'));
       // Not a real RAW: its capture date falls back to the file's time, which is all the layout needs.
@@ -503,7 +503,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(await left('raf-on')).toEqual([]);
   });
 
-  it('R744: a per-card exporter selection decides the destinations: a file is taken once the selected instances have it', { timeout: 40_000 }, async () => {
+  it('a per-card exporter selection decides the destinations: a file is taken once the selected instances have it', { timeout: 40_000 }, async () => {
     configure([folder('nas', nas), folder('backup', backup, {}, 1)]);
     const { id, job } = await imported('selected', undefined, { exporters: ['nas'] });
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
@@ -512,14 +512,14 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(id).toBe(dropVolumeId('selected'));
   });
 
-  it('R744: a disabled instance is not a destination: the file is taken once the enabled ones have it', { timeout: 40_000 }, async () => {
+  it('a disabled instance is not a destination: the file is taken once the enabled ones have it', { timeout: 40_000 }, async () => {
     configure([folder('nas', nas), { ...folder('backup', backup, {}, 1), enabled: false }]);
     const { job } = await imported('disabled');
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
     expect(await left('disabled')).toEqual([]);
   });
 
-  it('R787: the sidecar records are written once the instance has finished, not while it still exports', { timeout: 40_000 }, async () => {
+  it('the sidecar records are written once the instance has finished, not while it still exports', { timeout: 40_000 }, async () => {
     configure([instance('rep', 'reporter', 0)]);
     const before = worker.db.select().from(sidecarCopies).all().length;
     const { id, job } = await imported('deferred', async (dir) => {
@@ -532,7 +532,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(job.status).toBe('success');
   });
 
-  it('C2-01, R744: a card whose only destination keeps no copy keeps every file, and the log says so', { timeout: 40_000 }, async () => {
+  it('a card whose only destination keeps no copy keeps every file, and the log says so', { timeout: 40_000 }, async () => {
     configure([instance('record', 'recorder', 0)]);
     const { job } = await imported('record-only');
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
@@ -540,14 +540,14 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(stepLine(job.id)).toContain('1 kept (not at every destination)');
   });
 
-  it('C2-01: a destination that keeps no copy never counts: the Folder alone decides', { timeout: 40_000 }, async () => {
+  it('a destination that keeps no copy never counts: the Folder alone decides', { timeout: 40_000 }, async () => {
     configure([folder('nas', nas), instance('record', 'recorder', 1)]);
     const { job } = await imported('folder-and-record');
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
     expect(await left('folder-and-record')).toEqual([]);
   });
 
-  it('C4-01, C2-06: an original a keep_original-off transform replaced stays; only its copy reached the destination', { timeout: 40_000 }, async () => {
+  it('an original a keep_original-off transform replaced stays; only its copy reached the destination', { timeout: 40_000 }, async () => {
     configure([folder('nas', nas)], [{ id: 'swap', type: 'replacer', name: 'swap', enabled: true, order: 0, keep_original: false, config: {} }]);
     const { id, job } = await imported('replaced');
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
@@ -556,7 +556,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(worker.db.select().from(importedFiles).all().some((r) => r.volume_id === id)).toBe(true);
   });
 
-  it('C1-04: the first file of a merge stays like its members: only the merged file reached the destination', { timeout: 40_000 }, async () => {
+  it('the first file of a merge stays like its members: only the merged file reached the destination', { timeout: 40_000 }, async () => {
     configure([folder('nas', nas)], [{ id: 'join', type: 'joiner', name: 'join', enabled: true, order: 0, keep_original: false, config: {} }]);
     const { job } = await imported('merge', async (dir) => {
       await copyFile(OTHER_VIDEO, path.join(dir, 'REC002.MP4'));
@@ -570,7 +570,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(stepLine(job.id)).toContain('1 kept (not at every destination)');
   });
 
-  it('C1-05: a Retry that lands the failed destination completes the file: the retry job’s step takes it', { timeout: 60_000 }, async () => {
+  it('a Retry that lands the failed destination completes the file: the retry job’s step takes it', { timeout: 60_000 }, async () => {
     configure([folder('nas', nas), instance('shaky', 'flaky', 1)]);
     down = true;
     const { id, job } = await imported('retried');
@@ -585,7 +585,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(await left('retried')).toEqual([]);
   });
 
-describe('an earlier job’s proof is looked at again where a later job may have replaced the file (R794 1, R799)', () => {
+describe('an earlier job’s proof is looked at again where a later job may have replaced the file', () => {
     /** A card whose job is `partial` (the `flaky` destination refuses it) with the Folder at `root`, collision overwrite: the original stays for a Retry. */
     async function partial(name: string, root: string): Promise<{ id: string; job: JobRow }> {
       configure([folder('ow', root, { collision: 'overwrite' }), instance('shaky', 'flaky', 1)]);
@@ -629,7 +629,7 @@ describe('an earlier job’s proof is looked at again where a later job may have
     /** The Folder and `flaky` as a Retry's settings; `ow` goes to `root` under `collision`. */
     const settingsAt = (root: string, collision: string) => [folder('ow', root, { collision }), instance('shaky', 'flaky', 1)];
 
-    it('R868: keeps the file after a Retry when the instance was switched from overwrite to suffix after a later job replaced the destination', { timeout: 60_000 }, async () => {
+    it('keeps the file after a Retry when the instance was switched from overwrite to suffix after a later job replaced the destination', { timeout: 60_000 }, async () => {
       const root = path.join(worker.configDir, 'ow-switched-root');
       const first = await partial('ow-sw-first', root);
       await partial('ow-sw-second', root);
@@ -642,7 +642,7 @@ describe('an earlier job’s proof is looked at again where a later job may have
       expect(stepLine(retried.id)).toContain('1 kept (not at every destination)');
     });
 
-    it('R868: keeps the file when ANOTHER instance on the same root replaced it, though the instance that landed it never overwrites', { timeout: 60_000 }, async () => {
+    it('keeps the file when ANOTHER instance on the same root replaced it, though the instance that landed it never overwrites', { timeout: 60_000 }, async () => {
       const root = path.join(worker.configDir, 'ow-two-root');
       const both = [folder('plain', root, { collision: 'suffix' }), folder('replacing', root, { collision: 'overwrite' }, 1), instance('shaky', 'flaky', 2)];
       configure(both);
@@ -668,7 +668,7 @@ describe('an earlier job’s proof is looked at again where a later job may have
       expect(stepLine(retried.id)).toContain('1 kept (not at every destination)');
     });
 
-    it('D49: keeps the file after a Retry when the instance now goes to another root, though the copy at the old root is intact', { timeout: 60_000 }, async () => {
+    it('keeps the file after a Retry when the instance now goes to another root, though the copy at the old root is intact', { timeout: 60_000 }, async () => {
       const [a, b] = [path.join(worker.configDir, 'rc-a-root'), path.join(worker.configDir, 'rc-b-root')];
       const first = await partial('rc-first', a);
       expect(await tree(a)).toEqual(['2026/2026-10-23/REC001.MP4']);
@@ -681,7 +681,7 @@ describe('an earlier job’s proof is looked at again where a later job may have
     });
   });
 
-  describe('a Retry after the drop file changed never takes the changed file on the old proof (R799)', () => {
+  describe('a Retry after the drop file changed never takes the changed file on the old proof', () => {
     it.each([
       ['grew and has a newer time', true],
       ['has the same size and a newer time', false],
@@ -717,7 +717,7 @@ describe('an earlier job’s proof is looked at again where a later job may have
     });
   });
 
-  it('C1-05: an Import ▾ to one of two destinations takes nothing, and does not link the file away; the other destination completes it', { timeout: 60_000 }, async () => {
+  it('an Import ▾ to one of two destinations takes nothing, and does not link the file away; the other destination completes it', { timeout: 60_000 }, async () => {
     configure([folder('nas', nas), folder('backup', backup, {}, 1)]);
     cards += 1;
     const name = 'partial';
@@ -745,7 +745,7 @@ describe('an earlier job’s proof is looked at again where a later job may have
     expect(await left(name)).toEqual([]);
   });
 
-  it('R791: a job running beside another never overwrites a file the other reported done before its step; the step then takes an original whose bytes are there', { timeout: 60_000 }, async () => {
+  it('a job running beside another never overwrites a file the other reported done before its step; the step then takes an original whose bytes are there', { timeout: 60_000 }, async () => {
     const pair = path.join(worker.configDir, 'pair');
     configure([folder('pair', pair, { collision: 'overwrite' }), instance('gate', 'gate', 1)]);
     const [a, b] = ['pair-a', 'pair-b'];
@@ -793,10 +793,10 @@ describe('an earlier job’s proof is looked at again where a later job may have
     expect(claimedCount()).toBe(0);
   });
 
-  describe('the link fast path waits for its row (Task 152, C1-02, C4-07, C1-05, R749)', () => {
+  describe('the link fast path waits for its row', () => {
     const proxying = [{ id: 'prox', type: 'proxy', name: 'prox', enabled: true, order: 0, keep_original: true, config: {} }];
 
-    it('C1-02: a derived file that fails leaves the original in the drop folder, and a Retry makes it', { timeout: 60_000 }, async () => {
+    it('a derived file that fails leaves the original in the drop folder, and a Retry makes it', { timeout: 60_000 }, async () => {
       // A root of its own: the other cases of this file share `nas`, and a name taken there would move the files to _1.
       const mine = path.join(worker.configDir, 'proxied-root');
       configure([folder('mine', mine, { collision: 'skip' })], proxying);
@@ -831,7 +831,7 @@ describe('an earlier job’s proof is looked at again where a later job may have
       expect(await left('proxied-ok')).toEqual([]);
     });
 
-    it('R749: a destination that only records the job (Manifest, Webhook, Script) still counts as a taker: the Folder copies and the original is there for it', { timeout: 40_000 }, async () => {
+    it('a destination that only records the job (Manifest, Webhook, Script) still counts as a taker: the Folder copies and the original is there for it', { timeout: 40_000 }, async () => {
       configure([folder('nas', nas), instance('witness', 'witness', 1)]);
       witnessed.length = 0;
       const { job } = await imported('witnessed');
@@ -841,7 +841,7 @@ describe('an earlier job’s proof is looked at again where a later job may have
       expect(await left('witnessed')).toEqual([]);
     });
 
-    it('C1-05, C1-02: an Import ▾ to one of two destinations with a derived row keeps the original; the other destination completes the row and the step takes it', { timeout: 60_000 }, async () => {
+    it('an Import ▾ to one of two destinations with a derived row keeps the original; the other destination completes the row and the step takes it', { timeout: 60_000 }, async () => {
       const [first, second] = [path.join(worker.configDir, 'ivd-first'), path.join(worker.configDir, 'ivd-second')];
       configure([folder('first', first), folder('second', second, {}, 1)], proxying);
       cards += 1;
@@ -868,7 +868,7 @@ describe('an earlier job’s proof is looked at again where a later job may have
       expect(await left(name)).toEqual([]);
     });
 
-    it('C1-02 with a merge: a merged file that fails keeps the first file of the group in the drop folder; its member, a row of its own, went by the fast path', { timeout: 60_000 }, async () => {
+    it('with a merge: a merged file that fails keeps the first file of the group in the drop folder; its member, a row of its own, went by the fast path', { timeout: 60_000 }, async () => {
       const mine = path.join(worker.configDir, 'merged-root');
       configure([folder('mine', mine, { collision: 'skip' })], [{ id: 'merge', type: 'merger', name: 'merge', enabled: true, order: 0, keep_original: true, config: {} }]);
       const day = path.join(mine, '2026', '2026-10-23');

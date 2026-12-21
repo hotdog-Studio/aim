@@ -1,5 +1,5 @@
 /*
- * PTP/IP packets and the PTP datasets that travel in them (design §8.2, Task 202). Everything here is written from the public
+ * PTP/IP packets and the PTP datasets that travel in them. Everything here is written from the public
  * descriptions of the protocol: the PTP/IP framing (CIPA DC-005, as described by the gPhoto project's PTP/IP notes and the packet
  * type table of Wireshark's `ptpip` dissector) and the PTP datasets of ISO 15740 (as the public MTP/PTP header listings give
  * them). No code was copied from libgphoto2 or any other project.
@@ -60,7 +60,7 @@ export const PACKET = {
  * THE ALLOW-LIST. AIM reads a camera and never writes to it: these nine operations are the only ones this client can send, and
  * `assertAllowed` refuses any other code before a byte leaves (the session's `send` and `encodeOperationRequest` both ask). The
  * session has no code path that sends a data phase, so no operation with data from the initiator exists at all. A maker's own
- * connection steps (Task 203) bring their own list in their own module; nothing else in `ptpip/` may name an operation code.
+ * connection steps bring their own list in their own module; nothing else in `ptpip/` may name an operation code.
  */
 export const OP = {
   GetDeviceInfo: 0x1001,
@@ -82,8 +82,7 @@ export const ALLOWED_OPERATIONS: ReadonlySet<number> = new Set(Object.values(OP)
  * property-setting operations of the object-property group), 0x9808 (SendObjectPropList) and 0x9811 (SetObjectReferences) of the MTP extension, and
  * 0x95c2-0x95c5 (SendPartialObject, TruncateObject, BeginEditObject, EndEditObject: Android's in-place editing operations). The meanings of the
  * last six are those the public MTP operation tables give (the Android File Transfer operation-code header, Microsoft's MTP documentation, AOSP's
- * MtpServer commit that added the edit operations); a code whose meaning cannot be confirmed is denied, so the list errs towards refusing. It is checked before anything else, so a maker module's own operation list (Task
- * 203) can never name one of these: the session refuses such a list at open, and `assertAllowed` refuses the code whatever list it is given.
+ * MtpServer commit that added the edit operations); a code whose meaning cannot be confirmed is denied, so the list errs towards refusing. It is checked before anything else, so a maker module's own operation list can never name one of these: the session refuses such a list at open, and `assertAllowed` refuses the code whatever list it is given.
  */
 export function isDeniedOperation(operation: number): boolean {
   return (operation >= 0x100a && operation <= 0x101f) || (operation >= 0x9804 && operation <= 0x9806) || operation === 0x9808 || operation === 0x9811 || (operation >= 0x95c2 && operation <= 0x95c5);

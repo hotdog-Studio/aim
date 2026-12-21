@@ -276,7 +276,7 @@ describe('the rclone source type', () => {
   });
 });
 
-describe('the rclone source type checks its remote when settings are saved (R496)', () => {
+describe('the rclone source type checks its remote when settings are saved', () => {
   const settings = AppSettingsSchema.parse({});
   const checked = (remote: string) => rcloneSourceType.validate!(RcloneSourceConfigSchema.parse({ remote }), settings);
 
@@ -372,7 +372,7 @@ describe('cards', () => {
     expect(ids(await settled(make({ cards: 'whole', path: 'a/photos/' })))).toEqual(['rclone-sftp-photos']);
   });
 
-  // Task 198: a `local` remote's path on Windows is a drive path (the real-tool case "takes the whole path as one card" runs it against rclone).
+  // A `local` remote's path on Windows is a drive path (the real-tool case "takes the whole path as one card" runs it against rclone).
   it.each([
     ['win32', String.raw`D:\Photos\Trip`, 'Trip'],
     ['win32', 'D:\\Photos\\Trip\\', 'Trip'],
@@ -643,7 +643,7 @@ describe('failures', () => {
   });
 });
 
-describe('a call that hangs (R494)', () => {
+describe('a call that hangs', () => {
   const never = (): Promise<never> => new Promise<never>(() => undefined);
 
   beforeEach(() => {
@@ -765,7 +765,7 @@ describe('a call that hangs (R494)', () => {
   });
 });
 
-describe('the rclone source type in the Settings form and the volume ids (M10, R528)', () => {
+describe('the rclone source type in the Settings form and the volume ids', () => {
   it('titles all four fields, so the form does not label them from their keys', () => {
     const schema = z.toJSONSchema(rcloneSourceType.config, { io: 'input' }) as { properties: Record<string, { title?: string }> };
     expect(Object.entries(schema.properties).map(([key, prop]) => [key, prop.title])).toEqual([

@@ -24,7 +24,7 @@ import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTrans
 const DETECT_TIMEOUT_MS = 30_000;
 /** `--list-files` walks every folder of every store, and a phone can hold tens of thousands of files. */
 const LIST_TIMEOUT_MS = 5 * 60_000;
-/** A download call gets at least ten minutes (R151)… */
+/** A download call gets at least ten minutes… */
 const BATCH_TIMEOUT_MS = 10 * 60_000;
 /** …and longer when its files are too big to move in that time at this slowest working rate. */
 const SLOWEST_BYTES_PER_S = 2 * 1024 * 1024;
@@ -41,7 +41,7 @@ const NETWORK_PORT_PREFIX = 'ptpip:';
 
 const NOT_DOWNLOADED = 'gphoto2 did not download this file';
 
-/** Every gphoto2 call: the argument guard first, and English messages for the parsers (R157). */
+/** Every gphoto2 call: the argument guard first, and English messages for the parsers. */
 async function gphoto2(run: Runner, args: string[], opts: RunOptions): Promise<RunResult> {
   assertSafeArgs(args);
   return await run('gphoto2', args, { ...opts, env: { ...opts.env, LC_ALL: 'C' } });
@@ -76,7 +76,7 @@ const isFile = (p: string): Promise<boolean> =>
     () => false,
   );
 
-/** At least ten minutes (R151), and longer for files too big to move in that time at the slowest rate. */
+/** At least ten minutes, and longer for files too big to move in that time at the slowest rate. */
 function batchTimeout(files: CameraFile[]): number {
   const bytes = files.reduce((sum, { size }) => sum + size, 0);
   return Math.max(BATCH_TIMEOUT_MS, Math.ceil((bytes / SLOWEST_BYTES_PER_S) * 1000));
@@ -136,13 +136,13 @@ export class Gphoto2Transport implements CameraTransport {
   }
 
   /**
-   * One gphoto2 call for the batch (the core hands it one folder's files), in the argument order gphoto2 applies them (R148), then what
+   * One gphoto2 call for the batch (the core hands it one folder's files), in the argument order gphoto2 applies them, then what
    * landed: a failed call still returns the files that landed; the others come back as errors.
    */
   async *fetch(port: CameraPort, files: CameraFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized> {
     if (files.length === 0) return;
     const [first] = files;
-    // The store stays in the local path (R163): two slots holding the same relpath never share a
+    // The store stays in the local path: two slots holding the same relpath never share a
     // copy. The relpath, which keys dedupe and the destination, has it stripped.
     const folder = first.folder;
     const dir = cameraLocalDir(workDir, folder);

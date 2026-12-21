@@ -4,7 +4,7 @@ import { CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { Materialized, SourceFile } from '@aim/core/plugins';
 
 /*
- * What a camera transport is (design §8.1). The camera core (`core.ts`) owns every rule — the probe cache, the busy and failed
+ * What a camera transport is. The camera core (`core.ts`) owns every rule — the probe cache, the busy and failed
  * back-offs, the idle re-probe, batching, path safety, the `ptp-<serial>` ids — and asks a transport only five questions. A transport
  * holds nothing but the means of reaching a camera (gphoto2, PTP/IP over TCP, Windows Portable Devices through the helper) and must
  * not decide anything the core decides: it reports what the camera said, and throws what went wrong.
@@ -39,7 +39,7 @@ export interface CameraIdentity {
 /**
  * A file on a camera, as `list` reports it. `relpath` is the camera's own path without any storage prefix (`DCIM/100NIKON/DSC_0001.JPG`)
  * and keys dedupe and the destination; `folder` is the camera folder the file is in, storage included, `/`-separated (the local copy
- * keeps it, so two stores holding one relpath never share a copy, R163); `name` is the file's own name. `folder` and `name` are
+ * keeps it, so two stores holding one relpath never share a copy); `name` is the file's own name. `folder` and `name` are
  * what the core's path safety judges: they are hostile input. `handle` is whatever the transport needs to ask for the file again (it is
  * opaque to the core). `size` is in bytes and `mtime` in epoch milliseconds, `0` when the transport does not know it.
  */
@@ -51,7 +51,7 @@ export interface CameraFile extends SourceFile {
 
 /**
  * A camera's listing with the folders it names. `folders` are the camera's folders, storage prefix removed, an empty one included
- * (a store whose `DCIM` is empty still marks the device as a camera, R676). A transport that cannot name folders returns the files as
+ * (a store whose `DCIM` is empty still marks the device as a camera). A transport that cannot name folders returns the files as
  * a plain array instead, and the core then decides from the files alone.
  */
 export interface CameraListing {
@@ -103,7 +103,7 @@ export interface CameraTransport {
 /** The segments of a camera folder (`/store_00010001/DCIM` → `store_00010001`, `DCIM`). */
 export const folderSegments = (folder: string): string[] => folder.split('/').filter((s) => s !== '');
 
-/** The camera folder under the work dir, store included (R163). */
+/** The camera folder under the work dir, store included. */
 export const cameraLocalDir = (workDir: string, folder: string): string => path.join(workDir, ...folderSegments(folder));
 
 /** Where `fetch` writes `file`: `<workDir>/<camera folder>/<name>`. The core refuses a file whose path leaves `workDir` before it asks. */

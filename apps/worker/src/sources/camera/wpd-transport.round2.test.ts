@@ -12,7 +12,7 @@ import type { CameraFile, CameraPort } from './transport.ts';
 import { NO_ANSWER_MESSAGE, SIZE_UNKNOWN, STAGING_SUFFIX, WPD_CANCEL_WAIT_MS, WPD_STALL_WINDOW_MS, WpdTransport } from './wpd-transport.ts';
 
 /**
- * Fix round 2 of Task 205: a copy is bounded by PROGRESS, not by a guess at its size. While a file is in flight a stall window on the injected clock
+ * Fix round 2: a copy is bounded by PROGRESS, not by a guess at its size. While a file is in flight a stall window on the injected clock
  * runs out and the file's `<name>.part` (the staging name of the helper's contract) is looked at: if it grew, or the finished file now exists, the
  * window is armed again; if not, the copy is cancelled in the helper. The final reply is bounded too, and a copy that never answers its cancel asks for a
  * restart of the DEVICE helper, so the next copy is not refused as busy for ever.

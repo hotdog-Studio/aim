@@ -139,7 +139,7 @@ describe('PtpSource.poll', () => {
     expect(calls.filter((c) => c.args.includes('--summary'))).toHaveLength(1);
   });
 
-  describe("a camera's card carries the camera's name (O1, R663)", () => {
+  describe("a camera's card carries the camera's name", () => {
     const SONY_SUMMARY = 'Camera summary:\nManufacturer: Sony Corporation\nModel: ZV-E10\n  Serial Number: 3285283006605419\n';
     const SONY_DETECT = `${'Model'.padEnd(31)}Port\n${'-'.repeat(58)}\n${'Sony Alpha-A6300 (Control)'.padEnd(31)}${PORT}\n`;
     const detecting =
@@ -195,7 +195,7 @@ describe('PtpSource.poll', () => {
   it('still lists a camera whose summary is busy, as busy, and asks again on the next poll', async () => {
     let summary: Answer = BUSY;
     const { calls, runner } = recorder(camera(() => summary));
-    // No time passes: a busy answer is not a failed probe, so no retry gap applies (R149).
+    // No time passes: a busy answer is not a failed probe, so no retry gap applies.
     const source = new PtpSource({ run: runner, now: () => 0 });
 
     expect(await source.poll()).toEqual([{ ...CAMERA, id: FALLBACK_ID, busy: true }]);
@@ -321,7 +321,7 @@ const quiet = (): void => {};
 
 const summariesOf = (calls: Call[]): string[][] => calls.filter((c) => c.args.includes('--summary')).map((c) => c.args);
 
-describe('PtpSource network cameras (Task 99)', () => {
+describe('PtpSource network cameras', () => {
   it('probes a configured address with --summary on its ptpip: port and offers the camera under its serial', async () => {
     const { runner } = recorder(networkCamera());
     expect(await new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS] }).poll()).toEqual([NET_CAMERA]);
@@ -501,7 +501,7 @@ describe('PtpSource network cameras (Task 99)', () => {
   });
 });
 
-describe('PtpSource idle network cameras are re-probed slowly (R542)', () => {
+describe('PtpSource idle network cameras are re-probed slowly', () => {
   /** A network camera on the test's clock; `summary` is what its next `--summary` answers. */
   function idleCamera(answer: Answer = fixture('summary')) {
     const clock = { now: 0 };
@@ -648,7 +648,7 @@ describe('PtpSource idle network cameras are re-probed slowly (R542)', () => {
   });
 });
 
-describe('PtpSource re-probe interval and idle sessions (Task 129b)', () => {
+describe('PtpSource re-probe interval and idle sessions', () => {
   function idleCamera(reprobeMs?: number) {
     const clock = { now: 0 };
     const state = { summary: fixture('summary') as Answer };
@@ -657,7 +657,7 @@ describe('PtpSource re-probe interval and idle sessions (Task 129b)', () => {
     return { clock, state, source, summaries: (): number => summariesOf(calls).length };
   }
 
-  it('asks an idle network camera again after the interval it was given, not after 300 s (decision 7)', async () => {
+  it('asks an idle network camera again after the interval it was given, not after 300 s', async () => {
     const { clock, source, summaries } = idleCamera(60_000);
     await source.poll();
     clock.now = 59_999;
@@ -749,7 +749,7 @@ describe('PtpSource busy summaries and overlapping claims (395, 396)', () => {
     expect(probedAt).toEqual([0, 30_000, 90_000]);
   });
 
-  it('still asks a USB camera that was busy when first seen on every poll (R149)', async () => {
+  it('still asks a USB camera that was busy when first seen on every poll', async () => {
     const clock = { now: 0 };
     const { calls, runner } = recorder(camera(() => BUSY));
     const source = new PtpSource({ run: runner, now: () => clock.now });
@@ -797,7 +797,7 @@ describe('PtpSource busy summaries and overlapping claims (395, 396)', () => {
   });
 });
 
-describe('the camera source type\'s network_cameras (Task 99)', () => {
+describe('the camera source type\'s network_cameras', () => {
   const type = builtinSourceTypes().find((t) => t.typeId === 'ptp')!;
   const accepts = (value: string): boolean => type.config.safeParse({ network_cameras: value }).success;
 
@@ -805,11 +805,11 @@ describe('the camera source type\'s network_cameras (Task 99)', () => {
     expect(type.config.parse({})).toEqual({ network_cameras: [], reprobe_s: 300 });
   });
 
-  it('keeps a stored comma- or line-separated string parsing, as the list of its addresses (D41)', () => {
+  it('keeps a stored comma- or line-separated string parsing, as the list of its addresses', () => {
     expect((type.config.parse({ network_cameras: '192.168.1.5, EOS.local\n\n 192.168.1.5' }) as { network_cameras: string[] }).network_cameras).toEqual(['192.168.1.5', 'EOS.local']);
   });
 
-  it("takes the addresses as a list of strings, the Settings form's one-per-line control (D41)", () => {
+  it("takes the addresses as a list of strings, the Settings form's one-per-line control", () => {
     expect((type.config.parse({ network_cameras: ['192.168.1.5', ' eos.local '] }) as { network_cameras: string[] }).network_cameras).toEqual(['192.168.1.5', 'eos.local']);
   });
 
@@ -818,7 +818,7 @@ describe('the camera source type\'s network_cameras (Task 99)', () => {
     expect(result.error?.issues[0]?.message).toBe('"nope!" is not an address: use host or host:port, one per line or separated by commas');
   });
 
-  it('is drawn by the Settings form as a list of strings, not as text (D41)', () => {
+  it('is drawn by the Settings form as a list of strings, not as text', () => {
     const schema = z.toJSONSchema(type.config, { io: 'input' }) as { properties: Record<string, { type?: string; items?: { type?: string } }> };
     expect([schema.properties.network_cameras?.type, schema.properties.network_cameras?.items?.type]).toEqual(['array', 'string']);
   });
@@ -958,7 +958,7 @@ describe('PtpSource.open', () => {
     expect(argsOf(calls)).toEqual([['--port', PORT, '--summary']]);
   });
 
-  it('rejects with BusyError when another program holds the camera; the next poll asks again (R149)', async () => {
+  it('rejects with BusyError when another program holds the camera; the next poll asks again', async () => {
     let summary: Answer = fixture('summary');
     const { calls, runner } = recorder(camera(() => summary));
     const source = new PtpSource({ run: runner });
@@ -999,7 +999,7 @@ describe('PtpSource.open', () => {
     };
   }
 
-  it('a busy listing marks the port stale and backs off: 30 s, 60 s, 120 s, then 300 s each time (R149)', async () => {
+  it('a busy listing marks the port stale and backs off: 30 s, 60 s, 120 s, then 300 s each time', async () => {
     const { clock, source, summaries, listBusy } = listingCamera(() => BUSY);
     await source.poll();
 
@@ -1019,7 +1019,7 @@ describe('PtpSource.open', () => {
     }
   });
 
-  it('starts the busy ladder over once the last busy listing is older than twice its top rung (SW-B-07)', async () => {
+  it('starts the busy ladder over once the last busy listing is older than twice its top rung', async () => {
     const { clock, source, summaries, listBusy } = listingCamera(() => BUSY);
     await source.poll();
     // Four busy listings in a row climb to the 300 s rung.
@@ -1051,7 +1051,7 @@ describe('PtpSource.open', () => {
     expect(summaries()).toBe(asked + 1);
   });
 
-  it('never holds a camera that answers within the back-off; a listing that works starts the back-off over at 30 s (R149)', async () => {
+  it('never holds a camera that answers within the back-off; a listing that works starts the back-off over at 30 s', async () => {
     let listing: Answer = BUSY;
     const { clock, source, summaries, listBusy } = listingCamera(() => listing);
     await source.poll();
@@ -1077,7 +1077,7 @@ describe('PtpSource.open', () => {
     expect(summaries()).toBe(asked + 1);
   });
 
-  it('asks a camera whose listing was busy at once when it is plugged in again (R149)', async () => {
+  it('asks a camera whose listing was busy at once when it is plugged in again', async () => {
     const { source, summaries, plug, listBusy } = listingCamera(() => BUSY);
     await source.poll();
     await listBusy();
@@ -1113,12 +1113,12 @@ describe('PtpSource.open', () => {
 /** The fixture listing (`list-files.txt`): three files in each of two folders. */
 const LISTED = parseListFiles(fixture('list-files'));
 
-/** The camera folder under the work dir, store included (R163). */
+/** The camera folder under the work dir, store included. */
 const localDir = (work: string, folder: string): string => path.join(work, ...folder.split('/').filter((s) => s !== ''));
 const patternOf = (work: string, folder: string): string => path.join(localDir(work, folder), '%f.%C');
 const localOf = (work: string, f: PtpFile): string => path.join(localDir(work, f.folder), f.name);
 
-/** The download call for `indices` of `folder`, in the argument order gphoto2 needs (R148). */
+/** The download call for `indices` of `folder`, in the argument order gphoto2 needs. */
 function getArgs(work: string, folder: string, indices: number[]): string[] {
   return [
     '--port',
@@ -1209,7 +1209,7 @@ describe('PtpSession', () => {
     await expect(collect(session(failing).list())).rejects.toThrow('Cannot list the camera: Error: No camera found.');
   });
 
-  it('lists a file whose folder or name could leave its folder as unsafe; the scan records it a read error (R164)', async () => {
+  it('lists a file whose folder or name could leave its folder as unsafe; the scan records it a read error', async () => {
     const line = (n: number, name: string): string => `#${String(n).padEnd(5)} ${name.padEnd(27)}rd     1 KB`;
     const listing = [
       "There is 1 file in folder '/store_00010001/DCIM/../../..'.",
@@ -1240,7 +1240,7 @@ describe('PtpSession', () => {
     ]);
   });
 
-  it('refuses to download a crafted file whose target would leave the work dir (R164)', async () => {
+  it('refuses to download a crafted file whose target would leave the work dir', async () => {
     const { calls, runner } = recorder(downloader(LISTED));
     const outside: PtpFile = { ...LISTED[0], relpath: 'DCIM/x.JPG', folder: '/store_00010001/../../outside', name: 'x.JPG' };
     const parent: PtpFile = { ...LISTED[1], name: '..' };
@@ -1327,7 +1327,7 @@ describe('PtpSession', () => {
     '#2     meme.png                   rd     100 KB',
   ].join('\n');
 
-  it('decides the camera roots from the folders the listing names: an empty DCIM still marks the device and the rule applies (R676)', async () => {
+  it('decides the camera roots from the folders the listing names: an empty DCIM still marks the device and the rule applies', async () => {
     const s = session(recorder(() => PHONE_EMPTY_DCIM).runner);
     expect(await s.cameraRootsPresent()).toBe(true);
     const scanned = await scanVolume(s, { ...SCAN, requireDcim: true });
@@ -1367,7 +1367,7 @@ describe('PtpSession', () => {
     expect(scanned.map((f) => f.relpath)).toEqual(['PRIVATE/M4ROOT/CLIP/C0001.MP4']);
   });
 
-  it("downloads each folder's files in calls of at most batchSize, in argument order (R147, R148)", async () => {
+  it("downloads each folder's files in calls of at most batchSize, in argument order", async () => {
     const { calls, runner } = recorder(downloader(LISTED));
     const results = await collect(session(runner, 2).materializeMany(LISTED, work));
 
@@ -1382,7 +1382,7 @@ describe('PtpSession', () => {
     expect(await readFile(localOf(work, LISTED[4]), 'utf8')).toBe('bytes of /store_00010001/DCIM/101NIKON/DSC_0102.JPG');
   });
 
-  it("keeps two stores' files with one relpath apart, and batches each folder however they interleave (R163)", async () => {
+  it("keeps two stores' files with one relpath apart, and batches each folder however they interleave", async () => {
     const twin = (store: string, index: number): PtpFile => ({
       relpath: `DCIM/100NIKON/DSC_000${index}.JPG`,
       size: 1024,
@@ -1455,7 +1455,7 @@ describe('PtpSession', () => {
     expect(filesPerCall(big.calls)).toEqual([10, 10]);
   });
 
-  it('runs every gphoto2 call with LC_ALL=C, and a download in the work dir with at least ten minutes (R151, R157)', async () => {
+  it('runs every gphoto2 call with LC_ALL=C, and a download in the work dir with at least ten minutes', async () => {
     const { calls, runner } = recorder(async (args) => (args.includes('--get-file') ? downloader(LISTED)(args) : camera()(args)));
     const source = new PtpSource({ run: runner });
     await source.poll();
@@ -1469,7 +1469,7 @@ describe('PtpSession', () => {
     expect(download?.opts?.timeoutMs).toBeGreaterThanOrEqual(10 * 60_000);
   });
 
-  it('gives a lone file too big for ten minutes at 2 MiB/s that long: 1300 MiB 650 s, 1200 MiB 600 s (R151)', async () => {
+  it('gives a lone file too big for ten minutes at 2 MiB/s that long: 1300 MiB 650 s, 1200 MiB 600 s', async () => {
     const timeoutFor = async (bytes: number): Promise<number | undefined> => {
       const clip = sized([bytes], 'MOV');
       const { calls, runner } = recorder(downloader(clip));
@@ -1481,7 +1481,7 @@ describe('PtpSession', () => {
     expect(await timeoutFor(1200 * MiB)).toBe(600_000);
   });
 
-  it('returns the files of a failed call that landed, and an error for the others (R147)', async () => {
+  it('returns the files of a failed call that landed, and an error for the others', async () => {
     const stderr = "\n*** Error ***\nPTP I/O Error\n*** Error (-7: 'PTP I/O Error') ***\n\nFor debugging messages, please use the --debug option.\n";
     const { runner } = recorder(downloader(LISTED, { landed: 1, stderr }));
     const results = await collect(session(runner).materializeMany(LISTED.slice(0, 3), work));
@@ -1499,7 +1499,7 @@ describe('PtpSession', () => {
     expect(results).toEqual([{ file: LISTED[0], error: 'gphoto2 did not download this file' }]);
   });
 
-  it('starts no further call once the consumer stops, as a cancel does (R151)', async () => {
+  it('starts no further call once the consumer stops, as a cancel does', async () => {
     const { calls, runner } = recorder(downloader(LISTED));
     for await (const r of session(runner, 1).materializeMany(LISTED, work)) {
       expect(r).toMatchObject({ file: LISTED[0] });
@@ -1508,7 +1508,7 @@ describe('PtpSession', () => {
     expect(calls).toHaveLength(1);
   });
 
-  describe("the job's cancel (R151, SW-A-25)", () => {
+  describe("the job's cancel", () => {
     /** A gphoto2 that runs until its signal aborts, then fails as the real runner does for an aborted command. */
     const hangs = (): ReturnType<typeof recorder> =>
       recorder(
@@ -1851,7 +1851,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
     }
   }, 60_000);
 
-  it('imports both slots of a camera whose stores hold one relpath, each with its own bytes (R163)', async () => {
+  it('imports both slots of a camera whose stores hold one relpath, each with its own bytes', async () => {
     const cameraDir = path.join(tmp, 'dual-camera');
     const slot = (store: string): string => path.join(cameraDir, store, 'DCIM', '100NIKON', 'DSC_0001.JPG');
     await mkdir(path.dirname(slot('store_00010001')), { recursive: true });
@@ -1886,7 +1886,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
     }
   }, 60_000);
 
-  it('imports one of a backup-mode pair with identical bytes and skips the other slot as a duplicate, indexing their one key once (R158, decision 5)', async () => {
+  it('imports one of a backup-mode pair with identical bytes and skips the other slot as a duplicate, indexing their one key once', async () => {
     const cameraDir = path.join(tmp, 'mirrored-camera');
     const slot = (store: string): string => path.join(cameraDir, store, 'DCIM', '100NIKON', 'DSC_0001.JPG');
     await mkdir(path.dirname(slot('store_00010001')), { recursive: true });
@@ -1902,7 +1902,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
       const nas = path.join(worker.configDir, 'nas');
       configure(worker, nas);
 
-      // Identical content inside the job is one shot (decision 5): the first slot's file lands, the second is a duplicate, never a `_1` copy.
+      // Identical content inside the job is one shot: the first slot's file lands, the second is a duplicate, never a `_1` copy.
       const job = await importCard(worker, SERIAL_ID);
       expect(job).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
       // Each slot's file came off the camera once: the duplicate check hashed the work dir's copies, it did not fetch them again (200).
@@ -1932,7 +1932,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
     }
   }, 60_000);
 
-  it('shows a busy camera as error / Camera busy or locked, then admits it once it is free (R149)', async () => {
+  it('shows a busy camera as error / Camera busy or locked, then admits it once it is free', async () => {
     const restore = setEnv({ GPHOTO2_BUSY: '1' });
     const worker = await startWorker({ env: { AIM_PTP: '1' } });
     try {
@@ -1954,7 +1954,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
     }
   }, 60_000);
 
-  it('holds a camera whose listing is busy through the back-off, and asks it at once when re-plugged (R149)', async () => {
+  it('holds a camera whose listing is busy through the back-off, and asks it at once when re-plugged', async () => {
     const restore = setEnv({ GPHOTO2_BUSY_LIST: '1', GPHOTO2_PORT: undefined });
     const worker = await startWorker({ env: { AIM_PTP: '1' } });
     try {
@@ -1981,7 +1981,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
     }
   }, 60_000);
 
-  describe('as a network camera at GPHOTO2_PORT=ptpip:<address> (Task 99)', () => {
+  describe('as a network camera at GPHOTO2_PORT=ptpip:<address>', () => {
     let restoreNetwork: () => void;
 
     beforeAll(() => {
@@ -2041,7 +2041,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
  * claim (`--summary`) and listing answer as a camera another program holds, `listBusy` only the
  * listing; `onDownload` runs as each `--get-file` call begins, which `downloads` records.
  */
-describe('the importer and a PTP camera (R149, R151)', () => {
+describe('the importer and a PTP camera', () => {
   let worker: TestWorker | undefined;
 
   afterEach(async () => {
@@ -2080,7 +2080,7 @@ describe('the importer and a PTP camera (R149, R151)', () => {
 
   const folderOf = (args: string[]): string | undefined => args[args.indexOf('--folder') + 1];
 
-  it('asks for no further batch once the job is cancelled: the second folder is never downloaded (R151)', async () => {
+  it('asks for no further batch once the job is cancelled: the second folder is never downloaded', async () => {
     const cam = inProcessCamera();
     const w = await startWithCamera();
     // The user cancels while the first batch (100NIKON's three files) is on its way.
@@ -2094,7 +2094,7 @@ describe('the importer and a PTP camera (R149, R151)', () => {
     expect(cam.downloads.map(folderOf)).toEqual(['/store_00010001/DCIM/100NIKON']);
   }, 60_000);
 
-  it('fails the job of a camera another program claimed, and imports again once a poll finds it free (R149)', async () => {
+  it('fails the job of a camera another program claimed, and imports again once a poll finds it free', async () => {
     const cam = inProcessCamera();
     const w = await startWithCamera();
     const first = await importCard(w, SERIAL_ID);
@@ -2115,7 +2115,7 @@ describe('the importer and a PTP camera (R149, R151)', () => {
     await expectNothingNew(w, SERIAL_ID);
   }, 60_000);
 
-  it('holds a camera whose listing stays busy: over three polls one error frame, and no further card.detected or job (R149)', async () => {
+  it('holds a camera whose listing stays busy: over three polls one error frame, and no further card.detected or job', async () => {
     const cam = inProcessCamera();
     // Seen busy first, so it is held unopened while the notifier is set up.
     cam.busy = true;
@@ -2171,7 +2171,7 @@ describe('the importer and a PTP camera (R149, R151)', () => {
 });
 
 /** The worker's importer with a PTP/IP camera answering in-process, by the address its stored settings name. */
-describe('the importer and a network camera (Task 99)', () => {
+describe('the importer and a network camera', () => {
   let worker: TestWorker | undefined;
   afterEach(async () => {
     vi.useRealTimers();
@@ -2239,7 +2239,7 @@ describe('the importer and a network camera (Task 99)', () => {
       [],
     ]);
   }, 60_000);
-  it('imports again when an idle camera goes silent at its slow re-probe and then answers, as a re-plugged USB camera does (R542)', async () => {
+  it('imports again when an idle camera goes silent at its slow re-probe and then answers, as a re-plugged USB camera does', async () => {
     // Only the wall clock is faked: the source's clock is Date.now, the worker's timers stay real.
     vi.useFakeTimers({ toFake: ['Date'] });
     const cam = networkCameraInProcess();
