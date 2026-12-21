@@ -1,4 +1,4 @@
-// scripts/github-release.mjs — the GitHub release of a main build (docs/versioning.md, "The GitHub release"; D165 to D168).
+// scripts/github-release.mjs — the GitHub release of a main build (docs/versioning.md, "The GitHub release").
 //
 //   VERSION=1.19.26 GITHUB_TOKEN=... node scripts/github-release.mjs
 //
@@ -11,7 +11,7 @@
 // (owner/name, default hotdog-Studio/aim), BRANCH_NAME (when set, only `main` publishes) and GHCR_IMAGE (the Jenkinsfile sets it to ghcr.io/hotdog-studio/aim:<VERSION> only when scripts/ci-ghcr.mjs
 // published the images for this release: the notes then have a "Docker" section with the pull; any other value is said and ignored, and without it the notes say no image is published).
 // Exit codes: 0 published; 1 failed (the files, the notes or GitHub's answer are wrong: nothing was taken back); 2 a bad command line or VERSION; 3 SKIPPED, with the reason on stdout:
-// no token, or GitHub refused it (401, 403 or 404 before the release was written), or the branch is not main. A refusal after the release was created or updated (a file's upload, say) is a failure (1): a release may exist without its files. A skip is not a failure: the tag, the images and the archive are the release, this is its notice (D166).
+// no token, or GitHub refused it (401, 403 or 404 before the release was written), or the branch is not main. A refusal after the release was created or updated (a file's upload, say) is a failure (1): a release may exist without its files. A skip is not a failure: the tag, the images and the archive are the release, this is its notice.
 //
 // The pure functions (`notesPath`, `fileTable`, `commitLines`, `buildBody`, `sha256Of`, `checksumsText`) are tested without any network; `publish` takes `fetch`, `git`, `readFile` and `log`
 // as parameters, so scripts/github-release.test.mjs drives it with fakes: the real GitHub API is never called by a test.

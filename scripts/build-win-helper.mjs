@@ -1,10 +1,10 @@
 // scripts/build-win-helper.mjs — compiles tools/win-helper/*.cs into aim-helper.exe with the C# compiler that ships inside the
-// .NET Framework of Windows 10 and 11 (no SDK, no NuGet; design 5.8).
+// .NET Framework of Windows 10 and 11 (no SDK, no NuGet).
 //
 //   node scripts/build-win-helper.mjs [--out=<file>]    default tools/win-helper/bin/aim-helper.exe (gitignored)
 //
 // Off Windows it prints one line and exits 0. A compile error exits 1 with the compiler's output. The build-folder script
-// (Task 191) calls `build` and copies the exe to dist/aim/helper/aim-helper.exe.
+// calls `build` and copies the exe to dist/aim/helper/aim-helper.exe.
 //
 // `build` takes its seams (the platform, the environment, a runner, the folder listing) so the tests drive it on any machine;
 // the compiler is started by its absolute path with an argument array, never through a shell.

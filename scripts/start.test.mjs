@@ -1,9 +1,9 @@
 // Tests for the container supervisor (scripts/start.mjs): real child processes, real signals. The
 // first command is the worker (its end ends the container), every later one is a web process the
-// supervisor restarts with back-off (D24, SC-11). These cases only check the wiring to real processes
+// supervisor restarts with back-off. These cases only check the wiring to real processes
 // and signals and wait on conditions, never on a wall-clock margin; the back-off arithmetic (doubling,
 // the ceiling, the stable reset, a stop during a back-off) is pinned with a fake clock in
-// scripts/start-supervisor.test.mjs (R501).
+// scripts/start-supervisor.test.mjs.
 // Run with `node --test scripts/start.test.mjs` (`corepack pnpm test:scripts` runs every
 // scripts/*.test.mjs). Windows cannot deliver a catchable SIGTERM, so the cases that need one
 // run on POSIX only (the Linux preflight and the image build box); their Windows twins, driven through
@@ -166,7 +166,7 @@ describe('start.mjs', () => {
     await waitFor(join(dir, 'a.ready'));
     const pid = await readyPid(join(dir, 'a.ready'));
     // Windows gives a dead pid to the next process, so the pid alone cannot show the web is gone: it counts as gone unless the process
-    // holding the pid now was created before the web wrote its ready file (R1109).
+    // holding the pid now was created before the web wrote its ready file.
     const web = knownAliveWhenWritten([pid], join(dir, 'a.ready'));
 
     const result = await exited;

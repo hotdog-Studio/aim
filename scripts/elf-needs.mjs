@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// What the Linux programs and libraries of a fetched tools folder ask of the system (Task 230a, design 6.8; finding 6.4 and 9): the libraries each ELF file needs and the versions
+// What the Linux programs and libraries of a fetched tools folder ask of the system: the libraries each ELF file needs and the versions
 // it asks of them, checked against the FLOOR the Linux apps promise: glibc 2.36 (Debian 12's libexpat1 sets it), GLIBCXX_3.4.30 and CXXABI_1.3.13 (GCC 12's libstdc++, which every
 // floor system has). It reads the files itself, in JavaScript: `readelf` is missing on a clean system and on the Raspberry Pi agent, and a check that needs a tool
 // the machine may lack is no check. It reads the loader's own view of a file (the program headers: PT_LOAD, PT_DYNAMIC, then DT_NEEDED, DT_STRTAB, DT_VERNEED), which

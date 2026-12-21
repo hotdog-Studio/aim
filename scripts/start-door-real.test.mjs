@@ -1,4 +1,4 @@
-// The REAL supervisor (scripts/start.mjs) over a fake tree of real processes with a fake door (Task 228a, design 6.7), on both machines: the lines `lan on` and `lan off` on its
+// The REAL supervisor (scripts/start.mjs) over a fake tree of real processes with a fake door, on both machines: the lines `lan on` and `lan off` on its
 // standard input under the parent link, the status lines on its standard output (and nothing else there), the door's environment and stdio, the refusals, the door ended first
 // in a stop (the worker sees no door when it is stopped), a door that dies and comes back, and the line bound. The real door (scripts/lan-door.mjs) is never started here: it
 // would listen on this machine's real network addresses. AIM_START_DOOR_CMD, like AIM_START_CMDS, exists for these tests. Run with `corepack pnpm test:scripts`.

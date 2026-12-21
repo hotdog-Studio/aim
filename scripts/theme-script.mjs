@@ -1,4 +1,4 @@
-// What the built page must carry for the colour theme (SW-B-08), as scripts/smoke.mjs checks it over
+// What the built page must carry for the colour theme, as scripts/smoke.mjs checks it over
 // HTTP. A stored Light or Dark reaches <html> before the first paint only if the inline script is in
 // the served markup and runs before any content. It opens <body>, not <head>: apps/web/src/app/layout.tsx
 // says why (React's hydration of a <head> child, and the text node Cypress's proxy writes there).

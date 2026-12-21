@@ -1,8 +1,8 @@
-// The cached image of the real-tool lane (Task 171, D25): node:24-bookworm-slim with every tool of scripts/lane-tools.mjs installed
+// The cached image of the real-tool lane: node:24-bookworm-slim with every tool of scripts/lane-tools.mjs installed
 // (rclone, restic, dnglab, the Immich CLI, ffmpeg, heif-enc (libheif-examples, which makes the lane's HEICs), Hugin, enfuse, enblend, the ASC MHL reference tool, Perl for exiftool) and
 // the workspace's dependencies installed for the unprivileged `node` user, so a run only has to extract the tree and start the suites.
 // It also carries the Linux tools of scripts/tools-manifest.json, fetched by `tools:fetch` for the image's own architecture into /opt/aim-tools/linux-<arch> and checked
-// against the glibc floor (`elf-needs`) as one step of the build (design 6.8, 6.10): a fetch that is not whole, or a program over the floor, is a failed image and never a tagged one.
+// against the glibc floor (`elf-needs`) as one step of the build: a fetch that is not whole, or a program over the floor, is a failed image and never a tagged one.
 // The image's own tools (apt and the projects' releases, found on PATH) stay as they are: the Docker lane's first pass proves them, its second pass the fetched ones (scripts/lane-run.mjs).
 // Tagged `aim-lane-test:<hash>` where the hash covers the lane's Dockerfile text and every file the image is built from (the repo's
 // Dockerfile for the version pins, the ASC MHL requirements, the lockfile and the manifests, the tools manifest and every script the fetch and the floor check load): a bump of any pin or dependency builds a

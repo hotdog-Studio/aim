@@ -1,4 +1,4 @@
-// What `corepack pnpm tools:fetch` does with the Linux archive kinds (Task 230a, design 6.8): a tar (gz or xz), a .deb, one bz2 file and a SET of
+// What `corepack pnpm tools:fetch` does with the Linux archive kinds: a tar (gz or xz), a .deb, one bz2 file and a SET of
 // Debian packages. There is NO JavaScript decoder and no new dependency: the system's tar, gzip, xz, bzip2 and dpkg-deb unpack the bytes, each started by
 // its ABSOLUTE path (found once, in three fixed system folders, never by PATH) with an argument array and a clean environment (`unpackEnv`: PATH is those
 // folders alone, which is where tar finds gzip and xz). The bytes are the ones whose SHA-256 the fetch checked: they are written to a copy in the command's own

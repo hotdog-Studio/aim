@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// `corepack pnpm dev` (D23, G-003): the worker (`node --watch`, restarted when its source changes) and the web app
+// `corepack pnpm dev`: the worker (`node --watch`, restarted when its source changes) and the web app
 // (`next dev`) side by side, with a throwaway config folder and a folder of fake devices under `.aim/dev/` so a
 // checkout runs without Docker, cards or `/config`. It is the container supervisor (scripts/start.mjs) with the
 // development commands: the first command is the worker (its end ends the run), the second is the web app, started

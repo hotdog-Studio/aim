@@ -1,4 +1,4 @@
-// Tests for scripts/build-app.mjs (Task 191): the commands it runs, the layout of the folder it assembles from a stand-in repo, that it
+// Tests for scripts/build-app.mjs: the commands it runs, the layout of the folder it assembles from a stand-in repo, that it
 // copies instead of linking (a junction in Next's standalone output becomes a real folder; a link left anywhere fails the build), the
 // helper only where the platform has one, and the pruning of better-sqlite3's build leftovers. The commands themselves are a fake runner:
 // the real build runs in scripts/preflight-native.mjs. Run with `corepack pnpm test:scripts`.
@@ -184,7 +184,7 @@ describe('buildApp', () => {
       assert.equal(readFileSync(path.join(out, 'web', 'apps', 'web', 'public', 'icon.svg'), 'utf8'), '<svg/>');
       assert.equal(readFileSync(path.join(out, 'start.mjs'), 'utf8'), '// supervisor');
       assert.equal(readFileSync(path.join(out, 'web-entry.mjs'), 'utf8'), '// web entry', 'the web is started as web-entry.mjs beside start.mjs');
-      assert.equal(readFileSync(path.join(out, 'lan-door.mjs'), 'utf8'), '// door', 'the door is started as lan-door.mjs beside start.mjs (design 6.7)');
+      assert.equal(readFileSync(path.join(out, 'lan-door.mjs'), 'utf8'), '// door', 'the door is started as lan-door.mjs beside start.mjs');
       assert.equal(readFileSync(path.join(out, 'VERSION'), 'utf8'), '9.9.9\n');
     });
   }
@@ -617,7 +617,7 @@ describe('checkLockedVersions', () => {
   });
 });
 
-describe('the Immich CLI in the build folder (D74)', () => {
+describe('the Immich CLI in the build folder', () => {
   it('is in the deployed worker where the worker finds it: worker/node_modules/@immich/cli, from the folder the bundle sits in', async () => {
     await buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
     const entry = path.join(out, 'worker', 'node_modules', '@immich', 'cli', 'bin', 'immich');
@@ -643,7 +643,7 @@ describe('the Immich CLI in the build folder (D74)', () => {
   });
 });
 
-describe('the built-in HEIC decoder in the build folder (M6, worker2 m1)', () => {
+describe('the built-in HEIC decoder in the build folder', () => {
   it('is in the deployed worker: the child beside main.mjs, libheif-js\'s factory and .wasm resolved from the folder the bundle sits in', async () => {
     await buildApp({ root, out, platform: 'win32', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
     assert.equal(assertBundledHeif(path.join(out, 'worker')), path.join(out, 'worker', 'dist', 'heif-wasm-child.mjs'));
@@ -701,7 +701,7 @@ describe('realRun', () => {
   });
 });
 
-describe('the fetched tools in the build folder (W3-fetch, D75)', () => {
+describe('the fetched tools in the build folder', () => {
   const KEY = 'win32-x64';
   const tool = (over = {}) => ({ provides: ['p'], version: '1', kind: 'zip', ships: true, ...over });
   const manifest = { platforms: { [KEY]: { tools: { ffmpeg: tool({ provides: ['ffmpeg'] }), rclone: tool({ provides: ['rclone'] }), ascmhl: tool({ ships: false, kind: 'pip-venv' }), hugin: tool({ provides: ['enfuse'], kind: 'msi-admin' }) } } } };
@@ -744,7 +744,7 @@ describe('the fetched tools in the build folder (W3-fetch, D75)', () => {
     assert.ok(lines.some((l) => /tools: rclone \(\d+ files, \d+ linked, \d+ copied\)/.test(l)), lines.join('\n'));
   });
 
-  it('on a platform whose manifest lists no tools it does not tell the reader to run tools:fetch (a command that refuses that platform), and it names AIM_BUNDLED_TOOLS_DIR when that stands in for the folder\u2019s own tools (M5)', () => {
+  it('on a platform whose manifest lists no tools it does not tell the reader to run tools:fetch (a command that refuses that platform), and it names AIM_BUNDLED_TOOLS_DIR when that stands in for the folder\u2019s own tools', () => {
     const lines = [];
     const none = copyTools({ root, out: path.join(dir, 'none'), platform: 'linux', arch: 'x64', manifest, log: (l) => lines.push(l), env: {} });
     assert.deepEqual(none.placed, []);
@@ -789,7 +789,7 @@ describe('the fetched tools in the build folder (W3-fetch, D75)', () => {
   });
 });
 
-describe("AIM's own Node in the build folder (design 6.1, D106)", () => {
+describe("AIM's own Node in the build folder", () => {
   const KEY = 'win32-x64';
   const SHA = 'ab'.repeat(32);
   const FETCH = 'corepack pnpm tools:fetch --only=node';
@@ -945,7 +945,7 @@ describe("AIM's own Node in the build folder (design 6.1, D106)", () => {
   });
 });
 
-describe('the tools of the desktop build come from where Node comes from (Task 221, fix round 3)', () => {
+describe('the tools of the desktop build come from where Node comes from', () => {
   const KEY = 'win32-x64';
   const tool = (over = {}) => ({ provides: ['p'], version: '1', kind: 'zip', ships: true, ...over });
   const manifest = { platforms: { [KEY]: { tools: { ffmpeg: tool({ provides: ['ffmpeg'] }), rclone: tool({ provides: ['rclone'] }), ascmhl: tool({ ships: false, kind: 'pip-venv' }) } } } };
@@ -1218,7 +1218,7 @@ describe("the native modules of the build folder load on a PC with nothing but W
   });
 });
 
-// ── Linux: a bundled tool's links in the build folder, and AIM's Linux Node (Task 230c, design 6.1 and 6.8) ─────────────────────────────────────────────────────────────────────
+// ── Linux: a bundled tool's links in the build folder, and AIM's Linux Node ─────────────────────────────────────────────────────────────────────
 // Hugin's Debian libraries are full of links. The rule (scripts/tool-links.mjs, proven over a made-up tree on every machine in tool-links.test.mjs): a link INSIDE a tool's folder is carried as the
 // same RELATIVE link when it leads inside that folder; any other link fails the build. The cases that make a real relative link need a privilege on Windows, so they run on Linux
 // (scripts/platform-skips.json: `posix-fs`); the rules that hold everywhere (a Windows build folder holds copies only, a junction is never a relative link) are the cases first below.
@@ -1274,7 +1274,7 @@ describe('a link in a tool folder, on every machine', () => {
 
 const NOT_LINUX = process.platform !== 'linux' && 'Linux only: a relative symbolic link needs a privilege on Windows, and an execute bit has no meaning there (the rule runs over a made-up tree in tool-links.test.mjs on every machine)';
 
-describe('a Linux tool with its links in the build folder (Task 230c, design 6.8)', { skip: NOT_LINUX }, () => {
+describe('a Linux tool with its links in the build folder', { skip: NOT_LINUX }, () => {
   const KEY = 'linux-x64';
   const tool = (over = {}) => ({ provides: ['p'], version: '1', kind: 'deb-set', ships: true, ...over });
   const manifest = { platforms: { [KEY]: { tools: { hugin: tool({ provides: ['enfuse'] }), ffmpeg: tool({ provides: ['ffmpeg'], kind: 'tar.xz' }) } } } };
@@ -1454,7 +1454,7 @@ describe('a Linux tool with its links in the build folder (Task 230c, design 6.8
   });
 });
 
-describe("AIM's own Node on Linux: node/bin/node (Task 230c, design 6.1)", { skip: NOT_LINUX }, () => {
+describe("AIM's own Node on Linux: node/bin/node", { skip: NOT_LINUX }, () => {
   const KEY = 'linux-x64';
   const SHA = 'ab'.repeat(32);
   const node = () => ({ provides: ['node'], version: '24.9.9', kind: 'tar.gz', sha256: SHA, files: [{ from: 'node-v24.9.9-linux-x64/bin/node', to: 'bin/node' }, { from: 'node-v24.9.9-linux-x64/LICENSE', to: 'LICENSE' }] });
@@ -1495,7 +1495,7 @@ describe("AIM's own Node on Linux: node/bin/node (Task 230c, design 6.1)", { ski
   });
 });
 
-// ── Linux: nothing in a build folder is writable by its group or by others (Task 231) ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── Linux: nothing in a build folder is writable by its group or by others ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 // Next's bundler (Turbopack) writes its output with the fixed mode 0664 whatever the umask (measured in the lane image: with umask 077 the files its JavaScript wrote were 600 and the 23 of 26 files of
 // .next/static and the 810 of 838 of .next/server that its native writer made were 664), and every copy keeps a mode; a package must not hold what its group or others may write. The Linux build clears
 // those two bits as its last step and then refuses any entry that still has one.

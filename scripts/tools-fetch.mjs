@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// `corepack pnpm tools:fetch` (Task W3-fetch, owner decision D75): ONE command fetches the external programs AIM runs (ffmpeg and ffprobe, rclone,
+// `corepack pnpm tools:fetch`: ONE command fetches the external programs AIM runs (ffmpeg and ffprobe, rclone,
 // restic, dnglab, ascmhl for the tests, and Hugin) into AIM's own folder, pinned and hash-checked, and AIM finds them there: no manual checklist, no
 // PATH change, no administrator rights.
 //
@@ -12,7 +12,7 @@
 //   corepack pnpm tools:fetch --dry-run               say what it would fetch, from where and how large; touch nothing
 //   corepack pnpm tools:fetch --python=<python.exe>   the Python for ascmhl, when PATH has none
 //
-// Node (design 6.1, D106) is fetched by this command too, with the same checks, into `<platform folder>/node/` (a program, the licence, the marker). It is
+// Node is fetched by this command too, with the same checks, into `<platform folder>/node/` (a program, the licence, the marker). It is
 // NOT a tool: the manifest keeps it beside `tools`, the worker's resolver and the tools report never learn of it, and `build:app --with-node` is what copies it
 // into a build folder (`<out>/node/`).
 //
@@ -385,7 +385,7 @@ async function obtainArchive({ name, tool, tmp, from, deps, manifest }) {
   const sizeNote = tool.size === null ? '' : ` (${megabytes(tool.size)})`;
   deps.progress(`  downloading ${tool.file}${sizeNote} from ${host} ...`);
   const options = { url: tool.url, dest: file, allowedHosts: manifest.allowedHosts, redirectHosts: manifest.redirectHosts, maxBytes: tool.maxBytes, expectedSize: tool.size ?? undefined, request: deps.request, timers: deps.timers };
-  await downloadWithRetry({ download: deps.download, options, label: tool.file, sleep: deps.sleep, progress: deps.progress }); // each download, a set's part too, is tried up to three times (design 6.8)
+  await downloadWithRetry({ download: deps.download, options, label: tool.file, sleep: deps.sleep, progress: deps.progress }); // each download, a set's part too, is tried up to three times
   await at(deps, name, 'downloaded', { file });
   const loaded = await loadVerified(file, tool, { maxBytes: tool.maxBytes });
   await at(deps, name, 'verified', { file });

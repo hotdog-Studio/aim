@@ -1,4 +1,4 @@
-// Tests for `corepack pnpm tools:fetch` on a Linux key (Task 230a, design 6.8): every archive kind of the Linux manifest (a tar.gz Node, a tar.xz, a zip, a bz2, a .deb and
+// Tests for `corepack pnpm tools:fetch` on a Linux key: every archive kind of the Linux manifest (a tar.gz Node, a tar.xz, a zip, a bz2, a .deb and
 // a set of Debian packages) is fetched from a `--from` folder with NO network (the download seam throws if it is called), marked, found "in place" on the next run and
 // refused when it differs. The system's tar, dpkg-deb and bzip2 are the fakes of scripts/test-linux-fakes.mjs, so every machine runs all of it; the real programs, on real
 // archives, are in scripts/tools-unpack-real.test.mjs. Run with `corepack pnpm test:scripts`.

@@ -1,5 +1,5 @@
 // The workspace's packages (`packages/*` and `apps/*`) and the places that must name each one, so a package added later fails here and
-// not in a 15-minute Jenkins build (Task 217, review 1): the image's and the lane image's lists of manifests, Sonar's sources and tests,
+// not in a 15-minute Jenkins build: the image's and the lane image's lists of manifests, Sonar's sources and tests,
 // the coverage trees, and the version every package carries. Run with `node --test scripts/workspace-packages.test.mjs`
 // (`corepack pnpm test:scripts` runs every scripts/*.test.mjs).
 import assert from 'node:assert/strict';

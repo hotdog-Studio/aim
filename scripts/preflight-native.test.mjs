@@ -1,4 +1,4 @@
-// Tests for scripts/preflight-native.mjs (Task 191): the pure helpers (environment, process listings of both platforms, the tree of a pid,
+// Tests for scripts/preflight-native.mjs: the pure helpers (environment, process listings of both platforms, the tree of a pid,
 // who survived), the real listing of this machine, and `runNative` driven through a fake world of processes for both platforms: a green
 // run, and each way a run must go red (smoke, stop command, leftovers after the stop or after a hard end, a lock that is not taken over,
 // a start that never gets healthy, an interrupt), with the clean-up checked in every case. The real run is `corepack pnpm preflight:native`.
@@ -328,7 +328,7 @@ describe('the long clip and the rclone config', () => {
   });
 });
 
-describe('proveHeifChild: the built HEIC decoder is run, not only found (worker2 m1)', () => {
+describe('proveHeifChild: the built HEIC decoder is run, not only found', () => {
   const ROOT = path.join(import.meta.dirname, '..');
   const exec = promisify(execFile);
 
@@ -1059,14 +1059,14 @@ describe('runNative', () => {
     assert.match(text, /the worker ended hard with ffmpeg\(\d+\) encoding: nothing left after/);
   });
 
-  it('on linux only the ffmpeg and the rclone rcd are excused when they outlive a killed worker: any other process below it fails the run (M8c)', async () => {
+  it('on linux only the ffmpeg and the rclone rcd are excused when they outlive a killed worker: any other process below it fails the run', async () => {
     const { world, code, text } = await run('linux', { workerChild: true });
     assert.equal(code, 1);
     assert.match(text, /after the end of the worker \(pid \d+\) node\(\d+\) still run\(s\) after 10\.\d s/);
     assert.deepEqual(world.alive(), []);
   });
 
-  it('on linux the report ends a survivor only if it is still the process that was listed: one that ended while the report was written is left alone (M8c)', async () => {
+  it('on linux the report ends a survivor only if it is still the process that was listed: one that ended while the report was written is left alone', async () => {
     const { world, code, text } = await run('linux', { rcloneEndsWhenAsked: true });
     assert.equal(code, 0, text);
     const rcd = [...world.procs.values()].filter((p) => p.name === 'rclone');
@@ -1118,7 +1118,7 @@ describe('runNative', () => {
   });
 });
 
-describe("the Node the smoke starts AIM with (design 6.1, D106): the build folder's own when it is fetched, the machine's when it is not, said in one line", () => {
+describe("the Node the smoke starts AIM with: the build folder's own when it is fetched, the machine's when it is not, said in one line", () => {
   const out = path.join('C:', 'work', 'dist', 'aim');
   const pinned = { ok: true, key: 'win32-x64', node: { version: '24.22.3' }, folder: 'C:\\vendor\\tools\\win32-x64\\node' };
   const missing = { ok: false, key: 'win32-x64', node: { version: '24.22.3' }, reason: 'Node 24.22.3 is not fetched (there is no C:\\vendor\\tools\\win32-x64\\node)', command: 'corepack pnpm tools:fetch --only=node' };
@@ -1162,7 +1162,7 @@ describe("the Node the smoke starts AIM with (design 6.1, D106): the build folde
   });
 });
 
-describe("proveOwnNode: the build folder's own Node loads better-sqlite3 (design 6.1, D106)", () => {
+describe("proveOwnNode: the build folder's own Node loads better-sqlite3", () => {
   const ROOT = path.join(import.meta.dirname, '..');
   const exec = promisify(execFile);
   const answer = (over = {}) => JSON.stringify({ node: 'v24.22.3', abi: '137', one: 1, ...over });
@@ -1205,7 +1205,7 @@ describe("proveOwnNode: the build folder's own Node loads better-sqlite3 (design
 });
 
 
-describe("the smoke checks that AIM runs on the build folder's own Node (design 6.1, D106)", () => {
+describe("the smoke checks that AIM runs on the build folder's own Node", () => {
   const OWN = { win32: 'C:\\aim\\dist\\node\\node.exe', linux: '/aim/dist/node/bin/node' };
   const MACHINE = { win32: 'C:\\Program Files\\nodejs\\node.exe', linux: '/usr/bin/node' };
 

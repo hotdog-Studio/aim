@@ -1,4 +1,4 @@
-// The app smoke's own logic (scripts/preflight-app.mjs, Task 222), run on a fake world: no Electron, no app, no build. The real run is `corepack pnpm preflight:app`.
+// The app smoke's own logic (scripts/preflight-app.mjs), run on a fake world: no Electron, no app, no build. The real run is `corepack pnpm preflight:app`.
 // Each case is one way the run can end: it passes, a step is red (the message must say the step, what was expected and what was observed), the run is interrupted, or the
 // clean-up itself has a problem. The clean-up must happen in every one of them, and nothing may be left running that the fake world still lists.
 import assert from 'node:assert/strict';
@@ -1459,7 +1459,7 @@ describe('runApp', () => {
     assert.match(logLines.find((l) => l.includes('FAILED at')), new RegExp(`quit right after a kill: expected an ffmpeg to be encoding the long clip within ${LIMITS.encodeMs / 1000} s of plugging its card in the restarted app, observed none`));
   });
 
-  it('is red when the killed app was already gone when --quit began: the check would prove no wait (M6)', async () => {
+  it('is red when the killed app was already gone when --quit began: the check would prove no wait', async () => {
     const { world, logLines } = fakeWorld({ fastStop: true });
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.includes('FAILED at')), /quit right after a kill: expected part of the killed app's \d+ processes to be still running when --quit had begun .*observed none: the old run ended before the quit could meet it/);

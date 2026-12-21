@@ -1,4 +1,4 @@
-// The real-tool lane's tools (Task 171, D25; R534, R535, R541, R598): the one place that says how every external binary the
+// The real-tool lane's tools: the one place that says how every external binary the
 // worker's real-tool suites run against gets installed (`TOOL_STEPS`) and how to ask each one whether it answers (`probesFor`).
 //
 // - scripts/preflight-linux.mjs runs TOOL_STEPS in a fresh container, as it always did.
@@ -8,7 +8,7 @@
 //   skipped suite: the suites skip themselves when a binary is absent (`describe.skipIf(!HAS_X)`), which is right on a developer's
 //   machine and wrong on CI.
 //
-// scripts/preflight-lane-native.mjs (Task 197) runs the same probes on a Windows host, through the worker's resolver; WINDOWS_TOOL_GROUPS below
+// scripts/preflight-lane-native.mjs runs the same probes on a Windows host, through the worker's resolver; WINDOWS_TOOL_GROUPS below
 // says which docs/deploy.md row installs each tool there (a tool asked of Linux only, `heif-enc`, has none).
 //
 // The steps run in /w, whose Dockerfile (the repo's) holds the pins they read with sed: RCLONE_VERSION, DNGLAB_VERSION and its
@@ -27,19 +27,19 @@ export const APT_BOUNDS = '-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o
  * the Dockerfile). Each step that checks a version fails the run when the tool is missing or is not the pinned release.
  *
  * perl: exiftool-vendored runs the Perl exiftool on Linux and slim ships perl-base only.
- * rclone: official download, the release the Dockerfile's `ARG RCLONE_VERSION=` pins (R166).
+ * rclone: official download, the release the Dockerfile's `ARG RCLONE_VERSION=` pins.
  * python3 + a venv at /opt/ascmhl: the ASC MHL writer's tests run the reference tool's `ascmhl-debug verify` (the PyPI package has no
  * `ascmhl verify`; the command is on its debug entry point). Debian's python3 is externally managed, so the package goes into a venv and
  * its entry points are linked into PATH; it installs from the hashed requirements file (`--require-hashes`), then the version is checked.
- * ffmpeg, hugin-tools, enfuse, enblend: Debian bookworm's, the image's own (R534, R535). libheif-examples: only for `heif-enc`, which makes the
+ * ffmpeg, hugin-tools, enfuse, enblend: Debian bookworm's, the image's own. libheif-examples: only for `heif-enc`, which makes the
  * lane's HEICs (the only 10-bit file there is); the product image no longer installs it, since the HEIC transform decodes with the built-in
- * decoder on every platform (D114), so there is no `heif-convert` to ask for.
- * dnglab and restic: the releases the image ships (R541, R598), the .deb / .bz2 checked against the Dockerfile's SHA-256 before use.
- * @immich/cli: the release the Dockerfile's `ARG IMMICH_CLI_VERSION=` pins (SC-04): the immich-cli exporter's lane runs the real CLI
+ * decoder on every platform, so there is no `heif-convert` to ask for.
+ * dnglab and restic: the releases the image ships, the .deb / .bz2 checked against the Dockerfile's SHA-256 before use.
+ * @immich/cli: the release the Dockerfile's `ARG IMMICH_CLI_VERSION=` pins: the immich-cli exporter's lane runs the real CLI
  * against a fake Immich server.
- * make g++ (python3 is above): the toolchain node-gyp falls back to when better-sqlite3's prebuilt download fails (R554).
- * bzip2 and xz-utils: what `corepack pnpm tools:fetch` unpacks the Linux kinds with (design 6.8): the system's tar starts xz for a tar.xz, bzip2 unpacks restic's .bz2; tar, gzip and
- * dpkg-deb are Debian's base. The Debian slim images have neither (Task 230a), so a Linux gate that runs the fetch needs them in the image.
+ * make g++ (python3 is above): the toolchain node-gyp falls back to when better-sqlite3's prebuilt download fails.
+ * bzip2 and xz-utils: what `corepack pnpm tools:fetch` unpacks the Linux kinds with: the system's tar starts xz for a tar.xz, bzip2 unpacks restic's .bz2; tar, gzip and
+ * dpkg-deb are Debian's base. The Debian slim images have neither, so a Linux gate that runs the fetch needs them in the image.
  */
 export function toolSteps(ascmhlPin) {
   return [
@@ -157,7 +157,7 @@ export function probesFor(pins, platform = 'linux') {
 /**
  * The tools AIM does not ask a machine that is not Linux for: `heif-enc` only makes the lane's HEICs (the only 10-bit file there is), libheif
  * has no Windows build, and the lane's HEICs on such a machine are the committed files the Windows HEIF encoder wrote. The HEIC/HEIF
- * transform itself needs no program on any platform (apps/worker/src/transforms/heif-decode.ts, D114).
+ * transform itself needs no program on any platform (apps/worker/src/transforms/heif-decode.ts).
  */
 export const LINUX_ONLY_PROBES = new Set(['heif-enc']);
 
@@ -168,7 +168,7 @@ export function probesForHost(pins, platform) {
 }
 
 /**
- * The Windows install groups (Task 197, D66): the tools that come from one install, in the order `tools:fetch` fetches them (D75; they were the owner's installs before). `label` is
+ * The Windows install groups: the tools that come from one install, in the order `tools:fetch` fetches them (they were the owner's installs before). `label` is
  * the first cell of the group's row in docs/deploy.md's "Tools on Windows" table; `names` are the tool names the row covers (the lane's
  * probes and the names of TOOL_NEEDS). scripts/preflight-lane-native.mjs sends the reader to that row for every tool it did not find, and
  * scripts/lane-tools.test.mjs fails when a probe or a tool of TOOL_NEEDS is in no group or a group has no row.
@@ -203,7 +203,7 @@ export function windowsDocsLine(deployText, label) {
 const IMMICH_CLI = '@immich/cli';
 
 /**
- * The Immich CLI ships inside AIM (D74): an exact-version dependency of the worker, and still installed in the image and the lane from the
+ * The Immich CLI ships inside AIM: an exact-version dependency of the worker, and still installed in the image and the lane from the
  * Dockerfile's `ARG IMMICH_CLI_VERSION=`. The Dockerfile's line is the pin that is edited first (docs/deploy.md); this lists every way the
  * three places can disagree: the worker's package.json (an exact version, no range), the Dockerfile's ARG, and the release the lockfile
  * resolves for the worker. Empty when they all name one release.

@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// The local twin of Jenkinsfile.nightly (plan Task 60): makes sure the fixture cards exist, builds
+// The local twin of Jenkinsfile.nightly: makes sure the fixture cards exist, builds
 // the image as `aim`, then runs each lane asked for (both by default) on a stack of its own, started
 // from an empty ./e2e. Whatever happened, the stack's log (results/nightly-<lane>-stack.log) and a
 // listing of ./e2e/import (results/nightly-<lane>-import.txt) are kept, the stack comes down with
 // its volumes and ./e2e is emptied. Every stack publishes ephemeral ports, read back after `up`.
 // - immich: docker-compose.e2e.yml + docker-compose.e2e.immich.yml (a real Immich v3.3.5 and an
-//   ntfy server; R194, R195), then cypress/e2e/nightly/immich.cy.ts with their URLs.
-// - loop (R197): Task 59's loop-image suite (scripts/preflight-loop.mjs, which also builds the
+//   ntfy server), then cypress/e2e/nightly/immich.cy.ts with their URLs.
+// - loop: the loop-image suite (scripts/preflight-loop.mjs, which also builds the
 //   helper's image), then docker-compose.e2e.yml + docker-compose.e2e.loop.yml (the image privileged
 //   with AIM_ALLOW_LOOP=1 and no fake devices, a helper plugging a FAT32 card image in as a loop
 //   device) and cypress/e2e/nightly/loop-import.cy.ts. It needs a Docker host that allows
-//   --privileged; AIM_LOOP_SKIP reaches the suite (a kernel without exfat or ntfs3, R191).
+//   --privileged; AIM_LOOP_SKIP reaches the suite (a kernel without exfat or ntfs3).
 // Both parts of a lane and both lanes run whatever the one before did; the exit code is the first
 // failing step's. Needs Docker.
 //
@@ -38,7 +38,7 @@ const CLEAR_E2E = ['run', '--rm', '--entrypoint', 'rm', '-v', `${E2E}:/e2e`, IMA
 const LIST_IMPORT = ['run', '--rm', '--entrypoint', 'ls', '-v', `${E2E}:/e2e:ro`, IMAGE, '-lR', '/e2e/import'];
 
 /**
- * ./e2e/drop, the stacks' read-only drop folder, made as this user (R290): before the first bind of
+ * ./e2e/drop, the stacks' read-only drop folder, made as this user: before the first bind of
  * ./e2e, which Docker would otherwise make root-owned when it is missing, and again after the clear.
  */
 const makeDropDir = () => mkdirSync(path.join(E2E, 'drop'), { recursive: true });

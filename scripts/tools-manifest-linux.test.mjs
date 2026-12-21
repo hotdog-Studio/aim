@@ -1,4 +1,4 @@
-// Tests for the Linux archive kinds of scripts/tools-manifest.mjs (Task 230a, design 6.8): tar.gz, tar.xz, bz2, deb and a set of Debian packages,
+// Tests for the Linux archive kinds of scripts/tools-manifest.mjs: tar.gz, tar.xz, bz2, deb and a set of Debian packages,
 // Node as a tar.gz on Linux, snapshot.debian.org as a host, and the pins of the .deb and the .bz2 against the Dockerfile. The rules are tried on a made-up
 // linux-x64 manifest (`sample`), so they hold whatever the real one says; scripts/tools-manifest.test.mjs pins the real entries. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
@@ -227,7 +227,7 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
     assert.equal(real.platforms['linux-arm64'].node.size, 58_051_304);
   });
 
-  it("pins BtbN's GPL static ffmpeg, monthly build autobuild-2026-10-31-12-59, and says in its note when the URL is deleted (R1269)", () => {
+  it("pins BtbN's GPL static ffmpeg, monthly build autobuild-2026-10-31-12-59, and says in its note when the URL is deleted", () => {
     for (const key of KEYS) {
       const ffmpeg = tools(key).ffmpeg;
       assert.equal(ffmpeg.kind, 'tar.xz');
@@ -257,7 +257,7 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
     }
   });
 
-  it('carries Hugin, enblend and enfuse as 105 Debian 12 packages per architecture from snapshot.debian.org, the same names and versions on both (R1270)', () => {
+  it('carries Hugin, enblend and enfuse as 105 Debian 12 packages per architecture from snapshot.debian.org, the same names and versions on both', () => {
     const sums = { 'linux-x64': 43_754_076, 'linux-arm64': 39_770_930 };
     const names = (key) => tools(key).hugin.parts.map((p) => `${p.name}@${p.version}`);
     assert.deepEqual(names('linux-x64'), names('linux-arm64'));

@@ -1,4 +1,4 @@
-// The REAL programs, on real archives (Task 230a, design 6.8): the system's tar (gzip, xz), bzip2 and dpkg-deb unpack what `corepack pnpm tools:fetch` hands them, by absolute
+// The REAL programs, on real archives: the system's tar (gzip, xz), bzip2 and dpkg-deb unpack what `corepack pnpm tools:fetch` hands them, by absolute
 // path with argument arrays. The fixtures are built here with the same system tools (tar, bzip2, dpkg-deb), so the lane image and the Jenkins agents (which have them, and
 // xz-utils and bzip2 since the lane image's Dockerfile gained them) run all of it; Windows has none of them and skips these cases (scripts/test-linux-fakes.mjs and
 // scripts/tools-unpack.test.mjs run every rule of the same code against fakes on every machine). A case that needs `xz` and finds none says so and skips; so does a suite that needs another program of the system (tar, gzip, bzip2, dpkg-deb) and finds none, naming it (the Jenkins controller's container has no bzip2), and a skipped case never starts a program it did not find.
@@ -27,7 +27,7 @@ const lacking = (...names) => {
   const gone = names.filter((name) => TOOLS[name] === undefined);
   return gone.length > 0 && `this machine has no ${gone.join(' and ')} in ${SYSTEM_DIRS.join(', ')} (the lane image has ${gone.length > 1 ? 'them' : 'it'})`;
 };
-const XZ = TOOLS.xz === undefined ? "xz is not installed here (the lane image has xz-utils since Task 230a; Debian's slim images do not)" : false;
+const XZ = TOOLS.xz === undefined ? "xz is not installed here (the lane image has xz-utils; Debian's slim images do not)" : false;
 const execFileAsync = promisify(execFile);
 const sha = (buffer) => createHash('sha256').update(buffer).digest('hex');
 const LIMITS = { maxEntries: 1000, maxUnpackedBytes: 10_000_000 };

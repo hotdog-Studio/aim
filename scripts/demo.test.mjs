@@ -1,4 +1,4 @@
-// Tests for the demo (Task 179): scripts/demo.mjs (argument parsing, the copy-and-rename, the camera's state file), the services
+// Tests for the demo: scripts/demo.mjs (argument parsing, the copy-and-rename, the camera's state file), the services
 // container's server (scripts/demo/services.mjs, over the real MSW fakes of apps/worker/test/msw), the card builder's pure parts
 // and the rule that nothing of the demo is in the production image. Run by `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';

@@ -1,4 +1,4 @@
-// Tests for the real-tool lane's tool list and loud assert (Task 171, R534): scripts/lane-tools.mjs, scripts/assert-lane-tools.mjs and
+// Tests for the real-tool lane's tool list and loud assert: scripts/lane-tools.mjs, scripts/assert-lane-tools.mjs and
 // scripts/lane-image.mjs. The docker side (building and running the image) is proven by `corepack pnpm preflight:lane` and Jenkins.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -64,7 +64,7 @@ describe('the lane tools', () => {
     assert.ok(steps.includes(`Version: ${PINS.ascmhl}`));
   });
 
-  describe('the Immich CLI that ships with AIM: one pin (D74)', () => {
+  describe('the Immich CLI that ships with AIM: one pin', () => {
     const workerPackage = JSON.parse(readFileSync(join(ROOT, 'apps', 'worker', 'package.json'), 'utf8'));
     const lockText = readFileSync(join(ROOT, 'pnpm-lock.yaml'), 'utf8');
     const pin = dockerfilePin(dockerfile, 'IMMICH_CLI_VERSION');
@@ -119,7 +119,7 @@ describe('the lane tools', () => {
   });
 });
 
-describe('assert-lane-tools (R534: a missing tool is a red build, never a skip)', () => {
+describe('assert-lane-tools (a missing tool is a red build, never a skip)', () => {
   it('fails for each tool that is missing, naming exactly that tool', () => {
     for (const probe of probesFor(PINS)) {
       const results = checkTools(probesFor(PINS), (cmd) => (cmd === probe.cmd ? NOT_FOUND : healthy(cmd)));
@@ -233,7 +233,7 @@ describe('the lane image', () => {
     assert.equal(laneTag(docker, files({ 'README.md': 'unrelated' })), base);
   });
 
-  describe('the tools tools:fetch puts in the image (design 6.8, 6.10)', () => {
+  describe('the tools tools:fetch puts in the image', () => {
     const text = laneDockerfile('1.2');
     const lines = text.split('\n');
     const fetchLine = lines.find((l) => l.startsWith('RUN ') && l.includes('tools-fetch.mjs'));
@@ -462,7 +462,7 @@ describe('the lane image', () => {
   });
 });
 
-describe('the Windows tools list (Task 197): docs/deploy.md, the install groups, TOOL_NEEDS and the lane probes agree', async () => {
+describe('the Windows tools list: docs/deploy.md, the install groups, TOOL_NEEDS and the lane probes agree', async () => {
   const deploy = readFileSync(join(ROOT, 'docs', 'deploy.md'), 'utf8');
   const { HELPER_TOOL, allNeeds, toolNames } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
   /** The lines of the "Tools on Windows" section, up to the next heading of its level or above. */
@@ -536,7 +536,7 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
     assert.ok(row.includes('--only-binary=:all:') && row.includes('--require-hashes'));
   });
 
-  describe('the one command that fetches them (W3-fetch, D75)', () => {
+  describe('the one command that fetches them', () => {
     const text = section.join('\n');
     const manifest = JSON.parse(readFileSync(join(ROOT, 'scripts', 'tools-manifest.json'), 'utf8'));
     const tools = Object.entries(manifest.platforms['win32-x64'].tools);
@@ -617,7 +617,7 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
   });
 });
 
-describe('the ASC MHL requirements on Windows (Task 197 fix round)', () => {
+describe('the ASC MHL requirements on Windows', () => {
   const text = readFileSync(join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8');
   /** Each pinned requirement: its first line (with any marker) and its hashes. */
   const blocks = text.split(/\n(?=[A-Za-z0-9_.-]+==)/).filter((b) => /^[A-Za-z0-9_.-]+==/.test(b));
@@ -654,7 +654,7 @@ describe('the probes a host is asked for: heif-enc, which only makes the lane’
     assert.deepEqual(probesForHost(PINS, 'linux').map((p) => p.name), all);
   });
 
-  it('has no probe for a libheif converter: the HEIC transform decodes by itself on every platform (D114)', () => {
+  it('has no probe for a libheif converter: the HEIC transform decodes by itself on every platform', () => {
     assert.deepEqual(all.filter((name) => name.startsWith('heif')), ['heif-enc']);
   });
 

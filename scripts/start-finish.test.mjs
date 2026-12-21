@@ -1,4 +1,4 @@
-// A stop that waits for the file in flight (D154): the worker says it is finishing (a message on the channel the supervisor opened to it), the supervisor counts its
+// A stop that waits for the file in flight: the worker says it is finishing (a message on the channel the supervisor opened to it), the supervisor counts its
 // kill bounds from the worker's last sign of life instead of from the stop, passes the report on as the status line `finishing`, and takes the parent's line `stop now`
 // (Quit now). On fake children and a fake clock; the real supervisor over real processes is in scripts/start-finish-real.test.mjs. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';

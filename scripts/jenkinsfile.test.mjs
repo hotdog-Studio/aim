@@ -1,6 +1,6 @@
-// Pins the shape of the Jenkinsfile's platform work: the Windows app lane (design §6.11, D112: the installer and the zip made on the windows-desktop agent, checked before the tag,
-// archived after it) and the two-images release (the arm64 image, built on the build agent; D100: only on main or on request,
-// beside the controller's tests, pushed after the quality gate and the tag; design §6.11: the Windows container image is gone): the stage order, what runs only for a build that makes it,
+// Pins the shape of the Jenkinsfile's platform work: the Windows app lane (the installer and the zip made on the windows-desktop agent, checked before the tag,
+// archived after it) and the two-images release (the arm64 image, built on the build agent: only on main or on request,
+// beside the controller's tests, pushed after the quality gate and the tag; the Windows container image is gone): the stage order, what runs only for a build that makes it,
 // the timeouts, the engine check, cleanup by name, and that nothing about the controller's own amd64 build and push changed. Jenkins is not run here, so this reads the file's text; it also checks that every bracket, brace and quote of the Groovy
 // closes (no Groovy is installed on the developer machines or the Jenkins controller's test lanes). A comment or a string cannot satisfy a
 // check: the matched text is looked up in the code with comments blanked. `corepack pnpm test:scripts` runs it.
@@ -75,7 +75,7 @@ describe('the controller\'s own amd64 release is untouched', () => {
 const platformText = code.slice(at('def platformStages = {'), at('def lanes = '));
 /** The controller's own stages: the closure run alone for a build with no platform images, and beside the platforms' build for the others. */
 const controllerText = code.slice(at('def controllerStages = {'), at('def platformStages = {'));
-/** The Windows app lane (design §6.11, D112): the closure the top-level parallel runs as its third lane, up to the controller's own stages. */
+/** The Windows app lane: the closure the top-level parallel runs as its third lane, up to the controller's own stages. */
 const desktopText = code.slice(at('def desktopStages = {'), at('def controllerStages = {'));
 /** The arm64 agent's work inside the platforms' build (its one node block, up to the catch that keeps its failure). */
 const armText = platformText.slice(platformText.indexOf("onAgentSoon('linux-arm64'"), platformText.indexOf('} catch (e) {'));
@@ -90,7 +90,7 @@ function inOrder(text, steps) {
   }
 }
 
-describe('the platform image (D100: on main or on request, beside the tests, pushed after the gate and the tag)', () => {
+describe('the platform image (on main or on request, beside the tests, pushed after the gate and the tag)', () => {
   it('the stage order: Version, then the controller\'s stages and the platforms\' build in parallel, then the join, Platform agents ready, Release, Push, Cleanup (build before tag, tag before push)', () => {
     const order = [
       at("stage('Version') {"),
@@ -127,7 +127,7 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
     const version = stageText('Version');
     assert.ok(version.indexOf('if (platformsNow) {') < version.indexOf("stash name: 'aim-ci-images'"), 'the stash is made only for a build with platform images');
     assert.match(version, /\} else if \(platformImages != 'off'\) \{\s+if \(releasingBranch\(version\)\) \{\s+currentBuild\.description = 'no platform images \(built on main, or on request: BUILD_PLATFORMS\); a release of this branch is the linux\/amd64 image only'/);
-    // a branch that never releases does not claim a release (M7)
+    // a branch that never releases does not claim a release
     assert.match(version, /\} else \{\s+currentBuild\.description = 'no platform images, and this branch does not release \(platform images are built on main, or on request: BUILD_PLATFORMS\)'/);
   });
 
@@ -167,12 +167,12 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
     assert.match(stageText('Push platform images'), /\} else \{\s+echo '[^']*'\s+cleanPlatformImages\(platformsBuilt, imageEnv\)\s+\}/);
   });
 
-  it('use the one agent by label, inside a timeout that covers the wait for the agent; the build\'s work through onAgentSoon (D95: ten minutes to START there)', () => {
+  it('use the one agent by label, inside a timeout that covers the wait for the agent; the build\'s work through onAgentSoon (ten minutes to START there)', () => {
     assert.match(code, /def onAgent\(String label, int minutes, Closure body\) \{[\s\S]*timeout\(time: minutes, unit: 'MINUTES'\) \{\s+node\(label\) \{/);
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['windows-desktop', 10, 513], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
+    assert.deepEqual(soon, [['windows-desktop', 10, 513], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -207,7 +207,7 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
   it('are cleaned in the pipeline\'s finally, whatever the result, and a clean never fails the build', () => {
     assert.match(code, /\} finally \{\s+cleanPlatformImages\(platformsBuilt, imageEnv\)\s+notifyNtfy\(\)/);
     const clean = code.slice(at('def cleanPlatformImages'), at('def platformsWanted'));
-    assert.match(clean, /try \{[\s\S]*onAgentSoon\(labels\[key\], 2, 10\)[\s\S]*\} catch \(e\) \{\s+built\.remove\(key\)\s+echo/, 'one short attempt per platform: 2 minutes to start, 10 to clean, and a failed one leaves the list (M3)');
+    assert.match(clean, /try \{[\s\S]*onAgentSoon\(labels\[key\], 2, 10\)[\s\S]*\} catch \(e\) \{\s+built\.remove\(key\)\s+echo/, 'one short attempt per platform: 2 minutes to start, 10 to clean, and a failed one leaves the list');
     assert.ok(!/onAgent\(/.test(clean), 'the clean-up has no plain onAgent: its wait for the node was 10 minutes, up to three times');
     assert.match(clean, /clean \$\{key\}/);
   });
@@ -232,7 +232,7 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
   });
 });
 
-describe('the Windows container image is gone from the pipeline (design §6.11)', () => {
+describe('the Windows container image is gone from the pipeline', () => {
   it('names no `windows-x64` agent, no Windows base, no WIN_BASE and no Windows tag or stage; the one Windows agent left is the Windows app lane\'s `windows-desktop`, and `bat` is that lane\'s steps only', () => {
     const outsideTheLane = code.replace(desktopText, '');
     assert.ok(!/windows-x64|windows-desktop|\bbat\b|WIN_BASE|windowsBase|Windows base|Dockerfile\.windows|ci-images\.mjs (base|chosen)|-win\b/.test(outsideTheLane), 'nothing of the Windows image is left in the code, and the Windows agent is named in the lane alone');
@@ -262,7 +262,7 @@ describe('onAgentSoon: an agent that does not answer fails the build fast, with 
     assert.match(soon, /branches\.failFast = true\s+parallel branches/);
   });
 
-  it('the watcher polls against a deadline it computes, quietly: no timeout whose abort and expiry look alike, no catch that turns a user\'s abort into "did not answer", no poll line (M1)', () => {
+  it('the watcher polls against a deadline it computes, quietly: no timeout whose abort and expiry look alike, no catch that turns a user\'s abort into "did not answer", no poll line', () => {
     assert.match(soon, /def deadline = System\.currentTimeMillis\(\) \+ answerMinutes \* 60 \* 1000L/);
     assert.match(soon, /waitUntil\(quiet: true\) \{ started \|\| System\.currentTimeMillis\(\) > deadline \}/);
     assert.ok(!/timeout\(/.test(soon), 'the watcher has no timeout step');
@@ -270,7 +270,7 @@ describe('onAgentSoon: an agent that does not answer fails the build fast, with 
     assert.equal(soon.split('error "agent').length - 1, 1, 'one "did not answer", and only for a real expiry');
   });
 
-  it('the work branch\'s line does not claim a stage that never got a node ran or ran out of its long bound (M1)', () => {
+  it('the work branch\'s line does not claim a stage that never got a node ran or ran out of its long bound', () => {
     assert.match(onAgentText, /def acquired = false/);
     assert.match(onAgentText, /node\(label\) \{\s+acquired = true\s+body\(\)/);
     assert.match(onAgentText, /if \(acquired\) \{\s+echo "agent '\$\{label\}': the stage failed or did not finish within \$\{minutes\} minutes: \$\{e\}"\s+\} else \{\s+echo "agent '\$\{label\}': the stage was stopped before it got a node/);
@@ -284,12 +284,12 @@ describe('onAgentSoon: an agent that does not answer fails the build fast, with 
   });
 });
 
-describe('a tag never goes up with a platform image that cannot be pushed, and an incomplete release says so (I2)', () => {
+describe('a tag never goes up with a platform image that cannot be pushed, and an incomplete release says so', () => {
   it('the agent is asked once more right before the tag, in a stage between the build of the image and the Release stage, that runs only for a release whose start check passed', () => {
     const ready = stageText('Platform agents ready');
     // a build with the platform image whose agent passed its start check AND that will release (a branch build that asked, or an UNSTABLE build, has nothing to tag)
     assert.match(ready, /if \(platformsNow && platformImagesDone\.contains\('arm64'\) && releasesNow\(scmVars, gitCred, version\)\) \{/);
-    // through onAgentSoon: D95's ten minutes to start the stage on the agent hold here too, with 30 for the stage itself (m3)
+    // through onAgentSoon: the ten minutes to start the stage on the agent hold here too, with 30 for the stage itself
     assert.match(ready, /onAgentSoon\('linux-arm64', 10, 30\)[\s\S]*unstash 'aim-ci-images'[\s\S]*sh 'node scripts\/ci-images\.mjs ready arm64'/);
     assert.ok(!/onAgent\(/.test(ready), 'no plain onAgent: its wait for the node counts against the long bound');
     assert.ok(!/parallel/.test(ready), 'one agent, nothing beside it');
@@ -306,7 +306,7 @@ describe('a tag never goes up with a platform image that cannot be pushed, and a
     assert.ok(push.indexOf("onAgent('linux-arm64', 30)") < push.indexOf('pushFailure = e'), 'kept after the push ended');
   });
 
-  it('prints what the arm64 engine holds after the clean, for the owner\'s decision on its build cache (M12), without pruning anything', () => {
+  it('prints what the arm64 engine holds after the clean, for the owner\'s decision on its build cache, without pruning anything', () => {
     assert.match(stageText('Push platform images'), /ci-images\.mjs clean arm64'\s+\}[\s\S]*sh 'docker system df \|\| true'/);
   });
 });
@@ -367,7 +367,7 @@ describe('the release decision, the kill switch and the cleanup of a killed stag
   });
 });
 
-/** The lane's stages, in the order they run (design §6.11); each is one step, so the build page shows where the lane stopped. */
+/** The lane's stages, in the order they run; each is one step, so the build page shows where the lane stopped. */
 const LANE = [
   ['Windows app: free the workspace', "bat 'node scripts/ci-holders.mjs free'", 15],
   ['Windows app: checkout', null, 10],
@@ -403,7 +403,7 @@ function blockFrom(source, from) {
   throw new Error('the block never closes');
 }
 
-describe('the Windows app lane (design 6.11, D112: on main or on request, beside the tests, in one node block of the windows-desktop agent)', () => {
+describe('the Windows app lane (on main or on request, beside the tests, in one node block of the windows-desktop agent)', () => {
   it('runs these stages in this order, each its own stage with its own command: install, tools:fetch, the stamp, the smoke, the build, the collect, the stamp undone, the tests, then the hand-over', () => {
     inOrder(desktopText, LANE.map(([name]) => `stage('${name}') {`));
     for (const [name, command] of LANE) {
@@ -465,7 +465,7 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.match(stageText('Windows app: version back'), /bat 'node scripts\/ci-desktop\.mjs unstamp'/);
   });
 
-  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 513 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
+  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START, 513 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
     assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 513)").length - 1, 1);
     assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
     const bounds = [...desktopText.matchAll(/stageTimeout\('[^']+', (\d+)\)/g)].map((m) => Number(m[1]));
@@ -530,7 +530,7 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
   });
 
   it('starts no Windows container image: nothing in the lane talks to docker', () => {
-    assert.ok(!/docker/i.test(desktopText), 'the Windows container image is gone (design 6.11); the lane builds an app, not an image');
+    assert.ok(!/docker/i.test(desktopText), 'the Windows container image is gone; the lane builds an app, not an image');
   });
 
   it('gives the tests only what pnpm needs, and VERSION only to the steps that make the artifacts (stamp, smoke, build, collect): the tests, the undo and the hand-over do not see BRANCH_NAME, VERSION, SHA or TARGET', () => {
@@ -650,7 +650,7 @@ describe('a build with no platform work has no trace of the Windows app (a plain
   });
 });
 
-describe('the Windows app is handed over, checked before the tag, archived after it with its sums (D112)', () => {
+describe('the Windows app is handed over, checked before the tag, archived after it with its sums', () => {
   it('the stages run in this order: Platform agents ready, Windows app ready, Release, Archive Windows app, Push platform images, Cleanup', () => {
     const order = [at("stage('Platform agents ready') {"), at("stage('Windows app ready') {"), at("stage('Release') {"), at("stage('Archive Windows app') {"), at("stage('Push platform images') {"), at("stage('Cleanup') {")];
     assert.deepEqual([...order].sort((a, b) => a - b), order);
@@ -729,7 +729,7 @@ describe('the Windows app is handed over, checked before the tag, archived after
   });
 });
 
-describe('the real-tool stage runs the Docker lane\'s two passes (Task 230d, design 6.10)', () => {
+describe('the real-tool stage runs the Docker lane\'s two passes', () => {
   it('runs preflight:lane inside the 60 minutes that include a first image build, and publishes the report of each pass', () => {
     const run = stageText('Run Real-Tool Tests');
     assert.match(run, /timeout\(time: 60, unit: 'MINUTES'\) \{\s+runGated\('node scripts\/preflight-lane\.mjs'\)/);
@@ -739,7 +739,7 @@ describe('the real-tool stage runs the Docker lane\'s two passes (Task 230d, des
   });
 });
 
-describe('the GitHub release of a main build (D165 to D168): a stage after the archive and the push, main only, that skips instead of failing', () => {
+describe('the GitHub release of a main build: a stage after the archive and the push, main only, that skips instead of failing', () => {
   const github = stageText('GitHub release');
 
   it('runs after the archive and the platform push and before the verdict: the release names only what is there', () => {

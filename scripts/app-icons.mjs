@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// scripts/app-icons.mjs — the desktop app's icon files, rendered from the web's two SVG icons (design 6.10, Task 221):
+// scripts/app-icons.mjs — the desktop app's icon files, rendered from the web's two SVG icons:
 //
 //   apps/web/src/app/icon.svg           ->  icon.ico         the installer, the program and its shortcuts (Windows packager: `win.icon`)
 //                                           icon.png         256 pixels, for the window
@@ -9,7 +9,7 @@
 //   node scripts/app-icons.mjs [--out=<folder>]    default apps/desktop/build/icons (git ignores it; `corepack pnpm build:desktop` makes it)
 //
 // An .ico holds one picture of every size in ICON_SIZES, each stored as a PNG (what Windows reads since Vista), and the 256 one is the size the packager
-// insists on: handing it an .ico that has it means the packager runs no conversion of its own, which would download a tool of its (design 6.10). The renderer is
+// insists on: handing it an .ico that has it means the packager runs no conversion of its own, which would download a tool of its. The renderer is
 // the workspace's own `sharp` (a dependency of the worker, which draws SVG with librsvg), so no dependency is added.
 import { Buffer } from 'node:buffer';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';

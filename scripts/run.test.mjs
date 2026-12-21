@@ -56,7 +56,7 @@ describe('run.mjs run()', () => {
   });
 });
 
-describe('run.mjs runSync() timeout (Task 197: a tool that never exits must not hang the native gate)', () => {
+describe('run.mjs runSync() timeout (a tool that never exits must not hang the native gate)', () => {
   it('hands the timeout to spawnSync, and none when none is given', () => {
     const seen = [];
     const { runSync } = runner(dir, {}, { spawnSync: (command, args, options) => (seen.push(options), { status: 0, stdout: '', stderr: '' }) });

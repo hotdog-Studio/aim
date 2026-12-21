@@ -1,5 +1,5 @@
-// third-party.mjs — THIRD-PARTY-NOTICES.md, generated from the lockfile: what the image ships (Task 176, D23, D39), the programs `tools:fetch` downloads (D75) and,
-// from the manifest and apps/desktop/package.json, what the Windows desktop app carries besides them: Electron, Node and the shipped programs (design 6.10, Task 221).
+// third-party.mjs — THIRD-PARTY-NOTICES.md, generated from the lockfile: what the image ships, the programs `tools:fetch` downloads and,
+// from the manifest and apps/desktop/package.json, what the Windows desktop app carries besides them: Electron, Node and the shipped programs.
 //
 //   node scripts/third-party.mjs            # rewrite THIRD-PARTY-NOTICES.md from pnpm-lock.yaml and scripts/third-party-licenses.json
 //   node scripts/third-party.mjs --check    # exit 1 when the file on disk is not what they give
@@ -9,7 +9,7 @@
 // The set is every package reachable from the workspaces' `dependencies` and `optionalDependencies` in `pnpm-lock.yaml` (not the dev
 // dependencies), minus the builds a target of the image cannot load. The image is `node:24-bookworm-slim` for linux/amd64 and
 // linux/arm64 (glibc), so the Linux x64 and arm64 builds of sharp, libvips, argon2 and Next's compiler ARE listed, with their licences,
-// and the win32, darwin, musl and 32-bit builds are not. The Immich CLI is a dependency of the worker (D74) and the `Dockerfile` also installs it with `npm install -g` at `ARG IMMICH_CLI_VERSION`, the same release: that pin is added too, and a package named twice is listed once. The lockfile is the same on every machine, so the file is too, with no installed
+// and the win32, darwin, musl and 32-bit builds are not. The Immich CLI is a dependency of the worker and the `Dockerfile` also installs it with `npm install -g` at `ARG IMMICH_CLI_VERSION`, the same release: that pin is added too, and a package named twice is listed once. The lockfile is the same on every machine, so the file is too, with no installed
 // tree needed. A licence cannot be read from the lockfile, nor from a package that this machine did not install, so
 // `scripts/third-party-licenses.json` caches each shipped package's declared licence and home page; `scripts/third-party.test.mjs` fails
 // when a shipped package is missing from it, so a dependency change that does not run `--refresh` fails `corepack pnpm test:scripts`.
@@ -216,7 +216,7 @@ const row = (r) => `| ${cell(r.name)} | ${cell(r.version)} | ${cell(r.license)} 
 
 const TABLE_HEAD = ['| Package | Version | Licence | Home page |', '| --- | --- | --- | --- |'];
 
-/** The platform key whose fetched programs the notices list: the one the Windows build is made for (D75). */
+/** The platform key whose fetched programs the notices list: the one the Windows build is made for. */
 export const FETCHED_KEY = 'win32-x64';
 export const TOOLS_MANIFEST = 'scripts/tools-manifest.json';
 
@@ -298,7 +298,7 @@ export const ELECTRON_LICENCE = 'MIT';
 export const electronVersionOf = (desktopPackage) => desktopPackage.devDependencies.electron;
 
 /**
- * The notices section for the desktop app (design 6.10, Task 221), as lines: what the Windows app carries besides the packages above. Electron (with Chromium), Node (AIM's own,
+ * The notices section for the desktop app, as lines: what the Windows app carries besides the packages above. Electron (with Chromium), Node (AIM's own,
  * beside the server) and every program a build folder ships (the manifest's `ships: true`), each with its version, licence, who built the binary, where its licence text lies in
  * the app (a program whose licence file the build folder does not carry says so) and where the source is. Facts only, no legal conclusion; what releasing the app obliges is the releases sprint's.
  */

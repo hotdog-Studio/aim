@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The native smoke test (Task 191, design 5.7, D68): builds the runnable folder (scripts/build-app.mjs), starts AIM from it on this machine
+// The native smoke test: builds the runnable folder (scripts/build-app.mjs), starts AIM from it on this machine
 // the way a user would (`node dist/aim/start.mjs`, a free port, a temp config folder, fake devices, the test hooks, TZ=UTC, the proxy
 // drop-in in <config>/plugins), runs the image smoke's HTTP steps against it (scripts/smoke.mjs with SMOKE_NATIVE=1), stops it with
 // `node start.mjs stop` and requires exit 0, the lock released and no process left of the supervisor's tree. Then it ends AIM the hard way,
@@ -7,22 +7,22 @@
 //
 //   Windows   the supervisor (`taskkill /F`, no /T), the worker, and the supervisor's own helper: the helper's kill-on-close job ends the rest
 //   Linux     the worker (the supervisor ends the web), and the supervisor (SIGKILL): nothing may be left, because the supervisor gives its children a
-//             pipe as standard input and they end when it does (the parent-death watch, design 6.2: the worker stops in order, the web exits); a
+//             pipe as standard input and they end when it does (the parent-death watch: the worker stops in order, the web exits); a
 //             stop after a killed supervisor is an orderly one, so it is allowed what the stop command is allowed (STOP_GONE_LIMIT_MS)
 
-// Every hard end is made with a REAL ffmpeg running (Task 200): the smoke leaves the built-in video transform enabled in the settings, the run
+// Every hard end is made with a REAL ffmpeg running: the smoke leaves the built-in video transform enabled in the settings, the run
 // plugs a card whose one clip is long enough to keep an encode busy for many seconds, waits until an ffmpeg that is encoding it (found below the
 // supervisor, named by pid and start time) is running, shows it alive once more, and only then ends AIM. On Windows that ffmpeg must be gone with
 // the rest, within the same bound; one that is not fails the run with its pid and command line. Off Windows nothing ties the programs the worker
 // started (the ffmpeg, the rclone rcd) to it: they outlive a killed WORKER, which is reported as a measured limit with pids and command lines
-// and not required (design 5.3 is a Windows job; a pid and a start time to end them by is a later task); what a killed supervisor leaves is required
+// and not required (ending them is a Windows job; a pid and a start time to end them by is a later task); what a killed supervisor leaves is required
 // to be nothing (the worker stops in order and ends them), and so is what the proper stop leaves: the last start is stopped with an encode running. The smoke also needs ffmpeg, ffprobe and rclone and fails with one plain message when one is
 // missing: they are looked up with the worker's resolver, in the places the AIM under test looks (the tools folder, the bundled folder, PATH;
 // AIM_BUNDLED_TOOLS_DIR and AIM_TOOLS_DIR pass through to it). In a checkout that fetched no tools of its own (the gate checkout, which has no vendor/)
 // the build folder carries none (build:app says so) and the programs come from another checkout by that variable: "the way a user would" is then true
 // of everything but the folder's own tools/, whose real placement and lookup only Jenkins' Windows image stage proves.
 //
-// Which Node starts AIM (Task 216, design 6.1, D106): when the fetched Node is there (`corepack pnpm tools:fetch --only=node`, found where the other fetched
+// Which Node starts AIM: when the fetched Node is there (`corepack pnpm tools:fetch --only=node`, found where the other fetched
 // tools are, AIM_BUNDLED_TOOLS_DIR included) the build is made with `--with-node`, the run proves the folder's own Node loads better-sqlite3 (`proveOwnNode`) and
 // AIM is started as the desktop app starts it, `<out>/node/node.exe <out>/start.mjs` (`<out>/node/bin/node` on Linux): the supervisor and its children then run under that Node. When it is not there the
 // run is what it was, with this machine's Node, and one line at the start says so with the command that fetches it (`chooseNode`).
@@ -63,7 +63,7 @@ const execFileAsync = promisify(execFile);
 const { fetch, AbortSignal } = globalThis;
 const ROOT = path.join(import.meta.dirname, '..');
 
-/** How long a hard end may leave anything running (design 5.4: the job ends the tools within seconds). */
+/** How long a hard end may leave anything running (the job ends the tools within seconds). */
 export const KILL_LIMIT_MS = 10_000;
 /** How long after the stop command the tree may take to be gone: the supervisor and the web can need a moment more than the lock. */
 export const STOP_GONE_LIMIT_MS = 15_000;
@@ -228,12 +228,12 @@ export function killShapes(platform) {
   return platform === 'win32' ? ['supervisor', 'worker', 'helper'] : ['worker', 'supervisor'];
 }
 
-/** True when the programs AIM starts end with it when it is ended hard: only Windows has the job that does that (design 5.3); a Linux ffmpeg is its own process group. */
+/** True when the programs AIM starts end with it when it is ended hard: only Windows has the job that does that; a Linux ffmpeg is its own process group. */
 export const toolsEndWithAim = (platform) => platform === 'win32';
 
 /**
  * How long a hard end may leave anything running. A killed supervisor off Windows is not a hard end for the worker: the worker sees its standard input end and
- * stops in order (design 6.2), which the stop command is given STOP_GONE_LIMIT_MS for; every other end has KILL_LIMIT_MS.
+ * stops in order, which the stop command is given STOP_GONE_LIMIT_MS for; every other end has KILL_LIMIT_MS.
  */
 export function endLimitMs(platform, shape) {
   return platform !== 'win32' && shape === 'supervisor' ? STOP_GONE_LIMIT_MS : KILL_LIMIT_MS;
@@ -278,7 +278,7 @@ export function runsProgram(line, program, platform) {
 }
 
 /**
- * What is wrong when AIM was started with the build folder's own Node `node` (design 6.1, D106): the supervisor, the worker and the web must each run exactly that
+ * What is wrong when AIM was started with the build folder's own Node `node`: the supervisor, the worker and the web must each run exactly that
  * program. `seen` maps a pid to what it runs, `programOf`'s answer: the command line on Windows (`runsProgram`), the real path of the executable elsewhere
  * (/proc/<pid>/exe, which no process can rename: compared with `node`, the folder's Node by real path); `''` when it could not be read, `null` when the process ended
  * before it could. Returns sentences naming the role, the pid and what it runs; empty when all is right.
@@ -323,7 +323,7 @@ export function makeLongClip(ffmpegFile, out, exec = execFileAsync, limitMs = LO
 export const BIG_FILE_NAME = 'BIG00001.JPG';
 /**
  * The big file's size. The worker's stop ends a running import at the next FILE boundary: an encode or an rclone copy is cut at once, but the folder exporter's copy of the file in hand (read, hashed, written,
- * synced) runs to its end (`hashingCopy` is given no signal), and a stop that is asked for while it runs waits for it, however long it takes (the worker has no time limit for the file in flight, D154). 4 GiB took 7.7 s to copy on a fast development PC (2 GiB in 3.8 s,
+ * synced) runs to its end (`hashingCopy` is given no signal), and a stop that is asked for while it runs waits for it, however long it takes (the worker has no time limit for the file in flight). 4 GiB took 7.7 s to copy on a fast development PC (2 GiB in 3.8 s,
  * NVMe, 12 threads); the Windows agent (a VM on two cores) is expected to take longer, which is the point and is not measured. The card needs the file, and the folder exporter's destination needs the same room
  * again (a job is refused when the free space is less than its own size): 8 GiB in all, and the smoke removes the card as soon as the quit is over.
  */
@@ -380,7 +380,7 @@ export async function proveHeifChild({ run, node, childFile, src, out, read }) {
 
 /**
  * Which Node starts AIM in the smoke. When the fetched Node is there (`found`, from `findFetchedNode`) the build is made with `--with-node` and AIM is started as
- * the desktop app starts it, `<out>/node/node.exe start.mjs` (`<out>/node/bin/node start.mjs` on Linux; design 6.1, D106): the supervisor, and with it the worker and the web, run under the folder's own Node.
+ * the desktop app starts it, `<out>/node/node.exe start.mjs` (`<out>/node/bin/node start.mjs` on Linux): the supervisor, and with it the worker and the web, run under the folder's own Node.
  * When it is not there the smoke runs as it always did, with this machine's Node, and the line says so with the reason and the command that fetches it: the two
  * runs never differ silently. Resolves `{ withNode, node, version, line }`; `line` is one line of output.
  */

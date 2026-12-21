@@ -1,4 +1,4 @@
-// Tests for scripts/tools-download.mjs (Task W3-fetch, D75): the downloader runs against a server on 127.0.0.1 that the tests start and close
+// Tests for scripts/tools-download.mjs: the downloader runs against a server on 127.0.0.1 that the tests start and close
 // themselves. The command only ever asks for https URLs, so the tests give it `https://127.0.0.1:<port>/...` URLs and an injected `request`
 // that connects to that port over plain http: the code under test sees an https URL, the wire is loopback. Timeouts run on an injected clock.
 // Run with `corepack pnpm test:scripts`.
@@ -271,7 +271,7 @@ describe('hashFile and verifyFile', () => {
   });
 });
 
-describe('later hops, compressed transfers and the buffer a verified file becomes (W3-fetch fix round 1)', () => {
+describe('later hops, compressed transfers and the buffer a verified file becomes', () => {
   it('refuses a redirect to http on a LATER hop, and never connects to it', async () => {
     handler = (req, res) => {
       if (req.url === '/one') return res.writeHead(302, { location: '/two' }).end();
@@ -456,7 +456,7 @@ describe('downloadWithRetry', () => {
   });
 });
 
-describe('a failure of the local file is not the network\'s (M1)', () => {
+describe('a failure of the local file is not the network\'s', () => {
   it('a destination that cannot be written (a folder that is not there) is refused in its own words, not tried again', async () => {
     handler = (_req, res) => res.end(BODY);
     const { error, transient } = await failureOf({ dest: path.join(dir, 'no-such-folder', 'download.bin') });
@@ -486,7 +486,7 @@ describe('a failure of the local file is not the network\'s (M1)', () => {
   });
 });
 
-describe('Retry-After (M2)', () => {
+describe('Retry-After', () => {
   const NOW = Date.parse('2026-10-21T07:28:00Z');
 
   it('reads a number of seconds or an HTTP date as milliseconds from now, and ignores anything else', () => {

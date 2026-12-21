@@ -1,4 +1,4 @@
-// The supervisor and the Windows job (Task 189, design 5.4 "Hard ends"; review focus 3 of Sprint 18): with the REAL aim-helper.exe beside
+// The supervisor and the Windows job: with the REAL aim-helper.exe beside
 // start.mjs, the supervisor puts itself in the helper's kill-on-close job before it starts the worker and the web, so a supervisor
 // killed outright (Task Manager, `taskkill /F` without /T) leaves nothing running, and an orderly stop still ends with exit 0 (the
 // supervisor sends `job.release` before it lets the helper go). This is the one real Windows test of the supervisor's helper client; its
@@ -72,7 +72,7 @@ async function waitUntil(check, what, ms = 15_000) {
   }
 }
 
-/** `taskkill /F` on those of `pids` that are still the test's own process: a pid a later process took is left alone (R1109). */
+/** `taskkill /F` on those of `pids` that are still the test's own process: a pid a later process took is left alone. */
 async function endWhatIsOurs(known, pids) {
   let ours;
   try {
@@ -129,7 +129,7 @@ describe('the supervisor in the helper job (Windows)', { skip: SKIP }, () => {
     const w = await readyJson(join(dir, `${name}-w.ready`));
     const web = await readyJson(join(dir, `${name}-web.ready`));
     // Each pid with the moment its process wrote its ready file (the grandchild's pid is in the worker's): a pid is gone unless the process
-    // holding it was created by then, as Windows gives a dead pid to the next process (R1109).
+    // holding it was created by then, as Windows gives a dead pid to the next process.
     const known = new Map([
       ...knownAliveWhenWritten([w.pid], join(dir, `${name}-w.ready`)),
       ...knownAliveWhenWritten([w.grandchild], join(dir, `${name}-w.ready`)),

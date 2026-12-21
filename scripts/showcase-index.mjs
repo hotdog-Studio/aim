@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// The showcase's index (Task 180, SH-16, D32): reads a run folder (results/showcase/<run>/: shots/<screen>/<state>/<look>.png, the
+// The showcase's index: reads a run folder (results/showcase/<run>/: shots/<screen>/<state>/<look>.png, the
 // records the specs wrote, the junit report) and writes index.html + index.css (a contact sheet by screen, no inline style or script),
 // and, against the previous run, diff/<screen>/<state>/<look>.png and the lists of changed, new and missing pictures. The diff is
-// information, never a failure (D32); axe results are report-only.
+// information, never a failure; axe results are report-only.
 //
 //   node scripts/showcase-index.mjs results/showcase/<run> [--previous results/showcase/<older run>]
 import console from 'node:console';
@@ -242,7 +242,7 @@ function headHtml(model) {
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
     `<title>AIM showcase ${escapeHtml(run.name)}</title><link rel="stylesheet" href="index.css"></head><body>`,
     `<h1>AIM showcase <span class="muted">${escapeHtml(run.name)}</span></h1>`,
-    `<p class="muted">A local run, for looking at (D29/D36): ${shots.length} pictures of ${states.size} states on ${screens.size} screens. The diff and axe are information; nothing here fails a build.</p>`,
+    `<p class="muted">A local run, for looking at: ${shots.length} pictures of ${states.size} states on ${screens.size} screens. The diff and axe are information; nothing here fails a build.</p>`,
     '<div class="summary">',
     `<span>states <b>${states.size}</b></span><span>pictures <b>${shots.length}</b></span><span>tests run <b>${tests}</b></span><span>failed <b>${failures.length}</b></span>`,
     previous === undefined ? '<span class="muted">no previous run to compare with</span>' : `<span>${against}</span>`,

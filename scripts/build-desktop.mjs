@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// scripts/build-desktop.mjs — the desktop app, built (design 6.10, Task 221):
+// scripts/build-desktop.mjs — the desktop app, built:
 //
 //   corepack pnpm build:desktop [--dir] [--fetch]
 //
@@ -12,7 +12,7 @@
 // dist/desktop-aim: the packager copies it to resources/aim), the list of what the installer installs (scripts/installer-components.mjs writes apps/desktop/build/installer-components.nsh from the tools manifest, the Electron pin and the server folder's ExifTool: the installer's components page), then electron-builder with the configuration (apps/desktop/electron-builder.config.mjs). Then the
 // unpacked app is checked (`checkLayout`) and the build fails when something is wrong.
 //
-// The packager downloads programs (Electron's own, and for a full Windows build 7-Zip and NSIS: Task 221's report lists each, with its hash) into its
+// The packager downloads programs (Electron's own, and for a full Windows build 7-Zip and NSIS) into its
 // caches. A build never does that by surprise: without `--fetch` the script first checks that every file the packager would look for is in its cache and stops, before any slow step,
 // naming what is missing and the command that fetches it; with `--fetch` the packager may download, once. The server
 // folder needs AIM's own Node (`corepack pnpm tools:fetch --only=node`) and every program the build ships (`corepack pnpm tools:fetch`, fetched already on the development PC);
@@ -80,13 +80,13 @@ export function parseArgs(argv) {
 function refuseUnbuilt({ target, arch }) {
   if (target === 'linux') throw new UsageError(LINUX_REFUSED);
   if (target !== 'win') {
-    throw new UsageError(`unknown target '${target}': the target is win (there is no Mac app, D101); ${USAGE}`);
+    throw new UsageError(`unknown target '${target}': the target is win (there is no Mac app); ${USAGE}`);
   }
   if (!['x64', 'arm64'].includes(arch)) {
     throw new UsageError(`unknown arch '${arch}': the architecture is x64; ${USAGE}`);
   }
   if (arch === 'arm64') {
-    throw new UsageError('--arch=arm64 is not built for Windows: there is no Windows on Arm app (design 6.10)');
+    throw new UsageError('--arch=arm64 is not built for Windows: there is no Windows on Arm app');
   }
 }
 
@@ -218,7 +218,7 @@ export function checkLayout(appDir, { version, arch = BUILT.arch, key = platform
   if (statOf(path.join(appDir, 'resources', 'app')) !== undefined) problems.push('resources/app exists beside the archive: the app is the archive only');
   if (statOf(path.join(appDir, 'resources', 'app.asar')) !== undefined) problems.push(...archiveProblems(path.join(appDir, 'resources', 'app.asar'), 'resources/app.asar'));
   problems.push(...toolsProblems(path.join(appDir, 'resources', 'aim'), key, 'resources/aim'));
-  // The optional tools are left out of the packager's copy and put back after it (D170): each must be there whole again (its marker is written last by the fetch).
+  // The optional tools are left out of the packager's copy and put back after it: each must be there whole again (its marker is written last by the fetch).
   for (const id of toolIds) {
     if (statOf(path.join(appDir, 'resources', 'aim', 'tools', key, id, MARKER)) === undefined) problems.push(`resources/aim/tools/${key}/${id}/${MARKER} is missing: the tool was not put back after the packager`);
   }
@@ -449,7 +449,7 @@ async function unpackedProblems({ unpacked, version, outDir, options, root, tool
  * The whole build. `run(argv, { cwd, env })` resolves with an exit code, `makeIcons()` writes the icons, `makeServer({ out })` makes the server folder (with Node, from this tree).
  * The packager is the one command that downloads programs, it runs only here, and without `options.fetch` only when `checkDownloads({ full })` finds nothing missing.
  * `checkInputs()` answers what the server folder lacks. Returns `{ version, unpacked, installer, zip }` (the installer and the zip undefined with `--dir`).
- * The five optional tools are the installer's own archives (D170): `makeArchives({ serverDir, key, ids, outDir, say })` makes them (a full build only: a `--dir` build has no installer) and
+ * The five optional tools are the installer's own archives: `makeArchives({ serverDir, key, ids, outDir, say })` makes them (a full build only: a `--dir` build has no installer) and
  * answers `{ <id>: { file, last } }` for the list the installer is generated from; the packager leaves the tools out of its copy of the server folder (apps/desktop/electron-builder.config.mjs),
  * and `putToolsBack({ serverDir, unpackedDir, zipFile, key, ids })` puts them into the unpacked app and the zip (no zip with `--dir`) before the layout is checked.
  */
@@ -466,7 +466,7 @@ export async function buildDesktop({
   checkDownloads = async ({ full }) => missingDownloads({ ...(await packagerCaches({ app, arch: options.arch })), full }),
   checkInputs = () => inputProblems({ root, options }),
   makeArchives = ({ serverDir, key, ids, outDir, say }) => makeToolArchives({ serverDir, key, ids, outDir, say }),
-  // The installer's list of what it installs (components page, D151): written from the manifest, the Electron pin, the server folder's ExifTool, the tools' sizes and their archives before the packager reads installer.nsh.
+  // The installer's list of what it installs (components page): written from the manifest, the Electron pin, the server folder's ExifTool, the tools' sizes and their archives before the packager reads installer.nsh.
   makeComponents = ({ serverDir, version, archives }) => writeComponentsInclude({ serverDir, aimVersion: version, archives }),
   putToolsBack = ({ serverDir, unpackedDir, zipFile, key, ids }) => restoreTools({ serverDir, unpackedDir, zipFile, key, ids }),
   checkModules,

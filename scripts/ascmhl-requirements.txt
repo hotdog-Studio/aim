@@ -1,6 +1,6 @@
 # The ASC MHL reference tool (PyPI `ascmhl`) and every package it needs, with hashes, for the Linux lane
 # (scripts/preflight-linux.mjs installs it with `pip install --require-hashes -r`, and reads the
-# `ascmhl==` pin below to check the version it got; R506). The pin is ascmhl 1.2, the release whose
+# `ascmhl==` pin below to check the version it got). The pin is ascmhl 1.2, the release whose
 # schemas are vendored under apps/worker/test/fixtures/ascmhl/.
 #
 # Regenerate when the pin moves (the lane's Debian bookworm python3 is 3.11), in an empty directory:
@@ -13,7 +13,7 @@
 # The colorama block is not pip-compile output: click 8.1.8 requires `colorama; platform_system == "Windows"`, and pip in hash-checking mode
 # refuses a dependency that has no hash, so a Windows install (docs/deploy.md, "Tools on Windows") needs its hashes here. The marker keeps it
 # out of every other platform's install. Both hashes are the sha256 of the two files PyPI lists for colorama 0.4.6 (the JSON at
-# pypi.org/pypi/colorama/0.4.6/json, read 2026-11-13): colorama-0.4.6-py2.py3-none-any.whl and colorama-0.4.6.tar.gz. Task 197.
+# pypi.org/pypi/colorama/0.4.6/json, read 2026-11-13): colorama-0.4.6-py2.py3-none-any.whl and colorama-0.4.6.tar.gz.
 #
 ascmhl==1.2 \
     --hash=sha256:21a6b90188d7b1a9047e9361bf2d472da1c70d62102fafbabe5572e7ee78be4d \

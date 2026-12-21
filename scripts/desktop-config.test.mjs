@@ -1,4 +1,4 @@
-// Tests for the desktop app's packaging files (Task 221, design 6.10): the pinned values of apps/desktop/electron-builder.config.mjs, the whole configuration checked
+// Tests for the desktop app's packaging files: the pinned values of apps/desktop/electron-builder.config.mjs, the whole configuration checked
 // against the packager's own schema (loading its validator downloads nothing), and the text of the installer script apps/desktop/build/installer.nsh: it asks a running AIM
 // to quit and waits, handles both exit codes, and ends no process. Running the installer itself is the owner's check. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
@@ -92,7 +92,7 @@ describe('the identity', () => {
   });
 });
 
-describe('the tools the installer carries apart (D170)', () => {
+describe('the tools the installer carries apart', () => {
   const ids = ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin'];
 
   it('leaves the folder of each of the five optional tools out of the packager\'s copy of the server folder, and nothing else', () => {
@@ -177,7 +177,7 @@ describe('the form of the installer and the zip', () => {
   });
 });
 
-describe('unsigned (D111, D120)', () => {
+describe('unsigned', () => {
   /** Every key of the configuration, at any depth. */
   const keysOf = (value) => (value !== null && typeof value === 'object' ? Object.entries(value).flatMap(([key, child]) => [key, ...keysOf(child)]) : []);
 
@@ -363,7 +363,7 @@ describe('the packager\'s own check of the configuration', () => {
   });
 });
 
-/** What the installer's status text says, in the order it says it (D170): the generated include's "Installing <tool>…" lines come between "Installing AIM…" and "Creating shortcuts…" (scripts/installer-components.test.mjs). */
+/** What the installer's status text says, in the order it says it: the generated include's "Installing <tool>…" lines come between "Installing AIM…" and "Creating shortcuts…" (scripts/installer-components.test.mjs). */
 const STATUS_LINES = [
   'AIM is being closed. If it is finishing a file, setup waits for it and goes on by itself.',
   'AIM is closed.',
@@ -401,7 +401,7 @@ describe('the installer script', () => {
     assert.match(code, /aimAskToQuit:\s+ClearErrors\s+SetDetailsPrint textonly\s+DetailPrint "AIM is being closed\. If it is finishing a file, setup waits for it and goes on by itself\."\s+SetDetailsPrint lastused\s+SetDetailsPrint none\s+\$\{if\} \$\{Silent\}/);
   });
 
-  it('says "AIM is closed." when AIM has gone, so the line does not still say it is being closed while the files are replaced (F11)', () => {
+  it('says "AIM is closed." when AIM has gone, so the line does not still say it is being closed while the files are replaced', () => {
     assert.match(code, /IDRETRY aimAskToQuit\s+SetErrorLevel 1\s+Quit\s+\$\{endIf\}\s+SetDetailsPrint textonly\s+DetailPrint "AIM is closed\."\s+SetDetailsPrint lastused\s+Pop \$R0/);
     assert.deepEqual(code.match(/DetailPrint "[^"]*"/g), STATUS_LINES.map((line) => `DetailPrint "${line}"`), 'the status lines, in the order they are said, nothing else but the packager\'s two notes (in backticks)');
     assert.equal(code.match(/DetailPrint `/g)?.length, 2, 'the packager\'s two notes of a failed uninstall, repeated in customUnInstallCheck');
@@ -413,14 +413,14 @@ describe('the installer script', () => {
     assert.doesNotMatch(script, /before its page exists \(un\.onInit\)/);
   });
 
-  it('puts the details mode back right after each line, so the failure box and the rest of the installer run in the packager\'s mode (F11)', () => {
+  it('puts the details mode back right after each line, so the failure box and the rest of the installer run in the packager\'s mode', () => {
     assert.equal(code.match(/SetDetailsPrint textonly/g)?.length, STATUS_LINES.length);
     assert.equal(code.match(/SetDetailsPrint textonly\s+DetailPrint "[^"]*"\s+SetDetailsPrint lastused/g)?.length, STATUS_LINES.length, 'each line between textonly and lastused, nothing else between them');
     assert.equal(code.match(/SetDetailsPrint lastused/g)?.length, STATUS_LINES.length + 1, 'the lines and the wait, each a pair');
     assert.equal(code.match(/SetDetailsPrint /g)?.length, 2 * STATUS_LINES.length + 2, 'no other mode: a second set before lastused would make lastused give back the one before it');
   });
 
-  it('waits with the details mode set to none, in the uninstaller as in the installer, so ExecWait\'s own "Execute:" line is printed nowhere (F11, and the review\'s Minor 1: the uninstaller sets no mode)', () => {
+  it('waits with the details mode set to none, in the uninstaller as in the installer, so ExecWait\'s own "Execute:" line is printed nowhere', () => {
     const flat = code.split('\n').map((line) => line.trim()).filter((line) => line !== '').join('\n');
     const wait = [
       'SetDetailsPrint lastused',
@@ -473,7 +473,7 @@ describe('the installer script', () => {
     assert.ok(stock.slice(0, stock.indexOf('!macro CHECK_APP_RUNNING')).includes('!ifmacrondef customCheckAppRunning'), 'the stock step\'s helpers are not even included');
   });
 
-  describe('the start entry (Task 226, design 6.6)', () => {
+  describe('the start entry', () => {
     const entryName = /export const ENTRY_NAME = '([^']+)'/.exec(read('apps', 'desktop', 'src', 'autostart.ts'))?.[1];
     const macro = /^!macro customUnInstall$([\s\S]*?)^!macroend$/m.exec(script)?.[1] ?? '';
 
@@ -534,7 +534,7 @@ describe('the installer script', () => {
   });
 });
 
-describe('the short wizard of the installer (D150 to D152)', () => {
+describe('the short wizard of the installer', () => {
   const script = read('apps', 'desktop', 'build', 'installer.nsh');
   const code = script
     .split('\n')
@@ -660,7 +660,7 @@ describe('the short wizard of the installer (D150 to D152)', () => {
     });
   });
 
-  describe('what the status text says, and where (D170)', () => {
+  describe('what the status text says, and where', () => {
     const flat = (lines) => lines.join('\n');
 
     it('says "Removing the old version…" only when an older AIM is installed (its uninstall entry holds an UninstallString, the one the packager reads to run the old uninstaller), in the installer only, after "AIM is closed."', () => {
@@ -715,7 +715,7 @@ describe('the short wizard of the installer (D150 to D152)', () => {
     });
   });
 
-  describe('the Desktop shortcut line (D171)', () => {
+  describe('the Desktop shortcut line', () => {
     it('is not the packager\'s: createDesktopShortcut stays false, so the packager defines DO_NOT_CREATE_DESKTOP_SHORTCUT, creates none and its uninstaller removes none', () => {
       assert.equal(sample.nsis.createDesktopShortcut, false);
       assert.match(readFileSync(path.join(libDir, 'out', 'targets', 'nsis', 'NsisTarget.js'), 'utf8'), /defines\.DO_NOT_CREATE_DESKTOP_SHORTCUT = null/);

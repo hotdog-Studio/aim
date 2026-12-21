@@ -1,4 +1,4 @@
-// Tests for what scripts/build-desktop.mjs lets the packager download (Task 221, fix round 1): nothing unless the build is told (`--fetch`). Without it the script checks the
+// Tests for what scripts/build-desktop.mjs lets the packager download: nothing unless the build is told (`--fetch`). Without it the script checks the
 // packager's caches first and stops, before any slow step, naming what is missing and the command that fetches it. The check is a function tested against cache folders built here;
 // the files and hashes it expects are pinned against the packager's own source and the installed Electron package. Nothing here downloads or runs the packager.
 import assert from 'node:assert/strict';

@@ -1,4 +1,4 @@
-// What scripts/smoke.mjs reads from its environment, and the few decisions it takes from what it reads (Task 191, design 5.7).
+// What scripts/smoke.mjs reads from its environment, and the few decisions it takes from what it reads.
 // The image smoke (`preflight:image`) sets none of the new variables, so every default here is the literal the smoke used before
 // they existed; scripts/smoke-options.test.mjs pins that. A native run (scripts/preflight-native.mjs) sets all three.
 import path from 'node:path';

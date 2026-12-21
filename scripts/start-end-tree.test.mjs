@@ -1,4 +1,4 @@
-// Tests for the scripts' tree killer (`endTree` and `endChild` in scripts/start.mjs, Task 187, design 5.4): the same contract as the
+// Tests for the scripts' tree killer (`endTree` and `endChild` in scripts/start.mjs): the same contract as the
 // worker's `endTree` in apps/worker/src/sys.ts. taskkill and the signal call are injected, so both platforms' branches run on
 // both machines and nothing real is killed except in the one real case at the end, which runs on Windows only.
 // Run with `corepack pnpm test:scripts`.
@@ -209,7 +209,7 @@ describe('what is left running because its creation time cannot be read is said,
   });
 });
 
-describe('the creation time is read in UTC (m6)', () => {
+describe('the creation time is read in UTC', () => {
   it('the listing is Windows PowerShell\'s Get-WmiObject over the raw CIM date, converted by CIM_UTC_TICKS (the CIM cmdlets drop the offset)', () => {
     assert.match(WINDOWS_LISTING_TEXT, /^Get-WmiObject Win32_Process/);
     assert.ok(WINDOWS_LISTING_TEXT.includes(CIM_UTC_TICKS));
@@ -255,7 +255,7 @@ describe('endTree off Windows', () => {
 });
 
 describe('runTaskkill', () => {
-  it("does not hand the desktop window's secret to the program it starts (design 6.4: no other process may hold it)", async () => {
+  it("does not hand the desktop window's secret to the program it starts (no other process may hold it)", async () => {
     process.env.AIM_DESKTOP_SECRET = 'ab'.repeat(32);
     try {
       const seen = await runTaskkill(process.execPath, ['-e', 'console.error("secret=" + (process.env.AIM_DESKTOP_SECRET ?? "none")); console.error("path=" + (process.env.PATH ? "kept" : "lost"))']);
@@ -337,7 +337,7 @@ describe('endTree for real', { skip: process.platform !== 'win32' && 'Windows on
     const grandchild = await new Promise((resolve) => parent.stdout.once('data', (chunk) => resolve(Number(String(chunk)))));
     const gone = new Promise((resolve) => parent.once('exit', resolve));
     // The grandchild with the moment it printed its pid: it is gone unless the process holding the pid was created by now, and the
-    // cleanup below only signals a process that still is it (Windows gives a dead pid to the next process, R1109).
+    // cleanup below only signals a process that still is it (Windows gives a dead pid to the next process).
     const known = knownAlive([grandchild]);
     try {
       assert.deepEqual(await stillOurs(known), [grandchild], 'the grandchild is running before the tree is ended');
@@ -355,7 +355,7 @@ describe('endTree for real', { skip: process.platform !== 'win32' && 'Windows on
     }
   });
 
-  it('converts the raw CIM dates of the repeated hour to UTC ticks that put the later process later, with the real PowerShell (m6)', { timeout: 30_000 }, async () => {
+  it('converts the raw CIM dates of the repeated hour to UTC ticks that put the later process later, with the real PowerShell', { timeout: 30_000 }, async () => {
     const run = promisify(execFile);
     const convert = async (raw) => {
       const { stdout } = await run(systemTool(process.env, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', `$s='${raw}'; ${CIM_UTC_TICKS}; $t`], { encoding: 'utf8', windowsHide: true });
@@ -366,7 +366,7 @@ describe('endTree for real', { skip: process.platform !== 'win32' && 'Windows on
     assert.equal(child - parent, 20n * 600_000_000n, 'twenty minutes later, whatever the local clock read');
   });
 
-  it('a process the test started that is NOT in the stopped tree survives the stop, and a pid claimed with the wrong parent ends nothing (m7)', { timeout: 60_000 }, async () => {
+  it('a process the test started that is NOT in the stopped tree survives the stop, and a pid claimed with the wrong parent ends nothing', { timeout: 60_000 }, async () => {
     const sleeper = 'setTimeout(() => {}, 60000)';
     const tree = spawn(process.execPath, ['-e', 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" }); console.log(c.pid); setTimeout(() => {}, 60000)'], { stdio: ['ignore', 'pipe', 'inherit'] });
     const stranger = spawn(process.execPath, ['-e', sleeper], { stdio: 'ignore' });

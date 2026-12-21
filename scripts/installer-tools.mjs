@@ -1,4 +1,4 @@
-// The optional tools of the Windows installer, as archives of their own (design 6.10; D170, D171).
+// The optional tools of the Windows installer, as archives of their own.
 //
 // The installer's status line says what it is doing, one line for each tool it unpacks, so each optional tool (ffmpeg, rclone, restic, dnglab, Hugin) is carried apart from the app: the packager's
 // archive of the app leaves the five folders out (the `filter` of the server folder in apps/desktop/electron-builder.config.mjs), `corepack pnpm build:desktop` makes one 7z archive for each of them

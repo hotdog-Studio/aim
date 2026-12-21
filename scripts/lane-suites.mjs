@@ -1,4 +1,4 @@
-// The real-tool lane's suites (Task 171, D25, SC-01): every worker test file that runs against a real external binary and skips
+// The real-tool lane's suites: every worker test file that runs against a real external binary and skips
 // itself when the binary is absent. scripts/preflight-lane.mjs (Jenkins' "Run Real-Tool Tests") runs exactly these in the lane image;
 // scripts/lane-suites.test.mjs fails when a test file calls `commandExists(` and is on neither list, so a new real-tool suite cannot
 // be left out of the gate by forgetting it here.
@@ -73,7 +73,7 @@ export function sameSuite(file, suite) {
 }
 
 /**
- * Cases the real-tool lane may skip on Windows (`junit-skips.mjs --lane --allow=windows`, Task 197, D68): what CANNOT exist there, not what
+ * Cases the real-tool lane may skip on Windows (`junit-skips.mjs --lane --allow=windows`): what CANNOT exist there, not what
  * is red (a red case is fixed, never listed). Each entry names its suite (a lane suite), a pattern for the one case's title, and the reason.
  * scripts/lane-suites.test.mjs fails an entry with no reason, in no lane suite, or whose title is no longer in its suite.
  */
@@ -97,7 +97,7 @@ export const WINDOWS_ALLOWED_SKIPS = [
 
 /**
  * The suites that start Hugin's programs (the HDR merge, the focus stack, the panorama and the exit check, which runs all of them). Hugin's only
- * Windows file is an MSI that `corepack pnpm tools:fetch` unpacks with `msiexec /a`, which may not work on a given PC (D75); when the last fetch
+ * Windows file is an MSI that `corepack pnpm tools:fetch` unpacks with `msiexec /a`, which may not work on a given PC; when the last fetch
  * recorded that it did not, these suites skip themselves (they skip when a Hugin program is missing) and `junit-skips.mjs --allow=windows-no-hugin`
  * lets them, whole and with that reason only: ANY case of these suites may skip then, not only one that needs a missing Hugin program, and the exit check,
  * which also covers ffmpeg, dnglab and restic, may skip whole, so in that state the exit check gives no coverage of the others. scripts/lane-suites.test.mjs

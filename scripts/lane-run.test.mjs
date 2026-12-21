@@ -1,4 +1,4 @@
-// Tests for the docker side of the real-tool lane (scripts/lane-run.mjs, Task 171): the container's script, how the JUnit report comes
+// Tests for the docker side of the real-tool lane (scripts/lane-run.mjs): the container's script, how the JUnit report comes
 // back on stdout, and the run with a runner of its own (no docker). The real run is `corepack pnpm preflight:lane` and Jenkins.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';

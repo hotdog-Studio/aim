@@ -1,4 +1,4 @@
-// Tests for scripts/installer-tools.mjs (D170, D171): the archives of the optional tools the Windows installer unpacks one by one, and the putting back of the tools into the unpacked app and the zip.
+// Tests for scripts/installer-tools.mjs: the archives of the optional tools the Windows installer unpacks one by one, and the putting back of the tools into the unpacked app and the zip.
 // 7-Zip never runs here: the archiver is a fake that writes the archive file itself and answers the listing from a text, so the tests read and write only a scratch folder.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

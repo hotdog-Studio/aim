@@ -1,4 +1,4 @@
-// Tests for scripts/printable.mjs (Task 230a, fix round 2): a name that comes out of an archive (a member, a link, a package, a string in an ELF file) is printed on one line with no control character in it.
+// Tests for scripts/printable.mjs: a name that comes out of an archive (a member, a link, a package, a string in an ELF file) is printed on one line with no control character in it.
 // Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';

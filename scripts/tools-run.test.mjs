@@ -1,4 +1,4 @@
-// Tests for scripts/tools-run.mjs (Task W3-fetch fix round 1): where Windows' own programs are, found without trusting an environment variable,
+// Tests for scripts/tools-run.mjs: where Windows' own programs are, found without trusting an environment variable,
 // and the installer run whose timeout ends the whole process tree it started, by the pid it spawned (never by image name). The tree tests
 // start real Node child processes that start a grandchild; the portable ones end them with an injected `endTree`, the Windows one with the
 // real `taskkill /F` of the proven pids through apps/worker/src/sys.ts. Run with `corepack pnpm test:scripts`.
@@ -100,7 +100,7 @@ async function pidsWritten(file) {
   throw new Error('the child never wrote its pids');
 }
 
-describe('where Windows keeps its programs, without trusting the environment (fix round 1)', () => {
+describe('where Windows keeps its programs, without trusting the environment', () => {
   const report = (...modules) => ({ sharedObjects: modules });
 
   it('is the folder of ntdll.dll as the loader reports it: a drive path whose folder is System32, in any case', () => {
@@ -130,7 +130,7 @@ describe('where Windows keeps its programs, without trusting the environment (fi
   });
 });
 
-describe('runProgram: one process, output kept when asked, a timeout that ends its whole tree (fix round 3)', () => {
+describe('runProgram: one process, output kept when asked, a timeout that ends its whole tree', () => {
   const never = async () => assert.fail('no tree is ended');
 
   it('resolves with the exit code of a program that finishes, and never ends anything (runInstaller is the same without output)', async () => {
@@ -193,7 +193,7 @@ describe('runProgram: one process, output kept when asked, a timeout that ends i
     }
   });
 
-  it('off Windows the timeout settles only once the program is gone after the tree end (a SIGKILL is only queued), or at the bound when it never goes (fix round 4)', async () => {
+  it('off Windows the timeout settles only once the program is gone after the tree end (a SIGKILL is only queued), or at the bound when it never goes', async () => {
     for (const platform of ['linux', 'darwin']) {
       const exits = timedRun(platform, 777);
       exits.timers.fire();
@@ -212,7 +212,7 @@ describe('runProgram: one process, output kept when asked, a timeout that ends i
     }
   });
 
-  it('on Windows the timeout settles when the tree end has returned, without waiting for the program, and not before taskkill returns (fix round 4)', async () => {
+  it('on Windows the timeout settles when the tree end has returned, without waiting for the program, and not before taskkill returns', async () => {
     const t = timedRun('win32', 779);
     t.timers.fire();
     const result = await t.running;
@@ -243,7 +243,7 @@ describe('runProgram: one process, output kept when asked, a timeout that ends i
     }
   });
 
-  it('off Windows Ctrl+C, a plain kill or the terminal closing ends the tree of the running program, then is raised again; nothing is listened for once it has finished (fix round 4, M-H)', async () => {
+  it('off Windows Ctrl+C, a plain kill or the terminal closing ends the tree of the running program, then is raised again; nothing is listened for once it has finished (M-H)', async () => {
     for (const platform of ['linux', 'darwin']) {
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
         const signals = new EventEmitter();
@@ -276,7 +276,7 @@ describe('runProgram: one process, output kept when asked, a timeout that ends i
     assert.equal(signals.listenerCount('SIGINT') + signals.listenerCount('SIGTERM') + signals.listenerCount('SIGHUP'), 0, 'a finished run leaves no listener');
   });
 
-  it('on Windows nothing is listened for: the program shares the console and gets Ctrl+C itself (fix round 4, M-H)', async () => {
+  it('on Windows nothing is listened for: the program shares the console and gets Ctrl+C itself (M-H)', async () => {
     const signals = new EventEmitter();
     const child = fakeChild(902);
     const running = runProgram('prog', [], { timeoutMs: 600_000, timers: fakeTimers(), endTree: never, platform: 'win32', spawn: () => child, signals, raise: () => assert.fail('nothing is raised') });

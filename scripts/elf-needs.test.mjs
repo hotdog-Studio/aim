@@ -1,4 +1,4 @@
-// Tests for scripts/elf-needs.mjs (Task 230a, design 6.8, finding 6.4 and 9): the reader of an ELF file's needed libraries and versioned symbols, the glibc floor
+// Tests for scripts/elf-needs.mjs: the reader of an ELF file's needed libraries and versioned symbols, the glibc floor
 // check (glibc 2.36, GLIBCXX_3.4.30) and the check of a whole fetched tools folder. The files it reads are written byte by byte by scripts/elf-fixture.mjs, so every
 // field is known; one case (Linux only, counted) reads the machine's own Node program and compares it with `readelf -V` where the machine has it. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';

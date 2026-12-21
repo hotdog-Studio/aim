@@ -1,11 +1,11 @@
-// The docker side of the real-tool lane (Task 171), apart from scripts/preflight-lane.mjs so it can be driven by an injected runner:
+// The docker side of the real-tool lane, apart from scripts/preflight-lane.mjs so it can be driven by an injected runner:
 // what runs in the container, how the JUnit report comes back, and the run itself.
 //
 // The report comes back on the container's stdout, base64 between two marker lines, and the container is started with `--rm`: no
 // stopped container is left to fetch it from, so another build's `docker system prune` (the push job's Cleanup stage) cannot take the
 // report away, and a lane that dies leaves nothing behind. The block is not echoed to the build log.
 //
-// The lane runs TWO passes in one container (Task 230d, design 6.10), each with a report of its own: the FIRST on the image's own tools, found on PATH (installed from apt and the
+// The lane runs TWO passes in one container, each with a report of its own: the FIRST on the image's own tools, found on PATH (installed from apt and the
 // projects' releases; what the lane always proved), the SECOND on the tools `tools:fetch` put into the image (/opt/aim-tools/linux-<arch>): `preflight:lane:native` in its Linux mode,
 // with the floor check, the resolver asked with PATH empty and the suites on the fetched copies. The container prints one line with both exit codes, so a failure says which pass it was.
 import { Buffer } from 'node:buffer';

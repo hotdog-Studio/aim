@@ -1,4 +1,4 @@
-// The process identity the script tests use instead of a bare `process.kill(pid, 0)` (R1109): the logic with an injected Windows reader on
+// The process identity the script tests use instead of a bare `process.kill(pid, 0)`: the logic with an injected Windows reader on
 // every platform, and one real case per platform that starts a process, ends it and sees it gone. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -48,7 +48,7 @@ describe('readWindows asks the PowerShell it is given (the command locates it fr
     await assert.rejects(readWindows([1], String.raw`C:\no-such-folder\powershell.exe`), /no-such-folder/);
   });
 
-  it('gives PowerShell a bounded time: a stalled CIM service must not hang the test run or tools:fetch for ever (M7)', async () => {
+  it('gives PowerShell a bounded time: a stalled CIM service must not hang the test run or tools:fetch for ever', async () => {
     const calls = [];
     const answer = await readWindows([7], 'powershell.exe', async (file, args, options) => {
       calls.push({ file, options });
@@ -90,7 +90,7 @@ describe('createdAt and stillOurs off Windows keep the pid alone', () => {
   });
 });
 
-describe('a process that has exited but is not yet reaped (a zombie, state Z) is not running (fix round 3)', () => {
+describe('a process that has exited but is not yet reaped (a zombie, state Z) is not running', () => {
   const stat = (state) => `4242 (node) ${state} 1 4242 4242 0 -1 4194304`;
   it('is judged by the state field of /proc/<pid>/stat, whatever the process is named', () => {
     assert.equal(isRunningPosix(4242, { kill: () => undefined, read: () => stat('Z') }), false);
@@ -104,7 +104,7 @@ describe('a process that has exited but is not yet reaped (a zombie, state Z) is
   });
 });
 
-describe('goneWithin: "gone" after a tree end is waited for, within a bound, by identity (fix round 4, N-1)', () => {
+describe('goneWithin: "gone" after a tree end is waited for, within a bound, by identity (N-1)', () => {
   /** A clock that moves only when the poll waits, and a reader that answers from a list (the last answer repeats). */
   const scripted = (answers) => {
     let now = 0;

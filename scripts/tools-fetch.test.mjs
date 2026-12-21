@@ -1,4 +1,4 @@
-// Tests for scripts/tools-fetch.mjs (Task W3-fetch, D75): `corepack pnpm tools:fetch` against stand-in archives served from a listener on
+// Tests for scripts/tools-fetch.mjs: `corepack pnpm tools:fetch` against stand-in archives served from a listener on
 // 127.0.0.1 that each test starts and closes, with a fake msiexec and a fake Python/pip (the injected `run`). Every safety property of the
 // command has its test: a good fetch, a hash mismatch, a truncated download, a redirect to http, hostile archives (a `..`, an absolute and a
 // drive-qualified name, a symlink, a junction, 100 000 entries, an entry past the cap), a killed run (a real child process that ends itself),
@@ -838,7 +838,7 @@ describe('the command line', () => {
   });
 });
 
-describe('the order, --skip, and what the command says before it starts the installer (W3-fetch fix round 1)', () => {
+describe('the order, --skip, and what the command says before it starts the installer', () => {
   it('fetches the zip tools first, then ascmhl, then Hugin LAST, whatever order the manifest lists them in', async () => {
     const { results } = await runFetch(serveGood());
     assert.deepEqual(results.map((r) => r.name), ['alpha', 'beta', 'delta', 'gamma']);
@@ -911,7 +911,7 @@ describe('the order, --skip, and what the command says before it starts the inst
   });
 });
 
-describe('the unpacked bytes are the verified bytes, however the file changes meanwhile (W3-fetch fix round 1)', () => {
+describe('the unpacked bytes are the verified bytes, however the file changes meanwhile', () => {
   const EVIL = makeZip([{ name: 'alpha-1.0/alpha.exe', data: 'EVIL-EXE' }]);
 
   it('a downloaded zip swapped for another after it was verified: the verified bytes are unpacked', async () => {
@@ -941,7 +941,7 @@ describe('the unpacked bytes are the verified bytes, however the file changes me
   });
 });
 
-describe('a kill at every stage leaves nothing the lookup finds, and the next run completes (W3-fetch fix round 1)', () => {
+describe('a kill at every stage leaves nothing the lookup finds, and the next run completes', () => {
   for (const killAt of ['downloaded', 'verified', 'unpacked', 'beforeRename']) {
     it(`killed at "${killAt}": a temporary folder and a stale lock are left, no tool is visible; the next run takes the lock over and fetches it whole`, async () => {
       const manifest = serveGood();
@@ -968,7 +968,7 @@ describe('a kill at every stage leaves nothing the lookup finds, and the next ru
   });
 });
 
-describe('two runs at once (W3-fetch fix round 1)', () => {
+describe('two runs at once', () => {
   it('the second run stops with a message while the first holds the lock; the first finishes unharmed and releases it', async () => {
     const manifest = serveGood();
     let release;
@@ -1021,7 +1021,7 @@ describe('two runs at once (W3-fetch fix round 1)', () => {
   });
 });
 
-describe('a lock that cannot be taken stops the run with a message (fix round 3)', () => {
+describe('a lock that cannot be taken stops the run with a message', () => {
   it('when the process identity cannot be read (the Windows directory is not established) nothing is fetched: exit 1, the message, no request, no tool', async () => {
     const identityOf = async () => {
       throw new Error('could not establish the Windows directory from the process loader: the fetch lock cannot tell a live run from a stale one, so nothing was fetched');
@@ -1035,7 +1035,7 @@ describe('a lock that cannot be taken stops the run with a message (fix round 3)
   });
 });
 
-describe('certificate checking cannot be switched off (W3-fetch fix round 1)', () => {
+describe('certificate checking cannot be switched off', () => {
   it('refuses to fetch when NODE_TLS_REJECT_UNAUTHORIZED is 0, with one clear message and no request; a dry run is unaffected', async () => {
     const env = { ...pythonOnPath(), NODE_TLS_REJECT_UNAUTHORIZED: '0' };
     const refused = await runFetch(serveGood(), {}, { deps: { env } });
@@ -1620,7 +1620,7 @@ describe('writeJson leaves no half-written file behind', () => {
   });
 });
 
-describe('the pieces a retry, a link and a cap need (W3-fetch fix round 1)', () => {
+describe('the pieces a retry, a link and a cap need', () => {
   const busy = (code, times) => {
     let calls = 0;
     return {
@@ -1661,7 +1661,7 @@ describe('the pieces a retry, a link and a cap need (W3-fetch fix round 1)', () 
   });
 });
 
-describe("AIM's own Node (design 6.1, D106): fetched with the others, never a tool", () => {
+describe("AIM's own Node: fetched with the others, never a tool", () => {
   const NODE = makeZip([
     { name: 'node-v1.0-win-x64/node.exe', data: 'NODE-EXE' },
     { name: 'node-v1.0-win-x64/LICENSE', data: 'Node.js is licensed for use as follows' },

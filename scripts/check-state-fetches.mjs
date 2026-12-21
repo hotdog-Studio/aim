@@ -1,8 +1,8 @@
-// check-state-fetches.mjs — a component spec that counts `/api/state` requests calls `holdStateFetches()` (R743, Task 174).
+// check-state-fetches.mjs — a component spec that counts `/api/state` requests calls `holdStateFetches()`.
 //
 //   node scripts/check-state-fetches.mjs      # exit 1 listing each spec that counts the page's /api/state calls without holding them
 //
-// R743: an in-flight `/api/state` fetch of one case can land in the NEXT case's `cy.intercept`, so an exact `@state.all` count reads 3
+// An in-flight `/api/state` fetch of one case can land in the NEXT case's `cy.intercept`, so an exact `@state.all` count reads 3
 // for 1. `holdStateFetches()` (apps/web/cypress/support/fake-event-source.ts) waits for each case's fetches to be answered. A spec
 // "counts" when it intercepts `/api/state` under an alias and reads that alias's `.all` (`cy.get('@state.all')`). `corepack pnpm
 // test:scripts` runs this through `check-state-fetches.test.mjs`.
@@ -52,7 +52,7 @@ export function loadSpecs(root) {
 if (import.meta.main) {
   const specs = loadSpecs(path.resolve(import.meta.dirname, '..'));
   const bad = offenders(specs);
-  for (const file of bad) console.error(`${file}: counts /api/state calls (R743) but never calls holdStateFetches()`);
+  for (const file of bad) console.error(`${file}: counts /api/state calls but never calls holdStateFetches()`);
   console.log(`check-state-fetches: ${specs.length} component specs, ${specs.filter((s) => countsStateFetches(s.text)).length} count /api/state, ${bad.length} without holdStateFetches()`);
   process.exit(bad.length === 0 ? 0 : 1);
 }

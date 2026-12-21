@@ -395,7 +395,7 @@ describe('the command over a tools folder already in place', () => {
   });
 });
 
-describe('a walk is bounded (review 1, S1): distinct names, files read, and the time they take', () => {
+describe('a walk is bounded: distinct names, files read, and the time they take', () => {
   let dir;
   beforeEach(() => {
     dir = mkdtempSync(path.join(tmpdir(), 'aim-pe-bound-'));
@@ -445,7 +445,7 @@ describe('a walk is bounded (review 1, S1): distinct names, files read, and the 
   });
 });
 
-describe('what a person is shown (review 1: M2, S4, S6, M7)', () => {
+describe('what a person is shown', () => {
   it('refuses an import name with a C1 control character (0x80 to 0x9f), as it refuses a C0 one', async () => {
     const built = buildPe({ imports: ['kernel32.dll'] });
     built.bytes[built.layout.nameAt('kernel32.dll')] = 0x85;

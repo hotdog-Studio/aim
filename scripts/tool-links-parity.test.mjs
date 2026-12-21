@@ -1,4 +1,4 @@
-// The fetch and the build must come to the same verdict on a link (Task 230c, review 1): scripts/tools-unpack.mjs decides which links of a Debian set stay in the tools folder, scripts/tool-links.mjs
+// The fetch and the build must come to the same verdict on a link: scripts/tools-unpack.mjs decides which links of a Debian set stay in the tools folder, scripts/tool-links.mjs
 // decides which of them stay in the build folder, and the two are written apart (one async over the stage, one sync over an `io`). Each case here is ONE made tree with REAL links, fed to both: the
 // unpacker gets it as the folder `dpkg-deb -x` would have written (a fake `run` writes it), the build's rule reads the same folder. They must agree with each other and with the case. Real links need
 // a privilege on Windows, so the cases run on Linux (scripts/platform-skips.json); scripts/tool-links.test.mjs proves the build's rule on every machine over a made-up tree.
@@ -78,7 +78,7 @@ const CASES = [
   ['a target that runs through a regular file (dang -> f/x/y)', { files: ['f'], links: { dang: 'f/x/y' } }, false],
 ];
 
-describe('the fetch and the build keep the same links (Task 230c)', { skip: NOT_LINUX }, () => {
+describe('the fetch and the build keep the same links', { skip: NOT_LINUX }, () => {
   for (const [title, tree, stays] of CASES) {
     it(`${title}: ${stays ? 'both keep it' : 'both refuse it'}`, async () => {
       assert.equal(await fetchKeeps(tree), stays, 'the fetch (tools-unpack.mjs)');

@@ -1,4 +1,4 @@
-// Tests for scripts/app-icons.mjs (Task 221, design 6.10): the icon files the Windows packager and the app's window need, rendered from the web's two
+// Tests for scripts/app-icons.mjs: the icon files the Windows packager and the app's window need, rendered from the web's two
 // SVG icons. The .ico writer is checked byte for byte; the rendering runs once against a fake renderer (what it asks for) and once for real with
 // the workspace's own `sharp` (the two real SVGs come out as pictures of every size). Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';

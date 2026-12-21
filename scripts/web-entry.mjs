@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The web server's entry (design 6.2): the supervisor (scripts/start.mjs) starts the web as `node web-entry.mjs` on every platform, and this file sits
+// The web server's entry: the supervisor (scripts/start.mjs) starts the web as `node web-entry.mjs` on every platform, and this file sits
 // beside it (build-app.mjs and the Dockerfile copy it). Off Windows the supervisor gives each child a pipe as its standard input, never writes to it, and sets
 // `AIM_PARENT_WATCH=1`: the pipe ends when the supervisor dies, however it dies (even SIGKILL), and this process then exits, so a killed supervisor leaves no web
 // holding the port. Without the variable (a start by hand, a test, Windows, where the job is the mechanism) nothing reads standard input and this file only

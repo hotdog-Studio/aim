@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// The real-tool lane's loud assert (Task 171, R534): asks every tool of scripts/lane-tools.mjs whether it answers, before a
+// The real-tool lane's loud assert: asks every tool of scripts/lane-tools.mjs whether it answers, before a
 // single suite starts. The suites skip themselves when a binary is missing (right on a developer's machine); on CI a missing tool is
 // a red build, so the lane runs this first. It lists EVERY tool that failed, not the first, and exits 1; with all of them answering
 // it exits 0.
 //
 //   node scripts/assert-lane-tools.mjs        # in the lane image (the repo's Dockerfile holds the pins)
-//   node scripts/assert-lane-tools.mjs --host # on this machine (Windows, Task 197): each tool is found the way AIM finds it
-//   AIM_BUNDLED_TOOLS_DIR=<folder> node scripts/assert-lane-tools.mjs --bundled   # Linux (Task 230d): the programs the manifest carries for this machine are found INSIDE that folder with PATH empty
+//   node scripts/assert-lane-tools.mjs --host # on this machine (Windows): each tool is found the way AIM finds it
+//   AIM_BUNDLED_TOOLS_DIR=<folder> node scripts/assert-lane-tools.mjs --bundled   # Linux: the programs the manifest carries for this machine are found INSIDE that folder with PATH empty
 //
 // `--host` asks the worker's own resolver (apps/worker/src/tools.ts: the tools folder, its subfolders and their bin, then what ships with AIM (the
 // Immich CLI package, and the programs `corepack pnpm tools:fetch` put in vendor/tools), then PATH; PATHEXT on Windows; never a .cmd) where every tool is, and runs it by that absolute path, so a tool the check finds is a
-// tool the product finds. The Immich CLI is the one that ships with AIM (a dependency of the worker, D74): no install step, and it wins over a
+// tool the product finds. The Immich CLI is the one that ships with AIM (a dependency of the worker): no install step, and it wins over a
 // global copy on PATH; it and npm's .cmd shim of one in the tools folder are started the way the exporter starts them (AIM's Node on the
 // package's entry). A line shows where each was found.
 import console from 'node:console';
@@ -130,7 +130,7 @@ function realPathOf(file) {
 }
 
 /**
- * checkTools for the Linux mode of the native gate (Task 230d, design 6.10): every program the manifest carries for this machine (`provided`) is asked of the worker's resolver
+ * checkTools for the Linux mode of the native gate: every program the manifest carries for this machine (`provided`) is asked of the worker's resolver
  * `resolveBundled` (built with `PATH` empty and `folder` as the bundled folder, so the machine's own copies cannot answer), must be found INSIDE `folder` (where the file REALLY is:
  * a fetched link to `/usr/bin/nona` is the image's own copy and is refused, saying where it really is), and is run by that path (with its own run settings, `envFor`) and held to its pin.
  * `realPath(file)` is the seam for the real path (default `realpathSync`). The other probes (heif-enc, the ASC MHL tools and the Immich CLI: the lane makes or installs them itself) are

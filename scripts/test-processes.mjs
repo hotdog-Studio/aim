@@ -1,4 +1,4 @@
-// Which processes of a script test are still running, by construction (R1109). `process.kill(pid, 0)` alone cannot say: on Windows an
+// Which processes of a script test are still running, by construction. `process.kill(pid, 0)` alone cannot say: on Windows an
 // ended process gives its pid to the next one started (9 of 600 new processes took an ended pid on an idle box), so a stand-in that is
 // gone reads as running, and a cleanup that signals the pid would end somebody else's process. A pid is the test's own process only if
 // the process now holding it was CREATED no later than a moment the test knew the pid to be its own (`knownAlive`: when a stand-in wrote
@@ -110,7 +110,7 @@ const GONE_POLL_MS = 20;
 /**
  * Resolves with `[]` once none of `known` is still the test's own process (`stillOurs`), asking every `every` ms; rejects naming the pids still running when
  * `ms` have passed. A tree end does not always return with the processes gone: off Windows `process.kill(..., 'SIGKILL')` returns when the signal is QUEUED, and
- * the kernel tears the process down a few ms later (fix round 4, N-1), so a test that asserts "gone" right after the end reads a process still running. The
+ * the kernel tears the process down a few ms later (N-1), so a test that asserts "gone" right after the end reads a process still running. The
  * last answer is taken after the deadline, so a process that went in the final interval counts as gone. `still`, `wait` and `clock` are the test seams.
  */
 export async function goneWithin(known, ms = GONE_WITHIN_MS, { every = GONE_POLL_MS, still = stillOurs, wait = (n) => new Promise((resolve) => setTimeout(resolve, n)), clock = Date.now } = {}) {

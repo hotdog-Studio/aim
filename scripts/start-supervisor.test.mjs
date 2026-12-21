@@ -1,5 +1,5 @@
 // Tests for the supervisor's logic (`createSupervisor` in scripts/start.mjs) with fake children, a fake
-// monotonic clock and a manual timer queue (R501): no process starts and no case waits, so the web
+// monotonic clock and a manual timer queue: no process starts and no case waits, so the web
 // restart back-off, its ceiling and the stable-time boundary are pinned to the millisecond and the
 // order of a stop against a pending restart is exact. The wiring to real processes and signals is
 // in scripts/start.test.mjs. Run with `corepack pnpm test:scripts`.
@@ -315,7 +315,7 @@ describe('createSupervisor: the role of each child', () => {
 const CTRL_C_EXIT = 3_221_225_786;
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-describe('createSupervisor on win32: a stop asks the worker, it never signals it (Task 189)', () => {
+describe('createSupervisor on win32: a stop asks the worker, it never signals it', () => {
   const windows = () => started({ platform: 'win32' });
 
   it('posts the stop request once for a Ctrl+C, signals nobody, and exits 0 when the worker ends cleanly and the web is ended', () => {
@@ -577,7 +577,7 @@ describe('createSupervisor on win32: a stop before the worker is up (finding C)'
   });
 });
 
-describe('createSupervisor off win32 keeps signals (Task 189)', () => {
+describe('createSupervisor off win32 keeps signals', () => {
   for (const platform of ['linux', 'darwin']) {
     it(`${platform}: a forwarded signal reaches both children and never asks the route`, () => {
       const w = started({ platform });

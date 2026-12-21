@@ -1,4 +1,4 @@
-// The Windows container image is gone (design §6.11): no tracked file outside the docs, the CHANGELOG, the plan and the original spec names its Dockerfile, its tags or the
+// The Windows container image is gone: no tracked file outside the docs, the CHANGELOG, the plan and the original spec names its Dockerfile, its tags or the
 // variable only that image set. The history lives in those places (they say what was); a script, a pipeline file, a README line or a test that still named them would be
 // code or text for an image that cannot be built. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';
@@ -11,10 +11,10 @@ import { listFiles } from './list-files.mjs';
 const ROOT = path.join(import.meta.dirname, '..');
 const SELF = 'scripts/windows-image-gone.test.mjs';
 
-/** What the image was called: its Dockerfile, the variable it set, a `-win` registry tag (`:<version>-win`, `1.18.1-win`, `latest-win`) and its local name `aim-ci-win`. Node's own Windows zip and the folder in it, `node-v24.22.3-win-x64.zip` and `node-v24.22.3-win-x64/`, and the desktop app's own files, `AIM-1.19.0-win-x64-setup.exe` and `AIM-1.19.0-win-x64.zip` (design 6.10), are no tag of it; a `1.19.0-win-x64` tag would be. */
+/** What the image was called: its Dockerfile, the variable it set, a `-win` registry tag (`:<version>-win`, `1.18.1-win`, `latest-win`) and its local name `aim-ci-win`. Node's own Windows zip and the folder in it, `node-v24.22.3-win-x64.zip` and `node-v24.22.3-win-x64/`, and the desktop app's own files, `AIM-1.19.0-win-x64-setup.exe` and `AIM-1.19.0-win-x64.zip`, are no tag of it; a `1.19.0-win-x64` tag would be. */
 const NAMES = /Dockerfile\.windows|AIM_IN_CONTAINER|(?<=[\d>])-win\b(?!-x64(?:\.zip|-setup\.exe|\/))|latest-win\b|aim-ci-win\b/;
 
-/** Where the past may still be told: docs/ (the plan, the register, the specs, the guides), the CHANGELOG, and the original spec at the root (a record of what was designed). */
+/** Where the past may still be told: docs/ (the guides and specs), the CHANGELOG, and the original spec at the root (a record of what was designed). */
 const HISTORY = (file) => file.startsWith('docs/') || file === 'CHANGELOG.md' || file.startsWith('AIM — Automatic Import Machine Spec');
 
 describe('the Windows container image is not named any more', () => {

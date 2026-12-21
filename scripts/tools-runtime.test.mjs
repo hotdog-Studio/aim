@@ -1,4 +1,4 @@
-// Tests for scripts/tools-runtime.mjs called ALONE (Task w3vcrt, review 1): the module is safe whatever its caller does. The caller (scripts/tools-fetch.mjs)
+// Tests for scripts/tools-runtime.mjs called ALONE: the module is safe whatever its caller does. The caller (scripts/tools-fetch.mjs)
 // has measured the tree first, which refuses a link; here a link is made on purpose, and the module must refuse it itself. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';

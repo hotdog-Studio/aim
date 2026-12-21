@@ -1,4 +1,4 @@
-// The supervisor's side of the door (Task 228a, design 6.7, D108), on fake children and a fake clock, on both platforms' code paths: the two lines of the parent
+// The supervisor's side of the door, on fake children and a fake clock, on both platforms' code paths: the two lines of the parent
 // (`lan on`, `lan off`) and how they are read, the refusals, the door as a child (started once, ended by its handle, started again with the web's back-off, ended FIRST in a
 // stop), the status lines the supervisor tells its parent, the web that ends AIM under the parent link (and still comes back without it), and the rules read from the
 // web's own source. The real supervisor over real processes is in scripts/start-door-real.test.mjs. Run with `corepack pnpm test:scripts`.
@@ -833,7 +833,7 @@ describe('the rules the supervisor reads', () => {
 
 const STOP_BOUND_MS = 38_000 + STOP_BOUND_MARGIN_MS;
 
-describe("the supervisor's own bound (the app's stop, Task 222) meets the stops of the door and of a web that ended (Task 228a)", () => {
+describe("the supervisor's own bound (the app's stop) meets the stops of the door and of a web that ended", () => {
   for (const platform of PLATFORMS) {
     it(`${platform}: a stop that began because the web ended is bound too: whatever never ends, the supervisor is gone one bound after the web's end, with exit 1 and the line of its own`, () => {
       const w = world({ platform, stopBoundMs: STOP_BOUND_MS });

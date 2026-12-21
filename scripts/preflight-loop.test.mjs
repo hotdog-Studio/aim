@@ -36,7 +36,7 @@ function runLoop(env) {
   });
 }
 
-describe('preflight:loop on CI (R191)', () => {
+describe('preflight:loop on CI', () => {
   it('refuses AIM_LOOP_SKIP with exit 2 before any docker call', { timeout: 30_000 }, async () => {
     const result = await runLoop({ CI: '1', AIM_LOOP_SKIP: 'exfat' });
     assert.equal(result.code, 2, result.stderr);

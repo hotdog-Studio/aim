@@ -1,4 +1,4 @@
-// The downloader of `corepack pnpm tools:fetch` (Task W3-fetch, D75). One URL to one file, under rules that hold whatever the server does:
+// The downloader of `corepack pnpm tools:fetch`. One URL to one file, under rules that hold whatever the server does:
 //   - https only: the first URL and every redirect hop (a redirect to http, to a URL with credentials, or to a host that is not on the
 //     redirect list is refused before anything connects there), at most 5 redirects;
 //   - TLS is Node's own, never loosened; no credentials, no cookie and no authorization header are sent (a URL carrying credentials is refused);
@@ -9,7 +9,7 @@
 //   - a stall limit (no data for `idleMs`) and a total limit (`totalMs`), both on an injectable clock;
 //   - the file is created exclusively and removed again on any failure of the call that made it (a file already there is never removed), so a broken download is never left to be mistaken for a good one;
 //   - a failure that may pass (a network error, the downloader's own time-outs, an HTTP 5xx or 429) is marked, and `downloadWithRetry` tries such a
-//     download up to three times (design 6.8); a failure that is a fact about the file or the host (another 4xx, a refusal, a cap, a size) is not.
+//     download up to three times; a failure that is a fact about the file or the host (another 4xx, a refusal, a cap, a size) is not.
 // `verifyFile` is the SHA-256 check that runs BEFORE anything is unpacked: a mismatch deletes the file and says both hashes.
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';

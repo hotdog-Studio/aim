@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs a command while holding the loop host lock (R839, Task 169d): the loop suite and the loop e2e spec attach
+# Runs a command while holding the loop host lock: the loop suite and the loop e2e spec attach
 # loop devices, which a second run on the same Docker host (the push job's loop stage and the nightly's loop lane,
 # Jenkinsfile and Jenkinsfile.nightly) would trip over. No Jenkins plugin: an exclusive flock on `aim-loop.lock`.
 #

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// The image smoke test (plan Task 57, R153). Drives the e2e stack (docker-compose.e2e.yml) over
+// The image smoke test. Drives the e2e stack (docker-compose.e2e.yml) over
 // HTTP from a first start to a finished import of the `basic` fixture card, then checks the two
 // things only the shipped image can show: a video thumbnail made by its ffmpeg, and the drop-in
 // transform mounted into /config/plugins (loaded at the worker's start, `zod` resolved through the
-// app's modules). Last, a browser upload's round trip (plan Task 81): one photo checked, created,
+// app's modules). Last, a browser upload's round trip: one photo checked, created,
 // sent in one chunk through the web's streaming route, and imported. One line per step; the first
-// failure prints the last response and exits 1. First it runs each tool the image was given for a transform (R534,
-// `toolCheck`) in a container of its own, SMOKE_IMAGE (default `aim`).
+// failure prints the last response and exits 1. First it runs each tool the image was given for a transform
+// (`toolCheck`) in a container of its own, SMOKE_IMAGE (default `aim`).
 //
 //   docker compose -f docker-compose.e2e.yml -p aim-e2e up -d --wait
 //   node scripts/smoke.mjs                   # SMOKE_URL=http://127.0.0.1:8000 by default
@@ -15,8 +15,8 @@
 //
 // SMOKE_EXPORT_ROOT (default /import: the folder exporter's root as the worker sees it) and SMOKE_IMPORT_DIR (default ./e2e/import: the
 // same folder as this script sees it) point it at another stack, and SMOKE_NATIVE=1 makes it the check of a build folder started on this
-// machine (scripts/preflight-native.mjs, Task 191): no image to run tools in, the worker's tools list and helper checked. A native run
-// REQUIRES ffmpeg, ffprobe and rclone (a missing one fails with one plain message, never a skip: Task 200): the thumbnail step runs, and
+// machine (scripts/preflight-native.mjs): no image to run tools in, the worker's tools list and helper checked. A native run
+// REQUIRES ffmpeg, ffprobe and rclone (a missing one fails with one plain message, never a skip): the thumbnail step runs, and
 // after the first import one video transform (the built-in `video` type, encoding a clip with the real ffmpeg, the result probed with the real
 // ffprobe) and one rclone exporter run (a `local:` remote into SMOKE_RCLONE_DIR, a config file in the AIM's own config folder) are checked.
 // Every program is looked up with the worker's own resolver, never by a bare name. See scripts/smoke-options.mjs.
@@ -47,13 +47,13 @@ const OPTIONS = smokeOptions(process.env, ROOT);
 const BASE_URL = OPTIONS.baseUrl;
 // The image whose tools toolCheck runs: the one the stack runs (the Jenkinsfile passes ${APP_IMAGE}).
 const IMAGE = OPTIONS.image;
-// The dnglab release the image was built to ship: the Dockerfile's one pin (R541), so a bump cannot leave this behind.
+// The dnglab release the image was built to ship: the Dockerfile's one pin, so a bump cannot leave this behind.
 const DNGLAB_VERSION = /^ARG DNGLAB_VERSION=(\d{1,3}\.\d{1,3}\.\d{1,3})$/m.exec(await readFile(path.join(ROOT, 'Dockerfile'), 'utf8'))?.[1];
 if (DNGLAB_VERSION === undefined) throw new Error('the Dockerfile has no `ARG DNGLAB_VERSION=x.y.z` line');
-// The restic release the image was built to ship: the Dockerfile's one pin (R541, R598), read like the dnglab one.
+// The restic release the image was built to ship: the Dockerfile's one pin, read like the dnglab one.
 const RESTIC_VERSION = /^ARG RESTIC_VERSION=(\d{1,3}\.\d{1,3}\.\d{1,3})$/m.exec(await readFile(path.join(ROOT, 'Dockerfile'), 'utf8'))?.[1];
 if (RESTIC_VERSION === undefined) throw new Error('the Dockerfile has no `ARG RESTIC_VERSION=x.y.z` line');
-// What a tool in the image must answer, one per tool a transform needs (R534): a cold container starts in seconds.
+// What a tool in the image must answer, one per tool a transform needs: a cold container starts in seconds.
 const TOOLS = [
   ['ffmpeg', ['-version'], 'ffmpeg version'],
   ['ffprobe', ['-version'], 'ffprobe version'],
@@ -67,9 +67,9 @@ const TOOLS = [
   ['enblend', ['--version'], 'enblend '],
   // `dnglab --version` prints "dnglab x.y.z": the pinned release, not merely some dnglab.
   ['dnglab', ['--version'], `dnglab ${DNGLAB_VERSION}`],
-  // `restic version` prints "restic x.y.z compiled with go...": the pinned release, not merely some restic (the Restic exporter, R598).
+  // `restic version` prints "restic x.y.z compiled with go...": the pinned release, not merely some restic (the Restic exporter).
   ['restic', ['version'], `restic ${RESTIC_VERSION} `],
-  // util-linux's blockdev: the block source runs `blockdev --setro` before every card mount, and refuses the card without it (Task 153, D3).
+  // util-linux's blockdev: the block source runs `blockdev --setro` before every card mount, and refuses the card without it.
   ['blockdev', ['--version'], 'blockdev from util-linux'],
 ];
 const TOOL_TIMEOUT_MS = SMOKE_BOUNDS.toolMs;
@@ -113,7 +113,7 @@ const PROXY_TRANSFORM = {
   config: {},
 };
 
-// Native only (Task 200): the card of ONE clip the video transform encodes, and the settings the second import adds. The drop-in above is
+// Native only: the card of ONE clip the video transform encodes, and the settings the second import adds. The drop-in above is
 // switched off for it (a later transform would take the drop-in's copy too, and both make a `proxy`); the settings stay as they are
 // afterwards, which scripts/preflight-native.mjs relies on: its kill cases plug a long clip and expect THIS transform to encode it.
 const VIDEO_CARD = 'video';
@@ -180,7 +180,7 @@ async function checkTools() {
 }
 
 /**
- * The image's HEIC decoder child decodes a small committed picture to a JPEG (scripts/heif-child-proof.mjs, D114): the Linux image has no HEIC program any more, so this is
+ * The image's HEIC decoder child decodes a small committed picture to a JPEG (scripts/heif-child-proof.mjs): the Linux image has no HEIC program any more, so this is
  * the check that the child the worker starts is in the build and loads its decoder. One container; the picture travels in the command, no mount.
  */
 async function checkHeifChild() {
@@ -252,7 +252,7 @@ async function setUp() {
 }
 
 /**
- * The built page carries the theme script where it must (SW-B-08): the signed-out /login page, as the image
+ * The built page carries the theme script where it must: the signed-out /login page, as the image
  * serves it, holds layout.tsx's HEAD_SCRIPT inline in <body> ahead of the skip link, so a stored Light or
  * Dark is on <html> before anything paints. Nothing else checks the shipped markup.
  */
@@ -343,9 +343,9 @@ function checkDerived(clip) {
 }
 
 /**
- * A native run only: the worker lists the tools it knows (Task 190) and, on Windows, raised no complaint about its helper (the build
+ * A native run only: the worker lists the tools it knows and, on Windows, raised no complaint about its helper (the build
  * folder's helper/aim-helper.exe must be where the worker looks). The programs of NATIVE_TOOLS must be listed as found: a native run
- * never skips for want of one (Task 200).
+ * never skips for want of one.
  */
 async function checkNativeWorker() {
   const state = await request('GET', '/api/state');

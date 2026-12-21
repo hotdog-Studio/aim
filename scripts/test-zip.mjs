@@ -1,4 +1,4 @@
-// A small zip WRITER for the tests of scripts/tools-zip.mjs and scripts/tools-fetch.mjs (Task W3-fetch): stand-in archives, including the
+// A small zip WRITER for the tests of scripts/tools-zip.mjs and scripts/tools-fetch.mjs: stand-in archives, including the
 // hostile ones a real publisher never sends (a `..` name, an absolute name, a symlink entry, a size that lies, 100 000 entries). It writes
 // stored and deflated entries, a zip64 end record on request, and lets a test set the fields a reader must not trust.
 import { Buffer } from 'node:buffer';

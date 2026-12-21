@@ -1,4 +1,4 @@
-// What the app smoke requires of what it saw (design 6.13, Task 222): pure judges, each returning sentences (an empty list when all is right) that name what
+// What the app smoke requires of what it saw: pure judges, each returning sentences (an empty list when all is right) that name what
 // was expected and what was observed, so a red run says what it saw. scripts/preflight-app.mjs gathers the facts; scripts/app-checks.test.mjs runs these on every shape.
 import path from 'node:path';
 import { URL } from 'node:url';
@@ -29,7 +29,7 @@ export function isUnder(child, parent) {
 /** The keys `window.aimDesktop` has in this release (apps/desktop/src/bridge.ts, sorted). */
 export const BRIDGE_KEYS = ['deviceAttached', 'getOtherDevices', 'getSettings', 'importFolderNote', 'notify', 'onSettingsChanged', 'openLogFolder', 'pickFile', 'pickFolder', 'platform', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'version'];
 
-/** The permissions the page may not be given (design 6.4): each must read `denied` from inside the page. */
+/** The permissions the page may not be given: each must read `denied` from inside the page. */
 export const REFUSED_PERMISSIONS = ['geolocation', 'notifications', 'camera', 'microphone', 'clipboard-read'];
 
 /** Adds `what: expected X, observed Y` to `problems` unless `ok`. */
@@ -196,7 +196,7 @@ const MENU_LABELS = [MENU_UNDO, MENU_CUT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL
 
 /**
  * The problems of the right-click the smoke sent the app's page: the click raised at least one menu, and any menu it raised holds the menu's own items only. Judged apart from the file (like `navigationProblems`): a red here is one finding and
- * does not stop the checks that follow. That the click raises a menu at all is a demand since 1.19.26 (ruling R1564): Jenkins builds 61 and 62 showed the menu on the Windows agent.
+ * does not stop the checks that follow. That the click raises a menu at all is a demand since 1.19.26: Jenkins builds 61 and 62 showed the menu on the Windows agent.
  */
 export function contextMenuProblems(report) {
   const menu = report.contextMenu;
@@ -266,7 +266,7 @@ const isConsoleHost = (p) => /^conhost(\.exe)?$/i.test(p.name);
 
 /**
  * The problems of the live processes of the app: every one is a program of the app's own folder (the console hosts of Windows excepted), and the window's secret is
- * where design 6.4 puts it: the environment of the supervisor and of the web, and nowhere else, and in no command line. `inspection` is `parseInspection`'s answer,
+ * where it belongs: the environment of the supervisor and of the web, and nowhere else, and in no command line. `inspection` is `parseInspection`'s answer,
  * `roles` is `{ supervisorPid, webPid }`. A console host that holds the variable is allowed only when its parent does (it is a copy of its parent's environment).
  */
 export function processProblems({ tree, inspection, appDir, roles }) {
@@ -522,7 +522,7 @@ export function ackedLaunchProblems(launch, what = 'the second launch') {
 }
 
 /**
- * The problems of a launch made while AIM stops in order and is finishing a file (one AIM, D157): it is refused the lock (the refused line) and the stopping AIM tells it it was told, which ends it with exit 0. A
+ * The problems of a launch made while AIM stops in order and is finishing a file (one AIM): it is refused the lock (the refused line) and the stopping AIM tells it it was told, which ends it with exit 0. A
  * stopping AIM does that only while it is finishing a file, so the acknowledgement is at the first ask (the acknowledged line) or, when the first `finishing` line came after the launch asked, at a later one (the waiting
  * line, then the late-acknowledged line). A launch that waited and was never acknowledged met an AIM that was finishing no file; one that was not refused the lock started a second AIM. `launch` is `{ smokeLines, output }`.
  */
@@ -691,7 +691,7 @@ function orderWords(own, earlier) {
 }
 
 /**
- * The problems of a start that was made RIGHT AFTER the shell of an earlier run was killed, while that run's supervisor was still stopping and may have held the config folder (D1): the shell's own output
+ * The problems of a start that was made RIGHT AFTER the shell of an earlier run was killed, while that run's supervisor was still stopping and may have held the config folder: the shell's own output
  * (`output`, from where this start began) must say it waited for the previous run and that the run had stopped, how long it waited (the wait is above zero: it did wait), and that it then started.
  * `killToStartMs` and `killToGoneMs` (when the old tree was seen gone) are in the message when the line is missing, so a red says whether the old run ended before the start could find it.
  *

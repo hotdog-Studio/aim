@@ -372,7 +372,7 @@ describe('showcase.mjs leaves nothing behind', () => {
   });
 });
 
-describe('the showcase never runs in a gate (D29, D36: "i never want to run it on jenkins")', () => {
+describe('the showcase never runs in a gate', () => {
   it('is no part of preflight, preflight:linux, preflight:image or any Jenkinsfile', async () => {
     const pkg = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'));
     for (const name of Object.keys(pkg.scripts).filter((n) => n.startsWith('preflight'))) {

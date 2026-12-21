@@ -1,5 +1,5 @@
-// The judges of the app smoke (scripts/app-checks.mjs, Task 222): each is run on a right fact and on each way it can be wrong, and every failure must name what was
-// expected and what was observed. They are pure: no Electron and no app is needed, which is the point (design 6.13: the gate does not need Electron to test the script).
+// The judges of the app smoke (scripts/app-checks.mjs): each is run on a right fact and on each way it can be wrong, and every failure must name what was
+// expected and what was observed. They are pure: no Electron and no app is needed, which is the point (the gate does not need Electron to test the script).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -136,7 +136,7 @@ describe('reportProblems', () => {
     assert.deepEqual(contextMenuProblems(report), ['the right-click menu: expected a result, observed none']);
   });
 
-  // Since 1.19.26 (ruling R1564; Jenkins builds 61 and 62 showed the menu on the Windows agent) a right click that raises no menu is one red finding.
+  // Since 1.19.26 (Jenkins builds 61 and 62 showed the menu on the Windows agent) a right click that raises no menu is one red finding.
   it('is red, once, for a right click that raised no menu, and clean for a menu with only the window\'s own items', () => {
     const report = goodReport();
     report.contextMenu.popups = [];
@@ -569,7 +569,7 @@ const ORDERLY = [
   `start: stopped, exit ${ORDERLY_STOP_EXIT}`,
 ].join('\n');
 
-describe('previousRunProblems (a start right after the shell was killed waits for the earlier run, D1)', () => {
+describe('previousRunProblems (a start right after the shell was killed waits for the earlier run)', () => {
   const said = `noise\n${PREVIOUS_RUN_WAITING_LINE}\n${previousRunStoppedLine(6400)}\nmore`;
 
   it('is empty when the shell said it waited and that the run had stopped, and reads how long', () => {

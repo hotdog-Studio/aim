@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// The real-tool lane (Task 171, D25, SC-01): the worker's suites that run against real binaries (scripts/lane-suites.mjs: rclone, restic,
+// The real-tool lane: the worker's suites that run against real binaries (scripts/lane-suites.mjs: rclone, restic,
 // ascmhl, the transforms' tools, ffmpeg, the Immich CLI against a fake Immich server) in the cached lane image
 // (scripts/lane-image.mjs), as the unprivileged `node` user. Jenkins' "Run Real-Tool Tests" stage runs this on every push; locally it is
 // `corepack pnpm preflight:lane` (`preflight:linux` runs it too, after its own steps, so the gate's Linux half proves both passes).
 //
-// It runs the suites TWICE in the one container (scripts/lane-run.mjs; Task 230d, design 6.10): the first pass on the image's own tools, found on PATH, and the second on the tools
+// It runs the suites TWICE in the one container (scripts/lane-run.mjs): the first pass on the image's own tools, found on PATH, and the second on the tools
 // `tools:fetch` put into the image (/opt/aim-tools/linux-<arch>: the floor check, the worker's resolver asked with PATH empty, then the same suites on the fetched copies:
 // `preflight:lane:native` in its Linux mode). Each pass has its own report (results/vitest-lane and results/vitest-lane-bundled) and a failure says which pass it was.
 //
-// What makes it a gate and not a skip (R534): scripts/assert-lane-tools.mjs asks every tool for its pinned version before a suite starts,
+// What makes it a gate and not a skip: scripts/assert-lane-tools.mjs asks every tool for its pinned version before a suite starts,
 // so a missing tool is a red run; then the suites run; then scripts/junit-skips.mjs --lane fails the run when a suite skipped a case
 // that is not on the owner's-files list or ran no case at all. The tree goes in as `git archive` of the tree the next commit would hold
 // (tracked changes and new files, like preflight:loop; on Jenkins that is HEAD), the JUnit report comes back on the container's stdout

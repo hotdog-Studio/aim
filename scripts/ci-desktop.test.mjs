@@ -1,4 +1,4 @@
-// Tests for scripts/ci-desktop.mjs, the Windows lane's side of a release (design §6.11, D112): the names expected for a version, the lane's folder and
+// Tests for scripts/ci-desktop.mjs, the Windows lane's side of a release: the names expected for a version, the lane's folder and
 // its record, the sums file, the version stamp and the clean-up's decision of what counts as a leftover. The files are made in throwaway folders and
 // the process list and the process killer are fakes; nothing here needs Windows or Jenkins. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';

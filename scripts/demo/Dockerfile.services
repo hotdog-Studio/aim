@@ -1,4 +1,4 @@
-# The demo's services container (Task 179, SH-09): the test suite's MSW fakes of Immich, Jellyfin, Emby, Plex and Gotify, and the webhook
+# The demo's services container: the test suite's MSW fakes of Immich, Jellyfin, Emby, Plex and Gotify, and the webhook
 # sink, behind real listeners (scripts/demo/services.mjs). Built by docker-compose.demo.yml with the repo root as the context. It is
 # no part of the AIM image (the Dockerfile at the root copies nothing from demo/ or scripts/demo/; scripts/demo.test.mjs checks it).
 #

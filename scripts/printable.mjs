@@ -1,4 +1,4 @@
-// What may be printed of a name that came out of an archive (Task 230a, fix round 2). The members, links and packages of an archive and the strings of an ELF file are data from outside: a name
+// What may be printed of a name that came out of an archive. The members, links and packages of an archive and the strings of an ELF file are data from outside: a name
 // with a newline and an escape sequence in it could write a line of its own to the console (`hugin: fetched, all in place`) or move the cursor. Every such name goes through `printable` before it is
 // in a message or a progress line: a control character (C0, DEL, C1, U+2028 and U+2029), a bidirectional override or isolate (U+202A to U+202E, U+2066 to U+2069) and the byte order mark (U+FEFF) is shown as its escape, and a name over `max` characters is cut.
 

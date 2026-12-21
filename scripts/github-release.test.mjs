@@ -399,7 +399,7 @@ describe('publish: a rebuild of a tag that has a release', () => {
   });
 });
 
-describe('publish: skipped, not failed (D166)', () => {
+describe('publish: skipped, not failed', () => {
   it('with no token it says so and exits 3 without calling GitHub', async () => {
     const gh = fakeGitHub();
     const { code, lines } = await run({ env: { GITHUB_TOKEN: '' }, gh });

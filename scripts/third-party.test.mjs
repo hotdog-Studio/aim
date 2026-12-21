@@ -1,5 +1,5 @@
 // Tests for scripts/third-party.mjs, and the check itself over this checkout: THIRD-PARTY-NOTICES.md covers every package the image ships,
-// Linux x64 and arm64 builds included (Task 176). Run with `node --test scripts/third-party.test.mjs` (`corepack pnpm test:scripts`
+// Linux x64 and arm64 builds included. Run with `node --test scripts/third-party.test.mjs` (`corepack pnpm test:scripts`
 // runs every scripts/*.test.mjs).
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -231,7 +231,7 @@ describe('THIRD-PARTY-NOTICES.md of this checkout', () => {
     assert.ok(current(root).includes(`| @immich/cli | ${cli.split('@').at(-1)} |`), cli);
   });
 
-  it('lists the Immich CLI once even though the lockfile and the Dockerfile both name it, with every package it depends on and a licence for each (D74)', () => {
+  it('lists the Immich CLI once even though the lockfile and the Dockerfile both name it, with every package it depends on and a licence for each', () => {
     assert.equal(new Set(ids).size, ids.length, 'a package is listed twice');
     const [cli] = imageInstalls(readFileSync(path.join(root, 'Dockerfile'), 'utf8'));
     assert.equal(ids.filter((id) => id === cli).length, 1);
@@ -285,7 +285,7 @@ describe('the licence of the project itself', () => {
   });
 });
 
-describe('the programs tools:fetch downloads (W3-fetch, D75): the notices say what they are, who built them and where their source is', () => {
+describe('the programs tools:fetch downloads: the notices say what they are, who built them and where their source is', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, 'scripts', 'tools-manifest.json'), 'utf8'));
   const tools = Object.entries(manifest.platforms['win32-x64'].tools);
   const notices = current(root);
@@ -334,7 +334,7 @@ describe('the programs tools:fetch downloads (W3-fetch, D75): the notices say wh
   });
 });
 
-describe('the desktop app\'s section (design 6.10, Task 221): Electron, Node and every bundled program', () => {
+describe('the desktop app\'s section: Electron, Node and every bundled program', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, 'scripts', 'tools-manifest.json'), 'utf8'));
   const desktop = JSON.parse(readFileSync(path.join(root, 'apps', 'desktop', 'package.json'), 'utf8'));
   const notices = current(root);

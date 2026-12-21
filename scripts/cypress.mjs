@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs one of the web app's Cypress suites, `component` (R87) or `e2e` (Task 58), passing any
+// Runs one of the web app's Cypress suites, `component` or `e2e`, passing any
 // further arguments on to `cypress run`. A shell started from an Electron host (VS Code, Claude
 // Code) inherits ELECTRON_RUN_AS_NODE=1, which makes the Cypress binary start as plain Node and
 // fail; the child gets a copy of the environment without it. It runs apps/web's own Cypress (what

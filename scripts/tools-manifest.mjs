@@ -1,11 +1,11 @@
-// The tools manifest (Task W3-fetch, D75): scripts/tools-manifest.json says, per platform-arch key and per tool, what `corepack pnpm
+// The tools manifest: scripts/tools-manifest.json says, per platform-arch key and per tool, what `corepack pnpm
 // tools:fetch` downloads, how it is checked and unpacked and where the files land. This module loads it, refuses a manifest that breaks a
 // rule (the command runs `manifestProblems` before it touches the network; scripts/tools-manifest.test.mjs pins every rule), says where
 // the fetched tools live and reads the small state files the command leaves there.
 //
 //   vendor/tools/<platform>-<arch>/<tool>/...        one folder per tool; the worker's resolver reads it as a bundled place (apps/worker/src/tools.ts)
 //   vendor/tools/<platform>-<arch>/<tool>/.aim-tool.json     what was fetched (written last: its presence means the tool is complete)
-//   vendor/tools/<platform>-<arch>/node/...          AIM's own Node (design 6.1, D106): fetched the same way, but NOT a tool (see `nodeOf`)
+//   vendor/tools/<platform>-<arch>/node/...          AIM's own Node: fetched the same way, but NOT a tool (see `nodeOf`)
 //   vendor/tools/<platform>-<arch>/.fetch-state.json         what the last run could not do (Hugin's MSI did not unpack)
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -21,7 +21,7 @@ export const MARKER = '.aim-tool.json';
 /** The file inside the platform's folder that says what the last run could not do. */
 export const STATE_FILE = '.fetch-state.json';
 /**
- * What a tool's entry can be (design 6.8): a zip, Hugin's MSI, a pip environment, and for Linux a tar (gz or xz) or a .deb of which the manifest's `files` take
+ * What a tool's entry can be: a zip, Hugin's MSI, a pip environment, and for Linux a tar (gz or xz) or a .deb of which the manifest's `files` take
  * named members, one bz2 file (restic's program), and a SET of Debian packages (`deb-set`: Hugin, enblend and enfuse, from many parts and with run settings).
  */
 export const KINDS = ['zip', 'msi-admin', 'pip-venv', 'tar.gz', 'tar.xz', 'bz2', 'deb', 'deb-set'];
@@ -59,8 +59,8 @@ export function loadManifest(file = MANIFEST_FILE, read = (f) => readFileSync(f,
 export const toolsOf = (manifest, key) => manifest.platforms?.[key]?.tools ?? {};
 
 /**
- * The Node of one platform key (`platforms[key].node`), or undefined. It is the program the desktop app starts AIM's server with (design 6.1,
- * D106), fetched like a tool but NOT one: it is not in `tools`, so `toolsOf`, the worker's resolver, the tools report and the `tools/` folder of a
+ * The Node of one platform key (`platforms[key].node`), or undefined. It is the program the desktop app starts AIM's server with,
+ * fetched like a tool but NOT one: it is not in `tools`, so `toolsOf`, the worker's resolver, the tools report and the `tools/` folder of a
  * build never see it. `tools:fetch` and `build:app --with-node` ask for it by this function.
  */
 export const nodeOf = (manifest, key) => manifest.platforms?.[key]?.node;

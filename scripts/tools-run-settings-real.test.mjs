@@ -1,4 +1,4 @@
-// The worker's real resolver and real spawn over a fetched folder of Linux tools (Task 230b's real-program proof, kept as a test in Task 230d; design 6.8). The programs are
+// The worker's real resolver and real spawn over a fetched folder of Linux tools. The programs are
 // shell scripts with an execute bit and the markers are the ones the fetch writes (`.aim-tool.json`, with `run` for a set), so what is real is everything the worker does with
 // them: `resolveTool` (the bundled folder, a set's `run.path` folders, an empty PATH), `run` and `stream` (the tool's own `LD_LIBRARY_PATH` and `PATH` for ITS spawn and no
 // other), and the refusal of a marker whose run entries are garbled, too many, too long, or lead out of the tool's folder through a link, dangling ones included.

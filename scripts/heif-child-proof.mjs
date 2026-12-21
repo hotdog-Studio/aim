@@ -1,4 +1,4 @@
-// What a built Linux image must show of the HEIC decoder (Task 209 fix round 1, D114): the decoder is a child process of the worker,
+// What a built Linux image must show of the HEIC decoder: the decoder is a child process of the worker,
 // `<worker>/dist/heif-wasm-child.mjs` (a second tsup entry beside main.mjs), started with the Node the worker runs on, and it loads
 // `libheif-js` from node_modules. Every unit and lane test runs its TypeScript source, and the image takes the build and `pnpm deploy`; a change that lost the
 // second entry would leave every gate green and break every HEIC import. So a built image is asked to decode one small HEIC with that very file.

@@ -1,4 +1,4 @@
-// The design's "to verify" for the stop flow (the Windows compatibility design, 5.6): the worker's own interrupt
+// The stop flow on Ctrl+C: the worker's own interrupt
 // handling and the supervisor's stop request, arriving together on Ctrl+C, end in exit code 0 and no `.dirty-shutdown` marker every
 // time. The REAL worker (apps/worker/src/main.ts) runs under the REAL supervisor with a stand-in web, 20 times in a row.
 //
@@ -123,7 +123,7 @@ async function round(n, port) {
   await waitFor(() => existsSync(join(dir, `web${n}.ready`)), 'the web');
   const lock = JSON.parse(await readFile(join(cfg, 'aim.lock'), 'utf8'));
   const webPid = await readyPid(join(dir, `web${n}.ready`));
-  // Both alive now: gone later means no process created by this moment holds the pid (Windows gives a dead pid to the next process, R1109).
+  // Both alive now: gone later means no process created by this moment holds the pid (Windows gives a dead pid to the next process).
   const known = knownAlive([lock.pid, webPid]);
 
   // Together: the request the supervisor posts on Ctrl+C, and the interrupt every process of the console receives.
@@ -153,7 +153,7 @@ async function round(n, port) {
   };
 }
 
-describe('Ctrl+C: the worker interrupt and the supervisor stop request together (design 5.6, "to verify")', () => {
+describe('Ctrl+C: the worker interrupt and the supervisor stop request together', () => {
   it(`ends in exit 0 and no .dirty-shutdown marker, ${ROUNDS} times out of ${ROUNDS}`, { timeout: 900_000 }, async () => {
     const port = await freePort();
     const bad = [];

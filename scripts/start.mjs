@@ -4,23 +4,23 @@
 //
 // The first command is the worker, every later one is a web process. A web that dies on its own is
 // started again with a back-off (1 s, doubling to 30 s; the delay starts over once a web has stayed
-// up for a minute) and the worker is not touched, so a running import survives a web crash (D24,
-// SC-11). The worker dying ends the container: the supervisor stops the web (SIGTERM, then SIGKILL
+// up for a minute) and the worker is not touched, so a running import survives a web crash.
+// The worker dying ends the container: the supervisor stops the web (SIGTERM, then SIGKILL
 // after 38 s: past the 5 s a crashing worker's jobs get, the 5 s its notifications get after a forced fail and
 // its close) and exits with the worker's code, or 1, so Docker's restart policy brings the pair
 // back. After a forwarded signal it exits 0 when both stopped cleanly.
 //
-// On Windows (design 5.6) there is no SIGTERM and a signal sent to a process ends it outright, so a stop (Ctrl+C, Ctrl+Break) asks
+// On Windows there is no SIGTERM and a signal sent to a process ends it outright, so a stop (Ctrl+C, Ctrl+Break) asks
 // the worker through its token-protected `POST /shutdown` instead and waits for it; the web server exits on the interrupt by itself
 // (it shares the console) and is ended once the worker is down. `node start.mjs stop`, from another console, does the same for a
 // running AIM found through `aim.lock` in the config folder and waits for it to be gone: 45 s, counted from the last time a job was seen running. The supervisor puts itself in the
-// Windows helper's kill-on-close job first (design 5.4), so a killed supervisor leaves nothing running. The children run with this
+// Windows helper's kill-on-close job first, so a killed supervisor leaves nothing running. The children run with this
 // Node (`process.execPath`); the web server listens on 127.0.0.1 unless HOSTNAME says otherwise (the image sets 0.0.0.0).
-// A parent that owns this process (the desktop app, design 6.2) sets `AIM_PARENT_LINK=stdin`: the supervisor then reads its standard input, and the line
+// A parent that owns this process (the desktop app) sets `AIM_PARENT_LINK=stdin`: the supervisor then reads its standard input, and the line
 // "stop", or the end of the input (the parent is gone), is a stop in order, counted as SIGTERM's (`underParentLink`). Without the variable nothing reads
 // standard input (a container's is closed from the start). Off Windows every child also gets a pipe as its standard input and `AIM_PARENT_WATCH=1`: the
 // worker and `web-entry.mjs` (which starts the web) end when that pipe ends, which is when this supervisor dies, however it dies. On Windows the job does
-// that. A stop waits for the file in flight with no time limit (D154): the worker tells this supervisor over a channel it opens to it (Node's `ipc`, the worker's alone) that it is
+// that. A stop waits for the file in flight with no time limit: the worker tells this supervisor over a channel it opens to it (Node's `ipc`, the worker's alone) that it is
 // finishing it, once a second, and the kill delay (`AIM_START_KILL_AFTER_MS`) and the bound under the link count from its LAST report; a worker that says nothing is ended as before. The
 // parent's line "stop now" is Quit now: the worker ends the wait, the job is interrupted, and the bounds count from then. `AIM_LOG_FILE=<path>` sends this supervisor's lines and both children's output to that file (rotated at the start when it is over 5 MiB).
 //
@@ -33,7 +33,7 @@
 // delay, its ceiling and the up-time that resets it) exist for the supervisor's own tests
 // (scripts/start.test.mjs); the image sets none of them.
 //
-// The door (design 6.7, D108). Under the parent link the supervisor reads two more lines from its standard input, exactly `lan on` and `lan off`. `lan on` starts
+// The door. Under the parent link the supervisor reads two more lines from its standard input, exactly `lan on` and `lan off`. `lan on` starts
 // `lan-door.mjs` (beside this file) as a child of its own: a small process that listens on the machine's private network addresses and passes every request to the
 // web, which itself stays on 127.0.0.1. It is refused when the login is off (the web's own test, `loginOffOf`) or when the web's `HOSTNAME` is not exactly 127.0.0.1.
 // `lan off` ends it, and a stop ends it first. The supervisor tells its parent what the door is doing as lines on its OWN standard output, each exactly `@aim ` and one JSON
@@ -66,7 +66,7 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 /** Set to 1 in a child's environment when its standard input is a pipe the supervisor holds: the child ends when it ends (`parentWatchOf`). */
 export const PARENT_WATCH_ENV = 'AIM_PARENT_WATCH';
 
-/** The desktop shell's secret for its own window (design 6.4): the web reads it; no other process of AIM may hold it (`childEnv`). */
+/** The desktop shell's secret for its own window: the web reads it; no other process of AIM may hold it (`childEnv`). */
 export const DESKTOP_SECRET_ENV = 'AIM_DESKTOP_SECRET';
 
 /** The file the supervisor and its children write their output to, when it is set (`openLogFile`). */
@@ -83,7 +83,7 @@ export const WEB_ENDED_EXIT = 70;
 
 /**
  * A positive whole number of milliseconds from `env[name]`: a larger one is cut to MAX_TIMER_MS, and anything
- * else that is set (not missing, not empty) gives the fallback. Each of those two calls `warn(message)` (SW-A-14).
+ * else that is set (not missing, not empty) gives the fallback. Each of those two calls `warn(message)`.
  */
 export function envMs(env, name, fallback, warn = () => undefined) {
   const raw = env[name];
@@ -226,7 +226,7 @@ export function unprovenBelow(list, pid) {
 }
 
 /**
- * The scripts' tree killer (Task 187, design 5.4): the contract of `endTree` in apps/worker/src/sys.ts, which these plain .mjs
+ * The scripts' tree killer: the contract of `endTree` in apps/worker/src/sys.ts, which these plain .mjs
  * files cannot import. On win32 it lists the processes, takes the tree of `pid` by `pidsToEnd` and runs one
  * `<SystemRoot>\System32\taskkill.exe /F /PID a /PID b ...` for exactly those. It never passes `/T`: taskkill builds its tree from the parent pids
  * alone, which Windows never clears, so it would end a stranger that still names a reused pid. No grace: Windows has no SIGTERM for a console
@@ -276,7 +276,7 @@ const hasExited = (child) => typeof child.exitCode === 'number' || typeof child.
 /**
  * Ends a supervised child the way its platform ends a process: on win32 its tree at once, by pids proven to be below it (`node --watch` and the
  * Next server run their work in children that a plain kill would leave behind); elsewhere the signal goes to the child itself, as it always did
- * (the worker's own handler then waits for the file in flight, with no time limit, D154). A child that has already exited is left alone on win32: its pid is free and may be a
+ * (the worker's own handler then waits for the file in flight, with no time limit). A child that has already exited is left alone on win32: its pid is free and may be a
  * stranger's. A child without a pid never started: the signal is a no-op on it. Returns the promise of the tree killer on win32 (a caller that
  * must not outlive the `taskkill` awaits it), else undefined.
  */
@@ -349,7 +349,7 @@ export function childKill({ ending, platform, link, waitExit, log, end = endTree
  * parent link without a log file both go to the supervisor's standard ERROR (descriptor 2): its standard output carries the status lines (`statusLine`) and nothing else.
  * The door (`door`) always has a pipe for its standard input, Windows too (it ends itself when that pipe ends), and its standard output is a pipe the supervisor reads: its report.
  * With `ipc` (the worker's, and only the worker's) a fourth entry opens Node's own channel between the two processes: the worker tells the supervisor, while a stop waits for the file
- * in flight, that it is alive and what it is finishing (D154). It carries nothing else, and nothing the worker starts inherits it (Node removes its variable from the worker's environment).
+ * in flight, that it is alive and what it is finishing. It carries nothing else, and nothing the worker starts inherits it (Node removes its variable from the worker's environment).
  */
 export function childStdio({ link = false, watch = false, logFd, door = false, ipc = false } = {}) {
   let input = 'inherit';
@@ -378,7 +378,7 @@ export function childSpawnOptions({ cwd, link = false, watch = false, logFd, rol
  */
 export const STOP_BOUND_MARGIN_MS = 5000;
 
-/** The platform's parent-death watch (design 6.2): the children get a pipe and `AIM_PARENT_WATCH=1` everywhere but Windows, where the job ends them. */
+/** The platform's parent-death watch: the children get a pipe and `AIM_PARENT_WATCH=1` everywhere but Windows, where the job ends them. */
 export const parentWatchOf = (platform) => platform !== 'win32';
 
 /**
@@ -468,9 +468,9 @@ function readFolderVersion(dir, log) {
 
 /**
  * The environment of a child. The web server listens on `HOSTNAME` and `PORT`: when none is set (an empty one is left as it is) it gets
- * 127.0.0.1 and 8000, so a native run is reachable from this machine only (D73) and at the image's own address (Next's default would be
+ * 127.0.0.1 and 8000, so a native run is reachable from this machine only and at the image's own address (Next's default would be
  * 3000). The image sets 0.0.0.0 and 8000 itself and keeps them. `helperPath`, when the supervisor found the helper
- * beside itself, goes to both children as `AIM_HELPER_PATH`, so the worker does not guess it from its own folder. `AIM_DESKTOP_SECRET` (the desktop window's sign-in, design 6.4) stays in the web's
+ * beside itself, goes to both children as `AIM_HELPER_PATH`, so the worker does not guess it from its own folder. `AIM_DESKTOP_SECRET` (the desktop window's sign-in) stays in the web's
  * environment only: the worker starts user scripts, plugins and every tool with its environment, and any of them could otherwise act as the signed-in window. `watch` sets
  * `AIM_PARENT_WATCH=1` (the child ends when its standard input does); without it the variable is removed, so a child whose stdin is not the
  * supervisor's pipe (Windows: the console or nothing) never takes its end as a stop. `appVersion`, the version of the folder this supervisor runs from (`folderVersionOf`), is
@@ -642,7 +642,7 @@ export function bufferStopSignals(signals, on, codeOf) {
 }
 
 /**
- * Set to `stdin` by a parent that owns this supervisor (the desktop app, design 6.2): a stop reaches it as the line `stop` on its standard input
+ * Set to `stdin` by a parent that owns this supervisor (the desktop app): a stop reaches it as the line `stop` on its standard input
  * (a process cannot be signalled the same way on every platform, and a console event cannot reach a hidden child at all), and the end of that input
  * (the parent is gone, however it went) is a stop too. Without it nothing reads standard input: a container's is closed from the start.
  */
@@ -715,7 +715,7 @@ export function createLineSplitter(maxBytes) {
 /**
  * Reads the parent's lines from `input`: `onStop(reason)` once, when the line `stop` arrives, or when `input` ends or fails (the parent that holds its other end is gone);
  * `onLine(text)` for every other line, trimmed and not empty, until the stop (a line during a stop is ignored); `onDropped()` for a line longer than `maxBytes`, which is
- * dropped whole and never acts, whatever it said. The line `stop now` is Quit now (D154): `onQuitNow()` each time it comes, before or after the line `stop`, and it is a stop (`onStop`) if none
+ * dropped whole and never acts, whatever it said. The line `stop now` is Quit now: `onQuitNow()` each time it comes, before or after the line `stop`, and it is a stop (`onStop`) if none
  * came before.
  *
  * When `input` ends or fails nobody is left to press Quit now (the app was killed or crashed): `onGone()` is called once, after the stop (a `stop` line that came before is a stop already), and
@@ -799,11 +799,11 @@ export function doorCommandOf(env, bin, execPath = process.execPath) {
   return Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string' && item !== '') ? value : undefined;
 }
 
-/** The most often a `finishing` status line is written: twice a second, so a worker that reports faster is not passed on faster (D154). */
+/** The most often a `finishing` status line is written: twice a second, so a worker that reports faster is not passed on faster. */
 export const FINISHING_MIN_GAP_MS = 500;
 
 /**
- * What the worker's channel message says, when it is a report that the worker is finishing the file in flight (D154): `{ type: 'finishing', file, bytesDone, bytesTotal, files }` with the
+ * What the worker's channel message says, when it is a report that the worker is finishing the file in flight: `{ type: 'finishing', file, bytesDone, bytesTotal, files }` with the
  * counts whole numbers (`bytesTotal` null when unknown), rebuilt member by member; anything else is undefined and not a sign of life. A report of no file in flight (`files` 0) is not
  * one either: only a worker that is finishing a file is alive in the sense the kill bounds wait for, so one hung in a step with no file is ended on time. The file name is cut at 255 characters.
  */
@@ -926,7 +926,7 @@ function helperLink(child, setTimer, clearTimer) {
 }
 
 /**
- * The supervisor's job (design 5.4 "Hard ends"): starts the helper, asks it to put `pid` (the supervisor itself) in its kill-on-close
+ * The supervisor's job: starts the helper, asks it to put `pid` (the supervisor itself) in its kill-on-close
  * job, and returns `{ release() }` once that is done, so the children spawned after it are inside the job and a killed supervisor
  * takes them, and their tools, with it. The helper stays open for the supervisor's lifetime; `release()` is the orderly end: after
  * the children have stopped it sends `job.release` (which only clears the kill flag, so the supervisor survives the helper's exit) and
@@ -974,7 +974,7 @@ class WorkerRefused extends Error {
 /**
  * Asks the running worker to stop: reads the token from the config folder and posts `/shutdown` (token-protected, answers 202). Rejects
  * when the token cannot be read, the worker cannot be reached, or it answers anything but 202. The supervisor's Ctrl+C and
- * `node start.mjs stop` both use it. With `now` the body is `{"now":true}`: Quit now, which ends the worker's wait for the file in flight (D154). `readFile` and `fetchFn` are test seams.
+ * `node start.mjs stop` both use it. With `now` the body is `{"now":true}`: Quit now, which ends the worker's wait for the file in flight. `readFile` and `fetchFn` are test seams.
  */
 export async function requestWorkerStop({ platform, env, now = false, readFile: read = readFile, fetchFn = fetch }) {
   const tokenFile = pathOf(platform).join(defaultConfigDir(platform, env), 'worker.token');
@@ -990,7 +990,7 @@ export async function requestWorkerStop({ platform, env, now = false, readFile: 
 
 /**
  * How long `node start.mjs stop` waits for the lock to go while nothing is seen to be finishing: the worker's own end of a stop with no file in flight (30 s, then the jobs failed, 5 s for notifications and the close) and the supervisor's kill delay (38 s), with room to spare.
- * It counts from the last time a file was seen being finished (D154), so an AIM that is finishing a file is waited for however long it takes.
+ * It counts from the last time a file was seen being finished, so an AIM that is finishing a file is waited for however long it takes.
  */
 const STOP_WAIT_MS = 45_000;
 const STOP_POLL_MS = 200;
@@ -1063,8 +1063,8 @@ async function textOrUndefined(read, file) {
 }
 
 /**
- * `node start.mjs stop` (design 5.6): finds the running AIM through `aim.lock` in the config folder, asks the worker to stop through
- * its route and waits for the lock to go (or its process to be gone): 45 s, counted from the last time it saw a file being finished (D154), so while AIM is finishing the file in flight it waits
+ * `node start.mjs stop`: finds the running AIM through `aim.lock` in the config folder, asks the worker to stop through
+ * its route and waits for the lock to go (or its process to be gone): 45 s, counted from the last time it saw a file being finished, so while AIM is finishing the file in flight it waits
  * on, and says so once. Prints "AIM stopped" and returns 0; returns 1 with
  * "AIM is not running" (no lock, a lock whose process is dead, a refused connection) or "AIM did not stop within 45 s". Everything
  * that touches the system is a seam: `readFile`, `fetchFn`, `isAlive(pid)`, `sleep(ms)`, `now()`, `out(line)` and `err(line)`.
@@ -1101,7 +1101,7 @@ export async function stopCommand({ platform, env, readFile: read = readFile, fe
     }
     if (now() >= nextProbe) {
       nextProbe = now() + STOP_PROBE_EVERY_MS;
-      // A file being finished is waited for however long it takes (D154).
+      // A file being finished is waited for however long it takes.
       if (await noteJobs({ platform, env, readFile: read, fetchFn }, out, said)) deadline = now() + STOP_WAIT_MS; // NOSONAR S9382: one look every few seconds
     }
   }
@@ -1154,7 +1154,7 @@ const DOOR_REPORT_MAX_BYTES = 64 * 1024;
  * the kill delay running out, the exit code): the parent app and the start checks read them when a stop goes wrong. Only a supervisor under a parent
  * passes it (`underParentLink`); elsewhere it says nothing, as before.
  *
- * Under a parent (`link`, design 6.7) three things are different. A web that ends ends AIM: the FIRST thing is the status line `{ type: 'web', state: 'ended' }` (the window
+ * Under a parent (`link`) three things are different. A web that ends ends AIM: the FIRST thing is the status line `{ type: 'web', state: 'ended' }` (the window
  * must stop trusting the web's port at once: it may be taken in the gap), then everything is stopped in order and `exit` gets `WEB_ENDED_EXIT`. `lan(true)` starts the door
  * (`doorArgvOf()`, read at that moment: a child with the role 'door' whose standard output is its report) unless `doorRefusal()` says why not, and `lan(false)` ends it; a door
  * that dies is started again with the web's back-off while `lan(true)` holds. `status(object)` is told every event of the door: `{ type: 'door', state: 'on' | 'off' | 'down' |
@@ -1196,7 +1196,7 @@ export function createSupervisor({
   let killTimer;
   /** The kill delay has run out and the children were ended by force: nothing the worker says changes that. */
   let forced = false;
-  /** Quit now was asked (D154): the bounds count from then and the worker's reports no longer move them. */
+  /** Quit now was asked: the bounds count from then and the worker's reports no longer move them. */
   let quitting = false;
   /** The parent's pipe ended: from then no sign of life of the worker and no Quit now moves the bounds, they count from this moment (see `parentGone`). */
   let parentIsGone = false;
@@ -1290,7 +1290,7 @@ export function createSupervisor({
   }
 
   /**
-   * The worker's last sign of life, or Quit now, is the moment the bounds count from (D154): the kill delay and the supervisor's own bound, whichever are armed, start again. A stop that
+   * The worker's last sign of life, or Quit now, is the moment the bounds count from: the kill delay and the supervisor's own bound, whichever are armed, start again. A stop that
    * has begun has them armed, so a worker that keeps saying it is finishing the file in flight is never ended, and one that goes quiet is ended after the same time as before.
    */
   function restartBounds() {
@@ -1424,7 +1424,7 @@ export function createSupervisor({
     else exit(ownCode(exitCodes.find((code) => code !== null && !stoppedCleanly(code)) ?? 1));
   }
 
-  // ---- a stop that waits for the file in flight (D154) ----
+  // ---- a stop that waits for the file in flight ----
 
   /**
    * A message of the worker on the channel it was started with. A `finishing` report is the worker's sign of life: the bounds count from it (unless Quit now was asked), and under the
@@ -1489,7 +1489,7 @@ export function createSupervisor({
     );
   }
 
-  // ---- the door (design 6.7) ----
+  // ---- the door ----
 
   /**
    * Ends `child` (the door) by force: through its handle on Windows, with SIGKILL elsewhere. It has nothing to finish, and a door that lingers (a Linux door finishing a read of the
@@ -1770,7 +1770,7 @@ async function supervise() {
   const cmds = process.env.AIM_START_CMDS ? JSON.parse(process.env.AIM_START_CMDS) : defaultCommands(import.meta.dirname);
   const [workerCmd, ...webCmds] = cmds;
 
-  // The web only logs this on its first request (R47); the container log should show it at start.
+  // The web only logs this on its first request; the container log should show it at start.
   if (loginOffOf(process.env)) {
     log('Login is disabled (AIM_AUTH=off or an empty AIM_USERNAME): every request runs as an anonymous user');
   }

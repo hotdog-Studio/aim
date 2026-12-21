@@ -1,4 +1,4 @@
-// The program folders of a fetched SET of Debian packages (design 6.8): what they hold, said in one line and recorded in the marker, and the names a set may not
+// The program folders of a fetched SET of Debian packages: what they hold, said in one line and recorded in the marker, and the names a set may not
 // hold. The worker's resolver searches a set's program folders (the marker's `run.path`: Debian's `usr/bin`) BEFORE PATH, for any name it is asked: a package that
 // brought a program with the name of another tool's program, or of a system program the worker asks for by name (`mount`, `lsblk`, `gphoto2`), would be run in its place.
 // The fetch refuses such a set after it is unpacked and before anything is put in place.

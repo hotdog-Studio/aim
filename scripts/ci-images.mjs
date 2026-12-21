@@ -1,4 +1,4 @@
-// scripts/ci-images.mjs — the Jenkins build agent's side of a release: the arm64 image of the same commit and version (the Windows container image is gone, design §6.11).
+// scripts/ci-images.mjs — the Jenkins build agent's side of a release: the arm64 image of the same commit and version (the Windows container image is gone).
 //
 //   node scripts/ci-images.mjs engine <arm64>   the Docker engine here must answer as linux/arm64, else exit 1
 //   node scripts/ci-images.mjs build <arm64>    build the image from the repo's Dockerfile
@@ -9,7 +9,7 @@
 //   node scripts/ci-images.mjs clean <arm64>    remove this build's check container (by name, with its volumes), then its images, by name (never a prune)
 //   node scripts/ci-images.mjs sweep <arm64>    remove check containers an earlier aborted build left (names aim-ci-<suffix>-<sha8> only)
 //   node scripts/ci-images.mjs gate             the Release stage's rule: exit 1, naming what is missing, when the platform image is on and not built, or the Windows app
-//                                               (DESKTOP_APP=on, design §6.11) was not delivered by its lane (DESKTOP_APP_DONE=yes)
+//                                               (DESKTOP_APP=on) was not delivered by its lane (DESKTOP_APP_DONE=yes)
 //   node scripts/ci-images.mjs mode             print on or off from AIM_PLATFORM_IMAGES (unset = on), or fail for any other value
 //
 // Inputs, from the environment the Jenkinsfile sets: BRANCH_NAME, VERSION (what scripts/ci-version.sh printed), SHA (the first 8 characters of
@@ -495,8 +495,8 @@ const DESKTOP_LABEL = 'the Windows app (the installer and the zip, from the wind
 
 /**
  * The Release stage's rule, as a decision: with the platform image on, no tag is made for a release unless the image was built and started (`done`
- * lists the platforms whose start check passed), so a platform that cannot build consumes no version. Off: never refuses. The same rule for the Windows app
- * (design §6.11, D112): with `desktop.mode` on, no tag unless `desktop.done` (the lane made the installer and the zip, and the controller checked them against the lane's
+ * lists the platforms whose start check passed), so a platform that cannot build consumes no version. Off: never refuses. The same rule for the Windows app:
+ * with `desktop.mode` on, no tag unless `desktop.done` (the lane made the installer and the zip, and the controller checked them against the lane's
  * record); it is asked for only by a caller that passes `desktop`, so the platform image's rule above is the same without it. Returns `{ ok: true }` or
  * `{ ok: false, message }` naming each thing that is missing.
  */

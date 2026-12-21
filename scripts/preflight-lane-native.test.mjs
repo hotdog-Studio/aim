@@ -1,4 +1,4 @@
-// Tests for the native real-tool gate (Task 197, D66, D68): scripts/preflight-lane-native.mjs, and the host mode of
+// Tests for the native real-tool gate: scripts/preflight-lane-native.mjs, and the host mode of
 // scripts/assert-lane-tools.mjs that it starts with. The stage is driven through a fake world (no tool, no vitest, no process is
 // started), and the tool resolution is driven through a temp folder of stand-in files resolved by the worker's own rules
 // (apps/worker/src/tools.ts), for both platforms on both machines. The real run is `corepack pnpm preflight:lane:native`.
@@ -199,7 +199,7 @@ describe('the stage (a fake world)', () => {
   });
 });
 
-describe('the Linux mode: the fetched tools in a bundled folder (a fake world; design 6.10)', () => {
+describe('the Linux mode: the fetched tools in a bundled folder (a fake world)', () => {
   const DIR = '/opt/aim-tools/linux-x64';
   const GOOD = probesFor(PINS).map(({ name }) => ({ name, ok: true, problem: undefined, source: bundledProgramNames(loadManifest(), 'linux-x64').has(name) ? 'bundled' : 'machine' }));
 
@@ -619,7 +619,7 @@ describe('the tools check on the host (stand-in tools resolved by the worker\u20
         }
       });
 
-      describe('the Immich CLI that ships with AIM (D74)', () => {
+      describe('the Immich CLI that ships with AIM', () => {
         /** The bundled package the way a deployed worker lays it out: `<app>/worker/node_modules/@immich/cli`, its entry beside its package.json. */
         async function bundledImmich(name) {
           const dir = path.join(root, `${platform}-${name}`);
@@ -780,7 +780,7 @@ describe('assert-lane-tools --host as a program, on a machine with none of the t
   });
 });
 
-describe('a tool that does not answer (Task 197 fix round: the probes are bounded)', () => {
+describe('a tool that does not answer (the probes are bounded)', () => {
   it('asks every probe through a runner with a timeout, and the default is long enough for a tool\u2019s first start but not forever', () => {
     assert.ok(PROBE_TIMEOUT_MS >= 10_000 && PROBE_TIMEOUT_MS <= 120_000);
     const seen = [];
@@ -799,7 +799,7 @@ describe('a tool that does not answer (Task 197 fix round: the probes are bounde
   });
 });
 
-describe('the host seams (Task 197 fix round 2)', () => {
+describe('the host seams', () => {
   it('runs every probe of --host through the bounded runner: hostDeps hands the repo runner’s runSync to probeRunner', async () => {
     const seen = [];
     const deps = await hostDeps({}, () => ({ runSync: (file, args, options) => (seen.push({ file, args, options }), { status: 0, stdout: '', stderr: '' }) }));
@@ -810,7 +810,7 @@ describe('the host seams (Task 197 fix round 2)', () => {
   });
 });
 
-describe('the gate finds the fetched tools with no other step, and says to fetch them when they are missing (W3-fetch, D75)', () => {
+describe('the gate finds the fetched tools with no other step, and says to fetch them when they are missing', () => {
   it('names the one command in the message of a missing tool, still naming each tool and its docs row', () => {
     const message = missingToolsMessage([{ name: 'ffprobe', ok: false, problem: 'not found' }], deployText, 19);
     assert.match(message, /corepack pnpm tools:fetch/);

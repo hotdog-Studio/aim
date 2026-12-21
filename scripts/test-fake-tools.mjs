@@ -1,5 +1,5 @@
 // The stand-ins for the two programs the fetch command starts (Windows' own installer and the system Python), shared by
-// scripts/tools-fetch.test.mjs and its killed-run child scripts/test-fetch-child.mjs (Task W3-fetch). They write what the real ones write, as far as
+// scripts/tools-fetch.test.mjs and its killed-run child scripts/test-fetch-child.mjs. They write what the real ones write, as far as
 // it is known, and nothing else: no real program is started anywhere in these tests.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';

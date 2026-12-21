@@ -1,4 +1,4 @@
-// The door against hostile input (Task 228a, design 6.7): every item of the security reader's list "Hostile inputs for its tests" (1 to 20), as a case against the REAL
+// The door against hostile input: every item of the security reader's list "Hostile inputs for its tests" (1 to 20), as a case against the REAL
 // door (scripts/lan-door.mjs, its listening part stood on 127.0.0.1 through the address argument) with a real small web behind it that records exactly what it receives
 // (scripts/test-door.mjs). Each case asserts that the request reaches the web with no `x-aim-desktop`, one `x-forwarded-for` equal to the peer and `x-aim-door: 1`, or
 // that it is refused and never reaches the web. Raw bytes are sent with node:net. Nothing leaves loopback. Run with `corepack pnpm test:scripts`.

@@ -1,4 +1,4 @@
-// Two things `corepack pnpm tools:fetch` needs of Windows (Task W3-fetch fix round 1), kept apart so they can be tested:
+// Two things `corepack pnpm tools:fetch` needs of Windows, kept apart so they can be tested:
 //
 // - `systemDirectory`: where Windows' own programs (msiexec, taskkill) are, WITHOUT trusting an environment variable a caller could set
 //   (`SystemRoot`, `windir`). It asks the process loader: Node's diagnostic report lists the modules loaded into the process with their full
@@ -11,7 +11,7 @@
 //   `taskkill /F` of the tool and of the descendants the process list PROVES (one that began before its listed parent is a stranger; no `/T`, no image name), and
 //   nothing at all when the program has already exited (its pid may be a stranger's), elsewhere the process GROUP (the program is started as the leader of one:
 //   `detached`) and its descendants by parent pid, SIGKILL at once; off Windows the run then settles only once the program is gone (bounded), and SIGINT, SIGTERM and SIGHUP
-//   end the tree too while it runs (the detached program no longer gets the terminal's Ctrl+C; fix round 4). What it
+//   end the tree too while it runs (the detached program no longer gets the terminal's Ctrl+C). What it
 //   does NOT end: the Windows Installer SERVICE (msiserver) that msiexec may have asked to do part of the work is a system service started by
 //   Windows, not a child of the client; it is never touched, and it may finish or time out by itself.
 import { spawn as spawnChild } from 'node:child_process';
@@ -67,7 +67,7 @@ const keep = (kept, chunk) => (kept + chunk).slice(-KEPT_BYTES);
 
 /**
  * Off Windows, how long a timed-out run waits after the tree end for the program it spawned to be gone (its `exit`, or its `close` when the output is kept,
- * which also waits for every process holding its output pipes) before it settles anyway (fix round 4).
+ * which also waits for every process holding its output pipes) before it settles anyway.
  */
 export const SETTLE_AFTER_END_MS = 5000;
 
@@ -86,7 +86,7 @@ async function endQuietly(endTree, pid) {
 /**
  * Off Windows, until the function it returns is called: a signal in ENDING_SIGNALS ends the tree of `pid` and is then raised again, so the command ends the way it would
  * have without the listener. Needed because the program is started `detached` there (see `runProgram`): it is not in the terminal's foreground group any more, so
- * Ctrl+C no longer reaches it, and without this it would keep running after the command died (fix round 4, M-H). Returns the function that removes the listeners.
+ * Ctrl+C no longer reaches it, and without this it would keep running after the command died (M-H). Returns the function that removes the listeners.
  */
 function endOnSignals(pid, { endTree, signals, raise }) {
   const listeners = [];

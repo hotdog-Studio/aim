@@ -4,7 +4,7 @@
 // pipes `git archive HEAD` (the COMMITTED tree, never the working copy) into a
 // node:24-bookworm-slim container, installs with the frozen lockfile, then runs
 // lint, typecheck, the scripts' node:test specs, the coverage suite and the native smoke (preflight:native: the build folder started
-// and stopped, Task 191) as the unprivileged `node` user so the POSIX-only tests (chmod 000, symlink creation,
+// and stopped) as the unprivileged `node` user so the POSIX-only tests (chmod 000, symlink creation,
 // 0o600 token mode, start.mjs signal forwarding) and exiftool-vendored's Perl
 // binary actually execute. Nothing is mounted from the
 // host, so the host's node_modules and SQLite files are never touched.
@@ -12,7 +12,7 @@
 //   corepack pnpm preflight:linux            # uses node:24-bookworm-slim
 //   PREFLIGHT_IMAGE=node:24-bookworm corepack pnpm preflight:linux
 //
-// When that container has passed, the Docker lane runs after it (`corepack pnpm preflight:lane`, scripts/preflight-lane.mjs; Task 230d, design 6.10): the real-tool suites in the
+// When that container has passed, the Docker lane runs after it (`corepack pnpm preflight:lane`, scripts/preflight-lane.mjs): the real-tool suites in the
 // cached lane image, twice, on the image's own tools and on the tools `tools:fetch` put into the image, so "the real-tool suites pass on the fetched Linux tools" is part of this
 // command. The lane runs on the tree the next commit would hold (`workingTree`), which is HEAD in a gate and in a clean checkout.
 import console from 'node:console';
@@ -47,13 +47,13 @@ function main() {
   const image = process.env.PREFLIGHT_IMAGE ?? 'node:24-bookworm-slim';
 
   // Both children start through run.mjs's `start`, like every other runner's commands: a bare command name
-  // in a literal spawn call is Sonar's S4036 (SW-A-19).
+  // in a literal spawn call is Sonar's S4036.
   const { start, run } = runner(ROOT, process.env);
 
   // The tools are installed by scripts/lane-tools.mjs's steps, the same ones the cached lane image of Jenkins' "Run Real-Tool Tests" stage
   // bakes in (scripts/lane-image.mjs): rclone, restic, dnglab and the Immich CLI at the releases the repo's Dockerfile pins, the ASC MHL
-  // reference tool from the hashed scripts/ascmhl-requirements.txt (R506), ffmpeg, libheif, Hugin, enfuse and enblend from Debian, and the
-  // toolchain node-gyp falls back to when better-sqlite3's prebuilt download fails (R554). They run in /w, where the archive put the
+  // reference tool from the hashed scripts/ascmhl-requirements.txt, ffmpeg, libheif, Hugin, enfuse and enblend from Debian, and the
+  // toolchain node-gyp falls back to when better-sqlite3's prebuilt download fails. They run in /w, where the archive put the
   // Dockerfile and the requirements file; a pin that is not there fails the run.
   // CYPRESS_INSTALL_BINARY=0: no component tests run here, so skip the binary download (typecheck only needs the npm package's types).
   const ascmhlPin = ascmhlVersion();
@@ -72,7 +72,7 @@ function main() {
     'chown -R node:node /w',
     'su node -c "cd /w && HOME=/home/node pnpm test:scripts"',
     'su node -c "cd /w && HOME=/home/node pnpm test:ci"',
-    // The native smoke (Task 191): builds the runnable folder in here from the archived tree and runs AIM from it, so the build folder and the
+    // The native smoke: builds the runnable folder in here from the archived tree and runs AIM from it, so the build folder and the
     // stop route are proven on Linux too. It needs no display, no Docker and no Windows helper; the unprivileged user runs it.
     'su node -c "cd /w && HOME=/home/node pnpm preflight:native"',
   ].join(' && ');

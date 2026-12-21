@@ -1,4 +1,4 @@
-// Test seam for scripts/tools-fetch.test.mjs and its child process (Task W3-fetch): the fetch command only asks for https URLs, so the tests
+// Test seam for scripts/tools-fetch.test.mjs and its child process: the fetch command only asks for https URLs, so the tests
 // serve stand-in archives from a plain-http listener on 127.0.0.1 and hand the command this `request`, which takes an `https://127.0.0.1:<port>/...`
 // URL and connects to that port over http. The code under test sees https; the wire is loopback and nothing leaves the machine.
 import http from 'node:http';

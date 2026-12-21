@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
 
-/** The `ascmhl==<version>` pin of scripts/ascmhl-requirements.txt (R506), or undefined when the file has none. */
+/** The `ascmhl==<version>` pin of scripts/ascmhl-requirements.txt, or undefined when the file has none. */
 export function ascmhlVersion(text = readFileSync(new URL('ascmhl-requirements.txt', import.meta.url), 'utf8')) {
   return /^ascmhl==(\d[\w.]{0,15}) /m.exec(text)?.[1];
 }

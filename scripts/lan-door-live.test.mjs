@@ -1,4 +1,4 @@
-// The door, running (Task 228a, design 6.7): the real listening part of scripts/lan-door.mjs stood on 127.0.0.1 (the address argument; the policy would never give loopback)
+// The door, running: the real listening part of scripts/lan-door.mjs stood on 127.0.0.1 (the address argument; the policy would never give loopback)
 // in front of a real small web (scripts/test-door.mjs). What a person would meet: the answer and its headers, an event stream that stays open and unbuffered, a 16 MiB
 // upload that arrives byte for byte, the limits, a web that does not answer, and the address manager (what is reported, an address that goes and returns, a bind that
 // fails and later works, the cap of 16). Also `main` with fakes, and the pins that tie the door's names to the supervisor's and the web's. Nothing leaves loopback.

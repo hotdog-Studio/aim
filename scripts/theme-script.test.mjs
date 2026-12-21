@@ -1,4 +1,4 @@
-// Tests for the theme script check scripts/smoke.mjs runs on the built page (SW-B-08). Run with `corepack pnpm test:scripts`.
+// Tests for the theme script check scripts/smoke.mjs runs on the built page. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { HEAD_SCRIPT } from '../apps/web/src/lib/theme.ts';

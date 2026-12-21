@@ -1,4 +1,4 @@
-// The PowerShell the app smoke asks about processes (scripts/app-inspect.mjs, Task 222): what it is made of, how its answer is read, and that it never prints the secret.
+// The PowerShell the app smoke asks about processes (scripts/app-inspect.mjs): what it is made of, how its answer is read, and that it never prints the secret.
 // The real PowerShell, and the read of another process's memory, are run by `corepack pnpm preflight:app` itself (a test of them would be a Windows-only skip).
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';

@@ -27,12 +27,12 @@ async function lint(text, filePath) {
 
 const restricted = (messages) => messages.filter((m) => m.ruleId === 'no-restricted-imports');
 
-describe('next/link is imported only by components/ui/Link.ts (R81)', () => {
+describe('next/link is imported only by components/ui/Link.ts', () => {
   it('refuses next/link, and next/link.js, anywhere else in the web app', async () => {
     for (const specifier of ['next/link', 'next/link.js']) {
       const found = restricted(await lint(`import Link from '${specifier}';\n`, 'apps/web/src/components/Toasts.tsx'));
       assert.equal(found.length, 1, specifier);
-      assert.match(found[0].message, /Import Link from components\/ui\/Link\.ts \(R81\)/);
+      assert.match(found[0].message, /Import Link from components\/ui\/Link\.ts/);
     }
   });
 
@@ -44,7 +44,7 @@ describe('next/link is imported only by components/ui/Link.ts (R81)', () => {
   });
 });
 
-// The Sonar rules that failed quality gates (D38, Task 174): each is an ERROR in `corepack pnpm lint`, so an implementer's own run finds
+// The Sonar rules that failed quality gates: each is an ERROR in `corepack pnpm lint`, so an implementer's own run finds
 // what the 15-minute gate used to. [Sonar key, rule, a source that breaks it, the same thing written the allowed way].
 const SONAR_RULES = [
   ['S3776', 'sonarjs/cognitive-complexity', `export function f(a: number[]) {
@@ -102,7 +102,7 @@ describe('the Sonar rules that failed gates are lint errors', () => {
     assert.deepEqual((await lint(bare, 'scripts/showcase.test.mjs')).filter((m) => m.ruleId === 'no-restricted-syntax'), []);
   });
 
-  it("S7503 and S7727 in the scripts and the demo plugin: an error there, and not in a test file (the owner's D59)", async () => {
+  it("S7503 and S7727 in the scripts and the demo plugin: an error there, and not in a test file", async () => {
     const bad = 'const double = (n) => n * 2;\nexport const f = async (a) => a.map(double);\n';
     const good = 'const double = (n) => n * 2;\nexport const f = (a) => Promise.resolve(a.map((n) => double(n)));\n';
     const ids = ['require-await', 'unicorn/no-array-callback-reference'];

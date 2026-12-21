@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// "The door" (design 6.7, D108): the small forwarding process through which other devices on the home network reach AIM's web UI while the web itself stays on
+// "The door": the small forwarding process through which other devices on the home network reach AIM's web UI while the web itself stays on
 // 127.0.0.1. The supervisor (scripts/start.mjs) starts it when the desktop app asks (`lan on`), as a child of its own. It listens on the machine's own private
 // network addresses, one specific address each (`selectAddresses`), on the web's port, and passes every request to 127.0.0.1 on that port. It sits in front of a web
 // that has a password-free sign-in for the app's window, so it is written as a guard first and a forwarder second:
@@ -44,7 +44,7 @@ export const REREAD_MS = 5000;
 /** How often the counters are written to the log. */
 export const LOG_EVERY_MS = 60_000;
 
-/** The limits (design 6.7). A test may pass smaller ones to `createDoor`; the process takes these. */
+/** The limits. A test may pass smaller ones to `createDoor`; the process takes these. */
 export const LIMITS = Object.freeze({
   maxHeaderSize: 16_384,
   maxHeaders: 100,
@@ -145,7 +145,7 @@ function bytesOf(address, family) {
 const RANGE_NAMES = Object.freeze({ ula: 'fd00::/8', ten: '10.0.0.0/8', private172: '172.16.0.0/12', private192: '192.168.0.0/16', cgnat: '100.64.0.0/10' }); // NOSONAR S1313: the names of private ranges, not a host's address
 
 /**
- * The name of the range the door may listen in that `address` lies in, or undefined (design 6.7): IPv4 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `100.64.0.0/10`
+ * The name of the range the door may listen in that `address` lies in, or undefined: IPv4 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `100.64.0.0/10`
  * (what a router and Tailscale hand out), IPv6 `fd00::/8` (unique local addresses). Never link-local, loopback, public or global, never an IPv4-mapped form.
  */
 export function addressRange(address, family) {
@@ -195,7 +195,7 @@ function candidatesOf(interfaces) {
 const sameAddress = (a, b) => a.family === b.family && a.bytes.length === b.bytes.length && a.bytes.every((byte, index) => byte === b.bytes[index]);
 
 /**
- * Which addresses the door listens on: the pure decision over what `os.networkInterfaces()` returns (design 6.7). Each address that lies in an allowed range
+ * Which addresses the door listens on: the pure decision over what `os.networkInterfaces()` returns. Each address that lies in an allowed range
  * (`addressRange`) and is not flagged internal, once (an address on two interfaces counts for the first by name), in a stable order (`byAddress`). `chosen` is the first
  * `max` of them (16), `overflow` the rest: those are reported as not held, with a reason. A list that is missing or not what it should be chooses nothing.
  */
@@ -252,7 +252,7 @@ export function validHost(value) {
 }
 
 /**
- * Whether the door refuses a request, and with what: `{ status, reason }`, or undefined when it forwards it (design 6.7). Looks at the method, the target, the version
+ * Whether the door refuses a request, and with what: `{ status, reason }`, or undefined when it forwards it. Looks at the method, the target, the version
  * and the raw header list as the parser read them. Refused with 400: a version other than 1.1 or 1.0, a method the web has no use for, a target that does not start
  * with one `/` or holds anything but printable ASCII, a missing or repeated or malformed `Host`, a `Transfer-Encoding` other than exactly `chunked` (or two of them, or
  * one beside a `Content-Length`, or on HTTP/1.0), a `Content-Length` that is not plain digits (or is repeated), any `Upgrade` and `upgrade` in `Connection`. 413 for a
@@ -664,7 +664,7 @@ export function createForwarder({ webPort, limits = LIMITS, counters = { bump: n
   return { onConnection, onRequest, onCheckContinue, onClientError, onTimeout };
 }
 
-/** One http server on the forwarder, not yet listening: the limits of design 6.7, and no listener for 'upgrade' (an Upgrade request is a 400 by `refusalOf`) and one for 'connect' that cuts. */
+/** One http server on the forwarder, not yet listening: the door's limits, and no listener for 'upgrade' (an Upgrade request is a 400 by `refusalOf`) and one for 'connect' that cuts. */
 export function createDoorServer(forwarder, limits = LIMITS) {
   const server = http.createServer(
     {

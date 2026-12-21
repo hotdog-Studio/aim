@@ -1,4 +1,4 @@
-// Real processes for the native stop flow (Task 189, design 5.6): the supervisor (scripts/start.mjs) with a stand-in worker that serves
+// Real processes for the native stop flow: the supervisor (scripts/start.mjs) with a stand-in worker that serves
 // `POST /shutdown` and keeps `aim.lock`, driven through `node start.mjs stop`. These are the Windows twins of the POSIX-only cases of
 // scripts/start.test.mjs: Windows cannot deliver a catchable SIGTERM, so a stop there is the route, and every case below runs on both
 // platforms. Where the supervisor's own exit code differs by platform it says so. The supervisor's logic is pinned with fake children
@@ -279,7 +279,7 @@ describe('node start.mjs stop when nothing answers', () => {
   });
 });
 
-describe('the web server address (D73)', () => {
+describe('the web server address', () => {
   const envOf = async (name) => JSON.parse(await readFile(join(dir, `${name}.env`), 'utf8'));
 
   it('gives the web 127.0.0.1 when no HOSTNAME is set, and the worker nothing', { timeout: 20_000 }, async () => {

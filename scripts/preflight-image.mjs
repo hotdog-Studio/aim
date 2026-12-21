@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// The local twin of the Jenkins 'Build image', 'Run E2E Tests' and 'Report E2E Tests' stages (R153,
-// R186): makes sure the fixture cards exist, builds the image as `aim`, starts the e2e stack
+// The local twin of the Jenkins 'Build image', 'Run E2E Tests' and 'Report E2E Tests' stages:
+// makes sure the fixture cards exist, builds the image as `aim`, starts the e2e stack
 // (docker-compose.e2e.yml) from an empty ./e2e and runs scripts/smoke.mjs against it; then resets
 // the stack (down -v, ./e2e/config and ./e2e/fake emptied, up again: the smoke left its user and its
 // card behind) and runs the Cypress e2e suite through scripts/cypress.mjs. Whatever happened, both
 // stacks' logs (results/e2e-smoke-stack.log, results/e2e-stack.log) and a listing of ./e2e/import
 // (results/e2e-import.txt) are kept, the stack comes down and ./e2e is emptied. The stack
 // publishes an ephemeral port, read back after each `up`, so nothing else on 8000 gets in the way.
-// ./e2e/drop, the stack's read-only drop folder, is made before every `up` (R290): the Cypress
+// ./e2e/drop, the stack's read-only drop folder, is made before every `up`: the Cypress
 // tasks write it as this user. Exits with the failing step's code. Needs Docker.
 //
 //   corepack pnpm preflight:image
@@ -38,7 +38,7 @@ const LIST_IMPORT = ['run', '--rm', '--entrypoint', 'ls', '-v', `${E2E}:/e2e:ro`
 const { run, exitCode } = runner(ROOT, STACK_ENV);
 
 /**
- * ./e2e/drop, the stack's read-only drop folder, made as this user (R290): Docker makes a missing
+ * ./e2e/drop, the stack's read-only drop folder, made as this user: Docker makes a missing
  * bind source itself, owned by root on Linux, where the Cypress tasks could not write to it. So it
  * comes before the first bind of ./e2e (a missing ./e2e would be made root-owned too) and before
  * every `up`, after the clears that empty it.
@@ -79,7 +79,7 @@ async function cypress() {
 /**
  * What the Report stage keeps, whatever happened: the stack's log, the exported tree; then down, ./e2e emptied.
  * Answers the exit code of that last down and clear: a stack left up or a root-owned ./e2e would break the
- * next run, so a run whose suites passed but whose clean-up failed is no PASSED (SW-A-19).
+ * next run, so a run whose suites passed but whose clean-up failed is no PASSED.
  */
 async function report(failed) {
   await exitCode('docker', LOGS, { toFile: path.join(RESULTS, 'e2e-stack.log') });

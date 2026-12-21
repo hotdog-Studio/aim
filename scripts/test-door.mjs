@@ -1,4 +1,4 @@
-// Test helpers for scripts/lan-door-live.test.mjs and scripts/lan-door-hostile.test.mjs (Task 228a, design 6.7): a small real web on 127.0.0.1 that records exactly what
+// Test helpers for scripts/lan-door-live.test.mjs and scripts/lan-door-hostile.test.mjs: a small real web on 127.0.0.1 that records exactly what
 // it receives, a door standing on 127.0.0.1 through the listening part's address argument (the address policy would never give loopback; the argument is not reachable
 // from the environment or the command line), and raw clients on node:net. Everything listens on loopback only.
 import { Buffer } from 'node:buffer';

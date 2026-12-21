@@ -1,4 +1,4 @@
-// Tests for scripts/build-desktop.mjs (Task 221, design 6.10): the argument parsing (what is refused, and what is accepted but not built yet), the file names of a stamped
+// Tests for scripts/build-desktop.mjs: the argument parsing (what is refused, and what is accepted but not built yet), the file names of a stamped
 // version, the layout check of an unpacked app against folder trees built here (the first run on a real app is the owner's first build), the packager's command line, and
 // the order of the build with fake steps. The packager itself never runs here: it downloads programs, and no test does.
 import assert from 'node:assert/strict';
@@ -40,7 +40,7 @@ import { loadManifest } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const VERSION = '1.19.3';
-/** The five optional tools the installer carries as archives of their own (D170), in the manifest's order. */
+/** The five optional tools the installer carries as archives of their own, in the manifest's order. */
 const TOOLS = ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin'];
 
 let dir;
@@ -554,7 +554,7 @@ describe('the build', () => {
     assert.ok(source.includes('makeComponents = ({ serverDir, version, archives }) => writeComponentsInclude({ serverDir, aimVersion: version, archives }),'));
   });
 
-  describe('the optional tools the installer carries as archives of their own (D170)', () => {
+  describe('the optional tools the installer carries as archives of their own', () => {
     const full = { dirOnly: false, target: 'win', arch: 'x64' };
 
     it('makes one archive for each of the five, from the server folder and into dist/desktop-tools, after the server folder and before the packager', async () => {

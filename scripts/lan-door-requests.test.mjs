@@ -1,4 +1,4 @@
-// scripts/lan-door.mjs, the pure decisions about a request (Task 228a, design 6.7): what the door refuses and with which status, how it frames the upstream body, which
+// scripts/lan-door.mjs, the pure decisions about a request: what the door refuses and with which status, how it frames the upstream body, which
 // headers it removes and sets, what comes back, the counters, the port and the safety net. The addresses are in scripts/lan-door.test.mjs; the listening part is tested
 // in scripts/lan-door-live.test.mjs and scripts/lan-door-hostile.test.mjs. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
@@ -22,7 +22,7 @@ import {
   upstreamHeaders,
 } from './lan-door.mjs';
 
-describe('the limits of design 6.7', () => {
+describe('the limits of the door', () => {
   it('are the numbers of the security reader', () => {
     assert.deepEqual(LIMITS, {
       maxHeaderSize: 16_384,

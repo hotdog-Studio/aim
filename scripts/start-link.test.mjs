@@ -1,4 +1,4 @@
-// The parent link, the parent-death watch and the log file (Task 211, design 6.2, D97): a parent that owns the supervisor (the desktop app) stops it with the
+// The parent link, the parent-death watch and the log file: a parent that owns the supervisor (the desktop app) stops it with the
 // line "stop" on its standard input, or by closing that input, and a supervisor that dies leaves no worker and no web behind.
 //
 // The first block runs on both machines: the gate (`underParentLink`), the stop line reader, the stop's code and the steps the supervisor says, the children's

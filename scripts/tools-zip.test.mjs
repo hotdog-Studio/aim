@@ -1,4 +1,4 @@
-// Tests for scripts/tools-zip.mjs (Task W3-fetch, D75): the reader that unpacks what `corepack pnpm tools:fetch` downloads. It runs on stand-in
+// Tests for scripts/tools-zip.mjs: the reader that unpacks what `corepack pnpm tools:fetch` downloads. It runs on stand-in
 // archives that scripts/test-zip.mjs writes, including the hostile ones: every entry is checked before anything is written, and an
 // archive with one bad entry writes nothing. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
@@ -179,7 +179,7 @@ describe('what a good archive passes', () => {
   });
 });
 
-describe('the bytes that were verified are the bytes that are unpacked (W3-fetch fix round 1)', () => {
+describe('the bytes that were verified are the bytes that are unpacked', () => {
   it('unpacks the buffer it was given, whatever the file holds afterwards (a swap between the hash and the unpacking changes nothing)', async () => {
     const good = makeZip([{ name: 'pkg/tool.exe', data: 'GOOD' }]);
     const file = path.join(dir, 'swap.zip');
@@ -202,7 +202,7 @@ describe('the bytes that were verified are the bytes that are unpacked (W3-fetch
   });
 });
 
-describe('what only the reader can refuse (W3-fetch fix round 1)', () => {
+describe('what only the reader can refuse', () => {
   it('refuses every compression method other than stored and deflate, naming it', async () => {
     for (const code of [1, 6, 9, 12, 14, 93, 95, 98, 99]) {
       const { file, entries } = await open(makeZip([{ name: 'x.bin', data: 'abcdef', method: 'store', methodCode: code }]), LIMITS);

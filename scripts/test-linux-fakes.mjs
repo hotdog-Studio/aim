@@ -1,4 +1,4 @@
-// Stand-ins for the system's tar, dpkg-deb and bzip2 in the tests of scripts/tools-unpack.mjs and of `tools:fetch` for Linux (Task 230a), so that the whole
+// Stand-ins for the system's tar, dpkg-deb and bzip2 in the tests of scripts/tools-unpack.mjs and of `tools:fetch` for Linux, so that the whole
 // fetch (the manifest, the verified bytes, the unpack, the marker, "in place") runs on every machine. The "archives" are JSON texts that name what the fake
 // tool writes; the real tools, on real archives, are tried in scripts/tools-unpack-real.test.mjs on Linux. A fake takes the same arguments the product
 // passes (it reads the archive after `-f`, the folder after `-C`, the member names after `--`), so a wrong argument list fails here too.

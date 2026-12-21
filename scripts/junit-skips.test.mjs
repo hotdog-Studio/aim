@@ -1,4 +1,4 @@
-// Tests for scripts/junit-skips.mjs (Task 171, D26, R771): the skipped cases of a Vitest JUnit report, for the loop stage (UNSTABLE on a
+// Tests for scripts/junit-skips.mjs: the skipped cases of a Vitest JUnit report, for the loop stage (UNSTABLE on a
 // releasing branch) and the real-tool lane (a skipped suite is a red build).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -131,7 +131,7 @@ describe('as a program', () => {
   });
 });
 
-describe('--allow=windows (Task 197): the Windows list joins the lane’s own, and nothing else', () => {
+describe('--allow=windows: the Windows list joins the lane’s own, and nothing else', () => {
   let dir;
   before(async () => {
     dir = await mkdtemp(join(tmpdir(), 'aim-junit-skips-win-'));
@@ -182,7 +182,7 @@ describe('--allow=windows (Task 197): the Windows list joins the lane’s own, a
   });
 });
 
-describe('--allow=windows-no-hugin (W3-fetch): Hugin\u2019s suites may skip whole, with that option only', () => {
+describe('--allow=windows-no-hugin: Hugin\u2019s suites may skip whole, with that option only', () => {
   let dir;
   before(async () => {
     dir = await mkdtemp(join(tmpdir(), 'aim-junit-skips-hugin-'));

@@ -1,4 +1,4 @@
-// Tests for scripts/tool-links.mjs (Task 230c, design 6.8): the rule for a symbolic link inside a bundled tool's folder. Every case runs on every machine, over a made-up tree
+// Tests for scripts/tool-links.mjs: the rule for a symbolic link inside a bundled tool's folder. Every case runs on every machine, over a made-up tree
 // that stands in for the file system (a link needs a privilege on Windows), so the walk that reads a link's target name by name is proven here with the real code and no
 // real link; scripts/build-app.test.mjs runs the same rule over real links where the system makes them.
 import assert from 'node:assert/strict';
@@ -63,7 +63,7 @@ function fakeFs(spec) {
 /** What the rule says about the link at `rel` in a tree. */
 const problem = (spec, rel) => toolLinkProblem(ROOT, at(rel), fakeFs(spec));
 
-describe('a link inside a tool folder that may stay (design 6.8)', () => {
+describe('a link inside a tool folder that may stay', () => {
   it('a relative link to a file beside it, and a chain of them: libfoo.so -> libfoo.so.1 -> libfoo.so.1.2.3', () => {
     const tree = { 'usr/lib/libfoo.so.1.2.3': 'file', 'usr/lib/libfoo.so.1': { link: 'libfoo.so.1.2.3' }, 'usr/lib/libfoo.so': { link: 'libfoo.so.1' } };
     assert.equal(problem(tree, 'usr/lib/libfoo.so.1'), undefined);
@@ -90,7 +90,7 @@ describe('a link inside a tool folder that may stay (design 6.8)', () => {
   });
 });
 
-describe('a link that may not stay (design 6.8)', () => {
+describe('a link that may not stay', () => {
   it('an absolute target is refused, naming the link and the target', () => {
     const found = problem({ 'usr/lib/x': { link: '/usr/lib/libx.so.1' } }, 'usr/lib/x');
     assert.ok(found?.startsWith(`${at('usr/lib/x')} is a link to /usr/lib/libx.so.1, an absolute path`), found);

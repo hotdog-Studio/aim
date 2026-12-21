@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The Linux loop-image suite (apps/worker/src/sources/block.loop.test.ts, Task 59, R191): exFAT,
+// The Linux loop-image suite (apps/worker/src/sources/block.loop.test.ts): exFAT,
 // FAT32, NTFS and HFS+ loop images (and an ext4 one the source must refuse) through the worker's real lsblk → blkid → mount -o ro path. That needs
 // root, loop devices and mount, so it runs as root in a privileged throwaway container
 // (`docker run --rm --privileged -v /dev:/dev`); under Docker Desktop that reaches only its Linux VM.
@@ -17,10 +17,10 @@
 // and a suite that is not found fails the run rather than passing with no tests.
 //
 // A kernel without the exfat or ntfs3 driver (Docker Desktop's WSL2 kernel has neither) cannot
-// mount those images: AIM_LOOP_SKIP opts them out for that machine, loudly (R191). On CI (CI,
+// mount those images: AIM_LOOP_SKIP opts them out for that machine, loudly. On CI (CI,
 // JENKINS_URL or BUILD_ID set) it is refused before any container starts. HFS+ is also left out,
 // with a line naming what is missing, when the kernel has no hfsplus driver or the image no
-// mkfs.hfsplus (Task 153, SC-10: test/helpers/loop.ts hfsplusSkipReason).
+// mkfs.hfsplus (test/helpers/loop.ts hfsplusSkipReason).
 //
 //   corepack pnpm preflight:loop
 //   AIM_LOOP_SKIP=exfat,ntfs corepack pnpm preflight:loop
@@ -191,7 +191,7 @@ function warnSkip() {
     [
       line,
       `!!! AIM_LOOP_SKIP=${SKIP}: this run does NOT cover ${SKIP.replaceAll(',', ' or ')} images.`,
-      '!!! Only for a machine whose kernel lacks those drivers (R191); never set it on CI.',
+      '!!! Only for a machine whose kernel lacks those drivers; never set it on CI.',
       line,
     ].join('\n'),
   );
@@ -199,7 +199,7 @@ function warnSkip() {
 
 async function preflight() {
   if (SKIP !== '' && CI_MARKERS.length > 0) {
-    // CI runs every filesystem: a kernel there without a driver is a failure, not a skip (R191).
+    // CI runs every filesystem: a kernel there without a driver is a failure, not a skip.
     console.error(`AIM_LOOP_SKIP=${SKIP} is refused on CI (${CI_MARKERS.join(', ')} set): CI covers every filesystem.`);
     return 2;
   }

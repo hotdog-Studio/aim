@@ -1,23 +1,23 @@
 #!/usr/bin/env node
-// scripts/build-app.mjs — assembles the runnable build folder, `dist/aim/` (design 5.6, Task 191): what the Dockerfile puts in /app, on any
+// scripts/build-app.mjs — assembles the runnable build folder, `dist/aim/`: what the Dockerfile puts in /app, on any
 // platform, in one folder that starts with `node start.mjs`:
 //
 //   dist/aim/
-//     worker/               the worker's production deploy: dist/main.mjs and node_modules (the Immich CLI among them, D74)
+//     worker/               the worker's production deploy: dist/main.mjs and node_modules (the Immich CLI among them)
 //     web/                  Next's standalone output (the server is web/apps/web/server.js) with .next/static and public beside it
 //     start.mjs             the supervisor (scripts/start.mjs)
 //     web-entry.mjs         what the supervisor starts for the web: it loads web/apps/web/server.js, and ends with the supervisor (scripts/web-entry.mjs)
-//     lan-door.mjs          the door the supervisor starts when the desktop app lets other devices in (design 6.7): it imports nothing but Node's own modules (scripts/lan-door.mjs)
+//     lan-door.mjs          the door the supervisor starts when the desktop app lets other devices in: it imports nothing but Node's own modules (scripts/lan-door.mjs)
 //     helper/aim-helper.exe the Windows helper (Windows only; scripts/build-win-helper.mjs compiles it)
 //     tools/<platform>-<arch>/<tool>/   the programs `corepack pnpm tools:fetch` fetched that a build ships (big files hard-linked, the rest copied)
-//     node/                 AIM's own Node (design 6.1, D106): only with --with-node; the program (node.exe on Windows, bin/node on Linux, design 6.1) and Node's LICENSE, copied from what `tools:fetch --only=node` fetched
+//     node/                 AIM's own Node: only with --with-node; the program (node.exe on Windows, bin/node on Linux) and Node's LICENSE, copied from what `tools:fetch --only=node` fetched
 //     VERSION               the version of the root package.json
 //
 //   corepack pnpm build:app [--out=<folder>] [--with-node]       default dist/aim; --with-node adds node/ (the desktop app starts `node/node.exe start.mjs`, on Linux `node/bin/node start.mjs`)
 //   node dist/aim/start.mjs                        start it; `node dist/aim/start.mjs stop` stops it
 //
 // It copies and never links, bar two things: the big executables of the fetched tools are hard links, real files to everything but a count, and the Linux build folder carries a tool's
-// symbolic links that lead inside that tool's own folder (Hugin's Debian libraries) as the same relative links (design 6.8; see `copyTools` and scripts/tool-links.mjs).
+// symbolic links that lead inside that tool's own folder (Hugin's Debian libraries) as the same relative links (see `copyTools` and scripts/tool-links.mjs).
 // The folder can be moved or packaged. The worker is deployed with pnpm's hoisted linker (a flat
 // node_modules of real folders), because the default linker joins the virtual store with absolute Windows junctions that break the
 // moment the folder moves. The deploy is not pnpm's `--legacy` one: that one ignores the lockfile under the hoisted linker (it resolved
@@ -361,7 +361,7 @@ export function checkLockedVersions(workerDir, lockText) {
 }
 
 /**
- * The Immich CLI ships inside AIM (D74): the deployed worker must hold it where the worker finds it, `<worker>/node_modules/@immich/cli`
+ * The Immich CLI ships inside AIM: the deployed worker must hold it where the worker finds it, `<worker>/node_modules/@immich/cli`
  * from the folder the bundle sits in (`<worker>/dist`, the worker's own `bundledImmichEntry`). Returns the entry file; fails the build
  * when there is none inside `workerDir` (a copy further up the tree is not the deployed one).
  */
@@ -428,7 +428,7 @@ function tryLink(io, source, target) {
  */
 export const LINK_MIN_BYTES = 4 * 1024 * 1024;
 
-/** The platforms whose build folder may carry a tool's links (design 6.8): the Linux one, for Debian's libraries. Every other build folder holds copies only. */
+/** The platforms whose build folder may carry a tool's links: the Linux one, for Debian's libraries. Every other build folder holds copies only. */
 const PLATFORMS_WITH_TOOL_LINKS = new Set(['linux']);
 
 /** `a` before `b` by plain code points: the same order on every machine. */
@@ -450,7 +450,7 @@ function placeLinks(src, found, io) {
 
 /**
  * Every file of the tool folder `src` into `dest`: a big one by hard link where that works, any other (or one the volume cannot link) by copy. A link inside `src` is refused, unless
- * `links` says this build folder may carry the tool's links (design 6.8): then it is left for `placeLinks`, which makes it after the last file. Nothing is written through a link: the walk
+ * `links` says this build folder may carry the tool's links: then it is left for `placeLinks`, which makes it after the last file. Nothing is written through a link: the walk
  * reads `src` with lstat and never goes into a link; every folder of `dest` is made new (a place that exists, a link too, fails with EEXIST) and every file is made by a copy or a link that
  * refuse a name that exists, so nothing written is ever below a link, and the links come last. Returns `{ counts, links }`: the counts of the files and the links that were made.
  */
@@ -502,7 +502,7 @@ function describePlaced({ name, files, linked, copied }, links = 0) {
  * is a second name for the same bytes, and nothing here writes through it. A later step that changes a file in place (signing the executables, for
  * the Electron sprint) would change `vendor`'s copy too: copy first, or break the links, before such a step. After a build `dist/aim/tools` therefore
  * holds links or copies of what `vendor/tools` holds, and deleting `vendor/tools` does not free the linked files while the build folder exists. Returns `{ key, placed: [{ name, files, linked, copied, bytes }], links: [{ tool, at, target }] }`; a tool that was not fetched is left out. A link inside a tool's folder is refused, with one exception: the Linux build folder
- * carries a link that is relative and leads inside that same tool's folder (design 6.8: Debian's library links, in Hugin's set) as the same relative link, made after every file and folder of the tool (`placeTree`), counted
+ * carries a link that is relative and leads inside that same tool's folder (Debian's library links, in Hugin's set) as the same relative link, made after every file and folder of the tool (`placeTree`), counted
  * in `links` and not in `placed`; a link that leaves the folder, an absolute one, and a link in any other platform's build folder fail the build.
  */
 export function copyTools({ root, out, platform, arch, manifest, link = linkSync, copy = copyFileSync, symlink = symlinkSync, log = () => undefined, env = process.env, fromFetched = false }) {
@@ -539,7 +539,7 @@ function toolHolding(toolsFolder, found, tools) {
 
 /**
  * The links under `out` that a build folder may not hold, in two lists (each in the order of the names): `stray`, the links that are anywhere but in a tool this build placed (or any link at all, where the
- * platform's build folder carries none), and `broken`, the sentences for a link in a placed tool that breaks the rule of scripts/tool-links.mjs (design 6.8). A link in a tool that passes it is no problem: the
+ * platform's build folder carries none), and `broken`, the sentences for a link in a placed tool that breaks the rule of scripts/tool-links.mjs. A link in a tool that passes it is no problem: the
  * build folder carries exactly those, and `copyTools` made them. The check reads the BUILD folder, not what `copyTools` meant to make, so a link made or changed by anything after the copy is judged too.
  */
 export function findForbiddenLinks(out, { platform, key, tools }) {

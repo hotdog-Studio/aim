@@ -1,5 +1,5 @@
 // Tests for scripts/check-state-fetches.mjs, and the check itself over this checkout: a component spec that counts `/api/state` requests
-// calls holdStateFetches() (R743). `corepack pnpm test:scripts` runs every scripts/*.test.mjs.
+// calls holdStateFetches(). `corepack pnpm test:scripts` runs every scripts/*.test.mjs.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, it } from 'node:test';

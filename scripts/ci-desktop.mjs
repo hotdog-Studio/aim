@@ -1,4 +1,4 @@
-// scripts/ci-desktop.mjs — the Windows lane's side of a release (design §6.11, D112): the lane on the `windows-desktop` build agent makes the installer and the zip,
+// scripts/ci-desktop.mjs — the Windows lane's side of a release: the lane on the `windows-desktop` build agent makes the installer and the zip,
 // and the controller archives them on the build page with a SHA256SUMS file. Everything of that which is not Groovy plumbing is here, so the Jenkinsfile only calls it.
 //
 //   node scripts/ci-desktop.mjs stamp     put VERSION into the root package.json and every package.json of packages/* and apps/* (the Version stage's number)

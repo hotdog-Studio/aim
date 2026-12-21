@@ -1,4 +1,4 @@
-// Tests for the Docker lane that follows scripts/preflight-linux.mjs (Task 230d, design 6.10): the gate's Linux half is the container's own steps, then `corepack pnpm preflight:lane`
+// Tests for the Docker lane that follows scripts/preflight-linux.mjs: the gate's Linux half is the container's own steps, then `corepack pnpm preflight:lane`
 // (the real-tool suites in the lane image, two passes), so "the real-tool suites pass on the fetched Linux tools" is part of `preflight:linux`. The docker side is proven by the gate; here the
 // verdict logic and what the script wires are. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';

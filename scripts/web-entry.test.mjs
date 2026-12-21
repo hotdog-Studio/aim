@@ -1,4 +1,4 @@
-// scripts/web-entry.mjs (Task 211, design 6.2): the file the supervisor starts for the web on every platform. With `AIM_PARENT_WATCH=1` it exits when its standard input
+// scripts/web-entry.mjs: the file the supervisor starts for the web on every platform. With `AIM_PARENT_WATCH=1` it exits when its standard input
 // ends (the supervisor, which holds the other end of the pipe, is gone); otherwise it never reads standard input and only loads Next's standalone server, found from its
 // own folder. The first block drives `main` with fakes; the second runs the real file, copied beside a stub `web/apps/web/server.js`, on both machines.
 // Run with `corepack pnpm test:scripts`.

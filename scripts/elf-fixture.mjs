@@ -1,4 +1,4 @@
-// A small ELF WRITER for the tests of scripts/elf-needs.mjs (Task 230a): a dynamic ELF file with the libraries it needs (DT_NEEDED) and the versions it asks of
+// A small ELF WRITER for the tests of scripts/elf-needs.mjs: a dynamic ELF file with the libraries it needs (DT_NEEDED) and the versions it asks of
 // them (the version-needs table, DT_VERNEED), written byte by byte, so the reader is tried on files whose every field is known. It writes the two classes (32 and 64
 // bits) and both byte orders, as the headers and the loader's view of the file (program headers: one PT_LOAD for the whole file, one PT_DYNAMIC), which is what
 // the reader uses; it makes no section headers. `dynamic: false` writes a static program (no PT_DYNAMIC), the way Go's are.

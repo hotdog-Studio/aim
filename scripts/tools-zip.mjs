@@ -1,4 +1,4 @@
-// A zip reader for what `corepack pnpm tools:fetch` downloads (Task W3-fetch, D75): the archive is untrusted data until its SHA-256 has been
+// A zip reader for what `corepack pnpm tools:fetch` downloads: the archive is untrusted data until its SHA-256 has been
 // checked, and even then no entry decides where a file lands. Every entry of the directory is checked before anything is written (a
 // `..` segment, an absolute or drive-qualified name, an alternate data stream, a symbolic link, a device, a Windows reparse point, a name
 // twice, more entries or more unpacked bytes than the caps), the files that are taken are the ones the manifest names and they are

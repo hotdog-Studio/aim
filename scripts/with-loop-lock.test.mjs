@@ -1,4 +1,4 @@
-// Tests for scripts/with-loop-lock.sh (the loop host lock, R839): the real script and real flock, so Linux only
+// Tests for scripts/with-loop-lock.sh (the loop host lock): the real script and real flock, so Linux only
 // (the Linux preflight and the image build box); Windows has neither flock nor a POSIX sh.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';

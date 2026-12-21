@@ -104,7 +104,7 @@ describe('what is probed', () => {
     assert.equal(spec.probes.at(-1).expect('blockdev from util-linux 2.38'), true);
   });
 
-  it('modules: sharp from the worker bundle\'s own folder, the password hash as the web loads it (the hashed folder in .next/node_modules, from .next/server/chunks), the HEIC decoder libheif-js and the Immich CLI package as the worker finds them; all hard (M6, ledger 838)', () => {
+  it('modules: sharp from the worker bundle\'s own folder, the password hash as the web loads it (the hashed folder in .next/node_modules, from .next/server/chunks), the HEIC decoder libheif-js and the Immich CLI package as the worker finds them; all hard', () => {
     assert.deepEqual(probeSpec({ platform: 'arm64', pins }).modules, [
       { name: 'sharp', from: '/app/worker/dist/main.mjs', hard: true },
       {
@@ -531,7 +531,7 @@ describe('proveImage', () => {
 });
 
 
-describe('proveImage and the HEIC decoder child (Task 209: the image has no HEIC program, so the child is what a HEIC import stands on)', () => {
+describe('proveImage and the HEIC decoder child (the image has no HEIC program, so the child is what a HEIC import stands on)', () => {
   const spec = probeSpec({ platform: 'arm64', manifest: undefined, pins });
   const heic = readFileSync(path.join(ROOT, 'test', 'fixtures', 'heic', 'scene-320.heic'));
   const OUTPUTS = {
@@ -604,7 +604,7 @@ describe('proveImage and the HEIC decoder child (Task 209: the image has no HEIC
   });
 });
 
-describe('the image\'s worker against the lockfile (M11)', () => {
+describe('the image\'s worker against the lockfile', () => {
   const lockText = "lockfileVersion: '9.0'\npackages:\n  'sharp@0.34.1': {}\n  '@immich/cli@3.3.5': {}\n  'libheif-js@1.23.5': {}\n";
 
   /** The isolated layout of `pnpm deploy --legacy`: links at the top, the packages in node_modules/.pnpm/<id>/node_modules. */

@@ -1,8 +1,8 @@
-// The demo's services container (Task 179, D30, D34, SH-09): the test suite's fakes of the services AIM talks to, served from real
+// The demo's services container: the test suite's fakes of the services AIM talks to, served from real
 // listeners, so a person can watch AIM export to them. It reuses `apps/worker/test/msw/*` (the same handlers the worker's tests
 // run against), through msw's `getResponse` (apps/worker/test/msw/serve.ts); nothing of it is in the production image.
 //
-//   Immich     :2283   the Immich exporter (the Immich CLI exporter is left out, D34); API key `demo-immich-key`
+//   Immich     :2283   the Immich exporter (the Immich CLI exporter is left out); API key `demo-immich-key`
 //   Jellyfin   :8096   key `demo-jellyfin-key`, library `photos` (folder /import/jellyfin)
 //   Emby       :8097   key `demo-emby-key`, library `photos` (folder /import/emby)
 //   Plex       :32400  token `demo-plex-key`, section `1` (folder /import/plex)

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// The native real-tool gate (Task 197, design 7, D66, D68): the worker's real-tool suites (scripts/lane-suites.mjs, the same list Jenkins'
+// The native real-tool gate: the worker's real-tool suites (scripts/lane-suites.mjs, the same list Jenkins'
 // "Run Real-Tool Tests" stage and `preflight:lane` run in the Linux lane image) run on THIS Windows machine, against the tools `corepack pnpm tools:fetch` put in
-// vendor/tools (D75; the table is docs/deploy.md, "Tools on Windows"), or that are already in AIM's tools folder or on PATH. It is part of `preflight` on Windows and on Linux:
+// vendor/tools (the table is docs/deploy.md, "Tools on Windows"), or that are already in AIM's tools folder or on PATH. It is part of `preflight` on Windows and on Linux:
 //
 //   corepack pnpm preflight:lane:native
 //
-// On Linux (Task 230d, design 6.10) it is the SECOND pass of the Docker lane (scripts/lane-run.mjs): the same suites on the tools `tools:fetch` put in the lane image
+// On Linux it is the SECOND pass of the Docker lane (scripts/lane-run.mjs): the same suites on the tools `tools:fetch` put in the lane image
 // (/opt/aim-tools/linux-<arch>, which the lane names with AIM_BUNDLED_TOOLS_DIR). Without the variable it reads the checkout's own `vendor/tools/linux-<arch>`, as `tools:elf-needs` does, and
 // a folder that is not there fails it (the native gate never skips): run `corepack pnpm tools:fetch` first. On macOS it does nothing.
 //
@@ -16,7 +16,7 @@
 //   2. the suites run with AIM_REAL_TOOL_LANE=1 and the folder set, so a lane suite starts the fetched copies, and the report goes to `REPORT_BUNDLED`, apart from the first pass's,
 //      judged by scripts/junit-skips.mjs --lane (no Windows allowance: a suite that skips for a missing program fails the mode).
 //
-// ON WINDOWS, what makes it a gate and not a skip, as the Linux lane is (R534):
+// ON WINDOWS, what makes it a gate and not a skip, as the Linux lane is:
 //   0. what the bundled programs need is read first (scripts/pe-needs.mjs, `corepack pnpm tools:pe-needs`): a program whose DLLs are neither beside it nor
 //      Windows' own would start only on a PC that happens to have them (Jenkins build 13: Hugin on a fresh Windows 11, 0xC0000135), and a PC that has them
 //      (this one) cannot tell. It fails the stage at once, naming the program and the DLLs;
@@ -119,7 +119,7 @@ export function runNativeLane(deps) {
 }
 
 /**
- * The Windows mode (Task 197): the program imports, the tools, then the suites and the report.
+ * The Windows mode: the program imports, the tools, then the suites and the report.
  */
 async function runWindowsLane(deps) {
   const { log, err } = deps;
@@ -153,7 +153,7 @@ async function runWindowsLane(deps) {
 }
 
 /**
- * The Linux mode (the Docker lane's second pass, design 6.10): the floor, the programs found inside the bundled folder with PATH empty, then the suites on the fetched copies. See the
+ * The Linux mode (the Docker lane's second pass): the floor, the programs found inside the bundled folder with PATH empty, then the suites on the fetched copies. See the
  * top of this file for the three steps; each one that fails ends the mode with exit 1 and says what is wrong.
  */
 async function runBundledLane(deps) {

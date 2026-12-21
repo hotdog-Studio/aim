@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Builds the demo's media cards under test/fixtures/demo-cards/ (gitignored; Task 179, SH-10). The cards are made by the transform lane's
+// Builds the demo's media cards under test/fixtures/demo-cards/ (gitignored). The cards are made by the transform lane's
 // generators (test/fixtures/demo-cards.ts) and those need ffmpeg, heif-enc and exiftool, so by default the work happens in the
 // real-tool lane's container (scripts/lane-image.mjs: cached, the tools install once) and only Docker is needed on the host, whatever
 // its OS. The working tree goes in on stdin as a tar (scripts/working-tree.mjs, the tree the next commit would hold), the cards come

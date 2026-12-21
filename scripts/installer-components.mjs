@@ -6,8 +6,8 @@
 // The page has three kinds of line. REQUIRED ones are shown ticked and greyed (AIM with Electron, AIM's own Node.js, ExifTool, which is a package inside AIM's worker, and the Microsoft
 // Visual C++ Runtime 2015-2022 that the web's password module, Hugin and dnglab need). OPTIONAL ones are the manifest's shipped tools, ticked by default and removable: each one is its
 // own archive (scripts/installer-tools.mjs makes them; the packager's archive of the app carries none of them), the installer unpacks the archive of each tool that is ticked, one line of
-// the status text each, and never unpacks an unticked one; it then writes the record of what it left out (`left-out-at-install.txt`, beside the tools: the worker and the web read it,
-// D151). The last line is the DESKTOP SHORTCUT, unticked on a first install (D171).
+// the status text each, and never unpacks an unticked one; it then writes the record of what it left out (`left-out-at-install.txt`, beside the tools: the worker and the web read it).
+// The last line is the DESKTOP SHORTCUT, unticked on a first install.
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { PUBLISHER } from '../apps/desktop/electron-builder.config.mjs';

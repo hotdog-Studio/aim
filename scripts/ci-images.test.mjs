@@ -1,4 +1,4 @@
-// Tests for scripts/ci-images.mjs, the Jenkins agent's side of a release (the arm64 image: the Windows container image is gone, design §6.11): the tag sets against ci-release.mjs's
+// Tests for scripts/ci-images.mjs, the Jenkins agent's side of a release (the arm64 image: the Windows container image is gone): the tag sets against ci-release.mjs's
 // own plan, the engine check, the build arguments, the start check's wait and its cleanup by container id, push and clean. Every docker call goes through a recorded
 // fake; nothing here needs docker. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';
@@ -574,7 +574,7 @@ describe('the Release stage\'s gate (no tag unless the platform image was built,
 describe('the check container runs the image as shipped, with the login ON (the probe signs in)', () => {
   const healthy = JSON.stringify({ status: 'ok', version: '1.18.1' });
 
-  it('docker run carries no -e at all: no AIM_AUTH, no AIM_USERNAME, no AIM_PUBLIC_URL (the first run of R1148 had AIM_AUTH=off, which hid a broken sign-in)', async () => {
+  it('docker run carries no -e at all: no AIM_AUTH, no AIM_USERNAME, no AIM_PUBLIC_URL (an earlier run had AIM_AUTH=off, which hid a broken sign-in)', async () => {
     for (const [platform, flags] of [['arm64', []]]) {
       const d = fakeDocker({ 'run -d': `${ID}\n`, exec: healthy, inspect: 'true', ...CLEAN_STOP, rm: '', 'container inspect': new Error('none') });
       await startCheck({ platform, name: NAME, ref: 'r', version: '1.18.1', run: d.run, now: () => 0, sleep: async () => undefined, log: () => undefined });
@@ -692,7 +692,7 @@ describe('summariseLog', () => {
   });
 });
 
-describe('the last look before the tag (`ready`, I2 of the final review)', () => {
+describe('the last look before the tag (`ready`)', () => {
   const env = { BRANCH_NAME: 'main', VERSION: '1.18.1', SHA, COMMIT, TARGET };
 
   it('passes when docker answers as the platform and the image this build made is here, and says what the registry answered', async () => {
@@ -737,7 +737,7 @@ describe('the last look before the tag (`ready`, I2 of the final review)', () =>
   });
 });
 
-describe('the start check ends with the stop the image will get, and requires it to be clean (M9, Task WINSTOP)', () => {
+describe('the start check ends with the stop the image will get, and requires it to be clean', () => {
   const clock = () => {
     let t = 0;
     return { now: () => t, sleep: async (ms) => void (t += ms) };
@@ -751,7 +751,7 @@ describe('the start check ends with the stop the image will get, and requires it
     assert.equal(STOP_TIMEOUT_S, 90);
   });
 
-  it('tells the stop in time order across stdout and stderr: docker gives each stream apart, so the lines are sorted by docker\'s timestamps (Fix round 1, M3)', async () => {
+  it('tells the stop in time order across stdout and stderr: docker gives each stream apart, so the lines are sorted by docker\'s timestamps', async () => {
     // What `docker logs --timestamps` hands over with both streams joined: all of stdout first (the worker), then all of stderr (the supervisor).
     const logs = [
       '2026-11-17T10:00:02.100000000Z POST /shutdown received; shutting down',
@@ -826,7 +826,7 @@ describe('the start check ends with the stop the image will get, and requires it
     assert.equal(d.calls.find((c) => c.args[0] === 'run').opts.quiet, true);
   });
 
-  it(`bounds the docker stop command at ${STOP_TIMEOUT_S} + 90 s, past docker's own -t ${STOP_TIMEOUT_S} (Fix round 2, n4)`, async () => {
+  it(`bounds the docker stop command at ${STOP_TIMEOUT_S} + 90 s, past docker's own -t ${STOP_TIMEOUT_S}`, async () => {
     const d = fakeDocker(answers());
     await check(d, []);
     const stop = d.calls.find((c) => c.args[0] === 'stop');
@@ -848,7 +848,7 @@ describe('small things of the final review', () => {
     return { now: () => t, sleep: async (ms) => void (t += ms) };
   };
 
-  it('the health command prints the status of a bodiless non-200 answer instead of throwing on `r.body.cancel()` (M10)', async () => {
+  it('the health command prints the status of a bodiless non-200 answer instead of throwing on `r.body.cancel()`', async () => {
     const [, , script] = healthCommand('arm64');
     const printed = [];
     const fakeProcess = { exitCode: undefined };
@@ -873,7 +873,7 @@ describe('small things of the final review', () => {
   });
 });
 
-describe('a failed push is tried once more before the release is called incomplete (m4)', () => {
+describe('a failed push is tried once more before the release is called incomplete', () => {
   const input = { ...CASES.main, sha: SHA, target: TARGET, platform: 'arm64' };
 
   it('pushes once and does not wait when the first push works', async () => {
@@ -931,7 +931,7 @@ describe('a failed push is tried once more before the release is called incomple
   });
 });
 
-describe('the Release stage\'s gate for the Windows app (design 6.11, D112: no tag unless the lane delivered the installer and the zip)', () => {
+describe('the Release stage\'s gate for the Windows app (no tag unless the lane delivered the installer and the zip)', () => {
   const on = { mode: 'on', done: false };
 
   it('refuses when the app is asked for and was not delivered, and the message names it and says no version is consumed', () => {

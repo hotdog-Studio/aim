@@ -8,7 +8,7 @@
     "posix-processes": {
       "skippedOn": "windows",
       "titleNote": true,
-      "reason": "The case starts sh, reads /proc or signals a process group, or needs a grandchild that holds its parent's pipes (Node on Windows hands none down); its Windows twin kills a real tree with taskkill (\"on Windows (Task 187)\")."
+      "reason": "The case starts sh, reads /proc or signals a process group, or needs a grandchild that holds its parent's pipes (Node on Windows hands none down); its Windows twin kills a real tree with taskkill (\"on Windows\")."
     },
     "posix-shell": {
       "skippedOn": "windows",
@@ -23,7 +23,7 @@
     "posix-signals": {
       "skippedOn": "windows",
       "titleNote": true,
-      "reason": "The case delivers SIGTERM or SIGINT to a supervisor; Windows has no catchable signal for a child process. The Windows stops are tested in start-stop, start-console, start-job and the tree killer (Task 189)."
+      "reason": "The case delivers SIGTERM or SIGINT to a supervisor; Windows has no catchable signal for a child process. The Windows stops are tested in start-stop, start-console, start-job and the tree killer."
     },
     "posix-no-op": {
       "skippedOn": "windows",
@@ -33,7 +33,7 @@
     "posix-archive-tools": {
       "skippedOn": "windows",
       "titleNote": true,
-      "reason": "The case runs the system's own tar, gzip, bzip2 or dpkg-deb by their absolute path in /usr/bin on real archives it builds with them (design 6.8: the fetch unpacks the Linux kinds with those and no JavaScript decoder); Windows has none of them, and a Linux machine that lacks one of the programs a suite needs skips that suite too, naming the program (the Jenkins controller's container has no bzip2), and never starts a program it did not find. The same code, with the same rules, runs against the fakes of scripts/test-linux-fakes.mjs on both machines (tools-unpack.test.mjs, tools-fetch-linux.test.mjs)."
+      "reason": "The case runs the system's own tar, gzip, bzip2 or dpkg-deb by their absolute path in /usr/bin on real archives it builds with them (the fetch unpacks the Linux kinds with those and no JavaScript decoder); Windows has none of them, and a Linux machine that lacks one of the programs a suite needs skips that suite too, naming the program (the Jenkins controller's container has no bzip2), and never starts a program it did not find. The same code, with the same rules, runs against the fakes of scripts/test-linux-fakes.mjs on both machines (tools-unpack.test.mjs, tools-fetch-linux.test.mjs)."
     },
     "linux-real-elf": {
       "skippedOn": "windows",
@@ -260,7 +260,7 @@
     },
     {
       "file": "apps/worker/src/sys.test.ts",
-      "title": "on Windows PATHEXT decides: an extensionless file is no command, a .cmd is, bare or named (SW-A-04) (Windows only: PATHEXT, the twin of the exec-bit case)",
+      "title": "on Windows PATHEXT decides: an extensionless file is no command, a .cmd is, bare or named (Windows only: PATHEXT, the twin of the exec-bit case)",
       "group": "windows-real-os",
       "cases": 1
     },
@@ -272,7 +272,7 @@
     },
     {
       "file": "apps/worker/src/sys.test.ts",
-      "title": "and what the tool started (R576) (POSIX only: sh, /proc and process groups; the Windows twin is \"on Windows (Task 187)\")",
+      "title": "and what the tool started (POSIX only: sh, /proc and process groups; the Windows twin is \"on Windows\")",
       "group": "posix-processes",
       "cases": 7
     },
@@ -284,13 +284,13 @@
     },
     {
       "file": "apps/worker/src/sys.test.ts",
-      "title": "and what the tool started, on Windows (Task 187) (Windows only: taskkill and real process trees)",
+      "title": "and what the tool started, on Windows (Windows only: taskkill and real process trees)",
       "group": "windows-real-os",
       "cases": 6
     },
     {
       "file": "apps/worker/src/sys.test.ts",
-      "title": "a timed-out run ends what the tool started, on POSIX (Task 187) (POSIX only: sh and process groups)",
+      "title": "a timed-out run ends what the tool started, on POSIX (POSIX only: sh and process groups)",
       "group": "posix-processes",
       "cases": 1
     },
@@ -392,7 +392,7 @@
     },
     {
       "file": "apps/worker/test/contract/describeTransformer.ts",
-      "title": "yields at least one derived file for a group (R538)",
+      "title": "yields at least one derived file for a group",
       "group": "fixture-gap",
       "cases": 1
     },
@@ -446,19 +446,19 @@
     },
     {
       "file": "scripts/build-app.test.mjs",
-      "title": "a Linux tool with its links in the build folder (Task 230c, design 6.8)",
+      "title": "a Linux tool with its links in the build folder",
       "group": "posix-fs",
       "cases": 10
     },
     {
       "file": "scripts/build-app.test.mjs",
-      "title": "AIM's own Node on Linux: node/bin/node (Task 230c, design 6.1)",
+      "title": "AIM's own Node on Linux: node/bin/node",
       "group": "posix-modes",
       "cases": 2
     },
     {
       "file": "scripts/tool-links-parity.test.mjs",
-      "title": "the fetch and the build keep the same links (Task 230c)",
+      "title": "the fetch and the build keep the same links",
       "group": "posix-fs",
       "cases": 14
     },

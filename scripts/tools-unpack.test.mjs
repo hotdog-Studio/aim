@@ -1,4 +1,4 @@
-// Tests for scripts/tools-unpack.mjs (Task 230a, design 6.8): what the fetch does with a tar, a .deb, a .bz2 and a set of Debian packages, with the system's tar,
+// Tests for scripts/tools-unpack.mjs: what the fetch does with a tar, a .deb, a .bz2 and a set of Debian packages, with the system's tar,
 // dpkg-deb and bzip2 started by absolute path with argument arrays. Here the programs are the fakes of scripts/test-linux-fakes.mjs (so every machine runs every rule:
 // the arguments, the member and size rules, the merge of a set, what is dropped, what is kept); scripts/tools-unpack-real.test.mjs runs the real programs on real
 // archives on Linux. Run with `corepack pnpm test:scripts`.

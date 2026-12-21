@@ -1,4 +1,4 @@
-// platform-skips.mjs — the tests that do not run on one of the two machines for a platform reason (Task 199, design §7).
+// platform-skips.mjs — the tests that do not run on one of the two machines for a platform reason.
 //
 //   node scripts/platform-skips.mjs      # prints every platform skip found in the test sources, one line each
 //

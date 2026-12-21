@@ -1,4 +1,4 @@
-// Tests for scripts/platform-skips.mjs and the list it is pinned to (Task 199, design §7): a test that does not run on one of the two
+// Tests for scripts/platform-skips.mjs and the list it is pinned to: a test that does not run on one of the two
 // machines for a platform reason is on scripts/platform-skips.json with a group and a reason, and docs/testing.md counts them. A new,
 // unexplained platform skip fails here, on Windows and on Linux alike (this reads sources; it runs no suite).
 import assert from 'node:assert/strict';

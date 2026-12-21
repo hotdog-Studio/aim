@@ -1,4 +1,4 @@
-// A child process for scripts/tools-fetch.test.mjs (Task W3-fetch): runs the fetch command against a loopback server and ends ITSELF, as a kill
+// A child process for scripts/tools-fetch.test.mjs: runs the fetch command against a loopback server and ends ITSELF, as a kill
 // would, between the unpacking and the move into place, so the test can look at what a killed run leaves behind. Never run by anything else.
 // The test passes everything in AIM_TEST_FETCH as JSON: `{ root, manifest, platform, arch, only }`.
 import process from 'node:process';

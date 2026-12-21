@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The app smoke (Task 222, design 6.13): the first time the desktop app runs for real, on this machine, every time the gate runs.
+// The app smoke: the first time the desktop app runs for real, on this machine, every time the gate runs.
 //
 //   corepack pnpm preflight:app [--fetch] [--keep-logs]          (Windows only: the desktop app is built for Windows)
 //
@@ -71,7 +71,7 @@ export const UNPACKED = path.join(ROOT, 'dist', 'desktop', 'win-unpacked');
 export const SMOKE_DIR = path.join(ROOT, 'dist', 'desktop-smoke');
 /** Where the logs of a red run are kept (the smoke's own folder is removed). */
 export const LOGS_DIR = path.join(ROOT, 'dist', 'desktop-smoke-logs');
-/** The copy of the app and the user of the throw-away profile: each has a space and a non-ASCII letter (review focus 2). */
+/** The copy of the app and the user of the throw-away profile: each has a space and a non-ASCII letter. */
 export const APP_FOLDER = 'Jos\u00e9 M\u00fcller app';
 export const USER_FOLDER = 'Jos\u00e9 M\u00fcller';
 
@@ -98,7 +98,7 @@ export const LIMITS = {
   standinMs: 10_000,
   /** After the start, the lock must name the live worker. */
   lockMs: 30_000,
-  /** `AIM.exe --quit` against the running app: the orderly stop, which waits for the file an import has in flight however long it takes (D154); the smoke's files take seconds. */
+  /** `AIM.exe --quit` against the running app: the orderly stop, which waits for the file an import has in flight however long it takes; the smoke's files take seconds. */
   quitMs: 60_000,
   /**
    * What `AIM.exe --quit` against an app whose start failed (the impostor run) may take BEYOND the warm bare `AIM.exe --quit` of the same run on the same machine (`earlyQuitLimitMs`: the shorter of the first run's two bare quits): the quit is a cold start
@@ -109,7 +109,7 @@ export const LIMITS = {
   quitEarlyExtraMs: 25_000,
   /**
    * The start made right after the shell was killed, at once, with the killed AIM.exe perhaps still holding the profile's lock: the shell's own relaunch wait (it asks for the lock again for up to RELAUNCH_WAIT_MS, 90 s, after the 3 s it
-   * looks for an acknowledgement) and then a whole start, which waits for the old run's stop (the file an import has in flight lands first, however long it takes, D154; the smoke's takes seconds) when that is still going on.
+   * looks for an acknowledgement) and then a whole start, which waits for the old run's stop (the file an import has in flight lands first, however long it takes; the smoke's takes seconds) when that is still going on.
    */
   afterKillStartMs: RELAUNCH_WAIT_MS + 150_000 + STATE_WAIT_MS,
   /**
@@ -151,13 +151,13 @@ export const LIMITS = {
   /** The tree after a quit. */
   goneMs: 20_000,
   /**
-   * The end of the old AIM that the launch made at once met while it stopped: it ends when the 4 GiB file it is copying has landed and been hashed. The product has no time limit for that (D154) and the copy has never been measured on
+   * The end of the old AIM that the launch made at once met while it stopped: it ends when the 4 GiB file it is copying has landed and been hashed. The product has no time limit for that and the copy has never been measured on
    * the Windows agent (build 37's stop was cut at 33 s with the copy unfinished, so it is only known to take longer than that; an estimate from the development PC gives about a minute on a two-core VM with a scanner running).
    * A limit that a healthy copy can meet costs a platform build when it is wrong, and a large one costs nothing on a green run (the wait returns at the exit), so it is 10 minutes. The step's closing line prints how long the old AIM
    * took from the acknowledged launch to its end: the next limit should come from that measurement.
    */
   oldAimEndsMs: 10 * 60_000,
-  /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import's file in flight lands first, with no time limit, D154) and the shell's children end with it. */
+  /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import's file in flight lands first, with no time limit) and the shell's children end with it. */
   killGoneMs: 60_000,
   /**
    * While the run waits for the killed AIM.exe's exit it reads the process and its tree every `sampleEveryMs` (the next read is asked for that long after the last one answered), as information only; one read is one
@@ -525,7 +525,7 @@ export async function runApp(deps) {
   /** The supervisor: the shell's child that is the app's own Node, told by its name. */
   const supervisorOf = (proc, tree) => tree.find((p) => p.ppid === proc.pid && /^node(\.exe)?$/i.test(p.name));
 
-  /** The live processes of the app: the tree below `proc`, the supervisor, the lock's worker and the web, as the roles of design 6.2. */
+  /** The live processes of the app: the tree below `proc`, the supervisor, the lock's worker and the web. */
   async function inspectApp(run, proc) {
     const lock = await pollValue(() => d.lockPid(run), (pid) => pid !== undefined && d.pidAlive(pid), LIMITS.lockMs);
     const lockSaid = lock === undefined ? 'no lock' : `pid ${lock}, which is not running`;
@@ -615,7 +615,7 @@ export async function runApp(deps) {
 
   /**
    * The shell killed outright during a real encode: nothing left of the tree, the stop in the log. And the app is started again RIGHT AFTER the kill, while the old supervisor is still
-   * stopping the encode and may hold the config folder (D1): a start that finds the folder held waits for it, says so in its output, and loads the app signed in. Whether it had anything to wait for is decided from
+   * stopping the encode and may hold the config folder: a start that finds the folder held waits for it, says so in its output, and loads the app signed in. Whether it had anything to wait for is decided from
    * whether AIM's log holds the restart's worker's refusal of the lock (`previousRunDecision`: the line that makes the shell wait), and never from a process listing, which is information only (Jenkins build 57: the old
    * worker had ended, the shell rightly found the folder free and said nothing, and the check demanded a wait because the old servers, which die slowly on the agent, were still listed). The restart may serve another web
    * port than the first start's, because the old web, still dying, holds it and the shell steps around it by design: that is accepted only when the stored desktop.json records the pair (`movedPortOf`), and the
@@ -879,13 +879,13 @@ export async function runApp(deps) {
   }
 
   /**
-   * AIM quit while an import runs, and launched again AT ONCE: an AIM that is stopping in order acknowledges the launch (one AIM, D157), so the launch is refused the lock, is acknowledged and ends with exit 0 by itself: its own
+   * AIM quit while an import runs, and launched again AT ONCE: an AIM that is stopping in order acknowledges the launch (one AIM), so the launch is refused the lock, is acknowledged and ends with exit 0 by itself: its own
    * output shows the lock-refused and acknowledged lines, and it starts no AIM. The old AIM then ends with exit 0 and leaves nothing, and an app started after it (the relaunch's own files, `relaunchShellFile` and
    * `relaunchOutFile`, and no card) loads signed in, and the job the stop interrupted reads failed (interrupted). Returns that app, to be killed in its turn by the next step.
    *
    * The launch reaches its lock request a few seconds after the stop began (the `--quit` launch is ended first, then the new one starts), so the old AIM's stop must last longer than that (a launch that met an AIM that had ended would start a second AIM and is red here), and it does so only through
    * the product's own behaviour: a stop ends a job at the next FILE boundary. An encode and an rclone copy are cut at once (the stop of an encode took 3 s on both agents), but the folder exporter's copy of the file in hand
-   * is not (no signal reaches `hashingCopy`), and a stop asked for during it waits for it, with no time limit (D154: the file in flight lands; the quit question's own text says so). So the card is one file of `BIG_FILE_BYTES`, and the quit is made only once its
+   * is not (no signal reaches `hashingCopy`), and a stop asked for during it waits for it, with no time limit (the file in flight lands; the quit question's own text says so). So the card is one file of `BIG_FILE_BYTES`, and the quit is made only once its
    * `.part` is in the import folder. The folder exporter is the first of the settings' exporters (the smoke's own order 0), so the copy in flight is the first one and an rclone copy has not begun.
    */
   async function relaunchedDuringQuit(run, proc) {
@@ -902,7 +902,7 @@ export async function runApp(deps) {
     // (the job list is read only for the sentence of a failure: a check's message is built before it is judged)
     if (part === undefined) check(false, `${step}: expected a copy in flight (a .part file in the import folder) within ${seconds(LIMITS.copyBeginsMs)} of plugging the big card, observed none; the jobs: ${json(jobLines(await jobsOf(run, step)))}`);
     const stopSeenAt = await quitBegun(run, step, logFrom);
-    // The launch made at once meets an AIM that is stopping in order and finishing a file: it is refused the lock and acknowledged (one AIM, D157), at its first ask or, when the first report of the file came after it, at a later one,
+    // The launch made at once meets an AIM that is stopping in order and finishing a file: it is refused the lock and acknowledged (one AIM), at its first ask or, when the first report of the file came after it, at a later one,
     // and ends with exit 0 by itself. It starts no AIM. A launch that waited and was never acknowledged met an AIM that finished no file (the copy had already landed).
     const launchedAt = d.now();
     const second = await d.launch(run, [], LIMITS.secondLaunchMs);
@@ -939,7 +939,7 @@ export async function runApp(deps) {
 
   /**
    * The app of the start right after the kill takes the long card again (it is plugged in the folder that app watches), and is killed in its turn while it encodes; `AIM.exe --quit` is launched at once. The single-instance
-   * lock is free once Windows has ended the shell (for a few seconds after a kill it may still be refused, and the quit then asks for it again every half second within its 90 s), but the old server still holds the config folder's lock, and its files (D2): the quit must answer 0 only once nothing of the killed app
+   * lock is free once Windows has ended the shell (for a few seconds after a kill it may still be refused, and the quit then asks for it again every half second within its 90 s), but the old server still holds the config folder's lock, and its files: the quit must answer 0 only once nothing of the killed app
    * is left, so a listing taken the moment it answers finds no process of the killed tree. Its time is in the log with how long the quit took, which says how long it waited.
    */
   async function quitRightAfterKill(run, proc) {

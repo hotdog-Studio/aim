@@ -1,4 +1,4 @@
-// scripts/lan-door.mjs, the pure decisions (Task 228a, design 6.7): which addresses the door listens on, which requests it refuses and why, which
+// scripts/lan-door.mjs, the pure decisions: which addresses the door listens on, which requests it refuses and why, which
 // headers it passes on and how it frames them. The part that listens is tested against a real loopback stand-in in scripts/lan-door-live.test.mjs
 // and scripts/lan-door-hostile.test.mjs. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';

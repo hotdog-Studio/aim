@@ -1,4 +1,4 @@
-// Tests for scripts/heif-child-proof.mjs (Task 209 fix round 1): what a built Linux image must show of the HEIC decoder child.
+// Tests for scripts/heif-child-proof.mjs: what a built Linux image must show of the HEIC decoder child.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

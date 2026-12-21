@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// The local showcase (Task 180, D29/D36, D31, D32; SH-13): a screenshot of every state of every screen a stack can produce, in four looks
+// The local showcase: a screenshot of every state of every screen a stack can produce, in four looks
 // (1280x800 and 375x812, light and dark; the base state of each page also at 320 px and 640x400), an index page to look through, and an
 // informational diff against the previous run. By hand only: it is NEVER part of `preflight`, `preflight:linux`, `preflight:image` or any
-// Jenkinsfile (D29/D36: "i never want to run it on jenkins"; scripts/showcase.test.mjs checks that).
+// Jenkinsfile (scripts/showcase.test.mjs checks that).
 //
 //   corepack pnpm showcase                       # everything
 //   corepack pnpm showcase --spec dashboard-cards,jobs   # only specs whose names contain one of these
@@ -25,7 +25,7 @@ import { runner } from './run.mjs';
 
 export const ROOT = path.join(import.meta.dirname, '..');
 export const RESULTS = path.join(ROOT, 'results', 'showcase');
-/** How many runs `results/showcase` keeps (D32). */
+/** How many runs `results/showcase` keeps. */
 export const KEEP_RUNS = 5;
 export const PROJECT = 'aim-showcase';
 export const COMPOSE_FILES = ['docker-compose.demo.yml', 'docker-compose.demo.hooks.yml'];
@@ -64,7 +64,7 @@ export function runName(date) {
 
 /**
  * The instant the seeded history counts back from, and the browser's clock is frozen near: today 12:00 UTC. It moves with the day,
- * so a seed is always inside the worker's 90 days (Task 178) and a run on one day is repeatable.
+ * so a seed is always inside the worker's 90 days and a run on one day is repeatable.
  */
 export function showcaseAt(date) {
   const at = new Date(date);
@@ -358,7 +358,7 @@ async function finish({ sh, args, plan, image, runDir, at, started, results }, c
     const off = plan.loginOff ? '; the login-off stage left it on AIM_AUTH=off' : '';
     say(`the stack is still up at http://127.0.0.1:${PORTS.aim} (docker compose -p ${PROJECT} down to stop it)${off}`);
   }
-  // Informational about the pictures (D32); a spec that crashed is a failure of the run itself.
+  // Informational about the pictures; a spec that crashed is a failure of the run itself.
   return codes.every((c) => c === 0) && index === 0 ? 0 : 1;
 }
 

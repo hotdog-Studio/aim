@@ -1,4 +1,4 @@
-// A real console event at a process tree shaped like production (Task 189 fix round 1; the task review's Important 1): the supervisor
+// A real console event at a process tree shaped like production: the supervisor
 // (scripts/start.mjs) with the REAL aim-helper.exe beside it, the REAL worker (apps/worker/src/main.ts, which starts its own helper),
 // and a stand-in web, all on ONE console. The supervisor is started with every stdio piped and windowsHide, which gives it a hidden
 // console of its own (libuv's CREATE_NO_WINDOW); its children inherit that console as they do in a user's console window, and the
@@ -8,7 +8,7 @@
 // What stays an owner check: a keypress in a visible console window, a click on the window's close button, and an import that is
 // still running when the event arrives (the grace for it is the worker's own and is tested in apps/worker/src/shutdown.test.ts; here
 // the worker is idle, so what is asserted is that it was asked, shut itself down, and nobody was killed). The combination real worker +
-// both helpers + job.release is also driven through `node start.mjs stop` (the task review's Minor 6). Windows only; skips without csc.
+// both helpers + job.release is also driven through `node start.mjs stop`. Windows only; skips without csc.
 // Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
@@ -236,11 +236,11 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
     await waitUntil(() => existsSync(join(folder, 'web.ready')), 'the web');
     const lock = JSON.parse(await readFile(join(cfg, 'aim.lock'), 'utf8'));
     const pids = await helperPids(exe);
-    // The supervisor's job helper, the worker's job helper, and the worker's job-less device helper (R1076, Task 193).
+    // The supervisor's job helper, the worker's job helper, and the worker's job-less device helper.
     assert.equal(pids.length, 3, `the supervisor's helper and the worker's two: ${pids.join(',')}`);
     const web = await readyPid(join(folder, 'web.ready'));
     // All of them alive at this moment (nothing has been fired yet): a pid is gone unless the process holding it was created by now, as
-    // Windows gives a dead pid to the next process (R1109).
+    // Windows gives a dead pid to the next process.
     const known = knownAlive([sup.child.pid, supervisorPid, lock.pid, web, ...pids]);
     assert.equal((await stillOurs(known)).length, known.size, 'each reads as running before the event, so "none left" later is not an empty answer');
     return { ...sup, supervisorPid, folder, cfg, env, workerPid: lock.pid, webPid: web, helpers: pids, known };

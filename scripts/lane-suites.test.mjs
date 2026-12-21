@@ -1,4 +1,4 @@
-// Tests for the real-tool lane's suite list (Task 171, D25): every worker test that runs against a real binary is in it, so a new one
+// Tests for the real-tool lane's suite list: every worker test that runs against a real binary is in it, so a new one
 // cannot be left out of the gate by forgetting it (scripts/lane-suites.mjs).
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -54,7 +54,7 @@ describe('the real-tool lane suites', () => {
   });
 });
 
-describe('the Windows allow-list (Task 197): what can NOT exist on Windows, each with its reason', () => {
+describe('the Windows allow-list: what can NOT exist on Windows, each with its reason', () => {
   it('gives every entry a suite of the lane, a title pattern, and a reason of its own', () => {
     assert.ok(WINDOWS_ALLOWED_SKIPS.length > 0);
     for (const entry of WINDOWS_ALLOWED_SKIPS) {
@@ -94,7 +94,7 @@ describe('the Windows allow-list (Task 197): what can NOT exist on Windows, each
   });
 });
 
-describe("the suites that skip when Hugin's installer did not unpack (W3-fetch, D75)", () => {
+describe("the suites that skip when Hugin's installer did not unpack", () => {
   it('are the lane suites that start Hugin programs, and exactly those: each one asks for a Hugin program and every other suite asks for none', () => {
     const hugin = /'(?:align_image_stack|enfuse|enblend|pto_gen|cpfind|hugin_executor)'/;
     const asking = LANE_SUITES.filter((suite) => hugin.test(readFileSync(join(ROOT, suite), 'utf8')));

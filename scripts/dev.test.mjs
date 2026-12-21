@@ -1,4 +1,4 @@
-// Tests for the development runner (scripts/dev.mjs, the root `pnpm dev`; D23, G-003). The commands and the defaults
+// Tests for the development runner (scripts/dev.mjs, the root `pnpm dev`). The commands and the defaults
 // are checked as plain values; the wiring is checked with real child processes standing in for the worker and the web
 // app (AIM_DEV_CMDS), because starting `next dev` here would compile the web app. The case that sends Ctrl-C runs on
 // POSIX only: Windows has no catchable SIGINT for a child process.
@@ -203,7 +203,7 @@ describe('dev.mjs', () => {
     assert.ok(result.stderr.includes('exited with 37; stopping the rest'), result.stderr);
     // The stand-in web app was stopped with the worker, not left running.
     // Gone unless the process holding the pid was created by the time the stand-in wrote its ready file: Windows gives a dead pid to the
-    // next process, so the pid alone cannot show it is gone (R1109).
+    // next process, so the pid alone cannot show it is gone.
     const { pid } = await readyOf('web');
     const web = knownAliveWhenWritten([pid], join(dir, 'web.ready'));
     await waitUntil(async () => (await stillOurs(web)).length === 0, 45_000);
@@ -236,7 +236,7 @@ describe('dev.mjs', () => {
   });
 });
 
-describe('launch: a stop on win32 is over only when the tree killer is (Task 187 fix round 1)', () => {
+describe('launch: a stop on win32 is over only when the tree killer is', () => {
   const hold = (extra) => ({ argv: [process.execPath, '-e', `setInterval(() => {}, 1000)${extra ?? ''}`], cwd: dir });
 
   it('reports the child\'s exit (as 0, a stop is not a failure) only after the tree killer has finished', async () => {

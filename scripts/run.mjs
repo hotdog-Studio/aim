@@ -28,7 +28,7 @@ export function runner(cwd, baseEnv, { spawn: spawnChild = spawn, spawnSync: spa
       const child = start(command, args, { env, stdio: ['inherit', out, fd ?? 'inherit'] });
       const chunks = [];
       child.stdout?.on('data', (chunk) => chunks.push(chunk));
-      // `error` and `exit` can both arrive for one child; the first settles it, so the file closes once (SW-A-11).
+      // `error` and `exit` can both arrive for one child; the first settles it, so the file closes once.
       let settled = false;
       const done = (code) => {
         if (settled) return;

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Drives the AIM demo (Task 179, D30, SH-11; docs/demo.md): docker-compose.demo.yml is the stack, this script is the hand that plugs the
+// Drives the AIM demo (docs/demo.md): docker-compose.demo.yml is the stack, this script is the hand that plugs the
 // cards in. It needs Node 24 and Docker on any OS; the host's folders and files are only copied, never changed.
 //
 //   node scripts/demo.mjs up [--build]        make ./demo/*, the cards and the image, start the stack, apply demo/settings.json

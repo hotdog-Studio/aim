@@ -1,4 +1,4 @@
-// Tests for scripts/tools-manifest.json and scripts/tools-manifest.mjs (Task W3-fetch, D75): every entry says everything the fetch and the
+// Tests for scripts/tools-manifest.json and scripts/tools-manifest.mjs: every entry says everything the fetch and the
 // notices need, the versions agree with the Dockerfile's pins where it has one, no URL is plain http, every host is on a short allow-list.
 // Each rule has a mutation in the "refuses" test, so a rule that stopped biting would fail here. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
@@ -28,7 +28,7 @@ describe('the tools manifest', () => {
     assert.equal(platformKey('win32', 'x64'), 'win32-x64');
   });
 
-  describe('Node (design 6.1, D106): pinned beside the tools, and not one of them', () => {
+  describe('Node: pinned beside the tools, and not one of them', () => {
     const pinned = () => nodeOf(manifest, 'win32-x64');
     const mutateNode = (change) => {
       const m = win();
@@ -452,7 +452,7 @@ describe('a tool that borrows a runtime file from another tool (dnglab and the o
   });
 });
 
-describe('names Windows treats as devices, and lengths (review 1, S3)', () => {
+describe('names Windows treats as devices, and lengths', () => {
   it('safeRelative refuses COM and LPT with a superscript digit, as it refuses the ASCII ones, and a segment of more than 255 characters', () => {
     for (const name of ['COM1', 'com\u00b9', 'COM\u00b2.txt', 'LPT\u00b3', 'bin/COM\u00b9']) assert.equal(safeRelative(name), false, name);
     assert.equal(safeRelative('a'.repeat(255)), true);

@@ -1,4 +1,4 @@
-// Tests for the parts of scripts/start.mjs that make a native Windows run stoppable (Task 189, design 5.6, 5.4 "Hard ends"): the
+// Tests for the parts of scripts/start.mjs that make a native Windows run stoppable: the
 // config folder the script finds on its own, the web's listen address, the job helper's client, the request the supervisor posts and
 // `node start.mjs stop`. Everything that touches the system is injected, so both platforms' branches run on both machines; the one
 // pin to the product code is the table that holds `defaultConfigDir` to the core's `configDirOf`. Run with `corepack pnpm test:scripts`.
@@ -104,7 +104,7 @@ describe('ownToolEnv (the programs the supervisor starts for itself: the job hel
 });
 
 describe('childEnv', () => {
-  it('gives the web HOSTNAME=127.0.0.1 when none is set (D73), on every platform', () => {
+  it('gives the web HOSTNAME=127.0.0.1 when none is set, on every platform', () => {
     assert.equal(childEnv({ role: 'web', env: {}, helperPath: undefined }).HOSTNAME, '127.0.0.1');
   });
 
@@ -145,7 +145,7 @@ describe('childEnv', () => {
     }
   });
 
-  it("the window's secret reaches the web only: the worker starts user scripts and tools, and any of them could act as the signed-in window (design 6.4)", () => {
+  it("the window's secret reaches the web only: the worker starts user scripts and tools, and any of them could act as the signed-in window", () => {
     const env = { AIM_DESKTOP_SECRET: 'ab'.repeat(32), PATH: 'x' };
     assert.equal(childEnv({ role: 'web', env, helperPath: undefined }).AIM_DESKTOP_SECRET, 'ab'.repeat(32));
     const worker = childEnv({ role: 'worker', env, helperPath: undefined });
@@ -373,13 +373,13 @@ describe('startJobHelper (the fake helper speaks the real protocol)', () => {
   });
 });
 
-describe('the helper process (the task review, Important 1)', () => {
+describe('the helper process', () => {
   it('is spawned with all three streams piped and never inherited, so it gets a console of its own', () => {
     assert.deepEqual(HELPER_SPAWN_OPTIONS.stdio, ['pipe', 'pipe', 'pipe']);
     assert.equal(HELPER_SPAWN_OPTIONS.windowsHide, true);
   });
 
-  it("does not hand the desktop window's secret to the helper (design 6.4: no other process may hold it)", async () => {
+  it("does not hand the desktop window's secret to the helper (no other process may hold it)", async () => {
     process.env.AIM_DESKTOP_SECRET = 'ab'.repeat(32);
     try {
       const seen = [];
@@ -399,7 +399,7 @@ describe('the helper process (the task review, Important 1)', () => {
     assert.equal(seen.join(''), 'aim-helper: boo');
   });
 
-  it('survives a closed output pipe: a write that throws while its stderr is forwarded is swallowed and told once, never thrown out of the supervisor (Task 211)', async () => {
+  it('survives a closed output pipe: a write that throws while its stderr is forwarded is swallowed and told once, never thrown out of the supervisor', async () => {
     const told = [];
     let writes = 0;
     const closed = () => {
@@ -585,7 +585,7 @@ describe('node start.mjs stop', () => {
   const STOPPING_SAID = 'AIM is still stopping a running import. Ctrl+C stops waiting here; AIM goes on stopping.';
   const FINISHING_SAID = 'AIM is finishing the file it is copying, which can take a while. Ctrl+C stops waiting here; AIM goes on stopping.';
 
-  it('while a job is running it goes on waiting past 45 s, says so once, and ends with "AIM stopped" when the lock goes (D154)', async () => {
+  it('while a job is running it goes on waiting past 45 s, says so once, and ends with "AIM stopped" when the lock goes', async () => {
     const w = world({ lock: LOCK, alive: [4321], releasedAfterPolls: 1500, state: () => ({ jobs: [COPYING] }) });
     assert.equal(await stopCommand(w.deps), 0);
     assert.deepEqual(w.out, [FINISHING_SAID, 'AIM stopped']);
@@ -700,7 +700,7 @@ describe('the entry point', () => {
   });
 });
 
-describe('defaultConfigDir in desktop mode (D122, D113): the twin of the core per-user folders', () => {
+describe('defaultConfigDir in desktop mode: the twin of the core per-user folders', () => {
   const user = { USERPROFILE: 'C:\\Users\\José Müller', LOCALAPPDATA: 'C:\\Users\\José Müller\\AppData\\Local', HOME: '/home/jose' };
   // [platform, env, the folder, or undefined for a refusal]
   const rows = [

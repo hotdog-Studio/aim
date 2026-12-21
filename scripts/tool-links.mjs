@@ -1,4 +1,4 @@
-// scripts/tool-links.mjs — the rule for a symbolic link inside a bundled tool's folder (Task 230c, design 6.8).
+// scripts/tool-links.mjs — the rule for a symbolic link inside a bundled tool's folder.
 //
 // Debian's libraries are full of links (`libfoo.so.1 -> libfoo.so.1.2.3`), and `tools:fetch` keeps them (scripts/tools-unpack.mjs: a link stays when it leads inside the tool's own
 // folder). A Linux build folder carries them the same way, as RELATIVE links: a copy of each would double the set, and an absolute one would break when the folder is packaged and

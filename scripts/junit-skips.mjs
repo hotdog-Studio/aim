@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Skipped tests in a Vitest JUnit report (Task 171, D26, R771). Two uses:
+// Skipped tests in a Vitest JUnit report. Two uses:
 // - the loop stage: `node scripts/junit-skips.mjs results/vitest-loop/test-results.xml` prints one line per skipped case (an HFS+ case
 //   whose probe found no driver is titled "hfsplus (SKIPPED: <why>)") and exits 0; the Jenkinsfile marks a releasing build UNSTABLE when
 //   there are any.
 // - the real-tool lane: `node scripts/junit-skips.mjs --lane results/vitest-lane/test-results.xml` exits 1 when a case was skipped that
 //   is not on LANE_ALLOWED_SKIPS, or when a suite of LANE_SUITES ran no case at all, so a suite that skips itself (a tool its own probe
 //   cannot find) is a red build even if scripts/assert-lane-tools.mjs found the tool. `--allow=windows` adds WINDOWS_ALLOWED_SKIPS (what
-//   cannot exist on Windows, each with its reason) to the allowed list: the native real-tool gate, scripts/preflight-lane-native.mjs (Task 197).
+//   cannot exist on Windows, each with its reason) to the allowed list: the native real-tool gate, scripts/preflight-lane-native.mjs.
 // Exit 2: the report is missing or empty.
 import console from 'node:console';
 import { readFileSync } from 'node:fs';

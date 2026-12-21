@@ -1,4 +1,4 @@
-// The real supervisor (start.mjs) over stand-in children of real processes, for the stop that waits for the file in flight (D154), on both machines: a worker that says over
+// The real supervisor (start.mjs) over stand-in children of real processes, for the stop that waits for the file in flight, on both machines: a worker that says over
 // its channel that it is finishing is not ended when the kill delay passes, one that goes silent is, and the parent's line `stop now` (Quit now) reaches the worker through its
 // route. The logic on fake children is in scripts/start-finish.test.mjs. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';

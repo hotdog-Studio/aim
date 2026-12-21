@@ -1,8 +1,8 @@
-// What the app smoke asks Windows about the processes of the app under test (design 6.13, Task 222): each one's program, its command line and, from its own memory,
+// What the app smoke asks Windows about the processes of the app under test: each one's program, its command line and, from its own memory,
 // whether its ENVIRONMENT holds the window's secret and whether its command line does. The secret itself never leaves PowerShell: it is read from the supervisor's
 // environment block, compared there with every other process, and only booleans and variable NAMES are printed (a printed secret would be in the gate's log). A command line is
 // printed, but with the secret replaced by `<AIM_DESKTOP_SECRET>` first, so a line that held it can be named without being shown. It also lists the VISIBLE top-level windows that
-// belong to the processes asked about (class, title, pid): the app's own are its window; any other is a console window a child opened (design 6.2, Task 222).
+// belong to the processes asked about (class, title, pid): the app's own are its window; any other is a console window a child opened.
 //
 // A process's environment is not in any API: it is in its memory, at the address its PEB names (ProcessParameters at 0x20, then Environment at 0x80 and
 // EnvironmentSize at 0x3F0 of the x64 structures). Reading it needs the right to read that process's memory, which a program running as the same user has for
