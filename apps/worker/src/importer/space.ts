@@ -6,12 +6,12 @@ import { appliesTo } from '../transforms/stage.ts';
 import { isDngInput } from '../transforms/dng.ts';
 
 /**
- * The work-space estimate before the transform phase (D5, C4-04). Every derived file of a job sits in `<config>/work/<job>` until the
+ * The work-space estimate before the transform phase. Every derived file of a job sits in `<config>/work/<job>` until the
  * export phase ends, and that volume also holds the database, so the phase asks first: the sum, over the enabled instances, of the
  * sizes of the files each applies to times the instance's output factor. When it does not fit in the free space less
  * `WORK_RESERVE_BYTES`, the transforms are skipped and the originals are exported.
  *
- * The factors are one table, `OUTPUT_FACTORS`, a technical choice (D5): a derived file is never taken for smaller than its
+ * The factors are one table, `OUTPUT_FACTORS`, a technical choice: a derived file is never taken for smaller than its
  * input unless the type guarantees it. What the estimate leaves out on purpose: a merge's aligned TIFFs and a tool's scratch (they are
  * removed per group; the reserve covers a group's), and a chain (a later instance reading what an earlier one derived: each instance
  * is counted over the originals, which the factors' slack covers).
@@ -62,7 +62,7 @@ function readsFile(instance: TransformInstance, file: MediaFile): boolean {
 
 /**
  * The bytes the enabled `instances` are expected to write for `files`. `originalOnly` holds the rows of a retried merge group, which a
- * type that takes groups forms none over (O10): they count for the single-file types only.
+ * type that takes groups forms none over: they count for the single-file types only.
  */
 export function estimateOutputBytes(
   instances: readonly TransformInstance[],

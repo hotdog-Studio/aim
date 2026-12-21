@@ -14,7 +14,7 @@ function warning(instance: TransformInstance, sizes: number[]): string {
 }
 
 /**
- * O10: a retry of a merged group's first file exports every member's original (the members are retried files of their own), and
+ * A retry of a merged group's first file exports every member's original (the members are retried files of their own), and
  * no grouped transform takes the first file or its members (`runTransforms`' `originalOnly`): the merge is not made again. This
  * names, per enabled grouped instance that applies to such a first file, the group's size (the first file and the members the plan
  * holds, those missing from the card included, which fail `missing from card` as any planned file does). In a retry of a retry the

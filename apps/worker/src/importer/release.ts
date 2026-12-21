@@ -19,11 +19,11 @@ const NO_FINISH_READ: ReadonlySet<string> = new Set(['failed', 'cancelled']);
 
 /**
  * Whether the job still has to read the card (under `root`) for `p`, by any of the three ways it does:
- * - an exporter still gets a file from the card, any of `outputsOf(p)` under `root` while the row is unsettled (SW-B-03: not the
+ * - an exporter still gets a file from the card, any of `outputsOf(p)` under `root` while the row is unsettled (not the
  *   original a transform replaced, which no exporter reads);
  * - a later instance reads the clip's sidecars beside its source, where the clip was read from before an exporter moved `path` (the
- *   `sourcePath`, SW-B-03), until every instance has settled the row;
- * - the finish phase reads the original (`p.media`) for the checksum a later import compares and for the thumbnail (C1-07), for a
+ *   `sourcePath`), until every instance has settled the row;
+ * - the finish phase reads the original (`p.media`) for the checksum a later import compares and for the thumbnail, for a
  *   file that landed, was found there, or may still end so.
  * A file the job never dated, and a support file's finish reads, count for none.
  */
@@ -39,9 +39,9 @@ export function readsCard(p: PendingFile, root: string, { finishReads }: Release
 const released = new WeakSet<JobState>();
 
 /**
- * Tells the device manager that the job reads nothing more from the mounted card (R6): no unsettled or finishing file needs it
+ * Tells the device manager that the job reads nothing more from the mounted card: no unsettled or finishing file needs it
  * (`readsCard`), or, with `finished`, the finish phase's reads are done. Pulling the card then lets the job finish. A camera (no
- * root) is released once its downloads end instead. A drop folder is released like any card (R824): its After import step runs after
+ * root) is released once its downloads end instead. A drop folder is released like any card: its After import step runs after
  * the job, and a folder that is gone by then only leaves its files. True once released.
  */
 export function releaseCard(st: JobState, card: MountedCard, finished = false): boolean {

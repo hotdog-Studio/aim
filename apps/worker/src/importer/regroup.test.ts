@@ -16,14 +16,14 @@ const registry = {
 const instance = (patch: Record<string, unknown> = {}): TransformInstance =>
   TransformInstanceSchema.parse({ id: 'merge', type: 'merger', name: 'Merge', ...patch });
 
-/** A retried row: `members` is set on the first file of a merge that settled that many members (O10). */
+/** A retried row: `members` is set on the first file of a merge that settled that many members. */
 function retried(relpath: string, members?: number, kind: MediaFile['kind'] = 'photo'): PendingFile & { media: MediaFile } {
   const media: MediaFile = { path: `/card/${relpath}`, relpath, size: 1, mtime: 0, kind, fileRowId: 1 };
   const retry = { instances: ['nas'], landed: [], ...(members === undefined ? {} : { originalOnly: true, members }) };
   return { media, retry } as unknown as PendingFile & { media: MediaFile };
 }
 
-describe('retriedGroupWarnings (O10)', () => {
+describe('retriedGroupWarnings', () => {
   it('names the group a retried first file carried: the first file and its members, the originals exported', () => {
     expect(retriedGroupWarnings(registry, [instance()], [retried('DCIM/A.JPG', 2), retried('DCIM/B.JPG'), retried('DCIM/C.JPG')])).toEqual([
       'Transform "Merge" (merge): retry of a merged group of 3 — the merge is not re-made; the 3 originals are exported',

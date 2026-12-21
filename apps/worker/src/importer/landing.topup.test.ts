@@ -1,4 +1,4 @@
-// D52, R889: an owed sidecar of a clip an earlier job imported (or a duplicate of one) that no destination holds yet is COPIED beside the clip's
+// An owed sidecar of a clip an earlier job imported (or a duplicate of one) that no destination holds yet is COPIED beside the clip's
 // recorded copy before the After import step takes the pair; a taken name, a destination with no folder to copy beside or a clip whose own
 // proof does not stand leaves it unproven and the whole group stays. Real files, a real SQLite database.
 import { statSync } from 'node:fs';
@@ -93,7 +93,7 @@ const judged = async (rows: Array<typeof jobFiles.$inferSelect>, keepers = keepe
 
 const takenBy = (handed: Awaited<ReturnType<typeof judged>>): string[] => entriesToHandle(handed, 'move').map((e) => e.relpath);
 
-describe('Landing: an owed sidecar of a clip imported before is copied beside the clip’s copy (D52, R889)', () => {
+describe('Landing: an owed sidecar of a clip imported before is copied beside the clip’s copy', () => {
   it('copies the sidecar next to the recorded copy under the clip’s stem, records it, and the pair is taken', async () => {
     const clip = await earlierClip('DCIM/A.CR3', 'raw clip bytes', path.join(nas, '2026', 'A.CR3'));
     await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
@@ -226,7 +226,7 @@ describe('Landing: an owed sidecar of a clip imported before is copied beside th
     expect((await readdir(nas)).toSorted()).toEqual(['A.CR3']);
   });
 
-  it('copies nothing without the step’s hook, once the job is cancelled, or when no job signal is known (R893)', async () => {
+  it('copies nothing without the step’s hook, once the job is cancelled, or when no job signal is known', async () => {
     const clip = await earlierClip('DCIM/A.CR3', 'raw clip bytes', path.join(nas, 'A.CR3'));
     await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
     const rows = stepRows('DCIM/A.CR3', 'DCIM/A.xmp', clip);
@@ -287,7 +287,7 @@ describe('Landing: an owed sidecar of a clip imported before is copied beside th
       expect(takenBy(await judged(rows, keepersOf([folder({ min_free_gb: 0 })], plugins)))).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
     });
 
-    it('never creates a root that does not exist, whatever create_root says: it refuses, and nothing is made (N-11)', async () => {
+    it('never creates a root that does not exist, whatever create_root says: it refuses, and nothing is made', async () => {
       const gone = path.join(dir, 'gone-root');
       await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
       const request = {
@@ -326,7 +326,7 @@ describe('Landing: an owed sidecar of a clip imported before is copied beside th
     });
   });
 
-  describe('the sidecar goes where the instance’s own placement would put it for the clip’s recorded copy (R909)', () => {
+  describe('the sidecar goes where the instance’s own placement would put it for the clip’s recorded copy', () => {
     const SONY_CLIP = 'private/M4ROOT/CLIP/C0001.MP4';
     const SONY_PROXY = 'private/M4ROOT/SUB/C0001S03.MP4';
 
@@ -368,7 +368,7 @@ describe('Landing: an owed sidecar of a clip imported before is copied beside th
     });
   });
 
-  describe('an rclone destination (R908)', () => {
+  describe('an rclone destination', () => {
     /** A stand-in rc API with the calls a sidecar copy makes: objects by "<fs>|<remote>", copy jobs that end at once. */
     class Rc {
       readonly objects = new Map<string, number>();

@@ -17,7 +17,7 @@ const dropLike = (instance: 'keep' | 'move' | 'delete'): Source & AfterImportHoo
 /** The same hooks on a drop-in's source: its entry has no `flow` (the worker removes a drop-in's, `sources/instances.ts`). */
 const dropIn = (instance: 'keep' | 'move' | 'delete') => declared({ ...dropLike(instance), kind: 'weird' });
 
-describe('exportSourceOf (R668)', () => {
+describe('exportSourceOf', () => {
   it('tells nothing for a card whose source is gone or has no after-import hook', () => {
     expect(exportSourceOf(undefined, null)).toBeUndefined();
     expect(exportSourceOf(declared(plain), { after_import: 'move' })).toBeUndefined();
@@ -30,14 +30,14 @@ describe('exportSourceOf (R668)', () => {
     expect(exportSourceOf(declared(dropLike('delete')), { after_import: 'keep' })).toEqual({ kind: 'drop', after_import: 'keep' });
   });
 
-  it('tells keep while a settings repair has dropped a destination (D58): no exporter links an original away, the step takes nothing', () => {
+  it('tells keep while a settings repair has dropped a destination: no exporter links an original away, the step takes nothing', () => {
     expect(exportSourceOf(declared(dropLike('delete')), null, true)).toEqual({ kind: 'drop', after_import: 'keep' });
     expect(exportSourceOf(declared(dropLike('move')), { after_import: 'delete' }, true)).toEqual({ kind: 'drop', after_import: 'keep' });
     expect(exportSourceOf(declared(dropLike('delete')), null, false)).toEqual({ kind: 'drop', after_import: 'delete' });
     expect(exportSourceOf(declared(plain), { after_import: 'move' }, true)).toBeUndefined();
   });
 
-  it('tells nothing for a source that is not the built-in drop folder, whatever it carries or the stored rule says (D63)', () => {
+  it('tells nothing for a source that is not the built-in drop folder, whatever it carries or the stored rule says', () => {
     // A drop-in source with both hooks, an upload, and a stub that only names itself a drop: none is the drop folder type (its entry has no `flow: drop`).
     expect(exportSourceOf(dropIn('move'), { after_import: 'delete' })).toBeUndefined();
     expect(exportSourceOf(dropIn('delete'), null)).toBeUndefined();
@@ -46,7 +46,7 @@ describe('exportSourceOf (R668)', () => {
   });
 });
 
-describe('ignoredAfterImport (D63)', () => {
+describe('ignoredAfterImport', () => {
   it('names the stored move or delete of a card whose source is not the drop folder, and nothing else', () => {
     expect(ignoredAfterImport(declared(plain), { after_import: 'move' })).toBe('move');
     expect(ignoredAfterImport(declared(plain), { after_import: 'delete' })).toBe('delete');

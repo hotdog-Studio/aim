@@ -30,7 +30,7 @@ const registry = (() => {
 
 const identity = (type: string, config: Record<string, unknown>): string | undefined => identityOf(instance('x', type, config), registry);
 
-describe('the rclone identity keeps its path as written (R891)', () => {
+describe('the rclone identity keeps its path as written', () => {
   it('tells remote:/a from remote:a: an absolute path and a home-relative one are different places', () => {
     expect(identity('rclone', { remote: 'sftp', path: '/a' })).not.toBe(identity('rclone', { remote: 'sftp', path: 'a' }));
     expect(identity('rclone', { remote: 'sftp', path: '/a' })).toBe('sftp:/a');
@@ -48,7 +48,7 @@ describe('the rclone identity keeps its path as written (R891)', () => {
   });
 });
 
-describe('a drop-in exporter’s identity is a hash of its type and its non-secret config (R892)', () => {
+describe('a drop-in exporter’s identity is a hash of its type and its non-secret config', () => {
   const base = { path: '/vault/a', token: 'secret-token-1', options: { level: 2, password: 'pw-1' }, peers: ['key-1'] };
 
   it('is a hash, and the same config gives the same hash', () => {

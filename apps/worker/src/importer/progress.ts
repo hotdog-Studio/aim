@@ -5,10 +5,10 @@ import type { PluginRegistry } from '../plugins/registry.ts';
 import { filesTransformed } from '../transforms/stage.ts';
 
 /**
- * What the enabled `instances` report between them (R532): each one's pass is the size of the files it applies to, so instances
+ * What the enabled `instances` report between them: each one's pass is the size of the files it applies to, so instances
  * over disjoint files (photos for one, clips for another) add up to the input once, and ones over the same files to it per instance.
  * A later instance that only takes an earlier one's derived file is not counted: the bar is capped at the total. A type that takes
- * groups counts only the files its groups form over (132b M-5): not the `originalOnly` files of a retry, a lone shot, or a group
+ * groups counts only the files its groups form over: not the `originalOnly` files of a retry, a lone shot, or a group
  * that dissolves below `min_files`, none of which is transformed; a single-file type counts every file it applies to.
  */
 export function transformPassBytes(
@@ -73,7 +73,7 @@ export class JobProgress {
 
   /**
    * The files an exporter of this job is sending and how far each is: its name as progress reports it, the bytes moved of THAT file (whole and not negative, whatever the
-   * exporter reported) and its size (null when unknown). What the stop reads while it waits for the files to land (D154); empty before any file has been reported, and
+   * exporter reported) and its size (null when unknown). What the stop reads while it waits for the files to land; empty before any file has been reported, and
    * again once its file is reported or its phase ends.
    */
   filesInFlight(): Array<{ file: string; bytesDone: number; bytesTotal: number | null }> {
@@ -121,7 +121,7 @@ export class JobProgress {
   }
 
   /**
-   * The `downloading` phase got `bytes` more into the work dir, `file` the latest (R147). Rate and
+   * The `downloading` phase got `bytes` more into the work dir, `file` the latest. Rate and
    * ETA count from the phase's start.
    */
   downloaded(bytes: number, file: string): void {
@@ -138,7 +138,7 @@ export class JobProgress {
   }
 
   /**
-   * The `transforming` phase starts. Each instance reports a pass over the files it applies to (R532), so
+   * The `transforming` phase starts. Each instance reports a pass over the files it applies to, so
    * its total is the sum of those passes, `transformPassBytes`, and its tally starts at zero: the bar
    * reaches 100 % with the last instance, not the first (96). The totals the exporters count come back
    * with `endTransforms()`.
@@ -152,7 +152,7 @@ export class JobProgress {
 
   /**
    * A transform got `bytes` further, proportional to the size of the source it works on, `current`
-   * that file (R532). Counted like a download: `bytes_done` is the sum so far, capped at the total,
+   * that file. Counted like a download: `bytes_done` is the sum so far, capped at the total,
    * rate and ETA from the phase's start.
    */
   transformed(bytes: number, current?: string): void {

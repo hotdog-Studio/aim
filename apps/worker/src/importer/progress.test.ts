@@ -127,7 +127,7 @@ describe('JobProgress', () => {
     expect(view.bytes_done).toBeUndefined();
   });
 
-  it('counts a transform\'s byte deltas against the stage\'s input like a download, with rate and ETA from the phase start (R532)', () => {
+  it('counts a transform\'s byte deltas against the stage\'s input like a download, with rate and ETA from the phase start', () => {
     const { progress, view, tick } = setup();
     progress.totals(2, 5000);
     progress.phase('transforming');
@@ -181,7 +181,7 @@ describe('JobProgress', () => {
     expect(transformPassBytes([instance('v', ['video'])], [photo(5)], NO_TYPES)).toBe(0);
   });
 
-  describe('for a grouped type, only the files a group takes (132b M-5)', () => {
+  describe('for a grouped type, only the files a group takes', () => {
     const grouped = (id: string, group?: Record<string, unknown>): TransformInstance =>
       ({ ...instance(id), type: 'pano', group }) as unknown as TransformInstance;
     const single = (id: string): TransformInstance => ({ ...instance(id), type: 'single' }) as unknown as TransformInstance;
@@ -248,7 +248,7 @@ describe('JobProgress', () => {
   });
 });
 
-describe('JobProgress.filesInFlight: the files being finished, each with its own bytes (D154)', () => {
+describe('JobProgress.filesInFlight: the files being finished, each with its own bytes', () => {
   const sizes: Record<string, number> = { 'DCIM/A.JPG': 400, 'DCIM/B.MP4': 8_000 };
   function flying() {
     const progress = new JobProgress(
@@ -292,7 +292,7 @@ describe('JobProgress.filesInFlight: the files being finished, each with its own
     expect(progress.filesInFlight()).toEqual([{ file: 'DCIM/C.JPG', bytesDone: 50, bytesTotal: null }]);
   });
 
-  it('a download, a transform or a file only named is not a file being finished: the soft stop aborts them, so they are never reported to the supervisor as one (D154)', () => {
+  it('a download, a transform or a file only named is not a file being finished: the soft stop aborts them, so they are never reported to the supervisor as one', () => {
     const progress = flying();
     progress.received(10, 'DCIM/B.MP4');
     progress.downloaded(5, 'DCIM/B.MP4');
@@ -323,7 +323,7 @@ describe('JobProgress.filesInFlight: the files being finished, each with its own
     expect(progress.filesInFlight()).toEqual([]);
   });
 
-  it('gives whole, non-negative numbers of bytes whatever an exporter reports: a fraction is floored, a negative or a number that is no number is none (D154)', () => {
+  it('gives whole, non-negative numbers of bytes whatever an exporter reports: a fraction is floored, a negative or a number that is no number is none', () => {
     const progress = flying();
     progress.instances([{ id: 'nas', name: 'NAS' }], 3);
     progress.bytes('nas', 0, 'DCIM/B.MP4');

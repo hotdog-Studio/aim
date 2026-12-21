@@ -22,7 +22,7 @@ import type { SettingsStore } from '../settings-store.ts';
 import type { JobProgress } from './progress.ts';
 
 export interface ImportDeps {
-  /** Where each running job says which file it is finishing (the worker's stop reports it, D154). */
+  /** Where each running job says which file it is finishing (the worker's stop reports it). */
   flights?: FlightBoard;
   db: Db;
   bus: Bus;
@@ -39,9 +39,9 @@ export interface ImportDeps {
   appVersion?: string;
   now?: () => Date;
   /**
-   * Thumbnails (Task 49): the imported and partial files, after the exporters ran. `signal` is
+   * Thumbnails: the imported and partial files, after the exporters ran. `signal` is
    * the job's cancel: the step stops on it, and a cancel during the step leaves the job's outcome
-   * as its files determined (R120).
+   * as its files determined.
    */
   afterExport?: (jobId: number, files: MediaFile[], signal: AbortSignal) => Promise<void>;
   notify?: (ev: NotifyEvent) => void;
@@ -53,7 +53,7 @@ export interface ImportDeps {
 
 /**
  * An earlier job's result for a retried file, as its row stored it: the location still carries a derived file's variant prefix
- * (`proxy:/photos/…`, R127).
+ * (`proxy:/photos/…`).
  */
 export type LandedResult = Pick<ExportResultRow, 'exporter_id' | 'status' | 'location' | 'verified' | 'error' | 'variant'>;
 
@@ -63,7 +63,7 @@ export type LandedResult = Pick<ExportResultRow, 'exporter_id' | 'status' | 'loc
  */
 export interface RetryPlan {
   /**
-   * A merge's first file (`keep_original` off) carries `members`, and each of its members is a file of the plan of its own (O10),
+   * A merge's first file (`keep_original` off) carries `members`, and each of its members is a file of the plan of its own,
    * right after it, with `memberOf` naming the first file (the earlier rule that the members stay merged and unexported is gone).
    */
   files: Array<{
@@ -74,7 +74,7 @@ export interface RetryPlan {
     mtime: number;
     instances: string[];
     landed: string[];
-    /** What those instances reported, oldest job first (final review I-1): the retry's `earlierResults` start with them. */
+    /** What those instances reported, oldest job first: the retry's `earlierResults` start with them. */
     landedResults: LandedResult[];
     /** Set on a first file of a merge: how many of its members this retry exports (planned members and retryable ones); 0 when a later retry settled them all. */
     members?: number;
@@ -90,13 +90,13 @@ export interface RetryPlan {
 export interface RetriedFile {
   /** Only these instances run for the file, and only they settle it. */
   readonly instances: readonly string[];
-  /** The instances that did or skipped it in the job retried or one it retries (R22). */
+  /** The instances that did or skipped it in the job retried or one it retries. */
   readonly landed: readonly string[];
   /** What they reported for it, oldest job first: the retry's exporters see these before this job's own results (`earlierResults`). */
   readonly landedResults: readonly LandedResult[];
   readonly checksum?: string;
   /**
-   * Set on a merge's first file and on each of its members (O10): the file's original is exported and the merge is not made again,
+   * Set on a merge's first file and on each of its members: the file's original is exported and the merge is not made again,
    * so a grouped transform takes none of them.
    */
   readonly originalOnly?: boolean;
@@ -114,13 +114,13 @@ export interface PendingFile {
   readonly seq: number;
   /** Where the file can be read: the card itself, or the work dir for a downloaded copy. */
   localPath: string;
-  /** A downloaded copy's own size and mtime (R159); the scanned ones stay the dedupe key. */
+  /** A downloaded copy's own size and mtime; the scanned ones stay the dedupe key. */
   local?: { size: number; mtime: number };
   /** Set once its dates were read; only such files are exported. */
   media?: MediaFile;
   /**
    * Set by the transform stage: what the exporters get for this row, `media` unless a transform
-   * dropped it, then the files derived from it (R127). Unset, they get `media` alone.
+   * dropped it, then the files derived from it. Unset, they get `media` alone.
    */
   outputs?: MediaFile[];
   readonly results: ExportResultRow[];
@@ -128,9 +128,9 @@ export interface PendingFile {
   final?: FinalFileStatus;
   /** Set in a retry job. */
   readonly retry?: RetriedFile;
-  /** A known file: the instances it still runs for, those with no record of it (GC7); undefined = every instance. */
+  /** A known file: the instances it still runs for, those with no record of it; undefined = every instance. */
   readonly only?: readonly string[];
-  /** The instances whose exporter type takes the file's kind (R474); undefined = every instance takes it. */
+  /** The instances whose exporter type takes the file's kind; undefined = every instance takes it. */
   readonly takers?: readonly string[];
   /** The file's xxh128 when the duplicate check had to read it (a same-size candidate); recorded in the dedupe index. */
   hash?: string;
@@ -157,7 +157,7 @@ export interface MountedCard {
   readonly instances: ExporterInstance[];
   /** An uploader follows, so local copies compute SHA-1 on their read pass. */
   readonly wantSha1: boolean;
-  /** What the exporters are told of the card's source (`ExportContext.source`, R668): set for a drop folder card only. */
+  /** What the exporters are told of the card's source (`ExportContext.source`): set for a drop folder card only. */
   readonly source?: ExportContext['source'];
   /** A retry job's plan, read from its original job at mount. */
   readonly retry?: RetryPlan;
@@ -180,8 +180,8 @@ export interface JobState {
   /** Files a transform failed for: the job ends `partial` (their originals were still exported). */
   transformFailures: number;
   /**
-   * A drop folder's files already imported: skipped with no row (R245), so the finish adds them to
-   * the rows' skipped count (R285).
+   * A drop folder's files already imported: skipped with no row, so the finish adds them to
+   * the rows' skipped count.
    */
   unlistedSkipped: number;
   /**
@@ -222,11 +222,11 @@ export function failureText(results: ExportResultRow[]): string | null {
   return parts.length > 0 ? parts.join('; ') : null;
 }
 
-/** The job-log line for an instance that copies every file but whose layout is no card mirror: `n` support files it leaves (decision 2). */
+/** The job-log line for an instance that copies every file but whose layout is no card mirror: `n` support files it leaves. */
 export const leftSupportLine = (instanceName: string, n: number): string =>
   `${instanceName}: support files are copied only by a card-mirror layout; ${n} skipped`;
 
-/** A support file (R482): it rides the pipeline like a media file, but is no photo, video or audio of the job. */
+/** A support file: it rides the pipeline like a media file, but is no photo, video or audio of the job. */
 export const isSupport = (p: PendingFile): boolean => p.scanned.support !== undefined;
 
 /** The files the job counts as its own (`files_total`): the support files are copied along and counted in the bytes only. */
@@ -245,8 +245,8 @@ function rowStatus(p: PendingFile, status: FinalFileStatus): { status: string; r
 
 /**
  * Writes a file's final status (its error: the instances' failures, else `fallback`). A file every
- * instance that ran for it did or skipped enters the dedupe index at once (R23); one they all
- * skipped is `skipped` / `at_destination` (R25).
+ * instance that ran for it did or skipped enters the dedupe index at once; one they all
+ * skipped is `skipped` / `at_destination`.
  */
 export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus, fallback?: string): void {
   p.final = status;
@@ -265,7 +265,7 @@ export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus
 }
 
 /**
- * The file's key in the dedupe index, with the xxh128 and the camera body it is known by (Decision 5): the checksum an
+ * The file's key in the dedupe index, with the xxh128 and the camera body it is known by: the checksum an
  * exporter or the duplicate check produced, else none (the finish may add it); a support file has no body.
  */
 export function indexImported(st: JobState, p: PendingFile): void {
@@ -287,7 +287,7 @@ export function indexImported(st: JobState, p: PendingFile): void {
 
 /**
  * Whether `instanceId` runs for the file: every instance does, except those whose exporter type does not take
- * the file's kind (R474), for a known file all but those without a record of it (GC7) and in a retry all
+ * the file's kind, for a known file all but those without a record of it and in a retry all
  * but those it is retried against.
  */
 export function runsFor(p: PendingFile, instanceId: string): boolean {
@@ -295,7 +295,7 @@ export function runsFor(p: PendingFile, instanceId: string): boolean {
   return (p.only ?? p.retry?.instances)?.includes(instanceId) ?? true;
 }
 
-/** `instanceId` has the file (it did or skipped every file of the row): its per-instance record (GC7). */
+/** `instanceId` has the file (it did or skipped every file of the row): its per-instance record. */
 export function recordInstanceHas(st: JobState, p: PendingFile, instanceId: string): void {
   st.deps.db
     .insert(importedFileExporters)
@@ -322,7 +322,7 @@ export function outputsOf(p: PendingFile): MediaFile[] {
   return p.outputs ?? (p.media === undefined ? [] : [p.media]);
 }
 
-/** The results each instance owes the row: one per file it gets for it (R127). */
+/** The results each instance owes the row: one per file it gets for it. */
 export const resultsOwed = (p: PendingFile): number => Math.max(1, outputsOf(p).length);
 
 /** Settles the file once every instance that runs for it has reported each of its files. */
@@ -335,9 +335,9 @@ export function settleIfComplete(st: JobState, card: MountedCard, p: PendingFile
 }
 
 /**
- * The file landed somewhere (R22): an instance other than `instanceId` did or skipped it in this
+ * The file landed somewhere: an instance other than `instanceId` did or skipped it in this
  * job, or, for a retried file, in the job it retries or one before that. A known file re-run for
- * some instances (`only`, GC7) has a record for at least one other instance, so it landed too.
+ * some instances (`only`) has a record for at least one other instance, so it landed too.
  */
 export function landed(p: PendingFile, instanceId?: string): boolean {
   if (p.only !== undefined) return true;
@@ -346,7 +346,7 @@ export function landed(p: PendingFile, instanceId?: string): boolean {
 }
 
 /**
- * The card could not be read for this file: `failed` / `read_error`, never partial (R22). A file
+ * The card could not be read for this file: `failed` / `read_error`, never partial. A file
  * that landed elsewhere ends plain `failed` with the error instead, so a retry offers it again (`retryable`, which `landed(p)` decides
  * unless the caller knows better).
  */

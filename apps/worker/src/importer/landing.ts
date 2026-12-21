@@ -18,15 +18,14 @@ import type { Destination } from './destination.ts';
 import { instancesTaking } from './takes.ts';
 
 /**
- * Whether a drop folder's file may leave it is a question of what landed where (D1, R744). This module answers it from the records the
+ * Whether a drop folder's file may leave it is a question of what landed where. This module answers it from the records the
  * importer keeps: the ids of the card's enabled instances that keep bytes and take each kind (`keepersOf`), and for a file the proof that
  * its OWN bytes are at each of them (`Landing`). Nothing here changes a row; the after-import step and the scan's listing read it.
  */
 
 /**
  * The card's destinations that keep bytes. `kinds`: for each media kind, the ids of the enabled instances of the card whose type keeps
- * bytes and takes the kind. `places`: whether an instance, by its config, places the card's sidecar `relpath` (`ExporterType.placesSidecar`,
- * D47); false for a type that does not declare it. `destination`: where an instance puts its files now (`destinationOf`, D49, R868): what the
+ * bytes and takes the kind. `places`: whether an instance, by its config, places the card's sidecar `relpath` (`ExporterType.placesSidecar`); false for a type that does not declare it. `destination`: where an instance puts its files now (`destinationOf`): what the
  * step compares an earlier job's result against. `nameOf`: the instance's name for a log line (its id when absent).
  */
 export interface Keepers {
@@ -35,7 +34,7 @@ export interface Keepers {
   destination(instanceId: string): Destination;
   nameOf?(instanceId: string): string;
   /**
-   * Places a card sidecar for a clip the instance recorded a copy of, through the instance's type (`ExporterType.placeSidecarBeside`, D52, R908);
+   * Places a card sidecar for a clip the instance recorded a copy of, through the instance's type (`ExporterType.placeSidecarBeside`);
    * undefined when the type cannot or its config cannot be read.
    */
   placeBeside?(instanceId: string, request: SidecarBesideRequest): Promise<SidecarPlacement> | undefined;
@@ -47,14 +46,14 @@ const MEDIA_KINDS: readonly MediaKind[] = ['photo', 'video', 'audio'];
 export const NO_KEEPERS: Keepers = { kinds: new Map(), places: () => false, destination: () => ({ kind: 'identified', identity: undefined, dropIn: false }) };
 
 /**
- * The card's keepers (R744): of its resolved enabled exporters (the per-card exporter selection applied, never the job's own list, which
+ * The card's keepers: of its resolved enabled exporters (the per-card exporter selection applied, never the job's own list, which
  * an Import ▾ override or a Retry narrows), those whose type declares `keepsBytes`, per kind they take. A disabled instance is not in
  * `instances`; an instance of an unknown type has no type to declare it and is left out. Manifest, Webhook and Script never keep.
  */
 export function keepersOf(instances: readonly ExporterInstance[], plugins: PluginRegistry): Keepers {
   const keeping = instances.filter((i) => plugins.exporters.get(i.type)?.keepsBytes === true);
   const byId = new Map(keeping.map((i) => [i.id, i]));
-  // An instance's destination is worked out once for the step: a drop-in's identity hashes its config, and every proof check asks (Note 4).
+  // An instance's destination is worked out once for the step: a drop-in's identity hashes its config, and every proof check asks.
   const destinations = new Map<string, Destination>();
   return {
     kinds: new Map(MEDIA_KINDS.map((kind) => [kind, instancesTaking(keeping, plugins, kind)])),
@@ -91,13 +90,12 @@ export interface LandingFile {
 
 const keyOf = (volumeId: string, f: LandingFile): string => [volumeId, f.relpath, f.size, f.mtime].join('\0');
 
-/** What a destination file must still be: a regular file of the recorded size and this hash. A record with no hash cannot say (R895). */
+/** What a destination file must still be: a regular file of the recorded size and this hash. A record with no hash cannot say. */
 export interface Expected { readonly xxh128: string }
 
 /**
  * Whether the destination file at `location` still is what a record says: a regular file of exactly `size` bytes whose XXH3-128 is `expect.xxh128`
- * (read only when the sizes match). Any error, a missing file, a link, a folder or a cancelled read is "no": the proof is refused and the file stays
- * (R794 1, R869). `signal` stops the hash (R871).
+ * (read only when the sizes match). Any error, a missing file, a link, a folder or a cancelled read is "no": the proof is refused and the file stays. `signal` stops the hash.
  */
 export async function destinationHolds(location: string, size: number, expect: Expected, signal?: AbortSignal): Promise<boolean> {
   try {
@@ -110,7 +108,7 @@ export async function destinationHolds(location: string, size: number, expect: E
 }
 
 /**
- * What the step may do to copy an owed sidecar to a destination that lacks it (D52, R889): where the card's file is in the drop folder, the
+ * What the step may do to copy an owed sidecar to a destination that lacks it: where the card's file is in the drop folder, the
  * time to record, and a way to say what it did or why it did not. Left out, the step copies nothing.
  */
 export interface TopUp {
@@ -128,13 +126,13 @@ export interface ClipRef {
 }
 
 /**
- * How the proofs of EARLIER jobs are trusted (R794 1, D48, D49). `job` is the job whose after-import step this is: its own results stand (the
- * destinations it wrote are claimed until the job ends, R791; a settings change applies to the next job), while an earlier job's result stands
+ * How the proofs of EARLIER jobs are trusted. `job` is the job whose after-import step this is: its own results stand (the
+ * destinations it wrote are claimed until the job ends; a settings change applies to the next job), while an earlier job's result stands
  * only for the destination the instance has now (`Keepers.destination`) and, at a local one (Folder, Media server), only after
- * `Landing.confirm` found the file still there. `claim` takes a location for the step's job before it is read (R871): false when another job
- * holds it, and the proof is refused. `signal` is the job's cancel signal (R871). `holds` replaces the file check (a test). `refuseEarlier`: no
- * job signal is known (the step runs outside its job), so no earlier job's proof or record is trusted (R893). `topUp`: the step may copy an owed
- * sidecar an earlier job never placed (D52).
+ * `Landing.confirm` found the file still there. `claim` takes a location for the step's job before it is read: false when another job
+ * holds it, and the proof is refused. `signal` is the job's cancel signal. `holds` replaces the file check (a test). `refuseEarlier`: no
+ * job signal is known (the step runs outside its job), so no earlier job's proof or record is trusted. `topUp`: the step may copy an owed
+ * sidecar an earlier job never placed.
  */
 export interface Recheck {
   readonly job: number;
@@ -150,7 +148,7 @@ interface Proof {
   readonly job: number;
   readonly exporter: string;
   readonly location: string | null;
-  /** `export_results.destination`: where the result landed, for the destinations a path does not name (R870). */
+  /** `export_results.destination`: where the result landed, for the destinations a path does not name. */
   readonly destination: string | null;
   /** The XXH3-128 the proof's own job row recorded for the file; null when it holds none. */
   readonly checksum: string | null;
@@ -190,7 +188,7 @@ export class Landing {
     this.recheck = recheck;
   }
 
-  /** The instances that must hold a file of `kind`; none: the file stays (R744). */
+  /** The instances that must hold a file of `kind`; none: the file stays. */
   private required(kind: MediaKind): readonly string[] {
     return this.keepers.kinds.get(kind) ?? [];
   }
@@ -231,9 +229,9 @@ export class Landing {
   }
 
   /**
-   * Whether an earlier job's record at instance `id` stands for the destination the instance has now (D49, R870): a local one when its
+   * Whether an earlier job's record at instance `id` stands for the destination the instance has now: a local one when its
    * `location` lies under a root of the instance (and, after `confirm`, still holds the file); a named one (rclone, restic, Immich) when the
-   * recorded destination is the instance's identity now (a drop-in's sidecar record also needs the location it was placed at, R892). `confirmedAs`
+   * recorded destination is the instance's identity now (a drop-in's sidecar record also needs the location it was placed at). `confirmedAs`
    * tells whether the file was found as recorded.
    */
   private standsNow(id: string, where: { location: string | null; destination: string | null }, confirmedAs: boolean, sidecar = false): boolean {
@@ -246,8 +244,7 @@ export class Landing {
 
   /**
    * Whether the instance's results for the file (`mine`, all of one instance) still stand: any `done` original; and, for a step (`recheck`),
-   * where only an earlier job's result is there, one that stands for the destination now (`standsNow`) and was found as recorded (R794 1,
-   * R868). A step that never called `confirm` for the file refuses such a result at a local destination.
+   * where only an earlier job's result is there, one that stands for the destination now (`standsNow`) and was found as recorded). A step that never called `confirm` for the file refuses such a result at a local destination.
    */
   private stands(key: string, mine: readonly Proof[]): boolean {
     const [first] = mine;
@@ -257,7 +254,7 @@ export class Landing {
     return mine.some((p) => p.job === recheck.job || this.earlierStands(recheck, p.exporter, p, this.confirmed.has(Landing.confirmedKey('original', key, p.job, p.exporter))));
   }
 
-  /** Whether an EARLIER job's record stands: never when no job signal is known (R893), else as `standsNow` says. */
+  /** Whether an EARLIER job's record stands: never when no job signal is known, else as `standsNow` says. */
   private earlierStands(recheck: Recheck, id: string, where: { location: string | null; destination: string | null }, confirmedAs: boolean, sidecar = false): boolean {
     return recheck.refuseEarlier !== true && this.standsNow(id, where, confirmedAs, sidecar);
   }
@@ -277,7 +274,7 @@ export class Landing {
   }
 
   /**
-   * Looks at `location` once more for a record of an earlier job: claims it for the step's job first (R871), then compares the file with what
+   * Looks at `location` once more for a record of an earlier job: claims it for the step's job first, then compares the file with what
    * was recorded. False (and nothing read) when the job was cancelled, another job holds the location, or the file differs.
    */
   private async lookAt(location: string, size: number, expect: Expected): Promise<boolean> {
@@ -292,8 +289,7 @@ export class Landing {
   }
 
   /**
-   * Looks again, at each local instance (Folder, Media server) of `kind`, at the destinations of the EARLIER jobs' proofs for the file (R794 1,
-   * R868): a later job, another instance on the same root or a person may have replaced the file there, whatever the instance's own collision
+   * Looks again, at each local instance (Folder, Media server) of `kind`, at the destinations of the EARLIER jobs' proofs for the file): a later job, another instance on the same root or a person may have replaced the file there, whatever the instance's own collision
    * rule says. The proof stands only if the destination is a regular file of the recorded size whose hash equals the checksum the proof's job
    * row recorded; no checksum, a missing file, a location outside the instance's roots, a read error or a cancel refuses it. Sequential:
    * hashing is the cost, and one file at a time keeps the step quiet.
@@ -339,7 +335,7 @@ export class Landing {
 
   /**
    * Whether a file with these bytes (an XXH128) was imported and its own bytes landed everywhere (`original`): the proof for a
-   * duplicate (C1-03) or a renamed copy matched by its content (RX-11). A row that is a merge member, was found at the destination or
+   * duplicate or a renamed copy matched by its content. A row that is a merge member, was found at the destination or
    * only reached a destination as a transform's output is no twin: it was not `imported`, or has no result for its original.
    */
   twin(checksum: string | null, kind: MediaKind): boolean {
@@ -360,15 +356,15 @@ export class Landing {
     return found;
   }
 
-  /** The instances that keep bytes, take any of the clips' `kinds` and can place the sidecar under their config (D47). */
+  /** The instances that keep bytes, take any of the clips' `kinds` and can place the sidecar under their config. */
   private capable(f: LandingFile, kinds: readonly MediaKind[]): string[] {
     return [...new Set(kinds.flatMap((kind) => this.required(kind)).filter((id) => this.keepers.places(id, f.relpath)))];
   }
 
   /**
    * Looks again at the destinations of the EARLIER jobs' records of a card sidecar at each capable local instance, as `confirm` does for a
-   * clip (D48, R869): a regular file of the recorded size and hash. A record without a location or without a hash is not looked at and stays
-   * refused (R895: the modified time alone cannot tell a copy from another file).
+   * clip: a regular file of the recorded size and hash. A record without a location or without a hash is not looked at and stays
+   * refused (the modified time alone cannot tell a copy from another file).
    */
   async confirmSidecar(volumeId: string, f: LandingFile, kinds: readonly MediaKind[]): Promise<void> {
     const recheck = this.recheck;
@@ -387,11 +383,11 @@ export class Landing {
   }
 
   /**
-   * Whether the sidecar is owed (some instance that keeps bytes, takes any of the clips' `kinds` and can place it under its config did or was to,
-   * D47) and whether every such instance placed it (R745): an instance that cannot (Immich, restic, a Folder with `sidecars` off for a
+   * Whether the sidecar is owed (some instance that keeps bytes, takes any of the clips' `kinds` and can place it under its config did or was to) and
+   * whether every such instance placed it: an instance that cannot (Immich, restic, a Folder with `sidecars` off for a
    * non-essential file, a drop-in that does not declare `placesSidecar`) does not count. No such instance: not owed, the sidecar stays alone and
    * holds nothing back. For a step, an earlier job's record stands only as an earlier job's proof does (`standsNow`), a local one after
-   * `confirmSidecar`; a record without a location is refused (D48, R869).
+   * `confirmSidecar`; a record without a location is refused.
    */
   sidecarVerdict(volumeId: string, f: LandingFile, kinds: readonly MediaKind[]): SidecarVerdict {
     const required = this.capable(f, kinds);
@@ -410,7 +406,7 @@ export class Landing {
 
   /**
    * The copy of a clip at instance `id` that an earlier proof stands for (the clip's own, else a twin's with its bytes): where a sidecar is placed
-   * beside (D52, R889). The proof must stand as any earlier proof does (the destination now, found as recorded). Undefined when none does.
+   * beside. The proof must stand as any earlier proof does (the destination now, found as recorded). Undefined when none does.
    */
   private clipCopy(volumeId: string, clips: readonly ClipRef[], id: string): { clip: LandingFile; location: string } | undefined {
     const recheck = this.recheck;
@@ -429,11 +425,11 @@ export class Landing {
 
   /**
    * Copies an OWED card sidecar to each capable instance that holds no standing record of it, beside the copy of the clip an earlier job placed
-   * there (D52, R889), so a clip imported before (or a duplicate of one) can leave the drop folder with its sidecars. The instance's type does the
-   * placing (R908: Folder, Media server and rclone; restic and Immich take no sidecars, D47) where its own export would (R909). A type that cannot,
+   * there, so a clip imported before (or a duplicate of one) can leave the drop folder with its sidecars. The instance's type does the
+   * placing (Folder, Media server and rclone; restic and Immich take no sidecars) where its own export would. A type that cannot,
    * a clip whose own proof does not stand, a sidecar that changed or is gone, a name another job holds, one that is taken or a failed copy leaves the sidecar
    * unproven, and the log says why. The copy never goes over an existing name; it is recorded in `sidecar_copies` with its location, the hash when the type
-   * gives one, the instance's identity (rclone) and the job. Nothing is copied for a cancelled job, without the step's hook, or when no job signal is known (R893).
+   * gives one, the instance's identity (rclone) and the job. Nothing is copied for a cancelled job, without the step's hook, or when no job signal is known.
    */
   async topUp(volumeId: string, f: LandingFile, clips: readonly ClipRef[], kinds: readonly MediaKind[]): Promise<void> {
     const recheck = this.recheck;
@@ -448,7 +444,7 @@ export class Landing {
 
   /**
    * One instance's part of `topUp`: the instance's own type places the sidecar beside the clip's recorded copy (`Keepers.placeBeside`; the step
-   * touches no destination itself, R908), and the placement is recorded.
+   * touches no destination itself), and the placement is recorded.
    */
   private async copyBeside(recheck: Recheck, top: TopUp, volumeId: string, f: LandingFile, clips: readonly ClipRef[], id: string): Promise<void> {
     const label = this.keepers.nameOf?.(id) ?? id;
@@ -531,8 +527,8 @@ function parentKinds(relpath: string, clips: ReadonlyMap<string, MediaKind[]>): 
 /**
  * The rows the after-import step is handed: each job row with whether its own bytes are proven at every destination that keeps them
  * (`AfterImportRow.landed`). An `imported` row by its original's results; a skipped row already imported by its own key's results, else
- * by a twin of its bytes (a renamed copy matched by content, RX-11); a duplicate by a twin (C1-03); a sidecar by the records of the
- * instances that placed it, for the kinds of the clips it pairs with in the rows, with whether it is `owed` (D48). Any other row is not proven.
+ * by a twin of its bytes (a renamed copy matched by content); a duplicate by a twin; a sidecar by the records of the
+ * instances that placed it, for the kinds of the clips it pairs with in the rows, with whether it is `owed`. Any other row is not proven.
  */
 export function withLanding(db: Db, volumeId: string, rows: readonly JobFileRow[], keepers: Keepers, landing: Landing = new Landing(db, keepers)): AfterImportRow[] {
   const clips = clipKinds(rows);
@@ -553,7 +549,7 @@ export function withLanding(db: Db, volumeId: string, rows: readonly JobFileRow[
 }
 
 /**
- * `withLanding` for the step of the job `recheck.job` (R794 1, R868, R869): before the rows are judged, the destinations behind an EARLIER
+ * `withLanding` for the step of the job `recheck.job`: before the rows are judged, the destinations behind an EARLIER
  * job's proof or sidecar record at a local instance are looked at again (`Landing.confirm`, `confirmSidecar`), so a file whose copy was
  * replaced stays. A proof of the step's own job needs no look; an earlier one also has to be for the destination the instance has now.
  */
@@ -577,7 +573,7 @@ export async function withVerifiedLanding(db: Db, volumeId: string, rows: readon
 
 /**
  * The clips of `rows` a sidecar pairs with when every one of them is a clip the step takes that the job did not import itself (imported before,
- * or a duplicate) and whose own bytes are proven: the clips the sidecar may be copied beside (D52). Undefined when any pairs otherwise, or none does.
+ * or a duplicate) and whose own bytes are proven: the clips the sidecar may be copied beside. Undefined when any pairs otherwise, or none does.
  */
 function clipsOf(landing: Landing, volumeId: string, rows: readonly JobFileRow[], sidecar: string): ClipRef[] | undefined {
   const keys = new Set(parentKeysOf(sidecar));
@@ -595,7 +591,7 @@ function clipsOf(landing: Landing, volumeId: string, rows: readonly JobFileRow[]
   return refs.length > 0 ? refs : undefined;
 }
 
-/** `Landing.topUp` for each sidecar row whose clips are all ones the step takes that the job did not import (D52, R889). */
+/** `Landing.topUp` for each sidecar row whose clips are all ones the step takes that the job did not import. */
 async function topUpSidecars(landing: Landing, volumeId: string, rows: readonly JobFileRow[], clips: ReadonlyMap<string, MediaKind[]>): Promise<void> {
   for (const r of rows) {
     const { relpath, size, mtime } = r;

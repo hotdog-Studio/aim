@@ -22,8 +22,8 @@ function keepsTree(instance: ExporterInstance, plugins: PluginRegistry): boolean
 
 /**
  * The ids of the `instances` that copy every file of a camera folder (`copy_all_files`, the Folder exporter's option) under
- * a layout that holds `{card_path}`: the only ones that receive a card's support files (R482), whatever kinds they take.
- * Under any other layout the files would have no place of their own, so they are not copied (owner decision 2, 2026-11-08).
+ * a layout that holds `{card_path}`: the only ones that receive a card's support files, whatever kinds they take.
+ * Under any other layout the files would have no place of their own, so they are not copied.
  */
 export const instancesCopyingAll = (instances: readonly ExporterInstance[], plugins: PluginRegistry): string[] =>
   instances.filter((i) => exporterFlag(i, plugins, 'copy_all_files') === true && keepsTree(i, plugins)).map((i) => i.id);
@@ -33,7 +33,7 @@ export const instancesLeavingSupport = (instances: readonly ExporterInstance[], 
   instances.filter((i) => exporterFlag(i, plugins, 'copy_all_files') === true && !keepsTree(i, plugins));
 
 /**
- * The ids of the `instances` whose exporter type takes `kind` (R474), in their order. An instance whose type is
+ * The ids of the `instances` whose exporter type takes `kind`, in their order. An instance whose type is
  * unknown takes the default kinds, so it still fails as it did, with its own message, for a photo.
  */
 export function instancesTaking(instances: readonly ExporterInstance[], plugins: PluginRegistry, kind: MediaKind): string[] {
@@ -43,7 +43,7 @@ export function instancesTaking(instances: readonly ExporterInstance[], plugins:
 const MEDIA_KINDS: readonly MediaKind[] = ['photo', 'video', 'audio'];
 
 /**
- * The kinds of `instance` that no other of the job's `instances` takes (R704): the files for which it is the only destination, so
+ * The kinds of `instance` that no other of the job's `instances` takes: the files for which it is the only destination, so
  * no other exporter can fail for them and leave a Retry needing the original. An instance of an unknown type takes the default
  * kinds, as `instancesTaking` counts it.
  */
@@ -58,7 +58,7 @@ export function soleTakerKinds(instance: ExporterInstance, instances: readonly E
 const KINDS_OF = new WeakMap<ExporterInstance, { type: ExporterType | undefined; kinds: readonly MediaKind[] }>();
 
 /**
- * The kinds one instance receives: its type's `takes`, given the instance's config as the type parses it (R597). The config is
+ * The kinds one instance receives: its type's `takes`, given the instance's config as the type parses it. The config is
  * parsed only for a `takes` that is a function, and once per instance object (settings are replaced, not edited, so a changed
  * config is a new object). An instance whose config does not parse gets no config to answer from, so it takes the default kinds and
  * fails with its own message.

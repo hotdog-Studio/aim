@@ -4,7 +4,7 @@ import type { TransformInstance } from '@aim/core/settings';
 import { builtinRegistry } from '../plugins/load.ts';
 import { estimateOutputBytes, outputFactorOf } from './space.ts';
 
-/** D5, C4-04: what the transforms' derived files are expected to add to the work dir. */
+/** What the transforms' derived files are expected to add to the work dir. */
 
 const MB = 1024 * 1024;
 const registry = builtinRegistry();

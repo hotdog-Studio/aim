@@ -66,7 +66,7 @@ async function recordChecksum(st: JobState, p: PendingFile & { media: NonNullabl
 }
 
 /**
- * The checksum a later job compares a file of the same camera body against (Decision 5): an exporter that hashes (Folder)
+ * The checksum a later job compares a file of the same camera body against: an exporter that hashes (Folder)
  * or the duplicate check has given most files theirs; the rest (an rclone or Immich copy) are read once here, with a
  * body known. Never for a file without one, which no earlier job could match.
  */
@@ -80,7 +80,7 @@ async function recordChecksums(st: JobState): Promise<void> {
 
 async function runAfterExport(st: JobState): Promise<void> {
   const { afterExport } = st.deps;
-  // R134: a job that ends cancelled (a user cancel, a pulled card, a shutdown) skips the step.
+  // A job that ends cancelled (a user cancel, a pulled card, a shutdown) skips the step.
   if (afterExport === undefined || st.token.cancelled) return;
   // A support file has no thumbnail and no place in the catalogue.
   const files = countedFiles(st.pending)
@@ -97,7 +97,7 @@ async function runAfterExport(st: JobState): Promise<void> {
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /**
- * Whether the orderly stop found nothing left to do (D154): every file the job listed has its final result and the last ones landed while the stop waited for them.
+ * Whether the orderly stop found nothing left to do: every file the job listed has its final result and the last ones landed while the stop waited for them.
  * ALL of this must hold, and in any doubt the job ends `failed` / "interrupted" as it always did: the reason is the orderly stop's and it never became hard (no Quit now, no
  * person's cancel, no pulled card); the scan ran to its end; no file is cancelled (an unfinished file, a file of an exporter that did not run, one a stop during the download, the
  * dates or the transforms left, all read cancelled); no step the job still owed was left out (an exporter that did not run, an exporter's end-of-job hook); the job had no fatal
@@ -111,7 +111,7 @@ function endedWholeUnderStop(st: JobState, counts: Counts): boolean {
 const STOP_LEFT_OUT_LINE = 'The stop came while the last files landed, and every file is imported; the stop left out the second read for the checksum a later import compares by, and the thumbnails';
 
 /**
- * R6: a user cancel ends `cancelled`; any other cancel reason fails the job with that reason, except an orderly stop that found
+ * A user cancel ends `cancelled`; any other cancel reason fails the job with that reason, except an orderly stop that found
  * nothing left to do (`endedWholeUnderStop`): that job ends as what its files say.
  * Otherwise the message names the transform failures and the suspicious dates, if any.
  */
@@ -152,7 +152,7 @@ const TERMINAL: ReadonlySet<JobStatus> = new Set(['success', 'partial', 'failed'
 const isTerminal = (status: string | null | undefined): status is JobStatus => TERMINAL.has(status as JobStatus);
 
 /**
- * The bytes the run moved beyond its media files' own (M8): the sidecars of the files that landed, as the instances copy them,
+ * The bytes the run moved beyond its media files' own: the sidecars of the files that landed, as the instances copy them,
  * and the support files that landed. Only what landed counts, so a job that copied everything ends with `bytes_done` equal to
  * `bytes_total`, and a file that failed or was found at the destination leaves its bytes out.
  */
@@ -177,8 +177,8 @@ function indexDuplicates(st: JobState): void {
 }
 
 /**
- * O10: a retried member's original is exported to the instances that failed the merged file, while the others hold the member as part
- * of the merge they landed. They have the file too (their per-instance record, GC7), whatever became of the member in this retry:
+ * A retried member's original is exported to the instances that failed the merged file, while the others hold the member as part
+ * of the merge they landed. They have the file too (their per-instance record), whatever became of the member in this retry:
  * a member that failed is still inside the merged file they keep, and the next import must not offer it to them, though
  * `keep_original` is off for it (it stays retryable for the instances that failed it). The holders are the instances that landed
  * the first file in the jobs retried.
@@ -194,7 +194,7 @@ function recordMergeHolders(st: JobState): void {
 
 /**
  * Settles the files left and derives the counters from the rows, plus a drop folder's skipped
- * files that have none (R285): every write of the counters, and the summary line, goes through
+ * files that have none: every write of the counters, and the summary line, goes through
  * here. The photo and video tallies count rows only; the bytes add the sidecars and support files that landed.
  */
 function settledCounts(st: JobState): { rows: JobFileRow[]; counts: Counts } {
@@ -210,7 +210,7 @@ function settledCounts(st: JobState): { rows: JobFileRow[]; counts: Counts } {
   return { rows, counts };
 }
 
-/** The status the job's row already ended with, if it has: a forced shutdown failed it (R209). */
+/** The status the job's row already ended with, if it has: a forced shutdown failed it. */
 function storedEnd(st: JobState): JobStatus | undefined {
   const stored = st.deps.db.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, st.job.id)).get()?.status;
   return isTerminal(stored) ? stored : undefined;
@@ -243,7 +243,7 @@ function leavesNoJob(st: JobState, rows: readonly JobFileRow[]): boolean {
  * Settles every file and derives the counters from the rows. A check that finds nothing (`leavesNoJob`) ends there: its job is removed and the
  * caller learns of it from `job.removed`. Any other job gets its outcome, runs the after-export step (thumbnails), then writes the terminal
  * row and notifies (a success that imported a file sends `job.finished`, a failed or partial one `job.problem`). The work dir is removed by the caller.
- * A job whose row has already ended (a forced shutdown failed it while this run went on, R209)
+ * A job whose row has already ended (a forced shutdown failed it while this run went on)
  * keeps that end: its files settle and its counters follow them, nothing else is written or sent.
  */
 export async function finishPhase(st: JobState): Promise<JobStatus> {
@@ -256,12 +256,12 @@ export async function finishPhase(st: JobState): Promise<JobStatus> {
   const whole = endedWholeUnderStop(st, counts);
   const outcome = outcomeOf(st, counts, whole);
   if (whole) st.log('info', STOP_LEFT_OUT_LINE);
-  // R120: every file has settled, so the outcome is fixed before the after-export step; a cancel
+  // Every file has settled, so the outcome is fixed before the after-export step; a cancel
   // or a pulled card while it runs stops it and leaves the job as its files determined.
   await runAfterExport(st);
-  // The finish phase's reads (checksums, thumbnails) are over: only now may a pull of the card stop mattering to the job (C1-07).
+  // The finish phase's reads (checksums, thumbnails) are over: only now may a pull of the card stop mattering to the job.
   if (st.card !== undefined) releaseCard(st, st.card, true);
-  // The shutdown may have failed the job while the step ran (R224); this read and the write below
+  // The shutdown may have failed the job while the step ran; this read and the write below
   // run with no await between them.
   const endedMeanwhile = storedEnd(st);
   if (endedMeanwhile !== undefined) return keepEnd(st, endedMeanwhile);

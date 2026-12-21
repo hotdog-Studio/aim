@@ -4,7 +4,7 @@ import { readsCard } from './release.ts';
 import type { FinalFileStatus } from '../counters.ts';
 import type { PendingFile } from './state.ts';
 
-/** `readsCard` (C1-07, SW-B-03): whether the job still has to read the card for one file. */
+/** `readsCard`: whether the job still has to read the card for one file. */
 
 const CARD = path.resolve('/mnt/card');
 const WORK = path.resolve('/config/work/1');
@@ -32,7 +32,7 @@ describe('readsCard', () => {
     expect(readsCard(pending({}), CARD, noFinishReads)).toBe(true);
   });
 
-  it("is false for an unsettled file whose exported files are all outside the card, though its original stays on it: a 'Keep original: off' transform (SW-B-03)", () => {
+  it("is false for an unsettled file whose exported files are all outside the card, though its original stays on it: a 'Keep original: off' transform", () => {
     const derived = media(WORK, 'DSC1.dng');
     expect(readsCard(pending({ outputs: [derived] }), CARD, noFinishReads)).toBe(false);
   });
@@ -42,7 +42,7 @@ describe('readsCard', () => {
     expect(readsCard(pending({ original: media(WORK) }), CARD, noFinishReads)).toBe(false);
   });
 
-  it("is true while the job's finish phase will read the original on the card, for a file that landed or may still land (C1-07)", () => {
+  it("is true while the job's finish phase will read the original on the card, for a file that landed or may still land", () => {
     for (const final of [undefined, 'imported', 'partial', 'skipped'] as const) {
       expect(readsCard(pending({ final }), CARD, finishReads), String(final)).toBe(true);
     }
@@ -56,7 +56,7 @@ describe('readsCard', () => {
     expect(readsCard(pending({ final: 'imported', original: media(WORK) }), CARD, finishReads)).toBe(false);
   });
 
-  it("is true for an unsettled file with sidecars that a later instance reads from the card beside the original's source (SW-B-03)", () => {
+  it("is true for an unsettled file with sidecars that a later instance reads from the card beside the original's source", () => {
     const local = pending({ original: media(WORK), sidecars: ['DSC1.xmp'] });
     expect(readsCard(local, CARD, noFinishReads)).toBe(true);
     // Settled: every instance that copies sidecars has read them.

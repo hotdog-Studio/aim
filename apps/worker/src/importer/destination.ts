@@ -7,12 +7,12 @@ import { FOLDER_TYPE, FolderConfigSchema, rootsOf } from '../exporters/folder.ts
 import type { PluginRegistry } from '../plugins/registry.ts';
 
 /**
- * Where an instance puts its files NOW, as the after-import step needs to know it (D49, R868, R870):
+ * Where an instance puts its files NOW, as the after-import step needs to know it:
  * - `local`: a Folder or a Media server, whose files are paths this process can look at again. `roots`: the folders its files go under (root,
  *   videos_root, audio_root); undefined when its config cannot be read.
  * - `identified`: a destination that is named by a setting rather than by a path (rclone `remote:path`, a restic repository, an Immich server, or
- *   a drop-in exporter: a hash of its type and its non-secret config, R892). `identity`: that name; undefined when its config cannot be read.
- *   `dropIn`: the type is not one the worker names itself, so its sidecar records must carry the location they were placed at (R892).
+ *   a drop-in exporter: a hash of its type and its non-secret config). `identity`: that name; undefined when its config cannot be read.
+ *   `dropIn`: the type is not one the worker names itself, so its sidecar records must carry the location they were placed at.
  */
 export type Destination =
   | { readonly kind: 'local'; readonly roots: readonly string[] | undefined }
@@ -26,7 +26,7 @@ const textOf = (value: unknown): string | undefined => (typeof value === 'string
 /** A path with no empty segment, so `a//b/` and `a/b` are one. */
 const segments = (value: string): string => value.split('/').filter((s) => s !== '').join('/');
 
-/** `value` without the slashes that end it; every other slash is part of the place it names (R891: `remote:/a` and `remote:a` differ). */
+/** `value` without the slashes that end it; every other slash is part of the place it names (`remote:/a` and `remote:a` differ). */
 function withoutTrailingSlash(value: string): string {
   let end = value.length;
   while (end > 1 && value[end - 1] === '/') end -= 1;
@@ -45,7 +45,7 @@ function canonical(value: unknown): unknown {
 }
 
 /**
- * A drop-in exporter's identity (R892): the SHA-256 of its type and the config it parsed to without its secret fields (the schema's own secret marking,
+ * A drop-in exporter's identity: the SHA-256 of its type and the config it parsed to without its secret fields (the schema's own secret marking,
  * the one the masking uses), so the same destination reached with a new password is the same one and a changed path or server is another. Undefined
  * when the schema cannot be read: nothing says what is secret, so nothing can be compared.
  */
@@ -102,7 +102,7 @@ export function destinationOf(instance: ExporterInstance, plugins: PluginRegistr
   return { kind: 'identified', identity: type === undefined || config === undefined ? undefined : dropInIdentity(instance.type, config, type.config), dropIn: true };
 }
 
-/** What a result of `instance` records as its destination (`export_results.destination`, R870); undefined for a local type, an unknown one or a config nobody can read. */
+/** What a result of `instance` records as its destination (`export_results.destination`); undefined for a local type, an unknown one or a config nobody can read. */
 export function identityOf(instance: ExporterInstance, plugins: PluginRegistry): string | undefined {
   const where = destinationOf(instance, plugins);
   return where.kind === 'identified' ? where.identity : undefined;

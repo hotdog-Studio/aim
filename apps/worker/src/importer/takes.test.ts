@@ -5,7 +5,7 @@ import { PluginRegistry } from '../plugins/registry.ts';
 import type { ScannedFile } from '../scan.ts';
 import { instancesTaking, skipUntaken, soleTakerKinds } from './takes.ts';
 
-/** A type whose takes depends on its config, as the media-server exporter's does (R597). */
+/** A type whose takes depends on its config, as the media-server exporter's does. */
 const byConfig: ExporterType<z.ZodObject<{ photos: z.ZodDefault<z.ZodBoolean> }>> = {
   pluginKind: 'exporter',
   typeId: 'by-config',
@@ -24,7 +24,7 @@ const instance = (id: string, type: string, config: Record<string, unknown> = {}
 const scanned = (kind: ScannedFile['kind']): ScannedFile =>
   ({ relpath: `DCIM/X.${kind}`, kind, classification: { status: 'pending' } }) as unknown as ScannedFile;
 
-describe('instancesTaking with a takes function (R597)', () => {
+describe('instancesTaking with a takes function', () => {
   it("passes each instance's parsed config: photos off takes videos only, photos on takes both", () => {
     const instances = [instance('videos', 'by-config'), instance('both', 'by-config', { photos: true }), instance('nas', 'fixed')];
     expect([
@@ -57,7 +57,7 @@ describe('instancesTaking with a takes function (R597)', () => {
   });
 });
 
-describe('soleTakerKinds (R704)', () => {
+describe('soleTakerKinds', () => {
   const audioOnly: ExporterType = { ...fixed, typeId: 'audio-only', takes: ['audio'] } as unknown as ExporterType;
   const withAudio = new PluginRegistry();
   withAudio.register(byConfig as unknown as ExporterType);

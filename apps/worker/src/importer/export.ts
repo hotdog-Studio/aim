@@ -31,7 +31,7 @@ import type { JobState, LandedResult, MountedCard, PendingFile } from './state.t
 
 type Exportable = PendingFile & { media: MediaFile };
 
-/** One file an instance gets, on the row it rides: its own, or its source's for a derived file (R127). */
+/** One file an instance gets, on the row it rides: its own, or its source's for a derived file. */
 interface Item {
   readonly p: Exportable;
   readonly file: MediaFile;
@@ -63,13 +63,13 @@ function exportable(st: JobState, instanceId?: string): Exportable[] {
 /** Each row's files: its original, unless a transform dropped it, and the files derived from it. */
 const itemsOf = (files: Exportable[]): Item[] => files.flatMap((p) => outputsOf(p).map((file) => ({ p, file })));
 
-/** The size of the files the exporters get, derived ones and the sidecars transforms made for them included (R537; the live total only: a job's stored byte figures count rows, as for derived media). */
+/** The size of the files the exporters get, derived ones and the sidecars transforms made for them included (the live total only: a job's stored byte figures count rows, as for derived media). */
 export const bytesOf = (files: MediaFile[]): number => files.reduce((sum, f) => sum + f.size, 0) + derivedBytes(files);
 
 /**
  * What an instance does about sidecars: undefined when its exporter has no such option (Immich copies none), else
  * whether it copies them: its `sidecars` option, or `copy_all_files`, which copies the whole tree. With both off the clip's
- * essential files (R517) are still copied.
+ * essential files are still copied.
  */
 function sidecarOption(st: JobState, instance: ExporterInstance): boolean | undefined {
   const flag = exporterFlag(instance, st.deps.plugins, 'sidecars');
@@ -91,7 +91,7 @@ const sizeOf = (from: string): number => {
 };
 
 /**
- * The sizes of the sidecars transforms made for `files` (R537), in the work dir. Every exporter that copies sidecars at all copies
+ * The sizes of the sidecars transforms made for `files`, in the work dir. Every exporter that copies sidecars at all copies
  * these whatever its option says; one that sends the first `.xmp` as the asset's sidecar data (`xmpOnly`, Immich) counts that
  * one alone. A file that is gone counts nothing (its copy will warn).
  */
@@ -145,7 +145,7 @@ export function sidecarCounter(st: JobState, card: MountedCard): (p: PendingFile
  * others still run. When none can run, the job fails at once with their problems and no file gets
  * a result, so each stays retryable as it was. An instance that runs after another is checked
  * again at its turn: the earlier one may have filled a disk they share. An instance with no file to export (its
- * type takes none of the job's kinds, R474, or a known file is not its to run) is shown `skipped` and left alone: it
+ * type takes none of the job's kinds, or a known file is not its to run) is shown `skipped` and left alone: it
  * is neither validated nor reported, so an unreachable one cannot fail a job that owes it nothing.
  */
 export async function exportPhase(st: JobState, card: MountedCard): Promise<void> {
@@ -160,7 +160,7 @@ export async function exportPhase(st: JobState, card: MountedCard): Promise<void
   const prepared = await Promise.all(
     owing.map(async (instance): Promise<Prepared> => ({
       instance,
-      // Computed after the transforms, so the free-space check counts the derived files (R127).
+      // Computed after the transforms, so the free-space check counts the derived files.
       ready: await prepare(st, card, instance, itemBytes(st, itemsOf(exportable(st, instance.id)), sidecarCount(st, instance))),
     })),
   );
@@ -227,7 +227,7 @@ async function runInstance(st: JobState, card: MountedCard, { instance, ready }:
   }
   // Nothing of this instance is in flight any more, whatever the exporter left unreported.
   st.progress.fileEnded();
-  // The sidecars the instance placed are recorded once its export has ended, not as each result arrives (R787): the exporter has settled its
+  // The sidecars the instance placed are recorded once its export has ended, not as each result arrives: the exporter has settled its
   // writes by now, so a card sidecar it reported is what its destination holds. Recorded for a cancelled job too: the bytes are there.
   for (const r of results) recordSidecars(st, instance, r);
   // Under a cancel, an abort the exporter raised is the cancel itself, and unreported files are cancelled.
@@ -246,7 +246,7 @@ async function runInstance(st: JobState, card: MountedCard, { instance, ready }:
 }
 
 /**
- * The exporter's end-of-job hook (R469), once the instance's results are recorded: given every result it reported. A throw
+ * The exporter's end-of-job hook, once the instance's results are recorded: given every result it reported. A throw
  * is a warning in the job log and nothing more; the job's outcome is what its files say.
  */
 async function finishJob(st: JobState, instance: ExporterInstance, { exporter, ctx }: Ready, results: FileResult[]): Promise<void> {
@@ -296,7 +296,7 @@ async function validationProblem({ exporter, ctx }: Ready): Promise<string | und
  */
 const rowFiles = new WeakMap<ExportResultRow, MediaFile>();
 
-/** A row's result as a later instance reads it: the location without the variant prefix the importer stores (R127, R143). */
+/** A row's result as a later instance reads it: the location without the variant prefix the importer stores. */
 function earlierOf(row: LandedResult, file: MediaFile): EarlierResult[] {
   // The columns are nullable in the schema only; the importer always writes both.
   if (row.exporter_id === null || row.status === null) return [];
@@ -315,7 +315,7 @@ function earlierOf(row: LandedResult, file: MediaFile): EarlierResult[] {
 
 /**
  * The variants the job's files are derived as. A result stored since migration 0014 names its variant in a column and needs no
- * guess; one stored before it (`variant` null) is told by a location that starts with one of these (`proxy:`, R127), and only
+ * guess; one stored before it (`variant` null) is told by a location that starts with one of these (`proxy:`), and only
  * the current job's outputs are known, which is every variant such a row can be asked about.
  */
 function variantsOf(st: JobState): string[] {
@@ -323,8 +323,8 @@ function variantsOf(st: JobState): string[] {
 }
 
 /**
- * Whether an earlier job's stored result is about `file`, matched on the stored variant (R636 b): a derived file's results carry its
- * variant, the original's an empty one (R733), so the results of a variant this retry no longer derives belong to no file of it. A row from
+ * Whether an earlier job's stored result is about `file`, matched on the stored variant: a derived file's results carry its
+ * variant, the original's an empty one, so the results of a variant this retry no longer derives belong to no file of it. A row from
  * before migration 0014 has a null variant, so its location's prefix decides, for the variants this job derives.
  */
 function isResultOf(row: LandedResult, file: MediaFile, variants: readonly string[]): boolean {
@@ -335,8 +335,8 @@ function isResultOf(row: LandedResult, file: MediaFile, variants: readonly strin
 }
 
 /**
- * `ExportContext.earlierResults` (R591): the results of the instances that ran before `instanceId` for a file. In a Retry those start
- * with what the chain's earlier jobs landed for it (final review I-1: the instances that landed it ran in a job this one retries),
+ * `ExportContext.earlierResults`: the results of the instances that ran before `instanceId` for a file. In a Retry those start
+ * with what the chain's earlier jobs landed for it (the instances that landed it ran in a job this one retries),
  * oldest job first; then the rows the importer holds in memory for this job. Instances run strictly in order, so every row but the
  * instance's own is an earlier one.
  */
@@ -354,9 +354,9 @@ function earlierResultsFor(st: JobState, instanceId?: string): (file: MediaFile)
 }
 
 /**
- * What the exporters are told of a card's source (R668): for a drop folder card, its effective `after_import` (the card's rule over
+ * What the exporters are told of a card's source: for a drop folder card, its effective `after_import` (the card's rule over
  * the instance's setting, asked of the source itself); nothing for any other source, so no other exporter sees a `source`. While a settings
- * repair has dropped a destination (`held`, D58) the policy told is `keep` whatever the rule says: the Folder exporter then copies and does not
+ * repair has dropped a destination (`held`) the policy told is `keep` whatever the rule says: the Folder exporter then copies and does not
  * link the original into place, which would take it out of the drop folder before any other destination had it.
  */
 export function exportSourceOf(entry: Pick<SourceEntry, 'flow' | 'source'> | undefined, rules: CardRules | null, held = false): ExportContext['source'] {
@@ -366,10 +366,10 @@ export function exportSourceOf(entry: Pick<SourceEntry, 'flow' | 'source'> | und
 }
 
 /**
- * `ExportContext.source` for one instance: the card's source plus the kinds this instance is the only destination of (R704). "Only"
+ * `ExportContext.source` for one instance: the card's source plus the kinds this instance is the only destination of. "Only"
  * is over the card's ENABLED instances (`resolved.exporters`), never the job's own list: an Import ▾ to some instances or a Retry
  * of the failed ones narrows the job, not the card's destinations, and a file an enabled instance outside the job has not received
- * must stay in the drop folder (D1, C1-05). The transform stage (no instance) is the sole destination of nothing.
+ * must stay in the drop folder. The transform stage (no instance) is the sole destination of nothing.
  */
 function sourceFor(st: JobState, card: MountedCard, instanceId: string | undefined): ExportContext['source'] {
   if (card.source === undefined) return undefined;
@@ -384,7 +384,7 @@ function sourceFor(st: JobState, card: MountedCard, instanceId: string | undefin
 /**
  * The rows of the job that have derived files to export besides their original (a proxy, a preview, a conversion), for any instance: the
  * Folder's fast path copies such an original and leaves its drop-folder name for the After import step, as a derived file that fails is made again
- * from it by a Retry (C1-02, C4-07, R797). Known once the transform stage has run, which is before any exporter's context is built.
+ * from it by a Retry. Known once the transform stage has run, which is before any exporter's context is built.
  */
 function rowsWithDerived(st: JobState): ReadonlySet<number> {
   return new Set(st.pending.filter((p) => outputsOf(p).some((f) => f !== p.media)).map((p) => p.rowId));
@@ -461,8 +461,7 @@ async function consume(
 }
 
 /**
- * The row of `item`'s result; a derived file's location carries its variant (`proxy:/photos/…`,
- * R127), and a failed one's is the variant alone (`proxy:`, R143), so it never reads as the original's.
+ * The row of `item`'s result; a derived file's location carries its variant (`proxy:/photos/…`), and a failed one's is the variant alone (`proxy:`), so it never reads as the original's.
  */
 function resultRow(st: JobState, item: Item, instance: ExporterInstance, r: Omit<FileResult, 'file'>): ExportResultRow {
   const { variant } = item.file;
@@ -476,10 +475,10 @@ function resultRow(st: JobState, item: Item, instance: ExporterInstance, r: Omit
     verified: r.verified === undefined ? null : Number(r.verified),
     error: r.error ?? null,
     // Named in its own column, an original's as an empty one, so a Retry tells a derived file's results from the original's without
-    // reading the location (R636 b); null is left to the rows from before migration 0014 (R733).
+    // reading the location; null is left to the rows from before migration 0014.
     variant: variant ?? '',
     // Where a done result landed, for the destinations a path does not name (rclone, restic, Immich): a later job's step trusts this result
-    // only while the instance still goes there (D49, R870).
+    // only while the instance still goes there.
     destination: r.status === 'failed' ? null : (identityOf(instance, st.deps.plugins) ?? null),
   };
   rowFiles.set(row, item.file);
@@ -515,7 +514,7 @@ function recordResult(
 }
 
 /**
- * The sidecars of the card this instance itself placed for the file (`FileResult.sidecars`, D1, R745), one `sidecar_copies` row each by
+ * The sidecars of the card this instance itself placed for the file (`FileResult.sidecars`), one `sidecar_copies` row each by
  * the sidecar's own key under the card. Written whatever the file's status: a clip that failed after its sidecars landed leaves them
  * there, and a Retry copies only the clip's essential files. It changes no row status, counter or job outcome. A name the scan did not
  * list as a sidecar of this job (an exporter reporting what it was not given) records nothing.
@@ -547,7 +546,7 @@ function recordSidecars(st: JobState, instance: ExporterInstance, r: FileResult)
 
 /**
  * The instance did or skipped each file it owes the row: the original and every derived file share
- * it (R127), so it has the file only once all of them landed, as `fileStatusFrom` counts it.
+ * it, so it has the file only once all of them landed, as `fileStatusFrom` counts it.
  */
 function hasEveryFile(p: PendingFile, instanceId: string): boolean {
   const own = p.results.filter((r) => r.exporter_id === instanceId);
@@ -557,7 +556,7 @@ function hasEveryFile(p: PendingFile, instanceId: string): boolean {
 /**
  * A read error makes the file unreadable (`failed` / `read_error`) only while no other instance
  * has it. Once another instance did or skipped it, in this job or, for a retried file, in the job
- * it retries (R22), the file landed somewhere: the failed read is this instance's problem and the
+ * it retries, the file landed somewhere: the failed read is this instance's problem and the
  * file ends `partial` (or plain `failed` in a retry), so it stays retryable. A derived file is
  * read from the work dir, not the card, so its read error is never the card's.
  */

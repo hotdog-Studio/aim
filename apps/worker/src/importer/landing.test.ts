@@ -60,7 +60,7 @@ function row(
 
 const file = { relpath: 'A.JPG', size: 10, mtime: 100 };
 
-describe('keepersOf (R744)', () => {
+describe('keepersOf', () => {
   it('lists, for each kind, the enabled instances whose type keeps bytes and takes the kind; Manifest, Webhook and Script never count', () => {
     const instances = [
       instance('nas', 'folder'),
@@ -70,7 +70,7 @@ describe('keepersOf (R744)', () => {
       instance('run', 'script'),
     ];
     const keepers = keepersOf(instances, plugins);
-    // Immich takes photos and videos only (R474); the Folder takes audio too.
+    // Immich takes photos and videos only; the Folder takes audio too.
     expect(keepers.kinds.get('photo')).toEqual(['nas', 'immich']);
     expect(keepers.kinds.get('video')).toEqual(['nas', 'immich']);
     expect(keepers.kinds.get('audio')).toEqual(['nas']);
@@ -80,7 +80,7 @@ describe('keepersOf (R744)', () => {
     expect(keepersOf([instance('ghost', 'gone-plugin'), instance('nas', 'folder')], plugins).kinds.get('photo')).toEqual(['nas']);
   });
 
-  it('has no keeper for a kind only no-copy instances take, so the file stays (R744)', () => {
+  it('has no keeper for a kind only no-copy instances take, so the file stays', () => {
     const keepers = keepersOf([instance('record', 'manifest')], plugins);
     expect(keepers.kinds.get('photo') ?? []).toEqual([]);
     expect(new Landing(db, keepers).original(VOLUME, file, 'photo')).toBe(false);
@@ -94,7 +94,7 @@ describe('keepersOf (R744)', () => {
   });
 });
 
-describe('Landing.original: the file’s own bytes at every instance that keeps them (D1)', () => {
+describe('Landing.original: the file’s own bytes at every instance that keeps them', () => {
   const both = keepersOf([instance('nas', 'folder'), instance('backup', 'folder')], plugins);
 
   it('is true when each keeping instance has a done result for the original', () => {
@@ -102,12 +102,12 @@ describe('Landing.original: the file’s own bytes at every instance that keeps 
     expect(new Landing(db, both).original(VOLUME, file, 'photo')).toBe(true);
   });
 
-  it('is false when one keeping instance has none: an Import ▾ to some instances only (C1-05)', () => {
+  it('is false when one keeping instance has none: an Import ▾ to some instances only', () => {
     row('A.JPG', { results: [{ id: 'nas' }] });
     expect(new Landing(db, both).original(VOLUME, file, 'photo')).toBe(false);
   });
 
-  it('adds the results of several jobs for the same file: a Retry of the failed instance completes it (C1-05)', () => {
+  it('adds the results of several jobs for the same file: a Retry of the failed instance completes it', () => {
     row('A.JPG', { status: 'partial', results: [{ id: 'nas' }, { id: 'backup', status: 'failed' }] });
     expect(new Landing(db, both).original(VOLUME, file, 'photo')).toBe(false);
     row('A.JPG', { job: 2, results: [{ id: 'backup' }] });
@@ -119,7 +119,7 @@ describe('Landing.original: the file’s own bytes at every instance that keeps 
     expect(new Landing(db, both).original(VOLUME, file, 'photo')).toBe(false);
   });
 
-  it('does not count the derived file of a variant: a transform that replaced the original (C4-01, C2-06) or a merge head (C1-04)', () => {
+  it('does not count the derived file of a variant: a transform that replaced the original or a merge head', () => {
     row('A.JPG', { results: [{ id: 'nas', variant: 'dng' }, { id: 'backup', variant: 'dng' }] });
     expect(new Landing(db, both).original(VOLUME, file, 'photo')).toBe(false);
   });
@@ -146,7 +146,7 @@ describe('Landing.original: the file’s own bytes at every instance that keeps 
   });
 });
 
-describe('Landing.twin: a file with the same bytes that landed (C1-03, RX-11)', () => {
+describe('Landing.twin: a file with the same bytes that landed', () => {
   const nas = keepersOf([instance('nas', 'folder')], plugins);
 
   it('is true when an imported row with that checksum has its original at every keeping instance', () => {
@@ -174,7 +174,7 @@ describe('Landing.twin: a file with the same bytes that landed (C1-03, RX-11)', 
   });
 });
 
-describe('Landing.sidecar: placed by every keeping instance that can place it (C1-01, R745, D47)', () => {
+describe('Landing.sidecar: placed by every keeping instance that can place it', () => {
   const both = keepersOf([instance('nas', 'folder', { sidecars: true }), instance('backup', 'folder', { sidecars: true })], plugins);
   const xmp = { relpath: 'DCIM/A.xmp', size: 5, mtime: 7 };
   const placed = (exporter: string, over: Partial<typeof xmp> = {}): void => {
@@ -200,7 +200,7 @@ describe('Landing.sidecar: placed by every keeping instance that can place it (C
   });
 });
 
-describe('Landing.sidecar: only instances that can place the sidecar count (D47)', () => {
+describe('Landing.sidecar: only instances that can place the sidecar count', () => {
   const xmp = { relpath: 'DCIM/A.xmp', size: 5, mtime: 7 };
   const wav = { relpath: 'DCIM/A.WAV', size: 6, mtime: 7 };
   const placed = (exporter: string, f: { relpath: string; size: number; mtime: number }): void => {
@@ -263,7 +263,7 @@ describe('withLanding: the rows the step is handed', () => {
     expect(proof([asRow(again), asRow(renamed), asRow(guessed)])).toEqual({ 'A.JPG': true, 'COPY.JPG': true, 'GUESS.JPG': false });
   });
 
-  it('proves a duplicate by its twin’s bytes, not by the index (C1-03)', () => {
+  it('proves a duplicate by its twin’s bytes, not by the index', () => {
     row('M.JPG', { status: 'skipped', reason: 'merged', checksum: 'm' });
     row('T.JPG', { job: 2, checksum: 't', results: [{ id: 'nas' }] });
     const dupOfMember = row('M2.JPG', { status: 'skipped', reason: 'duplicate', checksum: 'm' });
@@ -292,7 +292,7 @@ describe('withLanding: the rows the step is handed', () => {
   });
 });
 
-describe('an earlier job’s proof at a local destination is looked at again, whatever its collision rule says (R794 1, R868)', () => {
+describe('an earlier job’s proof at a local destination is looked at again, whatever its collision rule says', () => {
   let dir: string;
   let seq = 0;
   /** A Folder instance `nas` under `dir` (sidecars on), with `cfg` over it. */
@@ -371,12 +371,12 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
     expect(await landed(id, overwrite(), 3, { holds: () => Promise.reject(new Error('EIO')) })).toBe(false);
   });
 
-  it('needs no look at a proof of the step’s own job: its destinations are claimed until the job ends (R791)', async () => {
+  it('needs no look at a proof of the step’s own job: its destinations are claimed until the job ends', async () => {
     const id = row('A.JPG', { job: 3, results: [{ id: 'nas', location: path.join(dir, 'never-made.JPG') }] });
     expect(await landed(id)).toBe(true);
   });
 
-  it('looks at the destination under EVERY collision rule: an instance switched from overwrite to suffix since a later job replaced the file stays refused (R868)', async () => {
+  it('looks at the destination under EVERY collision rule: an instance switched from overwrite to suffix since a later job replaced the file stays refused', async () => {
     const replaced = await destination('another bytes!', 'the same bytes');
     expect(await landed(earlier(replaced), suffix())).toBe(false);
     const intact = await destination('the same bytes');
@@ -384,7 +384,7 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
     expect(await landed(earlier(await destination('y', 'x'), 5), keepersFor(folderAt({ collision: 'skip' })))).toBe(false);
   });
 
-  it('looks at an instance whose own rule never replaces when ANOTHER instance on its root may have (R868)', async () => {
+  it('looks at an instance whose own rule never replaces when ANOTHER instance on its root may have', async () => {
     const both = keepersFor(folderAt({ collision: 'suffix' }, 'nas'), folderAt({ collision: 'overwrite' }, 'also'));
     const d = await destination('another bytes!', 'the same bytes');
     row('A.JPG', { job: 2, size: d.size, checksum: d.checksum, results: [{ id: 'nas', location: d.at }, { id: 'also', location: d.at }] });
@@ -439,7 +439,7 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
     expect(withLanding(db, VOLUME, [asRow(id)], overwrite()).map((r) => r.landed)).toEqual([true]);
   });
 
-  describe('a proof stands only for the destination the instance has now (D49, R870)', () => {
+  describe('a proof stands only for the destination the instance has now', () => {
     it('refuses an earlier job’s proof whose location is no longer under a root of the instance, though the file is intact', async () => {
       const a = path.join(dir, 'a');
       const b = path.join(dir, 'b');
@@ -496,7 +496,7 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
     });
   });
 
-  describe('a drop-in exporter’s earlier proof stands only for the same type and non-secret config (R892)', () => {
+  describe('a drop-in exporter’s earlier proof stands only for the same type and non-secret config', () => {
     const vault: ExporterType = {
       pluginKind: 'exporter',
       typeId: 'vault',
@@ -518,7 +518,7 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
       expect(await landed(again, at({ ...was, token: 'two' }))).toBe(true);
     });
 
-    it('hashes a drop-in’s config once per step: the answer for an instance is the same object every time (Note 4)', () => {
+    it('hashes a drop-in’s config once per step: the answer for an instance is the same object every time', () => {
       const keepers = at(was);
       expect(keepers.destination('v')).toBe(keepers.destination('v'));
     });
@@ -551,7 +551,7 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
     });
   });
 
-  describe('no job signal means the earlier proofs are refused (R893)', () => {
+  describe('no job signal means the earlier proofs are refused', () => {
     it('refuses an earlier job’s proof at a local destination, an identified one and a sidecar record; the step’s own job still stands', async () => {
       const d = await destination('the same bytes');
       const id = earlier(d);
@@ -569,7 +569,7 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
     });
   });
 
-  describe('a sidecar is judged like a clip, and a clip goes only with its owed sidecars (D48, R869)', () => {
+  describe('a sidecar is judged like a clip, and a clip goes only with its owed sidecars', () => {
     /** The clip A.RAF (job 3, own proof) and its A.xmp row, with the sidecar record `record` placed by job `job`. */
     async function pair(record: { job?: number; location?: string | null; xxh128?: string | null; destination?: string | null; mtime?: number } | undefined) {
       const clip = row('A.RAF', { job: 3, results: [{ id: 'nas', location: path.join(dir, 'A.RAF') }] });
@@ -604,7 +604,7 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
       expect((await judged([rows], suffix(), 5)).at(1)).toEqual([true, true]);
     });
 
-    it('refuses a record with no hash, even when the destination still has its size and the sidecar’s time (R895)', async () => {
+    it('refuses a record with no hash, even when the destination still has its size and the sidecar’s time', async () => {
       const s = await sidecarFile('12345');
       await utimes(s.at, 7 / 1000, 7 / 1000);
       for (const xxh128 of [null, '']) {
@@ -682,7 +682,7 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
     });
   });
 
-  describe('the step claims each destination it looks at before it reads it, and stops when the job is cancelled (R871)', () => {
+  describe('the step claims each destination it looks at before it reads it, and stops when the job is cancelled', () => {
     it('asks the claim for the location first, and refuses the proof when another job holds it', async () => {
       const d = await destination('the same bytes');
       const calls: string[] = [];

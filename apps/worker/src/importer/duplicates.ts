@@ -9,7 +9,7 @@ import { countedFiles, indexImported, isSupport, updateJob } from './state.ts';
 import type { JobState, MountedCard, PendingFile } from './state.ts';
 
 /**
- * Identical dual-slot content is skipped (Decision 5, R545). A camera with two card slots may write every shot to both, and
+ * Identical dual-slot content is skipped. A camera with two card slots may write every shot to both, and
  * the two copies arrive as two files with names the card does not tie together. A file whose xxh128 matches a file already
  * imported from the same camera body, in this job or an earlier one, is `skipped` / `duplicate` at every destination: no
  * exporter is given it, so nothing has to be removed afterwards.
@@ -36,13 +36,13 @@ const checkable = (st: JobState): Dated[] =>
 
 /**
  * Which files of the job can be twins: the same size and the same body. One job is one camera (a card has one reader, a PTP
- * job spans both slots), so a file with no body is a twin of another with none (R552); across jobs only a serial matches.
+ * job spans both slots), so a file with no body is a twin of another with none; across jobs only a serial matches.
  */
 const groupKey = (p: Dated): string => `${p.media.body ?? ''}\n${p.media.size}`;
 
 /**
  * The rows of the dedupe index holding the file's body and size with a checksum, other than the file itself, whose own `job_files` row
- * is `imported` (C1-03): the index also holds a merge member and a file found at the destination, whose bytes reached no destination,
+ * is `imported`: the index also holds a merge member and a file found at the destination, whose bytes reached no destination,
  * so a file identical to one of those is a new file, not a duplicate.
  */
 function earlierRows(st: JobState, p: Dated): Earlier[] {
@@ -112,7 +112,7 @@ async function hashCandidates(st: JobState, files: readonly Dated[]): Promise<Ma
 }
 
 /**
- * Runs once per job after the dates and before the transforms and exporters (R545). The first of a pair by relpath is
+ * Runs once per job after the dates and before the transforms and exporters. The first of a pair by relpath is
  * kept; the others are skipped, naming it. A file identical to one an earlier job imported names that job.
  */
 export async function duplicatesPhase(st: JobState, card: MountedCard): Promise<void> {
