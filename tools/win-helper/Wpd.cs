@@ -1,4 +1,4 @@
-// The portable-device commands (design 8.3, Task 204): wpd.list, wpd.files, wpd.copy and wpd.cancel, over Windows Portable Devices (WPD).
+// The portable-device commands: wpd.list, wpd.files, wpd.copy and wpd.cancel, over Windows Portable Devices (WPD).
 // C# 5, the compiler that ships with Windows; the COM interfaces are declared by hand, below, and checked against Windows's own type
 // library by the helper's self-test (tools/win-helper/selftest/WpdSelfTest.cs).
 //
@@ -18,7 +18,7 @@
 //   * A source test (apps/worker/src/win-helper-wpd-source.test.ts) asserts that none of Delete, CreateObjectWith, SetValues,
 //     WPD_COMMAND_..., SendCommand, IPortableDeviceContent2, QueueSetValues and the other mutating names of the SDK appear in this file.
 //
-// These are DEVICE commands (ruling R1076): they run in the second, job-less helper, and nothing here touches the job. Every
+// These are DEVICE commands: they run in the second, job-less helper, and nothing here touches the job. Every
 // failure is a { ok: false, code, message } reply. A COM call that crashes (an access violation in a driver) ends this process; the
 // worker restarts it (restart once a minute), and a copy that was running leaves only "<name>.part" files, never a finished-looking one.
 //
@@ -1146,7 +1146,7 @@ namespace AimHelper
         /// <summary>
         /// wpd.files { device }: every file under each storage that has a top-level DCIM folder (any case) or, when NO storage of the device has
         /// one (a Sony in MTP mode lists date folders; a phone's card may have none), under every storage, as on Linux: the importer's camera-folder
-        /// rule decides what is a camera's (D92). As { handle, relpath, store, size, modified }: relpath is the object names from the storage down joined by "/" (the storage's own name is dropped, as the
+        /// rule decides what is a camera's. As { handle, relpath, store, size, modified }: relpath is the object names from the storage down joined by "/" (the storage's own name is dropped, as the
         /// worker drops gphoto2's store_ prefix); store is the token of the storage the file is on (StoreTokens: the same for every file of
         /// a storage, different for two storages of one listing, also for a device with one storage), the place wpd.copy puts it under the
         /// target folder: two card slots that hold the same relpath no longer collide; size is 64 bits (null when the device did not say); modified is the device's own
@@ -1220,7 +1220,7 @@ namespace AimHelper
         }
 
         /// <summary>
-        /// Which storages wpd.files reads, given which have a top-level DCIM: those that do; and when none does, every one (D92), so a device
+        /// Which storages wpd.files reads, given which have a top-level DCIM: those that do; and when none does, every one, so a device
         /// whose card has no DCIM is read whole as on Linux, where the importer's camera-folder rule filters. No storage: nothing.
         /// </summary>
         public static bool[] StoresToRead(bool[] hasDcim)
@@ -1362,7 +1362,7 @@ namespace AimHelper
                 using (IByteSource bytes = session.OpenBytes(handle))
                 {
                     long length = bytes.Length;
-                    // A stream that passes the 32-bit "all ones" through as its length has not said the size either (I4).
+                    // A stream that passes the 32-bit "all ones" through as its length has not said the size either.
                     return length > 0 && length != CopyEngine.SizeUnknown32 ? (object)length : null;
                 }
             }
@@ -1483,7 +1483,7 @@ namespace AimHelper
                 }
                 catch (Exception)
                 {
-                    return DeviceProbe.Ok; // a probe that cannot tell leaves the failure to the file it came from (M8)
+                    return DeviceProbe.Ok; // a probe that cannot tell leaves the failure to the file it came from
                 }
             }
         }

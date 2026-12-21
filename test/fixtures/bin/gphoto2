@@ -18,7 +18,7 @@
 #                        spec can watch a download; default none
 #
 # A running container cannot change its environment, so the e2e stack drives the camera through a
-# state file instead (Task 172, D27, SC-03, SH-04):
+# state file instead:
 #
 #   GPHOTO2_STATE_FILE   opt-in. The camera is present only while GPHOTO2_FIXTURE_DIR holds a store_*
 #                        folder (plug = copy one in, unplug = remove it); an absent camera is not listed

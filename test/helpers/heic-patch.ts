@@ -1,7 +1,7 @@
 /**
  * Patching an ISO base media file (HEIC, AVIF) by hand: the lane's HEICs need item properties `heif-enc` 1.15 cannot write
  * (a rotation, a colour description, an ICC profile), so `withProperty` adds one to a finished file the way a phone's encoder
- * would have, keeping every size and `iloc` offset that holds the change consistent. Moved out of `transform-media.ts` (ledger 228).
+ * would have, keeping every size and `iloc` offset that holds the change consistent. Moved out of `transform-media.ts`.
  */
 
 /** One ISO base media box: where it starts, its type and where it ends. */

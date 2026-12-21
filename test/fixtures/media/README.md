@@ -1,7 +1,7 @@
 # Media from real cameras
 
 A slot for real files the transforms' lane tests can run when they are here. Everything the lane's tools can make (ffmpeg
-clips, `heif-enc` HEIC files, exiftool-written metadata) is generated there and never committed (R535); a file belongs in
+clips, `heif-enc` HEIC files, exiftool-written metadata) is generated there and never committed; a file belongs in
 this folder only when no tool can make it. A case runs for each file that is present and is skipped for each that is not,
 so an empty folder is fine.
 
@@ -19,5 +19,5 @@ Two ways to use the slot, both the owner's:
   files need only exiftool and sharp, which every install has: run
   `corepack pnpm exec vitest run apps/worker/src/transforms/preview-jpeg.lane.test.ts`.
 - **In the Linux lane** (`corepack pnpm preflight:linux`, which archives the committed tree): commit the files. A committed
-  binary stays at or under 100 KB (R535); a phone photo is usually larger, so shoot at the lowest resolution, and
+  binary stays at or under 100 KB; a phone photo is usually larger, so shoot at the lowest resolution, and
   strip the GPS position first (`exiftool -gps:all= file`), since the repository keeps what is committed.

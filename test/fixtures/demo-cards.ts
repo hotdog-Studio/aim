@@ -18,7 +18,7 @@ import {
 } from '../helpers/transform-media.ts';
 
 /**
- * The demo's media cards (Task 179, SH-06, SH-10): cards that look like something in a browser, made by the transform lane's
+ * The demo's media cards: cards that look like something in a browser, made by the transform lane's
  * generators (`test/helpers/transform-media.ts`): real EXIF, a RAW and JPEG pair, an HDR bracket, a panorama run, a focus bracket, a
  * timelapse run, a voice memo, clips and an HEIC. They need ffmpeg, heif-enc, enblend's friends' inputs and exiftool, so
  * `scripts/make-demo-cards.mjs` builds them in the lane's container; nothing here is committed or reaches the production image.
@@ -107,7 +107,7 @@ async function rawPair(dir: string): Promise<void> {
   await writeFile(jpeg, TINY_JPEG);
   await getExiftool().write(jpeg, { ...CANON, DateTimeOriginal: taken }, WRITE);
   await copyFile(jpeg, raw);
-  // Not byte for byte the JPEG: identical content from one camera body is skipped as a duplicate (R545).
+  // Not byte for byte the JPEG: identical content from one camera body is skipped as a duplicate.
   await appendFile(raw, 'RAW stand-in');
   await Promise.all([setTime(jpeg, taken), setTime(raw, taken)]);
 }

@@ -1,6 +1,6 @@
-// The volume commands (design 5.8, 6.1, 6.2): volume.info and volume.eject. C# 5, the compiler that ships with Windows.
+// The volume commands: volume.info and volume.eject. C# 5, the compiler that ships with Windows.
 //
-// These are DEVICE commands (ruling R1076): the worker runs them in a second instance of aim-helper.exe that holds no job, so
+// These are DEVICE commands: the worker runs them in a second instance of aim-helper.exe that holds no job, so
 // nothing in this file touches the job, and every failure is a reply { ok: false, code, message }, never the end of the process.
 // The unsafe surface is kept small on purpose: every control code goes through one DeviceIoControl declaration with plain byte
 // arrays (no struct is marshalled), and every other Win32 call takes strings and out values only.

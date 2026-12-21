@@ -1,4 +1,4 @@
-// The copy loop of wpd.copy (Task 204): what a device file becomes on the PC. C# 5, the compiler that ships with Windows.
+// The copy loop of wpd.copy: what a device file becomes on the PC. C# 5, the compiler that ships with Windows.
 //
 // This file holds NO COM and touches the disk only through ILocalFiles (WpdLocalFiles.cs), so the helper's self-test can run all of it
 // against a fake device and a fake disk, and a source test (apps/worker/src/win-helper-wpd-source.test.ts) can assert that nothing
@@ -418,7 +418,7 @@ namespace AimHelper
         public const int BufferSize = 1048576;
         public const string PartSuffix = ".part";
 
-        /// <summary>MTP's 32-bit "all ones": a size field that says "4 GiB or more", not a size. A stream may pass it through as its length too (I4).</summary>
+        /// <summary>MTP's 32-bit "all ones": a size field that says "4 GiB or more", not a size. A stream may pass it through as its length too.</summary>
         public const long SizeUnknown32 = 0xFFFFFFFFL;
 
         /// <summary>
@@ -636,7 +636,7 @@ namespace AimHelper
             return batch;
         }
 
-        /// <summary>The device-level probe, which never throws: a probe that cannot tell leaves the failure to the file it came from (M8).</summary>
+        /// <summary>The device-level probe, which never throws: a probe that cannot tell leaves the failure to the file it came from.</summary>
         private static string ProbeOf(ICopySession session)
         {
             try
@@ -674,8 +674,8 @@ namespace AimHelper
             }
             catch (HelperException e)
             {
-                // A FAILED answer may be the device's too (an HRESULT that is neither gone nor busy, from a device that went away): the probe decides
-                // (M8), and when the device answers it is this file's error as before.
+                // A FAILED answer may be the device's too (an HRESULT that is neither gone nor busy, from a device that went away): the probe decides,
+                // and when the device answers it is this file's error as before.
                 if (e.Code == ErrorCodes.DeviceGone || e.Code == ErrorCodes.Busy || e.Code == ErrorCodes.Failed)
                 {
                     // BUSY is something a person can act on: its own plain words (another program has the camera, or it is locked).

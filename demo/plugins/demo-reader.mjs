@@ -3,7 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 
 /**
- * The demo's card reader (Task 179, SH-12): a drop-in source that stands in for a USB card reader on a machine with none. Each
+ * The demo's card reader: a drop-in source that stands in for a USB card reader on a machine with none. Each
  * subfolder of the configured directory is a card (`demo-<folder>`), read in place, so `node scripts/demo.mjs plug <card>` is
  * "insert a card". It has the capabilities of the built-in fake source (`apps/worker/src/sources/fake.ts`), which a real reader's
  * cards have too: the importer gates it by camera folders ("Only camera folders" applies), the row reads "Safe to remove" when the

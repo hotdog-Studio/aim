@@ -48,7 +48,7 @@ const dji = (n: number): FileSpec => ({
 const bigFile = (n: number): FileSpec => ({
   path: `DCIM/100BIG/BIG_${String(n).padStart(4, '0')}.JPG`,
   mtime: OCT_23,
-  // Told apart by content (the padding fixes the size): the importer skips a file identical to another of its job (Decision 5).
+  // Told apart by content (the padding fixes the size): the importer skips a file identical to another of its job.
   jpeg: { tags: { DateTimeOriginal: '2026:10:23 10:00:00', ImageDescription: `big ${n}` }, size: 2 * MIB },
 });
 
@@ -102,7 +102,7 @@ export const CARDS: Record<string, CardSpec> = {
   'pair-sidecar': {
     purpose: 'A RAW+JPEG pair with an XMP sidecar: pairing and sidecar handling.',
     files: [
-      // Not byte-identical to its JPEG: the importer skips a file identical to another of its job (Decision 5).
+      // Not byte-identical to its JPEG: the importer skips a file identical to another of its job.
       { path: 'DCIM/100MSDCF/DSC.ARW', mtime: OCT_23, jpeg: { tags: { ...sonyTags(1), ImageDescription: 'raw' } } },
       { path: 'DCIM/100MSDCF/DSC.JPG', mtime: OCT_23, jpeg: { tags: sonyTags(1) } },
       { path: 'DCIM/100MSDCF/DSC.xmp', mtime: OCT_23, bytes: '<x:xmpmeta xmlns:x="adobe:ns:meta/"/>' },
@@ -305,7 +305,7 @@ const RENAME_RETRY_CODES = new Set(['EACCES', 'EPERM', 'EBUSY']);
 
 const sleepFor = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Renames, retrying a refused rename with a growing wait (the shape of the plug hook's, R622); any other error throws at once. */
+/** Renames, retrying a refused rename with a growing wait (the shape of the plug hook's); any other error throws at once. */
 function renameWithRetry(io: BuildIo, from: string, to: string): Promise<void> {
   const move = io.rename ?? rename;
   const sleep = io.sleep ?? sleepFor;

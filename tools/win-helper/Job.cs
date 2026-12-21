@@ -1,4 +1,4 @@
-// The kill-on-close job (design 5.4). One job per helper process, created by the first job.adopt and held by this process: when the
+// The kill-on-close job. One job per helper process, created by the first job.adopt and held by this process: when the
 // helper exits, because its stdin closed or because it was killed, Windows closes the handle and ends every process in the job.
 // The helper itself is never in the job. A process can be in a job of another helper already (nested jobs, Windows 8 and later).
 using System;

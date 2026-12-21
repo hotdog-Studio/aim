@@ -11,8 +11,8 @@ import { TINY_JPEG } from './media.ts';
 import { realToolFile } from './real-tool.ts';
 
 /**
- * Media for the transforms' Linux lane, made by the lane's own tools, ffmpeg and heif-enc (R535): nothing here is
- * committed as a binary. Task 130 collects the generators of the other transforms beside these.
+ * Media for the transforms' Linux lane, made by the lane's own tools, ffmpeg and heif-enc: nothing here is
+ * committed as a binary. The generators of the other transforms are collected beside these.
  */
 const execFileAsync = promisify(execFile);
 
@@ -163,7 +163,7 @@ export async function writeIdentityLut(file: string): Promise<void> {
   await writeFile(file, ['LUT_3D_SIZE 2', ...rows, ''].join('\n'));
 }
 
-// --- HEIC and HEIF (Task 104) ------------------------------------------------------------------------------
+// --- HEIC and HEIF ------------------------------------------------------------------------------
 // Made by the lane's own `heif-enc` (libheif-examples) over a PNG written here, then given what heif-enc 1.15 cannot
 // write by patching the primary image's item properties (a rotation, a colour description) and by exiftool (EXIF, XMP).
 
@@ -313,7 +313,7 @@ export async function makeHeics(dir: string): Promise<Record<HeicName, string>> 
   return Object.fromEntries(made) as Record<HeicName, string>;
 }
 
-// --- MPO and RAW (Task 105) ---------------------------------------------------------------------------------
+// --- MPO and RAW ---------------------------------------------------------------------------------
 // An MPO is built from bytes alone: two copies of the 1x1 JPEG (told apart by a comment segment), the first carrying EXIF
 // with a thumbnail JPEG (a naive scan for the `ff d8` of a second image would stop in it) and a minimal MPF index.
 
@@ -424,18 +424,18 @@ export async function writeMpo(file: string): Promise<MadeMpo> {
   return mpo;
 }
 
-// --- Exposure brackets (Task 110) -----------------------------------------------------------------------------
+// --- Exposure brackets -----------------------------------------------------------------------------
 // One scene shot at several exposures, the frames of an HDR merge (and, with the stops left alone, of the other bracket
 // transforms): a fractal (ffmpeg's `mandelbrot` source, full of detail for Hugin to find control points in, which a flat test
 // pattern is not), cropped a few pixels differently per frame as a hand-held bracket drifts, and brightened or darkened by
 // gamma. exiftool writes the camera tags and the exposure compensation; the makers' own bracketing tags (Canon's
 // `AEBBracketValue`, Nikon's `ExposureBracketValue`) cannot be written into a JPEG that has no maker note (exiftool accepts
-// the command and writes nothing), so the lane's brackets are formed by the fallback of Task 109's grouping: the same second
+// the command and writes nothing), so the lane's brackets are formed by the fallback of the grouping: the same second
 // and an exposure compensation the series lacks.
 
 /** How a lane bracket is made. */
 export interface BracketSpec {
-  /** The exposure of each frame in stops, in shooting order; -2, 0, +2 by default. Fractions are fine (`-2 / 3`): exiftool stores the compensation as a rational and reads it back as the string `"-2/3"` (R579). */
+  /** The exposure of each frame in stops, in shooting order; -2, 0, +2 by default. Fractions are fine (`-2 / 3`): exiftool stores the compensation as a rational and reads it back as the string `"-2/3"`. */
   stops?: readonly number[];
   /** The first frame's number: `IMG_0001.JPG` by default. */
   startAt?: number;
@@ -477,7 +477,7 @@ export async function makeBracket(dir: string, spec: BracketSpec = {}): Promise<
   return files;
 }
 
-// --- Focus brackets (Task 112) ---------------------------------------------------------------------------------
+// --- Focus brackets ---------------------------------------------------------------------------------
 // One textured scene shot with the focus moved a step each time: a fractal (ffmpeg's `mandelbrot` source, which Hugin finds
 // control points in; its smooth colour fields have nothing to lose when out of focus) overlaid with a fine sinusoidal pattern, a few
 // pixels per cycle, so every band has detail that a blur removes and that survives the resampling of the alignment (per-pixel noise
@@ -552,7 +552,7 @@ export async function makeFocusBracket(dir: string, spec: FocusBracketSpec = {})
   return { files, centres, origins };
 }
 
-// --- Panorama sequences (Task 111) ----------------------------------------------------------------------------
+// --- Panorama sequences ----------------------------------------------------------------------------
 // One wide scene cut into overlapping frames, as a camera panned across it would take them: a fractal again (ffmpeg's
 // `mandelbrot`, detail everywhere for `cpfind`), each frame a window of it with 40 % overlap on its neighbour. A portrait
 // sequence is the upright frames turned 90 degrees and tagged `Orientation` 6, the way a camera held upright stores them.

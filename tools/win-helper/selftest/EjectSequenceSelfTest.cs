@@ -1,4 +1,4 @@
-// The helper's self-test (Task 194), compiled with the helper's own sources by apps/worker/test/helpers/win-helper-exe.ts
+// The helper's self-test, compiled with the helper's own sources by apps/worker/test/helpers/win-helper-exe.ts
 // (buildSelfTestExe, /main:AimHelper.EjectSequenceSelfTest) and never part of aim-helper.exe: the build script compiles only
 // the .cs files directly inside tools/win-helper. It proves, against a scripted fake volume and a fake clock, the part of
 // volume.eject that no machine without a card can show: what is sent to a volume, in what order, and what is never sent after
@@ -195,7 +195,7 @@ namespace AimHelper
             // ---- the bus names ----
             Check("the bus types of a card reader have their names", VolumeHandle.BusName(7) == "usb" && VolumeHandle.BusName(12) == "sd" && VolumeHandle.BusName(13) == "mmc" && VolumeHandle.BusName(11) == "sata" && VolumeHandle.BusName(17) == "nvme" && VolumeHandle.BusName(0) == "unknown" && VolumeHandle.BusName(99) == "unknown", "a bus name is wrong");
 
-            // ---- the portable-device commands (Task 204) ----
+            // ---- the portable-device commands ----
             int wpdCases;
             failures += WpdSelfTest.Run(out wpdCases);
             cases += wpdCases;

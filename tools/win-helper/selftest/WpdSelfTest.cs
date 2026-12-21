@@ -1,4 +1,4 @@
-// The portable-device half of the helper's self-test (Task 204), compiled with the helper's own sources and run by
+// The portable-device half of the helper's self-test, compiled with the helper's own sources and run by
 // EjectSequenceSelfTest.Main (it is never part of aim-helper.exe). No device, no card and no volume is touched here: the copy
 // loop runs against a fake source and a fake local file system that only records what it was asked, and the COM declarations are
 // checked against the type library that ships inside PortableDeviceApi.dll (a read of that DLL's resources) and against objects
@@ -357,7 +357,7 @@ namespace AimHelper
             Check("a stream that says a real length still holds the copy to it", r.Kind == CopyKinds.Error && r.Message.Contains("more bytes"), r.Kind + " " + r.Message);
             Check("the size a copy is held to: the described one, else the stream's, never the all-ones marker", CopyEngine.ExpectedSize(7, 9) == 7 && CopyEngine.ExpectedSize(-1, 9) == 9 && CopyEngine.ExpectedSize(-1, CopyEngine.SizeUnknown32) == -1 && CopyEngine.ExpectedSize(-1, -1) == -1, "a size is wrong");
 
-            // D92: a device with no top-level DCIM on any storage is read whole; one with a DCIM on some storage reads those only
+            // A device with no top-level DCIM on any storage is read whole; one with a DCIM on some storage reads those only
             bool[] none = Wpd.StoresToRead(new bool[] { false, false });
             bool[] some = Wpd.StoresToRead(new bool[] { false, true, false });
             Check("no storage has a DCIM: every storage is read", none.Length == 2 && none[0] && none[1], "none " + none.Length);

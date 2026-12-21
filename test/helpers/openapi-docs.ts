@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
-// Shared by apps/web/src/openapi.test.ts and apps/worker/src/openapi.test.ts (Task 175): where the two
+// Shared by apps/web/src/openapi.test.ts and apps/worker/src/openapi.test.ts: where the two
 // OpenAPI documents live and the few functions both tests use to walk them.
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');

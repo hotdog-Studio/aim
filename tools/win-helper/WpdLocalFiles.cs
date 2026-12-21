@@ -1,4 +1,4 @@
-// The only code of the helper that writes on the PC (Task 204): the real ILocalFiles of the copy loop. It is small on purpose, and a
+// The only code of the helper that writes on the PC: the real ILocalFiles of the copy loop. It is small on purpose, and a
 // source test (apps/worker/src/win-helper-wpd-source.test.ts) pins its shape:
 //   * a file is only ever created as "<name>.part", with FileMode.CreateNew: an existing file or folder of that name makes the
 //     create fail, so nothing is ever opened over a file that was there;

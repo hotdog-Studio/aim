@@ -1,7 +1,7 @@
 # HEIC files for machines with no libheif tool
 
 Four small HEVC HEIC files, committed because Windows has no `heif-enc` to make them: the Linux lane generates its HEICs with `heif-enc`
-and never commits them (R535), and the tests that run on both machines need real files. Each is under 100 KB. They are what the
+and never commits them, and the tests that run on both machines need real files. Each is under 100 KB. They are what the
 built-in HEIC decoder (libheif as WebAssembly, `apps/worker/src/transforms/heif-wasm.ts`) is tested on, on Windows and on Linux.
 
 | File | What it is |

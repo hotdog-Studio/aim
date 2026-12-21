@@ -1,4 +1,4 @@
-// The reader of the helper's requests (Task 204). It was a few methods of Program.cs; it is a class now so that the helper's self-test
+// The reader of the helper's requests. It was a few methods of Program.cs; it is a class now so that the helper's self-test
 // can drive it with a fake slow command and read what it writes, because a long portable-device copy can only be proven here.
 //
 // How requests are read. A command is either inline or a background command:

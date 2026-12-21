@@ -1,4 +1,4 @@
-// The demo's Script exporter (Task 179): runs after each job with the job manifest on stdin (docs/operations.md, "Script exporter") and
+// The demo's Script exporter: runs after each job with the job manifest on stdin (docs/operations.md, "Script exporter") and
 // leaves what it was given in /import/script/job-<id>.json, so a person can open it. A `.mjs` script runs under the worker's own Node,
 // so no executable bit is needed on a checkout from any OS. docker-compose.demo.yml mounts this folder read-only as /config/scripts.
 import { Buffer } from 'node:buffer';

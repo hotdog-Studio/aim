@@ -10,11 +10,11 @@ import { commandExists, run } from '../../apps/worker/src/sys.ts';
 
 // Loop images for the worker's real block path (apps/worker/src/sources/block.loop.test.ts). They
 // need root on Linux, so they are only ever made in the privileged throwaway container of
-// `corepack pnpm preflight:loop` (R191). Every command goes through the worker's sys.ts.
+// `corepack pnpm preflight:loop`. Every command goes through the worker's sys.ts.
 
 /** The filesystems AIM mounts (the block source's allowlist): the loop suite runs its card journey on each. */
 export type LoopFs = 'exfat' | 'vfat' | 'ntfs' | 'hfsplus';
-/** What an image can be made of: the allowlisted ones, and ext4, which AIM refuses to mount (Task 153, C2-02). */
+/** What an image can be made of: the allowlisted ones, and ext4, which AIM refuses to mount. */
 export type ImageFs = LoopFs | 'ext4';
 
 export interface LoopImage {
@@ -72,7 +72,7 @@ const MKFS: Record<ImageFs, readonly [string, ...string[]]> = {
 /**
  * `AIM_LOOP_SKIP=exfat,ntfs`: filesystems this machine's kernel cannot mount (Docker Desktop's WSL2
  * kernel has neither exfat nor ntfs3, and hfsplus is often a module a host does not have), left out by hand and loudly,
- * never silently (R191).
+ * never silently.
  */
 export const skippedFilesystems: ReadonlySet<LoopFs> = skipList(process.env.AIM_LOOP_SKIP);
 
@@ -148,7 +148,7 @@ async function fill(fs: ImageFs, dev: string, mnt: string, populate: (mnt: strin
     if (!messageOf(e).includes('unknown filesystem type')) throw e;
     throw new Error(
       `This kernel has no ${driver} driver, so ${fs} images cannot be mounted here. On CI that is a ` +
-        `failure; only on a developer's machine may AIM_LOOP_SKIP=${fs} leave ${fs} out, loudly (R191). ${messageOf(e)}`,
+        `failure; only on a developer's machine may AIM_LOOP_SKIP=${fs} leave ${fs} out, loudly. ${messageOf(e)}`,
       { cause: e },
     );
   }
@@ -204,7 +204,7 @@ export async function sha256File(file: string): Promise<string> {
 
 /**
  * Marks the ext4 filesystem of an (unmounted) image as needing journal recovery, as a stick pulled from a Linux PC without
- * unmounting it is: the next mount that may write replays the journal, which writes to the device (C2-02).
+ * unmounting it is: the next mount that may write replays the journal, which writes to the device.
  */
 export async function markNeedsRecovery(img: string): Promise<void> {
   await run('debugfs', ['-w', '-R', 'feature needs_recovery', img]);
@@ -223,7 +223,7 @@ export function makeDirtyExt4Image(populate: (mnt: string) => Promise<void>): Pr
  * the kernel shows no sign of an hfsplus driver. The probe mounts a blank loop device by that type: a driver that is there refuses the
  * blank superblock ("wrong fs type, bad option, bad superblock"), one that is not says "unknown filesystem type". Only a mount that
  * succeeds or that refusal counts as the driver; anything else skips, with what mount said in the reason, so an unrelated failure never
- * reads as a driver (and never as a red `fill` later). The suite leaves HFS+ out with the reason printed (Task 153, SC-10).
+ * reads as a driver (and never as a red `fill` later). The suite leaves HFS+ out with the reason printed.
  */
 export async function hfsplusSkipReason(): Promise<string | undefined> {
   if (!(await commandExists('mkfs.hfsplus'))) return 'this image has no mkfs.hfsplus (Debian hfsprogs)';
