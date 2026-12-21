@@ -305,7 +305,7 @@ describe('PUT /api/uploads/{job}/files/{n}', () => {
     { length: '5', why: 'one byte short of the range' },
     { length: '7', why: 'one byte past the range' },
     { length: '0', why: 'empty' },
-  ])('answers 400 when Content-Length is $why (SW-B-11 b) and never calls the worker', async ({ length }) => {
+  ])('answers 400 when Content-Length is $why and never calls the worker', async ({ length }) => {
     const s = await startStub({});
     const req = chunkRequest('abcdef', { 'content-range': RANGE, 'content-length': length });
     const res = await run(chunkRoute.PUT, req, { job: '7', n: '0' });

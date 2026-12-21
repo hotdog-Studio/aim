@@ -9,7 +9,7 @@ export const PATCH = forward({
   body: VolumePatchSchema,
 });
 
-// Deleting a card with a large history removes every one of its rows: past the 10 s default (C5-05).
+// Deleting a card with a large history removes every one of its rows: past the 10 s default.
 export const DELETE = forward({
   method: 'DELETE',
   path: ({ id }) => `/volumes/${encodeURIComponent(id)}`,

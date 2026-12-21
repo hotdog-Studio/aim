@@ -126,7 +126,7 @@ describe('<NotifierInstanceForm>', () => {
     lastChange().its('enabled').should('equal', false);
   });
 
-  it('edits Gotify’s priority per event as one integer field per event, and saves an emptied one as an absent key (G-006)', () => {
+  it('edits Gotify’s priority per event as one integer field per event, and saves an emptied one as an absent key', () => {
     const desk: NotifierInstance = {
       ...phone,
       id: 'desk',
@@ -146,7 +146,7 @@ describe('<NotifierInstanceForm>', () => {
     cy.get('@change').its('lastCall.args.0.config').should('include', { server: 'https://gotify.lan', app_token: '••••wxyz' });
   });
 
-  it('shows Apprise’s config key and URLs masked as secrets, and an edit of the address keeps both masks (G-010)', () => {
+  it('shows Apprise’s config key and URLs masked as secrets, and an edit of the address keeps both masks', () => {
     const relay: NotifierInstance = {
       ...phone,
       id: 'relay',

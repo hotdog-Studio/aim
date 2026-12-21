@@ -1,5 +1,5 @@
 // Showcase: the Notifications page (inventory rows 115-122): empty, unread and read entries, the filters, levels, card events,
-// deliveries and page 2 (seeded). The clock is frozen near the seed's instant, so "N min ago" reads the same every run (SH-15).
+// deliveries and page 2 (seeded). The clock is frozen near the seed's instant, so "N min ago" reads the same every run.
 import { addDemo, freezeClock, insert, prepare, seed, shoot } from '../../support/showcase.ts';
 
 const REFUSED = 'http://127.0.0.1:9/hook';

@@ -106,7 +106,7 @@ describe('<SettingsPage>', () => {
     cy.get(section('Pipeline')).find('li[aria-label="Old"]').should('contain.text', 'Unknown exporter type "gone"');
   });
 
-  it('lists what the worker repaired in the stored settings above the sections (SW-A-01)', () => {
+  it('lists what the worker repaired in the stored settings above the sections', () => {
     mountWithRepairs(['exporters[0]: Invalid input; this one is not in use', 'and 3 more']);
     cy.get('output').should('contain.text', 'could not be used').and('contain.text', 'add a missing destination').and('be.visible');
     cy.get('output li')
@@ -757,7 +757,7 @@ describe('<SettingsPage>', () => {
         .and('contain.text', 'immich-cli (off)');
     });
 
-    it('tells the reader the list is as the page loaded, so a tool installed since needs a reload to show (final review M4)', () => {
+    it('tells the reader the list is as the page loaded, so a tool installed since needs a reload to show', () => {
       mountWithTools();
       cy.get('section#tools').should('contain.text', 'AIM finds it within a minute').and('contain.text', 'reload the page to see it here');
     });

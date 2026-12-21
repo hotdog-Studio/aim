@@ -641,7 +641,7 @@ describe('<UploadPanel>', () => {
     cy.contains(KEEP_OPEN).should('be.visible');
   });
 
-  it('shows the card the engine uploads as when the list does not hold it, not this browser’s other card or New device… (SW-B-12)', () => {
+  it('shows the card the engine uploads as when the list does not hold it, not this browser’s other card or New device…', () => {
     // The remembered card is missing from the list (deleted on Cards, or never listed): the engine still sends as it.
     localStorage.setItem(KEY, JSON.stringify({ id: OWN, cardId: KITCHEN }));
     const engine = new UploadEngine({ fetch: stubAim().fetch });
@@ -660,7 +660,7 @@ describe('<UploadPanel>', () => {
     cy.contains(KEEP_OPEN).should('be.visible');
   });
 
-  it('names a missing card plainly, not "(this device)", when it is another browser’s card that left the list (SW-B-12)', () => {
+  it('names a missing card plainly, not "(this device)", when it is another browser’s card that left the list', () => {
     localStorage.setItem(KEY, JSON.stringify({ id: OWN, cardId: KITCHEN }));
     const engine = new UploadEngine({ fetch: stubAim().fetch });
     const panel = (cards: Array<{ id: string; label: string }>) => (

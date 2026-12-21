@@ -11,7 +11,7 @@ export const CSRF_HEADER = 'x-aim-csrf';
 
 /**
  * The headers of a request that needs the session's CSRF token: the token first, then `extra`, so a
- * caller's own headers add to it and can never drop it (SW-A-13).
+ * caller's own headers add to it and can never drop it.
  */
 export const csrfHeaders = (token: string, extra: object = {}): Record<string, string> => ({
   [CSRF_HEADER]: token,
@@ -30,7 +30,7 @@ export const taskTimeout = (pollMs: number): number => pollMs + REQUEST_TIMEOUT_
 /**
  * How long Immich may take to answer its ping (`up --wait` has normally seen it already): the node-side
  * poll's bound (tasks.ts `immichBootstrap`) and, through taskTimeout, the nightly spec's `cy.task` timeout, so
- * the two cannot drift apart (SW-A-19).
+ * the two cannot drift apart.
  */
 export const IMMICH_START_MS = 120_000;
 

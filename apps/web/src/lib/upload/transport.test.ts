@@ -24,7 +24,7 @@ describe('UploadTransport refusals', () => {
   });
 });
 
-describe('UploadTransport chunk timeout (SW-B-12)', () => {
+describe('UploadTransport chunk timeout', () => {
   afterEach(() => {
     vi.useRealTimers();
   });

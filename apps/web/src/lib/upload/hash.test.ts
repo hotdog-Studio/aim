@@ -41,7 +41,7 @@ describe('hashFile', () => {
   });
 });
 
-describe('hashFile with one hasher (SW-B-12)', () => {
+describe('hashFile with one hasher', () => {
   afterEach(() => {
     vi.doUnmock('hash-wasm');
     vi.resetModules();

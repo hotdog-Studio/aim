@@ -206,7 +206,7 @@ describe('the accessibility commands', () => {
     failIfReached();
   });
 
-  it('tabThrough fails a control whose only outline is transparent: it draws nothing a person can see (SW-A-17)', () => {
+  it('tabThrough fails a control whose only outline is transparent: it draws nothing a person can see', () => {
     visitSetup();
     addProbe(`<button id="${PROBE}" type="button" style="outline: 2px solid transparent">Invisible ring</button>`);
     // The outline has a style and a width: only its colour makes it no ring.

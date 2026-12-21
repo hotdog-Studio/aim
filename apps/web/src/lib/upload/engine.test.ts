@@ -928,7 +928,7 @@ describe('UploadEngine: sending', () => {
     expect(engine.state).toMatchObject({ phase: 'done', message: '3 files could not be sent; the import goes on without them.' });
   });
 
-  it('abandons a chunk that gets no answer in time and asks for the offsets, as for a lost answer (SW-B-12)', async () => {
+  it('abandons a chunk that gets no answer in time and asks for the offsets, as for a lost answer', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     // The connection goes quiet: the chunk is never answered (and, being quiet, never failed by the browser either).
@@ -1013,7 +1013,7 @@ describe('UploadEngine: sending', () => {
     expect(engine.state).toMatchObject({ phase: 'done', message: '1 file could not be sent; the import goes on without it.' });
   });
 
-  it('skips a file that can no longer be read after the pick instead of reconnecting for ever (SW-B-12)', async () => {
+  it('skips a file that can no longer be read after the pick instead of reconnecting for ever', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     const gone = photo('gone.jpg', 10);
@@ -1036,7 +1036,7 @@ describe('UploadEngine: sending', () => {
     expect(engine.state.reconnecting).toBe(false);
   });
 
-  it('counts a file’s lost answers on their own: another file’s chunk landing meanwhile does not start its wait over (SW-B-12)', async () => {
+  it('counts a file’s lost answers on their own: another file’s chunk landing meanwhile does not start its wait over', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     // File 0 (two chunks) meets a 502 on its first chunk twice; file 1's chunk is answered only after the first failure.
@@ -1067,7 +1067,7 @@ describe('UploadEngine: sending', () => {
     expect(engine.state.phase).toBe('done');
   });
 
-  it('lets two files that both lose a chunk share one wait and one look at the offsets (SW-B-12)', async () => {
+  it('lets two files that both lose a chunk share one wait and one look at the offsets', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     aim.once.push({ when: isPut(0), answer: () => new TypeError('fetch failed') }, { when: isPut(1), answer: () => new TypeError('fetch failed') });
@@ -1435,7 +1435,7 @@ describe('UploadEngine: resuming after a reload', () => {
     expect(aim.calls).toHaveLength(calls);
   });
 
-  it.each([401, 403])('says the page is signed out at once when the first look at the remembered job meets a %i (SW-B-12)', async (status) => {
+  it.each([401, 403])('says the page is signed out at once when the first look at the remembered job meets a %i', async (status) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const storage = memoryStorage();
     rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);

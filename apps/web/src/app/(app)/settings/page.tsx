@@ -15,7 +15,7 @@ export const metadata: Metadata = { title: 'Settings' };
  * Settings (`/settings`). The client gets only the masked document. Without the worker
  * nothing can be masked, so the page then offers the account section alone. The worker's
  * health, read alongside, flags the notifiers whose last delivery failed and lists what it
- * repaired in the stored settings (SW-A-01); a worker that cannot answer it, or answers it
+ * repaired in the stored settings; a worker that cannot answer it, or answers it
  * malformed, leaves them unflagged and the list empty.
  */
 export default async function SettingsRoute() {

@@ -1,4 +1,4 @@
-// byCodePoint, the e2e suite's one comparator (SW-A-10). Vitest runs this file in the web project
+// byCodePoint, the e2e suite's one comparator. Vitest runs this file in the web project
 // (vitest.config.ts does not exclude cypress/ for the web project).
 import { describe, expect, it } from 'vitest';
 import { byCodePoint } from './code-point.ts';

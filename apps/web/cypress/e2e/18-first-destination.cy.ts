@@ -1,4 +1,4 @@
-// Flow 18 (SC-06): the README's first run, through the UI against the real worker. A fresh stack
+// Flow 18: the README's first run, through the UI against the real worker. A fresh stack
 // imports nothing until a destination exists: Settings > Pipeline > Folder > Add exporter > check
 // the root > Save, then a card imports. Every other spec adds its exporters with PUT /api/settings;
 // this is the one that proves the document the form builds for a new instance (id, order, default

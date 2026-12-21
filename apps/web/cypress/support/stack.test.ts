@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { CSRF_HEADER, csrfHeaders } from './stack.ts';
 
-describe('csrfHeaders (SW-A-13)', () => {
+describe('csrfHeaders', () => {
   it('carries the token alone when the caller adds no header', () => {
     expect(csrfHeaders('t0k3n')).toEqual({ [CSRF_HEADER]: 't0k3n' });
   });

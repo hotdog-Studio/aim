@@ -26,7 +26,7 @@ import { requireSessionRSC } from '../../server/session-rsc.ts';
  * the first render has it, and every page and the bell read the same stream. The toasts and the tab
  * icon's red dot read it too, and so does the desktop app's bridge, which passes the unread count, the new notifications, a device being plugged in
  * and the activity to the app's shell (it renders nothing, and does nothing in a browser); the toast region is fixed-positioned, so it comes last. A muted
- * `v<version>` closes the page when the build carries one (G-002).
+ * `v<version>` closes the page when the build carries one.
  */
 export default async function AppLayout({ children }: Readonly<{ children: ReactNode }>) {
   await connection(); // never prerendered: sessions live in SQLite
@@ -48,7 +48,7 @@ export default async function AppLayout({ children }: Readonly<{ children: React
           <main id="main" className="py-4">
             <WindowProvider browserUsername={inWindow ? browserUsername(getDb()) : undefined}>{children}</WindowProvider>
           </main>
-          {/* Inlined at build time; "dev" or none shows no footer (G-002). */}
+          {/* Inlined at build time; "dev" or none shows no footer. */}
           <VersionFooter version={process.env.NEXT_PUBLIC_APP_VERSION} />
         </UploadProvider>
         <Toasts />

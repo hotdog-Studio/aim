@@ -591,7 +591,7 @@ describe('<FilesTab>', () => {
     cy.contains('button', 'Prev').should('be.enabled');
   });
 
-  // Sprint 18 final review I1: the table and the pager were unmounted from the click until the next page answered, which dropped the
+  // The table and the pager were unmounted from the click until the next page answered, which dropped the
   // keyboard focus to the page and collapsed the page under the reader.
   it('keeps the table, the pager and the keyboard focus on the Next button while the next page loads', () => {
     cy.intercept(FILES, (req) => {

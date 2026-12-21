@@ -55,7 +55,7 @@ describe('session', () => {
       });
   });
 
-  it('keeps the CSRF token on an apiRequest that brings headers of its own (SW-A-13)', () => {
+  it('keeps the CSRF token on an apiRequest that brings headers of its own', () => {
     cy.readSettings().then((settings) => {
       // Without the token a mutating request is refused: the proof that the next one is sent with it.
       cy.request({ method: 'PUT', url: '/api/settings', body: settings, failOnStatusCode: false })

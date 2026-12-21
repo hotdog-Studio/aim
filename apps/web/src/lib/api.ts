@@ -35,7 +35,7 @@ function withCsrf(init: HeadersInit | undefined): Headers {
 
 /**
  * What a refusal says: the body's `error` when it is text, else the status text, else "AIM answered <status>"
- * (HTTP/2 has no reason phrase, so a proxy's HTML 502 would otherwise read as an empty message; C5-06).
+ * (HTTP/2 has no reason phrase, so a proxy's HTML 502 would otherwise read as an empty message).
  */
 export function refusalText(error: unknown, res: Response): string {
   const text = typeof error === 'string' ? error : res.statusText;

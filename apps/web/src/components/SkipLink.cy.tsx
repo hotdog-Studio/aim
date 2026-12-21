@@ -1,7 +1,7 @@
 import { SkipLink } from './SkipLink.tsx';
 
 describe('<SkipLink>', () => {
-  it('is out of sight until focused, then fixed in the top left corner over the page (SW-A-12)', () => {
+  it('is out of sight until focused, then fixed in the top left corner over the page', () => {
     cy.mount(
       <div style={{ height: 3000 }}>
         <SkipLink />

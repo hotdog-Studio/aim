@@ -38,6 +38,6 @@ export interface EngineState {
 
 /**
  * A reloaded page found its upload waiting: a job exists, nothing is picked, and it needs the same
- * photos picked again. The one definition: the engine, the panel and the Dashboard all ask it (SW-B-20).
+ * photos picked again. The one definition: the engine, the panel and the Dashboard all ask it.
  */
 export const awaitsRepick = (state: EngineState): boolean => state.phase === 'paused' && state.jobId !== undefined && state.picked === 0;

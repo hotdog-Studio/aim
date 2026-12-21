@@ -151,7 +151,7 @@ function CardChooser({
   // The listed card the engine names; a new card while this browser's own is listed becomes that one.
   const target = listed ?? (card.isNew ? own : undefined);
   const stale = target !== undefined && (card.isNew || card.name !== target.label);
-  // A card the engine uploads as that the list does not hold (deleted since, or not listed yet) is shown as itself, never as another (SW-B-12).
+  // A card the engine uploads as that the list does not hold (deleted since, or not listed yet) is shown as itself, never as another.
   const unlisted = !card.isNew && listed === undefined;
   const value = listed === undefined || card.isNew ? (own?.id ?? NEW_DEVICE) : card.id;
   const shown = unlisted ? card.id : value;

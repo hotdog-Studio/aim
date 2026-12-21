@@ -198,7 +198,7 @@ describe('<CardRow>', () => {
       cy.contains('td', '2.4 GB').should('have.class', 'num');
     });
     cy.contains('[data-tone]', 'partial').should('be.visible');
-    cy.contains('th', 'Files').should('have.attr', 'title', 'Imported / to import'); // SW-B-09
+    cy.contains('th', 'Files').should('have.attr', 'title', 'Imported / to import');
     cy.contains('All 2 imports').should('not.exist');
     spyFetch();
     cy.contains('summary', 'History').click().click();

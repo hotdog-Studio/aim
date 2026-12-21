@@ -166,7 +166,7 @@ describe('the drop folder (flow 9)', () => {
   });
 });
 
-describe('readTree order (SW-A-10)', () => {
+describe('readTree order', () => {
   it('lists the files by code point: capitals before lower case, as the specs write their expected lists', async () => {
     const root = path.join(repoRoot, 'e2e', 'import', 'order');
     await mkdir(path.join(root, 'b'), { recursive: true });

@@ -54,7 +54,7 @@ describe('<StatusStrip>', () => {
       .and('have.attr', 'data-tone', 'warn');
   });
 
-  it('says "folder not created yet" for a root that does not exist, not "0 B free · not mounted" (SW-A-16)', () => {
+  it('says "folder not created yet" for a root that does not exist, not "0 B free · not mounted"', () => {
     const roots = { nas: { path: '/mnt/nas/AIM', free_bytes: 0, mounted: false, exists: false as const } };
     cy.mount(<StatusStrip health={health({ roots })} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
     cy.contains('.font-mono', '/mnt/nas/AIM')
@@ -65,7 +65,7 @@ describe('<StatusStrip>', () => {
     cy.contains('not mounted').should('not.exist');
   });
 
-  it('warns that settings were repaired, naming each repair in the title and linking to Settings (SW-A-01)', () => {
+  it('warns that settings were repaired, naming each repair in the title and linking to Settings', () => {
     const repairs = ['exporters[0]: Invalid input; this one is not in use', 'general.poll_interval_s: Too big; the default is used'];
     cy.mount(<StatusStrip health={health({ settings_repairs: repairs })} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
     cy.contains('[data-tone="warn"]', 'Settings repaired').parent().should('have.attr', 'title').and('include', repairs[0]).and('include', repairs[1]);

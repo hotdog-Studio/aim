@@ -475,7 +475,7 @@ describe('<DeviceCard> an upload', () => {
     cy.contains('button', 'Go on without the rest').should('be.enabled');
   });
 
-  it('gives the focus to Cancel when "Go on without the rest" goes, instead of dropping it to the page (SW-B-12)', () => {
+  it('gives the focus to Cancel when "Go on without the rest" goes, instead of dropping it to the page', () => {
     // The worker answers the press: the job goes on, the quiet state clears and the button is removed.
     function Goes(): ReactElement {
       const [job, setJob] = useState(waiting);
@@ -593,7 +593,7 @@ describe('<DeviceCard> of a source that ejects', () => {
     buttonsShouldBe(['Import ▾', 'Unmount', 'Ignore']);
   });
 
-  // The a11y items of the final review: the buttons that go when the card is ejected held the focus; nothing said the card was ejected.
+  // The buttons that go when the card is ejected held the focus; nothing said the card was ejected.
   /** A card that ejects: its Unmount is answered by the worker's `ejected` state, as the live state delivers it. */
   function Ejects({ answers }: Readonly<{ answers: boolean }>): ReactElement {
     const [state, setState] = useState<DeviceState>('done');

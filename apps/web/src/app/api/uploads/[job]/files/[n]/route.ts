@@ -37,7 +37,7 @@ function contentRange(req: Request): { header: string; span: number } {
 
 /**
  * The declared Content-Length, checked before a byte is read: none 411, past MAX_CHUNK_BYTES 413, and not the
- * `span` of the Content-Range 400 (SW-B-11 b: the worker would otherwise wait on, or cut off, a body of another size).
+ * `span` of the Content-Range 400 (the worker would otherwise wait on, or cut off, a body of another size).
  */
 function contentLength(req: Request, span: number): string {
   const header = req.headers.get('content-length');

@@ -61,7 +61,7 @@ describe('dashboardState', () => {
   });
 });
 
-describe('settingsHealth (the Settings page: deliveries, SW-A-01 repairs, one request)', () => {
+describe('settingsHealth (the Settings page: deliveries, repairs, one request)', () => {
   const phone = { ok: false, error: 'ntfy: HTTP 401 Unauthorized', at: '2026-10-28T09:15:02.000Z' };
   const desk = { ok: true, at: '2026-10-28T09:15:03.000Z' };
   const line = "Destination 'NAS' (folder) was not in use: Invalid input";

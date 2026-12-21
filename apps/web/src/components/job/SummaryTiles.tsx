@@ -3,7 +3,7 @@ import { formatAverageRate, formatBytes, formatElapsed } from '../../lib/format.
 import type { JobDetail } from '../../server/queries.ts';
 import { MUTED, WARNING } from '../ui/text.ts';
 
-/** The tiles whose value depends on how fast this run was (the showcase blacks them out, SH-15). */
+/** The tiles whose value depends on how fast this run was (the showcase blacks them out). */
 const VOLATILE: ReadonlySet<string> = new Set(['Duration', 'Average speed']);
 
 /** Whether a job's message is the worker's flag for files with suspicious capture dates. */

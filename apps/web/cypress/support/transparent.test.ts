@@ -1,4 +1,4 @@
-// isTransparent (SW-A-17): which computed colours the focus-ring check takes for no outline at all.
+// isTransparent: which computed colours the focus-ring check takes for no outline at all.
 import { describe, expect, it } from 'vitest';
 import { isTransparent } from './transparent.ts';
 

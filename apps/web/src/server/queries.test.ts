@@ -142,7 +142,7 @@ describe('readStoredSettings', () => {
 });
 
 describe('listVolumes', () => {
-  it('counts a file only a subset of the instances covered once, and a file in both tables once (SW-B-01)', () => {
+  it('counts a file only a subset of the instances covered once, and a file in both tables once', () => {
     db.insert(importedFileExporters)
       .values([
         { volume_id: 'v1', relpath: 'a', size: 1, mtime: 1, exporter_id: 'nas' }, // also in imported_files

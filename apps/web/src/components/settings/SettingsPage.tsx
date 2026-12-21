@@ -244,7 +244,7 @@ export interface SettingsPageProps {
   authDisabled?: boolean;
   /** The worker's last delivery per notifier id (`/state` `health.notifiers`), as at page load; none when the worker could not say. */
   notifierHealth?: HealthView['notifiers'];
-  /** What the worker repaired when it read the stored settings (`/state` `health.settings_repairs`, SW-A-01), as at page load; none when nothing was or the worker could not say. */
+  /** What the worker repaired when it read the stored settings (`/state` `health.settings_repairs`), as at page load; none when nothing was or the worker could not say. */
   repairs?: readonly string[];
   /** The worker's tools report (`/state` `health.tools`), as at page load; none when the worker could not say. */
   tools?: readonly ToolView[];
@@ -271,7 +271,7 @@ const NO_TOOLS: readonly ToolView[] = [];
  * user's unsaved edits kept where the server did not change the same key, and the section saved
  * says "Settings changed elsewhere; reloaded". A notifier whose last
  * delivery failed is flagged; that shows as the page loaded, with no live updates. So do the repairs the worker made reading the stored
- * settings: an instance it dropped is not in use, and a banner at the top says which (SW-A-01).
+ * settings: an instance it dropped is not in use, and a banner at the top says which.
  */
 export function SettingsPage({
   initial,

@@ -10,7 +10,7 @@ describe('versionLabel', () => {
     expect(versionLabel(' v1.17.1 ')).toBe('v1.17.1');
   });
 
-  it('is undefined for no version, an empty one and "dev" (G-002)', () => {
+  it('is undefined for no version, an empty one and "dev"', () => {
     for (const none of [undefined, '', '  ', 'dev', 'DEV', 'v']) {
       expect(versionLabel(none)).toBeUndefined();
     }

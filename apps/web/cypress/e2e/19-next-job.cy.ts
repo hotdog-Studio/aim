@@ -1,4 +1,4 @@
-// Flow 19 (SC-05, e2e half): "changes apply to the next job, not to a running one" (spec, Settings).
+// Flow 19: "changes apply to the next job, not to a running one" (spec, Settings).
 // A job is copying; Settings are saved (the Folder destination's layout changed, the slow one
 // disabled); the running job finishes as it started, the next job uses the new settings.
 // The slow drop-in is first in order, so while it waits the Folder destination has not begun: the

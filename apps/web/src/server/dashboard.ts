@@ -50,7 +50,7 @@ const isTool = (v: unknown): v is ToolView =>
 export interface SettingsHealth {
   /** The worker's last delivery per notifier; undefined when the worker cannot say. */
   deliveries: HealthView['notifiers'] | undefined;
-  /** What the worker repaired when it read the stored settings (SW-A-01); empty when nothing was or the worker cannot say. */
+  /** What the worker repaired when it read the stored settings; empty when nothing was or the worker cannot say. */
   repairs: string[];
   /** The worker's tools report; empty when it cannot say or is older than the report. */
   tools: ToolView[];
@@ -62,7 +62,7 @@ export interface SettingsHealth {
 
 /**
  * The Settings page's view of `/state` `health`, from one request: the last delivery per notifier (`health.notifiers`) and
- * what the worker repaired in the stored settings (`health.settings_repairs`, SW-A-01). Whatever the worker cannot say (down, an error
+ * what the worker repaired in the stored settings (`health.settings_repairs`). Whatever the worker cannot say (down, an error
  * answer as `dashboardState`, a body without it, an older worker) is undefined or empty, so the page still renders; an entry that
  * is not a delivery, or a repair that is not text, is left out. Any other failure propagates.
  */

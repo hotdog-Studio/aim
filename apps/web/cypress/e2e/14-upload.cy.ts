@@ -45,9 +45,9 @@ describe('upload', () => {
     cy.get('@panel').contains('Nothing new to upload').should('be.visible');
   });
 
-  // SC-09: the upload goes on sending while the user moves between pages. The engine lives in the app layout, so a client-side
+  // The upload goes on sending while the user moves between pages. The engine lives in the app layout, so a client-side
   // navigation (no reload) keeps it; the status line under the top bar follows to the other page.
-  it('SC-09: keeps sending across a client-side navigation to Jobs: the status line reads Uploading there, and the job finishes while on Jobs', () => {
+  it('keeps sending across a client-side navigation to Jobs: the status line reads Uploading there, and the job finishes while on Jobs', () => {
     const pages = exportRoot('14-upload-pages');
     cy.holdUpload();
     cy.addFolderExporter('nas', `${pages.stack}/nas`);

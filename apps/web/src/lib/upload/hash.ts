@@ -5,7 +5,7 @@ import type { IHasher } from 'hash-wasm';
 export const SLICE_BYTES = 4 * 1024 * 1024;
 
 /**
- * Hashers no file is using: a WebAssembly instance is not made per file (SW-B-12) but taken from here, and put back when
+ * Hashers no file is using: a WebAssembly instance is not made per file but taken from here, and put back when
  * its file has been hashed. A file hashed at the same time as another, or one whose read never ends, has a hasher of its own.
  */
 const idle: IHasher[] = [];

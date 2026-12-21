@@ -1,4 +1,4 @@
-// The one string order the e2e suite sorts and compares by (SW-A-10). `localeCompare` follows the
+// The one string order the e2e suite sorts and compares by. `localeCompare` follows the
 // host's ICU data: it puts `a.txt` before `B.txt`, and a file name beside its punctuation-stripped
 // twin, so a list sorted on Jenkins could differ from one sorted here. Like stack.ts, this has no
 // state and needs no Node, so a spec, a task and a unit test all import it.

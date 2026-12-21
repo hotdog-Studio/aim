@@ -14,7 +14,7 @@ export interface StatusStripProps {
   serviceOk: boolean;
 }
 
-/** A root's badge: free space and whether it is mounted, or that its folder is not there yet (SW-A-16). */
+/** A root's badge: free space and whether it is mounted, or that its folder is not there yet. */
 function rootText(root: HealthView['roots'][string]): ReactNode {
   if (root.exists === false) return 'folder not created yet';
   return (
@@ -27,7 +27,7 @@ function rootText(root: HealthView['roots'][string]): ReactNode {
 
 /**
  * One wrapping line: the import service, each Immich instance, the free space of each
- * destination root, a warning while the stored settings needed repairs (SW-A-01: an instance
+ * destination root, a warning while the stored settings needed repairs (an instance
  * the worker dropped is not in use; the title and the Settings page say which), "N tools missing"
  * while an enabled feature needs a tool that is not installed (nothing when none does), and the
  * auto-import toggle on the right.

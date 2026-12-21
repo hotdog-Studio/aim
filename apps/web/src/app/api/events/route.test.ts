@@ -276,7 +276,7 @@ describe('GET /api/events', () => {
     });
 
     // Only a person's actions slide the session. The watchdog makes reconnects routine,
-    // so a connect must not push expires_at out, or an idle tab would never expire (final review CW-1).
+    // so a connect must not push expires_at out, or an idle tab would never expire.
     it.each([false, true])('a connect does not slide the session (remember: %s)', async (remember) => {
       await startStub(['{"a":1}']);
       manualTicker();

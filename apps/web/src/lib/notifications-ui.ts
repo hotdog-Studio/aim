@@ -19,7 +19,7 @@ export interface BodyPart {
 }
 
 /**
- * A body cut at its duration, so the page can mark that span alone (the showcase masks it, SH-15) and leave the rest as the worker
+ * A body cut at its duration, so the page can mark that span alone (the showcase masks it) and leave the rest as the worker
  * wrote it: "5 files (13.7 KB)", " in ", "1 s", ".". A body with no duration is one part.
  */
 export function splitDuration(body: string): BodyPart[] {

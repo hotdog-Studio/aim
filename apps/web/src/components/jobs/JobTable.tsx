@@ -10,7 +10,7 @@ import { StatusBadge } from './StatusBadge.tsx';
 
 const FILES_ORDER = 'To import / imported / skipped / ignored / failed';
 
-/** A job still copying or waiting: its counts change by the second (the showcase masks them, SH-15). */
+/** A job still copying or waiting: its counts change by the second (the showcase masks them). */
 const moving = (job: JobListItem): boolean => job.status === 'running' || job.status === 'queued';
 
 /** `340 / 118 / 210 / 12 / 0`: to import, imported, skipped, ignored, failed. */

@@ -9,7 +9,7 @@ import { useUpload } from './UploadProvider.tsx';
 /** The phases in which this browser has an upload under way. */
 const UPLOADING = new Set<EnginePhase>(['queued', 'receiving', 'paused', 'finishing']);
 
-/** `Uploading · 118/203 · 4.2 MB/s`, or `Uploading · paused`; the rate alone is marked volatile for the showcase (SH-15). */
+/** `Uploading · 118/203 · 4.2 MB/s`, or `Uploading · paused`; the rate alone is marked volatile for the showcase. */
 export function UploadProgress({ state }: Readonly<{ state: EngineState }>): ReactElement {
   if (state.phase === 'paused') return <>Uploading · paused</>;
   return (
