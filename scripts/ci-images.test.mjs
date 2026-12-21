@@ -842,7 +842,7 @@ describe('the start check ends with the stop the image will get, and requires it
   });
 });
 
-describe('small things of the final review', () => {
+describe('small cases of the health command and the start check', () => {
   const fakeClockOf = () => {
     let t = 0;
     return { now: () => t, sleep: async (ms) => void (t += ms) };

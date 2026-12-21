@@ -1,4 +1,4 @@
-// The native modules of AIM's app folder on a PC that has nothing but Windows (Task w3mod, Jenkins build 22). The desktop app starts the web on a fresh Windows 11 and
+// The native modules of AIM's app folder on a PC that has nothing but Windows. The desktop app starts the web on a fresh Windows 11 and
 // the web answered nothing: its password module, @node-rs/argon2's `.node` file, imports `VCRUNTIME140.dll` and `VCRUNTIME140_1.dll`, which Windows does not carry, and
 // napi-rs hides a binding that is present but cannot load under "Cannot find native binding". Every local run had met them: the development PC has Microsoft's Visual C++
 // runtime in System32. This module reads the load-time imports of EVERY `.node` file the build put into the folder (the worker's, the web's and any other; the fetched tools under
@@ -331,7 +331,7 @@ export const modulesWord = (n) => `${n} native ${plural(n, 'module', 'modules')}
 
 /**
  * The folder that is about to be run under its own Node (the app's way) must be one whose native modules load on a PC that has nothing but Windows: this PC has
- * Microsoft's Visual C++ runtime, so a web whose password module needs it answers here and nowhere else (Jenkins build 22: the web never answered there). The modules are
+ * Microsoft's Visual C++ runtime, so a web whose password module needs it answers here and nowhere else (the web never answered there). The modules are
  * read with the build's own reader and, when one cannot load, the run stops with the build's sentences instead of starting a web that cannot answer. Only on Windows and
  * only with the folder's own Node. `log` is told the line that says all met their imports (also resolved); `check` is the reader (the tests' seam).
  */

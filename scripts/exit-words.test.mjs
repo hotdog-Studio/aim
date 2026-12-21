@@ -1,4 +1,4 @@
-// Tests for scripts/exit-words.mjs (Task w3vcrt): the words for 0xC0000135 where the real-tool gate prints a tool's exit code, and that they are the worker's words too.
+// Tests for scripts/exit-words.mjs: the words for 0xC0000135 where the real-tool gate prints a tool's exit code, and that they are the worker's words too.
 // Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import path from 'node:path';

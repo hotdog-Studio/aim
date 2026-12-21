@@ -164,12 +164,12 @@ describe('the long clip and the rclone config', () => {
     assert.ok(ENCODE_LIMIT_MS >= 30_000);
   });
 
-  it('gives the first start and the wait for the encode room for a machine 8 times slower than the one that measured them (11 s and 8 s; task w3clip)', () => {
+  it('gives the first start and the wait for the encode room for a machine 8 times slower than the one that measured them (11 s and 8 s)', () => {
     assert.ok(HEALTH_LIMIT_MS >= 240_000, String(HEALTH_LIMIT_MS));
     assert.ok(ENCODE_LIMIT_MS >= 120_000, String(ENCODE_LIMIT_MS));
   });
 
-  it('gives the clip its own bound, well above the 30 s that failed on the 2-core agent (task w3clip)', () => {
+  it('gives the clip its own bound, well above the 30 s that failed on the 2-core agent', () => {
     assert.ok(LONG_CLIP_LIMIT_MS >= 300_000, String(LONG_CLIP_LIMIT_MS));
   });
 
@@ -1369,7 +1369,7 @@ describe('what a real process runs, read from a folder with a space and a non-AS
   });
 });
 
-describe('the native smoke reads the build folder\'s native modules before it starts a web (Jenkins build 22)', () => {
+describe('the native smoke reads the build folder\'s native modules before it starts a web', () => {
   const source = readFileSync(path.join(import.meta.dirname, 'preflight-native.mjs'), 'utf8');
 
   it('main calls proveNativeModules after the build of the folder and before the folder\'s own Node is run, with the folder\'s own Node as the condition', () => {

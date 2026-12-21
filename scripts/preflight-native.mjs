@@ -15,7 +15,7 @@
 // supervisor, named by pid and start time) is running, shows it alive once more, and only then ends AIM. On Windows that ffmpeg must be gone with
 // the rest, within the same bound; one that is not fails the run with its pid and command line. Off Windows nothing ties the programs the worker
 // started (the ffmpeg, the rclone rcd) to it: they outlive a killed WORKER, which is reported as a measured limit with pids and command lines
-// and not required (ending them is a Windows job; a pid and a start time to end them by is a later task); what a killed supervisor leaves is required
+// and not required (ending them is a task for Windows to do; a pid and a start time to end them by is a later task); what a killed supervisor leaves is required
 // to be nothing (the worker stops in order and ends them), and so is what the proper stop leaves: the last start is stopped with an encode running. The smoke also needs ffmpeg, ffprobe and rclone and fails with one plain message when one is
 // missing: they are looked up with the worker's resolver, in the places the AIM under test looks (the tools folder, the bundled folder, PATH;
 // AIM_BUNDLED_TOOLS_DIR and AIM_TOOLS_DIR pass through to it). In a checkout that fetched no tools of its own (the gate checkout, which has no vendor/)
@@ -81,8 +81,8 @@ export const ENCODE_LIMIT_MS = 180_000;
 /** The long clip's length: x264's slow preset encodes 1080p at roughly 100 frames a second on a fast PC, so this runs for about 25 s or more, never the 2 s a kill needs. */
 export const LONG_CLIP_SECONDS = 150;
 /**
- * How long the ffmpeg may take to make the long clip. It is CPU work, so it grows with the machine: the 30 s every other tool gets ended it on the 2-core Windows agent
- * (Jenkins build 11). Measured on a 12-thread PC: 5.9 s; pinned to two logical cores 17 s (one core 20 s). 600 s is 35 times the two-core figure, so a machine many times slower
+ * How long the ffmpeg may take to make the long clip. It is CPU work, so it grows with the machine: the 30 s every other tool gets ended it on the 2-core Windows agent.
+ * Measured on a 12-thread PC: 5.9 s; pinned to two logical cores 17 s (one core 20 s). 600 s is 35 times the two-core figure, so a machine many times slower
  * than the agent still passes; it is a bound, not an expectation.
  */
 export const LONG_CLIP_LIMIT_MS = 600_000;

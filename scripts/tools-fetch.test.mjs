@@ -1047,7 +1047,7 @@ describe('certificate checking cannot be switched off', () => {
   });
 });
 
-describe('what a program needs: the guard in the fetch (w3vcrt)', () => {
+describe('what a program needs: the guard in the fetch', () => {
   const real = { programNeeds: undefined }; // the real guard (scripts/pe-needs.mjs), over PE images built in the test
   const alphaOf = (exe) => makeZip([{ name: 'alpha-1.0/alpha.exe', data: exe }]);
   const manifestWith = (alpha, edit = () => undefined) => {
@@ -1116,7 +1116,7 @@ describe('what a program needs: the guard in the fetch (w3vcrt)', () => {
   });
 });
 
-describe("the runtime files an installer carries are kept beside its programs (w3vcrt: Hugin and Microsoft's Visual C++ runtime)", () => {
+describe("the runtime files an installer carries are kept beside its programs (Hugin and Microsoft's Visual C++ runtime)", () => {
   const RUNTIME = { into: 'bin', files: ['vc1.dll', 'vc2.dll'], name: 'Stand-in runtime', licenceUrl: 'https://example.org/licence', note: 'a stand-in for the Microsoft files' };
   const x64 = (tag) => Buffer.concat([peBytes({ machine: 'x64', imports: ['kernel32.dll'] }), Buffer.from(tag)]);
   const x86 = (tag) => Buffer.concat([peBytes({ machine: 'x86', imports: ['kernel32.dll'] }), Buffer.from(tag)]);

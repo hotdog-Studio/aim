@@ -29,7 +29,7 @@ export const LANE_SUITES = [
 
 /**
  * The time a `beforeAll`/`beforeEach`/`afterAll`/`afterEach` hook may take in a real-tool lane run, in ms: vitest's `--hookTimeout`. Ten seconds is vitest's default, for hooks that
- * do nothing; a hook here builds its fixtures with real programs (a focus bracket, a card of files, an rclone daemon) and the Windows agent has two cores and was measured (Jenkins build 16) about 2.5 times slower for a mostly sequential stage and 8 to 10 times
+ * do nothing; a hook here builds its fixtures with real programs (a focus bracket, a card of files, an rclone daemon) and the Windows agent has two cores and was measured about 2.5 times slower for a mostly sequential stage and 8 to 10 times
  * slower for parallel work, than the development PC (`makeFocusBracket` in a `beforeAll` timed out at 10 s). 180 s is the suites' own test bound (their `describe` option
  * `timeout`, which bounds the TESTS and not the hooks). One place decides it for both lanes (scripts/lane-run.mjs, scripts/preflight-lane-native.mjs).
  */

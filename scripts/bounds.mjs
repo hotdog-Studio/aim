@@ -1,4 +1,4 @@
-// The bounds of the smokes' waits and tools, and the words a bound that ran out is reported in (task w3clip): Jenkins's 2-core Windows agent is several times slower than the
+// The bounds of the smokes' waits and tools, and the words a bound that ran out is reported in: Jenkins's 2-core Windows agent is several times slower than the
 // PC the smokes were written on, and a bare "Command failed" or "no X within N s" cost a guess about whether the machine or the app was at fault. Used by scripts/smoke.mjs
 // (which runs in the image, in the native smoke and in the app smoke) and by scripts/preflight-native.mjs and scripts/preflight-app.mjs.
 import { execFile } from 'node:child_process';

@@ -670,7 +670,7 @@ describe('the probe runs on an agent that has not installed the repo\'s packages
     return found;
   }
 
-  it('imports nothing but node: modules and the repo\'s own scripts, all the way down (M11 once imported build-app.mjs, which needs `yaml`)', () => {
+  it('imports nothing but node: modules and the repo\'s own scripts, all the way down (it once imported build-app.mjs, which needs `yaml`)', () => {
     assert.deepEqual(barePackages(path.join(ROOT, 'scripts', 'ci-images-probe.mjs')), []);
   });
 });

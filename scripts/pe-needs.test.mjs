@@ -1,4 +1,4 @@
-// Tests for scripts/pe-needs.mjs (Task w3vcrt): the reader of a PE image's import tables and the guard that says which DLLs a Windows program needs that are
+// Tests for scripts/pe-needs.mjs: the reader of a PE image's import tables and the guard that says which DLLs a Windows program needs that are
 // neither beside it nor Windows' own. Every PE here is made of bytes built in the test (scripts/test-pe.mjs): no program is downloaded and no real folder of
 // tools is an input. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';

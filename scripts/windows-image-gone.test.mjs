@@ -1,4 +1,4 @@
-// The Windows container image is gone: no tracked file outside the docs, the CHANGELOG, the plan and the original spec names its Dockerfile, its tags or the
+// The Windows container image is gone: no tracked file outside the docs, the CHANGELOG and the original spec names its Dockerfile, its tags or the
 // variable only that image set. The history lives in those places (they say what was); a script, a pipeline file, a README line or a test that still named them would be
 // code or text for an image that cannot be built. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';

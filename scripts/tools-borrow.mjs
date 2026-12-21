@@ -1,5 +1,5 @@
 // The last pass of `tools:fetch`: a tool that BORROWS a runtime file from another (the manifest's `runtime` with `fromTool`; dnglab and the Visual C++ runtime file Hugin's
-// installer carries). Jenkins build 13 showed that a PC with nothing but Windows lacks Microsoft's Visual C++ runtime; Hugin's installer carries the files and
+// installer carries). A release build showed that a PC with nothing but Windows lacks Microsoft's Visual C++ runtime; Hugin's installer carries the files and
 // the fetch keeps them (scripts/tools-runtime.mjs), and dnglab.exe needs one of them too, so once both are in place the SAME file is copied beside dnglab's program.
 //
 // The pass runs after every tool was handled, on every run (also when everything was in place, also with --only or --skip), for every tool of the platform that is in

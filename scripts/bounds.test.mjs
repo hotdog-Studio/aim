@@ -1,4 +1,4 @@
-// Tests for scripts/bounds.mjs (task w3clip): the bounds of the smokes' waits and tools, and the words a bound that ran out is reported in.
+// Tests for scripts/bounds.mjs: the bounds of the smokes' waits and tools, and the words a bound that ran out is reported in.
 // Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -78,7 +78,7 @@ describe('until', () => {
   });
 });
 
-describe('SMOKE_BOUNDS (task w3clip)', () => {
+describe('SMOKE_BOUNDS', () => {
   // Measured on a fast PC: the import 2.1 s, 4.1 s with the video transform (ffmpeg's first run), the upload job 1.0 s, the worker's answer and the health under a second.
   it('gives the waits that are CPU work (the import with its transforms, the worker, the web) room for a VM ten times slower and then some', () => {
     assert.ok(SMOKE_BOUNDS.importS >= 300, String(SMOKE_BOUNDS.importS));

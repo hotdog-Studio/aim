@@ -419,7 +419,7 @@ describe('the desktop app\'s section: Electron, Node and every bundled program',
   });
 });
 
-describe("Microsoft's Visual C++ runtime files that Hugin's installer carries (Task w3vcrt): the notices name them, say whose they are and where their licence is", () => {
+describe("Microsoft's Visual C++ runtime files that Hugin's installer carries: the notices name them, say whose they are and where their licence is", () => {
   const manifest = JSON.parse(readFileSync(path.join(root, 'scripts', 'tools-manifest.json'), 'utf8'));
   const { runtime } = manifest.platforms['win32-x64'].tools.hugin;
   const borrowed = manifest.platforms['win32-x64'].tools.dnglab.runtime;
@@ -434,7 +434,7 @@ describe("Microsoft's Visual C++ runtime files that Hugin's installer carries (T
     assert.match(fetched, /Microsoft's, not the Hugin project's/);
     assert.match(fetched, /Hugin's own installer/);
     assert.match(fetched, /beside Hugin's programs/);
-    assert.match(fetched, /Hugin's own installer carries them \(the Hugin project merges Microsoft's merge modules into its MSI; Jenkins build 16 unpacked it on 2026-11-26, on the Jenkins agent only, and the fetch found all four in a folder System64 of the unpacked image\);/, 'says what was seen, where and when, and not more');
+    assert.match(fetched, /Hugin's own installer carries them \(the Hugin project merges Microsoft's merge modules into its MSI; it was unpacked on 2026-11-26, on the Jenkins agent only, and the fetch found all four in a folder System64 of the unpacked image\);/, 'says what was seen, where and when, and not more');
     assert.doesNotMatch(fetched, /very probably|has not been looked at/, 'no longer says that the installer was not looked at');
     assert.doesNotMatch(fetched, /is built to carry them/);
     assert.equal(runtime.licenceUrl, 'https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/');

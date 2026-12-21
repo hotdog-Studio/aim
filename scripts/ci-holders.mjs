@@ -5,7 +5,7 @@
 //   node scripts/ci-holders.mjs free     (the lane's agent, before its checkout) end every process that holds this workspace, then delete what is in it (all but this file), retrying for a few minutes,
 //                                        check that nothing is left that holds it, and fail naming what still does. Refuses unless AIM_CI_GUARD=lane, JENKINS_URL is set and WORKSPACE is the folder it runs in: it deletes a folder's contents.
 //
-// What holds a workspace (builds 45 and 46): a packaging step cut off by a stage's end left its processes, and the next build's checkout failed with "Unable to delete ... Tried 3 times"; the
+// What holds a workspace: a packaging step cut off by a stage's end left its processes, and the next build's checkout failed with "Unable to delete ... Tried 3 times"; the
 // locked items were the folders apps\desktop and dist\desktop\win-unpacked (a current folder) and files in use (the 7z payload, AIM.exe). So a process counts when
 //   - its PROGRAM is inside the workspace, or its COMMAND LINE names the workspace (the packager's 7za, run from its cache, writing the zip), or its CURRENT FOLDER is inside it (a node or pnpm of a
 //     cut-off step with a relative command line: read from the process's own memory, which is not in any list), or

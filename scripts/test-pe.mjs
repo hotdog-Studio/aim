@@ -1,4 +1,4 @@
-// A hand-made PE image for the tests of scripts/pe-needs.mjs and of the fetch (Task w3vcrt): the bytes of a small, valid Windows program or DLL that
+// A hand-made PE image for the tests of scripts/pe-needs.mjs and of the fetch: the bytes of a small, valid Windows program or DLL that
 // imports the names it is given, built here, so no program is downloaded or read from the machine. `buildPe` returns the bytes and the `layout` (where the
 // tables are), which a test uses to damage one field and watch the reader refuse it.
 import { Buffer } from 'node:buffer';

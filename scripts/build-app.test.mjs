@@ -891,7 +891,7 @@ describe("AIM's own Node in the build folder", () => {
     });
     const both = { platforms: { [KEY]: manifest.platforms[KEY], 'linux-x64': { node: node() } } };
     const hint = (folder, platform = 'win32') => findFetchedNode({ root, platform, arch: 'x64', manifest: both, env: { AIM_BUNDLED_TOOLS_DIR: folder } });
-    // The reviewer's cases: a plain Windows path with backslashes (Git Bash would eat them), a trailing backslash (`\"` is an escaped quote), `!`, `$`, a backtick, a space.
+    // The cases: a plain Windows path with backslashes (Git Bash would eat them), a trailing backslash (`\"` is an escaped quote), `!`, `$`, a backtick, a space.
     assert.equal(hint('C:\\Users\\x\\vendor\\tools\\win32-x64').command, `${FETCH} --to=C:/Users/x/vendor/tools/win32-x64`);
     assert.equal(hint('C:\\a b\\').command, `${FETCH} '--to=C:/a b/'`);
     assert.equal(hint('C:\\a!b').command, `${FETCH} '--to=C:/a!b'`);
@@ -1138,7 +1138,7 @@ describe('a build never places a Windows program the guard refuses (build:app ru
   });
 });
 
-describe("the native modules of the build folder load on a PC with nothing but Windows (Task w3mod, Jenkins build 22)", () => {
+describe("the native modules of the build folder load on a PC with nothing but Windows", () => {
   const KEY = 'win32-x64';
   const RUNTIME_FILES = ['vcruntime140.dll', 'vcruntime140_1.dll'];
   const runtime = { into: 'bin', files: RUNTIME_FILES, name: 'Microsoft Visual C++ Runtime 2015-2022', licenceUrl: 'https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/', note: 'Microsoft\'s' };

@@ -426,7 +426,7 @@ async function unpackInto(ctx, archive, tmp, stage) {
 
 /**
  * What the unpacked programs need (scripts/pe-needs.mjs): each program of the tool must find every load-time DLL beside itself or among Windows' own, never
- * "wherever this PC happens to have it" (Jenkins build 13: Hugin on a fresh Windows 11). Returns the sentence that says what is missing, or undefined when
+ * "wherever this PC happens to have it" (Hugin on a fresh Windows 11). Returns the sentence that says what is missing, or undefined when
  * nothing is. Windows programs only. A tool that borrows a runtime file (`runtime.fromTool`) is not failed for the borrowed names here: they are placed by the last pass, and said.
  */
 async function programGap(ctx, stage) {

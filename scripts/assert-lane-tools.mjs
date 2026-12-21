@@ -53,7 +53,7 @@ export function checkTools(probes, runSync) {
     }
     if (!OK_EXITS.has(res.status)) {
       const how = res.status ?? 'by ' + String(res.signal);
-      const words = exitWords(res.status); // 0xC0000135: the loader could not find a DLL the program needs (w3vcrt); the number stays
+      const words = exitWords(res.status); // 0xC0000135: the loader could not find a DLL the program needs; the number stays
       return { name, ok: false, problem: words === undefined ? `exited ${how}` : `exited ${how}: ${words}` };
     }
     const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;

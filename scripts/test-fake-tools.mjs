@@ -7,7 +7,7 @@ import path from 'node:path';
 const MSI_STATUSES = { admin: 1925, policy: 1625, other: 1603, empty: 0 };
 
 /**
- * The fake msiexec: writes `PFiles/Gamma/bin/gamma(.exe)` (and `nona`) into TARGETDIR, or fails as `scenario` says. `image` (Task w3vcrt) shapes what it
+ * The fake msiexec: writes `PFiles/Gamma/bin/gamma(.exe)` (and `nona`) into TARGETDIR, or fails as `scenario` says. `image` shapes what it
  * lays down: `gamma` and `nona` are the bytes of those two programs (default: a few letters, not a PE), and `extra` lists more files as `{ at, data }`, `at`
  * being a path under TARGETDIR with forward slashes (a merge module's files land in a system-folder directory of the image, beside the product folder).
  */

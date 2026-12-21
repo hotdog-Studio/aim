@@ -1,5 +1,5 @@
 // Tests for scripts/installer-components.mjs: the installer's list of what AIM installs, generated from the tools manifest, the packager's Electron pin and the installed
-// ExifTool package, as the NSIS text apps/desktop/build/installer.nsh includes. The installer's own behaviour is the owner's check (and the platform build's compile); what is
+// ExifTool package, as the NSIS text apps/desktop/build/installer.nsh includes. The installer's own behaviour is checked by hand (and by the platform build's compile); what is
 // pinned here is that the list IS the manifest's, word for word and in its order. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -207,7 +207,7 @@ describe('the NSIS text', () => {
     assert.equal(/\$1 == "(?:aim|node|exiftool|vcruntime)"/.test(block), false);
   });
 
-  it('writes the record in the form w8left reads: the comment line, then one line per left-out tool in the manifest\'s order, each ended CRLF, in the platform\'s tools folder', () => {
+  it('writes the record in the form the installer reads: the comment line, then one line per left-out tool in the manifest\'s order, each ended CRLF, in the platform\'s tools folder', () => {
     const block = /^!macro aimWriteLeftOut\n([\s\S]*?)^!macroend$/m.exec(text)?.[1] ?? '';
     assert.ok(block.includes(String.raw`FileWrite $0 "# Written by AIM's installer: the tools left out at install, one per line.$\r$\n"`));
     const keys = [...block.matchAll(/StrCpy \$R9 "\$R9([a-z]+)\$\\r\$\\n"/g)].map((m) => m[1]);

@@ -67,7 +67,7 @@ const SONAR_RULES = [
   ['S7503', 'require-await', 'export const f = async (a: number) => a + 1;\n', 'export const f = async (a: number) => (await Promise.resolve(a)) + 1;\n'],
   ['S7727', 'unicorn/no-array-callback-reference', 'const double = (n: number) => n * 2;\nexport const f = (a: number[]) => a.map(double);\n', 'const double = (n: number) => n * 2;\nexport const f = (a: number[]) => a.map((n) => double(n));\n'],
   ['S6397', 'sonarjs/single-char-in-character-classes', 'export const f = (s: string) => / in (?![\\w])/.test(s);\n', 'export const f = (s: string) => / in (?!\\w)/.test(s);\n'],
-  // Sprint 18 wave 1 (23 issues at its gate): the source samples that cannot be told apart in a plain string use String.raw.
+  // 1.18 (23 issues at its gate): the source samples that cannot be told apart in a plain string use String.raw.
   ['S7780', 'unicorn/prefer-string-raw', "export const root = 'C:\\\\Windows';\n", "export const root = String.raw`C:\\Windows`;\n"],
   ['S7776', 'unicorn/prefer-set-has', "const KINDS = ['a', 'b'];\nexport const has = (k: string) => KINDS.includes(k);\n", "const KINDS = new Set(['a', 'b']);\nexport const has = (k: string) => KINDS.has(k);\n"],
   [

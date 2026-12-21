@@ -1,4 +1,4 @@
-// The repository's one rule about listening, for every test and script (Task w3listen): NOTHING that the gate or a lane runs listens on an address beyond loopback.
+// The repository's one rule about listening, for every test and script: NOTHING that the gate or a lane runs listens on an address beyond loopback.
 // Windows raises its firewall question ("Windows Security", PickerHost, class Shell_SystemDialog) when a program that has no firewall rule listens on 0.0.0.0, `::` or a LAN
 // address, even for a moment, and the question stays on the desktop until a person answers it. The development PC's node.exe has a rule, so nothing shows there; the
 // Windows build agent is ONE shared desktop for every project, and on 2026-11-25 such a dialog left by a test of AIM broke another project's GUI tests. A real listen of

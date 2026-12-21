@@ -239,7 +239,7 @@ describe('the leftovers of a build on the shared desktop', () => {
     assert.deepEqual(crashDialogsOf([...dialogs, ...processes]), [55, 56]);
   });
 
-  it('include a process run from elsewhere whose command line names the workspace: the packager\'s 7za, from its cache, writing the zip into dist\\desktop (builds 45 and 46)', () => {
+  it('include a process run from elsewhere whose command line names the workspace: the packager\'s 7za, from its cache, writing the zip into dist\\desktop', () => {
     const packager = [
       { pid: 60, ppid: 4, name: '7za.exe', path: String.raw`C:\Users\ci-agent\AppData\Local\electron-builder\Cache\winCodeSign\7za.exe`, commandLine: String.raw`"C:\Users\ci-agent\AppData\Local\electron-builder\Cache\winCodeSign\7za.exe" a -tzip "${WORKSPACE}\dist\desktop\AIM-1.19.18-win-x64.zip" ...` },
       { pid: 61, ppid: 4, name: '7za.exe', path: null, commandLine: `7za a -tzip ${WORKSPACE.replaceAll('\\', '/').toUpperCase()}/dist/desktop/x.zip` },
@@ -1080,7 +1080,7 @@ describe('baseline: the crash dialogs already open when the lane begins', () => 
 
 const TASKBAR = { hwnd: 7, pid: 1, name: 'explorer.exe', className: 'Shell_TrayWnd', title: '' };
 
-describe('the system dialogs of a shared desktop (the firewall question a listen beyond loopback raises, Task w3listen)', () => {
+describe('the system dialogs of a shared desktop (the firewall question a listen beyond loopback raises)', () => {
   const win = (extra) => ({ hwnd: 1000, pid: 4242, name: 'explorer.exe', className: 'CabinetWClass', title: 'Downloads', ...extra });
   const firewall = win({ hwnd: 2001, pid: 5150, name: 'PickerHost.exe', className: 'Shell_SystemDialog', title: 'Windows Security' });
   const other = win({ hwnd: 2002, pid: 5151, name: 'PickerHost.exe', className: 'Shell_SystemDialog', title: 'Select a folder' });

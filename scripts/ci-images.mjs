@@ -314,7 +314,7 @@ export function inTimeOrder(output) {
 /**
  * A check that passed ends with the stop the image will get in use, and REQUIRES it to be clean: `docker stop -t 90`, then the container's exit code
  * and its last 40 log lines. Exit 0, which the Linux supervisor gives only when every child stopped cleanly after the signal (a SIGKILL after the
- * grace is 137); it says no last line (build 11: exit 0 and only the worker's "SIGTERM received; shutting down"). The stop's own lines and how long it took are
+ * grace is 137); it says no last line (exit 0 and only the worker's "SIGTERM received; shutting down"). The stop's own lines and how long it took are
  * printed either way; a stop that is not clean prints the last 40 lines and throws, so the check fails before the release is tagged (no version is consumed). The
  * caller's `finally` removes the container whatever happens.
  */

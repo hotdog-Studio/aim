@@ -1,4 +1,4 @@
-// The door against hostile input: every item of the security reader's list "Hostile inputs for its tests" (1 to 20), as a case against the REAL
+// The door against hostile input: twenty hostile requests, numbered 1 to 20 below, each as a case against the REAL
 // door (scripts/lan-door.mjs, its listening part stood on 127.0.0.1 through the address argument) with a real small web behind it that records exactly what it receives
 // (scripts/test-door.mjs). Each case asserts that the request reaches the web with no `x-aim-desktop`, one `x-forwarded-for` equal to the peer and `x-aim-door: 1`, or
 // that it is refused and never reaches the web. Raw bytes are sent with node:net. Nothing leaves loopback. Run with `corepack pnpm test:scripts`.
@@ -56,7 +56,7 @@ async function assertRefused(bytes, statuses, options) {
   return result;
 }
 
-describe('hostile input 1 to 5: what names a request as the window or as another address', () => {
+describe('hostile requests 1 to 5: what names a request as the window or as another address', () => {
   it('1: three spellings of x-aim-desktop, one of them with the real secret, reach the web as none', async () => {
     const result = await raw(door.port, head('GET / HTTP/1.1', 'Host: a', 'X-Aim-Desktop: s', 'x-aim-desktop: s', `X-AIM-DESKTOP: ${SECRET}`));
     assert.equal(result.final[0].status, 200);
@@ -138,7 +138,7 @@ describe('hostile input 1 to 5: what names a request as the window or as another
   });
 });
 
-describe('hostile input 6 and 7: framing', () => {
+describe('hostile requests 6 and 7: framing', () => {
   const post = (...lines) => head('POST / HTTP/1.1', 'Host: a', ...lines) + 'abcd';
 
   it('6: Content-Length with Transfer-Encoding, two different lengths, "4, 4" and "+4" are refused', async () => {
@@ -161,7 +161,7 @@ describe('hostile input 6 and 7: framing', () => {
   });
 });
 
-describe('hostile input 8: the smuggle', () => {
+describe('hostile request 8: the smuggle', () => {
   const inner = `GET /smuggled HTTP/1.1\r\nHost: a\r\nx-aim-desktop: ${SECRET}\r\nX-Forwarded-For: 6.6.6.6\r\n\r\n`;
   const chunked = `${inner.length.toString(16)}\r\n${inner}\r\n0\r\n\r\n`;
   const withContentLength = inner;
@@ -197,7 +197,7 @@ describe('hostile input 8: the smuggle', () => {
   });
 });
 
-describe('hostile input 9 to 13: pipelining, targets, Host, versions, upgrades', () => {
+describe('hostile requests 9 to 13: pipelining, targets, Host, versions, upgrades', () => {
   it('9: a pipelined pair: both are answered and both are stripped', async () => {
     const bytes = head('POST /a HTTP/1.1', 'Host: a', 'Content-Length: 0') + head('GET /b HTTP/1.1', 'Host: a', `x-aim-desktop: ${SECRET}`);
     const result = await raw(door.port, bytes, { responses: 2 });
@@ -256,7 +256,7 @@ describe('hostile input 9 to 13: pipelining, targets, Host, versions, upgrades',
   });
 });
 
-describe('hostile input 14 and 15: Expect and sizes', () => {
+describe('hostile requests 14 and 15: Expect and sizes', () => {
   it('14: Expect: 100-continue with a 4-byte body works, and Expect does not reach the web', async () => {
     const result = await raw(door.port, head('POST /expect HTTP/1.1', 'Host: a', 'Expect: 100-continue', 'Content-Length: 4'), {
       after: (socket) => socket.write('abcd'),
@@ -362,7 +362,7 @@ describe('hostile input 14 and 15: Expect and sizes', () => {
   });
 });
 
-describe('hostile input 16 and 17: slow and vanishing clients', () => {
+describe('hostile requests 16 and 17: slow and vanishing clients', () => {
   it('16: headers that stop half way are cut at the headers timeout', async () => {
     const quick = await startDoor(web, { limits: { headersTimeout: 300, checkIntervalMs: 50 } });
     try {
@@ -453,7 +453,7 @@ describe('hostile input 16 and 17: slow and vanishing clients', () => {
   });
 });
 
-describe('hostile input 18 to 20: redirects, the proof route and a door that is killed', () => {
+describe('hostile requests 18 to 20: redirects, the proof route and a door that is killed', () => {
   it('18: a redirect to /login comes back as it is: a relative Location, not the web\'s own address', async () => {
     const result = await raw(door.port, head('GET /redirect HTTP/1.1', 'Host: aim.local:8000'));
     assert.equal(result.final[0].status, 307);

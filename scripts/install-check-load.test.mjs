@@ -1,5 +1,5 @@
 // The install check's AutoHotkey script must LOAD. AutoHotkey stops at the first load-time error (a reserved word used as a variable, a missing brace), and the lane's first
-// run of the script was the first time anything parsed it: build 47 ended with "the drive script exited 2 and wrote no error". `/Validate` loads a script and exits without running
+// run of the script was the first time anything parsed it: a build once ended with "the drive script exited 2 and wrote no error". `/Validate` loads a script and exits without running
 // any of it (nothing is started, no window comes up), so this runs on a development PC and on the Windows agent, wherever AutoHotkey v2 is installed at its usual path, and is a
 // recorded platform skip elsewhere (scripts/platform-skips.json).
 import assert from 'node:assert/strict';

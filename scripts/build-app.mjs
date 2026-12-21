@@ -797,7 +797,7 @@ export async function buildApp({
 }
 
 /**
- * The native modules of the build folder meet their imports on a PC that has nothing but Windows (Jenkins build 22: the web's password module did not load there): the
+ * The native modules of the build folder meet their imports on a PC that has nothing but Windows (the web's password module did not load there): the
  * reading and the placing are scripts/native-modules.mjs's, the lines say what was placed and what could not be. Windows only (a PE image is what it reads). With
  * `strict` (the desktop build, whose folder is packed and installed) a module that cannot be completed ends the build; without it, a PC that has no runtime files to give
  * (no fetched tools, or a Hugin folder that keeps none: a developer's checkout) is said in one sentence per module and the build goes on. What nothing carries fails either way.
@@ -816,7 +816,7 @@ async function completeNativeModules({ out, root, platform, arch, manifest, env,
 }
 
 /**
- * A build never places a Windows program that starts only on a PC that happens to have its DLLs (Jenkins build 13: Hugin on a fresh Windows 11): the guard of
+ * A build never places a Windows program that starts only on a PC that happens to have its DLLs (Hugin on a fresh Windows 11): the guard of
  * scripts/pe-needs.mjs, the same function `tools:fetch` and the real-tool gate use, reads the programs of the tools the build PLACED, in the build folder (what a person
  * installs is what is checked, not the folder it was copied from). A refusal fails the build with the guard's own lines and the one command that fixes each tool.
  * AIM's own Node is a program the build places too (`<out>/node`, not under tools): its program is read the same way when the build carries it.

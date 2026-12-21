@@ -348,7 +348,7 @@ describe("the Visual C++ runtime files Hugin's own installer carries (a Windows 
     assert.match(runtime.note, /Microsoft/);
     assert.match(runtime.note, /Microsoft_VC143_CRT_x64\.msm/);
     assert.match(runtime.note, /Microsoft_VC143_OpenMP_x64\.msm/);
-    assert.match(runtime.note, /Jenkins build 16 unpacked the MSI/, 'says what was seen: the unpacked installer, in build 16');
+    assert.match(runtime.note, /the MSI this entry pins was unpacked/, 'says what was seen: the unpacked installer');
     assert.match(runtime.note, /on the Jenkins agent only/, 'says where it was seen, and that nowhere else was');
     assert.match(runtime.note, /folder System64 of the unpacked image/, 'says where the four files lay');
     assert.doesNotMatch(runtime.note, /very probably|not been (seen|looked at)/, 'no longer says that the installer was not looked at');

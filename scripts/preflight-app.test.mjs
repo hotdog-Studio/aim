@@ -245,7 +245,7 @@ function shellFile(run, over = {}) {
   };
 }
 
-/** What Chromium prints in the output of a start that finds the profile's single-instance lock held (as read on the Jenkins Windows agent, build 24). */
+/** What Chromium prints in the output of a start that finds the profile's single-instance lock held (as read on the Jenkins Windows agent). */
 const REFUSED_LOCK_LINE = String.raw`[3184:1127/144041.394:ERROR:chrome\browser\process_singleton_win.cc:316] Lock file can not be created: The process cannot access the file because it is being used by another process. (0x20)`;
 
 /**
@@ -304,7 +304,7 @@ function fakeWorld(fail = {}) {
   const readOrigins = [];
   /** The web port the restart serves when it steps around the old web (`fail.restartWebPort`): its shell file says it, and desktop.json records the pair unless `fail.settingsStale` leaves the old one. */
   const isRestart = (run) => run.name === 'main' && fail.restartWebPort !== undefined && run.fakeDir === run.noDevicesDir;
-  /** Whether the old run's worker still held the config folder's lock when the restart's worker came (the old supervisor was still stopping; `oldWorkerEndedFirst`: it had ended, though the old servers still run and are listed, as in Jenkins build 57). */
+  /** Whether the old run's worker still held the config folder's lock when the restart's worker came (the old supervisor was still stopping; `oldWorkerEndedFirst`: it had ended, though the old servers still run and are listed). */
   let restartMetHeldLock = false;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
   /** The exit of the holder of the lock is seen: its record gets its code (a kill ends with 1, an orderly quit with 0). */
@@ -323,7 +323,7 @@ function fakeWorld(fail = {}) {
     }
     if (exiting?.at !== undefined && clock >= exiting.at) endExiting();
     if (waitingStart !== undefined && exiting === undefined && fail.restartNeverGains !== true) takeLock();
-    // `lockFreeAfterMs`: the lock is free that long after the kill, although the killed shell's exit is seen later (the agent's builds 34 and 37: the lock taken after 9 s, the exit seen after 44 s).
+    // `lockFreeAfterMs`: the lock is free that long after the kill, although the killed shell's exit is seen later (on the agent: the lock taken after 9 s, the exit seen after 44 s).
     else if (waitingStart !== undefined && fail.lockFreeAfterMs !== undefined && clock >= killedAtClock + fail.lockFreeAfterMs) takeLock();
   };
   /**
@@ -719,9 +719,9 @@ describe('runApp', () => {
     assert.match(failed, new RegExp(`first start: expected the shell's file to reach the stage within ${LIMITS.startMs / 1000} s, observed no file`));
   });
 
-  // Timed on a fast PC (two stamped runs, task w3clip round 3), in ms: the slowest sample of each wait. Every bound that is not the regression guard of a product limit leaves at least 10 times that,
+  // Timed on a fast PC (two stamped runs), in ms: the slowest sample of each wait. Every bound that is not the regression guard of a product limit leaves at least 10 times that,
   // so a 2-core VM several times slower still passes; `quitEarlyExtraMs` is the guard of a product limit and `killGoneMs` a ceiling a little above the supervisor's own bound (43 s).
-  it('leaves each wait at least ten times what it took on the PC that timed it (task w3clip)', () => {
+  it('leaves each wait at least ten times what it took on the PC that timed it', () => {
     const measured = {
       quitMs: 3345, // --quit of the running app: the orderly stop
       quitWarmMs: 6672, // --quit with no AIM running, after the first launch (an Electron start, the install-folder listing)
@@ -741,8 +741,8 @@ describe('runApp', () => {
     assert.equal(LIMITS.encodeMs, ENCODE_LIMIT_MS, 'the same wait as the native smoke has');
   });
 
-  // The first launch of a run is a cold start of a program that was just copied: on the Jenkins Windows agent it took 43401 ms (build 19) and 43664 ms (build 20); the launches after it, 316 ms.
-  it('gives the first, cold --quit 440 s: ten times the 43.7 s the Jenkins Windows agent measured for it in builds 19 and 20 (43.4 and 43.7 s); the warm launches that follow keep 70 s', () => {
+  // The first launch of a run is a cold start of a program that was just copied: on the Jenkins Windows agent it took 43401 ms and 43664 ms; the launches after it, 316 ms.
+  it('gives the first, cold --quit 440 s: ten times the 43.7 s the Jenkins Windows agent measured for it (43.4 and 43.7 s); the warm launches that follow keep 70 s', () => {
     const coldAgentMs = 43_664;
     assert.equal(LIMITS.quitNothingMs, 440_000);
     assert.ok(LIMITS.quitNothingMs >= 10 * coldAgentMs, `${LIMITS.quitNothingMs} < 10 x ${coldAgentMs}`);
@@ -765,7 +765,7 @@ describe('runApp', () => {
     assert.ok(LIMITS.killGoneMs <= 60_000, "the shell's own absolute stop bound is 43 s: a tree that is still there after 60 s is a defect, not a slow machine");
   });
 
-  it('gives every start, besides its own work, the time the shell waits for a worker that answers later than the web (task w3clip)', () => {
+  it('gives every start, besides its own work, the time the shell waits for a worker that answers later than the web', () => {
     assert.equal(LIMITS.startMs, 150_000 + STATE_WAIT_MS);
     assert.equal(LIMITS.leftoverMs, 270_000 + STATE_WAIT_MS);
     assert.equal(LIMITS.afterKillStartMs, RELAUNCH_WAIT_MS + 150_000 + STATE_WAIT_MS, "the shell's own relaunch wait, then a whole start");
@@ -864,8 +864,8 @@ describe('runApp', () => {
     assert.equal(calls.filter((c) => c === 'plug big').length, 1, 'the big card is plugged once, for the quit that must find the old AIM copying');
   });
 
-  // The profile's single-instance lock is the killed AIM.exe's open file, and its exit is what frees it (Jenkins build 24). The process listing is not that event: on the Windows agent the killed AIM.exe stayed listed for
-  // 44.6 s (build 26) and over 60 s (build 28) although the supervisor had stopped in about 8.5 s. The restart is made at once, without waiting for the exit: a launch refused the lock says it waits and takes the lock at the exit.
+  // The profile's single-instance lock is the killed AIM.exe's open file, and its exit is what frees it. The process listing is not that event: on the Windows agent the killed AIM.exe stayed listed for
+  // 44.6 s and over 60 s although the supervisor had stopped in about 8.5 s. The restart is made at once, without waiting for the exit: a launch refused the lock says it waits and takes the lock at the exit.
   it('starts again at once, before the killed AIM.exe has exited: the launch is refused the lock, says it waits, takes the lock at the exit, and the exit time is told', async () => {
     const { world, calls, logLines } = fakeWorld({ shellLingersMs: 2000 });
     const start = world.start;
@@ -1248,11 +1248,11 @@ describe('runApp', () => {
 
   // The previous run's wait is demanded only when there was something to wait for, and that is whether AIM's log holds the restart's worker's refusal of the lock (the line that makes the shell wait), not a process
   // listing and not the order of lines: on the Windows agent the old servers die slowly and stay listed after the old worker (the config folder's lock) has ended, and the shell then finds the folder free and says
-  // nothing (Jenkins build 57); the worker starts before the web, so the restart's banner says nothing about when the worker tried the lock.
+  // nothing; the worker starts before the web, so the restart's banner says nothing about when the worker tried the lock.
   const WAIT_RED = /start right after the kill: the wait for the previous run:\n {2}- the shell's own output of the start right after the kill: expected the line "aim: another run of AIM still uses the config folder/;
   const decided = (logLines) => logLines.filter((l) => l.startsWith('preflight:app: kill run: the wait for the previous run is '));
 
-  it("(a) build 57's shape: the restart's worker was never refused (no refusal line), no wait lines, and the old servers are still listed: green, and the line says why and that the listing did not decide", async () => {
+  it("(a) a real shape: the restart's worker was never refused (no refusal line), no wait lines, and the old servers are still listed: green, and the line says why and that the listing did not decide", async () => {
     const { world, logLines } = fakeWorld({ shellLingersMs: 2000, noWait: true, oldWorkerEndedFirst: true });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     const said = decided(logLines);
@@ -1369,7 +1369,7 @@ describe('runApp', () => {
   // it, and the run then goes on with the restart's address.
   const MAIN_ORIGINS = (readOrigins) => readOrigins.filter(([name]) => name === 'main').map(([, origin]) => origin);
 
-  it("(#57) the restart is on another port and desktop.json records the pair: green, says both ports and that desktop.json records the new pair, and every read of the web after it is on the new origin", async () => {
+  it("the restart is on another port and desktop.json records the pair: green, says both ports and that desktop.json records the new pair, and every read of the web after it is on the new origin", async () => {
     const { world, logLines, readOrigins } = fakeWorld({ shellLingersMs: 2000, noWait: true, oldWorkerEndedFirst: true, restartWebPort: 8999 });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     const said = logLines.filter((l) => l.includes("the restart's web is served on port"));
@@ -1383,7 +1383,7 @@ describe('runApp', () => {
     assert.match(logLines.find((l) => l.includes('the app started') && l.includes('after the kill')), /loaded http:\/\/127\.0\.0\.1:8999\/ signed in/);
   });
 
-  it('(#57) the same through the relaunch during a quit and the quit that follows, which run on the restart\'s address and say nothing of a port themselves', async () => {
+  it('the same through the relaunch during a quit and the quit that follows, which run on the restart\'s address and say nothing of a port themselves', async () => {
     const { world, logLines, readOrigins } = fakeWorld({ shellLingersMs: 2000, oldWorkerEndedFirst: true, restartWebPort: 8999 });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     assert.ok(logLines.some((l) => l.startsWith('preflight:app: relaunch during a quit:')), 'the relaunch ran');
@@ -1400,7 +1400,7 @@ describe('runApp', () => {
     assert.ok(logLines.some((l) => l.includes("the restart's web is served on port 8999, not on the first start's port 8123") && l.includes('desktop.json does not record it (a problem)')));
   });
 
-  it("(#55) the restart on the first start's port: no port line, every read on the first origin, unchanged", async () => {
+  it("the restart on the first start's port: no port line, every read on the first origin, unchanged", async () => {
     const { world, logLines, readOrigins } = fakeWorld({ shellLingersMs: 2000 });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     assert.ok(!logLines.some((l) => l.includes("the restart's web is served on port")));

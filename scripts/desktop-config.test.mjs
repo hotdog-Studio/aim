@@ -1,6 +1,6 @@
 // Tests for the desktop app's packaging files: the pinned values of apps/desktop/electron-builder.config.mjs, the whole configuration checked
 // against the packager's own schema (loading its validator downloads nothing), and the text of the installer script apps/desktop/build/installer.nsh: it asks a running AIM
-// to quit and waits, handles both exit codes, and ends no process. Running the installer itself is the owner's check. Run with `corepack pnpm test:scripts`.
+// to quit and waits, handles both exit codes, and ends no process. Running the installer itself is checked by hand. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -396,7 +396,7 @@ describe('the installer script', () => {
 
   // The packager hides the details list while an assisted installer runs (installSection.nsh: `SetDetailsPrint none`, and common.nsh: `ShowInstDetails nevershow`), so a DetailPrint shows nothing: only the one status text above
   // the progress bar can, and it shows the last line printed in `textonly` mode. Each line is printed in `textonly` and the mode put back (`lastused`) at once: the wait itself runs in the packager's mode, `none`
-  // in the installer, so ExecWait's own "Execute: …AIM.exe --quit" does not write over the line (the owner saw it do that in 1.19.25, F11). None of this is compiled or run until Jenkins builds the installer.
+  // in the installer, so ExecWait's own "Execute: …AIM.exe --quit" does not write over the line (it did that in 1.19.25). None of this is compiled or run until Jenkins builds the installer.
   it('says on the installer\'s status text, in one line, that AIM is being closed and that the installer waits for a file AIM is finishing and goes on by itself', () => {
     assert.match(code, /aimAskToQuit:\s+ClearErrors\s+SetDetailsPrint textonly\s+DetailPrint "AIM is being closed\. If it is finishing a file, setup waits for it and goes on by itself\."\s+SetDetailsPrint lastused\s+SetDetailsPrint none\s+\$\{if\} \$\{Silent\}/);
   });

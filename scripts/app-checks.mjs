@@ -196,7 +196,7 @@ const MENU_LABELS = [MENU_UNDO, MENU_CUT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL
 
 /**
  * The problems of the right-click the smoke sent the app's page: the click raised at least one menu, and any menu it raised holds the menu's own items only. Judged apart from the file (like `navigationProblems`): a red here is one finding and
- * does not stop the checks that follow. That the click raises a menu at all is a demand since 1.19.26: Jenkins builds 61 and 62 showed the menu on the Windows agent.
+ * does not stop the checks that follow. That the click raises a menu at all is a demand since 1.19.26: release builds showed the menu on the Windows agent.
  */
 export function contextMenuProblems(report) {
   const menu = report.contextMenu;
@@ -662,7 +662,7 @@ const lineOf = (text, at) => text.slice(0, at).split('\n').length;
 /**
  * Whether the start made right after the kill had a previous run to wait for: whether the restart's part of AIM's own log holds the worker's refusal (`WORKER_REFUSAL`). The shell waits for the previous run only when its
  * server start is refused as "already running", and that refusal is the worker's line, written when the worker finds `aim.lock` held; a worker that finds it free writes nothing about it. Process listings do not decide
- * (on the Windows agent dead processes stay listed for a minute, Jenkins build 57), and neither does the order of the old run's lines against the restart's web banner: the worker starts before the web, so a
+ * (on the Windows agent dead processes stay listed for a minute), and neither does the order of the old run's lines against the restart's web banner: the worker starts before the web, so a
  * banner says nothing about when the worker tried the lock. `own` is the log from where the restart began, `earlier` the log from where the kill run's first start began (read BEFORE `own`; it holds `own`, and the
  * old run's stop lines that came before the restart began); `earlier` only adds the old worker's end line, as information, to the sentence.
  * `{ demanded, how }`: `demanded` is true (the refusal is in the restart's part: the wait lines are demanded, as they were), false (it is not: the restart's worker found the lock free, so there was nothing to wait
@@ -696,7 +696,7 @@ function orderWords(own, earlier) {
  * `killToStartMs` and `killToGoneMs` (when the old tree was seen gone) are in the message when the line is missing, so a red says whether the old run ended before the start could find it.
  *
  * Whether those lines are DEMANDED is `waitDemanded` (`previousRunDecision`: the restart's worker was refused the lock, which AIM's log holds; the default is demanded). A launch that found the config folder free has nothing to wait
- * for and says nothing, and a process LISTING does not say whether the folder was held: dead processes stay listed on the Windows agent for a minute (Jenkins build 57 called a correct start red on it). A wait the output
+ * for and says nothing, and a process LISTING does not say whether the folder was held: dead processes stay listed on the Windows agent for a minute (a build once called a correct start red on it). A wait the output
  * does say it began is well-formed either way: its "free" line, above 0 ms.
  */
 export function previousRunProblems(output, { killToStartMs, killToGoneMs, waitDemanded = true } = {}) {
@@ -713,7 +713,7 @@ export function previousRunProblems(output, { killToStartMs, killToGoneMs, waitD
 
 /**
  * Whether the web port the start right after the kill SERVED is the one the run expected (the saved port the first start served, `savedPort`), and if it is not, whether the shell remembered the move. The shell steps
- * around a web port that is still held (an old web that is still dying: on the Windows agent it takes a minute, Jenkins build 57) and saves the pair it took in desktop.json (portsForStart in
+ * around a web port that is still held (an old web that is still dying: on the Windows agent it takes a minute) and saves the pair it took in desktop.json (portsForStart in
  * apps/desktop/src/shell.ts), so the check accepts another port ONLY when the stored desktop.json (`settingsText`, the file as it is on disk) records the web port that was served and a worker port (an integer from 1 to 65535 that is not the web port): then `pair`
  * is the pair the run goes on with (its origin is the restart's from then on). A moved port that desktop.json does not record is a problem, worded as such. `servedPort` is the port of the page the window loaded
  * (a string or a number; undefined when the shell's file does not say, which is no move).

@@ -7,7 +7,7 @@
 ;   mode=close                exe=<its file name> result=<file>      closes every window of that program (the check's clean-up)
 ;   mode=dump                 exe=<names, comma separated> result=<file>   writes every window of those programs with every control's text and state (for a failure that is not the drive's own)
 ;
-; The installer's pages (apps/desktop/build/installer.nsh). The window's title is the same on every page ("AIM Setup "; build 49 showed it), so a page is told by its controls, never by its title:
+; The installer's pages (apps/desktop/build/installer.nsh). The window's title is the same on every page ("AIM Setup "), so a page is told by its controls, never by its title:
 ;   components  a SysTreeView32 and the static text "Choose what AIM installs" (ten lines in the tree, a description box)
 ;   progress    an msctls_progress32 (NSIS's bar), waited through
 ;   finish      the two boxes, the buttons "Run AIM" and "Start when I sign in" (MUI's heading "Completing AIM Setup" is read and judged by the driver, never relied on here)

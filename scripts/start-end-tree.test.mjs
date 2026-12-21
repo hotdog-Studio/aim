@@ -52,7 +52,7 @@ describe('endTree on win32', () => {
     }
   });
 
-  it('leaves out a process that names a tree pid as its parent but began before it (a stranger of a reused pid, I1)', async () => {
+  it('leaves out a process that names a tree pid as its parent but began before it (a stranger of a reused pid)', async () => {
     const { calls, run } = fakeTaskkill();
     // 999 is the system's orphan: its parent (once pid 101) ended long ago, and the pid went to the process that is 101 now.
     const withStranger = [...TREE, proc(999, 101, 50, 'MoNotificationUx.exe')];

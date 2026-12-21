@@ -18,7 +18,7 @@
 //
 // ON WINDOWS, what makes it a gate and not a skip, as the Linux lane is:
 //   0. what the bundled programs need is read first (scripts/pe-needs.mjs, `corepack pnpm tools:pe-needs`): a program whose DLLs are neither beside it nor
-//      Windows' own would start only on a PC that happens to have them (Jenkins build 13: Hugin on a fresh Windows 11, 0xC0000135), and a PC that has them
+//      Windows' own would start only on a PC that happens to have them (Hugin on a fresh Windows 11, 0xC0000135), and a PC that has them
 //      (this one) cannot tell. It fails the stage at once, naming the program and the DLLs;
 //   1. every tool is asked next (scripts/assert-lane-tools.mjs --host): found the way the product finds it (the worker's resolver: the
 //      tools folder, then PATH, never a .cmd) and held to the Dockerfile's pins. A tool that is missing or wrong fails the stage AT ONCE

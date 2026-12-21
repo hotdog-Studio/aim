@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// What a Windows program needs to start (Task w3vcrt, Jenkins build 13): `corepack pnpm tools:pe-needs` reads the import tables of the programs the fetched
-// tools provide and says which DLLs each of them needs that are NEITHER beside it NOR among Windows' own. Build 13 showed why: Hugin's nine programs did not start
+// What a Windows program needs to start: `corepack pnpm tools:pe-needs` reads the import tables of the programs the fetched
+// tools provide and says which DLLs each of them needs that are NEITHER beside it NOR among Windows' own. A real build showed why: Hugin's nine programs did not start
 // on a fresh Windows 11 ("exited 3221225781", 0xC0000135, STATUS_DLL_NOT_FOUND) because Microsoft's Visual C++ runtime is not part of Windows; the owner's PC has it
 // (some other program installed it), so every local gate was green. The rule here is the one the Windows loader applies to a program started by its own path:
 //
 //   a load-time import is met when a file of that name is in the program's own folder (and that file's imports are then read in turn, once), or when the
 //   name is one of Windows' own DLLs (the api-ms-win-* and ext-ms-* sets, and the explicit list below, read from a Windows 11 that has no Visual C++ product);
 //   anything else is unmet. A name of Microsoft's redistributable families (vcruntime*, msvcp*, vcomp*, concrt*, vccorlib*, mfc*, atl*) is NEVER Windows' own,
-//   whatever a list says: those travel with a product, and an unmet one is exactly build 13's failure.
+//   whatever a list says: those travel with a product, and an unmet one is exactly that failure.
 //
 // A delay-load import is not a load failure (the program starts and fails only when it first calls into that DLL), so it is reported apart. Every read is
 // bounded by what the file says about itself and by caps of its own; garbled input (a truncated header, a table that points outside the file, a name with no

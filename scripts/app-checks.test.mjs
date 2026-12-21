@@ -136,7 +136,7 @@ describe('reportProblems', () => {
     assert.deepEqual(contextMenuProblems(report), ['the right-click menu: expected a result, observed none']);
   });
 
-  // Since 1.19.26 (Jenkins builds 61 and 62 showed the menu on the Windows agent) a right click that raises no menu is one red finding.
+  // Since 1.19.26 (release builds showed the menu on the Windows agent) a right click that raises no menu is one red finding.
   it('is red, once, for a right click that raised no menu, and clean for a menu with only the window\'s own items', () => {
     const report = goodReport();
     report.contextMenu.popups = [];
@@ -618,7 +618,7 @@ describe('previousRunProblems (a start right after the shell was killed waits fo
   });
 });
 
-// Jenkins build 57 (the Windows agent): the killed shell's AIM.exe stayed listed for 60 s, the old worker (the config folder's lock) ended 17.7 s into its stop, the restart's web came up and the restart's worker found
+// On the Windows agent: the killed shell's AIM.exe stayed listed for 60 s, the old worker (the config folder's lock) ended 17.7 s into its stop, the restart's web came up and the restart's worker found
 // the folder free (it was never refused the lock), and the old servers' last lines ("the web was killed", "start: stopped, exit 0") came after the restart's web was up. These are the lines of that run's own log (b57logs/main-aim.log), in their order
 // (the two long "process list could not be read" lines shortened).
 const B57_FIRST_START = ['▲ Next.js 16.4.5', '- Local:         http://127.0.0.1:52192', '✓ Ready in 0ms', 'aim v1.19.23 starting', 'rclone rcd answered on 127.0.0.1:5572 after 1223 ms (pid 348)'];
@@ -638,7 +638,7 @@ const joined = (...parts) => parts.flat().join('\n');
 
 describe("previousRunDecision (whether the start right after the kill had a previous run to wait for: whether AIM's log holds the restart's worker's refusal of the lock, not a process listing)", () => {
   const REFUSAL = new AlreadyRunning(21_392).message;
-  // build 57's own log: the restart's worker was never refused (the old worker had ended): its lines hold no refusal.
+  // A real log: the restart's worker was never refused (the old worker had ended): its lines hold no refusal.
   const own = joined(B57_OLD_STOP, B57_OLD_WORKER_END, B57_RESTART_WEB, B57_OLD_END, B57_RESTART_WORKER);
   const earlier = joined(B57_FIRST_START, own);
   // the other shape (the lock was held): the restart's worker is refused, exits 3, and the shell waits; the old worker ends after.
@@ -653,7 +653,7 @@ describe("previousRunDecision (whether the start right after the kill had a prev
     assert.equal(WORKER_REFUSAL.test(own), false);
   });
 
-  it("(a) build 57's real log (no refusal; the old worker's end line before the restart's banner): nothing to wait for, no wait lines demanded; the order is said as information", () => {
+  it("(a) a real log (no refusal; the old worker's end line before the restart's banner): nothing to wait for, no wait lines demanded; the order is said as information", () => {
     const decision = previousRunDecision(own, earlier);
     assert.equal(decision.demanded, false);
     assert.match(decision.how, /holds no refusal of the restart's worker/);
@@ -730,7 +730,7 @@ describe('movedPortOf (the restart may serve another web port only when desktop.
     for (const servedPort of [undefined, '']) assert.equal(movedPortOf({ savedPort: 52192, servedPort, settingsText: '' }).moved, false);
   });
 
-  it("is a recorded move when desktop.json holds the served web port and a worker port: the pair is what the run goes on with (build 57: 52194 and 52195)", () => {
+  it("is a recorded move when desktop.json holds the served web port and a worker port: the pair is what the run goes on with (52194 and 52195)", () => {
     const moved = movedPortOf({ savedPort: 52192, servedPort: '52194', settingsText: file() });
     for (const workerPort of [1, 65_535]) assert.equal(movedPortOf({ savedPort: 52192, servedPort: '52194', settingsText: file({ workerPort }) }).recorded, true, `worker port ${workerPort}`);
     assert.deepEqual(moved, { moved: true, recorded: true, pair: { webPort: 52194, workerPort: 52195 }, problems: [] });
@@ -988,7 +988,7 @@ describe('manifestProblems, visitProblems, logProblems', () => {
   });
 });
 
-describe('workerLateNote (task w3clip)', () => {
+describe('workerLateNote', () => {
   it('says nothing when the first answer came from the worker, and how late it came and how often the state was asked when it was not', () => {
     assert.equal(workerLateNote({ stateStatus: 200, serviceOk: true }), '');
     assert.equal(workerLateNote(undefined), '');

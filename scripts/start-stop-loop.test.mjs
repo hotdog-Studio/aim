@@ -76,9 +76,9 @@ async function waitFor(check, what, ms = 60_000) {
 
 /**
  * SIGINT to `pid`, as a terminal sends it to each of its foreground processes. The supervisor, signalled first, forwards the interrupt to
- * its children off win32, and the stand-in web exits on it at once: when this process is descheduled between two kills (a loaded CI host,
- * Jenkins build 63), a target can be gone before its own SIGINT (the web by the forwarded interrupt, the worker by the stop request sent
- * just before). ESRCH is not an error here: the round's checks (exit 0, no marker, no lock, nothing of ours left) still judge how it ended.
+ * its children off win32, and the stand-in web exits on it at once: when this process is descheduled between two kills (a loaded CI host),
+ * a target can be gone before its own SIGINT (the web by the forwarded interrupt, the worker by the stop request sent just before). ESRCH
+ * is not an error here: the round's checks (exit 0, no marker, no lock, nothing of ours left) still judge how it ended.
  */
 function interruptUnlessGone(pid) {
   try {

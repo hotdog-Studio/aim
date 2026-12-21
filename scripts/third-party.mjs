@@ -267,7 +267,7 @@ export function fetchedToolsSection(manifest, key = FETCHED_KEY) {
     '',
     ...withRuntime(tools).flatMap(([name, tool]) => [
       `The files ${tool.runtime.files.join(', ')} in ${labelOf(name)}'s \`${tool.runtime.into}\` folder are Microsoft's, not ${tool.builtBy.name}'s: ${tool.runtime.name}.`,
-      `${labelOf(name)}'s own installer carries them (${tool.builtBy.name} merges Microsoft's merge modules into its MSI; Jenkins build 16 unpacked it on 2026-11-26, on the Jenkins agent only, and the fetch found all four in a folder System64 of the unpacked image);`,
+      `${labelOf(name)}'s own installer carries them (${tool.builtBy.name} merges Microsoft's merge modules into its MSI; it was unpacked on 2026-11-26, on the Jenkins agent only, and the fetch found all four in a folder System64 of the unpacked image);`,
       `\`corepack pnpm tools:fetch\` keeps them from that installer and puts them beside ${labelOf(name)}'s programs, so that the programs start on a PC that has no Microsoft Visual C++ runtime of its own, and refuses the`,
       'installer when they are not in it.',
       ...borrowing(tools, name).map(([other, borrower]) => `${alsoOf(borrower.runtime.files)}, is also placed beside ${labelOf(other)}'s program (the same file, copied from ${labelOf(name)}'s folder at the end of \`corepack pnpm tools:fetch\`, because ${borrower.provides[0]}.exe imports it).`),

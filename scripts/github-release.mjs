@@ -26,7 +26,7 @@ import { git as runGit } from './git.mjs';
 import { artifactNames, DESKTOP_FOLDER, SUMS_FILE, sumsText } from './ci-desktop.mjs';
 
 export const DEFAULT_REPOSITORY = 'hotdog-Studio/aim';
-/** The tag whose commits a first release lists from: the last version `main` carried before Sprint 19 (used only when GitHub has no earlier release). */
+/** The tag whose commits a first release lists from: the last version `main` carried before 1.19 (used only when GitHub has no earlier release). */
 export const FIRST_PREVIOUS_TAG = 'v1.18.6';
 /** GitHub refuses a release body over 125,000 characters; the body is cut to this, leaving room for the text of the cut. */
 export const BODY_LIMIT = 125000;

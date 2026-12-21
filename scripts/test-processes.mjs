@@ -110,7 +110,7 @@ const GONE_POLL_MS = 20;
 /**
  * Resolves with `[]` once none of `known` is still the test's own process (`stillOurs`), asking every `every` ms; rejects naming the pids still running when
  * `ms` have passed. A tree end does not always return with the processes gone: off Windows `process.kill(..., 'SIGKILL')` returns when the signal is QUEUED, and
- * the kernel tears the process down a few ms later (N-1), so a test that asserts "gone" right after the end reads a process still running. The
+ * the kernel tears the process down a few ms later, so a test that asserts "gone" right after the end reads a process still running. The
  * last answer is taken after the deadline, so a process that went in the final interval counts as gone. `still`, `wait` and `clock` are the test seams.
  */
 export async function goneWithin(known, ms = GONE_WITHIN_MS, { every = GONE_POLL_MS, still = stillOurs, wait = (n) => new Promise((resolve) => setTimeout(resolve, n)), clock = Date.now } = {}) {

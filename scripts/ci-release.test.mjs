@@ -18,7 +18,7 @@ const SHA = 'abcdef12';
 const HEAD = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
 
-// The cases the brief names: the branch, the version Jenkins built (minor 13 = package.json 1.13.0)
+// The cases: the branch, the version Jenkins built (minor 13 = package.json 1.13.0)
 // and where the release tag stands (null: not there yet).
 const CASES = {
   main: { branch: 'main', version: '1.13.0', tagCommit: null },

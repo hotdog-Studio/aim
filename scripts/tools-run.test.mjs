@@ -308,7 +308,7 @@ describe('runProgram: one process, output kept when asked, a timeout that ends i
     timers.fire();
     const result = await running;
     assert.equal(result.error.code, 'ETIMEDOUT');
-    // Off Windows the SIGKILL is only queued when the end returns; the kernel tears the processes down a few ms later (N-1), so "gone" is waited for, within a bound.
+    // Off Windows the SIGKILL is only queued when the end returns; the kernel tears the processes down a few ms later, so "gone" is waited for, within a bound.
     assert.deepEqual(await goneWithin(known), [], 'neither the child nor the grandchild is left');
   });
 });

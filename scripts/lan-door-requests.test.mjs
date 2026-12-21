@@ -23,7 +23,7 @@ import {
 } from './lan-door.mjs';
 
 describe('the limits of the door', () => {
-  it('are the numbers of the security reader', () => {
+  it('are these numbers', () => {
     assert.deepEqual(LIMITS, {
       maxHeaderSize: 16_384,
       maxHeaders: 100,

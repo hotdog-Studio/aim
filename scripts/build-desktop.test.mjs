@@ -434,7 +434,7 @@ describe('the build', () => {
     await assert.rejects(buildDesktop({ ...input, options: { dirOnly: true, target: 'win', arch: 'x64' } }), /the build is wrong \(1 problem\(s\)\):\n {2}resources\/aim\/node\/node\.exe is missing/);
   });
 
-  describe('the native modules of resources/aim are read again in the folder that ships (Jenkins build 22)', () => {
+  describe('the native modules of resources/aim are read again in the folder that ships', () => {
     const MODULE = ['web', 'node_modules', '@node-rs', 'argon2-win32-x64-msvc', 'argon2.win32-x64-msvc.node'];
     /** The password module as the real one imports: the two Visual C++ runtime files, which a PC with nothing but Windows lacks. */
     const putModule = (appDir, { beside = [] } = {}) => {

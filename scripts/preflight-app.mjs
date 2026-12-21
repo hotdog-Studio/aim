@@ -77,7 +77,7 @@ export const USER_FOLDER = 'Jos\u00e9 M\u00fcller';
 
 /**
  * Every bound of the run, in one place: a wait is a bound with its number, and no bare sleep proves anything. A bound is a limit, not an expectation: each one that waits for work that scales
- * with the machine leaves at least ten times the slowest time it took on the PC that timed it (task w3clip, two stamped runs); `quitEarlyExtraMs` guards a product limit and is added to what the same run measured, and `killGoneMs` is a ceiling a little above the supervisor's own bound
+ * with the machine leaves at least ten times the slowest time it took on the PC that timed it (two stamped runs); `quitEarlyExtraMs` guards a product limit and is added to what the same run measured, and `killGoneMs` is a ceiling a little above the supervisor's own bound
  * (43 s).
  */
 export const LIMITS = {
@@ -123,12 +123,12 @@ export const LIMITS = {
   quitAfterKillMs: 100_000,
   /**
    * The FIRST `AIM.exe --quit` of a run, with no AIM running: the first start of a program that was copied a moment before (a cold start; the program is read and scanned for the first time) and the install-folder listing.
-   * It took 43401 ms (build 19) and 43664 ms (build 20) on the Jenkins Windows agent (a Windows 11 VM), against 2 to 6.7 s on the development PC; ten times the slowest, 43.7 s, is 437 s, kept at 440 s.
+   * It took 43401 ms and 43664 ms on the Jenkins Windows agent (a Windows 11 VM), against 2 to 6.7 s on the development PC; ten times the slowest, 43.7 s, is 437 s, kept at 440 s.
    */
   quitNothingMs: 440_000,
   /**
    * The launches of `--quit` with nothing running that come after the first (the hostile environment's, and the one asked once more after a red first): the program has been started before, so the start is expected to be warm.
-   * Measured: on the development PC a whole bare `--quit` takes 2 to 6.7 s (ten times the slowest, 67 s, is kept at 70 s). On the agent only one later launch has been timed, the one asked once more in build 20: 316 ms, but it
+   * Measured: on the development PC a whole bare `--quit` takes 2 to 6.7 s (ten times the slowest, 67 s, is kept at 70 s). On the agent only one later launch has been timed, the one asked once more: 316 ms, but it
    * ended on the failing path before its wait, so it shows a warm start of the program up to that point and not a `--quit` through its whole wait, which no run on the agent has timed yet.
    */
   quitWarmMs: 70_000,
@@ -152,7 +152,7 @@ export const LIMITS = {
   goneMs: 20_000,
   /**
    * The end of the old AIM that the launch made at once met while it stopped: it ends when the 4 GiB file it is copying has landed and been hashed. The product has no time limit for that and the copy has never been measured on
-   * the Windows agent (build 37's stop was cut at 33 s with the copy unfinished, so it is only known to take longer than that; an estimate from the development PC gives about a minute on a two-core VM with a scanner running).
+   * the Windows agent (a stop there was cut at 33 s with the copy unfinished, so it is only known to take longer than that; an estimate from the development PC gives about a minute on a two-core VM with a scanner running).
    * A limit that a healthy copy can meet costs a platform build when it is wrong, and a large one costs nothing on a green run (the wait returns at the exit), so it is 10 minutes. The step's closing line prints how long the old AIM
    * took from the acknowledged launch to its end: the next limit should come from that measurement.
    */
@@ -616,7 +616,7 @@ export async function runApp(deps) {
   /**
    * The shell killed outright during a real encode: nothing left of the tree, the stop in the log. And the app is started again RIGHT AFTER the kill, while the old supervisor is still
    * stopping the encode and may hold the config folder: a start that finds the folder held waits for it, says so in its output, and loads the app signed in. Whether it had anything to wait for is decided from
-   * whether AIM's log holds the restart's worker's refusal of the lock (`previousRunDecision`: the line that makes the shell wait), and never from a process listing, which is information only (Jenkins build 57: the old
+   * whether AIM's log holds the restart's worker's refusal of the lock (`previousRunDecision`: the line that makes the shell wait), and never from a process listing, which is information only (the old
    * worker had ended, the shell rightly found the folder free and said nothing, and the check demanded a wait because the old servers, which die slowly on the agent, were still listed). The restart may serve another web
    * port than the first start's, because the old web, still dying, holds it and the shell steps around it by design: that is accepted only when the stored desktop.json records the pair (`movedPortOf`), and the
    * returned run (the restart) then carries the new origin and ports, so every later step (the job list, the relaunch during a quit, the quit after it) reads the address the app really serves. Returns that start.
@@ -645,7 +645,7 @@ export async function runApp(deps) {
     const began = await beginStart(restart, 'start right after the kill');
     const startedAfter = began.at - killedAt;
     // The listings of the old servers (one beside the start, one when the launch's lock-taken line is seen) are information only: whether the restart had a previous run to wait for is decided from AIM's log (see
-    // previousRunDecision), because on the Windows agent dead processes stay listed for a minute and a listing then says "alive" of a run that had ended (Jenkins build 57).
+    // previousRunDecision), because on the Windows agent dead processes stay listed for a minute and a listing then says "alive" of a run that had ended.
     const serversListedBesideStart = async () => survivors(serversOf(tree), await listed()).length > 0;
     const aliveBesideStart = serversListedBesideStart();
     aliveBesideStart.catch(() => undefined);
@@ -676,7 +676,7 @@ export async function runApp(deps) {
     if (waitedForLock && !taken.listed) taken.alive = await serversListedWhenTaken(tree);
     const aliveWhenLooked = waitedForLock ? taken.alive : await aliveBesideStart;
     // The decision: the shell waits for the previous run only when its worker was refused the config folder's lock as "already running", and the worker's refusal line is in the supervisor's log (its error output is the log
-    // file), so the wait is demanded exactly when the restart's part of the log holds it. Build 57: the old worker had ended, the restart's worker found the folder free (no refusal), the shell rightly said nothing, while the old
+    // file), so the wait is demanded exactly when the restart's part of the log holds it. A case seen: the old worker had ended, the restart's worker found the folder free (no refusal), the shell rightly said nothing, while the old
     // servers were still listed (they stay listed for a minute on the agent); the listing, and the order of the old worker's end line against the restart's banner, are information.
     const decision = previousRunDecision(restartLog, earlierLog);
     const listings = { true: 'listed the old servers when the restart looked', false: 'did not list the old servers when the restart looked' };
@@ -732,9 +732,9 @@ export async function runApp(deps) {
 
   /**
    * The wait for the killed shell's own exit (AIM.exe), the smoke's `proc.result`, and not for its place in the process listing; the restart does not wait for it (it is already running, and waits for the lock itself). The profile's
-   * single-instance lock is a file that process holds open (a launch that meets the lock held was, before the shell waited for it, ended with exit 0 like a second launch; Jenkins build 24). Measured on the development PC, a fast one: a killed process that another process still holds a handle to is not listed, and a file a killed
-   * process held open with no sharing was free the moment its exit was seen, five rounds of five; the agent is not measured. On the Windows agent the killed AIM.exe stayed listed for 44.6 s in Jenkins build 26 (the whole tree
-   * took 45.5 s) and for more than 60 s in build 28, which failed on it (there the supervisor's log shows its stop in about 8.5 s); why it stays listed on the agent is not known, so the listing is read once, at the exit,
+   * single-instance lock is a file that process holds open (a launch that meets the lock held was, before the shell waited for it, ended with exit 0 like a second launch). Measured on the development PC, a fast one: a killed process that another process still holds a handle to is not listed, and a file a killed
+   * process held open with no sharing was free the moment its exit was seen, five rounds of five; the agent is not measured. On the Windows agent the killed AIM.exe stayed listed for 44.6 s in one build (the whole tree
+   * took 45.5 s) and for more than 60 s in another, which failed on it (there the supervisor's log shows its stop in about 8.5 s); why it stays listed on the agent is not known, so the listing is read once, at the exit,
    * and printed as information. The rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
    */
   async function waitForKilledShell(proc, tree, killedAt, look) {

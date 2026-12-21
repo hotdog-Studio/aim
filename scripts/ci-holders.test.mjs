@@ -1,5 +1,5 @@
 // Tests for scripts/ci-holders.mjs: what holds a Jenkins workspace on the Windows build agent (a process whose program is in it, whose command line names it or whose current folder is in it, and
-// everything such a process started), ended by exact pid with its tree, deepest first, and the workspace emptied before the lane's checkout (builds 45 and 46: a cut-off packaging step's
+// everything such a process started), ended by exact pid with its tree, deepest first, and the workspace emptied before the lane's checkout (a cut-off packaging step's
 // processes kept files and folders of the workspace open, and the next checkout could not delete it). The process list, the killer and the clock are fakes; the file part runs on real temporary
 // folders. Nothing here needs Windows or Jenkins. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';

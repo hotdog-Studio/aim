@@ -103,7 +103,7 @@ describe("the suites that skip when Hugin's installer did not unpack", () => {
   });
 });
 
-describe('the hooks of the suites that make their fixtures with real programs on a slow agent (Jenkins build 16)', () => {
+describe('the hooks of the suites that make their fixtures with real programs on a slow agent', () => {
   it('carry their own bound in the file: the focus stack, HDR and panorama suites close every beforeAll and afterAll with HOOK_MS', () => {
     for (const suite of ['focus-stack', 'hdr', 'panorama']) {
       const text = readFileSync(join(ROOT, `apps/worker/src/transforms/${suite}.lane.test.ts`), 'utf8');

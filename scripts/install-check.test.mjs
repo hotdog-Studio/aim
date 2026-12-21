@@ -783,7 +783,7 @@ describe('the drive script itself (scripts/install-check.ahk; it cannot run here
   it('knows the installer\'s words by their one place: the two boxes, the tree\'s and the bar\'s class and the components heading, and no page\'s title', () => {
     for (const word of ['Run AIM', 'Start when I sign in', 'SysTreeView32', 'msctls_progress32', 'Choose what AIM installs']) assert.ok(script.includes(`"${word}"`), word);
     assert.ok(script.includes('mode'), 'a mode to close the installer\'s windows');
-    assert.ok(!script.includes('"Installation Options"') && !script.includes('"Completed"'), 'the title is "AIM Setup " on every page (build 49): no sub-caption is looked for');
+    assert.ok(!script.includes('"Installation Options"') && !script.includes('"Completed"'), 'the title is "AIM Setup " on every page: no sub-caption is looked for');
     assert.ok(!/InStr\(WinGetTitle/.test(script), 'no page is told by its title');
   });
   it('reads the text of the tree\'s lines through the installer\'s own process (the 32 bit layout of an NSIS installer) and their state by a message that carries no pointer', () => {
@@ -1864,7 +1864,7 @@ describe('the clean-up alone (--clean)', () => {
   });
 });
 
-// ── fix round: the bounds, the observed refusal, the clean-up's reach, the first start, the dump ──────────────────────────────────────────────────────────────────────────────────
+// ── the bounds, the observed refusal, the clean-up's reach, the first start, the dump ──────────────────────────────────────────────────────────────────────────────────
 
 describe('the bounds', () => {
   it('give each phase its worst case from the one table the code waits by, and the stage the sum plus a minute, rounded up to a whole minute', () => {
@@ -2087,7 +2087,7 @@ describe('what a failure prints', () => {
   });
 });
 
-// ── fix round 2: the state file written whole, an unreadable one, the long form of TEMP ───────────────────────────────────────────────────────────────────────────────────────
+// ── the state file written whole, an unreadable one, the long form of TEMP ───────────────────────────────────────────────────────────────────────────────────────
 
 describe('the state file', () => {
   const realState = async (body) => {
@@ -2233,7 +2233,7 @@ describe('the temp folder in its long form', () => {
   });
 });
 
-// ── the drive of build 49: the title never changes, pages are told by controls; a problem is recorded and the check goes on ──────────────────────────────────────────────────────
+// ── the drive when the title never changes, pages are told by controls; a problem is recorded and the check goes on ──────────────────────────────────────────────────────
 
 describe('what the drive script recorded and went on from', () => {
   it('is read from its problem, treeinfo and note lines', () => {
@@ -2251,7 +2251,7 @@ describe('what the drive script recorded and went on from', () => {
   });
 });
 
-/** The lines of a drive in which the tree read nothing and the script said so, as build 49's installer would show it. */
+/** The lines of a drive in which the tree read nothing and the script said so, as the installer would show it. */
 const treeReadsNothing = (kind, lines) => [
   ...lines.filter((line) => line[0] !== 'tree' && line[0] !== 'desc'),
   ['treeinfo', 'count', 9],
@@ -2314,7 +2314,7 @@ describe('the real read of the installer\'s token says why it failed', () => {
   });
 });
 
-// ── fix round 1: a hung installer, a page that is not pressed blind, one dump per drive ───────────────────────────────────────────────────────────────────────────────────
+// ── a hung installer, a page that is not pressed blind, one dump per drive ───────────────────────────────────────────────────────────────────────────────────
 
 describe('a drive that stops ends the installer it started and nothing else', () => {
   it('ends the installer of the drive by its pid and path before anything else, then stops with every recorded problem, and starts no second installer', async () => {

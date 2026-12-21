@@ -1,4 +1,4 @@
-// Tests for scripts/native-modules.mjs (Task w3mod, Jenkins build 22): the native modules (.node files) of AIM's app folder must load on a PC that has nothing but
+// Tests for scripts/native-modules.mjs: the native modules (.node files) of AIM's app folder must load on a PC that has nothing but
 // Windows. Every PE here is made of bytes built in the test (scripts/test-pe.mjs) and every folder is made under the temp folder: no program is downloaded and no
 // real folder of tools is an input. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
@@ -486,7 +486,7 @@ describe("the source of a runtime file is checked as the fetch's own last pass c
   });
 });
 
-describe("proveNativeModules: the folder's own Node starts a web that can answer (Jenkins build 22)", () => {
+describe("proveNativeModules: the folder's own Node starts a web that can answer", () => {
   const sentence = 'web/node_modules/@node-rs/argon2-win32-x64-msvc/argon2.win32-x64-msvc.node needs VCRUNTIME140.dll, VCRUNTIME140_1.dll, which are neither beside it nor among Windows\' own DLLs: on a PC that does not have them the module cannot be loaded, so AIM\'s web would not answer and the app would show its failure page. To have them: run corepack pnpm tools:fetch.';
   const input = (over = {}) => ({ platform: 'win32', arch: 'x64', withNode: true, appDir: 'C:\\aim', root: 'C:\\repo', manifest: {}, env: {}, ...over });
 

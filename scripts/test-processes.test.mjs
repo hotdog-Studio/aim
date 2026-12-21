@@ -104,7 +104,7 @@ describe('a process that has exited but is not yet reaped (a zombie, state Z) is
   });
 });
 
-describe('goneWithin: "gone" after a tree end is waited for, within a bound, by identity (N-1)', () => {
+describe('goneWithin: "gone" after a tree end is waited for, within a bound, by identity', () => {
   /** A clock that moves only when the poll waits, and a reader that answers from a list (the last answer repeats). */
   const scripted = (answers) => {
     let now = 0;

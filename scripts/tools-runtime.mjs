@@ -1,4 +1,4 @@
-// The runtime files an installer carries (Task w3vcrt, Jenkins build 13). Hugin's own installer merges Microsoft's Visual C++ runtime (two merge modules) into
+// The runtime files an installer carries. Hugin's own installer merges Microsoft's Visual C++ runtime (two merge modules) into
 // its MSI; `msiexec /a` copies an MSI's files into folders under TARGETDIR, a merge module's into a system-folder directory of that image, and `unpackMsi`
 // (scripts/tools-fetch.mjs) keeps only the product folder. A fresh Windows has none of those four DLLs, so Hugin's programs did not start there (0xC0000135).
 // This module is what keeps them: the manifest NAMES the files (`runtime` of the tool: `into`, `files`, `name`, `licenceUrl`, `note`), and `keepRuntime` finds each by
