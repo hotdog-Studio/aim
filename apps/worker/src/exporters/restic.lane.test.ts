@@ -224,7 +224,7 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
     expect(await resticExporter.create('lane', configOf(repository)).test!()).toEqual({ ok: true, message: 'Opened the repository.' });
   });
 
-  // Design 5.4, "to verify": a restic that is killed mid-backup, by AIM's own tree killer and at once (what a cancel past its grace, or a
+  // To verify: a restic that is killed mid-backup, by AIM's own tree killer and at once (what a cancel past its grace, or a
   // stop, does), cannot remove its lock. `restic backup --stdin` takes the repository lock before it reads a byte, so it is held waiting for input; AIM's
   // Restic exporter never uses --stdin, but a kill leaves the lock of any backup the same way. The lock is shared (`backup` is not exclusive), so
   // the next job needs no unlock: AIM runs no exclusive restic command (no forget, prune or check) and so leaves the stale lock to restic and the owner.

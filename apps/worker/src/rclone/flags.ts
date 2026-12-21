@@ -68,12 +68,12 @@ export const isAllowedFlag = (flag: string): boolean => RCLONE_FLAG_ALLOWLIST.te
  * What the exporter asks of rcd: an `Rcd`, the worker's shared one, or a test's stand-in. A job
  * id is opaque: what `copyFile` returned, handed back to `jobStatus`, `stopJob` and as the
  * `job/<id>` name `stats` takes, which the shared rcd translates for the child that issued it;
- * the copy itself runs in a stats group of the shared rcd's naming (141).
+ * the copy itself runs in a stats group of the shared rcd's naming.
  */
 export type RcClient = Pick<Rcd, 'ensure' | 'listRemotes' | 'fsInfo' | 'stat' | 'jobStatus' | 'stats' | 'stopJob' | 'list'> & {
   /**
    * Starts the copy and returns its job id. No `group`: a copy's stats group is the façade's to name (the shared rcd
-   * runs every copy in a `_group` of its own), so a caller cannot pass one the façade would drop (123).
+   * runs every copy in a `_group` of its own), so a caller cannot pass one the façade would drop.
    */
   copyFile(srcFs: string, srcRemote: string, dstFs: string, dstRemote: string, config?: Record<string, unknown>): Promise<number>;
 };

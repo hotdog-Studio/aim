@@ -70,7 +70,7 @@ function plain(): Source {
   };
 }
 
-/** The same with `eject`, as `volumes` will be, standing in for it. */
+/** The same with `eject`, standing in for it. */
 function ejecting(): Source {
   return {
     ...plain(),

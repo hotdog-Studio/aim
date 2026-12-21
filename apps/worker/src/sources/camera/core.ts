@@ -212,7 +212,7 @@ export class CameraSource implements Source, ManagerHooks {
   private readonly idlePorts = new Set<string>();
   /** How long an idle network camera is left before it is asked again (`reprobe_s`). */
   private readonly reprobeMs: number;
-  /** By port: the tail of its `identify` calls, which never rejects, so two claims never overlap on one camera (396). */
+  /** By port: the tail of its `identify` calls, which never rejects, so two claims never overlap on one camera. */
   private readonly summaryQueue = new Map<string, Promise<unknown>>();
 
   constructor(deps: CameraSourceDeps) {
@@ -325,7 +325,7 @@ export class CameraSource implements Source, ManagerHooks {
 
   /**
    * A busy answer: a camera that was free and merely re-probed stays free; one not yet known is listed
-   * busy; a network camera not yet known (or stale) is then not asked again until the busy ladder's next wait (395), as after a busy listing, where a USB one is asked on every poll.
+   * busy; a network camera not yet known (or stale) is then not asked again until the busy ladder's next wait, as after a busy listing, where a USB one is asked on every poll.
    */
   private busyDevice(model: string, port: CameraPort, probe: Probe | undefined): DeviceInfo {
     if (probe === undefined || probe.stale) {
@@ -405,7 +405,7 @@ export class CameraSource implements Source, ManagerHooks {
 
   /**
    * `identify` claims the camera: its serial number, or busy. Any other failure throws. One at a time
-   * on a port, in the order asked (396): a claim that overlapped another could read busy because of it.
+   * on a port, in the order asked: a claim that overlapped another could read busy because of it.
    */
   private summary(port: CameraPort): Promise<Summary> {
     const run = (this.summaryQueue.get(port.key) ?? Promise.resolve()).then(() => this.summaryOnce(port));

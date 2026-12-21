@@ -216,7 +216,7 @@ describe('sweepPartRoots: which roots it could not sweep', () => {
   });
 });
 
-describe('sweepPartRoots on Windows (fix round 1)', () => {
+describe('sweepPartRoots on Windows', () => {
   const PART = '.clip.mp4.0123456789ab.part';
   const gone = (code: string) => (): Promise<unknown> => Promise.reject(Object.assign(new Error(`${code}: gone`), { code }));
 

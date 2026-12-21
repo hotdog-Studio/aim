@@ -418,7 +418,7 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
       'dates: support files are copied only by a card-mirror layout; 1 skipped',
     ]);
     expect(statusByPath(worker, job.id)['LASTCLIP.TXT']).toBe('ignored/support');
-    // Said once (134): a second scan of the unchanged card finds the file already listed and logs no line. It finds nothing new, so it leaves no job, and the one line stays the only one.
+    // Said once: a second scan of the unchanged card finds the file already listed and logs no line. It finds nothing new, so it leaves no job, and the one line stays the only one.
     const second = await importFindingNothing(worker, 'fake-p2-dates');
     expect(second.left).toBe(0);
     const everywhere = worker.db.select().from(jobLog).all().map((l) => l.line ?? '');

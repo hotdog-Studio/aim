@@ -174,7 +174,7 @@ export interface JobState {
   readonly progress: JobProgress;
   card?: MountedCard;
   pending: PendingFile[];
-  /** The scan's sidecar entries (`ignored` / `sidecar`) by relpath, kept so a download session can fetch them (DO5). */
+  /** The scan's sidecar entries (`ignored` / `sidecar`) by relpath, kept so a download session can fetch them. */
   readonly sidecarSources: Map<string, SourceFile>;
   fatal?: string;
   /** Files a transform failed for: the job ends `partial` (their originals were still exported). */
@@ -208,7 +208,7 @@ export function setPhase(st: JobState, phase: JobPhase): void {
   st.progress.phase(phase);
 }
 
-/** Keeps the scan's sidecar entries, so a camera downloads a file's sidecars with it (DO5). */
+/** Keeps the scan's sidecar entries, so a camera downloads a file's sidecars with it. */
 export function keepSidecarSources(st: JobState, scanned: readonly ScannedFile[]): void {
   for (const s of scanned) {
     const c = s.classification;

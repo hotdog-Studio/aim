@@ -123,7 +123,7 @@ async function runExport(
 }
 
 /**
- * The spec's byte-flipping write stub: every write stream created from here on flips the
+ * The byte-flipping write stub: every write stream created from here on flips the
  * first byte it is given (only the files whose path holds `only`, when given). `hashingCopy` reaches
  * `fs.createWriteStream` through the default export.
  */

@@ -125,7 +125,7 @@ interface IssuedJob {
   readonly group: string;
 }
 
-/** The stats group a copy runs in: ours, named for the façade id, so a start that was not answered can still be stopped (239). */
+/** The stats group a copy runs in: ours, named for the façade id, so a start that was not answered can still be stopped. */
 const groupOfJob = (id: number): string => `aim/${id}`;
 
 /** What `jobStatus` answers, without asking, for a job whose rcd has since been replaced or restarted. */
@@ -182,7 +182,7 @@ export class SharedRcd implements RcClient {
   /**
    * Starts the copy; its id is the façade's, never one an earlier child issued. The copy runs in a stats
    * group of our own naming: a start that was not answered in time may still have made the job, so the
-   * group is stopped before the failure goes on, and no copy is left writing where nobody looks (239).
+   * group is stopped before the failure goes on, and no copy is left writing where nobody looks.
    */
   async copyFile(srcFs: string, srcRemote: string, dstFs: string, dstRemote: string, config?: Record<string, unknown>): Promise<number> {
     const rcd = await this.ready();

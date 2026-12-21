@@ -13,7 +13,7 @@ import type { ChunkRange } from './types.ts';
 /**
  * A chunk body that ends before its range does is refused, and the file's offset does not move: the `.part`
  * is cut back to the bytes the file had, so the browser sends the same chunk again. `registry.test.ts` holds the behaviour
- * among its other cases; these name the ruling and cover a short body at every position in a file.
+ * among its other cases; these cover a short body at every position in a file.
  */
 
 const VOLUME = uploadVolumeId('b'.repeat(32));

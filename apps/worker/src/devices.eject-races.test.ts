@@ -13,7 +13,7 @@ import { CLOSE_TIMEOUT_MESSAGE, ConflictError, DeviceManager, EJECT_DEADLINE_MS,
 import type { PollTimer } from './devices.ts';
 
 /**
- * The eject against its races (fix round 1): a poll whose listing was taken before the eject answered, commands that arrive
+ * The eject against its races: a poll whose listing was taken before the eject answered, commands that arrive
  * while an eject is in flight, and an eject that never answers. The stand-in source's `poll()` and `eject()` return promises the test
  * settles by hand, in the order the race needs; the clock and the timers are injected, nothing waits.
  */

@@ -411,7 +411,7 @@ describe('restic backup', () => {
     expect(runs.map((c) => c.args.join(' '))).toEqual([]);
   });
 
-  it('stats at most STAT_CONCURRENCY files at once, whatever the size of the job (M-6)', async () => {
+  it('stats at most STAT_CONCURRENCY files at once, whatever the size of the job', async () => {
     let inFlight = 0;
     let started = 0;
     const releases: Array<() => void> = [];
@@ -539,7 +539,7 @@ describe('restic backup', () => {
     expect(statuses(results)).toEqual(['done', 'done', 'done']);
   });
 
-  it('opens the repository once per instance per job: the save-time validate, the recheck and the backup share one cat config (M-8)', async () => {
+  it('opens the repository once per instance per job: the save-time validate, the recheck and the backup share one cat config', async () => {
     const runs = scriptRuns([]);
     scriptBackup({ stdout: [...files.map((f) => verbose(f, 'new')), summary()] });
     // The importer creates one exporter per instance per job and calls validate (prepare), validate again (a later instance's recheck) and export on it.

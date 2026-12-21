@@ -26,7 +26,7 @@ import { endExiftool, getExiftool } from '../dates.ts';
 import { commandExists } from '../sys.ts';
 
 /**
- * The Sprint 14 exit check: one card built by the lane's own tools, every built-in transform enabled once,
+ * The exit check: one card built by the lane's own tools, every built-in transform enabled once,
  * one real worker and one job, and each variant must come out exactly once with every original kept. It runs where the tools are
  * (`corepack pnpm preflight:linux` installs them and fails loudly without them) and the whole block is skipped, as one, on a box
  * without them. Nothing is committed: the card is generated in the worker's fake-device folder.
@@ -185,7 +185,7 @@ function timed(type: TransformerType, spent: Map<string, number>): TransformerTy
 }
 
 describe.skipIf(!READY)(
-  `the Sprint 14 exit check: every built-in transform once over a lane-built card${SKIPPED_NOTE}`,
+  `the exit check: every built-in transform once over a lane-built card${SKIPPED_NOTE}`,
   { timeout: JOB_MS },
   () => {
     let worker: TestWorker;

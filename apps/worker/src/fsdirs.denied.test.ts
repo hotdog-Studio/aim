@@ -36,7 +36,7 @@ afterEach(async () => {
   await rm(base, { recursive: true, force: true });
 });
 
-describe('listDirs on a folder that refuses us (110)', () => {
+describe('listDirs on a folder that refuses us', () => {
   it('says "Cannot access <path>" when a folder on the way to a path under a root cannot be resolved for permission', async () => {
     vi.mocked(realpathSync.native).mockImplementation(((p: string) => {
       if (p.includes('locked')) throw denied('EACCES');

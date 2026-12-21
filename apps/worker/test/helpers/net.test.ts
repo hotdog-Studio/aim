@@ -109,7 +109,7 @@ describe('startOrStop', () => {
     expect(candidate.stopped).toBe(1);
   });
 
-  it('throws the start error, not the stop error, when stopping the candidate fails too (88)', async () => {
+  it('throws the start error, not the stop error, when stopping the candidate fails too', async () => {
     const candidate = { stop: () => Promise.reject(new Error('kill EPERM')) };
     const started = startOrStop(candidate, () => Promise.reject(new Error('rclone rcd did not answer')));
 

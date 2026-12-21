@@ -43,7 +43,7 @@ export interface HealthMonitorDeps {
    * the device test on Linux and macOS, and on Windows the drive or share root has to answer a stat.
    */
   isMountpoint?: (p: string) => Promise<boolean>;
-  /** Run by the first check at least a day after the last run (or after `start()`); never rejects the check. The job log prune (GC8). */
+  /** Run by the first check at least a day after the last run (or after `start()`); never rejects the check. The job log prune. */
   daily?: () => void | Promise<void>;
   /** The repairs the settings store made reading the stored document (`SettingsStore.repairs`), shown as `settings_repairs`. Default none. */
   repairs?: () => readonly string[];
@@ -154,7 +154,7 @@ function byId<T>(entries: ReadonlyArray<readonly [string, T | undefined]>): Reco
  * Checks every enabled Immich instance's connection and every enabled folder instance's root,
  * once at `start()` and then every interval, for `/state.health`. A root short of space raises a
  * `system.error`, at most once an hour per instance and root; so does a `require_mountpoint` root
- * that is not a mountpoint. The same timer runs `daily` once a day (GC8).
+ * that is not a mountpoint. The same timer runs `daily` once a day.
  */
 export class HealthMonitor {
   private readonly deps: HealthMonitorDeps;

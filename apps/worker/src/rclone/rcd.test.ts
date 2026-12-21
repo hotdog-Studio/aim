@@ -1295,7 +1295,7 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
   );
 
   it(
-    'stopGroup() ends a copy started under that group, and stats(group) counts its bytes (239)',
+    'stopGroup() ends a copy started under that group, and stats(group) counts its bytes',
     async () => {
       const big = await fs.open(path.join(src, 'grouped.bin'), 'w');
       await big.truncate(200 * MiB);
@@ -1537,7 +1537,7 @@ describe('Rcd credentials: a password made for each child', () => {
       await h.rcd.stop();
     });
 
-    // The brief's other case, a holder that binds the same address beside the child, so the child does say it listens: the OS refuses a second bind of rclone's
+    // The other case, a holder that binds the same address beside the child, so the child does say it listens: the OS refuses a second bind of rclone's
     // address (Windows answered WSAEACCES to a SO_REUSEADDR bind, Linux refuses), so this cannot happen; were it to, the pid check would not make it safe
     // (a pid is public and Basic auth never proves the server), so a retry would only hide it. The start fails, and is not retried.
     it('does not retry a holder that answers beside a child that says it listens: the start fails naming it', async () => {

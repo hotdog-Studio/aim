@@ -4,7 +4,7 @@ import { WinHelper } from './win-helper.ts';
 import type { HelperChild } from './win-helper.ts';
 
 /**
- * A restart on request (fix round 2): the DEVICE helper (the second, job-less instance, `restart: 'once-a-minute'`) can be asked to restart when
+ * A restart on request: the DEVICE helper (the second, job-less instance, `restart: 'once-a-minute'`) can be asked to restart when
  * a camera copy of it is wedged; the helper that holds the worker's job (`restart` never) cannot, and no instance is restarted while a `volume.eject` is in
  * flight on it. Both are real child processes: the fake helper, and a stub that never answers an eject.
  */

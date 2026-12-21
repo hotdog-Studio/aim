@@ -62,7 +62,7 @@ let instance: ExifTool | null = null;
 
 /**
  * The worker's exiftool, created on first use and again after endExiftool(). Four processes
- * (GC8) whatever the CPU count; exiftool-vendored's default is a quarter of the CPUs.
+ * whatever the CPU count; exiftool-vendored's default is a quarter of the CPUs.
  */
 export function getExiftool(): ExifTool {
   instance ??= new ExifTool({ maxProcs: 4 });
@@ -131,7 +131,7 @@ function serialOf(tags: Tags): string | undefined {
 // --- Bracketing -------------------------------------------------------------------------------
 // The makers' tags are read from the one exiftool read the dates already make. The names are the ones exiftool documents
 // per maker (Canon's AEB/Bracket tags, Nikon's ExposureBracketValue, Sony's ReleaseMode and Sequence* tags, Fujifilm's
-// AutoBracketing and SequenceNumber, Canon's FocusBracketing; Olympus's drive mode is read only for the word "bracket"); they are best effort and the owner's check on real files
+// AutoBracketing and SequenceNumber, Canon's FocusBracketing; Olympus's drive mode is read only for the word "bracket"); they are best effort and a check on real files
 // confirms them. A group by bracket falls back to "same second, different exposure compensation" for a file that says nothing.
 
 /** Tags whose value says the shot is part of a bracket unless it reads off. */

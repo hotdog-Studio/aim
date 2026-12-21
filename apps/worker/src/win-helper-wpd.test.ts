@@ -228,7 +228,7 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
     });
   });
 
-  describe('as the real helper answers (fix round 1: the fake is trusted field by field)', () => {
+  describe('as the real helper answers (the fake is trusted field by field)', () => {
     it('answers BUSY, with the entry\'s own code, for an id the script lists as unreadable (a locked phone the helper never identified), not NOT_FOUND', async () => {
       const helper = await startFake({ devices: [CAMERA], unreadable: [{ id: 'locked-phone', name: 'Pixel', code: 'BUSY' }, { id: 'sleeping', name: 'Old camera', code: 'FAILED' }] });
       await expect(helper.request('wpd.files', { device: 'locked-phone' })).rejects.toMatchObject({ code: 'BUSY' });

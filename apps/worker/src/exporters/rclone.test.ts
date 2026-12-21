@@ -171,7 +171,7 @@ const runExport = (config: Record<string, unknown>, files: MediaFile[], ctx = co
 const byLocation = (results: FileResult[]) => results.map((r) => r.location!).sort((a, b) => (a < b ? -1 : 1));
 
 describe('the rclone config', () => {
-  it('is the allowlist pattern of the plan, with the value of a backend option mandatory', () => {
+  it('is the allowlist pattern, with the value of a backend option mandatory', () => {
     expect(RCLONE_FLAG_ALLOWLIST.source).toBe(
       String.raw`^--(s3|drive|b2|sftp|smb|onedrive|azureblob|gcs|webdav|ftp)-[a-z0-9-]+=.*$|^--(fast-list|no-check-dest|ignore-checksum|size-only)$`,
     );
@@ -2116,7 +2116,7 @@ describe('placeSidecarBeside: the after-import step places a sidecar a clip impo
     expect(fake.copyFile).not.toHaveBeenCalled();
   });
 
-  it('stops the rc job and rejects, leaving the sidecar unplaced, when the copy does not end within its bound (N-7)', async () => {
+  it('stops the rc job and rejects, leaving the sidecar unplaced, when the copy does not end within its bound', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const fake = installed();
     const { sidecar, request: req } = request();

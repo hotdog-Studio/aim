@@ -144,8 +144,7 @@ const shownOf = (device: Device): string => `${device.state}\n${device.message ?
 
 /**
  * The drop folders' part of the device manager, which delegates to it (spec: Drop source): a
- * folder settles, is gated once per revision and remembers what it imported or a user cancelled
- *.
+ * folder settles, is gated once per revision and remembers what it imported or a user cancelled.
  */
 export class DropFolders {
   private readonly host: DropHost;
@@ -321,8 +320,7 @@ export class DropFolders {
   }
 
   /**
-   * `done` when the folder's settled revision is its stored fingerprint and it is not ignored
-   *: "Cancelled" when a user cancelled its job at that revision. Its row's size and
+   * `done` when the folder's settled revision is its stored fingerprint and it is not ignored: "Cancelled" when a user cancelled its job at that revision. Its row's size and
    * last_seen follow the live view, as at an admission. True when it is done.
    */
   private doneAtStored(device: Device, row: VolumeRow): boolean {

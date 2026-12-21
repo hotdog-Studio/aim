@@ -121,8 +121,8 @@ const cleaned = (name: string): string => name.replaceAll(/\p{Cc}/gu, '_');
 
 /**
  * The remote as it goes into a volume id. A `-` in a remote's name is written `~`, which no remote name
- * holds, so remote `a-b` with folder `c` and remote `a` with folder `b-c` are two ids and not one
- *. A name without a `-` is as it was, so its cards keep their history.
+ * holds, so remote `a-b` with folder `c` and remote `a` with folder `b-c` are two ids and not one.
+ * A name without a `-` is as it was, so its cards keep their history.
  */
 const remoteInId = (remote: string): string => remote.replaceAll('-', '~');
 
@@ -510,7 +510,7 @@ class RcloneSession implements SourceSession {
       try {
         return { wanted, id: await bounded(copy, this.deps.call, `the copy of ${wanted.file.relpath}`, this.deps.timer) };
       } catch (e) {
-        // A start rcd answers after our bound still made its job: stopped when its id arrives (239); one it never answers is stopped by the shared client.
+        // A start rcd answers after our bound still made its job: stopped when its id arrives; one it never answers is stopped by the shared client.
         copy.then((id) => this.stop(rcd, id), () => undefined);
         throw e;
       }

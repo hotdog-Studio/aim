@@ -5,7 +5,7 @@ import type { ScannedFile } from './scan.ts';
 /**
  * Which files of a scan are support files: the ones under a card's camera folders that are neither media, a
  * sidecar nor hidden. The scan marks them `ignored` / `support` and says which instances still lack them; this is
- * that pass, apart from the scan's listing and classifying (136).
+ * that pass, apart from the scan's listing and classifying.
  */
 
 /** The instances that copy every file and have no record of `f`: what `support.due` holds. */

@@ -29,7 +29,7 @@ import type { WpdHelper } from './camera/wpd-transport.ts';
 /**
  * The USB camera source over the REAL client (`WinHelper`) and the fake helper's wire protocol (`--wpd=<file>`), on every platform:
  * the helper's reply shapes, codes and events as they arrive through the client, not as an in-process stand-in builds them. The first part
- * is the camera journey of `importer.download-retry.test.ts` through a worker; the rest are the cases of the brief, each through the source.
+ * is the camera journey of `importer.download-retry.test.ts` through a worker; the rest are the cases below, each through the source.
  * Nothing here touches a device: the script file is the camera, and the helper's request log shows what it was asked.
  */
 const FAKE = path.join(import.meta.dirname, '..', '..', 'test', 'fixtures', 'fake-win-helper.mjs');
@@ -270,9 +270,9 @@ describe('the camera journey of importer.download-retry.test.ts, over wpd', { ti
   }, 30_000);
 });
 
-// ---- the cases of the brief, through the source -------------------------------------------------------------------------------
+// ---- the other cases, through the source -------------------------------------------------------------------------------
 
-describe('the cases of the brief', () => {
+describe('the other cases', () => {
   // The journey above has its own folder and helper, set up and torn down around its worker; each case below has its own.
   beforeEach(setUp);
   afterEach(tearDown);

@@ -83,7 +83,7 @@ function gphoto2Stub(cameras: StubCamera[]): Runner {
   };
 }
 
-describe('the camera-folders rule over PTP/MTP, composed from the listing to the scan (113)', () => {
+describe('the camera-folders rule over PTP/MTP, composed from the listing to the scan', () => {
   let scratch: string;
   let worker: TestWorker;
 

@@ -297,7 +297,7 @@ async function openRepository(config: ResticConfig, signal?: AbortSignal): Promi
 type Open = (signal?: AbortSignal) => Promise<Opened>;
 
 /**
- * An instance's open, made once (M-8): the importer creates an exporter per instance per job and calls its `validate` (at prepare),
+ * An instance's open, made once: the importer creates an exporter per instance per job and calls its `validate` (at prepare),
  * `validate` again (a later instance's recheck, after the earlier ones ran) and `export` on it, and each would otherwise open the
  * repository, with a `cat config` (and an `init`) that costs a round trip to a remote one. They share the first one's answer for as long
  * as the exporter lives, which is one job: the next job creates its own, and Test never uses this. An open that failed is forgotten, so
@@ -493,7 +493,7 @@ async function readable(file: MediaFile, statOf: typeof stat): Promise<string | 
 
 /**
  * Each file's read error (undefined when it can be read), in the job's order, from a `stat` of it: at most `STAT_CONCURRENCY` run at
- * once. `statOf` is the filesystem's `stat`; a test passes one that counts the calls in flight (M-6).
+ * once. `statOf` is the filesystem's `stat`; a test passes one that counts the calls in flight.
  */
 export function unreadableFiles(files: readonly MediaFile[], statOf: typeof stat = stat): Promise<Array<string | undefined>> {
   const limit = pLimit(STAT_CONCURRENCY);
@@ -563,8 +563,8 @@ async function backupAll(config: ResticConfig, files: MediaFile[], ctx: ExportCo
     const error = unreadable[i];
     if (error !== undefined) byFile.set(file, failure(file, error));
   });
-  // The repository is opened (or, with init_if_missing, created) here unless this instance's validate did it already (M-8), so a job
-  // on a never-validated instance works (gate fix 3).
+  // The repository is opened (or, with init_if_missing, created) here unless this instance's validate did it already, so a job
+  // on a never-validated instance works.
   const opened = sent.length > 0 ? await open(ctx.signal) : undefined;
   if (opened !== undefined && !opened.ok) {
     for (const file of sent) byFile.set(file, failure(file, opened.message));
@@ -611,7 +611,7 @@ export const resticExporter: ExporterType<typeof ResticConfigSchema> = {
   supportsTest: true,
   validate: problemsOf,
   create: (_instanceId, config): Exporter => {
-    // One open per instance per job (M-8): the importer creates this exporter for the job, so the memo ends with the job.
+    // One open per instance per job: the importer creates this exporter for the job, so the memo ends with the job.
     const open = openOnce(config);
     return {
       // The importer hands `validate` the job's whole context, so a cancel reaches the open; the typed shape only promises `bytesTotal`.

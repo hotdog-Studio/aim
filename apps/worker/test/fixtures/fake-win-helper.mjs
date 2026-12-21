@@ -64,7 +64,7 @@
 //                                 until a wpd.cancel; a cancelled copy answers CANCELLED (no event for the file it hit, no .part). A second
 //                                 copy while one runs is BUSY. When stdin closes a running copy is cancelled and the fake exits.
 //   "canonicalDir": true          the `path` of every file event is built on the folder as the file system spells it (`fs.realpathSync.native`: long
-//                                 names for an 8.3 spelling, the real folder for a link), as the real helper's path is (fix round 1, B2), while
+//                                 names for an 8.3 spelling, the real folder for a link), as the real helper's path is, while
 //                                 the file is still written through the folder as it was sent. Off by default: the event path is `dir` as sent.
 //   tag                           (any wpd request) a string, or BAD_REQUEST; a tag that a running request already has is BAD_REQUEST.
 //   wpd.cancel { request } | { tag }   { cancelled: true } when a running wpd request has that number (or tag), else { cancelled: false };

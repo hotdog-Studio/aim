@@ -310,8 +310,7 @@ async function runPluginTest(plugins: PluginRegistry, body: PluginTestBody): Pro
 }
 
 /**
- * The manifest's card and its classification against that card's history; nothing is written
- *. An ignored card is refused. The instances are picked as the job will pick them
+ * The manifest's card and its classification against that card's history; nothing is written. An ignored card is refused. The instances are picked as the job will pick them
  * (`mountPhase`): the card's rules, then the manifest's `exporters` among the enabled instances.
  * `manifest` is the one given with the card named by its stored label when the card exists:
  * the manifest's `card.name` names only a new card, so the registry entry, the polled device, the
@@ -429,7 +428,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         if (queue.isBusy(id)) throw new ConflictError('Import in progress');
         const card = volumeRow(db, id);
         if (card === undefined) throw new NotFoundError(`Unknown card ${id}`);
-        // The per-instance rows go too, or the next import would still skip the files for those instances (GC7).
+        // The per-instance rows go too, or the next import would still skip the files for those instances.
         // So does a drop folder's stored fingerprint, or it would stay "Imported". The card's
         // newest job becomes the history floor, so the ignored files its jobs listed are listed again.
         const deleted = db.transaction((tx) => {

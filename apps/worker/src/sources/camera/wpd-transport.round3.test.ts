@@ -9,7 +9,7 @@ import type { CameraFile } from './transport.ts';
 import { NO_ANSWER_MESSAGE, STAGING_SUFFIX, WPD_CANCEL_WAIT_MS, WPD_RESTART_RECHECKS, WPD_RESTART_RECHECK_MS, WPD_STALL_WINDOW_MS, WpdTransport } from './wpd-transport.ts';
 
 /**
- * Fix round 3: the restart of a wedged device helper waits while the card reader may still be inside an eject on it (asking again, bounded), and says
+ * Round 3: the restart of a wedged device helper waits while the card reader may still be inside an eject on it (asking again, bounded), and says
  * why it was asked and whether it is a failure the user should hear of; a restart caused only by a missing FINAL reply after every file succeeded is not.
  * Also two cases of the progress look: a finished file whose event never comes, and a stale `.part`.
  */

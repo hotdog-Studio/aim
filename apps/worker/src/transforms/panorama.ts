@@ -20,7 +20,7 @@ import { runTool, ToolError } from './tools.ts';
  *
  * Like the HDR merge it takes one picture per stem: the JPEG of a RAW+JPEG pair, else the largest JPEG embedded in the RAW.
  * A sequence that does not form a panorama (too few control points, pictures nothing joins, a canvas or a crop Hugin cannot work
- * out) is not a failure either: its pictures pass through untouched with one warning (the owner's call of 2026-11-08; a burst
+ * out) is not a failure either: its pictures pass through untouched with one warning (a burst
  * of ordinary shots must not make every job `partial`). A tool that crashes, runs out of time or fails to stitch still FAILS the
  * sequence, and a throw before the yields leaves every original flowing on.
  */
@@ -244,7 +244,7 @@ async function step(chain: Chain, n: number, label: string, work: () => Promise<
 }
 
 /**
- * The pictures do not form a panorama (the owner's call of 2026-11-08): too few control points, pictures that nothing
+ * The pictures do not form a panorama: too few control points, pictures that nothing
  * joins, a project the optimiser leaves with a single picture, a canvas or a crop Hugin cannot work out. It is not a tool failure:
  * the sequence passes through untouched with one warning. A tool that crashes, runs out of time or fails to stitch is still a
  * failure.

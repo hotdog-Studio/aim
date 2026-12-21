@@ -113,7 +113,7 @@ describe('countsFromRows', () => {
     expect([counts.photos, counts.failed, counts.cancelled, counts.suspicious, counts.bytes]).toEqual([1, 1, 1, 0, 100]);
   });
 
-  it('does not count a verified support file in verified (511)', () => {
+  it('does not count a verified support file in verified', () => {
     const media = row('DCIM/100/A.JPG', 'imported');
     const support = row('XDROOT/INDEX.BIN', 'partial', { support: 1 });
     const named = row('XDROOT/LAST.TXT', 'partial', { reason: 'support' });

@@ -68,7 +68,7 @@ function tally(c: Counts, row: JobFileRow, support: boolean): void {
 const isSupportRow = (row: JobFileRow, supportRows: ReadonlySet<number>): boolean =>
   row.support === 1 || row.reason === 'support' || supportRows.has(row.id);
 
-/** Landed media files with at least one verified copy: a support file is no media (511). */
+/** Landed media files with at least one verified copy: a support file is no media. */
 function verifiedFiles(rows: JobFileRow[], results: ExportResultRow[], supportRows: ReadonlySet<number>): number {
   const landedIds = new Set(rows.filter((r) => landed(r) && !isSupportRow(r, supportRows)).map((r) => r.id));
   const verified = new Set<number>();

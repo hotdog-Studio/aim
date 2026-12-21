@@ -680,7 +680,7 @@ describe('HealthMonitor', () => {
       expect(dispatched.map((e) => e.message)).toEqual([message('D:\\Photos')]);
     });
 
-    describe('on Windows a drive that went away is not mounted (fix round 1)', () => {
+    describe('on Windows a drive that went away is not mounted', () => {
       const gone = (code: string) => (): Promise<unknown> => Promise.reject(Object.assign(new Error(`${code}: gone`), { code }));
       const disk = { freeBytes: () => Promise.reject(Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' })) };
 
@@ -711,7 +711,7 @@ describe('HealthMonitor', () => {
       });
     });
 
-    describe('the low-disk alert reads one Windows root spelled two ways as one (fix round 1)', () => {
+    describe('the low-disk alert reads one Windows root spelled two ways as one', () => {
       const low = { freeBytes: () => Promise.resolve(1), onMounted: never };
 
       it('on Windows a respelled root does not alert again within the hour', async () => {
@@ -808,7 +808,7 @@ describe('HealthMonitor', () => {
     });
   });
 
-  describe('the daily task on the health timer (GC8)', () => {
+  describe('the daily task on the health timer', () => {
     const DAY = 24 * 60 * MINUTE;
 
     it('runs once a day by the injected clock, not at the first check, and a throw does not stop the check', async () => {

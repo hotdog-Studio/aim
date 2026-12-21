@@ -6,7 +6,7 @@ import { getExiftool } from './dates.ts';
 /**
  * exiftool reads the argument of `-TagsFromFile` as a FMT string, where `%d`, `%f`, `%e`, `%c` (and more) expand to parts of the
  * file being written: `<dir>/50%done/src.xmp` is read as `<dir>/50<target dir>one/src.xmp`. There is NO escape: `%%` is not
- * one (proven with the vendored exiftool 13.59, the reviewer's suggested `%%` still expands the `%d`). A path with a `%` is
+ * one (proven with the vendored exiftool 13.59, `%%` still expands the `%d`). A path with a `%` is
  * therefore given to exiftool under another name that has none.
  */
 const NEEDS_ALIAS = (file: string): boolean => file.includes('%');

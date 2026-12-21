@@ -4,7 +4,7 @@ import type { RcClient } from './flags.ts';
 import type { SharedRcd } from './shared.ts';
 
 describe('RcClient', () => {
-  it('starts a copy with the five arguments the shared rcd takes, and no stats group it would drop (123)', () => {
+  it('starts a copy with the five arguments the shared rcd takes, and no stats group it would drop', () => {
     expectTypeOf<Parameters<RcClient['copyFile']>>().toEqualTypeOf<[string, string, string, string, Record<string, unknown>?]>();
     expectTypeOf<SharedRcd['copyFile']>().toEqualTypeOf<RcClient['copyFile']>();
   });

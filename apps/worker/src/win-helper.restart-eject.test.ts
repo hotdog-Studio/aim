@@ -5,7 +5,7 @@ import { EJECT_WORST_CASE_MS, RESTART_KILL_WAIT_MS, WinHelper } from './win-help
 import type { HelperChild } from './win-helper.ts';
 
 /**
- * Fix round 3: `restart()` judges "an eject is in flight" by what the HELPER may still be doing, not by what the client still waits for (a
+ * `restart()` judges "an eject is in flight" by what the HELPER may still be doing, not by what the client still waits for (a
  * client-side timeout removes the pending request while the helper may be inside the eject), and its wait for the old process to go is bounded.
  * Everything runs on stand-in processes and an injected clock and timer: nothing real is started or ended.
  */

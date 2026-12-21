@@ -1,5 +1,5 @@
 // A file that arrives while a drop folder's job runs is never stored as already seen by the after-import
-// step (the folder's newest mtime has not risen): with `move` or
+// step (the folder is as the job opened it, less what the step took: the same count and bytes, and a newest mtime that has not risen): with `move` or
 // `delete` the next job imports it, for a folder that settles and for one that keeps receiving files.
 import { appendFile, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

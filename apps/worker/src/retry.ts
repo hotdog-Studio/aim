@@ -77,7 +77,7 @@ function landedRows(db: Db, jobId: number, chain: readonly number[] = retryChain
 type LandedRows = ReturnType<typeof landedRows>;
 
 /**
- * The instances that hold each file of the chain's jobs by their per-instance record (GC7, `imported_file_exporters`), keyed by
+ * The instances that hold each file of the chain's jobs by their per-instance record (`imported_file_exporters`), keyed by
  * `fileKey`, in the order recorded. A re-run for new instances is a job of its own, whose chain holds none of the results of the
  * instances that landed the file in an earlier job: their records are what says they have it.
  */
@@ -179,7 +179,7 @@ interface MemberRow {
  * The members a merge settled `skipped` / `merged` in `jobId` or a job it retries, by the relpath of their group's first file
  * (`merged_head`), the file whose row the merged file sits on: the merged file's own name (`IMG_1.hdr.jpg`) is not read for it, so a
  * RAW that shares the first file's stem is no match. A first file that carried two merges (an HDR, then a panorama) lists the members
- * of both (O10), each once by its `fileKey`. A member row from before migration 0011 has no head: not found, and the retry is of the
+ * of both, each once by its `fileKey`. A member row from before migration 0011 has no head: not found, and the retry is of the
  * first file alone.
  */
 function mergedMembers(db: Db, chain: readonly number[]): Map<string, MemberRow[]> {
@@ -210,7 +210,7 @@ function ownRowKeys(db: Db, chain: readonly number[]): Set<string> {
   return new Set(rows.map((r) => fileKey(r.relpath, r.size, r.mtime)));
 }
 
-/** What a retry does with the members of the merges a retryable first file carried (O10). */
+/** What a retry does with the members of the merges a retryable first file carried. */
 interface MemberPlan {
   /** Members with no row of their own: planned as files of their own, right after their first file. */
   planned: Map<number, MemberRow[]>;
@@ -238,7 +238,7 @@ function flagMembers(rows: JobFileRow[], byHead: Map<string, MemberRow[]>): Map<
 }
 
 /**
- * O10: a Retry of a failed merged first row with `keep_original` off exports every member's original. Each retryable row that is the
+ * A Retry of a failed merged first row with `keep_original` off exports every member's original. Each retryable row that is the
  * `merged_head` of merged members gets them: a member with a row of its own in the chain (retryable: it stays that ordinary retried
  * file; settled by a later retry: it is left alone) is not planned twice, and every other member becomes a planned file of its own.
  * A first file with all its members settled still counts zero members, so it is known as one. When two retryable rows share a relpath
@@ -290,7 +290,7 @@ function plannedFile(
  * the instances that landed it (`landedInstances`). `app` defaults to the stored settings.
  *
  * A retryable file that is the first file of a merge (`keep_original` off) is followed by the group's members, which that merge
- * settled `skipped` / `merged` (O10): each is planned as a file of its own, with the first file's instances, its own row's checksum
+ * settled `skipped` / `merged`: each is planned as a file of its own, with the first file's instances, its own row's checksum
  * (`fileRowId` is that row's id), and `memberOf` naming the first file, which gets `members`. No merge is made again: a retry exports
  * each member's original beside the first file's. Every retryable row that is a first file or a member of a merge anywhere in the
  * chain is marked (`members`, which may be 0, or `memberOf`), so none of them is grouped again.
@@ -470,7 +470,7 @@ export function failedResult(jobId: number, rowId: number, instanceId: string, e
 /** A missing file's failure for one instance it was retried against. */
 const missingResult = (jobId: number, rowId: number, instanceId: string): ExportResultRow => failedResult(jobId, rowId, instanceId, MISSING_FROM_CARD);
 
-/** A planned file as the job retries it: a merge's first file and its members are exported as the originals they are (O10). */
+/** A planned file as the job retries it: a merge's first file and its members are exported as the originals they are. */
 function retriedOf(f: PlannedFile, instances: string[], checksum: string | null): RetriedFile {
   return {
     instances,
@@ -486,7 +486,7 @@ function retriedOf(f: PlannedFile, instances: string[], checksum: string | null)
 /**
  * A retry's inventory, in place of the scan: one `job_files` row per planned file that an
  * instance of this job retries. The card is listed once (as a scan lists it, so sidecars still
- * go with their media file, and a camera downloads them with it, DO5). A planned file it no
+ * go with their media file, and a camera downloads them with it). A planned file it no
  * longer holds as the same file fails `missing from card` with no reason, so it stays retryable,
  * and gets a failed result for each of its instances, so a later retry asks only them again.
  */

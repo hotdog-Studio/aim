@@ -482,7 +482,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
       expect(stateOf()).toBeNull();
     });
 
-    it('clears the per-instance rows too, so the next import runs every exporter again (GC7)', async () => {
+    it('clears the per-instance rows too, so the next import runs every exporter again', async () => {
       await plug(worker, 'forget');
       await jobEnds(worker, await startImport(worker, 'forget', ['nas']), 'success');
       expect(recordsOf(worker, 'fake-forget').map((r) => r.exporter_id)).toEqual(Array(5).fill('nas'));
@@ -562,7 +562,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
     it('renders the year_date layout over the last successful job’s files', async () => {
       await plug(worker, 'preview');
       const job = await jobEnds(worker, await startImport(worker, 'preview', ['nas']), 'success');
-      // A support file that did not end ignored (a partial copy) is still no sample file (511).
+      // A support file that did not end ignored (a partial copy) is still no sample file.
       worker.db
         .insert(jobFiles)
         .values({ job_id: job.id, relpath: 'MP_ROOT/LASTCLIP.TXT', size: 4, mtime: 0, status: 'partial', reason: 'support', support: 1 })
@@ -730,7 +730,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
       expect(missing.status).toBe(404);
     });
 
-    // A mode-000 folder reads as readable to root and does not exist as such on Windows: the Linux lane runs it as the node user (110).
+    // A mode-000 folder reads as readable to root and does not exist as such on Windows: the Linux lane runs it as the node user.
     it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('answers 403 "Cannot access <folder>" for a folder it may not read or pass through (POSIX only: mode 000 and not root; the Windows twin is an ACL deny)', async () => {
       const locked = path.join(roots, 'locked');
       await mkdir(path.join(locked, 'inner'), { recursive: true });

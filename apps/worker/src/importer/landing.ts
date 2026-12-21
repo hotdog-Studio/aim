@@ -25,8 +25,10 @@ import { instancesTaking } from './takes.ts';
 
 /**
  * The card's destinations that keep bytes. `kinds`: for each media kind, the ids of the enabled instances of the card whose type keeps
- * bytes and takes the kind. `places`: whether an instance, by its config, places the card's sidecar `relpath` (`ExporterType.placesSidecar`); false for a type that does not declare it. `destination`: where an instance puts its files now (`destinationOf`): what the
- * step compares an earlier job's result against. `nameOf`: the instance's name for a log line (its id when absent).
+ * bytes and takes the kind. `places`: whether an instance, by its config, places the card's sidecar `relpath`
+ * (`ExporterType.placesSidecar`); false for a type that does not declare it. `destination`: where an instance puts its files now
+ * (`destinationOf`): what the step compares an earlier job's result against. `nameOf`: the instance's name for a log line (its id when
+ * absent).
  */
 export interface Keepers {
   readonly kinds: ReadonlyMap<MediaKind, readonly string[]>;
@@ -244,7 +246,8 @@ export class Landing {
 
   /**
    * Whether the instance's results for the file (`mine`, all of one instance) still stand: any `done` original; and, for a step (`recheck`),
-   * where only an earlier job's result is there, one that stands for the destination now (`standsNow`) and was found as recorded). A step that never called `confirm` for the file refuses such a result at a local destination.
+   * where only an earlier job's result is there, one that stands for the destination now (`standsNow`) and was found as recorded. A step that
+   * never called `confirm` for the file refuses such a result at a local destination.
    */
   private stands(key: string, mine: readonly Proof[]): boolean {
     const [first] = mine;
@@ -289,8 +292,9 @@ export class Landing {
   }
 
   /**
-   * Looks again, at each local instance (Folder, Media server) of `kind`, at the destinations of the EARLIER jobs' proofs for the file): a later job, another instance on the same root or a person may have replaced the file there, whatever the instance's own collision
-   * rule says. The proof stands only if the destination is a regular file of the recorded size whose hash equals the checksum the proof's job
+   * Looks again, at each local instance (Folder, Media server) of `kind`, at the destinations of the EARLIER jobs' proofs for the file: a
+   * later job, another instance on the same root or a person may have replaced the file there, whatever the instance's own collision rule
+   * says. The proof stands only if the destination is a regular file of the recorded size whose hash equals the checksum the proof's job
    * row recorded; no checksum, a missing file, a location outside the instance's roots, a read error or a cancel refuses it. Sequential:
    * hashing is the cost, and one file at a time keeps the step quiet.
    */

@@ -229,7 +229,7 @@ describe('the files a cut retry never reached', () => {
   });
 
   /**
-   * O10, N4: job 1 failed the merge's first file H at backup (nas landed it) and settled its member M `skipped` / `merged` on H. Its
+   * Job 1 failed the merge's first file H at backup (nas landed it) and settled its member M `skipped` / `merged` on H. Its
    * retry planned both for backup (each with a row of its own) and was cut with `head` results for H, both rows left `cancelled`.
    */
   function cutMerge(db: Db, head: Array<{ exporter_id: string; status: string }>): { original: number; retry: number } {
@@ -247,7 +247,7 @@ describe('the files a cut retry never reached', () => {
     return { original, retry };
   }
 
-  it("plans a merged member's cut row with its first file, for the instances the cut retry planned the first file for (O10, N4)", async () => {
+  it("plans a merged member's cut row with its first file, for the instances the cut retry planned the first file for", async () => {
     const db = memoryDb();
     const { original, retry } = cutMerge(db, []);
     expect(planRetry(db, retry).files.map((f) => [f.relpath, f.instances, f.members, f.memberOf])).toEqual([
@@ -265,7 +265,7 @@ describe('the files a cut retry never reached', () => {
     await expect(requestRetry(deps(db), retry)).resolves.toBe(99);
   });
 
-  it("keeps a member that has a row of its own in the chain to its own instances when a later retry is cut (O10)", () => {
+  it("keeps a member that has a row of its own in the chain to its own instances when a later retry is cut", () => {
     const db = memoryDb();
     // Job 1 failed H at backup and merged M on it; its retry failed H at backup again and M, exported as its own original, at cloud.
     const { retry: first } = cutMerge(db, []);

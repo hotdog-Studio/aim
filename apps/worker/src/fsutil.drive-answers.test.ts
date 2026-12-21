@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ROOT_STAT_TIMEOUT_MS, driveRootOf, mountedNow, onMountedFilesystem } from './fsutil.ts';
 
-// Fix round 1: "is this destination's filesystem there right now" on Windows is a stat of the drive or share root, injected
+// "Is this destination's filesystem there right now" on Windows is a stat of the drive or share root, injected
 // here, so every case runs on every machine. `isMountpoint` itself stays pure string work (require_mountpoint at export time).
 const env = { SystemDrive: 'C:' };
 const errno = (code: string): Error => Object.assign(new Error(`${code}: gone`), { code });

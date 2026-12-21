@@ -11,7 +11,7 @@ import type { TestWorker } from '../test/harness.ts';
 /**
  * The bytes an instance is told it will move (`ExportContext.bytesTotal`, the free-space check's figure) count the `.xmp` a
  * transform made for a file when the exporter sends it with the asset though it has no `sidecars` option (Immich's `sidecarData`),
- * and count none for an exporter that has neither (291).
+ * and count none for an exporter that has neither.
  */
 
 const XMP_BYTES = 37;
@@ -73,7 +73,7 @@ afterAll(async () => {
   await worker?.stop();
 });
 
-describe('the bytes an exporter owes for the sidecars a transform made (291)', { timeout: 15_000 }, () => { // a whole-worker import with a real exiftool under the lane's load (1.1 s measured)
+describe('the bytes an exporter owes for the sidecars a transform made', { timeout: 15_000 }, () => { // a whole-worker import with a real exiftool under the lane's load (1.1 s measured)
   it('count the .xmp of an exporter that sends it as sidecar data, and none for one that neither copies nor sends sidecars', async () => {
     const doc = {
       version: 1,

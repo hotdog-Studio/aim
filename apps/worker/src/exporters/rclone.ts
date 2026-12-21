@@ -83,7 +83,7 @@ const HELD_ELSEWHERE = 'is held by another import running now';
 const CLIP_OF_JOB = 'is the name of a file of this job';
 const COPY_FAILED = 'rclone copy failed';
 /**
- * How long the after-import step waits for the rc job that copies one sidecar before it stops the job and leaves the sidecar unplaced (N-7). A sidecar is
+ * How long the after-import step waits for the rc job that copies one sidecar before it stops the job and leaves the sidecar unplaced. A sidecar is
  * a few kilobytes, so this is the bound rcd gives any other call (`CALL_TIMEOUT_MS`, above rclone's own connect timeout): a remote that has not finished by
  * then is not going to, and the job's end must not wait for it.
  */

@@ -105,7 +105,7 @@ function derivedBytes(files: readonly MediaFile[], xmpOnly = false): number {
 
 /**
  * What an instance counts of a file's sidecars: its `sidecars` option (`option`, undefined when the exporter has none), and
- * whether it sends the derived `.xmp` as sidecar data though it has no such option (291).
+ * whether it sends the derived `.xmp` as sidecar data though it has no such option.
  */
 interface SidecarCount {
   readonly option: boolean | undefined;

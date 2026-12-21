@@ -152,7 +152,7 @@ function fallbackJoins(run: readonly MediaFile[], next: MediaFile): boolean {
 
 /**
  * One side marked, the other not. An offset-only maker (Nikon's `ExposureBracketValue`: 0 on the middle shot, no mode tag)
- * marks its outer shots `exposure` through their non-zero offsets and leaves the middle one with an `ev` alone (R571b: a zero
+ * marks its outer shots `exposure` through their non-zero offsets and leaves the middle one with an `ev` alone (a zero
  * offset marks nothing, or Canon's every-photo `AEBBracketValue: 0` would). The unmarked shot continues the marked exposure
  * series when it carries an `ev`, is within the gap and its offset is new to the series, and a marked shot continues a series
  * whose last shot is such an unmarked one the same way. The cost: an ordinary shot carrying a compensation the series lacks,

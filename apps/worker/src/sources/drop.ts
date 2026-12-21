@@ -282,8 +282,8 @@ export const DROP_CAPABILITIES: SourceCapabilities = { mounts: false, camera: fa
 
 /**
  * The drop folder (spec: Sources, Drop source): each non-hidden top-level folder is a card
- * `drop-<folder>`, and the files at the top are the card `drop-` while one of them is not hidden
- *. A walker on its own timer stat-walks the cards, one after another: a settling one on
+ * `drop-<folder>`, and the files at the top are the card `drop-` while one of them is not hidden.
+ * A walker on its own timer stat-walks the cards, one after another: a settling one on
  * every tick, a settled one every `rescanMs`; it lists the top level on every tick, so a
  * deleted folder is gone at the next one, while a listing that fails keeps the cards for up
  * to `FAILED_LISTINGS_KEPT` ticks. `poll()` answers from the last walk at once, never
@@ -662,8 +662,8 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
 
   /**
    * The fingerprint of the ready files, except when they changed without a file that no job has had:
-   * the card is then not offered again, because a job would only find every file already imported
-   *. Its last fingerprint stands and one line is logged until the files change in a way
+   * the card is then not offered again, because a job would only find every file already imported.
+   * Its last fingerprint stands and one line is logged until the files change in a way
    * that matters.
    */
   private readyFingerprint(card: Card, receiving: Receiving, last: Walked | undefined): DropFingerprint {

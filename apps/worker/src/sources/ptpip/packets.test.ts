@@ -349,7 +349,7 @@ describe('the deny-list and a maker’s extra operations', () => {
     expect(() => encodeOperationRequest(code, 1, [], new Set([code]))).toThrow('never allowed');
   });
 
-  it('denies the codes the ruling names, wherever they lie', () => {
+  it('denies these codes, wherever they lie', () => {
     for (const code of [0x100b, 0x100c, 0x100d, 0x100f, 0x1010, 0x1016, 0x1019, 0x101a, 0x9804, 0x9808, 0x9811, 0x95c2, 0x95c3, 0x95c4, 0x95c5]) expect(isDeniedOperation(code)).toBe(true);
   });
 

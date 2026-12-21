@@ -509,7 +509,7 @@ export class ImmichExport {
       const hashes = await hashFile(file.path, { sha1: true, signal: AbortSignal.any([this.abort.signal, ...(this.ctx.signal === undefined ? [] : [this.ctx.signal])]) });
       const sha1 = hashes.sha1!;
       file.sha1 = sha1;
-      // The same read gives the xxh128 the dedupe index keeps (Decision 5), so the finish need not read the file again.
+      // The same read gives the xxh128 the dedupe index keeps, so the finish need not read the file again.
       file.checksum ??= hashes.xxh128;
       return { file, sha1 };
     } catch (err) {

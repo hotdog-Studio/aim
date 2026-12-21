@@ -15,7 +15,7 @@ import type { Materialized, SourceFile } from '@aim/core/plugins';
  * (`usb:001,004`, `ptpip:192.168.1.5`); a camera that reports no serial number is known by it (`ptp-<model>-<key>`). `network`: reached
  * by an address (it can be off or asleep and is then unreachable, not gone), as against a cable (it leaves its port when unplugged).
  *
- * `model` and `address` are optional additions to the brief's `{ key, network }`: `model` is what the transport's own listing called
+ * `model` and `address` are optional additions to `{ key, network }`: `model` is what the transport's own listing called
  * the camera (gphoto2's `--auto-detect` names a USB camera before it is asked anything, and the core needs the name to list a camera
  * that is busy); `address` is the host and port a network camera is reached by, which the core shows as the camera's name while it is
  * busy or unreachable and puts in its log lines. Both are left out when the transport has nothing to say.

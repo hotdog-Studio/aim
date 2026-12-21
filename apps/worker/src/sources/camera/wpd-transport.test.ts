@@ -378,7 +378,7 @@ describe('fetch', () => {
     ['America/Los_Angeles', Date.UTC(2026, 2, 15, 12, 0, 0)],
     ['Europe/Berlin', Date.UTC(2026, 2, 15, 4, 0, 0)],
     ['Asia/Kolkata', Date.UTC(2026, 2, 14, 23, 30, 0)],
-  ])('I1: in %s the copy shows the camera’s wall clock there (05:00 on 15 March), while the listing’s time, the dedupe key, stays as it was', async (tz, instant) => {
+  ])('in %s the copy shows the camera’s wall clock there (05:00 on 15 March), while the listing’s time, the dedupe key, stays as it was', async (tz, instant) => {
     const zoned = new WpdTransport({ helper: () => helper, timers, newTag: () => `tag-${++tags}`, log: (line) => said.push(line), tz });
     const [port] = await zoned.detect();
     // The camera's own text goes through the real listing, so the time asserted below is the one that reaches the dedupe key.

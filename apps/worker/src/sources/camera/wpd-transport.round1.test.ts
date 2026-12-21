@@ -15,7 +15,7 @@ import {
 import type { WpdHelper } from './wpd-transport.ts';
 
 /**
- * Fix round 1: the store token of a card slot, the bound on a copy that never answers, a list that never answers, two instances
+ * Round 1: the store token of a card slot, the bound on a copy that never answers, a list that never answers, two instances
  * over one helper, and an event after the final reply. The first round's cases are in `wpd-transport.test.ts`.
  */
 

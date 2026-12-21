@@ -140,7 +140,7 @@ export class JobProgress {
   /**
    * The `transforming` phase starts. Each instance reports a pass over the files it applies to, so
    * its total is the sum of those passes, `transformPassBytes`, and its tally starts at zero: the bar
-   * reaches 100 % with the last instance, not the first (96). The totals the exporters count come back
+   * reaches 100 % with the last instance, not the first. The totals the exporters count come back
    * with `endTransforms()`.
    */
   beginTransforms(bytes: number): void {

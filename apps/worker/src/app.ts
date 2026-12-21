@@ -573,7 +573,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       resolveTool: toolLookup,
       log,
       repairs: () => settings.repairs(),
-      // The job log's 90 days are kept daily as well as at start-up (GC8).
+      // The job log's 90 days are kept daily as well as at start-up.
       daily: () => {
         try {
           const pruned = pruneJobLog(db, undefined, opts.healthNow?.());

@@ -241,7 +241,7 @@ export class BlockSource implements Source {
   /**
    * Whether something other than AIM holds the partition: `blockdev --setro` changes the kernel's flag for the device, which
    * would reach a mount held outside the container (a desktop's read-write auto-mount, the EFI partition of a USB-booted host). Then
-   * the flag is left alone and the card is mounted `-o ro` as it was before: the holder has replayed any journal already.
+   * the flag is left alone and the card is mounted `-o ro` alone: the holder has replayed any journal already.
    * When that cannot be found out, the card is not mounted.
    */
   private async heldOutside(devPath: string): Promise<boolean> {

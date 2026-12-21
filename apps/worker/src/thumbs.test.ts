@@ -194,7 +194,7 @@ describe('makeThumb', () => {
     expect((await stat(out)).size).toBeLessThan(10 * 1024);
   });
 
-  it('encodes the WebP at quality 60 (GC8)', async () => {
+  it('encodes the WebP at quality 60', async () => {
     const image = await gradientJpeg(320, 240);
     const src = path.join(dir, 'DSC00002.JPG');
     await writeFile(src, image);

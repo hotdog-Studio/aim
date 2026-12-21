@@ -83,8 +83,7 @@ async function writeBasicCard(cardDir: string): Promise<void> {
 }
 
 /**
- * Jobs here are started by hand: with auto_import on, the reload would start every waiting card
- *, so it is off unless `general` turns it on.
+ * Jobs here are started by hand: with auto_import on, the reload would start every waiting card, so it is off unless `general` turns it on.
  */
 async function configure(
   worker: TestWorker,
@@ -122,7 +121,7 @@ const resultsOf = (worker: TestWorker, jobId: number) =>
   worker.db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all();
 const dedupeOf = (worker: TestWorker, volumeId: string) =>
   worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all();
-/** The per-instance records of a card (GC7): `<exporter> <basename>` with the job, sorted. */
+/** The per-instance records of a card: `<exporter> <basename>` with the job, sorted. */
 const recordsOf = (worker: TestWorker, volumeId: string) =>
   worker.db
     .select()
@@ -447,7 +446,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     expect(await tree(on)).toEqual(['2026/2026-10-23/DSC00003.ARW', '2026/2026-10-23/DSC00003.xmp']);
   });
 
-  it('a later instance copies the sidecar the first instance left behind (DO5)', async () => {
+  it('a later instance copies the sidecar the first instance left behind', async () => {
     const nas = path.join(worker.configDir, 'nas-pair');
     const backup = path.join(worker.configDir, 'backup-pair');
     await configure(worker, [
@@ -515,11 +514,11 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     expect(job.exporters).toBe(JSON.stringify(['usb']));
     expect(new Set(resultsOf(worker, job.id).map((r) => r.exporter_id))).toEqual(new Set(['usb']));
     expect(logOf(worker, job.id)).toContain('warn: Exporter "gone" is not enabled; ignored');
-    // No reset: the clock-offset case below imports this card again through `nas`, which has no record of it (GC7).
+    // No reset: the clock-offset case below imports this card again through `nas`, which has no record of it.
     expect(recordsOf(worker, 'fake-offset')).toEqual([{ record: 'usb DSC00001.JPG', job: job.id }]);
   });
 
-  describe('the per-instance index (GC7)', () => {
+  describe('the per-instance index', () => {
     const roots = (card: string) => ({
       nas: path.join(worker.configDir, `nas-${card}`),
       backup: path.join(worker.configDir, `backup-${card}`),
@@ -1450,7 +1449,7 @@ describe('a camera that downloads in batches', () => {
     return root;
   }
 
-  it("downloads a camera file's sidecar with it, outside the download progress (DO5)", async () => {
+  it("downloads a camera file's sidecar with it, outside the download progress", async () => {
     const root = await sidecarsOn('nas-sidecars');
     const spy = vi.spyOn(worker.queue, 'updateView');
     let updates: Array<[number, Partial<JobView>]> = [];
@@ -1487,7 +1486,7 @@ describe('a camera that downloads in batches', () => {
     ]);
   });
 
-  it('a sidecar that fails to download leaves the parent imported (DO5)', async () => {
+  it('a sidecar that fails to download leaves the parent imported', async () => {
     const root = await sidecarsOn('nas-sidecar-lost');
     cam.fail = 'IMG_0001.XMP';
     const { row } = await withSidecar(() => importAgain()).finally(() => {
@@ -1535,7 +1534,7 @@ describe('a camera that downloads in batches', () => {
     }
   });
 
-  it("counts a sidecar in the work dir's space check (DO5)", async () => {
+  it("counts a sidecar in the work dir's space check", async () => {
     await sidecarsOn('nas-sidecar-space');
     const { row, calls } = await withSidecar(() => importAgain({ freeBytes: async () => 3 * LISTED_SIZE }));
 
@@ -1544,7 +1543,7 @@ describe('a camera that downloads in batches', () => {
     expect(calls).toEqual([]);
   });
 
-  it("downloads a retried camera file's sidecar with it (DO5)", async () => {
+  it("downloads a retried camera file's sidecar with it", async () => {
     const root = await sidecarsOn('nas-sidecar-retry');
     const relpath = `${DCIM}/IMG_0001.JPG`;
     const original = landedOnOtherOnly(relpath);
@@ -1676,7 +1675,7 @@ describe('a drop folder job lists only the files it acted on', { timeout: 20_000
     expect([statusOf(worker, second.id)['GOPR0005.LRV'], (await tree(everything)).some((p) => p.endsWith(' support/DCIM/100MSDCF/GOPR0005.LRV'))]).toEqual(['ignored', true]);
   });
 
-  it('lists a file no exporter takes once: the first job has its row, a later job counts it as skipped with none (406)', async () => {
+  it('lists a file no exporter takes once: the first job has its row, a later job counts it as skipped with none', async () => {
     await configure(worker, [folder('only', path.join(worker.configDir, 'only-photos'), 0, 'photos-only')]);
     const first = await importCard(worker, 'drop-untaken');
     expect(first).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1, audio: 1 });
@@ -1686,7 +1685,7 @@ describe('a drop folder job lists only the files it acted on', { timeout: 20_000
     expect((await importFindingNothing(worker, 'drop-untaken')).left).toBe(0);
   });
 
-  it('lists the file again, as a file to import, once an exporter that takes audio is added (406)', async () => {
+  it('lists the file again, as a file to import, once an exporter that takes audio is added', async () => {
     const everything = path.join(worker.configDir, 'untaken-everything');
     await configure(worker, [folder('only', path.join(worker.configDir, 'only-photos'), 0, 'photos-only'), folder('all', everything, 1)]);
     const third = await importCard(worker, 'drop-untaken');

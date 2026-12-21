@@ -27,9 +27,9 @@ export interface PairingRule {
   readonly alsoMedia: boolean;
   /**
    * The file is part of the clip itself, not an extra: without it the clip cannot be played (a P2 clip's audio
-   * channels). The exporters copy an essential file whenever they copy the clip, whatever their `sidecars` option says
-   *, and verify the copy. An essential rule pairs only when the clip will list the file (the `sidecars` scan
-   * option): otherwise the file would go nowhere, so it stays a media file of its own.
+   * channels). The exporters copy an essential file whenever they copy the clip, whatever their `sidecars` option says,
+   * and verify the copy. An essential rule pairs only when the clip will list the file (the `sidecars` scan option):
+   * otherwise the file would go nowhere, so it stays a media file of its own.
    */
   readonly essential: boolean;
   /** The extension the rule matches, lower case, no dot. */

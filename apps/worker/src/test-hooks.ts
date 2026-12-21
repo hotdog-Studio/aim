@@ -37,8 +37,8 @@ import type { DropSource } from './sources/drop.ts';
  *   POST /test/reset            fails running jobs, empties the fake devices folder, deletes every
  *                               row and re-seeds settings from env, then forgets the drop cards
  *                               and walks the drop folder before its poll, so every card goes and
- *                               a drop folder still present is admitted again as a new card
- *                              ; empties thumbs/ and work/. It works without
+ *                               a drop folder still present is admitted again as a new card;
+ *                               empties thumbs/ and work/. It works without
  *                               AIM_FAKE_DEVICES (the fake folder is emptied only when set).
  *   POST /test/interrupt { signal? } emits SIGINT (the default) or SIGBREAK on the worker process after the 204 has gone out, as the console would;
  *                               it reaches the handlers the worker registered for it. Windows cannot send one to another process
@@ -143,9 +143,10 @@ async function resetWorker(deps: TestHookDeps): Promise<void> {
   await queue.drain();
   // Plug and unplug need the fake folder; a stack with the stored sources and no fake devices has none to empty.
   if (deps.env.AIM_FAKE_DEVICES) await emptyDir(deps.env.AIM_FAKE_DEVICES);
-  // The rows and the settings go before the poll: the drop folder is not emptied here (the e2e
-  // runner empties it before the hook; production mounts it read-only by default and the e2e stack has mounted it read-write), so a folder still in it comes back as a first start sees it, a new card with a row under the seeded
-  // settings, never as "Imported" from a fingerprint about to be deleted.
+  // The rows and the settings go before the poll: the drop folder is not emptied here (the e2e runner empties
+  // it before the hook; production mounts it read-only by default and the e2e stack has mounted it
+  // read-write), so a folder still in it comes back as a first start sees it, a new card with a row under the
+  // seeded settings, never as "Imported" from a fingerprint about to be deleted.
   db.transaction((tx) => {
     for (const table of RESET_TABLES) tx.delete(table).run();
     // A first start counts jobs from 1 again: the counter that keeps a removed job's number from the next job (migration 0017) goes with the rows.

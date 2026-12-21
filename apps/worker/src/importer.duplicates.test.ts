@@ -185,12 +185,12 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
           { relpath: IMG('200A', 1), copyOf: `fail-a/${IMG('100A', 1)}` },
         ]);
         await writeCard(fakeDir, 'fail-b', [{ relpath: IMG('100B', 1), copyOf: `fail-a/${IMG('100A', 1)}` }]);
-        // A pair whose second file cannot be read for the comparison (158).
+        // A pair whose second file cannot be read for the comparison.
         await writeCard(fakeDir, 'unreadable', [
           { relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('unrd') } },
           { relpath: IMG('200A', 1), copyOf: `unreadable/${IMG('100A', 1)}` },
         ]);
-        // Four identical files: the job is cancelled while the first two are being read (158).
+        // Four identical files: the job is cancelled while the first two are being read.
         await writeCard(fakeDir, 'cancelled', [
           { relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('cncl') } },
           ...[2, 3, 4].map((n) => ({ relpath: IMG(`${n}00A`, 1), copyOf: `cancelled/${IMG('100A', 1)}` })),
@@ -424,7 +424,7 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
     });
   });
 
-  describe('the comparison of files it cannot read or is stopped in the middle of (158)', () => {
+  describe('the comparison of files it cannot read or is stopped in the middle of', () => {
     /** Makes every read stream of a file whose path holds `part` fail with EIO, and calls `onRead` with the path first. */
     function failReads(part: string, onRead: (file: string) => void) {
       const open = fs.createReadStream;
@@ -592,7 +592,7 @@ describe('a camera listing both slots under one path', () => {
   });
 });
 
-describe('a camera whose two slots hold one name and size with different content (171)', () => {
+describe('a camera whose two slots hold one name and size with different content', () => {
   let worker: TestWorker;
   let cards: string;
   let cam: TwoSlotSource;

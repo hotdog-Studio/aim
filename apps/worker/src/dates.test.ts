@@ -270,7 +270,7 @@ describe('writeTinyMp4', () => {
 });
 
 describe('getExiftool', () => {
-  it('runs four exiftool processes, whatever the CPU count (GC8)', () => {
+  it('runs four exiftool processes, whatever the CPU count', () => {
     expect(getExiftool().options.maxProcs).toBe(4);
   });
 });

@@ -1,7 +1,7 @@
 // A camera's card is read-only to AIM. The helper's portable-device code is guarded by what it CONTAINS, on every
 // platform: no API that creates, deletes, moves, formats or sets anything on a device may appear in Wpd.cs, and the file that
 // copies to the PC (WpdCopy.cs) holds no COM at all. This is a source test, so a later edit that adds a mutating call fails here
-// before any camera meets it. The list is the brief's five names plus every other mutating WPD interface, method and command met
+// before any camera meets it. The list is five names plus every other mutating WPD interface, method and command met
 // in the SDK (PortableDeviceApi.idl, PortableDevice.h) while reading the documentation.
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -10,7 +10,7 @@ import { codeOf } from '../test/helpers/cs-source.ts';
 const DIR = path.join(import.meta.dirname, '..', '..', '..', 'tools', 'win-helper');
 const read = (name: string): string => readFileSync(path.join(DIR, name), 'utf8');
 
-/** The brief's five, then the rest of the mutating surface of WPD (each is a name a call or a declaration would carry). */
+/** The first five, then the rest of the mutating surface of WPD (each is a name a call or a declaration would carry). */
 const FORBIDDEN = [
   'Delete',
   'CreateObjectWith',

@@ -30,7 +30,7 @@ describe.skipIf(!(await commandExists('rclone')))('the importer and an rclone ca
   let tmp: string;
   let sftp: Awaited<ReturnType<typeof serveSftp>>;
   let worker: TestWorker | undefined;
-  /** The one job both cases read: the card is offered and imported once for the suite, not once per case (125). */
+  /** The one job both cases read: the card is offered and imported once for the suite, not once per case. */
   let job: Awaited<ReturnType<TestWorker['finishedJob']>>;
 
   beforeAll(async () => {

@@ -87,7 +87,7 @@ export class SourceSet {
     for (const entry of this.unbuilt()) this.startEntry({ id: entry.instance, name: entry.name, type: entry.source.kind }, '', entry);
   }
 
-  /** The entries no type built (the sources given, the fake cards, the ones that follow): they have lives of their own too (202). */
+  /** The entries no type built (the sources given, the fake cards, the ones that follow): they have lives of their own too. */
   private unbuilt(): SourceEntry[] {
     return [...(this.fixed ?? []), ...(this.fake === undefined ? [] : [this.fake]), ...(this.deps.after ?? [])];
   }

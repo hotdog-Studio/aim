@@ -106,7 +106,7 @@ describe('pruneNotifications', () => {
     expect(db.select().from(notificationLog).all()).toHaveLength(1);
   });
 
-  it('removes the log rows no entry holds once they are 90 days old by their own time, and keeps the newer ones (item 33)', () => {
+  it('removes the log rows no entry holds once they are 90 days old by their own time, and keeps the newer ones', () => {
     const db = memoryDb();
     const kept = add(db, daysAgo(1));
     logFor(db, null, daysAgo(91));

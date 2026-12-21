@@ -175,7 +175,7 @@ function unitsOf(
 /**
  * The files `instance` will hand to its transform when it runs first over `files`: those it applies to and, for a type that takes
  * groups, only those a group forms over (the very planner the stage runs: not the `originalOnly` files, not a lone shot, not a
- * group below `min_files`). The progress total counts these bytes (132b M-5). A later instance that groups what an earlier one
+ * group below `min_files`). The progress total counts these bytes. A later instance that groups what an earlier one
  * dropped (`keep_original` off) cannot be known before the earlier one has run, so it is counted over the same originals.
  */
 export function filesTransformed(

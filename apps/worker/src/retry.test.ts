@@ -188,7 +188,7 @@ describe('retry failed files', () => {
     worker = await startWorker({
       prepare: async (fakeDir) => {
         await writeCard(path.join(fakeDir, 'retry'));
-        // The camera body's serial, which a retried file's dates read brings back (Sprint 16's retry-body ruling).
+        // The camera body's serial, which a retried file's dates read brings back.
         await writeCard(path.join(fakeDir, 'body'), { SerialNumber: BODY_SERIAL });
         await cp(path.join(fakeDir, 'body'), path.join(fakeDir, 'bodygone'), { recursive: true, preserveTimestamps: true });
         for (const name of ['mixed', 'make', 'missing', 'gone', 'ignored', 'misread', 'chain', 'chain2', 'chain3', 'holder']) {
@@ -414,7 +414,7 @@ describe('retry failed files', () => {
     expect(dedupeOf(worker, 'fake-mixed')).toHaveLength(5);
   });
 
-  describe("the camera body a Retry indexes for the members of a merged group (Sprint 16's retry-body ruling)", () => {
+  describe("the camera body a Retry indexes for the members of a merged group", () => {
     const [head, kept, gone] = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'].map(relpathOf) as [string, string, string];
 
     /**
@@ -463,7 +463,7 @@ describe('retry failed files', () => {
 
       expect(job).toMatchObject({ status: 'success', files_total: 3 });
       const holders = worker.db.select().from(importedFileExporters).where(eq(importedFileExporters.volume_id, 'fake-holder')).all();
-      // The members were merged into the file `vault` holds, so it holds them too (GC7): the next import does not offer them to it.
+      // The members were merged into the file `vault` holds, so it holds them too: the next import does not offer them to it.
       expect(holders.filter((r) => r.exporter_id === 'vault').map((r) => r.relpath).sort((a, b) => a.localeCompare(b))).toEqual([head, kept, gone]);
     });
 
@@ -754,7 +754,7 @@ describe("a retry chain's landed results", () => {
   });
 });
 
-describe('the members a retry plans for a merged first row (O10)', () => {
+describe('the members a retry plans for a merged first row', () => {
   interface Member {
     relpath: string;
     /** The merged file as the row names it, named as the shipped mergers name theirs (`IMG_1.hdr.jpg`). */

@@ -351,7 +351,7 @@ export class DeviceManager {
     await this.gate.admitted();
   }
 
-  /** A source that failed and was then retired (its instance removed or rebuilt) is not kept in the failing set or the pending polls (196). */
+  /** A source that failed and was then retired (its instance removed or rebuilt) is not kept in the failing set or the pending polls. */
   private forgetRetiredSources(entries: readonly SourceEntry[]): void {
     for (const source of this.failingSources) if (!entries.some((e) => e.source === source)) this.failingSources.delete(source);
     for (const source of this.pendingPolls.keys()) if (!entries.some((e) => e.source === source)) this.pendingPolls.delete(source);

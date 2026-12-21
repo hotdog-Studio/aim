@@ -800,7 +800,7 @@ describe('the rclone source type in the Settings form and the volume ids', () =>
   });
 });
 
-describe('a copy whose start rcd answers late (239)', () => {
+describe('a copy whose start rcd answers late', () => {
   it('stops the job when its id arrives after the bound gave the file up', async () => {
     fake.listing = [item('Trip/a.jpg')];
     const src = make({}, { timeouts: { call: 20 } });

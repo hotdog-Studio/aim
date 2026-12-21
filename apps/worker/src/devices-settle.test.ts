@@ -18,7 +18,7 @@ import { JOB_BUSY_MESSAGE, JobQueue } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
 
 /**
- * Sprint 17, wave 2: a card plugged back in while its last job runs waits for it, an
+ * A card plugged back in while its last job runs waits for it, an
  * auto drop job waits for its folder to settle, an unmount during the gate's open releases
  * the session, and the devices' stop is bounded.
  */

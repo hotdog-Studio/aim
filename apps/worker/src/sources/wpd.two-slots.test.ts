@@ -15,7 +15,7 @@ import type { CameraFile } from './camera/transport.ts';
 import { WpdSource } from './wpd.ts';
 
 /**
- * A camera with two card slots, through the real client and the fake helper (fix round 1). Two cards that both hold
+ * A camera with two card slots, through the real client and the fake helper. Two cards that both hold
  * `DCIM/100X/IMG_0001.JPG` are two files: the helper names each slot with a store token and writes `<work>/<store>/<relpath>`; the transport
  * puts the store in `folder` as the PTP/IP transport does and keeps `relpath` store-less, so the core's twin rule does not see them as one
  * name and both are copied to their own places. What the scan and the destination then do with two files of one relpath is the existing

@@ -145,7 +145,7 @@ describe('JobProgress', () => {
     expect(view).toMatchObject({ bytes_done: 1000, eta_s: 0 });
   });
 
-  it('counts three instances over the same 1000 bytes as 3000, so the bar is not full after the first of several (96)', () => {
+  it('counts three instances over the same 1000 bytes as 3000, so the bar is not full after the first of several', () => {
     const { progress, view, tick } = setup();
     progress.totals(2, 5000);
     progress.phase('transforming');
@@ -162,7 +162,7 @@ describe('JobProgress', () => {
     expect(view).toMatchObject({ bytes_total: 5000, bytes_done: 0 });
   });
 
-  it('adds the passes of instances over disjoint files up to the input once: the bar ends at 100 % and never past it (96)', () => {
+  it('adds the passes of instances over disjoint files up to the input once: the bar ends at 100 % and never past it', () => {
     const { progress, view } = setup();
     const files = [photo(600), photo(400), clip(3000)];
     const instances = [instance('photos', ['photo']), instance('clips', ['video']), instance('off', ['photo', 'video'], false)];

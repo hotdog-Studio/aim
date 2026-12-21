@@ -67,7 +67,7 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
     { kind: 'source', typeId: 'block', tools: ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'], windows: false },
     { kind: 'source', typeId: 'ptp', tools: ['gphoto2'], windows: false },
     { kind: 'source', typeId: 'rclone', tools: ['rclone'] },
-    // The card reader's volume commands (and its eject) and the USB camera's portable-device commands are the helper's (205).
+    // The card reader's volume commands (and its eject) and the USB camera's portable-device commands are the helper's.
     { kind: 'source', typeId: 'volumes', tools: [HELPER_TOOL], windowsOnly: true },
     { kind: 'source', typeId: 'wpd', tools: [HELPER_TOOL], windowsOnly: true },
   ],

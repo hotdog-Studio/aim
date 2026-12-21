@@ -21,7 +21,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 const SETTLE_MS = 60_000;
 const RESCAN_MS = 300_000;
 const T0 = Date.parse('2026-11-05T10:00:00.000Z');
-/** How long before the clock `put` dates what it writes: the brief's "a folder written 10 s ago". */
+/** How long before the clock `put` dates what it writes: "a folder written 10 s ago". */
 const WRITTEN_AGO = 10_000;
 
 let actualFs: typeof import('node:fs/promises');
@@ -220,7 +220,7 @@ describe('fingerprintDir', () => {
     }
   });
 
-  it('stats at most 16 entries at once, those of its subfolders included, and still counts them all (L77)', async () => {
+  it('stats at most 16 entries at once, those of its subfolders included, and still counts them all', async () => {
     await put(many(['phone/a', 'phone/b', 'phone/c'], 100));
     let fp = { count: 0, bytes: 0 };
     const peak = await peakLstats(async () => {
@@ -581,7 +581,7 @@ describe('DropSource walker', () => {
     expect(walks).toEqual([0, 30_000]);
   });
 
-  it('walks one card at a time, so a tick too stats at most 16 entries at once (L77)', async () => {
+  it('walks one card at a time, so a tick too stats at most 16 entries at once', async () => {
     await put(many(['phone', 'pixel'], 100));
     const src = make();
     const peak = await peakLstats(() => src.walkNow());
@@ -725,7 +725,7 @@ describe('DropSource walker', () => {
     expect({ early, logs }).toEqual({ early: false, logs: ['drop: walk still running after 10 s, shutting down anyway'] });
   });
 
-  it('stop() resolves only once the walk in flight has ended, so it never meets the closed database (L116)', async () => {
+  it('stop() resolves only once the walk in flight has ended, so it never meets the closed database', async () => {
     await put({ 'phone/A.JPG': 'abc', 'pixel/B.JPG': 'abc' });
     /** The shutdown closes the database once the walker's stop has resolved. */
     let closed = false;

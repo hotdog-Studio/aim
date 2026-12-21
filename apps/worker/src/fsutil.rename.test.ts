@@ -65,7 +65,7 @@ describe('renameRetry', () => {
   });
 });
 
-describe('renameRetry keeps nothing once it is told not to (fix round 2)', () => {
+describe('renameRetry keeps nothing once it is told not to', () => {
   it('does not rename at all when keep() is false from the start, and says so', async () => {
     const { calls, deps } = flaky(0, 'EPERM');
     expect(await renameRetry('a', 'b', { ...deps, keep: () => false })).toBe(false);

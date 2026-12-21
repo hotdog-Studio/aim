@@ -8,7 +8,7 @@ import type { PtpIpContext } from './sources/ptpip.ts';
 import type { WpdContext } from './sources/wpd.ts';
 
 // What the two camera types are given: the zone the worker renders dates in is its own `TZ` (the env it was built with), which is not
-// necessarily this process's (final wave, join-up b). Both builders are wrapped, not replaced: the worker runs on them as ever.
+// necessarily this process's. Both builders are wrapped, not replaced: the worker runs on them as ever.
 const wpdContexts = vi.hoisted(() => [] as WpdContext[]);
 const ptpipContexts = vi.hoisted(() => [] as PtpIpContext[]);
 vi.mock('./sources/wpd.ts', async (importOriginal) => {

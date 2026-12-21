@@ -80,7 +80,7 @@ async function redCorner(file: string): Promise<string> {
 }
 
 describe('the config', () => {
-  it('defaults to the brief: 2048 px, quality 85, location removed, the rest kept', () => {
+  it('defaults to 2048 px, quality 85, location removed, the rest kept', () => {
     expect(ShareConfigSchema.parse({})).toEqual({ long_edge: 2048, quality: 85, remove_location: true, remove_all_metadata: false });
   });
 

@@ -559,7 +559,7 @@ describe('NotifyQueue', () => {
   });
 });
 
-describe('NotifyQueue and the notifications page (Sprint 12)', () => {
+describe('NotifyQueue and the notifications page', () => {
   /** Every send waits; `release(n)` lets the nth send settle. */
   function held(): (n: number) => void {
     const releases: Array<() => void> = [];

@@ -141,7 +141,7 @@ const QUIT_TIMEOUT_MS = 1_000;
 /** The stderr kept for error messages. */
 const TAIL_CHARS = 4096;
 const JSON_HEADERS = { 'content-type': 'application/json' };
-/** Random bytes in each of the user name and the password made for a child (192 bits; the brief asks for 128). */
+/** Random bytes in each of the user name and the password made for a child (192 bits). */
 const CREDENTIAL_BYTES = 24;
 /** The date and time rclone's default log format puts before each line (`2026/11/19 04:07:21 NOTICE: ...`). */
 const LOG_TIME = /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2} /;
@@ -467,7 +467,7 @@ export class Rcd {
   /**
    * Starts an async `operations/copyfile` with `config` as its `_config`; returns the job id. `group`
    * names the job's stats group, a name the caller chose (`_group`), so a job whose start was not
-   * answered in time can still be stopped with `stopGroup` and its bytes read with `stats(group)` (239).
+   * answered in time can still be stopped with `stopGroup` and its bytes read with `stats(group)`.
    */
   async copyFile(
     srcFs: string,
@@ -497,7 +497,7 @@ export class Rcd {
   /**
    * `core/stats`, for one stats group or summed over all. A copy's group is the `_group` it was started in
    * (`copyFile`'s `group`); `job/<id>` is the name SharedRcd's façade gives a copy's job id, which it
-   * translates for the child that issued it, not a group of this class (141).
+   * translates for the child that issued it, not a group of this class.
    */
   stats(group?: string): Promise<CoreStats> {
     return this.call('core/stats', { group });

@@ -137,8 +137,8 @@ function addressProblems(addresses: string[], own: CameraType, settings: AppSett
 
 /**
  * An address two camera instances both poll would be two devices fighting over one camera, so the save is refused. A
- * network camera is reached through gphoto2 (`ptp`) or through the PTP/IP client (`ptpip`), and the same address on both is the same refusal
- *; the duplicate-id hold of the device manager is the second net. Disabled instances poll nothing and do not count.
+ * network camera is reached through gphoto2 (`ptp`) or through the PTP/IP client (`ptpip`), and the same address on both is the same refusal;
+ * the duplicate-id hold of the device manager is the second net. Disabled instances poll nothing and do not count.
  */
 export function networkCameraProblems(config: { network_cameras: string[] }, settings: AppSettings): SourceConfigProblem[] {
   return addressProblems(config.network_cameras, 'ptp', settings);

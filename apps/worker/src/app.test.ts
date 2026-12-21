@@ -293,7 +293,7 @@ describe('createWorker drop folder', () => {
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
-  it("closes the database only once the walker's stop has resolved, a walk in flight ended (L116)", async () => {
+  it("closes the database only once the walker's stop has resolved, a walk in flight ended", async () => {
     const dropDir = path.join(configDir, 'drop');
     await mkdir(dropDir, { recursive: true });
     const worker = await createWorker(options({ env: { AIM_DROP_DIR: dropDir }, sources: [] }));

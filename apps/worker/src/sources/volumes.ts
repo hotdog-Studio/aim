@@ -1,4 +1,4 @@
-// The "Card reader" source of a platform that mounts cards itself (design 6.1; the Windows one). It lists the
+// The "Card reader" source of a platform that mounts cards itself (the Windows one). It lists the
 // volumes the OS has already mounted, keeps the ones that are cards, and reads them in place through a `DirSession`. CARD SAFETY:
 // this source NEVER writes: no write, rename, delete, `utimes` or `mkdir` under a volume's root, ever; the sessions' close is a no-op;
 // the one request that alters a volume is the lister's eject, asked only through `Source.eject`, which the device manager calls after

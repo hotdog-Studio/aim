@@ -45,7 +45,7 @@ export type { ImportDeps } from './importer/state.ts';
 /** Files per `readDates` call, so a cancel is seen between batches. */
 const DATE_BATCH = 64;
 
-/** `localPath` is also the file's `sourcePath`: its sidecars stay beside it when an exporter moves `path` (DO5). */
+/** `localPath` is also the file's `sourcePath`: its sidecars stay beside it when an exporter moves `path`. */
 export function buildMediaFile(s: ScannedFile, d: FileDates, localPath: string, rowId: number): MediaFile {
   const file: MediaFile = {
     path: localPath,
@@ -205,7 +205,7 @@ function insertInventory(db: Db, jobId: number, scanned: ScannedFile[]): Array<{
 }
 
 /**
- * Each listed file counted once: new, re-run for exporters without a record of it (GC7), skipped,
+ * Each listed file counted once: new, re-run for exporters without a record of it, skipped,
  * ignored or unreadable. "For new exporters" also counts a file whose records are all for
  * instances outside this job: the job's instances are new to it.
  */
@@ -305,7 +305,7 @@ function listedForStep(s: ScannedFile, step: StepListing): boolean {
   return s.contentSum !== undefined && landing.twin(s.contentSum, s.kind);
 }
 
-/** A drop job's own rule: no skipped file; an ignored or untaken one (406) only once per card. */
+/** A drop job's own rule: no skipped file; an ignored or untaken one only once per card. */
 function listedByRule(s: ScannedFile, volumeId: string, listedEarlier: ReadonlySet<string>): boolean {
   const c = s.classification;
   if (c.status !== 'ignored' && !(c.status === 'skipped' && c.reason === 'not_taken')) return c.status !== 'skipped';
@@ -385,8 +385,8 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
   const listed = await scanVolume(card.session, {
     requireDcim: card.cameraFolders && card.resolved.general.require_dcim,
     extensions: card.resolved.extensions,
-    // Inventoried as sidecars of their media file; copying them is each exporter's choice. An upload's too
-    //: the browser sends the `.xmp` and `.wav` a clip's pairing makes its sidecars with it.
+    // Inventoried as sidecars of their media file; copying them is each exporter's choice. An upload's too:
+    // the browser sends the `.xmp` and `.wav` a clip's pairing makes its sidecars with it.
     sidecars: true,
     // The files under the camera folders that are neither media nor sidecars are support files; the instances that copy
     // every file are the only ones that take them. An upload has no camera folders.
@@ -418,7 +418,7 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
 /**
  * One line per instance that copies every file but whose layout is no card mirror: the support files it leaves.
  * Only the ones this card has not shown before count: a support file an earlier job already listed, or one some instance
- * has recorded, was said once, so a re-scan of an unchanged card adds no line (134).
+ * has recorded, was said once, so a re-scan of an unchanged card adds no line.
  */
 function logLeftSupport(st: JobState, card: MountedCard, scanned: readonly ScannedFile[], known: ReadonlyMap<string, unknown>): void {
   const leaving = instancesLeavingSupport(card.instances, st.deps.plugins);
@@ -492,8 +492,8 @@ export function failRead(st: JobState, p: PendingFile, error: string): void {
 }
 
 /**
- * Where the file can be read, or its read error. A downloaded copy carries its own size and time
- *: the listing's stay the dedupe key, but dates and exporters read the copy.
+ * Where the file can be read, or its read error. A downloaded copy carries its own size and time:
+ * the listing's stay the dedupe key, but dates and exporters read the copy.
  */
 async function useLocal(st: JobState, p: PendingFile, result: Materialized, copied: boolean): Promise<void> {
   if ('error' in result) {
@@ -623,7 +623,7 @@ async function prepareWorkDir(st: JobState, session: SourceSession, files: Sourc
  * Makes each new file readable from disk. Directory sessions read in place, so this is only a
  * visible phase, with byte progress per file, for sessions that download (PTP) into the work dir;
  * an upload receives its files there (`receiving`), its progress counted per chunk.
- * A download takes each file's sidecars along, for the exporters that copy them (DO5): they need
+ * A download takes each file's sidecars along, for the exporters that copy them: they need
  * room in the work dir, but the progress counts the media files alone.
  */
 async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
@@ -751,8 +751,8 @@ async function outputsFit(st: JobState, estimate: number): Promise<boolean> {
 }
 
 /**
- * The card's transforms, in `order`, over the dated files; a derived file rides its source's row
- *. A file a transform failed for goes on as it was and makes the job `partial`; an instance
+ * The card's transforms, in `order`, over the dated files; a derived file rides its source's row.
+ * A file a transform failed for goes on as it was and makes the job `partial`; an instance
  * that cannot run also raises a `system.error`. With no transform, nothing runs.
  */
 async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
@@ -762,12 +762,12 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
   );
   if (transforms.length === 0 || dated.length === 0) return;
   const files = dated.map((p) => p.media);
-  // O10: a retry of a merged group exports the originals, so no grouped transform makes the merge again over them.
+  // A retry of a merged group exports the originals, so no grouped transform makes the merge again over them.
   const originalOnly = new Set(dated.filter((p) => p.retry?.originalOnly === true).map((p) => p.rowId));
   if (!(await outputsFit(st, estimateOutputBytes(transforms, files, st.deps.plugins, originalOnly)))) return;
   setPhase(st, 'transforming');
   // A transform reports deltas proportional to its source's size, so the phase counts the sizes of the files each instance
-  // applies to, summed over the instances (96); the contexts' own total stays the stage's input.
+  // applies to, summed over the instances; the contexts' own total stays the stage's input.
   const inputBytes = bytesOf(files);
   st.progress.beginTransforms(transformPassBytes(transforms, files, st.deps.plugins, originalOnly));
   const ctx = jobContext(st, card, inputBytes, (bytes, current) => st.progress.transformed(bytes, current));

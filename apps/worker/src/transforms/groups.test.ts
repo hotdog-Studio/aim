@@ -447,7 +447,7 @@ describe('formGroups by bracket', () => {
       expect(formGroups(noEv, resolved({ by: 'bracket' }))).toEqual([]);
     });
 
-    it('does not make a bracket of Canon\'s every-photo AEBBracketValue 0 (R571b)', () => {
+    it('does not make a bracket of Canon\'s every-photo AEBBracketValue 0', () => {
       const files = [0, 1, 2].map((at) => shot(`${D}/${at + 1}.CR3`, at, { bracket: bracketOf(tags({ AEBBracketValue: 0 })) }));
       expect(formGroups(files, resolved({ by: 'bracket' }))).toEqual([]);
     });
@@ -492,7 +492,7 @@ describe('formGroups with same_camera and a JPEG that lacks Make and Model', () 
     expect(names(formGroups(files, resolved({ by: 'sequence', max_gap_s: 5, min_files: 2 })))).toEqual([['1.CR3', '2.CR3'], ['8.JPG', '9.JPG']]);
   });
 
-  it('splits a RAW from a camera JPEG with no RAW of its own stem: the partition is by make and model, as read (the owner\'s check stands)', () => {
+  it('splits a RAW from a camera JPEG with no RAW of its own stem: the partition is by make and model, as read', () => {
     const files = [
       shot(`${D}/1.CR3`, 0, { make: 'Canon', camera: 'EOS R5' }),
       shot(`${D}/2.CR3`, 1, { make: 'Canon', camera: 'EOS R5' }),

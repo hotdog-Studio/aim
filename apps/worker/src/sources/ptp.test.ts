@@ -715,7 +715,7 @@ describe('PtpSource re-probe interval and idle sessions', () => {
   });
 });
 
-describe('PtpSource busy summaries and overlapping claims (395, 396)', () => {
+describe('PtpSource busy summaries and overlapping claims', () => {
   it('holds a network camera whose summary answers busy on the busy ladder: no ask at 29.999 s, one at 30 s', async () => {
     const clock = { now: 0 };
     const { calls, runner } = recorder(networkCamera(() => BUSY));
@@ -1869,7 +1869,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
 
       const job = await importCard(worker, SERIAL_ID);
       expect(job).toMatchObject({ status: 'success', files_done: 2 });
-      // Each slot's file is fetched from the camera exactly once (200): by store folder and index, one fetch apiece.
+      // Each slot's file is fetched from the camera exactly once: by store folder and index, one fetch apiece.
       const fetched = fetchedFiles(calls);
       expect(fetched.map((f) => /store_0001|store_0002/.exec(f)?.[0]).sort()).toEqual(['store_0001', 'store_0002']);
       expect(new Set(fetched).size).toBe(2);
@@ -1905,7 +1905,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
       // Identical content inside the job is one shot: the first slot's file lands, the second is a duplicate, never a `_1` copy.
       const job = await importCard(worker, SERIAL_ID);
       expect(job).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
-      // Each slot's file came off the camera once: the duplicate check hashed the work dir's copies, it did not fetch them again (200).
+      // Each slot's file came off the camera once: the duplicate check hashed the work dir's copies, it did not fetch them again.
       const fetched = fetchedFiles(calls);
       expect(fetched.map((f) => /store_0001|store_0002/.exec(f)?.[0]).sort()).toEqual(['store_0001', 'store_0002']);
       expect(new Set(fetched).size).toBe(2);

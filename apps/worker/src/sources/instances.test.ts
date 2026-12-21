@@ -198,7 +198,7 @@ describe('SourceSet', () => {
     expect(started).toEqual(['a', 'b']);
   });
 
-  describe('the entries no type built have lives of their own too (202)', () => {
+  describe('the entries no type built have lives of their own too', () => {
     /** A source that records its starts and stops under `name`. */
     function lived(name: string, calls: string[]): Source & { start(): void; stop(): Promise<void> } {
       return {

@@ -19,8 +19,8 @@ import type { FolderConfigSchema } from './exporters/folder.ts';
 
 /**
  * When the importer tells the device manager a card is released: only once the job reads nothing more from it, the finish
- * phase's checksum and thumbnail reads included, a file's sidecars read from the card by a later instance included
- *, and a drop folder like any card (its After import step runs after the job and a missing folder only leaves its files).
+ * phase's checksum and thumbnail reads included, a file's sidecars read from the card by a later instance included, and a
+ * drop folder like any card (its After import step runs after the job and a missing folder only leaves its files).
  */
 
 const DCIM = 'DCIM/100MSDCF';

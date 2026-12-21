@@ -850,7 +850,7 @@ describe('endTree', () => {
       ]);
     });
 
-    it('says once, by pid and name, what the parent-pid rule finds below the tool but the proof leaves out (a creation time that could not be read), and ends only the proven (round 4)', async () => {
+    it('says once, by pid and name, what the parent-pid rule finds below the tool but the proof leaves out (a creation time that could not be read), and ends only the proven', async () => {
       const { calls, taskkill } = fakeTaskkill();
       const warn = vi.fn();
       const list: ListedProcess[] = [
@@ -872,7 +872,7 @@ describe('endTree', () => {
       expect(said[0]).not.toContain('4999');
     });
 
-    it('skips an entry whose creation time is not all digits as a member and as a parent, whatever BigInt makes of an empty text (round 5)', () => {
+    it('skips an entry whose creation time is not all digits as a member and as a parent, whatever BigInt makes of an empty text', () => {
       const list: ListedProcess[] = [
         { pid: 10, ppid: 1, started: '1000' },
         { pid: 11, ppid: 10, started: '' },
@@ -1394,7 +1394,7 @@ describe.skipIf(process.platform === 'win32')('a timed-out run ends what the too
   }, 20_000);
 });
 
-describe('a tool that has already exited is never aimed at (fix round 1)', () => {
+describe('a tool that has already exited is never aimed at', () => {
   /** A stand-in child: a pid, whether it has exited, and stdio whose destroy is counted. */
   const standIn = (exit: { exitCode: number | null; signalCode: NodeJS.Signals | null }) => {
     const destroyed: string[] = [];
@@ -1621,7 +1621,7 @@ describe('a tool that has already exited is never aimed at (fix round 1)', () =>
   }, 20_000);
 });
 
-describe('a timed-out run with allowNonZero keeps the exit code of a tool that answered the kill itself (fix round 1)', () => {
+describe('a timed-out run with allowNonZero keeps the exit code of a tool that answered the kill itself', () => {
   /** A tool that waits for `stopFile` and then exits with `code`; the stand-in tree killer creates the file. */
   const waitsForStop = (stopFile: string, code: number): string[] => [
     '-e',

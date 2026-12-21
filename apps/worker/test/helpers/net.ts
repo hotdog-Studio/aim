@@ -34,7 +34,7 @@ export function isPortTaken(err: unknown): boolean {
 
 /**
  * Runs `start` on `candidate` and gives it back; when the start fails the candidate is stopped first (no child is left
- * behind), and a stop that fails too is swallowed so the start error is the one thrown (88).
+ * behind), and a stop that fails too is swallowed so the start error is the one thrown.
  */
 export async function startOrStop<T extends { stop(): Promise<void> }>(
   candidate: T,

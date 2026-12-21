@@ -197,7 +197,7 @@ describe('classifyFile', () => {
       expect(classifyFile(copy, { ...two, imported })).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 7 });
     });
 
-    it('runs a file whose hash maps to a key one instance has only for the others (GC7)', () => {
+    it('runs a file whose hash maps to a key one instance has only for the others', () => {
       const imported = indexed('DCIM/100/A.JPG', 7, new Set(['nas']));
       expect(classifyFile(copy, { ...two, imported })).toEqual({ status: 'pending', only: ['immich'] });
     });
@@ -263,7 +263,7 @@ describe('classifyFile', () => {
 });
 
 describe('scanVolume', () => {
-  it('hands the job’s cancel to the session’s listing (fix round 2), so a listing that can stop is stopped by it', async () => {
+  it('hands the job’s cancel to the session’s listing, so a listing that can stop is stopped by it', async () => {
     const seen: Array<AbortSignal | undefined> = [];
     const session: SourceSession = {
       ...stub([f('DCIM/100/A.JPG')]),
@@ -785,7 +785,7 @@ describe('loadListedIgnored', () => {
         { job_id: 1, relpath: 'GOPR0005.LRV', size: 5, mtime: 20, status: 'ignored', reason: 'file_type' },
         { job_id: 1, relpath: '._A.JPG', size: 6, mtime: 20, status: 'ignored', reason: 'hidden' },
         { job_id: 1, relpath: 'A.JPG', size: 7, mtime: 20, status: 'imported' },
-        // A file no exporter took (406) is listed once too; one skipped as already imported is not.
+        // A file no exporter took is listed once too; one skipped as already imported is not.
         { job_id: 1, relpath: 'TAKE.WAV', size: 10, mtime: 20, status: 'skipped', reason: 'not_taken' },
         { job_id: 1, relpath: 'B.JPG', size: 11, mtime: 20, status: 'skipped', reason: 'already_imported' },
         { job_id: 2, relpath: 'other.LRV', size: 8, mtime: 20, status: 'ignored', reason: 'file_type' },

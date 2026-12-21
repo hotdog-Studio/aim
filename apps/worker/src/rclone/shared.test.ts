@@ -235,7 +235,7 @@ describe('SharedRcd', () => {
     expect(rcd.ensure).toHaveBeenCalledTimes(9);
   });
 
-  it('runs every copy in a stats group of its own and stops that group when the start was not answered, then fails as the start did (239)', async () => {
+  it('runs every copy in a stats group of its own and stops that group when the start was not answered, then fails as the start did', async () => {
     const h = harness();
     await h.shared.ensure();
     const { rcd } = h.built[0]!;

@@ -16,7 +16,7 @@ import type { CardShape } from './scan-support.ts';
 import { compareCodeUnits, isHiddenPath } from './sources/walk.ts';
 
 export type Classification =
-  // `only`: a known file, re-run for the job's instances that have no record of it (GC7).
+  // `only`: a known file, re-run for the job's instances that have no record of it.
   | { status: 'pending'; only?: string[] }
   | { status: 'ignored'; reason: 'file_type' | 'hidden' | 'sidecar' | 'support' }
   | { status: 'skipped'; reason: 'already_imported'; previousJobId: number }
@@ -269,10 +269,10 @@ function knownEntry(f: SourceFile, opts: ClassifyOptions): ImportedEntry | undef
  * Pure classification of one file; sidecar handling is layered on top by `scanVolume`. A known file
  * (by every key its hash was imported under and its own) runs only for the job's instances without
  * a record of it (`only`, in the job's order); with none missing it is already imported. A file
- * unknown by those keys with the size, mtime and basename of an imported file (`bySizeMtime`) was moved
- *, and one found to have its bytes (`sameContent`, set by `scanVolume`) was renamed: it is classified
- * by that file's record, so it too runs for an instance added since. The size and mtime alone prove nothing: a
- * burst's shots share both.
+ * unknown by those keys with the size, mtime and basename of an imported file (`bySizeMtime`) was
+ * moved, and one found to have its bytes (`sameContent`, set by `scanVolume`) was renamed: it is
+ * classified by that file's record, so it too runs for an instance added since. The size and mtime
+ * alone prove nothing: a burst's shots share both.
  */
 export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classification {
   if (isHiddenPath(f.relpath)) return { status: 'ignored', reason: 'hidden' };

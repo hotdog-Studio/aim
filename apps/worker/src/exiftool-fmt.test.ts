@@ -10,7 +10,7 @@ import { twinSidecarArgs } from './transforms/same-shot.ts';
 
 /**
  * exiftool reads `-TagsFromFile SRC` (and `-W DEST`) as a FMT string, so a `%d` in a card path expands. `%%` is NOT an
- * escape in exiftool 13.59 (the review's suggested fix), so the paths go through a `%`-free alias. These cases run the real exiftool.
+ * escape in exiftool 13.59, so the paths go through a `%`-free alias. These cases run the real exiftool.
  */
 
 let root: string;

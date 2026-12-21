@@ -194,7 +194,7 @@ describe('start-up sweep of partial copies after a forced shutdown', () => {
   }, 60_000);
 });
 
-describe('the job log prune on the health timer (GC8)', () => {
+describe('the job log prune on the health timer', () => {
   const DAY = 86_400_000;
 
   /**

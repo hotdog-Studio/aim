@@ -31,7 +31,7 @@ const doc = (parts: Record<string, unknown>): AppSettings => AppSettingsSchema.p
 const instance = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, type, name: `${id} name`, config: {}, ...extra });
 
 describe('TOOL_NEEDS', () => {
-  it('lists every tool the process map names, under the kinds the brief gives', () => {
+  it('lists every tool the process map names, under their kinds', () => {
     expect(new Set(toolNames())).toEqual(
       new Set([
         'ffmpeg',
@@ -375,7 +375,7 @@ describe('the HEIC/HEIF transform needs no tool (the built-in decoder serves eve
   });
 });
 
-describe('a bundled program is reported as bundled (W3-fetch)', () => {
+describe('a bundled program is reported as bundled', () => {
   const bundledAnswer: ToolLookup = async (name) => ({ name, path: path.win32.join('C:\\', 'aim', 'tools', `${name}.exe`), via: 'bundled', runnable: true });
 
   it('a program found in the bundled folder is bundled', async () => {

@@ -12,7 +12,7 @@ import { FolderConfigSchema, folderExporter } from './folder.ts';
  * The disk fills during a copy. The pre-check passed (`folder.test.ts`, `edge-cases.test.ts` stub `statfs`), then
  * the destination's write stream fails with ENOSPC part-way through a file. That file fails with the destination's error, never the
  * `read error:` prefix of a source problem (so the importer keeps it retryable, not a `read_error`), its `.part` is removed, and the
- * next file is still attempted. The spec asks for a tiny tmpfs or quota dir; the loop lane's vfat image does that for real, and this
+ * next file is still attempted. A tiny tmpfs or quota dir would do it for real; the loop lane's vfat image does that, and this
  * is the same fault injected at the write stream.
  */
 

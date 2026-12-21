@@ -37,7 +37,7 @@ export const shiftKey = (relpath: string, size: number): string => `${relpath}\0
 
 /**
  * The files a card's jobs IMPORTED, as `imported_files` remembers them: only a dedupe-index row whose OWN `job_files` row (same job,
- * path, size and time) is `imported` stands for a file (the proof earlier rulings settled on). The index also holds
+ * path, size and time) is `imported` stands for a file. The index also holds
  * a merge member, a file found at the destination, a duplicate and a re-recognised file under a time of their own, none of which
  * records that this file's own bytes were imported; a row with no job is no record at all. A row with no checksum is listed with
  * `null`, so the scan can refuse on it.

@@ -735,7 +735,7 @@ describe('gphoto2 on a Linux worker: the distribution\'s own, found on PATH afte
   });
 });
 
-describe('bundledToolsDir: the programs that ship with the worker are at a KNOWN place relative to its own module, never searched for up the tree (W3-fetch fix round 1)', () => {
+describe('bundledToolsDir: the programs that ship with the worker are at a KNOWN place relative to its own module, never searched for up the tree', () => {
   const folder = (relative: string): string => {
     const dir = path.join(root, relative);
     fs.mkdirSync(dir, { recursive: true });

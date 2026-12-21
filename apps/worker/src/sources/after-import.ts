@@ -328,8 +328,8 @@ async function unchanged(abs: string, entry: AfterImportEntry): Promise<{ state:
 const suffixed = (target: string, n: number): string => (n === 0 ? target : withSuffix(target, n));
 
 /**
- * The first suffix `n` (0 is none) at which every one of `targets` is free in the done folder: itself, else `_1`, `_2`, … before the extension
- *. A group of files takes ONE suffix for all its members, so a clip and its sidecars stay paired there.
+ * The first suffix `n` (0 is none) at which every one of `targets` is free in the done folder: itself, else `_1`, `_2`, … before the extension.
+ * A group of files takes ONE suffix for all its members, so a clip and its sidecars stay paired there.
  */
 async function freeSuffix(targets: readonly string[]): Promise<number> {
   for (let n = 0; n <= DONE_SUFFIXES; n += 1) {

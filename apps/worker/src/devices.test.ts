@@ -3214,7 +3214,7 @@ describe('a source whose poll never returns', () => {
     expect(stuck.polls).toBe(2);
   });
 
-  it('drops a failing source from the streak when it is retired, so one that comes back and fails is a first failure again (196)', async () => {
+  it('drops a failing source from the streak when it is retired, so one that comes back and fails is a first failure again', async () => {
     let list: Array<Source | SourceEntry> = [];
     const bad: Source = {
       kind: 'weird',
