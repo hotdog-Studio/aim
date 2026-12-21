@@ -2,7 +2,7 @@
 // Plain logic: Electron's lock, quit and window, the files, the ports, the server and the clock all come in as parameters, so every path
 // is tested on fakes, and nothing here loads Electron.
 //
-// The rules it keeps, from the design:
+// The rules it keeps:
 //   - a second launch shows the first window and starts nothing (with `--quit` it asks the first to quit instead);
 //   - the window stays and says AIM is stopping until the supervisor has exited, and only then does the app quit;
 //   - the app never exits while its server lives, and never ends the server any other way than the supervisor's own stop;

@@ -238,7 +238,7 @@ describe('what the shell records', () => {
     expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys']);
   });
 
-  describe('a worker that answers later than the web (task w3clip)', () => {
+  describe('a worker that answers later than the web', () => {
     const late = (): PageFacts => ({ ...PAGE, stateStatus: 503, serviceOk: false, tools: undefined });
     const up = { stateStatus: 200, serviceOk: true, tools: [{ name: 'ffmpeg', found: true, path: 'C:/t/ffmpeg.exe', bundled: true, unavailable: false }] };
 
@@ -281,7 +281,7 @@ describe('what the shell records', () => {
       expect(report.page?.stateWaitedMs).toBeLessThan(STATE_WAIT_MS + 5000);
     });
 
-    describe('the worker\'s tools report (task w3tools)', () => {
+    describe('the worker\'s tools report', () => {
       const none = { stateStatus: 200, serviceOk: true, tools: [] };
 
       it('waits for a non-empty tools report when the worker answers and the page shows the service up with the report still empty, and keeps the late report', async () => {

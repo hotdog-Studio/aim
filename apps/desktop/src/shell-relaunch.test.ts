@@ -601,7 +601,7 @@ describe('the running AIM, told of a launch', () => {
 });
 
 describe('the words the box and the error box say', () => {
-  it('are the words the owner was promised', () => {
+  it('are the words of the boxes', () => {
     expect(STILL_CLOSING_TITLE).toBe('AIM');
     expect(STILL_CLOSING_MESSAGE).toBe('AIM is still closing');
     expect(STILL_CLOSING_DETAIL).toBe('A previous AIM is still ending. This one starts as soon as it has.');

@@ -4,7 +4,7 @@
 // Plain logic: the pipe's lines, the question's dialog, the settings, the clock and the supervisor's input all come in as parameters, so every rule
 // is tested on fakes, and nothing here loads Electron.
 //
-// The rules it keeps, from the design and the security reader's list:
+// The rules it keeps:
 //   - the page never opens the door by itself: `set(true)` asks a native question that only the shell can show, and what is remembered is written
 //     here and only after that question (the page's `setSettings` cannot change it);
 //   - nothing is sent to the supervisor but `lan on` and `lan off`, only while AIM is running (so after this start's proof), and never while the

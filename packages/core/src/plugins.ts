@@ -48,8 +48,9 @@ export interface MediaFile { path: string; sourcePath?: string; relpath: string;
  */
 export interface SidecarPlacement { location: string; xxh128?: string }
 /**
- * What the after-import step asks of an exporter to place a card sidecar a clip's earlier job never delivered (`ExporterType.placeSidecarBeside`). `clip`: the card path and kind of the clip, and where the exporter recorded its copy (a path for a Folder, `remote:path` for rclone).
- * `sidecar`: the drop-folder file to copy, with the size and time the job read. `signal` is the job's: the exporter claims names and stops with it.
+ * What the after-import step asks of an exporter to place a card sidecar a clip's earlier job never delivered (`ExporterType.placeSidecarBeside`).
+ * `clip`: the card path and kind of the clip, and where the exporter recorded its copy (a path for a Folder, `remote:path` for rclone). `sidecar`:
+ * the drop-folder file to copy, with the size and time the job read. `signal` is the job's: the exporter claims names and stops with it.
  */
 export interface SidecarBesideRequest {
   clip: { relpath: string; location: string; kind: MediaKind };
@@ -205,7 +206,7 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
   placeSidecarBeside?(config: z.infer<C>, request: SidecarBesideRequest): Promise<SidecarPlacement>;
   /**
    * Set by a type that sends a transform's `.xmp` itself though it copies no sidecar files (Immich's `sidecarData`): the importer
-   * then counts that sidecar once in the job's bytes and the free-space check (291).
+   * then counts that sidecar once in the job's bytes and the free-space check.
    */
   sendsDerivedXmp?: true;
   supportsTest?: boolean;

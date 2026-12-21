@@ -18,9 +18,9 @@
 # What the person reads. The packager hides the installer's details list while the assisted installer runs (`SetDetailsPrint none` in its installSection.nsh, `ShowInstDetails nevershow` in
 # common.nsh), so a plain DetailPrint is never seen: the one status text above the progress bar is the only place, and it holds the last line printed in `textonly` mode. The line (AIM's own, in English,
 # in place of the packager's "Closing running AIM...") says both things: AIM is being closed, and if it is finishing a file the installer waits and goes on by itself. The mode is put back (`lastused`) right
-# after the line, and the wait runs in `none`: ExecWait prints its own "Execute: ...AIM.exe --quit" in the mode it runs in, and in `textonly` that wrote over the line at once (the owner's
-# screenshots of 1.19.25, F11); in `none` it prints nothing and the line stays. The wait sets `none` itself because the interactive uninstaller sets no mode of its own (the default prints to the
-# status text too); in the installer the packager's mode is `none` already. When AIM has gone a second line, "AIM is closed.", printed the same way, takes its place, so the status does not still
+# after the line, and the wait runs in `none`: ExecWait prints its own "Execute: ...AIM.exe --quit" in the mode it runs in, and in `textonly` that wrote over the line at once (seen in
+# 1.19.25); in `none` it prints nothing and the line stays. The wait sets `none` itself because the interactive uninstaller sets no mode of its own (the default prints to the status text
+# too); in the installer the packager's mode is `none` already. When AIM has gone a second line, "AIM is closed.", printed the same way, takes its place, so the status does not still
 # say AIM is being closed while the files are replaced. A Retry says the first line again. Every change is a pair, set and put back before the next: `lastused` gives back only the mode before the
 # last change, so a second change before it would leave the first one on. The macro runs in the uninstaller too (the packager's uninstaller.nsh): a silent uninstall runs it in `un.onInit`, before any page exists, so the line has
 # no place there; the assisted, interactive uninstaller runs it inside its Uninstall section "to show progress", where the line is shown as it is in the installer, which is why it says "setup" and not "installer". The stopping window brought to the front is what the person sees in both. The failure box is AIM's too. A silent run (/S) answers Cancel: it stops with

@@ -49,7 +49,7 @@ export const volumes = sqliteTable('volumes', {
 export const jobs = sqliteTable(
   'jobs',
   {
-    // AUTOINCREMENT: a job removed at its finish (a check that found nothing, Task w10empty) never gives its id to the next job, so a stale page or an earlier event cannot show another job under that number.
+    // AUTOINCREMENT: a job removed at its finish (a check that found nothing) never gives its id to the next job, so a stale page or an earlier event cannot show another job under that number.
     id: integer('id').primaryKey({ autoIncrement: true }),
     // The card's id, no foreign key since migration 0013: a job is history, so deleting a card keeps its jobs.
     volume_id: text('volume_id'),
@@ -149,7 +149,7 @@ export const notificationLog = sqliteTable(
 );
 
 /**
- * The notifications page's entries (Sprint 12): one row per event AIM raised that
+ * The notifications page's entries: one row per event AIM raised that
  * `general.inbox_events` keeps, written by the worker alone. `read_at` is null while unread.
  */
 export const notifications = sqliteTable(

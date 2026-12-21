@@ -337,10 +337,10 @@ namespace AimHelper
             }
         }
 
-        // ---- the final wave of Sprint 18: sizes, whole devices, remembered devices, the probe ----
+        // ---- sizes, whole devices, remembered devices, the probe ----
         private static void FinalWave()
         {
-            // I4: a stream that passes the 32-bit "all ones" through as its length does not say the size; the bytes received are the file
+            // A stream that passes the 32-bit "all ones" through as its length does not say the size; the bytes received are the file
             string target = Work + "\\DCIM\\MVI_0001.MP4";
             FakeFiles files = new FakeFiles();
             FakeSource source = new FakeSource();
@@ -364,19 +364,19 @@ namespace AimHelper
             Check("some storage has a DCIM: only those storages are read", some.Length == 3 && !some[0] && some[1] && !some[2], "some " + some.Length);
             Check("no storage at all: nothing is read", Wpd.StoresToRead(new bool[0]).Length == 0, "a storage appeared");
 
-            // I2 and the refusals: what is remembered about a device that is no longer listed is dropped, in any case
+            // What is remembered about a device that is no longer listed is dropped, in any case
             Dictionary<string, string> remembered = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             remembered["\\\\?\\usb#A"] = "first body";
             remembered["\\\\?\\usb#B"] = "second";
             Wpd.Prune(remembered, new string[] { "\\\\?\\USB#b" });
             Check("a device that is no longer listed is forgotten, one that is stays (compared without regard to case)", remembered.Count == 1 && remembered.ContainsKey("\\\\?\\usb#B"), remembered.Count + " kept");
 
-            // M3: a device that refused to open is not opened again at every list
+            // A device that refused to open is not opened again at every list
             int start = 1000;
             Check("a refusal is not tried again before the retry time, and is after it", !Wpd.RetryDue(start, start) && !Wpd.RetryDue(start, start + Wpd.RetryAfterMs - 1) && Wpd.RetryDue(start, start + Wpd.RetryAfterMs) && Wpd.RetryDue(start, start + 60000), "the retry time is wrong");
             Check("the retry time survives the tick counter's wrap", !Wpd.RetryDue(int.MaxValue - 100, int.MinValue + 100) && Wpd.RetryDue(int.MaxValue - 100, unchecked(int.MaxValue - 100 + Wpd.RetryAfterMs + 5)), "the wrap is not handled");
 
-            // M8: a FAILED answer from a device that went away ends the copy as gone, and a probe that fails does not lose the file's event
+            // A FAILED answer from a device that went away ends the copy as gone, and a probe that fails does not lose the file's event
             files = new FakeFiles();
             FakeSession session = new FakeSession();
             session.Add("a", P("DCIM", "a.jpg"), 100, Src(100));

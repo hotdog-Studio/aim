@@ -114,7 +114,7 @@ describe('making the tray', () => {
 });
 
 describe('the menu', () => {
-  it('has exactly the design\'s items, in its order, with its labels and separators', () => {
+  it('has exactly these items, in this order, with these labels and separators', () => {
     const { lastMenu } = harness();
     expect(lastMenu().map((entry) => (entry.type === 'separator' ? '---' : entry.label))).toEqual([
       'Open AIM',

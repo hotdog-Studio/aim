@@ -160,7 +160,7 @@ describe('Windows reserved names', () => {
     }
   });
 
-  test('the examples of the design', () => {
+  test('the documented examples', () => {
     expect(sanitizeSegment('nul.tar.gz')).toBe('_nul.tar.gz');
     expect(sanitizeSegment('NUL.tar.gz')).toBe('_NUL.tar.gz');
     expect(sanitizeSegment('AUX.JPG')).toBe('_AUX.JPG');

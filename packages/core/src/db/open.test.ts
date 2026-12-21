@@ -78,7 +78,7 @@ test('imported_files primary key rejects a duplicate dedupe key', () => {
   );
 });
 
-test('imported_files rejects a NULL key column, which SQLite would let into the primary key (S0-R)', () => {
+test('imported_files rejects a NULL key column, which SQLite would let into the primary key', () => {
   const db = memoryDb();
   migrateDb(db);
   const insert = db.sqlite.prepare(
