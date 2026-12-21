@@ -21,7 +21,7 @@ import { hardCancelled } from './hard.ts';
 
 /**
  * A remote's bare name, never a connection string: rc builds a `:backend,opt=…` backend on the
- * fly, whose options can run programs (R105).
+ * fly, whose options can run programs.
  */
 export const REMOTE_NAME = /^\w[\w .@+-]*$/;
 
@@ -50,13 +50,13 @@ function isBwlimit(text: string): boolean {
 }
 
 // The templates' syntax is checked here, so Settings and a card's override refuse one that cannot render.
-// `sidecars` is the layout's option: after a clip lands, each sidecar of its pairing follows it (R477).
+// `sidecars` is the layout's option: after a clip lands, each sidecar of its pairing follows it.
 export const RcloneConfigSchema = FolderLayoutSchema.extend({
   remote: z.string().regex(REMOTE_NAME, 'Not a remote name').meta({ options: 'rclone/remotes' }),
   path: z.string().default(''),
   transfers: z.number().int().min(1).max(32).default(4),
   checksum: z.boolean().default(true),
-  // rclone's limiter is process-wide: the shared rcd starts with one `--bwlimit` (R108), trimmed.
+  // rclone's limiter is process-wide: the shared rcd starts with one `--bwlimit`, trimmed.
   bwlimit: z
     .string()
     .refine((text) => isBwlimit(text.trim()), NOT_A_BWLIMIT)
@@ -78,7 +78,7 @@ const RCLONE = 'rclone';
 export const NOT_INSTALLED = 'rclone is not installed';
 export const NO_RCD = 'No rclone rcd is set up in this process';
 const CANCELLED = 'Cancelled';
-/** Why a sidecar name was not written: another import running now holds it (R791). */
+/** Why a sidecar name was not written: another import running now holds it. */
 const HELD_ELSEWHERE = 'is held by another import running now';
 const CLIP_OF_JOB = 'is the name of a file of this job';
 const COPY_FAILED = 'rclone copy failed';
@@ -99,7 +99,7 @@ let provider: (() => RcClient) | null = null;
 let lookup: typeof commandExists | null = null;
 
 /**
- * Installs how `validate()`, `test()` and `export()` reach the worker's rcd (R90); null removes
+ * Installs how `validate()`, `test()` and `export()` reach the worker's rcd; null removes
  * it. The returned function removes `fn` again, unless another provider has replaced it.
  */
 export function setRcdProvider(fn: (() => RcClient) | null): () => void {
@@ -200,7 +200,7 @@ async function testRclone(cfg: RcloneConfig): Promise<TestResult> {
   if (rcd === undefined) return { ok: false, message: NO_RCD };
   const dstFs = fsOf(cfg);
   try {
-    // A name rclone.conf lacks never reaches fsinfo or list, which would build a backend from it (R105).
+    // A name rclone.conf lacks never reaches fsinfo or list, which would build a backend from it.
     const unknown = await unknownRemote(rcd, cfg.remote);
     if (unknown !== undefined) return { ok: false, message: unknown };
     const { Name } = await rcd.fsInfo(dstFs);
@@ -217,7 +217,7 @@ const cancelled = (file: MediaFile): FileResult => ({ ...failure(file, CANCELLED
 /** Why a sidecar was not copied, in words that need no rc wrapper. */
 class SidecarProblem extends Error {}
 
-/** The placement stopped waiting for a copy job that did not report an end after it was stopped (N-10): the job is left to end on its own. */
+/** The placement stopped waiting for a copy job that did not report an end after it was stopped: the job is left to end on its own. */
 class GaveUp extends SidecarProblem {}
 
 type SidecarPlaced = 'placed' | 'left' | 'claimed' | 'held' | 'clip';
@@ -232,7 +232,7 @@ function refusedSidecar(essential: boolean, why: 'elsewhere' | 'clip' | 'sidecar
   return why === 'clip' ? 'clip' : 'claimed';
 }
 
-/** A sidecar's claim on a destination name (R787): `placed` settles with whether the claimant put its bytes there; `settle` is idempotent. */
+/** A sidecar's claim on a destination name: `placed` settles with whether the claimant put its bytes there; `settle` is idempotent. */
 interface SidecarClaim {
   pending: boolean;
   readonly placed: Promise<boolean>;
@@ -255,7 +255,7 @@ function modTimeSlack(precisionNs: number): number | undefined {
 
 /**
  * The file itself is a file of its size whose modtime is within `slackMs` of its own; on a
- * backend without modtimes (`slackMs` undefined) the size alone decides (R106).
+ * backend without modtimes (`slackMs` undefined) the size alone decides.
  */
 function probe(item: StatItem | null, file: MediaFile, slackMs: number | undefined): Probe {
   if (item === null) return 'free';
@@ -265,7 +265,7 @@ function probe(item: StatItem | null, file: MediaFile, slackMs: number | undefin
 }
 
 /**
- * The registry key of an rclone location, apart from every folder path, case-folded (R789): many backends ignore case (an SMB share,
+ * The registry key of an rclone location, apart from every folder path, case-folded: many backends ignore case (an SMB share,
  * Windows or macOS storage), so two names that differ only in case, copied in parallel, must not both be written.
  */
 const claimKeyOf = (location: string): string => `rclone ${foldCase(location)}`;
@@ -278,7 +278,7 @@ interface InFlight {
 
 /**
  * One `export()` call: each file is an async `operations/copyfile` job under a limit of
- * `transfers`, its destination name claimed in the process (R38), and a `core/stats` sampler
+ * `transfers`, its destination name claimed in the process, and a `core/stats` sampler
  * turns the bytes of the jobs in flight into progress. Exported for the tests: `untilCancelled` drops every result once the job is
  * cancelled, so only `results()` shows the `aborted` mark the exporter puts on the files a cancel ended.
  */
@@ -294,7 +294,7 @@ export class RcloneExport {
   /**
    * The remotes a sidecar (the card's or a transform's) claimed this run (lower-cased), across all files and their parallel transfers. A claim is
    * taken in one synchronous step before the name is probed, so two files cannot both see it free and both write, and it is a promise of the
-   * claimant's outcome: a second claimant waits for it, is left out if the first placed its bytes, and takes the name if the first failed (R787).
+   * claimant's outcome: a second claimant waits for it, is left out if the first placed its bytes, and takes the name if the first failed.
    */
   private readonly sidecarClaims = new Map<string, SidecarClaim>();
   private readonly dstFs: string;
@@ -302,7 +302,7 @@ export class RcloneExport {
   private readonly ctx: ExportContext;
   private readonly rcd: RcClient;
   private stopped = false;
-  /** Set by `abandon`: a job that was stopped and still reports no end is no longer waited for (N-10). */
+  /** Set by `abandon`: a job that was stopped and still reports no end is no longer waited for. */
   private abandoned = false;
   private verified = false;
   /** How far apart modtimes may be for one file at the destination; undefined: it keeps none. */
@@ -316,7 +316,7 @@ export class RcloneExport {
     this.rcd = rcd;
     this.limit = pLimit(cfg.transfers);
     this.dstFs = fsOf(cfg);
-    // Keyed by the job's signal: the job queue keeps the names it claims until the job has ended (R791).
+    // Keyed by the job's signal: the job queue keeps the names it claims until the job has ended.
     this.claims = new DestinationClaims(claimKeyOf, ctx.signal);
   }
 
@@ -333,7 +333,7 @@ export class RcloneExport {
     for (let left = files.length; left > 0; left--) yield this.arrivals.take();
   }
 
-  /** Stops waiting for any copy job: they are left to end on their own (N-10). */
+  /** Stops waiting for any copy job: they are left to end on their own. */
   abandon(): void {
     this.abandoned = true;
   }
@@ -352,7 +352,7 @@ export class RcloneExport {
     return this.stopped || this.ctx.cancelled();
   }
 
-  /** What is in flight ends now: a hard cancel (a person's, a pulled card, Quit now) or this export was finished. A soft stop lets a copy in flight land (D154). */
+  /** What is in flight ends now: a hard cancel (a person's, a pulled card, Quit now) or this export was finished. A soft stop lets a copy in flight land. */
   private isHardStopped(): boolean {
     return this.stopped || hardCancelled(this.ctx);
   }
@@ -378,7 +378,7 @@ export class RcloneExport {
   private async exportFile(file: MediaFile): Promise<FileResult> {
     if (this.isStopped()) return cancelled(file);
     // No byte moved yet: once the export begins the file is named until its recorded result (the look at the destination, the copy, the sidecars that follow
-    // it), so a stop that waits for it can say which one it is waiting for (D154). A file that never starts is not named.
+    // it), so a stop that waits for it can say which one it is waiting for. A file that never starts is not named.
     this.ctx.progress(0, file.relpath);
     let remote: string;
     try {
@@ -397,7 +397,7 @@ export class RcloneExport {
     const target = await this.target(file, remote, 0);
     const location = locationOf(this.dstFs, target.remote);
     if (target.present) {
-      // A retry finds the clip already there: its essential files that did not land the first time follow it now (R520).
+      // A retry finds the clip already there: its essential files that did not land the first time follow it now.
       const placed: string[] = [];
       const lost = await this.copySidecars(file, target.remote, collisionSuffix(remote, target.remote), true, placed);
       const sidecars = placed.length > 0 ? { sidecars: placed } : {};
@@ -408,7 +408,7 @@ export class RcloneExport {
     if (this.isStopped()) return cancelled(file);
     const result = await this.copy(file, target.remote, location);
     if (result.status !== 'done') return result;
-    // The clip landed but is incomplete without its essential files: failed for this instance, and a retry copies them (R520).
+    // The clip landed but is incomplete without its essential files: failed for this instance, and a retry copies them.
     const placed: string[] = [];
     const lost = await this.copySidecars(file, target.remote, collisionSuffix(remote, target.remote), false, placed);
     const sidecars = placed.length > 0 ? { sidecars: placed } : {};
@@ -416,12 +416,12 @@ export class RcloneExport {
   }
 
   /**
-   * Sidecars are auxiliary: one that cannot be copied is a warning and never fails the file (R477). With `sidecars` off
-   * the clip's essential files (a P2 clip's audio channels, R517) are still copied, and one that cannot be copied
-   * fails the clip (R520): the first such failure comes back as the message. `again`: the clip was already there (a
-   * retry), so only its essential files are wanted. `placed` collects the relpaths this run copied to the remote (`FileResult.sidecars`, D1, R745).
-   * It reports no `sidecarAt` location: rclone never overwrites a file (R862, a name taken takes `_n`; a name a clip of this job holds is not written either), so a later job cannot replace a placed sidecar, and the
-   * record the importer writes carries the remote's identity only (D49, R870), which the step compares with the instance's now.
+   * Sidecars are auxiliary: one that cannot be copied is a warning and never fails the file. With `sidecars` off
+   * the clip's essential files (a P2 clip's audio channels) are still copied, and one that cannot be copied
+   * fails the clip: the first such failure comes back as the message. `again`: the clip was already there (a
+   * retry), so only its essential files are wanted. `placed` collects the relpaths this run copied to the remote (`FileResult.sidecars`).
+   * It reports no `sidecarAt` location: rclone never overwrites a file (a name taken takes `_n`; a name a clip of this job holds is not written either), so a later job cannot replace a placed sidecar, and the
+   * record the importer writes carries the remote's identity only, which the step compares with the instance's now.
    */
   private async copySidecars(file: MediaFile, remote: string, suffix: string, again: boolean, placed: string[]): Promise<string | undefined> {
     const wanted = (file.sidecars ?? []).filter((relpath) => isEssentialSidecar(relpath) || (this.cfg.sidecars && !again));
@@ -440,12 +440,12 @@ export class RcloneExport {
         ),
       ),
     );
-    // What a transform made for the file follows it whatever the option says (R537); a failure is a warning, never the clip's.
+    // What a transform made for the file follows it whatever the option says; a failure is a warning, never the clip's.
     await Promise.all((file.derivedSidecars ?? []).map((from) => this.copyDerivedSidecar(file, from, remote, suffix)));
     return lost.find((message) => message !== undefined);
   }
 
-  /** A sidecar a transform made (R537), from the work dir to beside the clip under the clip's stem; its failure is a warning. */
+  /** A sidecar a transform made, from the work dir to beside the clip under the clip's stem; its failure is a warning. */
   private async copyDerivedSidecar(file: MediaFile, from: string, remote: string, suffix: string): Promise<void> {
     try {
       // The file is in flight (its clip landed): a soft stop lets its sidecars follow it.
@@ -492,7 +492,7 @@ export class RcloneExport {
     // Beside the clip, unless the layout keeps the card's tree (`{card_path}`): then the sidecar lands at its own folder on the card.
     const folder = keepsCardTree(this.cfg) ? path.posix.dirname(destFor(this.cfg, { ...file, relpath }, this.ctx, path.posix.extname(file.relpath)).dstRemote) : path.posix.dirname(remote);
     const named = path.posix.join(folder, sidecarName(file.relpath, relpath, path.posix.basename(remote), suffix));
-    // An essential file whose name another file of a different size holds, or another sidecar claimed, takes the next free `_n`, as the clip does (M9).
+    // An essential file whose name another file of a different size holds, or another sidecar claimed, takes the next free `_n`, as the clip does.
     const placed = await this.placeSidecar(named, from.size, isEssentialSidecar(relpath), relpath, (dst) => this.copySidecarFile(from.path, dst));
     if (placed === 'claimed') this.ctx.log('info', `Sidecar ${relpath} not copied: ${named} was already claimed by another sidecar of this job`);
     if (placed === 'held') this.ctx.log('info', `Sidecar ${relpath} not copied: ${named} ${HELD_ELSEWHERE}`);
@@ -501,7 +501,7 @@ export class RcloneExport {
   }
 
   /**
-   * Places one card sidecar beside the copy of a clip an earlier job recorded (`ExporterType.placeSidecarBeside`, D52, R908, R909), through the same
+   * Places one card sidecar beside the copy of a clip an earlier job recorded (`ExporterType.placeSidecarBeside`), through the same
    * claim, probe and copy job as an in-job sidecar (cancel and polling included): in the folder the layout gives it for that clip, never over a name that is
    * taken. Rejects with a `SidecarProblem` saying why when it was not placed.
    */
@@ -525,7 +525,7 @@ export class RcloneExport {
 
   /**
    * The claim on `name`: undefined when another sidecar of this run placed its bytes there, else the claim itself, taken synchronously. A claimant
-   * still copying is waited for (said once in the log): if it fails the name is released and this one takes it (R787).
+   * still copying is waited for (said once in the log): if it fails the name is released and this one takes it.
    */
   private async claimSidecarName(name: string, label: string): Promise<SidecarClaim | undefined> {
     const key = foldCase(name);
@@ -552,7 +552,7 @@ export class RcloneExport {
    * Puts one sidecar of `size` bytes at `named` through `copy`, or at the next free `_n` for an `essential` one: the name is claimed before it is
    * probed, so nothing of this run is overwritten. A name another sidecar of the run holds, or a file of another size or a folder holds on the
    * remote, is refused for an optional sidecar (`claimed`, or a `SidecarProblem` naming the file) and skipped for an essential one. A file of the
-   * same size already there is left as it is (`left`). A name another import running now holds (R791) is never written either: refused for
+   * same size already there is left as it is (`left`). A name another import running now holds is never written either: refused for
    * an optional sidecar (`held`), skipped for an essential one.
    */
   private async placeSidecar(named: string, size: number, essential: boolean, label: string, copy: (dst: string) => Promise<void>): Promise<SidecarPlaced> {
@@ -602,7 +602,7 @@ export class RcloneExport {
 
   /**
    * `remote`, then `_1`, `_2`, …: the first name no export in the process claimed that is free
-   * (copy there) or holds this very file (R106: it is there already). The name is claimed after
+   * (copy there) or holds this very file (it is there already). The name is claimed after
    * the stat's await and before it is returned, so two exports never pick one name.
    */
   private async target(file: MediaFile, remote: string, n: number): Promise<{ remote: string; present: boolean }> {
@@ -619,8 +619,8 @@ export class RcloneExport {
   /** One copy job, run to its end; progress has its bytes while it runs and the rest once it lands. */
   private async copy(file: MediaFile, remote: string, location: string): Promise<FileResult> {
     // IgnoreChecksum per copy, so an `--ignore-checksum` another instance gave rcd never turns
-    // this one's post-transfer hash check off (R104). No BwLimit: rclone ignores it per call, and
-    // the shared rcd's `--bwlimit` applies instead (R108).
+    // this one's post-transfer hash check off. No BwLimit: rclone ignores it per call, and
+    // the shared rcd's `--bwlimit` applies instead.
     const id = await this.rcd.copyFile(path.dirname(file.path), path.basename(file.path), this.dstFs, remote, {
       CheckSum: this.cfg.checksum,
       IgnoreChecksum: !this.cfg.checksum,
@@ -711,7 +711,7 @@ async function placeSidecarBesideRclone(cfg: RcloneConfig, request: SidecarBesid
   } as unknown as ExportContext;
   const run = new RcloneExport(cfg, ctx, rcd);
   // After the stop (the bound, or a person's Cancel) the job has the same time again to report that it ended; then it is left to end on its own and the
-  // sidecar stays unplaced (N-10).
+  // sidecar stays unplaced.
   let grace: NodeJS.Timeout | undefined;
   let why = 'the bound';
   const startGrace = (reason: string, reject: (err: Error) => void): void => {
@@ -741,7 +741,7 @@ async function placeSidecarBesideRclone(cfg: RcloneConfig, request: SidecarBesid
   }
 }
 
-/** `results` until the job is cancelled hard: nothing more is yielded once `hardCancelled(ctx)` holds. A soft stop (D154) reports what lands and what it did not start. */
+/** `results` until the job is cancelled hard: nothing more is yielded once `hardCancelled(ctx)` holds. A soft stop reports what lands and what it did not start. */
 async function* untilCancelled(
   results: AsyncIterable<FileResult> | Iterable<FileResult>,
   ctx: ExportContext,
@@ -778,7 +778,7 @@ export const rcloneExporter: ExporterType<typeof RcloneConfigSchema> = {
   displayName: 'rclone',
   config: RcloneConfigSchema,
   keepsBytes: true,
-  // The sidecars `copySidecars` copies: the essential ones always, the rest with `sidecars` (D47).
+  // The sidecars `copySidecars` copies: the essential ones always, the rest with `sidecars`.
   placesSidecar: (config, relpath) => isEssentialSidecar(relpath) || config.sidecars,
   placeSidecarBeside: placeSidecarBesideRclone,
   // A remote path takes any file the layout names, audio included.

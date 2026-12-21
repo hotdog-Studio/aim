@@ -29,7 +29,7 @@ const NOT_INSTALLED = 'immich CLI not found: it ships with AIM, but this install
 const NO_JSON = 'immich-cli gave no JSON result';
 const NO_ASSET_ID = 'immich-cli gave no asset id';
 const NOT_UPLOADED = 'Not uploaded by immich-cli';
-/** The directory under the job's work dir that holds a chunk's staged copies (R150). */
+/** The directory under the job's work dir that holds a chunk's staged copies. */
 const STAGING_DIR = 'immich-cli';
 /** Copies staged at a time: a camera whose clock was never set dates a whole chunk before 1990. */
 const STAGE_CONCURRENCY = 4;
@@ -53,7 +53,7 @@ export function setFreeBytes(fn: FreeBytes | null): void {
 /**
  * One `immich upload` call's argv; `-j` makes the CLI print where each file landed, and
  * `--no-progress` keeps its progress bars out of stderr, which nobody watches. The visibility goes
- * as configured: the image's CLI (3.3.5) takes `timeline` and `archive` as they are (R98). The URL
+ * as configured: the image's CLI (3.3.5) takes `timeline` and `archive` as they are. The URL
  * and key travel in `cliEnv`, never here, and `--delete` never does.
  */
 export function cliArgs(config: ImmichConfig, paths: string[], album?: string): string[] {
@@ -65,8 +65,8 @@ type CliEnv = Record<string, string | undefined>;
 
 /**
  * Every `immich` call's environment. Each inherited `IMMICH_*` variable is unset: the CLI reads
- * its options from them, and turns a flag such as `--delete` on when its variable merely exists
- * (R97). Then the server and key, so neither shows in argv, an error or the job log.
+ * its options from them, and turns a flag such as `--delete` on when its variable merely exists.
+ * Then the server and key, so neither shows in argv, an error or the job log.
  */
 function cliEnv(cfg: ImmichConfig): CliEnv {
   const env: CliEnv = {};
@@ -101,7 +101,7 @@ function thrownFailure(sub: string, err: unknown, timeoutMs: number): string {
 /**
  * What starts the CLI: `immich` by its name (the system's run resolves it) for a program found in the tools folder or on PATH; AIM's own Node
  * on the package's JavaScript entry for the copy that ships with AIM, and, where only npm's `.cmd` shim was found (Windows), for the package
- * beside it (design 5.4). A shim with no such package is refused with the shim message.
+ * beside it. A shim with no such package is refused with the shim message.
  */
 export type CliCommand = { cmd: string; lead: string[] } | { problem: string };
 
@@ -121,7 +121,7 @@ type Ran = { ok: true; stdout: string } | { ok: false; error: string; aborted?: 
 
 /**
  * Runs `immich <args>` (`timeoutMs` 0: no limit); its stdout when it exits 0, else why it failed. The job's cancel (`signal`) ends the
- * CLI and what it started, as it does restic's backup (D8, C3-03).
+ * CLI and what it started, as it does restic's backup.
  */
 async function runCli(args: string[], env: CliEnv, timeoutMs: number, signal?: AbortSignal): Promise<Ran> {
   const sub = args[0];
@@ -150,7 +150,7 @@ async function validateCli(cfg: ImmichConfig): Promise<string[]> {
 
 /**
  * The redirect text when the server answers its public ping (`GET /api/server/ping`, sent without the key) with a 3xx, else undefined.
- * The CLI is an external program that follows redirects with `x-api-key` (R756, C3-02): it must not start against an address that
+ * The CLI is an external program that follows redirects with `x-api-key`: it must not start against an address that
  * redirects. A ping that fails or times out says nothing here; the CLI reports what it sees.
  */
 async function redirectProblem(cfg: ImmichConfig): Promise<string | undefined> {
@@ -237,7 +237,7 @@ function landing(result: CliResult, log: string[]): Outcome {
 
 /** How one chunk's files fared: by file from the `-j` result, or all failed with one reason. */
 async function chunkOutcome(args: string[], env: CliEnv, signal?: AbortSignal): Promise<Outcome> {
-  // No time limit (D8): a cancel is how a running chunk ends.
+  // No time limit: a cancel is how a running chunk ends.
   const ran = await runCli(args, env, 0, signal);
   if (!ran.ok) return (file) => (ran.aborted === true ? cancelled(file) : failure(file, ran.error));
   const lines = rawLines(ran.stdout);
@@ -252,7 +252,7 @@ interface Upload {
   from: string;
 }
 
-/** A chunk ready for `immich upload` (R150). */
+/** A chunk ready for `immich upload`. */
 interface StagedChunk {
   /** The files the CLI is given, each with the path it uploads from, in chunk order. */
   uploads: Upload[];
@@ -275,7 +275,7 @@ const stagedPath = (file: MediaFile, at: number, ctx: ExportContext): string =>
 
 /**
  * Where `file`, the `at`th of its chunk, uploads from. With no usable mtime, a copy in the work dir
- * whose mtime is the job's start, which the CLI sends as the asset's dates (R150). The file itself
+ * whose mtime is the job's start, which the CLI sends as the asset's dates. The file itself
  * is never touched: a card is read-only, and the instances after this one read a camera
  * download's own mtime. A copy that fails fails the file, a card read error as a read error.
  */
@@ -321,7 +321,7 @@ async function uploadChunk(cfg: ImmichConfig, chunk: MediaFile[], album: string,
     if (staged.uploads.length === 0) return staged.failed;
     const resultOf = await chunkOutcome(cliArgs(cfg, staged.uploads.map((u) => u.from), album), cliEnv(cfg), ctx.signal);
     const results = staged.uploads.map((u) => resultOf(u.file, path.resolve(u.from)));
-    // A chunk is the unit: an orderly stop ends it as a cancel does (D154), and the files it had uploaded are skipped by the next run.
+    // A chunk is the unit: an orderly stop ends it as a cancel does, and the files it had uploaded are skipped by the next run.
     if (results.some((r) => r.aborted === true)) {
       ctx.log('info', `the Immich CLI was ended by the stop in the middle of a chunk of ${CHUNK} files; the files it had already uploaded are skipped at the next run, which asks the server for each checksum first`);
     }
@@ -340,11 +340,11 @@ async function* chunkResults(cfg: ImmichConfig, chunk: MediaFile[], album: strin
   }
 }
 
-/** Whether `file` is copied into the work dir before it uploads (R150). */
+/** Whether `file` is copied into the work dir before it uploads. */
 const needsStaging = (file: MediaFile, ctx: ExportContext): boolean => needsJobStartMtime(file, ctx.tz);
 
 /**
- * The bytes the work dir has room to stage, beyond the reserve that keeps `aim.db`'s volume from filling (D5, C3-03); unlimited when
+ * The bytes the work dir has room to stage, beyond the reserve that keeps `aim.db`'s volume from filling; unlimited when
  * the reading fails, so a volume `statfs` cannot read stages as it always did.
  */
 async function stagingRoom(ctx: ExportContext): Promise<number> {
@@ -369,7 +369,7 @@ interface Batch {
 }
 
 /**
- * Fits the batch starting at `from` to the room (D5): files are taken in order while their staged copies, together, fit. A file whose copy
+ * Fits the batch starting at `from` to the room: files are taken in order while their staged copies, together, fit. A file whose copy
  * alone does not fit is refused; one that does not fit beside the others waits for the next batch, which reads the room again, the
  * copies of this one having been removed by then. A file uploaded in place stages nothing and costs nothing; with none to stage the
  * room is not even read.
@@ -416,7 +416,7 @@ async function* albumResults(cfg: ImmichConfig, files: MediaFile[], album: strin
 }
 
 async function* exportFiles(cfg: ImmichConfig, files: MediaFile[], ctx: ExportContext): AsyncGenerator<FileResult> {
-  // `immich upload` takes files only (R537): the sidecars a transform made are not sent; the API exporter sends them as `sidecarData`.
+  // `immich upload` takes files only: the sidecars a transform made are not sent; the API exporter sends them as `sidecarData`.
   if (files.some((file) => (file.derivedSidecars ?? []).length > 0)) {
     ctx.log('info', 'Sidecars made by a transform (a metadata stamp) are not sent by the Immich (CLI) exporter; the Immich exporter sends them with the asset');
   }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ClaimKeys, claimKey } from './claims.ts';
 
-// Review focus 1 (Task 184): a destination typed `q:/Photos/` and one typed `Q:\photos` are one destination on Windows, so the
+// A destination typed `q:/Photos/` and one typed `Q:\photos` are one destination on Windows, so the
 // registry that stops two jobs picking one path gives them one key. Drive Q: is one no machine here has, so nothing resolves
 // and the answer is the spelling alone, on a Windows host and a Linux one.
 describe('claimKey on Windows', () => {
@@ -16,7 +16,7 @@ describe('claimKey on Windows', () => {
     expect(claimKey('Q:\\a', 'win32')).not.toBe(claimKey('E:\\a', 'win32'));
   });
 
-  it('on Linux and macOS is the resolved path, lower-cased as ever (R789)', () => {
+  it('on Linux and macOS is the resolved path, lower-cased as ever', () => {
     for (const platform of ['linux', 'darwin'] as const) {
       expect(claimKey('/Import/A/', platform)).toBe('/import/a');
       expect(claimKey('/import/a', platform)).not.toBe(claimKey('/import/b', platform));
@@ -33,7 +33,7 @@ describe('ClaimKeys on Windows', () => {
     expect(keys.keyOf('q:/Photos/a.jpg')).toBe('q:\\photos\\a.jpg');
   });
 
-  // Fix round 1: a root that is a link (a junction) resolves to its target, and that holds for a file typed in another case.
+  // A root that is a link (a junction) resolves to its target, and that holds for a file typed in another case.
   describe('through a link', () => {
     const enoent = (): Promise<string> => Promise.reject(Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' }));
     /** `q:\Link` is a junction to `Q:\Target`; the real realpath of Windows answers for the folder in any case. */

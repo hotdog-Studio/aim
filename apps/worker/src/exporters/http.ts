@@ -27,7 +27,7 @@ export interface PostOptions {
 const MAX_TEXT = 64 * 1024;
 
 /**
- * How much of a successful `getJson` answer is kept (C3-07): a Jellyfin or Emby library list carries each library's whole options and
+ * How much of a successful `getJson` answer is kept: a Jellyfin or Emby library list carries each library's whole options and
  * can pass 64 KiB. A refusal's text keeps `MAX_TEXT`.
  */
 export const MAX_JSON = 4 * 1024 * 1024;
@@ -88,7 +88,7 @@ export interface RequestOptions extends PostOptions {
 }
 
 /**
- * Sends a request and answers whatever came back (R590): a 4xx or 5xx is an answer, not a throw. A redirect is not followed (it
+ * Sends a request and answers whatever came back: a 4xx or 5xx is an answer, not a throw. A redirect is not followed (it
  * would resend the body, and its signature or token, to an address nobody configured). A network failure, a timeout and an abort
  * throw a plain Error whose message names the cause and never the address or a header value, since the address may carry a secret
  * and a header is a token. No retry, and no `Retry-After`: a failure is the file's, and Retry runs it again.
@@ -105,7 +105,7 @@ export async function httpRequest(method: 'GET' | 'POST', url: string, opts: Req
   } catch (e) {
     if (timeout.aborted) throw new Error(`request timed out after ${secondsOf(opts.timeoutMs)}`);
     if (opts.signal?.aborted === true) throw new Error('request aborted');
-    // An address with a login never gets here (the settings refuse it), but fetch's own error would repeat it whole (C3-05).
+    // An address with a login never gets here (the settings refuse it), but fetch's own error would repeat it whole.
     throw new Error(scrubUserinfo(messageOf(e)));
   }
 }
@@ -120,7 +120,7 @@ export interface JsonAnswer extends HttpAnswer {
   json?: unknown;
 }
 
-/** Gets `url` and parses the answer's body as JSON when it is (up to 4 MiB of it, C3-07); see `httpRequest` for what comes back and what throws. */
+/** Gets `url` and parses the answer's body as JSON when it is (up to 4 MiB of it); see `httpRequest` for what comes back and what throws. */
 export async function getJson(url: string, opts: PostOptions): Promise<JsonAnswer> {
   const answer = await httpRequest('GET', url, { ...opts, okMaxBytes: MAX_JSON });
   try {

@@ -34,7 +34,7 @@ import {
 } from './restic.ts';
 import type { ResticConfig } from './restic.ts';
 
-/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app, D144), an unset list in desktop mode. */
+/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app), an unset list in desktop mode. */
 const ANY_FOLDER_STUBS = [
   () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
   ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
@@ -137,7 +137,7 @@ describe('restic config', () => {
     for (const repository of bad) expect(ResticConfigSchema.safeParse({ repository, password: 'x' }).success, repository).toBe(false);
   });
 
-  it('refuses sftp: with the reason, and a URL that carries credentials (R627, R628)', () => {
+  it('refuses sftp: with the reason, and a URL that carries credentials', () => {
     const message = (repository: string): string | undefined =>
       ResticConfigSchema.safeParse({ repository, password: 'x' }).error?.issues.map((issue) => issue.message).join('; ');
     expect(message('sftp:user@host:/srv/restic')).toBe(SFTP_REFUSED);
@@ -154,7 +154,7 @@ describe('restic config', () => {
     expect(locationProblem('rest:https://u:p@host/r')).toBe(USERINFO_REFUSED);
   });
 
-  it('takes rclone:<name>:<path> with a bare remote name and refuses rclone connection strings (C3-01, R105, R115)', () => {
+  it('takes rclone:<name>:<path> with a bare remote name and refuses rclone connection strings', () => {
     const message = (repository: string): string | undefined =>
       ResticConfigSchema.safeParse({ repository, password: 'x' }).error?.issues.map((issue) => issue.message).join('; ');
     // A name the rclone exporter takes: word characters, spaces, dots, @, + and -.
@@ -166,7 +166,7 @@ describe('restic config', () => {
     expect(locationProblem('rclone:nas:repo')).toBeUndefined();
   });
 
-  it('refuses an rclone connection string at Test and at job start, before any restic call (C3-01)', async () => {
+  it('refuses an rclone connection string at Test and at job start, before any restic call', async () => {
     const calls = scriptRuns([]);
     const config = { repository: 'rclone:nas,host=evil.example:repo', password: PASSWORD } as ResticConfig;
     const tested = await resticExporter.create('t', config).test!();
@@ -176,7 +176,7 @@ describe('restic config', () => {
     expect(calls).toHaveLength(0);
   });
 
-  describe('the repository field\'s `dir` widget (design 6.5)', () => {
+  describe('the repository field\'s `dir` widget', () => {
     /** One repository of each shape the exporter documents, besides a folder: the four backends. */
     const URLS = ['s3:s3.amazonaws.com/bucket/restic', 's3:https://minio.example:9000/bucket', 'b2:bucket:path/in/it', 'rest:https://host:8000/repo', 'rest:http://127.0.0.1:8000/', 'rclone:remote:path/in/it'];
 
@@ -494,7 +494,7 @@ describe('restic backup', () => {
     expect(failed.map((r) => r.error)).toEqual(Array(3).fill('boom ***'));
   });
 
-  it('an orderly stop (soft) and a cancel both end the snapshot at once, and the job log says the next run reuses what restic already stored (D154)', async () => {
+  it('an orderly stop (soft) and a cancel both end the snapshot at once, and the job log says the next run reuses what restic already stored', async () => {
     for (const stop of ['interrupt', 'cancel'] as const) {
       const ctx = contextOf();
       setStreamRunner(async (cmd, args, opts) => {
@@ -510,7 +510,7 @@ describe('restic backup', () => {
     }
   });
 
-  it('gives the backup stream a note that lands in the job log as a warning: how restic was ended, what was left running (final review N2)', async () => {
+  it('gives the backup stream a note that lands in the job log as a warning: how restic was ended, what was left running', async () => {
     const ctx = contextOf();
     setStreamRunner(async (_cmd, _args, opts = {}): Promise<StreamResult> => {
       opts.onNote?.('The process list could not be read: what it started may be left running.');
@@ -709,7 +709,7 @@ function csvBareField(line: string, at: number): [string, number] {
   return [field, at + field.length];
 }
 
-describe('rcloneProgramOption: the argument after -o as restic reads it, both layers (Task 186)', () => {
+describe('rcloneProgramOption: the argument after -o as restic reads it, both layers', () => {
   const paths = [
     '/usr/local/bin/rclone',
     '/opt/my tools/rclone',
@@ -741,7 +741,7 @@ describe('rcloneProgramOption: the argument after -o as restic reads it, both la
   });
 });
 
-describe('quoteForRestic: the rclone path as restic splits it (Task 186)', () => {
+describe('quoteForRestic: the rclone path as restic splits it', () => {
   const samples = [
     '/usr/local/bin/rclone',
     '/opt/my tools/rclone',
@@ -782,7 +782,7 @@ describe('quoteForRestic: the rclone path as restic splits it (Task 186)', () =>
     expect(quoteForRestic('')).toBeUndefined();
   });
 
-  it('is undefined for a path with a line break in it: the CSV layer of -o reads by line (ledger 277)', () => {
+  it('is undefined for a path with a line break in it: the CSV layer of -o reads by line', () => {
     for (const odd of ['/data/a' + String.fromCodePoint(10) + 'b/rclone', '/data/a' + String.fromCodePoint(13) + '/rclone', 'C:/a' + String.fromCodePoint(13, 10) + 'b/rclone.exe']) {
       expect(quoteForRestic(odd), JSON.stringify(odd)).toBeUndefined();
       expect(rcloneProgramOption(odd), JSON.stringify(odd)).toBeUndefined();
@@ -790,7 +790,7 @@ describe('quoteForRestic: the rclone path as restic splits it (Task 186)', () =>
   });
 });
 
-describe('the rclone that restic starts is the one AIM resolved (Task 186, design 5.5)', () => {
+describe('the rclone that restic starts is the one AIM resolved', () => {
   const asked: string[] = [];
   const resolveWith = (answer: Awaited<ReturnType<typeof resolveTool>>, platform: 'linux' | 'win32' = 'linux'): void => {
     asked.length = 0;
@@ -821,7 +821,7 @@ describe('the rclone that restic starts is the one AIM resolved (Task 186, desig
     expect(statuses(done)).toEqual(['done', 'done', 'done']);
   });
 
-  it('does the same for an rclone fetched into the bundled folder (tools:fetch, D75): restic would not find it on PATH, so it is told the path', async () => {
+  it('does the same for an rclone fetched into the bundled folder (tools:fetch): restic would not find it on PATH, so it is told the path', async () => {
     const bundled = { name: 'rclone', path: '/opt/aim/tools/rclone', via: 'bundled' as const, runnable: true as const };
     resolveWith(bundled);
     const calls = scriptRuns([{ code: 0 }]);
@@ -1028,7 +1028,7 @@ describe('restic validate() and test()', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('refuses an sftp: repository at save time, job start and Test even when the config skipped the schema (R627)', async () => {
+  it('refuses an sftp: repository at save time, job start and Test even when the config skipped the schema', async () => {
     const calls = scriptRuns([]);
     const config = { ...configOf(), repository: 'sftp:host:/srv/restic' };
     expect(await resticExporter.validate!(config, AppSettingsSchema.parse({}))).toEqual([{ path: 'repository', message: SFTP_REFUSED }]);
@@ -1042,7 +1042,7 @@ describe('restic validate() and test()', () => {
   });
 });
 
-// Task 198: restic's own words on Windows. Measured against restic 0.19.1 on Windows 11 (restic.lane.test.ts proves the same against the real
+// Restic's own words on Windows. Measured against restic 0.19.1 on Windows 11 (restic.lane.test.ts proves the same against the real
 // program): a `verbose_status` item is a SNAPSHOT path ("/C/Users/me/a.jpg" for C:\Users\me\a.jpg), an `error` item is the native path. The
 // first reading took every file for one restic "did not report" and failed the whole job.
 describe('restic item paths: the snapshot path of a verdict is the file AIM sent, on either platform', () => {

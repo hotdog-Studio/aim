@@ -73,7 +73,7 @@ function httpFailure(stderr: string): string | undefined {
 }
 
 /**
- * What the CLI said went wrong (R100): the deepest `[cause]` of a crash (for a dual-stack host,
+ * What the CLI said went wrong: the deepest `[cause]` of a crash (for a dual-stack host,
  * whose cause is an AggregateError naming no address, the last `Error: connect` line under it),
  * an HTTP error's message, the last `Error:` line, the last stderr line, then the first stdout
  * line (a missing permission says what is missing there, then how to fix it); undefined when

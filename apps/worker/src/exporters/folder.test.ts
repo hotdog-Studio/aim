@@ -18,7 +18,7 @@ import { AppSettingsSchema } from '@aim/core/settings';
 import { configDirOf, defaultImportRoot } from '@aim/core/platform';
 import { CONFIG_DIR_REFUSED, FolderConfigSchema, SKIP_COLLISION_ERROR, cardRootOf, folderExporter, folderRoots, withSuffix } from './folder.ts';
 
-/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app, D144), an unset list in desktop mode. */
+/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app), an unset list in desktop mode. */
 const ANY_FOLDER_STUBS = [
   () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
   ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
@@ -34,7 +34,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual, stat: vi.fn(actual.stat) };
 });
-// ...and `renameRetry` with its waits skipped (R501): a rename the test refuses with EPERM is retried six times, instantly.
+// ...and `renameRetry` with its waits skipped: a rename the test refuses with EPERM is retried six times, instantly.
 vi.mock('../fsutil.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../fsutil.ts')>();
   return { ...actual, renameRetry: (src: string, dst: string, deps?: Parameters<typeof actual.renameRetry>[2]) => actual.renameRetry(src, dst, { wait: async () => undefined, ...deps }) };
@@ -150,7 +150,7 @@ const dated = (...names: string[]) => path.join(root, '2026', '2026-10-23', ...n
 const text = (file: string) => readFile(file, 'utf8');
 
 describe('folderExporter', () => {
-  it('labels min_free_gb "Refuse below (GB free)": a job-start refusal floor, not a warning (D21)', () => {
+  it('labels min_free_gb "Refuse below (GB free)": a job-start refusal floor, not a warning', () => {
     const schema = FolderConfigSchema.toJSONSchema({ io: 'input' }) as { properties: Record<string, Record<string, unknown>> };
     expect(schema.properties['min_free_gb']).toMatchObject({
       title: 'Refuse below (GB free)',
@@ -244,7 +244,7 @@ describe('export', () => {
       expect(result).toMatchObject({ status: 'done', location: dated('DSC04512_1.ARW') });
     });
 
-    it('names the file from the moment its export begins, so the checks of the destination and of the source (two hashes of a big file) are a file being finished (D154)', async () => {
+    it('names the file from the moment its export begins, so the checks of the destination and of the source (two hashes of a big file) are a file being finished', async () => {
       const ctx = context();
       const named: Array<Array<[number, string | undefined]>> = [];
       const real = vi.mocked(hashFile).getMockImplementation()!;
@@ -258,7 +258,7 @@ describe('export', () => {
       expect(named.every((calls) => calls[0]?.[0] === 0 && calls[0]?.[1] === ARW)).toBe(true);
     });
 
-    it('fails, leaving the existing file alone, under collision skip (R39)', async () => {
+    it('fails, leaving the existing file alone, under collision skip', async () => {
       const file = await cardFile(ARW, 'second, longer');
       const src = file.path;
       const ctx = context();
@@ -289,7 +289,7 @@ describe('export', () => {
       expect(await text(dated('DSC04512.ARW'))).toBe('first');
     });
 
-    it('keeps the card path on a size-only match under verify: off (R39)', async () => {
+    it('keeps the card path on a size-only match under verify: off', async () => {
       const file = await cardFile(ARW, 'FIRST');
       const src = file.path;
       const [result] = await runExport({ verify: 'off' }, [file]);
@@ -305,7 +305,7 @@ describe('export', () => {
     await cardFile('DCIM/101MSDCF/DSC04512.ARW', 'shot two'),
   ];
 
-  it('writes two files that render to one path in a job as name and name_1 (Review Focus 2)', async () => {
+  it('writes two files that render to one path in a job as name and name_1', async () => {
     const first = await runExport({}, await sameNameTwice());
     expect(first.map((r) => [r.status, r.location])).toEqual([
       ['done', dated('DSC04512.ARW')],
@@ -322,7 +322,7 @@ describe('export', () => {
   });
 
   it.each(['skip', 'overwrite'])(
-    'suffixes an in-job duplicate under collision %s instead of applying the policy (R16)',
+    'suffixes an in-job duplicate under collision %s instead of applying the policy',
     async (collision) => {
       const results = await runExport({ collision }, await sameNameTwice());
       expect(results.map((r) => [r.status, r.location])).toEqual([
@@ -345,9 +345,9 @@ describe('export', () => {
     expect(await text(dated('DSC04512_2.ARW'))).toBe('shot three');
   });
 
-  describe('a later file never replaces what an earlier one of the job placed (R789)', () => {
+  describe('a later file never replaces what an earlier one of the job placed', () => {
     /**
-     * Runs `body` as the Linux worker in the container does. This is the R789 case: the worker is case-sensitive and its destination (an
+     * Runs `body` as the Linux worker in the container does. This is the case where the worker is case-sensitive and its destination (an
      * exFAT, NTFS or SMB share) is not. On a case-insensitive test filesystem (Windows, macOS) the two names then meet as on that share. On a
      * case-sensitive one they do not, and the second file must take `_1` all the same. A destination claim must never depend on the platform.
      */
@@ -367,7 +367,7 @@ describe('export', () => {
       return Promise.all(done.map(async (r) => ((await text(r.location!)) === contents.get(r.file.relpath) ? 'own bytes' : `lost ${r.file.relpath}`)));
     }
 
-    it('gives a second file whose name differs only in case `_1` under collision overwrite, so the first’s bytes stay (R789)', async () => {
+    it('gives a second file whose name differs only in case `_1` under collision overwrite, so the first’s bytes stay', async () => {
       const contents = new Map([
         ['DCIM/100MSDCF/IMG_0001.JPG', 'shot one, longer'],
         ['DCIM/101MSDCF/IMG_0001.jpg', 'shot two'],
@@ -381,8 +381,8 @@ describe('export', () => {
       expect(await eachDoneHoldsItsOwnBytes(results, contents)).toEqual(['own bytes', 'own bytes']);
     });
 
-    // Under skip, such a file is the job's own as an in-job duplicate is (R16): `_n`, not a policy skip.
-    it.each(['overwrite', 'skip'])('takes `_n` under collision %s past a file another Folder instance of the same job placed on one root: never replaced, never a policy skip (R789)', async (collision) => {
+    // Under skip, such a file is the job's own as an in-job duplicate is: `_n`, not a policy skip.
+    it.each(['overwrite', 'skip'])('takes `_n` under collision %s past a file another Folder instance of the same job placed on one root: never replaced, never a policy skip', async (collision) => {
       const contents = new Map([
         ['DCIM/100MSDCF/DSC04512.ARW', 'shot one, longer'],
         ['DCIM/101MSDCF/DSC04512.ARW', 'shot two'],
@@ -401,7 +401,7 @@ describe('export', () => {
       expect(await eachDoneHoldsItsOwnBytes([...first, ...second], contents)).toEqual(['own bytes', 'own bytes']);
     });
 
-    it('still replaces, under collision overwrite, a file another job left (R789 is per job)', async () => {
+    it('still replaces, under collision overwrite, a file another job left', async () => {
       await runExport({}, [await cardFile(ARW, 'old')], context({ jobId: 1 }));
       const [result] = await runExport({ collision: 'overwrite' }, [await cardFile(ARW, 'new, longer')], context({ jobId: 2 }));
       expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
@@ -409,7 +409,7 @@ describe('export', () => {
     });
   });
 
-  describe('a job running beside another never writes where the other placed a file until it has ended (R791)', () => {
+  describe('a job running beside another never writes where the other placed a file until it has ended', () => {
     /** A job the queue runs: its claims are held until `end()` (the job queue's end of the job, after its after-import step). */
     const running: Array<() => void> = [];
     // A case that failed before its job's end must not leave the claims held for the cases after it.
@@ -460,7 +460,7 @@ describe('export', () => {
     });
   });
 
-  describe('destinations shared by concurrent exports (R38)', () => {
+  describe('destinations shared by concurrent exports', () => {
     const sorted = (names: string[]) => [...names].sort((a, b) => a.localeCompare(b));
 
     it('keeps two jobs writing one destination apart: both files intact, the second as _1', async () => {
@@ -543,7 +543,7 @@ describe('export', () => {
     });
   });
 
-  describe('verification before the rename (R18)', () => {
+  describe('verification before the rename', () => {
     it('retries a bad write once under reread, then fails with nothing left behind', async () => {
       const file = await cardFile(ARW, 'raw bytes');
       const src = file.path;
@@ -649,7 +649,7 @@ describe('export', () => {
       expect(Math.round((await stat(dated('20261023_DSC04512.xmp'))).mtimeMs)).toBe(MTIME);
     });
 
-    describe('reports the sidecars it placed (D1, R745, C1-01)', () => {
+    describe('reports the sidecars it placed', () => {
       const VOICE = 'DCIM/100MSDCF/DSC04512.WAV';
       const XMP = 'DCIM/100MSDCF/DSC04512.xmp';
 
@@ -694,7 +694,7 @@ describe('export', () => {
       /**
        * Watches the renames that give a file the name `name`, and returns the text of each part in the order it was renamed (a rename of a part
        * holding one of `refuse` is refused with the EPERM Windows raises for a rename over a name another writer still has open). `copySidecars`
-       * orders a card sidecar and a transform's sidecar of one name (Owner D56), so this is what a test reads the order from.
+       * orders a card sidecar and a transform's sidecar of one name, so this is what a test reads the order from.
        */
       function watchRenamesTo(name: string, refuse: readonly string[] = []): string[] {
         const renamed: string[] = [];
@@ -702,7 +702,7 @@ describe('export', () => {
         vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
           if (path.basename(String(to)) !== name) return rename(from, to);
           const body = await readFile(from, 'utf8');
-          if (!renamed.includes(body)) renamed.push(body); // a refused rename is retried (Task 185): each part is listed once
+          if (!renamed.includes(body)) renamed.push(body); // a refused rename is retried: each part is listed once
           if (refuse.includes(body)) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${String(from)}' -> '${String(to)}'`), { code: 'EPERM' });
           return rename(from, to);
         });
@@ -733,18 +733,18 @@ describe('export', () => {
         return { result, logs: ctx.logs, leftovers };
       }
 
-      it('writes a transform’s sidecar over a card sidecar of the same name under collision overwrite, in that order: the transform’s wins, the card’s is not listed (M3, Owner D56)', async () => {
+      it('writes a transform’s sidecar over a card sidecar of the same name under collision overwrite, in that order: the transform’s wins, the card’s is not listed', async () => {
         const renamed = watchRenamesTo('DSC04512.xmp');
         const { result, leftovers } = await exportCardAndTransformSidecar();
         expect(result?.status).toBe('done');
         expect(renamed).toEqual(['<camera/>', '<stamp/>']);
         expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
-        // The card's bytes are not what is at that name, so it is not reported placed and stays on the card (R787).
+        // The card's bytes are not what is at that name, so it is not reported placed and stays on the card.
         expect(result?.sidecars ?? []).toEqual([]);
         expect(leftovers).toEqual([]);
       });
 
-      it('keeps that order when the card’s copy is the slow one: the transform’s sidecar waits for it, it does not finish first (Owner D56)', async () => {
+      it('keeps that order when the card’s copy is the slow one: the transform’s sidecar waits for it, it does not finish first', async () => {
         // The card's sidecar is read late; with both copies started together it would be renamed after the transform's and win the name.
         const cardSidecar = path.join(card, 'DCIM', '100MSDCF', 'DSC04512.xmp');
         const stat = fs.promises.stat.bind(fs.promises);
@@ -761,7 +761,7 @@ describe('export', () => {
         expect(leftovers).toEqual([]);
       });
 
-      it('lists the card sidecar when the transform’s sidecar could not take the name (its rename was refused): the card’s bytes are what is there (R787, M3)', async () => {
+      it('lists the card sidecar when the transform’s sidecar could not take the name (its rename was refused): the card’s bytes are what is there', async () => {
         const renamed = watchRenamesTo('DSC04512.xmp', ['<stamp/>']);
         const { result, logs, leftovers } = await exportCardAndTransformSidecar();
         expect(result?.status).toBe('done');
@@ -772,7 +772,7 @@ describe('export', () => {
         expect(leftovers).toEqual([]);
       });
 
-      it('lets the transform’s sidecar take the name when the card’s rename was refused: it is not listed, the transform’s bytes are there (M3)', async () => {
+      it('lets the transform’s sidecar take the name when the card’s rename was refused: it is not listed, the transform’s bytes are there', async () => {
         const renamed = watchRenamesTo('DSC04512.xmp', ['<camera/>']);
         const { result, logs, leftovers } = await exportCardAndTransformSidecar();
         expect(result?.status).toBe('done');
@@ -783,7 +783,7 @@ describe('export', () => {
         expect(leftovers).toEqual([]);
       });
 
-      it('leaves no file at the name, and lists no sidecar, when both renames were refused: the clip is still done and no part is left (M3)', async () => {
+      it('leaves no file at the name, and lists no sidecar, when both renames were refused: the clip is still done and no part is left', async () => {
         watchRenamesTo('DSC04512.xmp', ['<camera/>', '<stamp/>']);
         const { result, leftovers } = await exportCardAndTransformSidecar();
         expect(result?.status).toBe('done');
@@ -792,7 +792,7 @@ describe('export', () => {
         expect(leftovers).toEqual([]);
       });
 
-      describe.each(['overwrite', 'suffix', 'skip'] as const)('a clip new at its name under collision %s (Owner D57)', (collision) => {
+      describe.each(['overwrite', 'suffix', 'skip'] as const)('a clip new at its name under collision %s', (collision) => {
         const XMP_NAME = 'DCIM/100MSDCF/DSC04512.xmp';
         const JPG = 'DCIM/100MSDCF/DSC04512.JPG';
 
@@ -821,7 +821,7 @@ describe('export', () => {
           expect(leftovers).toEqual([]);
         });
 
-        it('keeps a card sidecar an earlier file of the job placed: a later file’s transform sidecar of its name is left out, the card’s bytes stay (R787)', async () => {
+        it('keeps a card sidecar an earlier file of the job placed: a later file’s transform sidecar of its name is left out, the card’s bytes stay', async () => {
           await cardFile(XMP_NAME, '<camera/>');
           const made = path.join(dir, 'work', 'DSC04512.xmp');
           await mkdir(path.dirname(made), { recursive: true });
@@ -836,7 +836,7 @@ describe('export', () => {
         });
       });
 
-      it('lists the card sidecar when the transform’s replacing write of a new clip’s sidecar was refused: the card’s bytes are still what is there (Owner D57, R787)', async () => {
+      it('lists the card sidecar when the transform’s replacing write of a new clip’s sidecar was refused: the card’s bytes are still what is there', async () => {
         const renamed = watchRenamesTo('DSC04512.xmp', ['<stamp/>']);
         const { result, logs, leftovers } = await exportCardAndTransformSidecar({ collision: 'suffix', older: false });
         expect(result?.status).toBe('done');
@@ -847,7 +847,7 @@ describe('export', () => {
         expect(leftovers).toEqual([]);
       });
 
-      it('does not replace the name when it no longer holds the card sidecar this import placed: it was changed in between, so the card’s is not listed and the other bytes stay (Owner D57)', async () => {
+      it('does not replace the name when it no longer holds the card sidecar this import placed: it was changed in between, so the card’s is not listed and the other bytes stay', async () => {
         // Someone rewrites the card sidecar's name after it was placed and before the transform's write reads it.
         const real = vi.mocked(hashFile).getMockImplementation()!;
         vi.mocked(hashFile).mockImplementation(async (file, ...rest) => {
@@ -865,7 +865,7 @@ describe('export', () => {
 
       // On a case-sensitive file system `DSC04512.XMP` and `DSC04512.xmp` are two files. The exporter's claims fold case (`foldCase`), so the two count as
       // one name for the card-then-transform order and for the post-pass, but a transform's write only ever replaces the card sidecar at its OWN exact
-      // path (Owner D57): a different-cased file is another file. The destination's case-sensitivity is probed (`caseSensitive`), not read from the platform.
+      // path: a different-cased file is another file. The destination's case-sensitivity is probed (`caseSensitive`), not read from the platform.
       it('treats a card sidecar and a transform’s sidecar whose names differ only in case as one name: both files kept on a case-sensitive destination, one on a case-insensitive one, the card’s not listed', async () => {
         const { result } = await exportCardAndTransformSidecar({ collision: 'suffix', older: false, cardSidecar: 'DCIM/100MSDCF/DSC04512.XMP' });
         expect(result?.status).toBe('done');
@@ -876,11 +876,11 @@ describe('export', () => {
       });
 
       // The card's `.XMP` and a `.xmp` that was at the destination before the import and holds the very same bytes. The outcome depends on what the destination
-      // is, which is probed (`caseSensitive`), not read from the platform, and the case runs on both kinds (Task 198: it used to skip on default NTFS):
-      // - case-sensitive: two files; the transform's `.xmp` is not the card sidecar this import wrote, so it never replaces the older file (D57);
+      // is, which is probed (`caseSensitive`), not read from the platform, and the case runs on both kinds (it used to skip on default NTFS):
+      // - case-sensitive: two files; the transform's `.xmp` is not the card sidecar this import wrote, so it never replaces the older file;
       // - case-insensitive: one file, whose bytes are the card's own but which this import did not write, so the card's sidecar is not listed as placed (its name
       //   is taken) and the transform's is refused. The older file is left as it is either way.
-      it('never replaces a file of another case that was at the destination before the import, even one with the card sidecar’s bytes (Owner D57), whatever the destination makes of the two names', async () => {
+      it('never replaces a file of another case that was at the destination before the import, even one with the card sidecar’s bytes, whatever the destination makes of the two names', async () => {
         const { result, logs, leftovers } = await exportCardAndTransformSidecar({
           collision: 'suffix',
           older: false,
@@ -907,7 +907,7 @@ describe('export', () => {
         expect(leftovers).toEqual([]);
       });
 
-      it('keeps a card sidecar one file placed when a later file’s transform sidecar takes its name under collision overwrite: the card’s bytes stay at the name (R787)', async () => {
+      it('keeps a card sidecar one file placed when a later file’s transform sidecar takes its name under collision overwrite: the card’s bytes stay at the name', async () => {
         const JPG = 'DCIM/100MSDCF/DSC04512.JPG';
         const XMP_NAME = 'DCIM/100MSDCF/DSC04512.xmp';
         await cardFile(XMP_NAME, '<camera/>');
@@ -926,7 +926,7 @@ describe('export', () => {
         expect(await text(dated('DSC04512.xmp'))).toBe('<camera/>');
       });
 
-      it('never replaces a card sidecar an earlier instance of the job placed and recorded, not even with a transform’s sidecar of a later instance that replaces files (R794 3)', async () => {
+      it('never replaces a card sidecar an earlier instance of the job placed and recorded, not even with a transform’s sidecar of a later instance that replaces files', async () => {
         const JPG = 'DCIM/100MSDCF/DSC04512.JPG';
         const XMP_NAME = 'DCIM/100MSDCF/DSC04512.xmp';
         await cardFile(XMP_NAME, '<camera/>');
@@ -950,7 +950,7 @@ describe('export', () => {
         expect(ctx.logs.some((l) => l.includes('DSC04512.xmp') && l.includes('earlier instance of this job'))).toBe(true);
       });
 
-      it('says so when a card sidecar is written over a transform’s sidecar of an earlier file, and does not count it as copied (R787)', async () => {
+      it('says so when a card sidecar is written over a transform’s sidecar of an earlier file, and does not count it as copied', async () => {
         const JPG = 'DCIM/100MSDCF/DSC04512.JPG';
         const XMP_NAME = 'DCIM/100MSDCF/DSC04512.xmp';
         await cardFile(XMP_NAME, '<camera/>');
@@ -979,7 +979,7 @@ describe('export', () => {
       });
     });
 
-    it('finds the sidecar under the stem of a local copy an earlier exporter renamed (R17)', async () => {
+    it('finds the sidecar under the stem of a local copy an earlier exporter renamed', async () => {
       const prev = path.join(dir, 'prev', '2026');
       await mkdir(prev, { recursive: true });
       await writeFile(path.join(prev, 'RENAMED_1.ARW'), 'raw');
@@ -1001,7 +1001,7 @@ describe('export', () => {
       expect(ctx.logs).toEqual([]);
     });
 
-    it('copies the sidecar from sourcePath when the moved copy has none (DO5)', async () => {
+    it('copies the sidecar from sourcePath when the moved copy has none', async () => {
       const xmp = await cardFile('DCIM/100MSDCF/IMG.xmp', '<xmp card/>');
       const onCard = await cardFile('DCIM/100MSDCF/IMG.ARW', 'raw', { sidecars: [xmp.relpath] });
       // An earlier instance's copy, renamed and without the sidecar (its `sidecars` off).
@@ -1016,7 +1016,7 @@ describe('export', () => {
       expect(ctx.logs).toEqual([]);
     });
 
-    describe('sidecars a transform made (R537)', () => {
+    describe('sidecars a transform made', () => {
       /** A stamp's `.xmp` in a work dir, and the photo it belongs to on the card. */
       async function stamped(xmp = '<stamp/>', extra: Partial<MediaFile> = {}, bytes = 'raw'): Promise<MediaFile> {
         const made = path.join(dir, 'work', 'DSC04512.xmp');
@@ -1101,7 +1101,7 @@ describe('export', () => {
       });
     });
 
-    describe('pro sidecars, in other folders and under names of their own (Task 95)', () => {
+    describe('pro sidecars, in other folders and under names of their own', () => {
       const P2 = 'CONTENTS/VIDEO/0001AB.MXF';
       const P2_SIDECARS = [
         'CONTENTS/AUDIO/0001AB00.MXF',
@@ -1161,7 +1161,7 @@ describe('export', () => {
         ]);
       });
 
-      it('finds the sidecar of a clip an earlier exporter moved, at the card, when the copy has none (DO5)', async () => {
+      it('finds the sidecar of a clip an earlier exporter moved, at the card, when the copy has none', async () => {
         const onCard = await p2Card();
         const prev = path.join(dir, 'prev');
         await mkdir(prev, { recursive: true });
@@ -1228,7 +1228,7 @@ describe('export', () => {
         expect([result?.status, ctx.logs.filter((l) => l.includes('0001AB.WAV')).length, (await readdir(dated())).length]).toEqual(['done', 1, 5]);
       });
 
-      it('copies only the clip’s essential files, its audio channels, when the layout turns sidecars off (R517)', async () => {
+      it('copies only the clip’s essential files, its audio channels, when the layout turns sidecars off', async () => {
         await runExport({ sidecars: false }, [await p2Card()]);
         expect((await readdir(dated())).sort((a, b) => a.localeCompare(b))).toEqual(['0001AB.MXF', '0001AB00.MXF']);
       });
@@ -1245,7 +1245,7 @@ describe('export', () => {
         expect(await readdir(dated())).toEqual(['C0001.MP4']);
       });
 
-      it('reads an essential copy back under verify: a copy that does not match never takes its name, and the clip fails for this instance (R520)', async () => {
+      it('reads an essential copy back under verify: a copy that does not match never takes its name, and the clip fails for this instance', async () => {
         const create = fs.createWriteStream;
         const spy = vi.spyOn(fs, 'createWriteStream').mockImplementation((file, options) => {
           const stream = create(file, options);
@@ -1275,7 +1275,7 @@ describe('export', () => {
         expect(result?.status).toBe('done');
       });
 
-      it('takes the next free _n for an essential channel whose name another file of a different size holds, and the clip is done (M9)', async () => {
+      it('takes the next free _n for an essential channel whose name another file of a different size holds, and the clip is done', async () => {
         const clip = await p2Card();
         await mkdir(dated(), { recursive: true });
         await writeFile(dated('0001AB00.MXF'), 'a channel of another card, of another length');
@@ -1287,7 +1287,7 @@ describe('export', () => {
         ]);
       });
 
-      it('skips the names _1 and _2 when they are held too, and a retry leaves the fallback copy as it is (M9)', async () => {
+      it('skips the names _1 and _2 when they are held too, and a retry leaves the fallback copy as it is', async () => {
         const clip = await p2Card();
         await mkdir(dated(), { recursive: true });
         await Promise.all(['0001AB00.MXF', '0001AB00_1.MXF'].map((name) => writeFile(dated(name), `${name} of another card, longer than the channel`)));
@@ -1301,7 +1301,7 @@ describe('export', () => {
         expect(await text(dated('0001AB00_2.MXF'))).toBe('bytes of CONTENTS/AUDIO/0001AB00.MXF');
       });
 
-      it('names the file that holds an optional sidecar’s name instead of the raw error, and leaves the clip done (M9)', async () => {
+      it('names the file that holds an optional sidecar’s name instead of the raw error, and leaves the clip done', async () => {
         const clip = await p2Card();
         await mkdir(dated(), { recursive: true });
         await writeFile(dated('0001AB.XML'), 'another card’s clip metadata, of another length');
@@ -1386,7 +1386,7 @@ describe('export', () => {
     await rm(gone.path);
     const results = await runExport({}, [gone, await cardFile(ARW, 'raw')]);
     expect(results.map((r) => r.status)).toEqual(['failed', 'done']);
-    // The source could not be read: the importer maps this prefix to read_error (R22).
+    // The source could not be read: the importer maps this prefix to read_error.
     expect(results[0].error).toMatch(/^read error: .*ENOENT/);
     expect(existsSync(dated('GONE.JPG'))).toBe(false);
   });
@@ -1413,7 +1413,7 @@ describe('export', () => {
   });
 });
 
-describe('card mirror and copy_all_files (Task 96)', () => {
+describe('card mirror and copy_all_files', () => {
   const MIRROR = { preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}' };
   const P2 = 'CONTENTS/VIDEO/0001AB.MXF';
   const P2_SIDECARS = ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/CLIP/0001AB.XML', 'CONTENTS/ICON/0001AB.BMP', 'CONTENTS/PROXY/0001AB.MP4'];
@@ -1499,7 +1499,7 @@ describe('card mirror and copy_all_files (Task 96)', () => {
       ]);
     });
 
-    it('puts a RAW clip’s sidecars into the RAW subfolder and a video clip’s into the kind folder under a custom {card_path} template (510)', async () => {
+    it('puts a RAW clip’s sidecars into the RAW subfolder and a video clip’s into the kind folder under a custom {card_path} template', async () => {
       const ctx = context();
       const layout = { folder_template: '{YYYY}/{card_path}', sidecars: true, raw_subfolder: 'RAW', split_kind: true };
       const xmp = await cardFile('DCIM/100A/DSC1.xmp', '<xmp/>');
@@ -1554,7 +1554,7 @@ describe('card mirror and copy_all_files (Task 96)', () => {
       ]);
     });
 
-    it('are not copied under a date layout, even handed one: the file fails with the reason and nothing lands (decision 2)', async () => {
+    it('are not copied under a date layout, even handed one: the file fails with the reason and nothing lands', async () => {
       const file = await support('CONTENTS/LASTCLIP.TXT', '0001AB');
       const [result] = await runExport({ copy_all_files: true }, [file]);
       expect([result?.status, result?.error, existsSync(dated('CONTENTS', 'LASTCLIP.TXT'))]).toEqual([
@@ -1696,7 +1696,7 @@ describe('validate', () => {
     expect(await validate({ create_root: false, videos_root: videos })).toEqual([`Root does not exist: ${videos}`]);
   });
 
-  // On Windows a mountpoint is a drive other than the system drive or a share (design 5.3), so the folder is made one of the system drive's.
+  // On Windows a mountpoint is a drive other than the system drive or a share, so the folder is made one of the system drive's.
   it('reports a root that is not a mountpoint (on Windows: a root on the system drive)', async () => {
     await mkdir(root);
     if (!posix) vi.stubEnv('SystemDrive', path.parse(root).root.slice(0, 2));
@@ -1708,7 +1708,7 @@ describe('validate', () => {
   });
 });
 
-describe('roots under the config folder (D12, C3-08)', () => {
+describe('roots under the config folder', () => {
   let configDir: string;
   beforeEach(async () => {
     configDir = path.join(dir, 'config');
@@ -1748,7 +1748,7 @@ describe('roots under the config folder (D12, C3-08)', () => {
     }
   });
 
-  it('accepts a root beside the config folder, one whose name only starts like it, and one outside AIM_ALLOWED_ROOTS (D12: no roots policy)', async () => {
+  it('accepts a root beside the config folder, one whose name only starts like it, and one outside AIM_ALLOWED_ROOTS (no roots policy)', async () => {
     vi.stubEnv('AIM_ALLOWED_ROOTS', path.join(dir, 'nowhere'));
     expect(await problems({ root })).toEqual([]);
     expect(await problems({ root: `${configDir}-backup` })).toEqual([]);
@@ -1833,7 +1833,7 @@ describe('freeBytes and isMountpoint', () => {
   });
 });
 
-describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
+describe('asc_mhl: one ASC MHL generation per job', () => {
   const MIRROR = { preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}' };
   const P2 = 'CONTENTS/VIDEO/0001AB.MXF';
   const P2_SIDECARS = ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/CLIP/0001AB.XML', 'CONTENTS/ICON/0001AB.BMP', 'CONTENTS/PROXY/0001AB.MP4'];
@@ -1915,7 +1915,7 @@ describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
     ]);
   });
 
-  it('lists a sidecar a transform made beside the file, as it is on disk (R537)', async () => {
+  it('lists a sidecar a transform made beside the file, as it is on disk', async () => {
     const made = path.join(dir, 'work', 'DSC04512.xmp');
     await mkdir(path.dirname(made), { recursive: true });
     await writeFile(made, '<stamp/>');
@@ -2110,7 +2110,7 @@ describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
     });
   });
 
-  it('stops hashing between small chunks of files once the job is cancelled, writes no generation and reports what it is doing (546)', async () => {
+  it('stops hashing between small chunks of files once the job is cancelled, writes no generation and reports what it is doing', async () => {
     const ctx = context();
     await mkdir(root, { recursive: true });
     const names = Array.from({ length: 12 }, (_, i) => `F${String(i).padStart(2, '0')}.ARW`);
@@ -2131,7 +2131,7 @@ describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
     ]);
   });
 
-  it('says it is writing the generation before it hashes the files that have no hash yet (546)', async () => {
+  it('says it is writing the generation before it hashes the files that have no hash yet', async () => {
     const ctx = context();
     await runJob({ asc_mhl: true }, [await cardFile(ARW, 'raw bytes')], ctx);
     expect(ctx.logs.filter((l) => l.includes('ASC MHL: reading'))).toEqual(['info: ASC MHL: reading 1 file for the generation in ' + path.join(root)]);
@@ -2246,7 +2246,7 @@ describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
   });
 });
 
-describe('the link fast path (Task 138, R668, R706): the file is linked into place and its drop-folder name removed last', () => {
+describe('the link fast path: the file is linked into place and its drop-folder name removed last', () => {
   const XMP = 'DCIM/100MSDCF/DSC04512.xmp';
 
   /** A file of a drop card: read where it stands, so its `sourcePath` is its `path`. */
@@ -2256,7 +2256,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     return file;
   }
 
-  /** `only`: the kinds this instance is the sole destination of (R704); every kind unless a test narrows it. */
+  /** `only`: the kinds this instance is the sole destination of; every kind unless a test narrows it. */
   const dropCtx = (after_import: 'keep' | 'move' | 'delete', opts: TestContextOptions = {}, only: MediaKind[] = ['photo', 'video', 'audio']) =>
     context({ ...opts, source: { kind: 'drop', after_import, only } });
 
@@ -2300,7 +2300,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     });
   });
 
-  it('keeps the drop folder’s card sidecar, and does not list it, when a transform’s sidecar replaces its linked copy at the destination (Owner D56, D57, D48)', async () => {
+  it('keeps the drop folder’s card sidecar, and does not list it, when a transform’s sidecar replaces its linked copy at the destination', async () => {
     devices(false);
     await dropFile(XMP, '<camera/>');
     const made = path.join(dir, 'work', 'DSC04512.xmp');
@@ -2313,7 +2313,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
     // The destination's name holds the transform's bytes: a name of its own, not the drop file's inode the card sidecar was linked as.
     expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
-    // The card's sidecar is not counted as copied, so the step after the import leaves it and the clip on the card: neither drop name is removed (D48, D56).
+    // The card's sidecar is not counted as copied, so the step after the import leaves it and the clip on the card: neither drop name is removed.
     expect(result?.sidecars ?? []).toEqual([]);
     expect(await text(cardXmp)).toBe('<camera/>');
     expect(await text(file.sourcePath!)).toBe('raw bytes');
@@ -2327,7 +2327,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect((await readdir(dated())).filter((n) => n.endsWith('.part'))).toEqual([]);
   });
 
-  it('keeps the clip’s drop-folder name, and the card sidecar’s, when the stage took the card sidecar out of the list because a transform’s sidecar took its name (D48, D56)', async () => {
+  it('keeps the clip’s drop-folder name, and the card sidecar’s, when the stage took the card sidecar out of the list because a transform’s sidecar took its name', async () => {
     devices(false);
     await dropFile(XMP, '<camera/>');
     const made = path.join(dir, 'work', 'DSC04512.xmp');
@@ -2358,7 +2358,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(existsSync(src)).toBe(false);
   });
 
-  it('keeps the clip’s drop-folder name, and its other sidecar’s, when an optional sidecar was refused because its destination name holds a file of another size (D48, D56)', async () => {
+  it('keeps the clip’s drop-folder name, and its other sidecar’s, when an optional sidecar was refused because its destination name holds a file of another size', async () => {
     devices(false);
     const xmp = await dropFile(XMP, '<camera/>');
     const jpg = await dropFile('DCIM/100MSDCF/DSC04512.thm', 'thumb');
@@ -2382,7 +2382,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect((await readdir(dated())).filter((n) => n.endsWith('.part'))).toEqual([]);
   });
 
-  describe('the clip is kept for the step because a card sidecar was not placed, and its links cannot all be turned into copies (D48, D56, R872)', () => {
+  describe('the clip is kept for the step because a card sidecar was not placed, and its links cannot all be turned into copies', () => {
     /** A clip with an `.xmp` that is refused (its destination name holds a longer file) and a `.thm` that is placed, on the fast path. */
     async function refusedXmpCard(): Promise<{ file: MediaFile; xmp: MediaFile; thm: MediaFile }> {
       const xmp = await dropFile(XMP, '<camera/>');
@@ -2416,7 +2416,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       expect(said[0]).toContain('still shares its file');
     });
 
-    it('removes the clip’s destination name, fails the file and keeps every drop name when the clip was rewritten in the drop folder meanwhile (R872)', async () => {
+    it('removes the clip’s destination name, fails the file and keeps every drop name when the clip was rewritten in the drop folder meanwhile', async () => {
       devices(false);
       const { file, xmp, thm } = await refusedXmpCard();
       const src = file.sourcePath!;
@@ -2467,7 +2467,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
   });
 
-  describe('a row with derived files still to export is copied and keeps its source names (C1-02, C4-07, R749, R797)', () => {
+  describe('a row with derived files still to export is copied and keeps its source names', () => {
     /** `derived`: the rows of the job that have derived files to export. */
     const withDerived = (policy: 'move' | 'delete', derived: number[]) =>
       context({ source: { kind: 'drop', after_import: policy, only: ['photo', 'video', 'audio'], derived: new Set(derived) } });
@@ -2483,7 +2483,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       // Both names are still in the drop folder: a derived file of the row that fails can be made again from the original.
       expect(await text(file.sourcePath!)).toBe('raw bytes');
       expect(await text(xmp.path)).toBe('<xmp/>');
-      // Copied, not linked: the destination is a file of its own (R797).
+      // Copied, not linked: the destination is a file of its own.
       expect((await stat(file.sourcePath!)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
       expect((await stat(xmp.path)).ino).not.toBe((await stat(dated('DSC04512.xmp'))).ino);
     });
@@ -2508,7 +2508,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     });
   });
 
-  describe('a link whose drop-folder name stays all the same is turned into a copy (R797)', () => {
+  describe('a link whose drop-folder name stays all the same is turned into a copy', () => {
     it('when the name cannot be removed: the destination gets a file of its own, with its time, and no .part is left', async () => {
       devices(false);
       const file = await dropFile(ARW, 'raw bytes');
@@ -2596,7 +2596,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
 
   });
 
-  describe('a name is removed only while it is still the file that was linked, and a change fails the file (R799)', () => {
+  describe('a name is removed only while it is still the file that was linked, and a change fails the file', () => {
     /**
      * Runs `act` once, the first time `name` is examined after the file was linked into place (the destination exists): a writer that
      * changes the drop folder between the link and the removal of its name, as an FTP server re-receiving a reused name does.
@@ -2625,7 +2625,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       // The name stays, with what was written; the file is failed, so the step never takes it.
       expect(await text(src)).toBe('RAW BYTES');
       expect(ctx.logs.some((l) => l.startsWith('warn: ') && l.includes('changed in the drop folder'))).toBe(true);
-      // The name the job linked is its own and goes: no later edit of the drop file may reach a destination, and a Retry lands a verified copy (R872).
+      // The name the job linked is its own and goes: no later edit of the drop file may reach a destination, and a Retry lands a verified copy.
       expect(existsSync(dated('DSC04512.ARW'))).toBe(false);
       expect(await readdir(dated())).toEqual([]);
     });
@@ -2659,7 +2659,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       const [result] = await runExport({ sidecars: true }, [file], ctx);
       expect(result).toMatchObject({ status: 'failed', location: dated('DSC04512.ARW') });
       expect(result?.error).toMatch(/^DSC04512\.xmp changed in the drop folder while it was being exported/);
-      // The clip's name went first (R798); its bytes are at the destination, in a file that nothing shares.
+      // The clip's name went first; its bytes are at the destination, in a file that nothing shares.
       expect(existsSync(file.sourcePath!)).toBe(false);
       expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
       expect(await text(xmp.path)).toBe('<XMP/>');
@@ -2667,7 +2667,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       expect(result?.sidecars ?? []).toEqual([]);
     });
 
-    it('fails the file when the sidecar’s name cannot be removed and was rewritten while its link was turned into a copy, though the clip’s name is already gone (R797, R799)', async () => {
+    it('fails the file when the sidecar’s name cannot be removed and was rewritten while its link was turned into a copy, though the clip’s name is already gone', async () => {
       devices(false);
       const xmp = await dropFile(XMP, '<xmp/>');
       const file = await dropFile(ARW, 'raw bytes', { sidecars: [xmp.relpath] });
@@ -2680,7 +2680,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       const [result] = await runExport({ sidecars: true }, [file], dropCtx('move'));
       expect(result).toMatchObject({ status: 'failed', location: dated('DSC04512.ARW') });
       expect(result?.error).toMatch(/^DSC04512.xmp changed in the drop folder/);
-      // The clip's name went first (R798) and its destination holds its own bytes; the sidecar's name stays, rewritten.
+      // The clip's name went first and its destination holds its own bytes; the sidecar's name stays, rewritten.
       expect(existsSync(file.sourcePath!)).toBe(false);
       expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
       expect(await text(xmp.path)).toBe('<XMP/>');
@@ -2708,7 +2708,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     });
   });
 
-  describe('a mismatch found while the file fails for another reason is logged and never turns the failure into a "changed" one (R797, R799)', () => {
+  describe('a mismatch found while the file fails for another reason is logged and never turns the failure into a "changed" one', () => {
     /** Rewrites the file the first time its destination is opened for the detach copy: the drop name and the destination are one inode. */
     function rewriteAtDetach(dest: string, bytes: string): void {
       const create = fs.createReadStream;
@@ -2752,7 +2752,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     });
   });
 
-  describe('a Retry that finds its destination still linked to the drop file turns it into a copy first (R797, R799)', () => {
+  describe('a Retry that finds its destination still linked to the drop file turns it into a copy first', () => {
     /** The first run's leftover: the destination is a hard link to the drop name (its detach failed, say), and the drop name stayed. */
     async function linkedFromFirstRun(content: string, extra: Partial<MediaFile> = {}): Promise<MediaFile> {
       const file = await dropFile(ARW, content, extra);
@@ -2856,7 +2856,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(await text(file.sourcePath!)).toBe('raw bytes');
   });
 
-  it('under overwrite, a read-back that fails leaves the old destination file and the source where they were (R706)', async () => {
+  it('under overwrite, a read-back that fails leaves the old destination file and the source where they were', async () => {
     devices(false);
     await mkdir(dated(), { recursive: true });
     await writeFile(dated('DSC04512.ARW'), 'old destination');
@@ -2911,7 +2911,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(ctx.logs.some((l) => l.startsWith('info: ') && l.includes('EACCES') && l.includes('after-import step'))).toBe(true);
   });
 
-  describe('inode and device numbers above 2^53 are compared exactly (deferred 249, R730)', () => {
+  describe('inode and device numbers above 2^53 are compared exactly', () => {
     // Two numbers that a double cannot tell apart: 2^60 + 1 and 2^60 + 2.
     const BIG = 2n ** 60n;
     const [A, B] = [BIG + 1n, BIG + 2n];
@@ -2978,7 +2978,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
         expect(existsSync(src)).toBe(false);
       });
 
-      it('keeps the name AND fails the file when its mtime moved: with no inode nothing says it is not the rewritten file (R873)', async () => {
+      it('keeps the name AND fails the file when its mtime moved: with no inode nothing says it is not the rewritten file', async () => {
         devices(false);
         const file = await dropFile(ARW, 'raw bytes');
         const src = file.path;
@@ -3009,7 +3009,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     });
   });
 
-  it('keeps a drop-folder name that a newer file took meanwhile: only the name still holding the linked file is removed (R707)', async () => {
+  it('keeps a drop-folder name that a newer file took meanwhile: only the name still holding the linked file is removed', async () => {
     devices(false);
     const file = await dropFile(ARW, 'raw bytes');
     const src = file.path;

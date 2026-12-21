@@ -11,7 +11,7 @@ const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 
 /**
  * A temp folder as the root (and as the only allowed root), three files. No `breakFile`: a manifest lists all of a job's files or
- * none, so it has no per-file failure path (R593).
+ * none, so it has no per-file failure path.
  */
 async function setup(): Promise<ExporterFixture & { root: string }> {
   const root = await mkdtemp(path.join(tmpdir(), 'aim-manifest-contract-'));
@@ -43,7 +43,7 @@ async function setup(): Promise<ExporterFixture & { root: string }> {
 describeExporter('manifest', setup);
 
 describe('the manifest contract fixture', () => {
-  it('writes the JSON and the CSV once, then skips every file of the same job at the JSON path (R559)', async () => {
+  it('writes the JSON and the CSV once, then skips every file of the same job at the JSON path', async () => {
     const fixture = await setup();
     const exporter = manifestExporter.create('contract', manifestExporter.config.parse(fixture.config));
     const run = async () => {

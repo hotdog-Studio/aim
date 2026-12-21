@@ -12,7 +12,7 @@ import { buildManifest } from './manifest-data.ts';
 import type { JobManifest } from './manifest-data.ts';
 import { manifestExporter } from './manifest.ts';
 
-/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app, D144), an unset list in desktop mode. */
+/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app), an unset list in desktop mode. */
 const ANY_FOLDER_STUBS = [
   () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
   ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
@@ -192,7 +192,7 @@ describe('the manifest exporter: a second export', () => {
     expect(parseManifestCsv(await readFile(at(`${NAME}.csv`), 'utf8'))?.files).toEqual(manifest.files);
   });
 
-  it("refreshes a listed entry's locations from this call's earlier results and keeps the rest of it, still skipping the file (deferred 33)", async () => {
+  it("refreshes a listed entry's locations from this call's earlier results and keeps the rest of it, still skipping the file", async () => {
     const first = fileOf(1, { checksum: 'a'.repeat(32) });
     await run({ format: 'both' }, contextOf(), [first, files[1]!]);
     const nas: EarlierResult = { exporter_id: 'nas', status: 'done', location: '/nas/DSC00001.JPG', verified: true };

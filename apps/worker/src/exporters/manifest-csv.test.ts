@@ -73,7 +73,7 @@ describe('the manifest CSV', () => {
     expect(parseManifestCsv(manifestToCsv(documentOf(files, 31)))).toEqual({ jobId: 31, files });
   });
 
-  it('writes a cell that a spreadsheet would run as a formula with a leading quote, in a quoted field (R614)', () => {
+  it('writes a cell that a spreadsheet would run as a formula with a leading quote, in a quoted field', () => {
     const lines = manifestToCsv(
       documentOf([
         entry({ relpath: '=SUM(1)' }),

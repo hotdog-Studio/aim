@@ -4,7 +4,7 @@ import type { FolderLayout } from '@aim/core/layout';
 import type { MediaKind } from '@aim/core/media';
 
 /**
- * Where a card sidecar goes for a clip whose copy an earlier job recorded (`ExporterType.placeSidecarBeside`, D52, R908, R909): the same rule as the
+ * Where a card sidecar goes for a clip whose copy an earlier job recorded (`ExporterType.placeSidecarBeside`): the same rule as the
  * in-job placement. Beside the clip's copy, except under a layout that keeps the card's tree (`{card_path}`), where the sidecar lands in its own card
  * folder (P2 keeps its XML in CLIP, its proxy in PROXY; Sony its proxy in SUB).
  *

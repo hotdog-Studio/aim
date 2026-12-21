@@ -131,7 +131,7 @@ describe('the folder check helpers', () => {
     ]);
   });
 
-  it('cuts a Windows-style templated root on its backslashes, and a mixed one at the first brace on either slash (124)', () => {
+  it('cuts a Windows-style templated root on its backslashes, and a mixed one at the first brace on either slash', () => {
     expect([
       staticFolder('D:\\Photos\\{YYYY}\\{MM}'),
       staticFolder('D:\\Photos\\Plex'),
@@ -162,7 +162,7 @@ describe('the config', () => {
     expect(MediaServerConfigSchema.safeParse({ server: 'plex', url: 'ftp://x.lan', api_key: 'k' }).success).toBe(false);
   });
 
-  it('refuses a root, a videos root and an audio root inside the config folder, at the field, and at job start (D12, C3-08)', async () => {
+  it('refuses a root, a videos root and an audio root inside the config folder, at the field, and at job start', async () => {
     const configDir = await tempDir('aim-media-config-');
     vi.stubEnv('AIM_CONFIG_DIR', configDir);
     try {
@@ -185,7 +185,7 @@ describe('the config', () => {
     }
   });
 
-  it('refuses a login in the URL and a line break in the key (C3-05)', () => {
+  it('refuses a login in the URL and a line break in the key', () => {
     const issues = (extra: object) => MediaServerConfigSchema.safeParse({ server: 'plex', url: 'http://x.lan', api_key: 'k', ...extra }).error?.issues.map((i) => i.message);
     expect(issues({ url: 'http://bob:s3cret@plex.lan:32400' })).toEqual(['Leave the user name and password out of the address']);
     expect(issues({ api_key: 'key\nx' })).toEqual(['Not a valid header value']);
@@ -210,7 +210,7 @@ describe('the config', () => {
     expect(schema.properties.folder_template).toBeDefined();
   });
 
-  it('takes videos only by default and photos too when asked (R597)', () => {
+  it('takes videos only by default and photos too when asked', () => {
     const parse = (extra: object) => MediaServerConfigSchema.parse({ server: 'plex', url: 'http://x.lan', api_key: 'k', ...extra });
     expect([takesOf(mediaServerExporter, parse({})), takesOf(mediaServerExporter, parse({ photos: true }))]).toEqual([['video'], ['photo', 'video']]);
   });
@@ -537,7 +537,7 @@ describe('Jellyfin and Emby', () => {
 });
 
 describe.each(FLAVOURS)('$name, when the rescan fails', (flavour) => {
-  it('logs one warning naming the server and the library, and the files stay done (R597)', async () => {
+  it('logs one warning naming the server and the library, and the files stay done', async () => {
     const fake = flavour.fake({ rescanStatus: 503 });
     server.use(...fake.handlers);
     const { exporter } = await made(flavour);
@@ -600,7 +600,7 @@ describe.each(FLAVOURS)('$name, when the rescan fails', (flavour) => {
   });
 });
 
-describe('a later file never replaces what an earlier one of the job placed (R789)', () => {
+describe('a later file never replaces what an earlier one of the job placed', () => {
   const [jellyfin] = FLAVOURS;
   beforeEach(() => {
     server.use(...jellyfin!.fake().handlers);

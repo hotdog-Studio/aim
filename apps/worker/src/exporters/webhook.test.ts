@@ -246,7 +246,7 @@ describe('the webhook exporter: its config, validate and Test button', () => {
     expect(webhookExporter.config.safeParse({ url }).success).toBe(false);
   });
 
-  it('trims the bearer token and refuses one with a line break, which fetch would repeat in its error (C3-05)', () => {
+  it('trims the bearer token and refuses one with a line break, which fetch would repeat in its error', () => {
     expect(webhookExporter.config.parse({ url: URL_, token: ' tok\n' }).token).toBe('tok');
     expect(webhookExporter.config.safeParse({ url: URL_, token: 'tok\nen' }).success).toBe(false);
   });

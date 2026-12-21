@@ -15,7 +15,7 @@ import type { JobManifest } from './manifest-data.ts';
 /** How many of the script's last stderr lines a failure carries. */
 const STDERR_LINES = 10;
 
-/** Run under the worker's own Node (R604); any other file is run directly and must be executable. */
+/** Run under the worker's own Node; any other file is run directly and must be executable. */
 const NODE_SCRIPT = /\.(?:mjs|cjs|js)$/i;
 
 let platformOverride: Platform | null = null;
@@ -51,7 +51,7 @@ export const ScriptConfigSchema = z.object({
 });
 export type ScriptConfig = z.infer<typeof ScriptConfigSchema>;
 
-/** What a script on Windows may end in: the three Node extensions (run under AIM's Node) and `.exe`. A `.cmd` or `.bat` is never run (design 5.4). */
+/** What a script on Windows may end in: the three Node extensions (run under AIM's Node) and `.exe`. A `.cmd` or `.bat` is never run. */
 const WINDOWS_HOOK = /\.(?:mjs|cjs|js|exe)$/i;
 
 /** Why a script of this name cannot run on `platform`, or undefined: on Windows only the extensions of `WINDOWS_HOOK`; elsewhere the execute bit decides, later. */
@@ -64,7 +64,7 @@ export function hookProblem(script: string, platform: Platform): string | undefi
 const isAbsolute = (script: string): boolean => path.isAbsolute(script) || /^[\\/]|^[A-Za-z]:/.test(script);
 
 /**
- * Why `script` is not a path under the scripts folder, or undefined when it is one (R588). Syntax first (no absolute path, no `..`),
+ * Why `script` is not a path under the scripts folder, or undefined when it is one. Syntax first (no absolute path, no `..`),
  * then the real path: a symlink in the folder that leads out of it is outside. The file need not exist yet.
  */
 export function outsideProblem(script: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -92,7 +92,7 @@ async function resolveScript(script: string, env: NodeJS.ProcessEnv = process.en
 }
 
 /**
- * The worker's variables a hook keeps (R609), by upper-cased name: where to find programs and temp space, the time zone and the
+ * The worker's variables a hook keeps, by upper-cased name: where to find programs and temp space, the time zone and the
  * locale, who runs it, the proxy and CA settings a hook's own HTTPS calls need, and AIM's public URL. Never the whole environment:
  * `NODE_OPTIONS`, `AIM_PASSWORD` and `AIM_USERNAME` stay out.
  */
@@ -129,8 +129,8 @@ const WINDOWS_KEPT_ENV = ['SYSTEMROOT', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC', 'P
 const keptEnv = (platform: Platform): ReadonlySet<string> => (platform === 'win32' ? new Set([...KEPT_ENV, ...WINDOWS_KEPT_ENV]) : KEPT_ENV);
 
 /**
- * The environment of a hook (R609): the worker's own `env` reduced to `KEPT_ENV` (and on Windows `WINDOWS_KEPT_ENV`) and every `LC_*`, then `AIM_CONFIG_DIR`, the
- * job's idempotency key (R606) and `AIM_JOB_ID`. `stream` overlays what it is given on `process.env`, so every other inherited
+ * The environment of a hook: the worker's own `env` reduced to `KEPT_ENV` (and on Windows `WINDOWS_KEPT_ENV`) and every `LC_*`, then `AIM_CONFIG_DIR`, the
+ * job's idempotency key and `AIM_JOB_ID`. `stream` overlays what it is given on `process.env`, so every other inherited
  * variable is unset (`undefined`, as `cliEnv` does): a hook never sees `AIM_PASSWORD`, `AIM_USERNAME` or anything else the
  * worker was started with.
  */
@@ -140,7 +140,7 @@ export function scriptEnv(env: NodeJS.ProcessEnv, idempotencyKey: string, jobId:
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
     // AIM_PUBLIC_URL reaches a hook as the parsed base (origin + path prefix), and not at all when it is not a full
-    // http(s) address without userinfo, as if unset (R792).
+    // http(s) address without userinfo, as if unset.
     if (name === 'AIM_PUBLIC_URL') {
       const base = publicBase(env[key]);
       if (base !== env[key]) out[key] = base; // an already-clean value stays inherited
@@ -269,14 +269,14 @@ async function testScript(config: ScriptConfig): Promise<TestResult> {
   return { ok: true, message: `Found ${config.script}, which ${how}. Nothing was run.` };
 }
 
-/** Save-time check (R588): the script is named inside the scripts folder. */
+/** Save-time check: the script is named inside the scripts folder. */
 function problemsOf(config: ScriptConfig): SourceConfigProblem[] {
   const problem = outsideProblem(config.script) ?? hookProblem(config.script, hostPlatform());
   return problem === undefined ? [] : [{ path: 'script', message: problem }];
 }
 
 /**
- * Runs an executable from the scripts folder (`scriptsDir`: `/config/scripts` in the container) once per job (Task 113): the job manifest on its stdin, the job's idempotency key in
+ * Runs an executable from the scripts folder (`scriptsDir`: `/config/scripts` in the container) once per job: the job manifest on its stdin, the job's idempotency key in
  * `AIM_IDEMPOTENCY_KEY`. Exit 0 marks every file done; a script may instead print one JSON line per file to say `skipped` or
  * `failed` or give a location. A non-zero exit, or a timeout, fails the files it named no verdict for, with the last stderr lines.
  */
@@ -286,7 +286,7 @@ export const scriptExporter: ExporterType<typeof ScriptConfigSchema> = {
   displayName: 'Script',
   config: ScriptConfigSchema,
   takes: ['photo', 'video', 'audio'],
-  // The manifest on the script's stdin lists each file's `hashes.sha1` when it has one (R657).
+  // The manifest on the script's stdin lists each file's `hashes.sha1` when it has one.
   wantsSha1: true,
   supportsTest: true,
   validate: problemsOf,

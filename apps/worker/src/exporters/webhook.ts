@@ -30,7 +30,7 @@ interface Verdict {
   error?: string;
 }
 
-/** 208 and 409 are how a receiver says it has this idempotency key already (R593); any other 2xx is the delivery. */
+/** 208 and 409 are how a receiver says it has this idempotency key already; any other 2xx is the delivery. */
 function verdictOf(answer: HttpAnswer): Verdict {
   if (answer.status === 208 || answer.status === 409) return { status: 'skipped' };
   if (answer.status >= 200 && answer.status < 300) return { status: 'done' };
@@ -88,7 +88,7 @@ async function testWebhook(config: WebhookConfig): Promise<TestResult> {
 }
 
 /**
- * Posts one JSON manifest of the job to a URL (Task 113): the job, the card and, per file, its relpath, size, times, kind, hashes
+ * Posts one JSON manifest of the job to a URL: the job, the card and, per file, its relpath, size, times, kind, hashes
  * and what the instances before this one reported. A 2xx marks every file done; a 208 or 409 marks them skipped, which is how a
  * repeat of the same job and files (the same `Idempotency-Key`) is met. A webhook has no per-file path: it delivers all or none.
  */
@@ -98,7 +98,7 @@ export const webhookExporter: ExporterType<typeof WebhookConfigSchema> = {
   displayName: 'Webhook (job manifest)',
   config: WebhookConfigSchema,
   takes: ['photo', 'video', 'audio'],
-  // The posted manifest lists each file's `hashes.sha1` when it has one (R657).
+  // The posted manifest lists each file's `hashes.sha1` when it has one.
   wantsSha1: true,
   supportsTest: true,
   create: (_instanceId, config): Exporter => ({

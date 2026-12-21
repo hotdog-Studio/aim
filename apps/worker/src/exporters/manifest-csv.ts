@@ -1,13 +1,13 @@
 import type { JobManifest, ManifestFile, ManifestLocation } from './manifest-data.ts';
 
 /**
- * The manifest as CSV (Task 114): one row per entry of `JobManifest.files`, with the job's id first so a file read on its own says which
+ * The manifest as CSV: one row per entry of `JobManifest.files`, with the job's id first so a file read on its own says which
  * job it belongs to. RFC 4180: CRLF line ends, a field with a comma, a quote or a line break in double quotes with the quotes doubled.
  * `locations` is `exporter=status[:verified|:unverified][@location]` joined by `;`, the characters that delimit it (`%`, `;` and, in
  * the exporter's id, `=`) written as `%XX`.
  *
  * A spreadsheet runs a cell that begins with `=`, `+`, `-`, `@`, a tab or a carriage return as a formula, and a file name on a card
- * can be anything (R614). Every text cell that begins so (after any `'` it already begins with) is therefore written with one
+ * can be anything. Every text cell that begins so (after any `'` it already begins with) is therefore written with one
  * leading `'`, in a quoted field, the OWASP CSV-injection mitigation; the reader strips that one `'` again. The two numeric columns
  * (`job_id`, `size`) are digits and need nothing.
  */

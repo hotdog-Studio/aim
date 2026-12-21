@@ -117,7 +117,7 @@ describe('postJson', () => {
     expect((again as Error).message).toBe('request aborted');
   });
 
-  it('never repeats a user name or password of the address in its error (C3-05)', async () => {
+  it('never repeats a user name or password of the address in its error', async () => {
     // Node's fetch refuses an address with credentials and names the whole address in its error.
     for (const run of [() => postJson('http://bob:s3cret@receiver.test/in', '{}', { timeoutMs: 5_000 }), () => getJson('http://bob:s3cret@receiver.test/in', { timeoutMs: 5_000 })]) {
       const err = (await run().catch((e: unknown) => e)) as Error;
@@ -208,7 +208,7 @@ describe('getJson and httpRequest', () => {
     expect(res.text).toBe('[{"Name":"Home videos"}]');
   });
 
-  it('parses a list over 64 KiB, the size of a server with many libraries (C3-07)', async () => {
+  it('parses a list over 64 KiB, the size of a server with many libraries', async () => {
     const libraries = Array.from({ length: 60 }, (_, i) => ({ Name: 'Library ' + i, LibraryOptions: { notes: 'x'.repeat(4 * 1024) } }));
     const body = JSON.stringify(libraries);
     expect(body.length).toBeGreaterThan(200 * 1024);
@@ -220,7 +220,7 @@ describe('getJson and httpRequest', () => {
     expect(res.json).toEqual(libraries);
   });
 
-  it('reads at most 4 MiB of a 200 answer, and keeps 64 KiB of a refusal and of a POST answer (C3-07)', async () => {
+  it('reads at most 4 MiB of a 200 answer, and keeps 64 KiB of a refusal and of a POST answer', async () => {
     const huge = '[' + '0,'.repeat(3 * 1024 * 1024); // 6 MiB, never ends as JSON
     server.use(http.get(URL_, () => new HttpResponse(huge, { status: 200 })));
     const ok = await getJson(URL_, { timeoutMs: 5_000 });

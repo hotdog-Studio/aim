@@ -48,7 +48,7 @@ const TEST_TIMEOUT_MS = 8_000;
 /** The Folder exporter's config out of this one: its own fields, the three it does not offer left at their defaults. */
 const folderConfigOf = (config: MediaServerConfig) => FolderConfigSchema.parse(config);
 
-/** The media kinds the type receives: videos, and photos when `photos` is on (R597). */
+/** The media kinds the type receives: videos, and photos when `photos` is on. */
 const kindsOf = (config: MediaServerConfig) => (config.photos ? (['photo', 'video'] as const) : (['video'] as const));
 
 /** The headers a server wants its key in; the key never goes anywhere else. */
@@ -125,7 +125,7 @@ export function isUnderAny(folder: string, roots: readonly string[]): boolean {
 
 /**
  * The part of a folder a job's templates leave fixed: everything before the segment that holds the first `{`, a segment ending at
- * either separator (`/`, or `\` for a Windows-style root, R734). A cut at the root keeps the root (`/`, `\`, `C:\`).
+ * either separator (`/`, or `\` for a Windows-style root). A cut at the root keeps the root (`/`, `\`, `C:\`).
  */
 export function staticFolder(dir: string): string {
   const at = dir.indexOf('{');
@@ -166,7 +166,7 @@ async function warnOutsideLibrary(config: MediaServerConfig, ctx: ExportContext,
 }
 
 /**
- * Asks the server to rescan what the job wrote, after the files (R597). A refusal or an unreachable server is one warning line (two
+ * Asks the server to rescan what the job wrote, after the files. A refusal or an unreachable server is one warning line (two
  * with Plex's folder check: a failed library list is its own line, then the rescan's) and nothing else: the files are copied, the
  * job's status stays, nobody is notified. Calls go one after the other and the first
  * failure ends them, since a server that refuses one folder refuses the next, and each failure could take the whole timeout.
@@ -302,7 +302,7 @@ async function testServer(config: MediaServerConfig, folder: Exporter): Promise<
 
 /**
  * Copies with the Folder exporter's code (every result is its own, the location the destination path), then asks the server to rescan
- * what landed (R597). Composition: the type builds a Folder instance from its Folder fields and delegates to it.
+ * what landed. Composition: the type builds a Folder instance from its Folder fields and delegates to it.
  */
 export const mediaServerExporter: ExporterType<typeof MediaServerConfigSchema> = {
   pluginKind: 'exporter',
@@ -311,7 +311,7 @@ export const mediaServerExporter: ExporterType<typeof MediaServerConfigSchema> =
   config: MediaServerConfigSchema,
   producesLocalCopy: true,
   keepsBytes: true,
-  // It copies through the Folder exporter, by the Folder options it keeps (D47).
+  // It copies through the Folder exporter, by the Folder options it keeps.
   placesSidecar: (config, relpath) => folderExporter.placesSidecar?.(folderConfigOf(config), relpath) ?? false,
   placeSidecarBeside: (config, request) => {
     const place = folderExporter.placeSidecarBeside;

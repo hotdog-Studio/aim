@@ -60,9 +60,9 @@ describe.skipIf(!(await commandExists('rclone')))('rclone on a local remote', ()
 
   describeExporter('rclone', setup, { spawnsChildren: true });
 
-  // The After import step places an owed sidecar beside a clip an earlier job copied (D52, R908). Real rclone, a local remote; this runs in the Linux lane only
+  // The After import step places an owed sidecar beside a clip an earlier job copied. Real rclone, a local remote; this runs in the Linux lane only
   // (the suite is skipped without the binary), so the stand-in rcd cases in rclone.test.ts are the ones that run on every platform.
-  describe('placeSidecarBeside (D52, R908)', () => {
+  describe('placeSidecarBeside', () => {
     it('copies an owed .xmp beside an existing clip copy, and refuses a name that is taken without touching it', async () => {
       const card = await mkdtemp(path.join(dir, 'card-'));
       const root = await mkdtemp(path.join(dir, 'root-'));

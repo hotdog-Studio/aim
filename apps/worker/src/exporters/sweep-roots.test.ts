@@ -8,7 +8,7 @@ import { folderRoots } from './folder.ts';
 import { manifestRoots } from './manifest.ts';
 import { partSweepRoots, partSweepTargets } from './sweep-roots.ts';
 
-/** C3-04: the start-up sweep covers the roots of every exporter that writes `.part` files, not the Folder type alone. */
+/** The start-up sweep covers the roots of every exporter that writes `.part` files, not the Folder type alone. */
 
 const instance = (type: string, config: Record<string, unknown>, enabled = true, id = `${type}-${JSON.stringify(config)}`) => ({
   id,
@@ -21,7 +21,7 @@ const instance = (type: string, config: Record<string, unknown>, enabled = true,
 
 const MEDIA = { server: 'jellyfin', url: 'http://jellyfin.lan:8096', api_key: 'k', library: 'Home' };
 
-describe('partSweepRoots (C3-04)', () => {
+describe('partSweepRoots', () => {
   it('lists the roots of an enabled Media server instance as it does a Folder one: root, videos root and audio root', () => {
     expect(folderRoots([instance('media_server', { ...MEDIA, root: '/lib', videos_root: '/lib/videos', audio_root: '/lib' })])).toEqual(['/lib', '/lib/videos']);
   });

@@ -7,7 +7,7 @@ import path from 'node:path';
  * keeps its XML in CLIP and its proxy in PROXY, Sony its proxy in SUB).
  */
 
-/** The most `_n` names tried for an essential sidecar before it is given up as taken (M9). */
+/** The most `_n` names tried for an essential sidecar before it is given up as taken. */
 export const SIDECAR_SUFFIXES = 99;
 
 const stemOf = (name: string): string => name.slice(0, name.length - path.posix.extname(name).length);
@@ -55,7 +55,7 @@ export interface ClipPaths {
 const trailingSuffix = (name: string): string => /_\d+$/.exec(stemOf(nameOf(name)))?.[0] ?? '';
 
 /**
- * The `_n` the clip's name at `clip.path` carries because it was taken (482). An unmoved
+ * The `_n` the clip's name at `clip.path` carries because it was taken. An unmoved
  * clip is the card's own file, which collided with nothing: a `_001` in its own name is its name. A copy that kept the clip's
  * name as its stem is exact (`collisionSuffix`); only a copy whose stem no longer starts with the clip's (a layout renamed it)
  * leaves the name to be read, so a trailing `_n` is taken for the suffix.
@@ -115,7 +115,7 @@ export async function firstPresent(places: readonly string[], attempt: (from: st
 }
 
 /**
- * The `_n` a clip's copy at `copyPath` got because its name was taken (R889: the step copies a sidecar beside a copy an earlier job placed, under the
+ * The `_n` a clip's copy at `copyPath` got because its name was taken (the step copies a sidecar beside a copy an earlier job placed, under the
  * name the exporter would have given it): read off the copy's name, as `sidecarSources` reads the name of a copy another exporter moved.
  */
 export function suffixOfCopy(clipRelpath: string, copyPath: string): string {

@@ -30,7 +30,7 @@ export const FolderConfigSchema = FolderLayoutSchema.extend({
   audio_root: z.string().optional().meta({ widget: 'dir' }),
   create_root: z.boolean().default(true),
   require_mountpoint: z.boolean().default(false),
-  // A job-start refusal floor, not a warning (D21); the low-disk alert has its own fixed threshold.
+  // A job-start refusal floor, not a warning; the low-disk alert has its own fixed threshold.
   min_free_gb: z.number().min(0).default(0).meta({
     title: 'Refuse below (GB free)',
     description: 'A job that would start with less free space than this, or than its own size, is refused. 0 checks the job size only.',
@@ -40,7 +40,7 @@ export const FolderConfigSchema = FolderLayoutSchema.extend({
   write_manifest: z.boolean().default(false),
   // An ASC MHL generation in the destination's `ascmhl/` folder after each job, listing the files that landed (the clips and support files verified; a sidecar copy as it is on disk). Turns `verify` on.
   asc_mhl: z.boolean().default(false),
-  // Every file under the camera folders, not only the media and their sidecars: the card's support files too (R482). Implies `sidecars`.
+  // Every file under the camera folders, not only the media and their sidecars: the card's support files too. Implies `sidecars`.
   copy_all_files: z.boolean().default(false),
 }).superRefine(refineLayout);
 export type FolderConfig = z.infer<typeof FolderConfigSchema>;
@@ -52,7 +52,7 @@ const MANIFEST = '.aim-manifest.xxh128';
 /** Where the name starts on a manifest line: 32 hex digits and two spaces. */
 const MANIFEST_NAME_AT = 34;
 const GB = 1e9;
-/** A policy skip leaves the file retryable and out of the dedupe index (R39). */
+/** A policy skip leaves the file retryable and out of the dedupe index. */
 export const SKIP_COLLISION_ERROR = 'A different file already has this name (collision: skip)';
 /** Copies of one file whose final name was taken on disk meanwhile, before it fails. */
 const PLACE_ATTEMPTS = 3;
@@ -107,13 +107,13 @@ function labelledRoots(cfg: FolderConfig, platform: Platform = currentPlatform()
 
 export const rootsOf = (cfg: FolderConfig, platform: Platform = currentPlatform()): string[] => labelledRoots(cfg, platform).map((r) => r.root);
 
-/** What a root under the config folder is told (D12, C3-08): the files beside `aim.db` and `scripts/` are AIM's own. */
+/** What a root under the config folder is told: the files beside `aim.db` and `scripts/` are AIM's own. */
 export const CONFIG_DIR_REFUSED = "Must not be inside AIM's config folder (AIM_CONFIG_DIR), which holds the database, the settings and the scripts";
 
 const insideConfigDir = (root: string): boolean => underConfigDir(path.resolve(root), process.env);
 
 /**
- * Save-time check of a Folder-shaped config (the Folder and Media server types, D12): `root`, `videos_root` and `audio_root` are
+ * Save-time check of a Folder-shaped config (the Folder and Media server types): `root`, `videos_root` and `audio_root` are
  * not the config folder or inside it. The roots policy (`AIM_ALLOWED_ROOTS`) is not asked of them. Each field is judged on its own.
  */
 export function rootFieldProblems(cfg: Pick<FolderConfig, 'root' | 'videos_root' | 'audio_root'>): SourceConfigProblem[] {
@@ -123,7 +123,7 @@ export function rootFieldProblems(cfg: Pick<FolderConfig, 'root' | 'videos_root'
 
 /**
  * The roots (videos and audio roots included) of the enabled Folder and Media server instances, each once: both write `.part` files
- * there, which the start-up sweep removes after a crash (C3-04). A config that does not parse as a Folder config has none.
+ * there, which the start-up sweep removes after a crash. A config that does not parse as a Folder config has none.
  */
 export function folderRoots(instances: ExporterInstance[], platform: Platform = currentPlatform()): string[] {
   const roots = instances
@@ -140,7 +140,7 @@ export function folderRoots(instances: ExporterInstance[], platform: Platform = 
  * preset (any layout whose folder template holds `{card_path}` and whose tokens above it are the same for every file of
  * the card: `{card}`, `{import_date}`, ...), else the root the file's kind goes to (a date or the camera above
  * `{card_path}` follows each file, so there is no one folder for the card). The ASC MHL history of a mirrored card sits
- * here (Task 97b). `file` is any file of the card in the job (it only supplies the card and the job's import date).
+ * here. `file` is any file of the card in the job (it only supplies the card and the job's import date).
  */
 export function cardRootOf(cfg: FolderConfig, ctx: Pick<ExportContext, 'tokenContext'>, file: MediaFile): string {
   return path.resolve(rootFor(cfg, file.kind), cardRootFor('/', cfg, ctx.tokenContext(file)).slice(1));
@@ -148,7 +148,7 @@ export function cardRootOf(cfg: FolderConfig, ctx: Pick<ExportContext, 'tokenCon
 
 /**
  * "Root is not a mountpoint" when `required` and `root` is not one: on Linux and macOS the device test, on Windows a drive other than
- * the system drive or a UNC share (`isMountpoint`, design 5.3).
+ * the system drive or a UNC share (`isMountpoint`).
  */
 export async function mountpointProblem(
   root: string,
@@ -161,7 +161,7 @@ export async function mountpointProblem(
 
 /** Why `root` cannot take files, or undefined. A missing root is created when `create_root` is on. */
 async function rootProblem(root: string, cfg: FolderConfig): Promise<string | undefined> {
-  // Before anything is created or written there: job start and Test arrive here too (D12).
+  // Before anything is created or written there: job start and Test arrive here too.
   if (insideConfigDir(root)) return CONFIG_DIR_REFUSED;
   try {
     const st = await statOrUndefined(root);
@@ -267,7 +267,7 @@ async function addManifestLine(dest: string, xxh128: string, replacing: boolean)
 /**
  * Copies the sidecar at `from` to `to` with its own time. `verify` (an essential file under a verifying exporter): the
  * copy is read back before it takes its name and must hash as the stream did, else it never reaches `to`. `placed` is false for a
- * copy a retry found already there: this run placed nothing (D1, R745).
+ * copy a retry found already there: this run placed nothing.
  */
 async function copySidecarFrom(from: string, to: string, how: SidecarHow, linked?: Removal[]): Promise<{ path: string; placed: boolean; xxh128?: string }> {
   const st = await fs.promises.stat(from);
@@ -290,7 +290,7 @@ async function copySidecarFrom(from: string, to: string, how: SidecarHow, linked
 }
 
 /**
- * Takes `from` to `to`: linked into place (`hashingLink`, R706) when `expect` is given (the size and mtime the file was read at), else
+ * Takes `from` to `to`: linked into place (`hashingLink`) when `expect` is given (the size and mtime the file was read at), else
  * copied. A link that is refused for any reason (another file system, no hard links, no permission, a source that changed) touched
  * nothing and becomes the copy. A linked file keeps its source name until the caller removes it.
  */
@@ -308,13 +308,13 @@ async function placeFile(from: string, to: string, options: CopyOptions, expect:
 /**
  * What `removal.name` is now, against the file that was linked into `removal.dest`: `held` when it is that file, still as the job read it
  * (the same inode on the same device, and the size and mtime of the name are those the job read); `changed` when it is that very inode but
- * its size or time moved, so it was rewritten in place after the link (R799) and the destination, which shares it, holds other bytes than the
- * job read; for a file system that reports no inode a moved size or time is `changed` as well (R873); `other` for a name that is another
+ * its size or time moved, so it was rewritten in place after the link and the destination, which shares it, holds other bytes than the
+ * job read; for a file system that reports no inode a moved size or time is `changed` as well; `other` for a name that is another
  * file, is gone, or whose destination cannot be examined.
  */
 async function linkState({ name, dest, size, mtime }: Removal): Promise<'held' | 'changed' | 'other'> {
   try {
-    // Bigints: an inode or device number above 2^53 (inode64 XFS, NFS) would otherwise round to its neighbour (R730).
+    // Bigints: an inode or device number above 2^53 (inode64 XFS, NFS) would otherwise round to its neighbour.
     const [held, linked] = await Promise.all([fs.promises.lstat(name, { bigint: true }), fs.promises.lstat(dest, { bigint: true })]);
     // The job's row holds `size` and `Math.round(mtimeMs)` of a plain stat; compare against exactly that, not a bigint's approximation of it.
     const plain = await fs.promises.lstat(name);
@@ -323,7 +323,7 @@ async function linkState({ name, dest, size, mtime }: Removal): Promise<'held' |
       if (held.ino !== linked.ino || held.dev !== linked.dev) return 'other';
       return asRead ? 'held' : 'changed';
     }
-    // No inode: nothing tells a rewritten file from another one under the name, so a moved size or time fails the file too (R873).
+    // No inode: nothing tells a rewritten file from another one under the name, so a moved size or time fails the file too.
     return asRead ? 'held' : 'changed';
   } catch {
     return 'other';
@@ -381,7 +381,7 @@ async function detachLink(link: Removal): Promise<void> {
 }
 
 /**
- * A drop-folder name to remove once a linked file's export has succeeded (R706): `dest` is where the same file now is, and `size` and
+ * A drop-folder name to remove once a linked file's export has succeeded: `dest` is where the same file now is, and `size` and
  * `mtime` (epoch ms, rounded) are what the job read, for a file system that reports no inode.
  */
 interface Removal {
@@ -389,7 +389,7 @@ interface Removal {
   readonly dest: string;
   readonly size: number;
   readonly mtime: number;
-  /** The XXH3-128 the link step recorded for the clip; a sidecar has none (R797). */
+  /** The XXH3-128 the link step recorded for the clip; a sidecar has none. */
   readonly xxh128?: string;
 }
 
@@ -404,13 +404,13 @@ interface SidecarHow {
   readonly place: CopyOptions['place'];
   readonly verify: boolean;
   readonly again: boolean;
-  /** An essential file (a P2 audio channel) takes the next free `_n` when its name is held by a file of another size (M9). */
+  /** An essential file (a P2 audio channel) takes the next free `_n` when its name is held by a file of another size. */
   readonly essential: boolean;
-  /** The sidecar is linked into place, as its clip was (Task 138, R706); a copy otherwise. */
+  /** The sidecar is linked into place, as its clip was; a copy otherwise. */
   readonly link: boolean;
-  /** Claims a name in the process registry (`DestinationClaims.claimShared`): false when another import running now holds it (R791). */
+  /** Claims a name in the process registry (`DestinationClaims.claimShared`): false when another import running now holds it. */
   readonly claim: (name: string) => boolean;
-  /** Whether an earlier instance of this job (it has ended) claimed a name: a replacing copy never writes over what it placed (R794 3). */
+  /** Whether an earlier instance of this job (it has ended) claimed a name: a replacing copy never writes over what it placed. */
   readonly earlier: (name: string) => boolean;
 }
 
@@ -418,12 +418,12 @@ interface SidecarHow {
 type SidecarTarget = { path: string; present: boolean };
 
 /**
- * The name a sidecar takes (M9). A free name, or one a replacing copy overwrites, as it is. A name held by a file of another
+ * The name a sidecar takes. A free name, or one a replacing copy overwrites, as it is. A name held by a file of another
  * size: for an essential file the clip's `_n` fallback (`firstFreeSidecarName`), else an error naming the file. Held by a
  * file of the same size, a retry leaves it, and a first copy is refused: it may be another card's. A name another import running now
- * holds (its clip, or a sidecar it placed and recorded) is never written, replacing or not, until that import has ended (R791): an
+ * holds (its clip, or a sidecar it placed and recorded) is never written, replacing or not, until that import has ended: an
  * essential file takes `_n`, any other is refused. Nor does a replacing copy write over a name an earlier instance of the same job claimed
- * (a card sidecar it placed and recorded, R794 3): the same two outcomes.
+ * (a card sidecar it placed and recorded): the same two outcomes.
  */
 async function sidecarTarget(to: string, size: number, how: SidecarHow): Promise<SidecarTarget> {
   // Asked before the claim, which takes the name for this export.
@@ -456,10 +456,10 @@ async function firstFreeSidecarName(to: string, size: number, how: SidecarHow, n
 }
 
 /**
- * Places one card sidecar beside the copy of a clip an earlier job recorded (`ExporterType.placeSidecarBeside`, D52, R908, R909): in the folder the layout
+ * Places one card sidecar beside the copy of a clip an earlier job recorded (`ExporterType.placeSidecarBeside`): in the folder the layout
  * gives that sidecar for that clip (`sidecarFolderSegments`, the card's own folder under `{card_path}`), under the name the in-job placement gives it, by the
  * in-job copy (`copySidecarFrom`: exclusive, so a name that is taken is refused and nothing is overwritten; read back and hashed). The name is claimed
- * for the job first (R791), and the claim stays with the job. The root is checked as an in-job copy checks it (`require_mountpoint`, `min_free_gb`, not
+ * for the job first, and the claim stays with the job. The root is checked as an in-job copy checks it (`require_mountpoint`, `min_free_gb`, not
  * the config folder), and a job that was cancelled copies nothing. Rejects when it cannot place it.
  */
 async function placeSidecarBesideFolder(cfg: FolderConfig, request: SidecarBesideRequest): Promise<SidecarPlacement> {
@@ -487,7 +487,7 @@ async function placeSidecarBesideFolder(cfg: FolderConfig, request: SidecarBesid
   }
 }
 
-/** The result fields for the card sidecars an export placed: their relpaths and where each landed (`FileResult.sidecars`, `sidecarAt`; D1, R745, R869). */
+/** The result fields for the card sidecars an export placed: their relpaths and where each landed (`FileResult.sidecars`, `sidecarAt`). */
 function placementsOf(placed: ReadonlyMap<string, SidecarPlacement>): Pick<FileResult, 'sidecars' | 'sidecarAt'> {
   return placed.size > 0 ? { sidecars: [...placed.keys()], sidecarAt: Object.fromEntries(placed) } : {};
 }
@@ -515,7 +515,7 @@ type Probe = { state: 'claimed' } | { state: 'free' } | { state: 'same'; verifie
 interface CopyHow {
   readonly place: NonNullable<CopyOptions['place']>;
   readonly report: boolean;
-  /** The size and mtime the file was read at when it is linked into place instead of copied (Task 138, R706): see `FolderExport.linkExpectation`. */
+  /** The size and mtime the file was read at when it is linked into place instead of copied: see `FolderExport.linkExpectation`. */
   readonly link: LinkOptions['expect'];
 }
 
@@ -527,11 +527,11 @@ interface SidecarCopy {
   /** The `_n` the clip's name got, if any. */
   readonly suffix: string;
   readonly place: CopyHow['place'];
-  /** The clip was linked into place, so its sidecars are too (Task 138, R706). */
+  /** The clip was linked into place, so its sidecars are too. */
   readonly linked: boolean;
   /** Collects the source names of what was linked into place; they are removed once the whole export of the file has succeeded. */
   readonly removals: Removal[];
-  /** Collects the card's sidecars this export placed at the destination, by relpath, with where each landed (`FileResult.sidecars`, D1, R745). */
+  /** Collects the card's sidecars this export placed at the destination, by relpath, with where each landed (`FileResult.sidecars`). */
   readonly placed: Map<string, SidecarPlacement>;
   /** The relpaths of card sidecars that were placed and then lost their name to a transform's sidecar (so they left `placed`): why a linked clip names them unplaced. */
   readonly tookName: Set<string>;
@@ -548,12 +548,12 @@ function freeOrSame(found: Probe, dest: string): Target | undefined {
 }
 
 /**
- * One `export()` call: claims each destination it picks in the process-wide registry (R38) and
+ * One `export()` call: claims each destination it picks in the process-wide registry and
  * remembers which roots were checked. `release()` gives the claims back when the call ends.
  */
 class FolderExport {
   private readonly claims: DestinationClaims;
-  /** The roots resolved through links, once each (R794 2); the claims' keys are built from them. */
+  /** The roots resolved through links, once each; the claims' keys are built from them. */
   private readonly keys = new ClaimKeys();
   private readonly rootChecks = new Map<string, Promise<string | undefined>>();
   private readonly cfg: FolderConfig;
@@ -561,7 +561,7 @@ class FolderExport {
   private readonly sidecarCopies: Map<string, MediaFile> | undefined;
   /** The destinations a transform-made sidecar was placed at this run (case-folded and normalised, `foldCase`): a second file's sidecar of one name is left out. */
   private readonly derivedPlaced = new Set<string>();
-  /** The destinations a CARD sidecar was placed at this run (case-folded and normalised): a later file's transform sidecar never overwrites one (R787). */
+  /** The destinations a CARD sidecar was placed at this run (case-folded and normalised): a later file's transform sidecar never overwrites one. */
   private readonly cardPlaced = new Set<string>();
 
   /** `sidecarCopies`: where each sidecar that landed went (its destination, with its clip), for the ASC MHL generation. */
@@ -569,7 +569,7 @@ class FolderExport {
     this.cfg = cfg;
     this.ctx = ctx;
     this.sidecarCopies = sidecarCopies;
-    // Keyed by the job's signal, so what an earlier instance of the job placed is never replaced by this one (R789).
+    // Keyed by the job's signal, so what an earlier instance of the job placed is never replaced by this one.
     this.claims = new DestinationClaims(this.keys.keyOf, ctx.signal);
   }
 
@@ -577,16 +577,16 @@ class FolderExport {
     this.claims.release();
   }
 
-  /** A sidecar's name, claimed for this job (R791): shared with the job's own sidecars, refused while another import holds it. */
+  /** A sidecar's name, claimed for this job: shared with the job's own sidecars, refused while another import holds it. */
   private readonly claimSidecar = (name: string): boolean => this.claims.claimShared(name);
 
-  /** Whether an earlier instance of this job claimed a sidecar's name (R794 3). */
+  /** Whether an earlier instance of this job claimed a sidecar's name. */
   private readonly claimedEarlier = (name: string): boolean => this.claims.claimedEarlierInJob(name);
 
   /** Never throws: any per-file error becomes a `failed` result; a source read error says so. */
   async exportFile(file: MediaFile): Promise<FileResult> {
     // No byte moved yet: the file is named from the start of its export to its recorded result, through the checks of the destination and of the source,
-    // the folder and the claim, so a stop that waits for it can say which file it is finishing (D154).
+    // the folder and the claim, so a stop that waits for it can say which file it is finishing.
     this.ctx.progress(0, file.relpath);
     try {
       return await this.place(file);
@@ -612,13 +612,13 @@ class FolderExport {
         this.ctx.log('warn', `${file.relpath}: ${target.dest} already holds a different file; not copied (collision: skip)`);
         return { file, status: 'failed', error: SKIP_COLLISION_ERROR };
       case 'present': {
-        // A retry finds the clip already there: its essential files that did not land the first time follow it now (R520).
+        // A retry finds the clip already there: its essential files that did not land the first time follow it now.
         const src = file.path;
-        // Before anything else: a destination that is still the drop file's inode (a first run left the link) becomes a copy of its own (R799).
+        // Before anything else: a destination that is still the drop file's inode (a first run left the link) becomes a copy of its own.
         const changed = await this.detachFoundLink(file, src, target.dest);
         if (changed !== undefined) return { file, status: 'failed', location: target.dest, error: changed };
         // A hash match is this very file, so later instances read it there. A size-only match
-        // (`verify: off`) may be another photo of that size: they keep reading the card's (R39).
+        // (`verify: off`) may be another photo of that size: they keep reading the card's.
         if (target.verified) file.path = target.dest;
         const placed = new Map<string, SidecarPlacement>();
         const lost = await this.copySidecars({ file, src, dest: target.dest, suffix: collisionSuffix(dest, target.dest), place: 'exclusive', linked: false, removals: [], placed, tookName: new Set() }, true);
@@ -633,7 +633,7 @@ class FolderExport {
 
   /**
    * A file that took the target's name on disk during the copy is never replaced; the copy goes
-   * to the next free name instead. Claims (case-folded, R789) rule that out inside the process, so
+   * to the next free name instead. Claims (case-folded) rule that out inside the process, so
    * this is another process.
    */
   private async copyOrMove(file: MediaFile, dest: string, target: CopyTarget, attempt: number): Promise<FileResult> {
@@ -664,7 +664,7 @@ class FolderExport {
    */
   private sidecarFolder(at: SidecarCopy, relpath: string): string {
     if (!keepsCardTree(this.cfg)) return path.dirname(at.dest);
-    // The sidecar goes where its clip's kind and extension would put a file at its card path: a RAW clip's into the RAW subfolder (510).
+    // The sidecar goes where its clip's kind and extension would put a file at its card path: a RAW clip's into the RAW subfolder.
     return path.dirname(this.destination({ ...at.file, relpath }, path.posix.extname(at.file.relpath)).dest);
   }
 
@@ -679,8 +679,8 @@ class FolderExport {
 
   /**
    * `collision` governs only files that were on disk before the job; a path any export in the process
-   * claimed (this job's own included: R16, R38), or a different file an earlier instance of this job
-   * placed (R789), always takes `_n`. A target is claimed after the probe's last await and before it is
+   * claimed (this job's own included), or a different file an earlier instance of this job
+   * placed, always takes `_n`. A target is claimed after the probe's last await and before it is
    * returned, so two exports never pick the same path.
    */
   private async target(file: MediaFile, dest: string): Promise<Target> {
@@ -705,7 +705,7 @@ class FolderExport {
   /**
    * A path some export in the process claimed is never looked at. An existing file of the same
    * size is the same file by size alone when `verify` is off, otherwise only if the hashes match.
-   * A different file that an earlier instance of this job placed is this job's, as a claim is (R789):
+   * A different file that an earlier instance of this job placed is this job's, as a claim is:
    * no `collision` rule applies to it, so an overwrite never removes a file a done row points at.
    */
   private async probe(file: MediaFile, candidate: string): Promise<Probe> {
@@ -760,22 +760,22 @@ class FolderExport {
       lost = await this.copySidecars({ file, src, dest, suffix, place, linked, removals, placed, tookName });
       if (this.cfg.write_manifest) await this.writeManifest(dest, hashes.xxh128, replacing);
     } catch (err) {
-      // The file is linked but its export did not finish: the drop name stays, so the destination must not keep sharing its file (R797).
+      // The file is linked but its export did not finish: the drop name stays, so the destination must not keep sharing its file.
       if (linked) await this.detachLinks([...removals, clip]);
       throw err;
     }
     const placedList = () => placementsOf(placed);
-    // The clip is on disk but incomplete without its essential files: failed for this instance, and a retry copies them (R520).
+    // The clip is on disk but incomplete without its essential files: failed for this instance, and a retry copies them.
     if (lost !== undefined) {
       if (linked) await this.detachLinks([...removals, clip]);
       return { file, status: 'failed', location: dest, error: lost, ...placedList() };
     }
-    // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706), unless a wanted card
-    // sidecar of the clip was not placed: then none goes, as the step decides a clip and all its sidecars together (D48, D56).
+    // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from, unless a wanted card
+    // sidecar of the clip was not placed: then none goes, as the step decides a clip and all its sidecars together.
     const unplaced = linked ? this.owedSidecars(file).filter((relpath) => !placed.has(relpath)).map((relpath) => this.unplacedWhy(file, relpath, tookName)) : [];
     const changed = await this.settleLinks(linked, clip, removals, unplaced);
     // A name that was rewritten in place after the link, or while its link was turned into a copy: the destination is not what the job read,
-    // and the drop folder keeps the file (R797, R799). A sidecar that changed is not reported placed.
+    // and the drop folder keeps the file. A sidecar that changed is not reported placed.
     if (changed !== undefined) {
       for (const [relpath, at] of placed) if (changed.dests.includes(at.location)) placed.delete(relpath);
       return { file, status: 'failed', location: dest, error: changed.message, ...placedList() };
@@ -787,16 +787,16 @@ class FolderExport {
    * What becomes of the drop-folder names a clip and its sidecars were linked from once the export of the file has succeeded: they are removed
    * (`removeSources`), unless a card sidecar the clip was owed (`unplaced`: refused, failed, or replaced by a transform's sidecar at its name) is
    * not at the destination. Then no name is removed, whether the clip's or a sidecar's: the sidecar would stay alone in the drop folder, and the After import
-   * step must judge the clip and all its sidecars together (D48, D56). The links become copies, as for a lost essential file. Returns what changed
-   * in the drop folder meanwhile (R797, R799).
+   * step must judge the clip and all its sidecars together. The links become copies, as for a lost essential file. Returns what changed
+   * in the drop folder meanwhile.
    */
   private async settleLinks(linked: boolean, clip: Removal, removals: readonly Removal[], unplaced: readonly string[]): Promise<Changed | undefined> {
     if (linked && unplaced.length > 0) {
-      // Only a destination that still is the drop file: a sidecar's name a transform's sidecar replaced is another file already (D56, D57).
+      // Only a destination that still is the drop file: a sidecar's name a transform's sidecar replaced is another file already.
       const sharing: Removal[] = [];
       for (const link of [...removals, clip]) if ((await linkState(link)) !== 'other') sharing.push(link); // NOSONAR S9382 sequential
       const changed = await this.detachLinks(sharing);
-      // A clip that changed in the drop folder meanwhile: the destination name this job linked is its own and goes, as `removeSources` does (R872).
+      // A clip that changed in the drop folder meanwhile: the destination name this job linked is its own and goes, as `removeSources` does.
       const clipChanged = changed?.dests.includes(clip.dest) === true;
       if (clipChanged) await fs.promises.unlink(clip.dest).catch(() => undefined);
       this.ctx.log(
@@ -824,7 +824,7 @@ class FolderExport {
 
   /**
    * A Retry (or any later run) of a drop-folder file whose destination is still a hard link to the drop name, left by a first run whose
-   * link was never turned into a copy (no space, say): the destination is given a file of its own now (R797's `detachLink`, verified
+   * link was never turned into a copy (no space, say): the destination is given a file of its own now (`detachLink`, verified
    * against the checksum the first run recorded, else the size and time), since the drop name may stay for a long time and a rewrite of it
    * in place would change the only copy. A drop name that changed meanwhile fails the file (its message is returned); any other failure
    * is a warning and leaves the link as it was. A destination that is a file of its own, or the very path being read (an earlier instance's
@@ -850,7 +850,7 @@ class FolderExport {
   }
 
   /**
-   * Gives each destination of a link whose drop-folder name stays a file of its own (R797): a link shares one inode with the name, and a
+   * Gives each destination of a link whose drop-folder name stays a file of its own: a link shares one inode with the name, and a
    * writer that rewrites the drop file in place (an FTP camera re-sending a reused name) would silently change the only copy. The copy is
    * made beside the destination and takes its name by rename, so a crash or a failure leaves the linked destination as it was. A copy
    * that fails (no space, say) is a warning and leaves the link (the file stays as it was reported); a file that was rewritten while it
@@ -873,11 +873,11 @@ class FolderExport {
    * Removes the names a linked file had in the drop folder, one at a time: the clip's first (`links[0]`), then its sidecars' only once the
    * clip's name is gone, so a clip that stays never loses a sidecar name (a crash partway leaves at worst orphaned sidecar names, whose
    * bytes are at the destination). A name is removed only while it is still the file that was linked into place, as the job read it
-   * (`linkState`): a sync tool may have renamed a newer version over it meanwhile, and a writer may have rewritten it in place (R799). A
+   * (`linkState`): a sync tool may have renamed a newer version over it meanwhile, and a writer may have rewritten it in place. A
    * name that is kept, or cannot be removed, leaves the file done, exported and verified, with its original in place for the after-import
    * step at the job's end: one `info` line. A name that was rewritten in place stays too, and fails the file: `changed`. Returns the links
    * whose name stays AND still shares its file with the destination (the removal failed, or the clip stayed and so did its sidecars): the
-   * caller gives those destinations a file of their own (R797). A name that is another file now shares nothing.
+   * caller gives those destinations a file of their own. A name that is another file now shares nothing.
    */
   private async removeSources(links: readonly Removal[]): Promise<{ shared: Removal[]; changed?: Changed }> {
     const shared: Removal[] = [];
@@ -888,7 +888,7 @@ class FolderExport {
       if (outcome === 'changed') {
         changed.push({ message: new LinkChangedError(path.basename(link.name)).message, dests: [link.dest] });
         // The clip's destination name is this job's own link to the rewritten inode: it goes, so no later edit of the drop file reaches a
-        // destination and a Retry lands a verified copy (R872). The bytes stay under the drop name.
+        // destination and a Retry lands a verified copy. The bytes stay under the drop name.
         if (i === 0) await fs.promises.unlink(link.dest).catch(() => undefined); // NOSONAR S9382 the clip first, as its removal is
       }
       if (i === 0 && outcome !== 'removed') {
@@ -927,16 +927,16 @@ class FolderExport {
   }
 
   /**
-   * Whether the file is linked into place instead of copied (Task 138, R668, R706), and the size and mtime it must still have: it
+   * Whether the file is linked into place instead of copied, and the size and mtime it must still have: it
    * comes from a drop folder card whose effective `after_import` is `move` or `delete` (the step would take the original away
-   * anyway), this instance is the only destination of its kind on the card (`source.only`, R704, R749: no other enabled exporter, a
+   * anyway), this instance is the only destination of its kind on the card (`source.only`: no other enabled exporter, a
    * no-copy one included, can fail for it and leave a Retry without the original), the file's row has no derived files still to
    * export (`hasDerivedFiles`), this is the first instance to make a local copy (`path` is still the `sourcePath`; a transform's
    * derived file has none), and the file and the destination folder (made by now) are on one device. A file that cannot be examined
    * is copied, which reports whatever is wrong with it; so is one whose link the file system refuses (`placeFile`). A file whose row
    * has derived files (`source.derived`) is COPIED and its source names stay for the After import step, which decides once the row has
-   * settled (C1-02, C4-07): a link would share one inode with the name that stays for minutes, and an in-place rewrite of the drop
-   * file would change the destination (R797). A link whose name then stays all the same is turned into a copy (`detachLinks`).
+   * settled: a link would share one inode with the name that stays for minutes, and an in-place rewrite of the drop
+   * file would change the destination. A link whose name then stays all the same is turned into a copy (`detachLinks`).
    */
   private async linkExpectation(file: MediaFile, dest: string): Promise<LinkOptions['expect']> {
     const source = this.ctx.source;
@@ -1012,14 +1012,14 @@ class FolderExport {
   /**
    * Sidecars are auxiliary: a failed copy is logged and never fails the file. They are placed
    * like their media file, so only an overwrite replaces a sidecar already there. With `sidecars` off the
-   * clip's essential files (a P2 clip's audio channels, R517) are still copied, and one that cannot be copied
-   * fails the clip (R520): the first such failure comes back as the message. `again`: the clip was already there
+   * clip's essential files (a P2 clip's audio channels) are still copied, and one that cannot be copied
+   * fails the clip: the first such failure comes back as the message. `again`: the clip was already there
    * (a retry), so only its essential files are wanted, and one already there as it should be is left alone.
    */
   private async copySidecars(at: SidecarCopy, again = false): Promise<string | undefined> {
     const wanted = this.wantedSidecars(at.file.sidecars, again);
-    // A card sidecar and a transform's sidecar that render to one name are written in turn, the card's first and the transform's over it
-    // (Owner D56), on every platform: started together, the last rename would win by chance, and on Windows the loser of an overlap is refused
+    // A card sidecar and a transform's sidecar that render to one name are written in turn, the card's first and the transform's over it,
+    // on every platform: started together, the last rename would win by chance, and on Windows the loser of an overlap is refused
     // with EPERM. Writes to different names stay concurrent. The card's copy is waited for whether it placed, found the name taken, or failed.
     const cardWrites = new Map<string, Array<Promise<string | undefined>>>();
     const cardCopies = wanted.map((relpath) => {
@@ -1031,14 +1031,14 @@ class FolderExport {
     });
     const lost = await Promise.all([
       ...cardCopies,
-      // What a transform made for the file always follows it, whatever the option says (R537); it never fails the clip.
+      // What a transform made for the file always follows it, whatever the option says; it never fails the clip.
       ...(at.file.derivedSidecars ?? []).map(async (from) => {
         await Promise.allSettled(cardWrites.get(foldCase(this.derivedSidecarPath(from, at))) ?? []);
         return this.copyDerivedSidecar(from, at, again);
       }),
     ]);
-    // A card sidecar and a transform's sidecar written to one name (the transform's is written over the card's: D56 when the clip replaces an older
-    // copy, D57 for any collision rule): the card's bytes are gone from the destination, so it is not reported placed and stays in the drop folder (M3, D1).
+    // A card sidecar and a transform's sidecar written to one name (the transform's is written over the card's, when the clip replaces an older
+    // copy or for any collision rule): the card's bytes are gone from the destination, so it is not reported placed and stays in the drop folder.
     for (const [relpath, { location: landedAt }] of at.placed) {
       if (!this.derivedPlaced.has(foldCase(landedAt))) continue;
       at.placed.delete(relpath);
@@ -1050,14 +1050,14 @@ class FolderExport {
     return lost.find((message) => message !== undefined);
   }
 
-  /** Of the card sidecars `relpaths`, those this instance is to place: the essential ones always, the rest with `sidecars` or `copy_all_files` (D47); on a retry (`again`) only the essential ones. */
+  /** Of the card sidecars `relpaths`, those this instance is to place: the essential ones always, the rest with `sidecars` or `copy_all_files`; on a retry (`again`) only the essential ones. */
   private wantedSidecars(relpaths: readonly string[] = [], again = false): string[] {
     return relpaths.filter((relpath) => isEssentialSidecar(relpath) || (copiesSidecars(this.cfg) && !again));
   }
 
   /**
    * The card sidecars this instance owes a clip on a first copy: the ones it copies, and the ones the stage took out of `sidecars` because a transform's
-   * sidecar took their name (`replacedSidecars`), which it would have copied otherwise. Each is placed, or the clip's drop-folder names stay (D48, D56).
+   * sidecar took their name (`replacedSidecars`), which it would have copied otherwise. Each is placed, or the clip's drop-folder names stay.
    */
   private owedSidecars(file: MediaFile): string[] {
     return [...this.wantedSidecars(file.sidecars), ...this.wantedSidecars(file.replacedSidecars)];
@@ -1074,7 +1074,7 @@ class FolderExport {
   }
 
   /**
-   * A sidecar a transform made (R537) lands beside the clip's copy under the clip's stem (`sidecarName`: `DSC.xmp` of `DSC.ARW`,
+   * A sidecar a transform made lands beside the clip's copy under the clip's stem (`sidecarName`: `DSC.xmp` of `DSC.ARW`,
    * whatever the layout renamed the clip to). It is read from the work dir, verified like an essential file, and a failure is a
    * warning that leaves the clip done: the stamp is a bonus, the clip is what was imported.
    */
@@ -1086,8 +1086,8 @@ class FolderExport {
       this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${at.file.relpath} not copied: ${to} was already placed for another file of this job`);
       return undefined;
     }
-    // A card sidecar an earlier file placed here is reported placed (R787): a transform's sidecar of the same name must not overwrite its bytes.
-    // This file's own card sidecar of the name was written just before (`copySidecars`) and is the one the transform's takes the name from (Owner D56).
+    // A card sidecar an earlier file placed here is reported placed: a transform's sidecar of the same name must not overwrite its bytes.
+    // This file's own card sidecar of the name was written just before (`copySidecars`) and is the one the transform's takes the name from.
     // `own` is this file's placement at the name, not "a card sidecar that overwrote an earlier file's": a card sidecar is paired to one parent (scan.ts),
     // a clip's destination name is unique in a job (the claims), and the stage drops a card sidecar of a transform's basename, so no second file's card
     // sidecar of the name can be in `at.placed` (an earlier file's is only in `cardPlaced`, which stays protected).
@@ -1096,7 +1096,7 @@ class FolderExport {
       this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${at.file.relpath} not copied: ${to} holds a sidecar from the card`);
       return undefined;
     }
-    // Owner D57: whatever the collision rule, the transform's sidecar replaces the card sidecar THIS import just placed at the name, and nothing that was
+    // Whatever the collision rule, the transform's sidecar replaces the card sidecar THIS import just placed at the name, and nothing that was
     // there before the import. A first copy places exclusively, so the replace is allowed only for a name that still holds exactly the bytes this
     // instance placed (its recorded hash): the card's copy found it free, the job's claims keep every other import in this process off it, and a file
     // that is there now was put there since, so it stays. The card sidecar must be the file at THIS path: names are matched without case for the order
@@ -1132,7 +1132,7 @@ class FolderExport {
   /**
    * A sidecar lands beside the clip's copy: under the clip's new stem when it shares the clip's stem, else under its
    * own name plus the clip's `_n` (`sidecarName`). It is read from beside the copy an earlier exporter moved, else
-   * from its own relpath at the card or the camera download (DO5); it may be in another folder than the clip
+   * from its own relpath at the card or the camera download; it may be in another folder than the clip
    * (`sidecarSources`).
    */
   private async copySidecar(relpath: string, at: SidecarCopy, again: boolean): Promise<string | undefined> {
@@ -1254,9 +1254,9 @@ export const folderExporter: ExporterType<typeof FolderConfigSchema> = {
   displayName: 'Folder',
   config: FolderConfigSchema,
   producesLocalCopy: true,
-  // The copy is the file's own bytes (D1): the after-import step may take the original once every such destination has it.
+  // The copy is the file's own bytes: the after-import step may take the original once every such destination has it.
   keepsBytes: true,
-  // The sidecars `copySidecars` copies: the essential ones always, the rest with `sidecars` or `copy_all_files` (D47).
+  // The sidecars `copySidecars` copies: the essential ones always, the rest with `sidecars` or `copy_all_files`.
   placesSidecar: (config, relpath) => isEssentialSidecar(relpath) || copiesSidecars(config),
   placeSidecarBeside: placeSidecarBesideFolder,
   takes: ['photo', 'video', 'audio'],

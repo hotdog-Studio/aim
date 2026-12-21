@@ -87,7 +87,7 @@ describe('the script exporter: what the script is given', () => {
     expect(results).toHaveLength(3);
   });
 
-  it('runs the hook with a curated environment: the AIM variables it is promised and nothing the worker was started with (R609)', async () => {
+  it('runs the hook with a curated environment: the AIM variables it is promised and nothing the worker was started with', async () => {
     vi.stubEnv('AIM_PASSWORD', 'hunter2');
     vi.stubEnv('AIM_USERNAME', 'admin');
     vi.stubEnv('SOME_API_TOKEN', 'tok-123');
@@ -170,7 +170,7 @@ describe('the script exporter: what the script is given', () => {
     expect(env.AIM_PASSWORD).toBeUndefined();
   });
 
-  it('leaves out an AIM_PUBLIC_URL that is not a full http(s) address, as if it were unset (R792)', () => {
+  it('leaves out an AIM_PUBLIC_URL that is not a full http(s) address, as if it were unset', () => {
     for (const bad of ['aim.lan:8090', 'ftp://x', 'user:pw@aim.lan', 'https://u:p@aim.lan']) {
       expect(scriptEnv({ AIM_PUBLIC_URL: bad }, 'k', 1).AIM_PUBLIC_URL, bad).toBeUndefined();
       expect(Object.keys(scriptEnv({ AIM_PUBLIC_URL: bad }, 'k', 1)), bad).toContain('AIM_PUBLIC_URL');
@@ -178,7 +178,7 @@ describe('the script exporter: what the script is given', () => {
     expect(Object.keys(scriptEnv({ AIM_PUBLIC_URL: 'http://aim.lan:8090' }, 'k', 1))).not.toContain('AIM_PUBLIC_URL');
   });
 
-  it('hands a hook the parsed base, never the raw string (R792)', () => {
+  it('hands a hook the parsed base, never the raw string', () => {
     expect(scriptEnv({ AIM_PUBLIC_URL: 'http:aim.lan' }, 'k', 1).AIM_PUBLIC_URL).toBe('http://aim.lan');
     expect(scriptEnv({ AIM_PUBLIC_URL: 'HTTPS://Aim.Lan:8443/aim/?x=1' }, 'k', 1).AIM_PUBLIC_URL).toBe('https://aim.lan:8443/aim');
   });
@@ -259,7 +259,7 @@ describe('the script exporter: how it ended', () => {
     for (const r of results) expect(r.error).toMatch(/^script timed out after 2 s(?:: waiting)?$/);
   }, 20_000);
 
-  it('gives the stream a note that lands in the job log as a warning: how the hook was ended, what was left running (final review N2)', async () => {
+  it('gives the stream a note that lands in the job log as a warning: how the hook was ended, what was left running', async () => {
     await addScript('ok.mjs', 'process.exit(0);');
     const ctx = contextOf();
     setStreamRunner(async (_cmd, _args, opts = {}) => {
@@ -406,7 +406,7 @@ describe('the script exporter: cancel', () => {
   });
 });
 
-describe('a script outside the scripts folder (R588)', () => {
+describe('a script outside the scripts folder', () => {
   const settings = AppSettingsSchema.parse({});
 
   it.each([['../outside.mjs'], ['team/../../outside.mjs'], ['/etc/passwd'], ['C:\\Windows\\x.bat'], ['\\\\host\\share\\x.bat'], ['..\\outside.mjs']])(
@@ -541,7 +541,7 @@ describe('a Node hook, the twin of the POSIX shell hooks (both machines)', () =>
   });
 });
 
-describe('hook scripts by platform (Task 186, design 5.4)', () => {
+describe('hook scripts by platform', () => {
   const settings = AppSettingsSchema.parse({});
 
   afterEach(() => {
@@ -619,7 +619,7 @@ describe('hook scripts by platform (Task 186, design 5.4)', () => {
   });
 });
 
-describe('a Node script needs no execute bit (R604)', () => {
+describe('a Node script needs no execute bit', () => {
   it('runs a 0644 .mjs, .cjs and .js under the worker\'s Node', async () => {
     await addScript('a.mjs', 'process.exit(0);', 0o644);
     await addScript('b.cjs', 'process.exit(0);', 0o644);

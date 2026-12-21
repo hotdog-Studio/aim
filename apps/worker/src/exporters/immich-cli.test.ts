@@ -85,7 +85,7 @@ const uploadsAll = (call: Call): Promise<RunResult> =>
       : OK,
   );
 
-/** The server's ping, which the exporter asks once per job and per Test before the CLI gets the key (R756): one entry per request, key header included. */
+/** The server's ping, which the exporter asks once per job and per Test before the CLI gets the key: one entry per request, key header included. */
 const server = setupServer();
 let pings: string[];
 const answerPing = (response: () => Response): void => {
@@ -178,7 +178,7 @@ describe('immichCliExporter', () => {
 });
 
 describe('cliArgs', () => {
-  it('is upload -j without progress bars, with the concurrency, the visibility, the album name when there is one, then the paths (R98)', () => {
+  it('is upload -j without progress bars, with the concurrency, the visibility, the album name when there is one, then the paths', () => {
     const upload = ['upload', '-j', '--no-progress', '--concurrency'];
     expect(cliArgs(config({ concurrency: 7 }), ['/a.jpg', '/b.jpg'])).toEqual([...upload, '7', '--visibility', 'timeline', '/a.jpg', '/b.jpg']);
     expect(cliArgs(config(), ['/a.jpg'], '2026-10-23 Trip')).toEqual([...upload, '4', '--visibility', 'timeline', '--album-name', '2026-10-23 Trip', '/a.jpg']);
@@ -209,7 +209,7 @@ describe('export', () => {
     expect(call.args.some((a) => a.startsWith('--delete'))).toBe(false);
   });
 
-  it('unsets every inherited IMMICH_* variable on every call, upload and server-info alike, and sets its own two (R97)', async () => {
+  it('unsets every inherited IMMICH_* variable on every call, upload and server-info alike, and sets its own two', async () => {
     // Stubbed, so the host's own values come back after the test (afterEach).
     vi.stubEnv('IMMICH_IGNORE_PATHS', '**/*.JPG');
     vi.stubEnv('IMMICH_DELETE_ASSETS', 'true');
@@ -230,7 +230,7 @@ describe('export', () => {
     }
   });
 
-  it('passes the configured visibility to every invocation and logs nothing (R98)', async () => {
+  it('passes the configured visibility to every invocation and logs nothing', async () => {
     const calls = stubCli();
 
     const results = await exportAll(cardFiles(150), { visibility: 'archive' });
@@ -271,7 +271,7 @@ describe('export', () => {
     expect(ctx.progressCalls).toEqual(files.map((f) => [f.size, f.relpath]));
   });
 
-  it('reads each file of a chunk from the -j result: new is done, duplicate skipped, a failed upload failed with its line (R99)', async () => {
+  it('reads each file of a chunk from the -j result: new is done, duplicate skipped, a failed upload failed with its line', async () => {
     const [fresh, known, refused] = cardFiles(3);
     const refusal = 'Error: {"message":"boom","statusCode":500}';
     stubCli(() =>
@@ -292,7 +292,7 @@ describe('export', () => {
     expect(ctx.progressCalls).toEqual([fresh, known].map((f) => [f.size, f.relpath]));
   });
 
-  it('fails a path the CLI dropped without a word, and matches the rest on their resolved paths (R99)', async () => {
+  it('fails a path the CLI dropped without a word, and matches the rest on their resolved paths', async () => {
     const [kept, dropped] = cardFiles(2);
     // The CLI's crawl leaves out a path it cannot find; this result names the other one unresolved.
     stubCli(() => Promise.resolve({ ...OK, stdout: uploadStdout([{ id: 'asset-new-1', filepath: kept.path }]) }));
@@ -305,7 +305,7 @@ describe('export', () => {
     ]);
   });
 
-  it('matches the -j result to the files on resolved paths, whichever side names a path unnormalised (R99)', async () => {
+  it('matches the -j result to the files on resolved paths, whichever side names a path unnormalised', async () => {
     const [ownDotted, cliDotted] = cardFiles(2);
     ownDotted.path = '/card/DCIM/100MSDCF/../100MSDCF/DSC00001.JPG';
     // The CLI names the first file resolved, and the second with a `.` segment in it.
@@ -342,7 +342,7 @@ describe('export', () => {
     expect(ctx.progressCalls).toEqual([fresh, known].map((f) => [f.size, f.relpath]));
   });
 
-  it("keeps a failed upload's error whole when it runs over several lines, up to the next file (R99)", async () => {
+  it("keeps a failed upload's error whole when it runs over several lines, up to the next file", async () => {
     const [first, second] = cardFiles(2);
     const errors = ['Error: Upload failed\n{"message":"disk full","statusCode":507}', 'Error: Upload failed\n    after 3 attempts'];
     stubCli(() =>
@@ -363,7 +363,7 @@ describe('export', () => {
     ]);
   });
 
-  it("ends a file's error at the CLI's own log lines: a file it could not hash gets none of the upload summary (R99)", async () => {
+  it("ends a file's error at the CLI's own log lines: a file it could not hash gets none of the upload summary", async () => {
     const [unread, fresh, refused] = cardFiles(3);
     const readError = 'Error: EIO: i/o error, read\n    errno: -5';
     const uploadError = 'Error: Upload failed\n    after 3 attempts';
@@ -384,7 +384,7 @@ describe('export', () => {
     ['nothing to upload', 'Crawling for assets...\nNo files found, exiting\n'],
     ['garbage', '{ not json\n}\n'],
     ['an object of another shape', '{\n    "newFiles": []\n}\n'],
-  ])('fails the whole chunk when stdout after exit 0 holds no -j result: %s (R99)', async (_what, stdout) => {
+  ])('fails the whole chunk when stdout after exit 0 holds no -j result: %s', async (_what, stdout) => {
     stubCli(() => Promise.resolve({ ...OK, stdout }));
 
     const results = await exportAll(cardFiles(2));
@@ -476,7 +476,7 @@ describe('export', () => {
   });
 });
 
-describe('a cancel (D8, C3-03)', () => {
+describe('a cancel', () => {
   /** The CLI as the real runner behaves under a signal: it runs until the signal aborts, then rejects as an aborted command. */
   function hangsUntilAborted(): Call[] {
     return stubCli(
@@ -514,12 +514,12 @@ describe('a cancel (D8, C3-03)', () => {
     expect(results.map((r) => r.file)).toEqual(files.slice(0, 100));
     expect(new Set(results.map((r) => r.status))).toEqual(new Set(['failed']));
     expect(new Set(results.map((r) => r.error))).toEqual(new Set(['Cancelled']));
-    // The cancel is marked on the result, so the importer need not read the text (SW-A-06).
+    // The cancel is marked on the result, so the importer need not read the text.
     expect(results.every((r) => r.aborted === true)).toBe(true);
     expect(ctx.progressCalls).toEqual([]);
   });
 
-  it('an orderly stop (soft) ends the running chunk at once too, and the job log says the next run skips the files already uploaded (D154)', async () => {
+  it('an orderly stop (soft) ends the running chunk at once too, and the job log says the next run skips the files already uploaded', async () => {
     const calls = hangsUntilAborted();
     const running = exportAll(cardFiles(250));
     await vi.waitFor(() => expect(calls).toHaveLength(1));
@@ -543,7 +543,7 @@ describe('a cancel (D8, C3-03)', () => {
   });
 });
 
-describe('a file whose mtime is no usable date (R150)', () => {
+describe('a file whose mtime is no usable date', () => {
   const OLD_CLOCK = Date.UTC(1980, 0, 1, 12);
   const GOOD_CLOCK = Date.UTC(2024, 5, 1, 12);
   let cardDir: string;
@@ -736,7 +736,7 @@ describe('a file whose mtime is no usable date (R150)', () => {
     expect(results[0].error?.startsWith(READ_ERROR_PREFIX)).toBe(false);
   });
 
-  describe('staging within the free space of the work dir (D5, C3-03)', () => {
+  describe('staging within the free space of the work dir', () => {
     const MB = 1024 * 1024;
     /** `free` bytes beyond the reserve, as `statfs` of the work dir would answer; `asked` collects each reading's directory. */
     function room(beyondReserve: number): string[] {
@@ -845,7 +845,7 @@ describe('validate', () => {
   });
 });
 
-describe('the Immich CLI behind an npm .cmd shim (Task 186, design 5.4)', () => {
+describe('the Immich CLI behind an npm .cmd shim', () => {
   let prefix: string;
   let shim: string;
   let entry: string;
@@ -944,7 +944,7 @@ describe('the Immich CLI behind an npm .cmd shim (Task 186, design 5.4)', () => 
   });
 });
 
-describe('a redirect from the server (R756, C3-02)', () => {
+describe('a redirect from the server', () => {
   const redirect = (): Response => new HttpResponse(null, { status: 301, statusText: 'Moved Permanently', headers: { location: 'https://elsewhere.test/final' } });
   const MESSAGE = '301 Moved Permanently — set the final address';
 
@@ -1009,7 +1009,7 @@ describe('test()', () => {
     expect(await exporterWith().test!()).toEqual({ ok: true, message: 'immich CLI reachable' });
   });
 
-  it('is not ok with what the CLI said went wrong, not its Node banner (R100)', async () => {
+  it('is not ok with what the CLI said went wrong, not its Node banner', async () => {
     stubCli(() => Promise.resolve({ stdout: '', stderr: ECONNREFUSED_STDERR, code: 1 }));
     expect(await exporterWith().test!()).toEqual({ ok: false, message: 'Error: connect ECONNREFUSED 127.0.0.1:59999' });
   });

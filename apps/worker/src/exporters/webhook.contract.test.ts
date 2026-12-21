@@ -34,7 +34,7 @@ function receiver(): Receiver {
   return state;
 }
 
-/** No `breakFile`: a webhook delivers all of a job's files or none, so it has no per-file failure path (R593). */
+/** No `breakFile`: a webhook delivers all of a job's files or none, so it has no per-file failure path. */
 async function setup(): Promise<ExporterFixture> {
   const state = receiver();
   const files: MediaFile[] = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'].map((name, i) => ({

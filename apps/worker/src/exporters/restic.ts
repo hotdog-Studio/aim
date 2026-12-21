@@ -53,14 +53,14 @@ const resticInstalled = (): Promise<boolean> => (lookup ?? commandExists)(RESTIC
 
 /** The repositories restic can open that AIM accepts: a local folder, or one of these backends (rclone's needs `<remote>:<path>`). */
 const REMOTE_REPOSITORY = /^(?:(?:s3|b2|rest):\S+|rclone:[^:]*:\S+)$/;
-/** The part of `rclone:<remote>:<path>` before its second colon: `REMOTE_NAME` judges it, so no connection string gets through (C3-01). */
+/** The part of `rclone:<remote>:<path>` before its second colon: `REMOTE_NAME` judges it, so no connection string gets through. */
 const RCLONE_REPOSITORY = /^rclone:([^:]*):/;
 /** A `rest:`, `s3:` or `b2:` URL whose authority (right after the scheme's `//`) carries `user:pass@`; an `@` further on is just part of a path or a key. */
 const USERINFO = /^(?:rest|s3|b2):(?:[a-z][a-z0-9+.-]*:)?\/\/[^/@\s]*@/i;
 const isLocalRepository = (repository: string): boolean => path.isAbsolute(repository) || /^[A-Za-z]:[\\/]/.test(repository);
 const isRemoteRepository = (repository: string): boolean => REMOTE_REPOSITORY.test(repository);
 
-/** Why `repository` is not one AIM accepts (R627: no `sftp:`; R628: no credentials in the string), or undefined when it is. */
+/** Why `repository` is not one AIM accepts (no `sftp:`; no credentials in the string), or undefined when it is. */
 export function repositoryProblem(repository: string): string | undefined {
   if (repository.startsWith('sftp:')) return SFTP_REFUSED;
   if (isLocalRepository(repository)) return undefined;
@@ -94,7 +94,7 @@ export const ResticConfigSchema = z.object({
     .meta({
       title: 'Repository',
       // A hint for the page only: the desktop app offers its folder dialog for a local repository. The value still takes a URL, which is
-      // typed and saved as typed; `locationProblem` judges it exactly as before, and no folder check of the page's applies (design 6.5).
+      // typed and saved as typed; `locationProblem` judges it exactly as before, and no folder check of the page's applies.
       widget: 'dir',
       description: 'A folder (under AIM_ALLOWED_ROOTS), or s3:, b2:, rest: or rclone:<remote>:<path>. The credentials of s3: and b2: come from the worker\'s environment, those of rest: go in the REST fields',
     }),
@@ -193,7 +193,7 @@ export function rcloneProgramOption(file: string): string | undefined {
  * The global options that make restic start the rclone AIM found in the tools folder or the bundled folder for an `rclone:` repository:
  * `-o <rcloneProgramOption>`, ahead of the subcommand. An rclone on PATH is left to restic, which finds it itself exactly as it
  * always did, so nothing is added for it; nothing for any other repository, and nothing when rclone is nowhere (restic then reports its
- * own failure). A `.cmd` shim is refused wherever it was found: restic's own lookup would run it through a shell (design 5.4).
+ * own failure). A `.cmd` shim is refused wherever it was found: restic's own lookup would run it through a shell.
  */
 async function rcloneOptions(config: ResticConfig): Promise<string[]> {
   if (!usesRclone(config)) return [];
@@ -280,7 +280,7 @@ async function initRepository(config: ResticConfig, signal?: AbortSignal): Promi
   return { ok: false, message: `Could not create the repository: ${firstLines(made.text, config)}` };
 }
 
-/** Opens the repository with `restic cat config`; with `init_if_missing`, a location that holds none gets one (R598). */
+/** Opens the repository with `restic cat config`; with `init_if_missing`, a location that holds none gets one. */
 async function openRepository(config: ResticConfig, signal?: AbortSignal): Promise<Opened> {
   const opened = await resticCall(config, ['cat', 'config'], OPEN_TIMEOUT_MS, signal);
   if (opened.code === 0) return { ok: true, created: false };
@@ -316,7 +316,7 @@ function openOnce(config: ResticConfig): Open {
 
 /**
  * Why the repository cannot be used, checked at save, at job start and by Test: a shape AIM refuses (`sftp:`, credentials in the string;
- * the schema refuses them too, this covers a config that did not go through it), or a local folder outside the allowed roots (R588).
+ * the schema refuses them too, this covers a config that did not go through it), or a local folder outside the allowed roots.
  * Remote repositories have no path to check.
  */
 export function locationProblem(repository: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -343,7 +343,7 @@ async function testInstance(config: ResticConfig): Promise<TestResult> {
   return { ok: true, message: opened.created ? 'There was no repository there, so a new one was created.' : 'Opened the repository.' };
 }
 
-/** Save-time check (R588): a local repository is under the allowed roots. */
+/** Save-time check: a local repository is under the allowed roots. */
 function problemsOf(config: ResticConfig): SourceConfigProblem[] {
   const problem = locationProblem(config.repository);
   return problem === undefined ? [] : [{ path: 'repository', message: problem }];
@@ -517,7 +517,7 @@ async function backupRun(config: ResticConfig, files: readonly MediaFile[], ctx:
     return { code, tail: stderrTail };
   } catch (e) {
     if (e instanceof SysError && e.kind === 'aborted') {
-      // A snapshot is the unit: an orderly stop ends it as a cancel does (D154). What restic stored before that is deduplicated by the next run.
+      // A snapshot is the unit: an orderly stop ends it as a cancel does. What restic stored before that is deduplicated by the next run.
       ctx.log('info', 'restic was ended by the stop in the middle of its snapshot; what it had already stored stays in the repository, and the next run of this card sends only what is missing');
       return { failed: 'Cancelled' };
     }
@@ -596,7 +596,7 @@ async function* exportAll(config: ResticConfig, files: MediaFile[], ctx: ExportC
 }
 
 /**
- * One restic snapshot per job (Task 117): `restic backup --json --verbose=2` over the job's files, tagged, under the card's host name.
+ * One restic snapshot per job: `restic backup --json --verbose=2` over the job's files, tagged, under the card's host name.
  * The files settle when the snapshot is saved, since their location names it: `new` and `modified` files are `done`, `unchanged`
  * ones `skipped`, a file restic could not read `failed`. The repository and password travel in the child's environment.
  */
@@ -605,7 +605,7 @@ export const resticExporter: ExporterType<typeof ResticConfigSchema> = {
   typeId: 'restic',
   displayName: 'Restic',
   config: ResticConfigSchema,
-  // A snapshot holds the file's bytes (D1), though Restic makes no local copy.
+  // A snapshot holds the file's bytes, though Restic makes no local copy.
   keepsBytes: true,
   takes: ['photo', 'video', 'audio'],
   supportsTest: true,

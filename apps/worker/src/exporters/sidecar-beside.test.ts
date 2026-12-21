@@ -6,7 +6,7 @@ const layout = (over: Partial<FolderLayout> = {}): FolderLayout => FolderLayoutS
 const mirror = layout({ preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}' });
 const tree = layout({ folder_template: '{card_path}', raw_subfolder: 'RAW' });
 
-describe('sidecarFolderSegments: where a sidecar goes for a clip whose copy was recorded (R909)', () => {
+describe('sidecarFolderSegments: where a sidecar goes for a clip whose copy was recorded', () => {
   it('is the clip’s own folder under a layout that does not keep the card tree, whatever card folder the sidecar came from', () => {
     const dated = layout();
     expect(sidecarFolderSegments(dated, { relpath: 'DCIM/A.CR3', kind: 'photo' }, 'OTHER/A.xmp', ['2026', '2026-10-23'])).toEqual(['2026', '2026-10-23']);

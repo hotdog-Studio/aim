@@ -3,7 +3,7 @@ import { folderRoots, rootsOf } from './folder.ts';
 import { manifestRoots } from './manifest.ts';
 import { partSweepRoots, partSweepTargets } from './sweep-roots.ts';
 
-// Review focus 1 (Task 184): the `.part` sweep walks each root once, and `D:\Photos` typed two ways is one root on Windows.
+// The `.part` sweep walks each root once, and `D:\Photos` typed two ways is one root on Windows.
 const instance = (type: string, config: Record<string, unknown>, id: string, enabled = true) => ({ id, type, name: id, enabled, order: 0, config });
 
 describe('the .part sweep de-duplicates roots by platform', () => {

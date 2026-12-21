@@ -57,7 +57,7 @@ export const ManifestConfigSchema = z.object({
 });
 export type ManifestConfig = z.infer<typeof ManifestConfigSchema>;
 
-/** The roots of the enabled Manifest instances, each once: its `.part` files are swept at the next start after a crash (C3-04). */
+/** The roots of the enabled Manifest instances, each once: its `.part` files are swept at the next start after a crash. */
 export function manifestRoots(instances: ReadonlyArray<{ type: string; enabled: boolean; config: unknown }>, platform: Platform = currentPlatform()): string[] {
   const roots = instances
     .filter((i) => i.enabled && i.type === 'manifest')
@@ -204,7 +204,7 @@ const locationKey = (l: ManifestFile['locations'][number]): string => JSON.strin
 const sameLocations = (a: ManifestFile['locations'], b: ManifestFile['locations']): boolean => a.length === b.length && a.every((l, i) => locationKey(l) === locationKey(b[i]!));
 
 /**
- * A listed entry with the destinations this call knows for the file (deferred 33): the entry's own identity, hashes and times stay as
+ * A listed entry with the destinations this call knows for the file: the entry's own identity, hashes and times stay as
  * the first write made them, its `locations` become what the instances before this one report now, which may be more than the first
  * write knew. A call that knows of none (this instance ran first, or the file is no longer carried) leaves the entry alone.
  */
@@ -286,14 +286,14 @@ async function testRoot(config: ManifestConfig): Promise<TestResult> {
   }
 }
 
-/** Save-time check (R588): the root is an absolute path under the allowed roots; it need not exist yet. */
+/** Save-time check: the root is an absolute path under the allowed roots; it need not exist yet. */
 function problemsOf(config: ManifestConfig): SourceConfigProblem[] {
   const problem = rootPolicyProblem(config.root);
   return problem === undefined ? [] : [{ path: 'root', message: problem }];
 }
 
 /**
- * Writes the job manifest of Task 113 to a folder as JSON, CSV or both (Task 114): one entry per file and per derived variant,
+ * Writes the job manifest to a folder as JSON, CSV or both: one entry per file and per derived variant,
  * each with what the instances before this one reported. It belongs last in the order. A second export of a job whose manifest is
  * already at the path skips the files it lists; a file it does not list is added to it.
  */
@@ -304,7 +304,7 @@ export const manifestExporter: ExporterType<typeof ManifestConfigSchema> = {
   hint: "Put this instance last in the order so it can list every earlier destination's results",
   config: ManifestConfigSchema,
   takes: ['photo', 'video', 'audio'],
-  // The manifest lists each file's `hashes.sha1` when it has one (R657).
+  // The manifest lists each file's `hashes.sha1` when it has one.
   wantsSha1: true,
   supportsTest: true,
   validate: problemsOf,

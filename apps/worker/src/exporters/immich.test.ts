@@ -156,7 +156,7 @@ describe('immichExporter', () => {
     expect(ImmichConfigSchema.safeParse({ url: BASE, api_key: '' }).success).toBe(false);
   });
 
-  it('refuses a user name or password in the URL and a line break in the key, both of which fetch repeats in its error (C3-05)', () => {
+  it('refuses a user name or password in the URL and a line break in the key, both of which fetch repeats in its error', () => {
     const issues = (config: object) => ImmichConfigSchema.safeParse(config).error?.issues.map((i) => i.message);
     expect(issues({ url: 'https://user:s3cret@photos.example', api_key: KEY })).toEqual(['Leave the user name and password out of the address']);
     expect(issues({ url: BASE, api_key: 'secret\nkey' })).toEqual(['Not a valid header value']);
@@ -225,7 +225,7 @@ describe('export', () => {
     expect(ctx.progressCalls.filter(([bytes]) => bytes === 0).map(([, file]) => file).toSorted()).toEqual(files.map((f) => f.relpath));
   });
 
-  describe('sidecars a transform made (R537)', () => {
+  describe('sidecars a transform made', () => {
     async function stamped(file: MediaFile, name: string, text: string): Promise<MediaFile> {
       const made = path.join(dir, 'work', name);
       await mkdir(path.dirname(made), { recursive: true });
@@ -270,7 +270,7 @@ describe('export', () => {
     expect(known!.checksum).toBe('a'.repeat(32));
   });
 
-  it("keeps its own check result for a file that shares another file's relpath (R96)", async () => {
+  it("keeps its own check result for a file that shares another file's relpath", async () => {
     const [original, other] = await cardFiles(2);
     const derived: MediaFile = { ...other!, relpath: original!.relpath, fileRowId: 99 };
     state.assets.set(await sha1Of(original!), 'existing-asset');
@@ -501,7 +501,7 @@ describe('export', () => {
     expect(results.get('DSC00002.JPG')).toMatchObject({ status: 'done' });
   });
 
-  it('reports a file that cannot be read while its upload is sent as a read error, and goes on (R130)', async () => {
+  it('reports a file that cannot be read while its upload is sent as a read error, and goes on', async () => {
     const [pulled, kept, shortened, derived] = await cardFiles(4);
     derived!.derivedFrom = derived!.relpath;
     derived!.variant = 'proxy';
@@ -596,7 +596,7 @@ describe('export', () => {
   });
 
   // `export()` drops every result once the job is cancelled, so these read `ImmichExport.results()` itself.
-  describe('a cancel marks the result it ends as aborted (SW-A-06)', () => {
+  describe('a cancel marks the result it ends as aborted', () => {
     const rawResults = async (files: MediaFile[]): Promise<FileResult[]> => {
       const run = new ImmichExport(ImmichConfigSchema.parse({ url: BASE, api_key: KEY }), ctx);
       const out: FileResult[] = [];
@@ -666,7 +666,7 @@ describe('export', () => {
   });
 });
 
-describe('an orderly stop (soft) and a cancel (hard) with uploads in flight (D154)', () => {
+describe('an orderly stop (soft) and a cancel (hard) with uploads in flight', () => {
   interface HeldUpload {
     name: string;
     signal: AbortSignal;
@@ -752,7 +752,7 @@ describe('an orderly stop (soft) and a cancel (hard) with uploads in flight (D15
     expect(state.uploads).toEqual([]);
   });
 
-  it('names a landed file again while its album is filled, so the stop keeps waiting for it, and the album is filled (D154)', async () => {
+  it('names a landed file again while its album is filled, so the stop keeps waiting for it, and the album is filled', async () => {
     const files = await withHashes(2);
     const progress = new JobProgress(() => undefined, () => 0);
     progress.instances([{ id: 'nas', name: 'NAS' }], 2);
@@ -823,7 +823,7 @@ describe('an orderly stop (soft) and a cancel (hard) with uploads in flight (D15
     expect(state.albums.get('2026-10-23')!.assetIds).toHaveLength(1);
   });
 
-  it('a hash in flight when the stop comes ends with it: its file is neither read nor sent, and is left unreported to be imported next time (D154)', async () => {
+  it('a hash in flight when the stop comes ends with it: its file is neither read nor sent, and is left unreported to be imported next time', async () => {
     const files = await cardFiles(2);
     const started = Promise.withResolvers<void>();
     vi.mocked(hashFile).mockImplementation((_file, opts) => {
@@ -857,7 +857,7 @@ describe('an orderly stop (soft) and a cancel (hard) with uploads in flight (D15
   });
 });
 
-describe('the server version at job start (D19, G-001)', () => {
+describe('the server version at job start', () => {
   const OTHER = IMMICH_SDK_MAJOR + 1;
   const MESSAGE = `Immich server major ${OTHER} differs from AIM's SDK major ${IMMICH_SDK_MAJOR}; use the Immich (CLI) exporter`;
 
@@ -918,7 +918,7 @@ describe('the server version at job start (D19, G-001)', () => {
   });
 });
 
-describe('albums shared by concurrent jobs (C3-06)', () => {
+describe('albums shared by concurrent jobs', () => {
   const taken = (count: number): Promise<MediaFile[]> => cardFiles(count);
 
   it('creates one album when two jobs on one server reach their album step together', async () => {
@@ -972,7 +972,7 @@ describe('albums shared by concurrent jobs (C3-06)', () => {
   });
 });
 
-describe('the album queue (C3-06, R818)', () => {
+describe('the album queue', () => {
   it('runs steps of one server and key one after the other, in the order asked', async () => {
     const events: string[] = [];
     const gate = Promise.withResolvers<void>();
@@ -1024,7 +1024,7 @@ describe('validate', () => {
   });
 });
 
-describe('validate: a URL that does not parse is never echoed (R774)', () => {
+describe('validate: a URL that does not parse is never echoed', () => {
   it.each(['http://u:pa ss@[', 'http://u:pw#frag@[', 'http://bob:s3cret@[', 'http://u:p/q?x@['])('%s', async (url) => {
     const exporter = immichExporter.create('immich-test', { ...ImmichConfigSchema.parse({ url: BASE, api_key: KEY }), url });
     expect(URL.canParse(url)).toBe(false);
@@ -1039,7 +1039,7 @@ describe('test()', () => {
     expect(await exporterWith().test!()).toEqual({ ok: true, message: `Immich ${IMMICH_SDK_MAJOR}.3.1 as tom` });
   });
 
-  it("fails with the job's own sentence when the server major differs from the SDK major (R819)", async () => {
+  it("fails with the job's own sentence when the server major differs from the SDK major", async () => {
     state.serverVersion = `${IMMICH_SDK_MAJOR + 1}.0.0`;
     expect(await exporterWith().test!()).toEqual({
       ok: false,
@@ -1060,7 +1060,7 @@ describe('test()', () => {
   });
 });
 
-describe('a redirect (R756, C3-02)', () => {
+describe('a redirect', () => {
   const ELSEWHERE = 'https://elsewhere.test';
   let reached: string[];
   beforeEach(() => {
@@ -1090,7 +1090,7 @@ describe('a redirect (R756, C3-02)', () => {
   });
 });
 
-describe('an upload that is answered with a redirect (R756)', () => {
+describe('an upload that is answered with a redirect', () => {
   it('fails the file with the same text and sends nothing on to the other origin', async () => {
     const [file] = await cardFiles(1);
     server.use(http.post(`${BASE}/api/assets`, () => new HttpResponse(null, { status: 307, statusText: 'Temporary Redirect', headers: { location: 'https://elsewhere.test/final' } })));
@@ -1190,7 +1190,7 @@ describe('fileCreatedAt', () => {
     expect(fileCreatedAt(photo({ taken: undefined }), 'UTC').getTime()).toBe(MTIME);
   });
 
-  it("uses the job's import time for a file with no usable date, never 1970 (R150)", () => {
+  it("uses the job's import time for a file with no usable date, never 1970", () => {
     const imported = { year: 2026, month: 10, day: 30, hour: 9, minute: 15, second: 0 };
     const undated = photo({ taken: undefined, mtime: 0 });
     expect(fileCreatedAt(undated, 'Europe/Berlin', imported).toISOString()).toBe('2026-10-30T08:15:00.000Z');

@@ -68,7 +68,7 @@ async function entryOf(ctx: ExportContext, file: ProofFile): Promise<AscMhlEntry
   }
 }
 
-/** Files read at a time for the generation: a few, so a cancel is seen at the next file (546). */
+/** Files read at a time for the generation: a few, so a cancel is seen at the next file. */
 const READ_CONCURRENCY = 4;
 
 /**

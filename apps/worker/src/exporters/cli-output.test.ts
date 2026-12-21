@@ -2,7 +2,7 @@ import { BAD_KEY_STDERR, BAD_PORT_STDERR, DUAL_STACK_STDERR, ECONNREFUSED_STDERR
 import { cliFailure } from './cli-output.ts';
 
 describe('cliFailure', () => {
-  // R100: what the CLI said, never Node's banner, a stack frame or execFile's argv.
+  // What the CLI said, never Node's banner, a stack frame or execFile's argv.
   it.each([
     ['the cause of a crash, not the Node banner', { stderr: ECONNREFUSED_STDERR }, 'Error: connect ECONNREFUSED 127.0.0.1:59999'],
     ['the cause of a crash on a port fetch refuses', { stderr: BAD_PORT_STDERR }, 'Error: bad port'],

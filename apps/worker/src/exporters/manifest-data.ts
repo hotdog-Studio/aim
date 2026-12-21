@@ -3,7 +3,7 @@ import type { EarlierResult, ExportContext, MediaFile } from '@aim/core/plugins'
 import { instantOf } from './immich.ts';
 
 /**
- * The job manifest (R592): one JSON document a webhook receives, a script reads on stdin and the manifest exporter writes. Keys are
+ * The job manifest: one JSON document a webhook receives, a script reads on stdin and the manifest exporter writes. Keys are
  * snake_case like the API's, times are ISO-8601, and a change of shape bumps `schema_version`.
  */
 export interface ManifestLocation {
@@ -21,7 +21,7 @@ export interface ManifestFile {
   /** The capture time as the camera wrote it: a wall clock with no zone. */
   taken_at?: string;
   kind: MediaFile['kind'];
-  /** Set on a file a transform derived from another (R127): its variant and the relpath it derives from. */
+  /** Set on a file a transform derived from another: its variant and the relpath it derives from. */
   variant?: string;
   derived_from?: string;
   hashes: { xxh128?: string; sha1?: string };
@@ -60,7 +60,7 @@ function compareCodeUnits(a: string, b: string): number {
 }
 
 /**
- * The hex SHA-256 of `<job id>\n` and the sorted `relpath[/variant]` list joined by `\n` (R593): the same job and file list give the
+ * The hex SHA-256 of `<job id>\n` and the sorted `relpath[/variant]` list joined by `\n`: the same job and file list give the
  * same key, however the files are ordered, so a receiver can answer a repeat with 208 or 409.
  */
 export function idempotencyKey(jobId: number, files: ReadonlyArray<Pick<MediaFile, 'relpath' | 'variant'>>): string {

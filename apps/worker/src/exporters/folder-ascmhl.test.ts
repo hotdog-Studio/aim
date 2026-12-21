@@ -6,7 +6,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { writeProofs } from './folder-ascmhl.ts';
 import type { ProofFile } from './folder-ascmhl.ts';
 
-describe('writeProofs reads the files through a bounded pool (135)', () => {
+describe('writeProofs reads the files through a bounded pool', () => {
   let root: string;
   let ctx: TestExportContext | undefined;
 

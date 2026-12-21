@@ -7,7 +7,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { FolderConfigSchema, folderExporter } from './folder.ts';
 
 /**
- * Review focus 4 of Sprint 18 (Task 183): a card file whose name is a Windows reserved name or ends in a dot or a space
+ * A card file whose name is a Windows reserved name or ends in a dot or a space
  * imports under a legal name through the Folder exporter, on every platform.
  *
  * Windows cannot create a file named `AUX.JPG` or `IMG. ` on disk, so the card file here has a legal name on disk

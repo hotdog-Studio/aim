@@ -79,13 +79,13 @@ describe('sidecarSources', () => {
     expect(from[1]).toBe(path.resolve('out', '2026', 'C0001S03.MP4'));
   });
 
-  it('does not read a clip’s own _001 for a collision suffix: an unmoved clip’s sidecar keeps its bare name (482)', () => {
+  it('does not read a clip’s own _001 for a collision suffix: an unmoved clip’s sidecar keeps its bare name', () => {
     expect(sidecarSources(clip('PRIVATE/M4ROOT/CLIP/C0001_001.MP4'), 'PRIVATE/M4ROOT/CLIP/C0001M01.XML')).toEqual([
       path.join(card, 'PRIVATE', 'M4ROOT', 'CLIP', 'C0001M01.XML'),
     ]);
   });
 
-  it('knows a moved copy that kept the clip’s own _001 took no suffix, and one that added _1 took _1 (482)', () => {
+  it('knows a moved copy that kept the clip’s own _001 took no suffix, and one that added _1 took _1', () => {
     const source = path.join(card, 'PRIVATE', 'M4ROOT', 'CLIP', 'C0001_001.MP4');
     const relpath = 'PRIVATE/M4ROOT/CLIP/C0001_001.MP4';
     const proxy = 'PRIVATE/M4ROOT/SUB/C0001S03.MP4';
@@ -102,7 +102,7 @@ describe('sidecarSources', () => {
     expect([plain[1], collided[1]]).toEqual([path.resolve('out', 'C0001S03.MP4'), path.resolve('out', 'C0001S03_2.MP4')]);
   });
 
-  it('looks beside a renamed copy under its stem for a same-folder, same-stem sidecar (R17)', () => {
+  it('looks beside a renamed copy under its stem for a same-folder, same-stem sidecar', () => {
     const moved = path.resolve('prev', 'RENAMED_1.ARW');
     expect(sidecarSources(clip('DCIM/100/DSC.ARW', { path: moved }), 'DCIM/100/DSC.xmp')[0]).toBe(path.resolve('prev', 'RENAMED_1.xmp'));
   });

@@ -53,7 +53,7 @@ async function setup(): Promise<ExporterFixture & { root: string; card: string; 
 describeExporter('media-server', setup);
 
 describe('the media-server contract fixture', () => {
-  it('copies into the temp root, then skips every file on a second export with the rescan still answered, and leaves no temp dirs (R559)', async () => {
+  it('copies into the temp root, then skips every file on a second export with the rescan still answered, and leaves no temp dirs', async () => {
     const fixture = await setup();
     const exporter = mediaServerExporter.create('contract', mediaServerExporter.config.parse(fixture.config));
     const run = async (): Promise<FileResult[]> => {

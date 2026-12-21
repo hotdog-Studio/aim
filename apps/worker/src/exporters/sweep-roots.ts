@@ -7,7 +7,7 @@ import { folderRoots } from './folder.ts';
 import { manifestRoots } from './manifest.ts';
 
 /**
- * Every root the start-up sweep walks for the `.part` files a crash left (C3-04): the enabled Folder and Media server instances'
+ * Every root the start-up sweep walks for the `.part` files a crash left: the enabled Folder and Media server instances'
  * roots (the videos and audio roots too) and the Manifest instances' roots, each once: on Windows `D:\Photos` and `d:/photos/` are one
  * root (`rootKey`), the first spelling stays. Any other exporter writes none.
  */
@@ -23,7 +23,7 @@ function mountedRoots(instances: ExporterInstance[], platform: Platform): Set<st
 
 /**
  * `partSweepRoots` with each root's mount rule: a root of an instance with `require_mountpoint` is only walked while it is a mount point,
- * so an unmounted network share, which exists and looks empty, is reported unswept instead of passing for clean (C1-06). A root two
+ * so an unmounted network share, which exists and looks empty, is reported unswept instead of passing for clean. A root two
  * instances share needs the mount when either asks for it.
  */
 export function partSweepTargets(instances: ExporterInstance[], platform: Platform = currentPlatform()): SweepRoot[] {

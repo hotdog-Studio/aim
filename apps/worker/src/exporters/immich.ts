@@ -35,7 +35,7 @@ import { hardCancelled, hardSignalOf } from './hard.ts';
 
 export const ImmichConfigSchema = z.object({
   url: httpUrl(),
-  // A header value (x-api-key): trimmed, and with no line break, which fetch's Headers would repeat in its error (C3-05).
+  // A header value (x-api-key): trimmed, and with no line break, which fetch's Headers would repeat in its error.
   api_key: HeaderValueSchema.min(1).meta({ secret: true }),
   album_template: z.string().default(''),
   concurrency: z.number().int().min(1).max(16).default(4),
@@ -117,7 +117,7 @@ export function instantOf(w: WallClock, tz?: string): number {
 
 /**
  * True when `file`'s mtime is no usable date (its year in `tz` is before 1990, as for the folder
- * layout), so Immich gets the job's start instead (R150): both Immich exporters ask this.
+ * layout), so Immich gets the job's start instead: both Immich exporters ask this.
  */
 export function needsJobStartMtime(file: MediaFile, tz?: string): boolean {
   return wallClockFromEpoch(file.mtime, tz).year < 1990;
@@ -125,7 +125,7 @@ export function needsJobStartMtime(file: MediaFile, tz?: string): boolean {
 
 /**
  * The mtime, unless it is no usable date: then `imported`, the job's start, so a camera file
- * without a date never reaches Immich as 1970 (R150).
+ * without a date never reaches Immich as 1970.
  */
 function usableMtime(file: MediaFile, tz?: string, imported?: WallClock): number {
   return imported !== undefined && needsJobStartMtime(file, tz) ? instantOf(imported, tz) : file.mtime;
@@ -137,7 +137,7 @@ export function fileCreatedAt(file: MediaFile, tz?: string, imported?: WallClock
   return new Date(taken === undefined ? usableMtime(file, tz, imported) : instantOf(taken, tz));
 }
 
-/** The usable mtime (R150). */
+/** The usable mtime. */
 export function fileModifiedAt(file: MediaFile, tz?: string, imported?: WallClock): Date {
   return new Date(usableMtime(file, tz, imported));
 }
@@ -145,15 +145,15 @@ export function fileModifiedAt(file: MediaFile, tz?: string, imported?: WallCloc
 type RequestOpts = NonNullable<Parameters<typeof getServerVersion>[0]>;
 
 /**
- * Per-call options: the SDK's process-wide `init()` would let two instances clobber each other (R92). The SDK hands `redirect` on to
- * fetch: a redirect is not followed, since `x-api-key` would go to another origin (R756, C3-02); describeError turns the 3xx into the
+ * Per-call options: the SDK's process-wide `init()` would let two instances clobber each other. The SDK hands `redirect` on to
+ * fetch: a redirect is not followed, since `x-api-key` would go to another origin; describeError turns the 3xx into the
  * message the notifiers give.
  */
 function requestOpts(cfg: ImmichConfig): RequestOpts {
   return { baseUrl: immichApiUrl(cfg.url), headers: { 'x-api-key': cfg.api_key }, redirect: 'manual' };
 }
 
-/** The text of a 3xx answer, which is not followed (R756): the status line and where to go from here, the notifiers' wording. */
+/** The text of a 3xx answer, which is not followed: the status line and where to go from here, the notifiers' wording. */
 export const redirectMessage = (status: number): string => `${status} ${STATUS_CODES[status] ?? 'Redirect'} — set the final address`;
 export const isRedirect = (status: number): boolean => status >= 300 && status < 400;
 
@@ -192,7 +192,7 @@ const READ_FAILURE_CODES: ReadonlySet<string> = new Set(['ENOENT', 'EIO', 'EACCE
 /** Bytes per read of an upload body. */
 const UPLOAD_CHUNK = 256 * 1024;
 
-/** True for an upload body's read that failed as a file that cannot be read fails (R130). */
+/** True for an upload body's read that failed as a file that cannot be read fails. */
 function isLazyReadError(err: Error): boolean {
   const code = (err as NodeJS.ErrnoException).code;
   return code !== undefined && READ_FAILURE_CODES.has(code);
@@ -283,7 +283,7 @@ interface UploadBody {
 }
 
 /**
- * The upload body for `file` (R130), read from disk only while the request is sent, so a card
+ * The upload body for `file`, read from disk only while the request is sent, so a card
  * pulled meanwhile shows as the read it fails. That read error is kept (`readError`) and aborts
  * the upload at once (`signal`). The body is a File, so the SDK's FormData sends it as is.
  */
@@ -316,7 +316,7 @@ function uploadBody(file: MediaFile): UploadBody {
 
 /**
  * The URL and key checks both Immich exporters make in validate(); never contacts the server. The message never names the address: one
- * that does not parse may still hold a password the scrub cannot find (R774); the field in Settings shows what was typed.
+ * that does not parse may still hold a password the scrub cannot find; the field in Settings shows what was typed.
  */
 export function validateImmich(cfg: ImmichConfig): Promise<string[]> {
   const problems: string[] = [];
@@ -329,7 +329,7 @@ async function testImmich(cfg: ImmichConfig): Promise<TestResult> {
   const opts = requestOpts(cfg);
   try {
     const [version, user] = await Promise.all([getServerVersion(opts), getMyUser(opts)]);
-    // A server every job would fail is not a green Test (R819): the sentence is the job's (D19).
+    // A server every job would fail is not a green Test: the sentence is the job's.
     if (version.major !== IMMICH_SDK_MAJOR) return { ok: false, message: majorMismatch(version.major) };
     return { ok: true, message: `Immich ${version.major}.${version.minor}.${version.patch} as ${user.name}` };
   } catch (err) {
@@ -351,11 +351,11 @@ interface CallFailure {
 
 type Checked = { skipped: FileResult[]; uploads: Hashed[] } | CallFailure;
 
-/** What a job on a server of another major is told (D19): the CLI exporter carries its own, matching, client. */
+/** What a job on a server of another major is told: the CLI exporter carries its own, matching, client. */
 export const majorMismatch = (server: number): string =>
   `Immich server major ${server} differs from AIM's SDK major ${IMMICH_SDK_MAJOR}; use the Immich (CLI) exporter`;
 
-/** The tail of each server's album step, keyed by server and key: two jobs' list-then-create steps run one after the other (C3-06). */
+/** The tail of each server's album step, keyed by server and key: two jobs' list-then-create steps run one after the other. */
 const albumSteps = new Map<string, Promise<unknown>>();
 const noop = (): undefined => undefined;
 
@@ -412,7 +412,7 @@ export class ImmichExport {
   }
 
   /**
-   * Every file's result, `CHECK_BATCH` files at a time. A server of another major (D19) or one that cannot answer the version call
+   * Every file's result, `CHECK_BATCH` files at a time. A server of another major or one that cannot answer the version call
    * fails every file, before any is read; a refused key fails every file left.
    */
   async *results(files: MediaFile[]): AsyncGenerator<FileResult> {
@@ -430,7 +430,7 @@ export class ImmichExport {
     }
   }
 
-  /** Why this job cannot use the server: its major is not the SDK's, or the version call failed; undefined when it fits. Asked once per job (D19). */
+  /** Why this job cannot use the server: its major is not the SDK's, or the version call failed; undefined when it fits. Asked once per job. */
   private async versionProblem(): Promise<string | undefined> {
     if (this.stopped()) return undefined;
     try {
@@ -521,7 +521,7 @@ export class ImmichExport {
   /**
    * Files Immich already holds become `skipped` at their asset id; the rest are to upload. Each
    * item's id is its index in the batch, so a derived file sharing its original's relpath keeps
-   * its own result (R96).
+   * its own result.
    */
   private async check(hashed: Hashed[]): Promise<Checked> {
     let found: Map<string, BulkCheck>;
@@ -549,7 +549,7 @@ export class ImmichExport {
 
   private async upload({ file, sha1 }: Hashed): Promise<FileResult> {
     if (this.stopped()) return cancelled(file);
-    // No byte moved yet: it names the file being sent, so a stop that waits for it can say which one it is waiting for (D154).
+    // No byte moved yet: it names the file being sent, so a stop that waits for it can say which one it is waiting for.
     this.ctx.progress(0, file.relpath);
     const { body, signal, readError, release } = uploadBody(file);
     // A hard cancel ends the upload in flight now; an orderly stop only starts nothing new (`stopped()`): what is in flight lands and joins its album.
@@ -574,7 +574,7 @@ export class ImmichExport {
   }
 
   /**
-   * The `.xmp` a transform made for `file` (R537), sent as the asset's `sidecarData` so Immich reads the stamp's fields. Immich takes one
+   * The `.xmp` a transform made for `file`, sent as the asset's `sidecarData` so Immich reads the stamp's fields. Immich takes one
    * XMP sidecar per asset: another kind is left out (said once), and one that cannot be read is a warning, the file going up without it.
    */
   private async sidecarOf(file: MediaFile): Promise<File | undefined> {
@@ -623,13 +623,13 @@ export class ImmichExport {
   }
 
   /**
-   * Albums are listed once per call and a missing one is created, one job at a time per server (C3-06); then the files are added.
+   * Albums are listed once per call and a missing one is created, one job at a time per server; then the files are added.
    * Failures are logged and never fail a file.
    */
   private async fillAlbums(): Promise<void> {
     if (this.albums.size === 0) return;
     // The files are out of flight as their results were reported, but they are not finished until they are in their album: a stop waits for this, naming one
-    // of them for as long as it takes (D154). A cancel does not end it: what landed joins its album (Quit now ends the process instead).
+    // of them for as long as it takes. A cancel does not end it: what landed joins its album (Quit now ends the process instead).
     if (this.albumFile !== undefined) this.ctx.progress(0, this.albumFile);
     // A URL holds no space, so the key reads one way.
     const key = `${this.albumOpts.baseUrl} ${this.cfg.api_key}`;
@@ -689,13 +689,13 @@ export const immichExporter: ExporterType<typeof ImmichConfigSchema> = {
   typeId: 'immich',
   displayName: 'Immich',
   config: ImmichConfigSchema,
-  // It copies no sidecar files, but sends a transform's `.xmp` as the asset's `sidecarData`: the live byte total counts that file (291).
+  // It copies no sidecar files, but sends a transform's `.xmp` as the asset's `sidecarData`: the live byte total counts that file.
   sendsDerivedXmp: true,
-  // Immich keeps the uploaded bytes as an asset (D1).
+  // Immich keeps the uploaded bytes as an asset.
   keepsBytes: true,
-  // `checkBulkUpload` asks for each file's SHA-1: the Folder exporter's pass over the bytes gives it for free (R657).
+  // `checkBulkUpload` asks for each file's SHA-1: the Folder exporter's pass over the bytes gives it for free.
   wantsSha1: true,
-  // Immich holds photos and videos; an audio recorder's take is not an asset it can show (R474).
+  // Immich holds photos and videos; an audio recorder's take is not an asset it can show.
   takes: ['photo', 'video'],
   supportsTest: true,
   create: (_instanceId, config) => ({

@@ -37,7 +37,7 @@ const BASE = { remote: 'local', path: '/dst' };
 const DST_FS = 'local:/dst';
 const NO_RCD = 'No rclone rcd is set up in this process';
 const TIMEOUT = 30_000;
-/** The info line of a sidecar name another job running now holds (R791). */
+/** The info line of a sidecar name another job running now holds. */
 const HELD = 'is held by another import running now';
 
 let nextRowId = 1;
@@ -171,7 +171,7 @@ const runExport = (config: Record<string, unknown>, files: MediaFile[], ctx = co
 const byLocation = (results: FileResult[]) => results.map((r) => r.location!).sort((a, b) => (a < b ? -1 : 1));
 
 describe('the rclone config', () => {
-  it('is the allowlist pattern of the plan, with the value of a backend option mandatory (R129)', () => {
+  it('is the allowlist pattern of the plan, with the value of a backend option mandatory', () => {
     expect(RCLONE_FLAG_ALLOWLIST.source).toBe(
       String.raw`^--(s3|drive|b2|sftp|smb|onedrive|azureblob|gcs|webdav|ftp)-[a-z0-9-]+=.*$|^--(fast-list|no-check-dest|ignore-checksum|size-only)$`,
     );
@@ -186,7 +186,7 @@ describe('the rclone config', () => {
     expect(refused.filter((f) => RCLONE_FLAG_ALLOWLIST.test(f) || isAllowedFlag(f))).toEqual([]);
   });
 
-  it('refuses a backend option without =value, which could take the next flag in the shared argv as its value (R129)', () => {
+  it('refuses a backend option without =value, which could take the next flag in the shared argv as its value', () => {
     const bare = ['--sftp-set-modtime', '--s3-storage-class', '--drive-chunk-size'];
     expect(bare.filter((f) => RCLONE_FLAG_ALLOWLIST.test(f) || isAllowedFlag(f))).toEqual([]);
     const issues = RcloneConfigSchema.safeParse({ remote: 'b2', extra_flags: ['--s3-storage-class', '--fast-list'] }).error?.issues;
@@ -202,7 +202,7 @@ describe('the rclone config', () => {
     ]);
   });
 
-  it('refuses the backend options that run a program, which the pattern lets through (R105)', () => {
+  it('refuses the backend options that run a program, which the pattern lets through', () => {
     const running = [
       "--webdav-bearer-token-command=sh -c 'id > /tmp/x'",
       '--webdav-bearer-token-command=id',
@@ -220,7 +220,7 @@ describe('the rclone config', () => {
     expect(issues?.map((i) => [i.path.join('.'), i.message])).toEqual(running.map((_, i) => [`extra_flags.${i + 1}`, 'Flag not allowed']));
   });
 
-  it('refuses the backend options that point a remote elsewhere or carry a credential (R115)', () => {
+  it('refuses the backend options that point a remote elsewhere or carry a credential', () => {
     const redirecting = ['--sftp-host=x', '--s3-endpoint=x', '--b2-key=x', '--drive-impersonate=x', '--webdav-url=x', '--sftp-user=x'];
     expect(redirecting.filter((f) => RCLONE_FLAG_ALLOWLIST.test(f))).toEqual(redirecting);
     expect(redirecting.filter((f) => isAllowedFlag(f))).toEqual([]);
@@ -273,7 +273,7 @@ describe('the rclone config', () => {
     }
   });
 
-  it('takes a bandwidth limit with spaces around it, which rcd gets trimmed (R108)', () => {
+  it('takes a bandwidth limit with spaces around it, which rcd gets trimmed', () => {
     const padded = [' 20M', '20M ', ' 08:00,5M 23:00,off ', '   '];
     expect(padded.filter((bwlimit) => !RcloneConfigSchema.safeParse({ remote: 'b2', bwlimit }).success)).toEqual([]);
     expect(rcloneFlags([{ id: 'nas', type: 'rclone', name: 'NAS', enabled: true, order: 0, config: { bwlimit: ' 20M' } }]).flags).toEqual(['--bwlimit', '20M']);
@@ -286,7 +286,7 @@ describe('the rclone config', () => {
     expect(issues({ remote: 'b2', transfers: 33 })?.[0]?.[0]).toBe('transfers');
   });
 
-  it('takes a bare remote name, never a connection string or a path (R105)', () => {
+  it('takes a bare remote name, never a connection string or a path', () => {
     const remote = (name: string) => RcloneConfigSchema.safeParse({ remote: name }).success;
     expect(['local', 'b2', 'nas-sftp', 'my_remote', 'Photos 2026', 'a.b@c+d'].filter(remote)).toHaveLength(6);
     expect(
@@ -368,7 +368,7 @@ describe('export through a stand-in rcd', () => {
     expect(results).toEqual([{ file, status: 'done', location: `${DST_FS}/${NAME}`, verified: true }]);
   });
 
-  it('passes checksum and transfers to each copy, the hash check off only with checksum off (R104), and no bwlimit (R108)', async () => {
+  it('passes checksum and transfers to each copy, the hash check off only with checksum off, and no bwlimit', async () => {
     const file = media();
     const fake = installed().serve(file);
     const [r] = await runExport({ bwlimit: '08:00,5M 23:00,off', checksum: false, transfers: 2 }, [file]);
@@ -408,7 +408,7 @@ describe('export through a stand-in rcd', () => {
     expect(fake.copyFile).not.toHaveBeenCalled();
   });
 
-  it('takes a modtime within a second, or within a coarser precision, as the same file (R106)', async () => {
+  it('takes a modtime within a second, or within a coarser precision, as the same file', async () => {
     const files = [media('DCIM/A.JPG'), media('DCIM/B.JPG')];
     const fake = installed().serve(...files);
     for (const f of files) fake.objects.set(at(DST_FS, `${DATED}/${path.posix.basename(f.relpath)}`), f.size);
@@ -418,7 +418,7 @@ describe('export through a stand-in rcd', () => {
     expect((await runExport({}, files)).map((r) => r.status)).toEqual(['skipped', 'skipped']);
   });
 
-  it('takes a modtime exactly a second off as the same file and a millisecond more as another, on a fine backend (R106)', async () => {
+  it('takes a modtime exactly a second off as the same file and a millisecond more as another, on a fine backend', async () => {
     const files = [media('DCIM/A.JPG'), media('DCIM/B.JPG')];
     const fake = installed().serve(...files);
     for (const f of files) fake.objects.set(at(DST_FS, `${DATED}/${path.posix.basename(f.relpath)}`), f.size);
@@ -431,7 +431,7 @@ describe('export through a stand-in rcd', () => {
     ]);
   });
 
-  it('decides by size alone from a Precision of exactly one hour, and by modtime just below it (R106)', async () => {
+  it('decides by size alone from a Precision of exactly one hour, and by modtime just below it', async () => {
     const file = media();
     const fake = installed().serve(file);
     fake.objects.set(at(DST_FS, NAME), file.size);
@@ -442,7 +442,7 @@ describe('export through a stand-in rcd', () => {
     expect(await runExport({}, [file])).toMatchObject([{ status: 'done', location: `${DST_FS}/${DATED}/DSC04512_1.ARW` }]);
   });
 
-  it('sends a same-size file of another modtime to the first free _n, which the next run skips (R106)', async () => {
+  it('sends a same-size file of another modtime to the first free _n, which the next run skips', async () => {
     const file = media();
     const fake = installed().serve(file);
     fake.objects.set(at(DST_FS, NAME), file.size);
@@ -453,7 +453,7 @@ describe('export through a stand-in rcd', () => {
     expect(again).toMatchObject({ status: 'skipped', location: `${DST_FS}/${DATED}/DSC04512_1.ARW` });
   });
 
-  it('decides by size alone on a backend that keeps no modtimes (R106)', async () => {
+  it('decides by size alone on a backend that keeps no modtimes', async () => {
     const file = media();
     const fake = installed().serve(file);
     fake.info = { ...fake.info, Precision: MODTIME_NOT_SUPPORTED_NS };
@@ -493,7 +493,7 @@ describe('export through a stand-in rcd', () => {
     expect(byLocation(again)).toEqual(names);
   });
 
-  it('gives two files in parallel whose names differ only in case the name and name_1 on a case-insensitive remote, so neither overwrites the other (R789)', async () => {
+  it('gives two files in parallel whose names differ only in case the name and name_1 on a case-insensitive remote, so neither overwrites the other', async () => {
     const files = [media('DCIM/100MSDCF/IMG_0001.JPG', 1000), media('DCIM/101MSDCF/IMG_0001.jpg', 900)];
     const fake = installed().serve(...files);
     fake.caseInsensitive = true;
@@ -623,7 +623,7 @@ describe('export through a stand-in rcd', () => {
     const files = [media('DCIM/SMALL.JPG', 10), media('DCIM/BIG.MP4', 10_000), media('DCIM/LATER.JPG', 10)];
     const fake = installed().serve(...files);
     fake.polls = (remote) => (remote.endsWith('BIG.MP4') ? 1000 : 0);
-    // A real stat is a round trip: LATER's answer is held until the cancel has landed (an awaited gate, not a clock: R501).
+    // A real stat is a round trip: LATER's answer is held until the cancel has landed (an awaited gate, not a clock).
     const statNow = fake.stat.getMockImplementation()!;
     let cancelLanded!: () => void;
     const afterCancel = new Promise<void>((resolve) => {
@@ -643,7 +643,7 @@ describe('export through a stand-in rcd', () => {
     expect(fake.copiedTo().map((r) => path.posix.basename(r))).toEqual(['SMALL.JPG', 'BIG.MP4']);
   });
 
-  describe('an orderly stop (soft) lets the copy in flight land; a cancel and Quit now stop it (D154)', () => {
+  describe('an orderly stop (soft) lets the copy in flight land; a cancel and Quit now stop it', () => {
     /** BIG is in flight when the stop comes (it takes some polls, rcd has it); LATER waits behind it for a transfer slot. */
     async function copying() {
       const files = [media('DCIM/BIG.MP4', 10_000), media('DCIM/LATER.JPG', 10)];
@@ -657,7 +657,7 @@ describe('export through a stand-in rcd', () => {
 
     it('a soft stop: the copy in flight finishes and is reported done, the one behind it never starts, and no job is stopped', async () => {
       const { fake, ctx, done } = await copying();
-      // The copy names its file as it starts (no byte moved yet), so the stop can tell the supervisor which file it is waiting for (D154).
+      // The copy names its file as it starts (no byte moved yet), so the stop can tell the supervisor which file it is waiting for.
       await vi.waitFor(() => expect(ctx.progressCalls).toContainEqual([0, 'DCIM/BIG.MP4']));
       ctx.interrupt();
       const results = await done;
@@ -673,7 +673,7 @@ describe('export through a stand-in rcd', () => {
       expect(fake.objects.size).toBe(1);
     });
 
-    it('names a file from the start of its export, before the destination is looked at: the stat of a slow remote is a file being finished (D154)', async () => {
+    it('names a file from the start of its export, before the destination is looked at: the stat of a slow remote is a file being finished', async () => {
       const file = media('DCIM/SLOW.MP4', 100);
       const fake = installed().serve(file);
       const ctx = context();
@@ -735,7 +735,7 @@ describe('export through a stand-in rcd', () => {
   });
 
   // `export()` drops every result once the job is cancelled, so these read `RcloneExport.results()` itself.
-  describe('a cancel marks the result it ends as aborted (SW-A-06)', () => {
+  describe('a cancel marks the result it ends as aborted', () => {
     const rawResults = async (fake: FakeRc, files: MediaFile[], ctx: TestExportContext): Promise<FileResult[]> => {
       const run = new RcloneExport(RcloneConfigSchema.parse({ ...BASE }), ctx, fake);
       try {
@@ -777,7 +777,7 @@ describe('export through a stand-in rcd', () => {
       expect(claimedCount()).toBe(held);
     });
 
-    describe('a cancel that lands while the copy is being submitted (final wave, the red lane gate on 77b9439)', () => {
+    describe('a cancel that lands while the copy is being submitted', () => {
       /** A copyFile that asks rcd (which accepts the job) and then waits for the test before the job id is handed back: the window between "submitted" and "the exporter holds its id". */
       const holdingTheId = (fake: FakeRc): { submitted: Promise<void>; release(): void } => {
         const real = fake.copyFile.getMockImplementation()!;
@@ -909,7 +909,7 @@ describe('export through a stand-in rcd', () => {
   });
 });
 
-describe('sidecars through a stand-in rcd (R477)', () => {
+describe('sidecars through a stand-in rcd', () => {
   let cardDir: string;
 
   beforeEach(async () => {
@@ -935,7 +935,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     return onCard('PRIVATE/M4ROOT/CLIP/C0001.MP4', { sidecars: SONY, ...extra }, 1000);
   }
 
-  /** Resolves once `ctx` has logged a line holding one of `texts`, then or later: an awaited gate, never a poll (R501). */
+  /** Resolves once `ctx` has logged a line holding one of `texts`, then or later: an awaited gate, never a poll. */
   function logged(ctx: TestExportContext, ...texts: string[]): Promise<void> {
     const hit = (line: string): boolean => texts.some((t) => line.includes(t));
     if (ctx.logs.some(hit)) return Promise.resolve();
@@ -967,7 +967,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
   /**
    * Where the copy jobs after the first land, in name order: a clip's sidecars are copied concurrently (`Promise.all`
    * in the exporter, each after its own stat of the card and probes of the remote), so the order their jobs are issued
-   * in is not fixed (R573).
+   * in is not fixed.
    */
   const landedAt = (fake: FakeRc): string[] => sidecarJobs(fake).map((j) => j[2]).sort((a, b) => (a < b ? -1 : 1));
 
@@ -981,7 +981,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     ]);
   });
 
-  describe('reports the sidecars it placed (D1, R745, C1-01)', () => {
+  describe('reports the sidecars it placed', () => {
     it('lists each sidecar it copied when the option is on', async () => {
       const clip = await sonyClip();
       installed().serve(clip);
@@ -1006,7 +1006,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       expect(result?.sidecars).toEqual(['PRIVATE/M4ROOT/SUB/C0001S03.MP4']);
     });
 
-    it('lists the card sidecar when a transform’s sidecar takes its name: the card’s is copied first and the transform’s is refused, never overwriting it (M3)', async () => {
+    it('lists the card sidecar when a transform’s sidecar takes its name: the card’s is copied first and the transform’s is refused, never overwriting it', async () => {
       const cardXmp = 'PRIVATE/M4ROOT/CLIP/C0001.xmp';
       await onCard(cardXmp);
       const made = path.join(cardDir, 'work', 'C0001.xmp');
@@ -1020,7 +1020,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     });
   });
 
-  describe('files in parallel claim a sidecar name once (R787)', () => {
+  describe('files in parallel claim a sidecar name once', () => {
     const XMP = 'PRIVATE/M4ROOT/CLIP/C0001.xmp';
     const isXmp = (remote: string): boolean => remote.endsWith('/C0001.xmp');
 
@@ -1090,7 +1090,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     }
 
 
-    describe('a sidecar and a clip of one job that render to one remote name (final review I2)', () => {
+    describe('a sidecar and a clip of one job that render to one remote name', () => {
       const WAV = `${DATED}/IMG_0001.WAV`;
       const isWav = (remote: string): boolean => remote === WAV;
 
@@ -1247,7 +1247,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       expect(ctx.logs.some((line) => line.includes('already placed'))).toBe(true);
     });
 
-    it('never writes a sidecar name another job running now claimed: two jobs’ sidecars of one name in parallel, one copy (R791)', async () => {
+    it('never writes a sidecar name another job running now claimed: two jobs’ sidecars of one name in parallel, one copy', async () => {
       const xmps = ['A/PRIVATE/M4ROOT/CLIP/C0001.xmp', 'B/PRIVATE/M4ROOT/CLIP/C0001.xmp'];
       const cardXmps = await Promise.all(xmps.map((x, i) => onCard(x, {}, 100 + 20 * i)));
       const one = await onCard('A/PRIVATE/M4ROOT/CLIP/C0001.MP4', { sidecars: [xmps[0]!] }, 1000);
@@ -1277,7 +1277,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     });
   });
 
-  describe('essential sidecars keep the collision rule across files (R787)', () => {
+  describe('essential sidecars keep the collision rule across files', () => {
     it('gives a second file’s essential channel of the same name the next free _n, never overwriting the first’s', async () => {
       // Two card copies dropped side by side, each with its own channel file of one name: two distinct sources, as a real layout has them.
       const channels = ['CARD1/CONTENTS/AUDIO/0001AB00.MXF', 'CARD2/CONTENTS/AUDIO/0001AB00.MXF'];
@@ -1330,7 +1330,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     }, TIMEOUT);
   });
 
-  describe('sidecars a transform made (R537)', () => {
+  describe('sidecars a transform made', () => {
     /** A stamp's `.xmp` in a work dir beside the clip's folder, for a clip at the card's `C0001`. */
     async function stamped(extra: Partial<MediaFile> = {}): Promise<MediaFile> {
       const made = path.join(cardDir, 'work', 'C0001.xmp');
@@ -1416,7 +1416,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     expect(new Set(landed.map((l) => l.split('/')[0])).size).toBe(1);
   });
 
-  it('puts a RAW clip’s sidecar into the RAW subfolder under a custom {card_path} template (510)', async () => {
+  it('puts a RAW clip’s sidecar into the RAW subfolder under a custom {card_path} template', async () => {
     await onCard('DCIM/100A/DSC1.xmp');
     const raw = await onCard('DCIM/100A/DSC1.ARW', { kind: 'photo', sidecars: ['DCIM/100A/DSC1.xmp'] });
     const fake = installed().serve(raw);
@@ -1534,7 +1534,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     expect(fake.copyFile.mock.calls.slice(1).map((c) => [c[0], c[1]])).toEqual([[moved, 'C0001S03_1.MP4']]);
   });
 
-  describe('a Panasonic P2 clip with sidecars off (R517)', () => {
+  describe('a Panasonic P2 clip with sidecars off', () => {
     const P2 = ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/AUDIO/0001AB01.MXF', 'CONTENTS/CLIP/0001AB.XML', 'CONTENTS/PROXY/0001AB.MP4'];
     async function p2Clip(): Promise<MediaFile> {
       await Promise.all(P2.map((s) => onCard(s)));
@@ -1548,7 +1548,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       expect(landedAt(fake)).toEqual([`${DATED}/0001AB00.MXF`, `${DATED}/0001AB01.MXF`]);
     });
 
-    it('copies a channel whose name another file of a different size holds under the next free _n (M9), and a retry leaves it', async () => {
+    it('copies a channel whose name another file of a different size holds under the next free _n, and a retry leaves it', async () => {
       const clip = await p2Clip();
       const fake = installed().serve(clip);
       fake.objects.set(at(DST_FS, `${DATED}/0001AB00.MXF`), 7);
@@ -1563,7 +1563,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       expect([again?.status, fake.copiedTo()]).toEqual(['skipped', []]);
     });
 
-    it('fails the clip for this instance when a channel cannot be copied, and a retry copies it (R520)', async () => {
+    it('fails the clip for this instance when a channel cannot be copied, and a retry copies it', async () => {
       const clip = await p2Clip();
       const fake = installed().serve(clip);
       fake.failing.add(at(DST_FS, `${DATED}/0001AB01.MXF`));
@@ -1662,7 +1662,7 @@ describe('test() through a stand-in rcd', () => {
     expect(fake.list).toHaveBeenCalledWith(DST_FS, '', 1);
   });
 
-  it('answers an unlisted remote without fsinfo or list, which would build a backend from it (R105)', async () => {
+  it('answers an unlisted remote without fsinfo or list, which would build a backend from it', async () => {
     const fake = installed();
     fake.remotes = ['b2'];
     expect(await exporterFor().test!()).toEqual({ ok: false, message: 'Unknown rclone remote "local"' });
@@ -1672,7 +1672,7 @@ describe('test() through a stand-in rcd', () => {
   });
 
   // Where rclone is installed, the worker's own rcd would build that webdav backend and run the command.
-  it('never runs for a connection-string remote: POST /plugins/test refuses its config (R105)', async () => {
+  it('never runs for a connection-string remote: POST /plugins/test refuses its config', async () => {
     const scratch = await mkdtemp(path.join(tmpdir(), 'aim-rclone-r105-'));
     const marker = path.join(scratch, 'ran');
     const worker = await startWorker();
@@ -1775,7 +1775,7 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
   );
 
   it(
-    'copies a clip’s sidecars from their own folders to beside it, under the Folder exporter’s names (R477)',
+    'copies a clip’s sidecars from their own folders to beside it, under the Folder exporter’s names',
     async () => {
       const root = path.join(dir, 'sidecars');
       const xml = randomBytes(300);
@@ -1798,7 +1798,7 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
   );
 
   it(
-    'copies a P2 clip’s audio channels with sidecars off and leaves its optional sidecars behind (R517)',
+    'copies a P2 clip’s audio channels with sidecars off and leaves its optional sidecars behind',
     async () => {
       const root = path.join(dir, 'essence');
       const audio = [randomBytes(700), randomBytes(800)];
@@ -1822,7 +1822,7 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
   );
 
   it(
-    'sends a same-size file of another modtime at the destination to _1 (R106)',
+    'sends a same-size file of another modtime at the destination to _1',
     async () => {
       const root = path.join(dir, 'mtime');
       const bytes = randomBytes(4096);
@@ -1842,7 +1842,7 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
     TIMEOUT,
   );
 
-  // rclone's limiter is process-wide: an instance's bwlimit reaches the shared rcd as --bwlimit (R108).
+  // rclone's limiter is process-wide: an instance's bwlimit reaches the shared rcd as --bwlimit.
   it(
     "throttles by an instance's bwlimit through the shared rcd, reporting progress from core/stats meanwhile",
     async () => {
@@ -1936,7 +1936,7 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
       setRcdProvider(() => slow);
       const stopJob = vi.spyOn(slow, 'stopJob');
       // The cancel lands at the first result, so what it stops is what is in flight THEN: BIG is only in flight once rcd has accepted its copy. Both files
-      // are submitted at once and BIG's stat can be answered after SMALL's whole copy on a loaded machine (the red lane gate on 77b9439: nothing to
+      // are submitted at once and BIG's stat can be answered after SMALL's whole copy on a loaded machine (then there is nothing to
       // stop, zero `stopJob`, which is right and is not what this case claims). So SMALL's end is held until BIG's job id is back, observed on rcd.
       const copyFile = slow.copyFile.bind(slow);
       const names = new Map<number, string>();
@@ -2021,7 +2021,7 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
   );
 });
 
-describe('a copy whose start was not answered, through the shared rcd (239)', () => {
+describe('a copy whose start was not answered, through the shared rcd', () => {
   /** A SharedRcd over `fake`, which also stops and counts starts like the child's owner. */
   function sharedOver(fake: FakeRc) {
     const stopGroup = vi.fn<(group: string) => Promise<void>>(async () => undefined);
@@ -2050,7 +2050,7 @@ describe('a copy whose start was not answered, through the shared rcd (239)', ()
   });
 });
 
-describe('placeSidecarBeside: the after-import step places a sidecar a clip imported before never had (D52, R908, R909)', () => {
+describe('placeSidecarBeside: the after-import step places a sidecar a clip imported before never had', () => {
   const XMP = 'DCIM/100MSDCF/DSC04512.xmp';
   const place = rcloneExporter.placeSidecarBeside!;
 
@@ -2130,7 +2130,7 @@ describe('placeSidecarBeside: the after-import step places a sidecar a clip impo
     expect(fake.stopJob).toHaveBeenCalledTimes(1);
   });
 
-  it('gives up, with the sidecar unplaced, when the stopped job still does not report finished within the same bound (N-10)', async () => {
+  it('gives up, with the sidecar unplaced, when the stopped job still does not report finished within the same bound', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const fake = installed();
     const { sidecar, request: req } = request();

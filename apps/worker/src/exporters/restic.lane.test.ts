@@ -18,7 +18,7 @@ import { ResticConfigSchema, resticEnv, resticExporter } from './restic.ts';
 import type { ResticConfig } from './restic.ts';
 
 /**
- * The Restic exporter against the real restic, the release the Dockerfile pins (R598, R534). It runs where restic is
+ * The Restic exporter against the real restic, the release the Dockerfile pins. It runs where restic is
  * (preflight:linux installs the pinned release and fails loudly without it) and is skipped on a box without it: local
  * repositories in temp folders, nothing remote. What it proves that the unit tests cannot is restic's own words: the
  * `verbose_status` and `summary` lines of the pinned version, the exit codes of `cat config`, and that a second job
@@ -183,7 +183,7 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
     expect(results[0]!.location).toMatch(/^[0-9a-f]{8}:/);
   });
 
-  // Task 198: paths into restic. On Windows the temp folder is already in 8.3 form (C:\Users\NAME~1\...), and these add what a card and a destination can
+  // Paths into restic. On Windows the temp folder is already in 8.3 form (C:\Users\NAME~1\...), and these add what a card and a destination can
   // hold: letters outside ASCII, spaces, and a path past the 260 characters of MAX_PATH (restic and Node both reach it through the \\?\ form, and restic
   // prints it back in whichever form, which the verdicts are read through).
   it('backs up files whose paths hold non-ASCII letters and spaces or run past 260 characters, one verdict each, and finds them again', async () => {
@@ -224,7 +224,7 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
     expect(await resticExporter.create('lane', configOf(repository)).test!()).toEqual({ ok: true, message: 'Opened the repository.' });
   });
 
-  // Design 5.4, "to verify" (Task 198): a restic that is killed mid-backup, by AIM's own tree killer and at once (what a cancel past its grace, or a
+  // Design 5.4, "to verify": a restic that is killed mid-backup, by AIM's own tree killer and at once (what a cancel past its grace, or a
   // stop, does), cannot remove its lock. `restic backup --stdin` takes the repository lock before it reads a byte, so it is held waiting for input; AIM's
   // Restic exporter never uses --stdin, but a kill leaves the lock of any backup the same way. The lock is shared (`backup` is not exclusive), so
   // the next job needs no unlock: AIM runs no exclusive restic command (no forget, prune or check) and so leaves the stale lock to restic and the owner.
@@ -269,7 +269,7 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
     expect(existsSync(outside)).toBe(false);
   });
 
-  // Task 186: restic reads `-o` as a line of CSV and then splits `rclone.program` like a shell, so a tools-folder rclone in a folder with a
+  // Restic reads `-o` as a line of CSV and then splits `rclone.program` like a shell, so a tools-folder rclone in a folder with a
   // space must reach it quoted for both (the first version of this test failed on the CSV layer, as the real restic said). restic's
   // own PATH holds nothing but restic, so the only way it can start rclone is the option AIM passes.
   it.skipIf(!HAS_RCLONE)('backs up to an rclone: repository through the rclone in a tools folder whose path has a space', async () => {

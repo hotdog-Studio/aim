@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { mountpointProblem } from './folder.ts';
 
-// `require_mountpoint` on Windows (design 5.3): a root passes on a drive other than the system drive and on a UNC share, and fails
+// `require_mountpoint` on Windows: a root passes on a drive other than the system drive and on a UNC share, and fails
 // on the system drive. Nothing here reads a disk, so the cases run on every machine.
 const env = { SystemDrive: 'C:' };
 

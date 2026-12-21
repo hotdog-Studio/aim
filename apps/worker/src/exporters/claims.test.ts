@@ -28,7 +28,7 @@ async function keysOf(roots: string[], ...paths: string[]): Promise<string[]> {
   return paths.map(keys.keyOf);
 }
 
-describe('claim keys: one key for every spelling of one destination (R789, R794 2)', () => {
+describe('claim keys: one key for every spelling of one destination', () => {
   const NFC = 'éclair.JPG';
   const NFD = 'éclair.JPG';
 
@@ -108,7 +108,7 @@ describe('claim keys: one key for every spelling of one destination (R789, R794 
   });
 });
 
-describe('a name an export took for a clip (final review I2)', () => {
+describe('a name an export took for a clip', () => {
   it('is a clip’s for this export only, while claimShared still lets the job’s sidecars share a name', () => {
     const job = {};
     const claims = new DestinationClaims((p) => p, job);

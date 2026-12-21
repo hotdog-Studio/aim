@@ -9,7 +9,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { FolderConfigSchema, folderExporter } from './folder.ts';
 
 /**
- * SC-08 (Task 170): the disk fills during a copy. The pre-check passed (`folder.test.ts`, `edge-cases.test.ts` stub `statfs`), then
+ * The disk fills during a copy. The pre-check passed (`folder.test.ts`, `edge-cases.test.ts` stub `statfs`), then
  * the destination's write stream fails with ENOSPC part-way through a file. That file fails with the destination's error, never the
  * `read error:` prefix of a source problem (so the importer keeps it retryable, not a `read_error`), its `.part` is removed, and the
  * next file is still attempted. The spec asks for a tiny tmpfs or quota dir; the loop lane's vfat image does that for real, and this
@@ -79,8 +79,8 @@ function fillDiskDuring(only: string) {
   });
 }
 
-describe('a destination that fills during a copy (SC-08)', () => {
-  it('SC-08: fails the file with the destination’s error, not a read error, and leaves no .part behind', { timeout: 20_000 }, async () => {
+describe('a destination that fills during a copy', () => {
+  it('fails the file with the destination’s error, not a read error, and leaves no .part behind', { timeout: 20_000 }, async () => {
     const spy = fillDiskDuring('BIG_0001');
     const [result] = await runExport([await cardFile('BIG_0001.JPG', BIG)]);
 
@@ -92,7 +92,7 @@ describe('a destination that fills during a copy (SC-08)', () => {
     expect(await readdir(dated()).catch(() => [])).toEqual([]);
   });
 
-  it('SC-08: goes on to the next file, which lands, and the card’s file is untouched', { timeout: 20_000 }, async () => {
+  it('goes on to the next file, which lands, and the card’s file is untouched', { timeout: 20_000 }, async () => {
     fillDiskDuring('BIG_0001');
     const big = await cardFile('BIG_0001.JPG', BIG);
     const small = await cardFile('SMALL_0002.JPG', Buffer.from('a small photo'));
@@ -107,7 +107,7 @@ describe('a destination that fills during a copy (SC-08)', () => {
     expect(fs.readFileSync(big.path).equals(BIG)).toBe(true);
   });
 
-  it('SC-08: the file is retryable once there is room: the same export again lands it whole', { timeout: 20_000 }, async () => {
+  it('the file is retryable once there is room: the same export again lands it whole', { timeout: 20_000 }, async () => {
     const spy = fillDiskDuring('BIG_0001');
     const big = await cardFile('BIG_0001.JPG', BIG);
     const [failed] = await runExport([big]);
