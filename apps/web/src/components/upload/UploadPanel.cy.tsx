@@ -361,7 +361,7 @@ describe('<UploadPanel>', () => {
     cy.contains('button', 'Start upload').should('be.disabled');
   });
 
-  it('names sidecars in the ignored hint when the check answered one (M12)', () => {
+  it('names sidecars in the ignored hint when the check answered one', () => {
     const aim = stubAim({ check: { ...CHECKED, ignored: [{ n: 3, reason: 'sidecar' }] } });
     mountPanel(new UploadEngine({ fetch: aim.fetch }));
     pickFour();

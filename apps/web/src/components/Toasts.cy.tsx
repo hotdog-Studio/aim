@@ -438,7 +438,7 @@ describe('<Toasts>', () => {
       cy.get(TOAST).should('not.exist');
     });
 
-    it("marks the entry read when its link is middle-clicked, and leaves the browser to open the tab (item 25)", () => {
+    it("marks the entry read when its link is middle-clicked, and leaves the browser to open the tab", () => {
       cy.intercept(READ, { body: { unread: 0 } }).as('read');
       mountToasts();
       openStream();
@@ -562,7 +562,7 @@ describe('<Toasts>', () => {
       cy.get(TOAST).should('have.length', 1);
     });
 
-    // A toast collapsed into "N more" counts its 8 s from its arrival : a
+    // A toast collapsed into "N more" counts its 8 s from its arrival: a
     // warn toast on top keeps the stack full, and the oldest toast is the one that is collapsed.
     it('lets a collapsed info toast whose time is spent go without ever showing it', () => {
       mountToasts();

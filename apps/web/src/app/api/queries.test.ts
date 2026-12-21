@@ -439,14 +439,14 @@ describe('query routes', () => {
         expect((await call(getNotifications, '/api/notifications?show=all&per_page=3')).status).toBe(500);
       });
 
-      it('lists nothing, with a total of 0, on show=unread when every entry is read (R478e)', async () => {
+      it('lists nothing, with a total of 0, on show=unread when every entry is read', async () => {
         getDb().update(notifications).set({ read_at: '2026-10-02T00:00:00Z' }).run();
         expect(await list()).toEqual({ items: [], total: 0, page: 1, per_page: 50 });
         // The same entries are all there on show=all.
         expect(await list('?show=all')).toMatchObject({ total: 60 });
       });
 
-      it('links an entry to /jobs/<id> from its stored job_id even when no jobs row has that id (R478e)', async () => {
+      it('links an entry to /jobs/<id> from its stored job_id even when no jobs row has that id', async () => {
         // The link is built from the entry alone (notificationHref), without a look at `jobs`; in
         // production jobs rows are never deleted, so this is the behaviour for a dangling id.
         getDb()

@@ -38,8 +38,8 @@ function apply(unread: boolean): void {
  * <head>). Next writes that link again whenever the metadata renders again (a page change, and
  * the `router.refresh()` after every job ends), with its original href or as a new element, so
  * while anything is unread a MutationObserver on <head> puts the red dot back at once; a link it has
- * not seen is a new original. At zero it restores and watches no more. The Badging API is not used
- *. Renders nothing.
+ * not seen is a new original. At zero it restores and watches no more. The Badging API is not used.
+ * Renders nothing.
  */
 export function TabIcon(): null {
   const unread = useUnreadCount() > 0;

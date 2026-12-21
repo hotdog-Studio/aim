@@ -139,7 +139,7 @@ describe('<NotificationList>', () => {
       cy.get(row('Card 1 imported')).should('contain.text', '(5 min ago)');
     });
 
-    it("starts one timer for every entry's age, not one per entry (item 26)", () => {
+    it("starts one timer for every entry's age, not one per entry", () => {
       cy.window().then((win) => {
         cy.spy(win, 'setInterval').as('interval');
       });
@@ -329,7 +329,7 @@ describe('<NotificationList>', () => {
       cy.get(`${row('Card 4 imported')} span.font-semibold`).should('have.class', 'text-zinc-600');
     });
 
-    it("a middle-click on an entry's link marks it read and leaves the browser to open the tab (item 25)", () => {
+    it("a middle-click on an entry's link marks it read and leaves the browser to open the tab", () => {
       cy.intercept(READ, { body: { unread: 0 } }).as('read');
       mountList([entry(4)]);
       let prevented: boolean | undefined;
@@ -345,7 +345,7 @@ describe('<NotificationList>', () => {
       cy.then(() => expect(prevented).to.equal(false));
     });
 
-    it('a second mark started while one is in flight keeps its own busy state when the first ends (item 24)', () => {
+    it('a second mark started while one is in flight keeps its own busy state when the first ends', () => {
       const held = new Map<number, PromiseWithResolvers<void>>([
         [1, Promise.withResolvers<void>()],
         [2, Promise.withResolvers<void>()],

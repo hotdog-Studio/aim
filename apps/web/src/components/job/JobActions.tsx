@@ -41,8 +41,8 @@ function retryRefusal(job: JobActionsProps['job']): string | undefined {
  * The job's actions. "Retry failed" re-runs the retryable files (`files_retryable`: partial, and
  * failed other than by a card read error, what the worker's retry takes) as a new job; without
  * any it is disabled and says why, also for a job partial only from transform failures, whose
- * files all landed. An upload's is always disabled, saying to upload the files again
- *. "Open destination folder" shows the folder's path inline to copy (a browser cannot
+ * files all landed. An upload's is always disabled, saying to upload the files again.
+ * "Open destination folder" shows the folder's path inline to copy (a browser cannot
  * open a folder on the server), falling back to selecting the text when the clipboard refuses.
  * A job with several folder exporters has one per exporter, named after it; one folder shows at
  * a time. A job that was retried says "Retried as #N", linking the latest retry, and its Retry is disabled.

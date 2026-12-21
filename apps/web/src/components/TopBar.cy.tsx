@@ -20,7 +20,7 @@ const REFERENCE_TEXT = 'Dashboard Jobs Cards Settings';
 /**
  * REFERENCE_TEXT at 12 px in the body's font stack on the Windows dev box, where the stack resolves
  * to Segoe UI: 163.671875 px, measured by referenceWidth() on 2026-11-07. The Jenkins runner's
- * Debian fonts set it about 14 % wider (about 187 px, inferred from build #4's failures).
+ * Debian fonts set it about 14 % wider (about 187 px, inferred from a build's failures).
  */
 const NARROW_REFERENCE_PX = 163.67;
 
@@ -476,7 +476,7 @@ describe('<TopBar> on a phone', () => {
     });
 
     // Font-dependent (the pills' text sets the nav's width), so it is registered only where the measured reference string
-    // says the fonts are the narrow stack: on wide fonts the case is skipped, not a pass with no assertion (104).
+    // says the fonts are the narrow stack: on wide fonts the case is skipped, not a pass with no assertion.
     if (!WIDE_FONTS) {
       it('keeps the nav from scrolling on the narrow font stack', () => {
         cy.get(NAV).should(($nav) => {
@@ -600,7 +600,7 @@ const FONT_STACKS: ReadonlyArray<readonly [string, string]> = [
  * `referenceWidth()` finds the pills' words more than 3 % wider than the dev box's 163.67 px (the Jenkins runner's fonts
  * measure about 187 px). Given that gate the slack is a tolerance, not a font width: `scrollWidth` and the room are
  * whole pixels, the pills' text widths fractional. It stays a pixel value because the rounding does not grow with the
- * font, and 4 px is proven on the wide fonts by the Sprint 15 branch's Jenkins builds (v1.15.0 to v1.15.4, all green).
+ * font, and 4 px is proven on the wide fonts by the Jenkins builds of v1.15.0 to v1.15.4 (all green).
  */
 const WIDE_FONTS_SLACK_PX = 4;
 
@@ -700,7 +700,7 @@ describe('<TopBar> in the worst case of the e2e 08-mobile lane: a 328 px bar, on
           });
         });
 
-        // Brand and right group are icons, so this is the same on any font stack: the phone row's tight gaps leave the nav room (305).
+        // Brand and right group are icons, so this is the same on any font stack: the phone row's tight gaps leave the nav room.
         it('leaves the nav at least 240 px of the 328 px bar', () => {
           cy.get(NAV).should(($nav) => {
             expect(roomForNav($nav[0]!)).to.be.at.least(240);

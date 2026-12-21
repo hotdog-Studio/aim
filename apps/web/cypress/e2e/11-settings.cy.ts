@@ -1,4 +1,4 @@
-// The Settings page in the browser (Sprint 4–6 carry-overs): a section saved through the form and
+// The Settings page in the browser: a section saved through the form and
 // read back, the layout preview and the root browser, a notifier's test and its failed last
 // delivery, and an rclone instance's form filled from rclone.conf.
 import type { NotifierInstance } from '@aim/core/settings';

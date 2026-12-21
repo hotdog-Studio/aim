@@ -1,4 +1,4 @@
-// The session as the top bar keeps it (Sprint 4 carry-overs): every page view touches /api/state,
+// The session as the top bar keeps it: every page view touches /api/state,
 // which slides a session last slid more than 5 minutes ago (server components look it up without
 // sliding), and sends the page to /login once the session is gone.
 import type { StackSqlResult } from '../tasks.ts';

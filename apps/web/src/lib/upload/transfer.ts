@@ -18,7 +18,7 @@ export const RETRY_MS: readonly number[] = [1000, 2000, 4000, 8000, 16000, 30000
 
 /** The rate is the bytes sent over about this long. */
 const RATE_WINDOW_MS = 5000;
-/** The bound: a file whose chunks meet this many 409s in a row is skipped. */
+/** A file whose chunks meet this many 409s in a row is skipped. */
 const MAX_CONFLICTS = 5;
 
 /** The message as the transfer starts waiting to ask for the offsets again (`reconnecting`). */
@@ -295,8 +295,8 @@ export class Transfer {
   }
 
   /**
-   * File n's row, asked after RETRY_MS[0]. Done → finished; the job waiting to receive → poll
-   *; the job ended → the upload is over (with the 409's message when one prompted this).
+   * File n's row, asked after RETRY_MS[0]. Done → finished; the job waiting to receive → poll;
+   * the job ended → the upload is over (with the 409's message when one prompted this).
    * Receiving or later, the row decides: failed or missing → skipped; every byte there but not done →
    * the worker is hashing it, ask again; else resend from its offset. Every other failed row is
    * skipped as well, so after "Go on without the rest" (or the window's end) no other file costs a

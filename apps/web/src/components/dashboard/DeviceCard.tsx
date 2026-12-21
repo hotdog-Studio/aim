@@ -42,7 +42,7 @@ const BADGES: Record<Exclude<DeviceState, 'error'>, BadgeLook> = {
 };
 /** `done` for a source with nothing to remove (a drop folder, an upload), or whose cards are ejected before they are safe (`ejects`). */
 const IMPORTED: BadgeLook = { text: 'Imported', tone: 'ok' };
-/** An upload whose browser has sent nothing for a while (R248c). */
+/** An upload whose browser has sent nothing for a while. */
 const WAITING_FOR_BROWSER: BadgeLook = { text: 'Waiting for the browser', tone: 'warn' };
 
 // `not_camera` too: a manual Import of a card without camera folders imports everything on it.

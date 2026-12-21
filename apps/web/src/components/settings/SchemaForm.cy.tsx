@@ -6,7 +6,7 @@ import type { Widgets } from './SchemaForm.tsx';
 
 type Config = Record<string, unknown>;
 
-/** The brief's schema as the worker emits it (`z.toJSONSchema(config, { io: 'input' })`). */
+/** The schema as the worker emits it (`z.toJSONSchema(config, { io: 'input' })`). */
 const immich = {
   type: 'object',
   properties: {

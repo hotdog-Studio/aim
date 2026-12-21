@@ -1,4 +1,4 @@
-// The job page in the browser (Sprint 4 and 6 carry-overs): the thumbnail strip and its jumps to
+// The job page in the browser: the thumbnail strip and its jumps to
 // the Files tab, the rest of a long strip loaded on scroll, a file's detail fetched on its first open, a derived file's
 // result, Retry when only a transform failed, the page refreshing when its own job
 // ends, and an id that is no job.

@@ -389,7 +389,7 @@ describe('EventsProvider', () => {
     cy.get('[data-cy=reconnects]').should('have.text', '2');
   });
 
-  it('goes to /login when the session is gone and no hook handles it (item 21)', () => {
+  it('goes to /login when the session is gone and no hook handles it', () => {
     cy.intercept('GET', '/api/state', { statusCode: 401, body: { error: 'Not signed in' } }).as('state');
     cy.stub(navigation, 'toLogin').as('toLogin');
     mountWith(0, <Count />, <Consumer key="a" name="a" />);

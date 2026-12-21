@@ -63,7 +63,7 @@ describe('parentOf', () => {
     expect(parentOf('C:\\', [])).toBeUndefined();
   });
 
-  // Review focus 1: the browser does not know the worker's system, so a drive-letter or UNC path is compared without case.
+  // The browser does not know the worker's system, so a drive-letter or UNC path is compared without case.
   it('is undefined at a Windows root typed in another case, with forward slashes or a trailing separator', () => {
     expect(parentOf('D:\\Photos', ['d:/Photos/'])).toBeUndefined();
     expect(parentOf('d:/Photos/', ['D:\\Photos'])).toBeUndefined();

@@ -458,7 +458,7 @@ describe('countRetryableFiles', () => {
     expect(countRetryableFiles(db, 4)).toBe(0);
   });
 
-  it("counts a cut retry's merged member beside its first file, as the worker plans both (O10, N4)", () => {
+  it("counts a cut retry's merged member beside its first file, as the worker plans both", () => {
     const exporters = [{ id: 'nas', type: 'stub', name: 'NAS', order: 0, enabled: true, config: {} }];
     db.insert(settings).values({ key: 'app', value: JSON.stringify({ version: 1, exporters }) }).run();
     // Job 3 failed its first file at nas; the merge settled GOPR0002 on it. Retry 4 planned both and was cut before either.

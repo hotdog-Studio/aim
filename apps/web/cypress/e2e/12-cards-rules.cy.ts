@@ -1,4 +1,4 @@
-// A card's rules in the browser (Sprint 6 carry-over): an override set on the Cards page tags
+// A card's rules in the browser: an override set on the Cards page tags
 // the card on the dashboard and files its next import; the form refuses a template that cannot
 // render, and the API a key the form never offers.
 import { byCodePoint } from '../support/code-point.ts';

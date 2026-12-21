@@ -98,7 +98,7 @@ const SETTLE_TIMEOUT_MS = SETTLE_LIMIT_MS + 8000;
  * Resolves once the page is the same page every look will see: fonts in, nothing reading "Loading…", and its height unchanged for
  * STILL_MS. The first look of a state used to be shot while the log and the files table were still laying out (a shorter picture, a
  * corrupt box); a look after a resize or a scheme change waits the same way. Resolves false when the limit passed first: the page
- * never settled and is shot as it is (the shot is recorded as unsettled, M-7).
+ * never settled and is shot as it is (the shot is recorded as unsettled).
  */
 function settled(win: Window, loading: boolean): Promise<boolean> {
   const doc = win.document;

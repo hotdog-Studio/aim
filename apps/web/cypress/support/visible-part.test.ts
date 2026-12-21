@@ -1,4 +1,4 @@
-// visibleCentre (Task G2): where the tabThrough walk hit-tests a control, whole or part way off the screen.
+// visibleCentre: where the tabThrough walk hit-tests a control, whole or part way off the screen.
 import { describe, expect, it } from 'vitest';
 import { visibleCentre } from './visible-part.ts';
 

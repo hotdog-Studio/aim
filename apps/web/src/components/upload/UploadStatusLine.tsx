@@ -23,7 +23,7 @@ export function UploadProgress({ state }: Readonly<{ state: EngineState }>): Rea
 }
 
 /**
- * One mono line under the top bar on every page while this browser uploads (R248f), linking to the
+ * One mono line under the top bar on every page while this browser uploads, linking to the
  * Dashboard where the panel and the job's row are; nothing otherwise.
  */
 export function UploadStatusLine(): ReactElement | null {

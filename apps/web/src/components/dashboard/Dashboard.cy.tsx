@@ -380,7 +380,7 @@ describe('<Dashboard>', () => {
     });
   });
 
-  it("posts an upload row's Go on without the rest to its job's finish route, with the page's CSRF token (R248b)", () => {
+  it("posts an upload row's Go on without the rest to its job's finish route, with the page's CSRF token", () => {
     cy.document().then((doc) => {
       const meta = doc.createElement('meta');
       meta.name = 'aim-csrf';
@@ -695,7 +695,7 @@ describe('<Dashboard>', () => {
     cy.contains('Service').find('[data-tone]').should('have.text', 'down');
   });
 
-  it('reads "down" when the stream fails before it ever opened, and "ok" once it opens (W4f)', () => {
+  it('reads "down" when the stream fails before it ever opened, and "ok" once it opens', () => {
     cy.intercept('GET', '/api/state', { statusCode: 503, body: { error: 'Import service restarting' } });
     mountDashboard();
     cy.contains('Service').find('[data-tone]').should('have.text', 'ok'); // the server's word, until the stream has said anything
@@ -705,7 +705,7 @@ describe('<Dashboard>', () => {
     cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
   });
 
-  it('reads "down" when the stream opens and fails in the same tick (W4f)', () => {
+  it('reads "down" when the stream opens and fails in the same tick', () => {
     cy.intercept('GET', '/api/state', { statusCode: 503, body: { error: 'Import service restarting' } });
     mountDashboard();
     streamsOpened(1).then(() => {

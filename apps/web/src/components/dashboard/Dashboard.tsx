@@ -45,7 +45,7 @@ function keyed(devices: DeviceView[]): Array<{ key: string; device: DeviceView }
   });
 }
 
-/** A waiting upload's "Go on without the rest" (R248b): the job goes on with the files that arrived. */
+/** A waiting upload's "Go on without the rest": the job goes on with the files that arrived. */
 const finishUpload = (jobId: number) => async (): Promise<void> => {
   await api(`/api/uploads/${jobId}/finish`, { method: 'POST' });
 };
@@ -110,8 +110,8 @@ function OpenUploadPanel({ exporters }: Readonly<{ exporters: ExporterRef[] }>):
  * Writes `on` as the one key of the stored document it changes: reads the document with its
  * revision, sends the whole of it back with that revision (masked secrets come back as stored; a
  * missing revision, as an older answer has, saves without one). A 409 means the document moved on
- * between the read and the write: read it again and apply the key once more, once
- *; a second 409 throws "settings changed elsewhere; try again.", any other failure as it is.
+ * between the read and the write: read it again and apply the key once more, once;
+ * a second 409 throws "settings changed elsewhere; try again.", any other failure as it is.
  */
 async function saveAutoImport(on: boolean, retry = true): Promise<{ ok: true; reloaded?: boolean } | undefined> {
   const { settings, revision } = await api<{ settings: AppSettings; revision?: number }>('/api/settings');

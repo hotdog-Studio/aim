@@ -1,4 +1,4 @@
-// The dashboard in the browser (Sprint 2, 4 and 5 carry-overs): a card imported by hand with auto-
+// The dashboard in the browser: a card imported by hand with auto-
 // import off and its exporters narrowed (the import override), two cards importing at once, and the
 // status strip fed by the worker's health, live.
 import type { JobItem } from '../support/commands.ts';
