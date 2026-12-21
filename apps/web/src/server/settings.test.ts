@@ -274,7 +274,7 @@ describe('readSettingsMasked', () => {
   });
 });
 
-describe('settingsForPage (R79)', () => {
+describe('settingsForPage', () => {
   it('is the masked settings while the worker answers', async () => {
     await startStub();
     writeRow(storedDoc());
@@ -400,7 +400,7 @@ describe('saveSettings', () => {
     expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload', 'POST /settings/tool-warnings']);
   });
 
-  it('reports a reload the worker missed apart: the document is written, reloaded: false (R85)', async () => {
+  it('reports a reload the worker missed apart: the document is written, reloaded: false', async () => {
     const s = await startStub({ 'POST /settings/reload': hangUp });
     writeRow(storedDoc());
     const incoming = { ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } };
@@ -424,7 +424,7 @@ describe('saveSettings', () => {
   it.each([
     { reply: 'a 500', answer: (): StubReply => ({ status: 500, body: { error: 'boom' } }), logged: 'boom' },
     { reply: 'a 401 for the token', answer: (): StubReply => ({ status: 401, body: { error: 'unauthorized' } }), logged: 'rejected the worker token' },
-  ])('answers reloaded: false for $reply to the reload too, and logs it: the row is written, so the save is no failure (R85)', async ({ answer, logged }) => {
+  ])('answers reloaded: false for $reply to the reload too, and logs it: the row is written, so the save is no failure', async ({ answer, logged }) => {
     await startStub({ 'POST /settings/reload': answer });
     const logs = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     writeRow(storedDoc());
@@ -548,7 +548,7 @@ describe('/api/settings', () => {
     expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload', 'POST /settings/tool-warnings']);
   });
 
-  it('answers the worker’s tool warnings with a save, after the reload; none when it has none (Task 190)', async () => {
+  it('answers the worker’s tool warnings with a save, after the reload; none when it has none', async () => {
     const lines = ['DNG is on but needs dnglab, which is not installed.'];
     const s = await startStub({ 'POST /settings/tool-warnings': () => ({ status: 200, body: { warnings: lines } }) });
     writeRow(storedDoc());
@@ -558,7 +558,7 @@ describe('/api/settings', () => {
     expect(s.calls.at(-1)?.body).toEqual(expect.objectContaining({ general: expect.objectContaining({ thumbnails: false }) }));
   });
 
-  it('PUT answers the warnings next to ok; a worker that cannot say leaves the save as it was (Task 190)', async () => {
+  it('PUT answers the warnings next to ok; a worker that cannot say leaves the save as it was', async () => {
     const lines = ['Panorama is on but needs cpfind, which is not installed.'];
     await startStub({ 'POST /settings/tool-warnings': () => ({ status: 200, body: { warnings: lines } }) });
     writeRow(storedDoc());
@@ -571,7 +571,7 @@ describe('/api/settings', () => {
     expect(await again.json()).toEqual({ ok: true, reloaded: true, revision: 2 });
   });
 
-  it('lets an unexpected failure of the warnings call be seen in the log, the way a failed reload is; the save stands (Task 190)', async () => {
+  it('lets an unexpected failure of the warnings call be seen in the log, the way a failed reload is; the save stands', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await startStub({ 'POST /settings/tool-warnings': () => ({ status: 500, body: { error: 'boom' } }) });
     writeRow(storedDoc());
@@ -581,7 +581,7 @@ describe('/api/settings', () => {
     expect(String(logged.mock.calls[0]?.[0])).toContain('tool warnings');
   });
 
-  it('logs nothing when the worker is simply down for the warnings call (Task 190)', async () => {
+  it('logs nothing when the worker is simply down for the warnings call', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await startStub({ 'POST /settings/tool-warnings': hangUp });
     writeRow(storedDoc());
@@ -590,7 +590,7 @@ describe('/api/settings', () => {
     expect(logged).not.toHaveBeenCalled();
   });
 
-  it('asks for no warnings when the reload missed, and ignores an answer that is not a list of lines (Task 190)', async () => {
+  it('asks for no warnings when the reload missed, and ignores an answer that is not a list of lines', async () => {
     const s = await startStub({ 'POST /settings/reload': hangUp, 'POST /settings/tool-warnings': () => ({ status: 200, body: { warnings: ['x'] } }) });
     writeRow(storedDoc());
     const incoming = { ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } };
@@ -644,7 +644,7 @@ describe('/api/settings', () => {
     expect(row()).toEqual(storedDoc());
   });
 
-  it('PUT answers 200 reloaded: false when the reload fails, the row keeps the new document, and a retry reloads (R85)', async () => {
+  it('PUT answers 200 reloaded: false when the reload fails, the row keeps the new document, and a retry reloads', async () => {
     let reloadUp = false;
     const s = await startStub({
       'POST /settings/reload': (req, body) => (reloadUp ? { status: 204 } : hangUp(req, body)),
@@ -664,7 +664,7 @@ describe('/api/settings', () => {
   });
 });
 
-describe('the settings revision (Task 134b)', () => {
+describe('the settings revision', () => {
   const edited = (): AppSettings => ({ ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } });
   /** A write by someone else while this save waits on the worker: the stored document moves on. */
   const moveRow = (): void => {

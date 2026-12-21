@@ -1,4 +1,4 @@
-// The local showcase's node side outside Cypress (Task 180): the root claim that makes two states sharing an export root fail at once.
+// The local showcase's node side outside Cypress: the root claim that makes two states sharing an export root fail at once.
 // Vitest runs this file in the web project (like tasks.test.ts); the Cypress specs are *.cy.ts.
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

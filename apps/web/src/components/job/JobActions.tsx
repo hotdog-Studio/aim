@@ -26,8 +26,8 @@ function openRetry(jobId: number | undefined): void {
 
 /**
  * Why Retry is disabled, or undefined when it is not: an upload's source is the browser that sent
- * it, so its files are uploaded again (R242); a job that has a retry already (`retried_as`) hands its files over to that one, and
- * Retry is for the latest of the chain (D7); any other job's failures are all card read errors,
+ * it, so its files are uploaded again; a job that has a retry already (`retried_as`) hands its files over to that one, and
+ * Retry is for the latest of the chain; any other job's failures are all card read errors,
  * which the worker never retries, or it has none.
  */
 function retryRefusal(job: JobActionsProps['job']): string | undefined {
@@ -41,11 +41,11 @@ function retryRefusal(job: JobActionsProps['job']): string | undefined {
  * The job's actions. "Retry failed" re-runs the retryable files (`files_retryable`: partial, and
  * failed other than by a card read error, what the worker's retry takes) as a new job; without
  * any it is disabled and says why, also for a job partial only from transform failures, whose
- * files all landed (R141). An upload's is always disabled, saying to upload the files again
- * (R242). "Open destination folder" shows the folder's path inline to copy (a browser cannot
+ * files all landed. An upload's is always disabled, saying to upload the files again
+ *. "Open destination folder" shows the folder's path inline to copy (a browser cannot
  * open a folder on the server), falling back to selecting the text when the clipboard refuses.
  * A job with several folder exporters has one per exporter, named after it; one folder shows at
- * a time. A job that was retried says "Retried as #N", linking the latest retry, and its Retry is disabled (D7).
+ * a time. A job that was retried says "Retried as #N", linking the latest retry, and its Retry is disabled.
  */
 export function JobActions({ job, destinations = NO_DESTINATIONS, onRetried = openRetry }: Readonly<JobActionsProps>): ReactElement {
   const [busy, setBusy] = useState(false);

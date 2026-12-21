@@ -7,7 +7,7 @@ const isIdentified = (v: unknown): v is Identified => isRecord(v) && typeof v['i
 const isIdentifiedList = (v: unknown): v is Identified[] => Array.isArray(v) && v.every(isIdentified);
 
 /**
- * The settings a page shows after the stored document changed under it (Task 134b): the user's
+ * The settings a page shows after the stored document changed under it: the user's
  * unsaved edits (`draft`, against `base`, the document the page was built on) laid over the
  * document the server holds now (`server`). What the user did not edit takes the server's value;
  * an edit stays where the server did not change the same key; a key both changed takes the
@@ -54,7 +54,7 @@ const isRanked = (i: Identified): i is Identified & { order: number } => typeof 
 
 /**
  * A merged list of ranked instances (exporters, transforms, notifiers) in its stable sort order by
- * `order`, with the orders 0…n−1 (R736, 106): two sides that each added or moved an instance would
+ * `order`, with the orders 0…n−1: two sides that each added or moved an instance would
  * otherwise leave duplicate or gapped orders. A list without an `order` (sources) is left as it is.
  */
 function renumbered(list: Identified[]): Identified[] {

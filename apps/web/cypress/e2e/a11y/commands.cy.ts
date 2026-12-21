@@ -1,4 +1,4 @@
-// The accessibility commands' own tests (plan Task 64 Step 1): each check fails on a page given a
+// The accessibility commands' own tests: each check fails on a page given a
 // known fault and passes on the same page without it, so none can be a silent no-op. The page is
 // /setup, as a stack at its first run shows it: five controls, each named, nothing else.
 

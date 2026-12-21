@@ -220,7 +220,7 @@ describe('<PipelineList>', () => {
     cy.get('li[aria-label="Immich"]').should('exist');
   });
 
-  it('shows a type’s hint as help text under the instance’s header, and nothing for a type with no hint (R596)', () => {
+  it('shows a type’s hint as help text under the instance’s header, and nothing for a type with no hint', () => {
     mount({ exporters: [nas, tally] });
     cy.get(row('Tally')).contains('p', HINT_TEXT).should('be.visible').then(($hint) => {
       const name = $hint.closest('li').find('input').first()[0]!;
@@ -246,7 +246,7 @@ describe('<PipelineList>', () => {
       .should('deep.include', { type: 'heic', order: 0, config: {}, apply_to: { kinds: ['photo', 'video'] }, keep_original: true });
   });
 
-  it("tests an instance with its id, type and config as held, the secret's mask included (R66), and shows ok", () => {
+  it("tests an instance with its id, type and config as held, the secret's mask included, and shows ok", () => {
     cy.intercept('POST', '/api/exporters/test', { body: { ok: true, message: 'Connected to Immich v1.135' } }).as('pluginTest');
     mount();
     cy.get(row('NAS')).contains('button', 'Test').should('not.exist'); // folder does not support a test
@@ -256,7 +256,7 @@ describe('<PipelineList>', () => {
     cy.get(row('Photos')).should('contain.text', 'Connected to Immich v1.135');
   });
 
-  it('fills a test: options field from the Test that answered with options, a text input before it (R597)', () => {
+  it('fills a test: options field from the Test that answered with options, a text input before it', () => {
     const libraries = [
       { value: 'a1b2', label: 'Home videos' },
       { value: 'c3d4', label: 'Photos' },
@@ -274,7 +274,7 @@ describe('<PipelineList>', () => {
     cy.get(row('Jellyfin')).should('not.contain.text', 'Jellyfin 10.10.3, 2 libraries');
   });
 
-  it('keeps the last list when a later Test fails without one (R597)', () => {
+  it('keeps the last list when a later Test fails without one', () => {
     const libraries = [{ value: 'c3d4', label: 'Photos' }];
     cy.intercept('POST', '/api/exporters/test', { body: { ok: true, message: 'ok', options: { libraries } } }).as('first');
     mount({ exporters: [jelly] });
@@ -355,7 +355,7 @@ describe('<PipelineList>', () => {
     cy.get(row('Merging')).contains('label', 'Fewest files').find('input').should('have.attr', 'placeholder', '3');
   });
 
-  it('says what an empty gap means for the way the groups form (R578): 5 seconds for a bracket, automatic for consecutive shots, nothing for a folder', () => {
+  it('says what an empty gap means for the way the groups form: 5 seconds for a bracket, automatic for consecutive shots, nothing for a folder', () => {
     mount({ transforms: [{ ...lapse, group: { by: 'bracket' } }] });
     cy.get(row('Timelapse')).contains('label', 'Largest gap').find('input').should('have.attr', 'placeholder', '5');
     cy.get(row('Timelapse')).should('contain.text', 'Empty is 5 seconds between marked shots the camera does not number.').and('not.contain.text', 'automatic');

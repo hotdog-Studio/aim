@@ -5,7 +5,7 @@ import { LayoutEditor } from './LayoutEditor.tsx';
 
 type Config = Record<string, unknown>;
 
-/** What the shell says under a Folder destination's root when Pictures is inside OneDrive (D119). */
+/** What the shell says under a Folder destination's root when Pictures is inside OneDrive. */
 const NOTE = 'Your Pictures folder is inside OneDrive, so the default import folder is the AIM folder in your user folder instead.';
 
 /** The folder exporter's schema, with its three roots. */
@@ -42,7 +42,7 @@ function mount(initial: Config = {}): void {
   cy.mount(<Harness initial={initial} onChange={cy.stub().as('change')} />);
 }
 
-describe('<LayoutEditor> roots in the desktop app (design 6.5, D119)', () => {
+describe('<LayoutEditor> roots in the desktop app', () => {
   beforeEach(removeBridge);
   afterEach(removeBridge);
 

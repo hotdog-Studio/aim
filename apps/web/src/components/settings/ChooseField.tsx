@@ -4,7 +4,7 @@ import { useDraftText } from '../../hooks/useDraftText.ts';
 import { FIELD_ERROR, HINT, LINK_BUTTON, MUTED } from '../ui/text.ts';
 
 /**
- * A path field in the desktop app (design 6.5): the text input, which still takes a typed value, and **Choose…**, which asks the
+ * A path field in the desktop app: the text input, which still takes a typed value, and **Choose…**, which asks the
  * system's own dialog (`choose`, the bridge's picker) for a folder or a file. A path the user chose goes through `onChange` exactly as a
  * typed one does, so the save-time checks are the same; a cancel calls nothing, so the field is not made dirty. A dialog that fails to
  * open says so under the field and leaves the value as it was. The button is off while a dialog is open.
@@ -26,7 +26,7 @@ export function ChooseField({
   onChange(next: string | undefined): void;
   error?: string;
   help?: string;
-  /** A sentence that belongs under the field (the OneDrive note, D119). */
+  /** A sentence that belongs under the field (the OneDrive note). */
   note?: string;
   /** Opens the dialog: the path the user chose, or `null` on a cancel. */
   choose(): Promise<string | null>;

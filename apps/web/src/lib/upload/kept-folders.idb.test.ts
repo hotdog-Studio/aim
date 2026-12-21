@@ -3,7 +3,7 @@ import type { DirectoryHandle } from './entries.ts';
 import { canKeepFolders, idbKeptFolders, pickDirectory } from './kept-folders.ts';
 import type { KeptFolder } from './kept-folders.ts';
 
-// The IndexedDB half of kept-folders.ts under vitest (R722). kept-folders.cy.tsx runs the real API in a
+// The IndexedDB half of kept-folders.ts under vitest. kept-folders.cy.tsx runs the real API in a
 // browser, but Sonar never sees Cypress' coverage; this drives the same code through the `factory` seam
 // with a small in-memory IDBFactory. It proves the store's logic only, not IndexedDB itself.
 

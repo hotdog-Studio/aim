@@ -13,7 +13,7 @@ export interface MaskedSettings {
   settings: AppSettings;
   plugins: PluginDescription[];
   plugin_errors: PluginLoadError[];
-  /** The stored document's revision (Task 134b): a save sends back the one it was built on. */
+  /** The stored document's revision: a save sends back the one it was built on. */
   revision: number;
 }
 
@@ -35,7 +35,7 @@ const INSTANCE_LISTS = [
 /**
  * The config schema of `type` as the worker describes it. A type it does not describe (its drop-in
  * is gone, or its schema could not be described) gets UNKNOWN_CONFIG_SCHEMA: every string of the
- * config, at any depth, is treated as a secret (ruling R51).
+ * config, at any depth, is treated as a secret.
  */
 function schemaOf(plugins: PluginDescription[], kind: PluginKind, type: string): JsonSchema {
   return plugins.find((p) => p.kind === kind && p.typeId === type)?.schema ?? UNKNOWN_CONFIG_SCHEMA;
@@ -89,7 +89,7 @@ function maskStored(settings: AppSettings, plugins: PluginDescription[]): AppSet
 }
 
 /**
- * The Settings page's first read (R79): the masked settings, or null when the worker is down,
+ * The Settings page's first read: the masked settings, or null when the worker is down,
  * answers an error or rejects the web's token. Without the worker's schemas no secret can be
  * masked, so the page then offers no settings to edit. Any other failure propagates.
  */
@@ -139,7 +139,7 @@ function restoreSecrets(incoming: AppSettings, stored: AppSettings, plugins: Plu
 }
 
 /**
- * Ruling R66: the config for testing the saved instance `id` of `kind` with the values the browser
+ * The config for testing the saved instance `id` of `kind` with the values the browser
  * sent. Its masked values are restored from the stored instance of that id and type in `kind`'s
  * list (exporters or notifiers), by the type's schema from the worker's `GET /plugins` (or
  * UNKNOWN_CONFIG_SCHEMA), exactly as a save restores them.
@@ -161,11 +161,11 @@ interface RevisionRow {
 }
 
 /**
- * Writes the document and returns the row's new revision. Ruling R52: an upsert, so a save before
+ * Writes the document and returns the row's new revision. An upsert, so a save before
  * the worker's first run (no row yet) persists. With `expected` (the revision the browser built
  * its save on) the write is a compare-and-swap, `WHERE revision = expected`: undefined when the
  * row moved on (or, for 0, appeared) since, and then nothing is written. This closes the window
- * the awaited worker validate opens between the stale check and the write (Task 134b).
+ * the awaited worker validate opens between the stale check and the write.
  */
 function writeSettings(db: Db, doc: AppSettings, expected: number | undefined): number | undefined {
   const value = JSON.stringify(doc);
@@ -188,8 +188,8 @@ function writeSettings(db: Db, doc: AppSettings, expected: number | undefined): 
 /**
  * A save's answer: written (whether the worker reloaded it, and the row's new revision), refused
  * with field errors, or stale: the revision it was built on is behind, so the current masked
- * document and its revision come back for the page to reload (Task 134b). `warnings`, only when there are some: the enabled
- * instances that need a tool which is not installed (Task 190); the document is saved all the same.
+ * document and its revision come back for the page to reload. `warnings`, only when there are some: the enabled
+ * instances that need a tool which is not installed; the document is saved all the same.
  */
 export type SaveResult =
   | { ok: true; reloaded: boolean; revision: number; warnings?: string[] }
@@ -214,10 +214,10 @@ function revisionOfBody(incoming: unknown): number | undefined | FieldError {
  * is down before the write (plugins, validate) throws WorkerDownError (503): nothing is saved. On
  * the reload the row is already written, so any failure then answers `reloaded: false` rather
  * than an error that would read as "not saved": the worker picks the document up at its next
- * start, and a retried save is idempotent (ruling R85). A reload failure other than the
+ * start, and a retried save is idempotent. A reload failure other than the
  * worker being down (an error answer, a bug) is logged, since a restart will not explain it.
  *
- * Task 134b: the body may carry a top-level `revision`, the one its document was built on. When it
+ * The body may carry a top-level `revision`, the one its document was built on. When it
  * differs from the stored row's, nothing is validated or written and the answer is `stale` with
  * the current masked document; the write itself is a compare-and-swap on that revision, so a row
  * that moved while the worker validated is stale too. Without a revision the write is

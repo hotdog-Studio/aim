@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import nextConfig from '../next.config.ts';
 
-// D9, C5-07: no page, API answer or asset can be framed, in every login mode (AIM_AUTH=off sends no
+// No page, API answer or asset can be framed, in every login mode (AIM_AUTH=off sends no
 // cookie for a framing page to be missing, so the header is the only defence).
 describe('next.config headers', () => {
   it("sends frame-ancestors 'none' (and X-Frame-Options for old browsers) on every path", async () => {
@@ -16,7 +16,7 @@ describe('next.config headers', () => {
   });
 });
 
-// Design 6.10 (Task 221): the installed app's folder is never written at run time, and its folder may be read-only. Next's response cache wrote
+// The installed app's folder is never written at run time, and its folder may be read-only. Next's response cache wrote
 // `.next/server/route-cache` into the build folder at the first request (the 404 page and `icon.svg`); with this off it keeps them in memory.
 describe('next.config run-time writes', () => {
   it('does not flush the response cache to disk', () => {

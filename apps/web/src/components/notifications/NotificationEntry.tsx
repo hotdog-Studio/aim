@@ -15,7 +15,7 @@ import { HINT, MUTED } from '../ui/text.ts';
 /**
  * "3 min ago", beside the exact time. It reads the shared minute clock (one timer for every entry),
  * which is 0 on the server and in the browser's first render: it is empty there (the same markup, no
- * hydration mismatch, R352) and fills in once mounted.
+ * hydration mismatch) and fills in once mounted.
  */
 function Ago({ ts }: Readonly<{ ts: string }>): ReactElement | null {
   const now = useMinuteClock();

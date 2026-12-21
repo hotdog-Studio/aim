@@ -1,4 +1,4 @@
-// Flow 17 (SC-03, SH-04, D27): a camera over PTP/MTP through the image. The e2e stack carries a fake
+// Flow 17 (SC-03): a camera over PTP/MTP through the image. The e2e stack carries a fake
 // gphoto2 (test/fixtures/bin/gphoto2) with its storage at /camera, switched at run time by the
 // camera tasks (plug, unplug, busy), so the image's own wiring is exercised: AIM_PTP, gphoto2 on PATH,
 // the work dir, the `downloading` phase in the browser, the busy row, the camera folders rule.

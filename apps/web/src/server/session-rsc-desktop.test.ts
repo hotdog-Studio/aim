@@ -48,7 +48,7 @@ const addUser = (): void => {
   getDb().insert(users).values({ username: 'admin', password_hash: 'x', created_at: new Date().toISOString() }).run();
 };
 
-describe('requireSessionRSC for the app window (design 6.4, D104)', () => {
+describe('requireSessionRSC for the app window', () => {
   it('signs a page request with the secret in with no user, before any user exists and after', async () => {
     vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
     jar.secret = SECRET;

@@ -8,7 +8,7 @@ import { desktopRequest } from './desktop.ts';
 import { authDisabled, desktopSecretSet } from './env.ts';
 
 /**
- * Whether this page request carries the desktop shell's secret (design 6.4, D104). The headers are read only while the
+ * Whether this page request carries the desktop shell's secret. The headers are read only while the
  * secret is configured, so with the variable unset nothing about a page request changes.
  */
 export async function isWindowRequest(): Promise<boolean> {

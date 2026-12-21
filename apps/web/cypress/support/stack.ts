@@ -6,7 +6,7 @@
 export const USERNAME = 'tom';
 export const PASSWORD = 'change-me-1';
 
-/** The header that carries a session's CSRF token (the web's csrf check, R153). */
+/** The header that carries a session's CSRF token (the web's csrf check). */
 export const CSRF_HEADER = 'x-aim-csrf';
 
 /**
@@ -77,7 +77,7 @@ export interface ExportRoot {
 }
 
 /**
- * A directory of this spec's own for its exporters' roots (R184). A reset keeps `/import` (nothing
+ * A directory of this spec's own for its exporters' roots. A reset keeps `/import` (nothing
  * deletes under an allowed root), so every run of every spec writes under a fresh one and never
  * reads another's files: `<spec>-<run nonce>`.
  */

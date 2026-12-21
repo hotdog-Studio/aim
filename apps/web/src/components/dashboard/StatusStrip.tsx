@@ -29,7 +29,7 @@ function rootText(root: HealthView['roots'][string]): ReactNode {
  * One wrapping line: the import service, each Immich instance, the free space of each
  * destination root, a warning while the stored settings needed repairs (SW-A-01: an instance
  * the worker dropped is not in use; the title and the Settings page say which), "N tools missing"
- * while an enabled feature needs a tool that is not installed (Task 190; nothing when none does), and the
+ * while an enabled feature needs a tool that is not installed (nothing when none does), and the
  * auto-import toggle on the right.
  */
 export function StatusStrip({
@@ -41,7 +41,7 @@ export function StatusStrip({
 }: Readonly<StatusStripProps>): ReactElement {
   const immich = Object.entries(health.immich);
   const roots = Object.entries(health.roots);
-  // A frame from a worker that predates the field has none (R888); the type says it is always there.
+  // A frame from a worker that predates the field has none; the type says it is always there.
   const repairs: readonly string[] = (health as { settings_repairs?: string[] }).settings_repairs ?? [];
   const missing = missingCount((health as { tools?: HealthView['tools'] }).tools ?? []);
   return (

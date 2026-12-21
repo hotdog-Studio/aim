@@ -59,7 +59,7 @@ function HistoryTable({ volumeId, page, tz }: Readonly<{ volumeId: string; page:
 
 /**
  * "History": the card's latest imports, fetched the first time it opens and kept; a failed
- * fetch shows inline and is tried again on the next open. Start times show in `tz` (R78).
+ * fetch shows inline and is tried again on the next open. Start times show in `tz`.
  * `name` is the card's, for the summary's screen-reader name.
  */
 export function CardHistory({ volumeId, name, tz }: Readonly<{ volumeId: string; name: string; tz: string }>): ReactElement {

@@ -28,7 +28,7 @@ const numberFrom = (text: string): number | undefined => {
 const BRACKET_GAP_S = 5;
 
 /**
- * What an empty "Largest gap" means, which depends on how the groups form (R578): consecutive shots take the automatic gap
+ * What an empty "Largest gap" means, which depends on how the groups form: consecutive shots take the automatic gap
  * unless the type declares one, a bracket takes a short fixed gap, and a folder has no gap at all.
  */
 function gapHints(by: (typeof GROUP_BY)[number], declared: number | undefined): { help: string; placeholder: string } {
@@ -45,7 +45,7 @@ function gapHints(by: (typeof GROUP_BY)[number], declared: number | undefined): 
 }
 
 /**
- * The group settings of a transform type that takes groups (R538): how its groups form. Every field is optional; an unset
+ * The group settings of a transform type that takes groups: how its groups form. Every field is optional; an unset
  * one takes the type's default (`defaults`), shown as the placeholder. An empty gap means what `gapHints` says for the way the
  * groups form: for consecutive shots automatic (each run of shots under a minute apart gets 1.5 times its own median interval,
  * which suits a timelapse whose pace the card shows), for a bracket 5 seconds, for a folder no gap is asked.

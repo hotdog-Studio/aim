@@ -17,7 +17,7 @@ describe('UploadTransport refusals', () => {
     expect(messageOf(err)).toBe('Bad Gateway');
   });
 
-  it('says "AIM answered <status>" when there is no status text, as over HTTP/2 (C5-06)', async () => {
+  it('says "AIM answered <status>" when there is no status text, as over HTTP/2', async () => {
     const err = await answering(new Response('<html></html>', { status: 504 })).cancel(1).catch((e: unknown) => e);
     expect(err).toMatchObject({ status: 504, message: 'AIM answered 504' });
     expect(messageOf(err)).toBe('AIM answered 504');
@@ -43,7 +43,7 @@ describe('UploadTransport chunk timeout (SW-B-12)', () => {
     expect(chunkTimeoutMs(8 * 1024 * 1024)).toBe(286_000);
   });
 
-  it('gives the chunk that completes a file the time to hash the whole file as well, at 16 MiB/s (R906)', () => {
+  it('gives the chunk that completes a file the time to hash the whole file as well, at 16 MiB/s', () => {
     // A 100 KiB last chunk of a 1 GiB file: 30 s, 3.125 s for its bytes, 64 s for the hash.
     expect(chunkTimeoutMs(100 * 1024, 1024 * 1024 * 1024)).toBe(97_125);
     expect(chunkTimeoutMs(100 * 1024)).toBe(33_125);
@@ -64,7 +64,7 @@ describe('UploadTransport chunk timeout (SW-B-12)', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('waits the hashing time out as well for the chunk that completes a file (R906)', async () => {
+  it('waits the hashing time out as well for the chunk that completes a file', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const transport = new UploadTransport(silent());
     // 160 MiB is ten seconds of hashing.

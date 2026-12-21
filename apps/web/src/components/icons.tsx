@@ -1,8 +1,8 @@
 import type { ReactElement } from 'react';
 
 // The glyphs are Material Symbols (outlined), Google, Apache License 2.0, inlined as SVG like the
-// brand mark in TopBar (no icon library, R328). Paths from the google/material-design-icons
-// repository, symbols/web/<name>/materialsymbolsoutlined/<name>_24px.svg, fetched 2026-11-06 (R340).
+// brand mark in TopBar (no icon library). Paths from the google/material-design-icons
+// repository, symbols/web/<name>/materialsymbolsoutlined/<name>_24px.svg, fetched 2026-11-06.
 
 const GLYPH = 'size-4 fill-current';
 

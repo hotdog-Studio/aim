@@ -51,7 +51,7 @@ describe('dashboard', () => {
   it('imports two cards at once, both to the end', () => {
     const out = exportRoot('13-dashboard-two-cards');
     cy.addFolderExporter('nas', `${out.stack}/nas`);
-    // Each job then lasts a second or two (R185), so the two run side by side.
+    // Each job then lasts a second or two, so the two run side by side.
     cy.addExporter('slow-exporter', 'slow', { root: `${out.stack}/slow`, delay_ms: 500 });
     cy.visit('/');
     cy.plug('basic');

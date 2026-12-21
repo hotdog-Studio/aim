@@ -22,7 +22,7 @@ function filesCell(job: JobListItem): string {
 
 /**
  * The jobs catalogue, newest first as given. Start times show in the container's zone `tz`
- * (R78) and link to the job; capture dates are wall-clock days, cut rather than converted.
+ * and link to the job; capture dates are wall-clock days, cut rather than converted.
  * With no jobs it says `emptyText` (`No matching imports` while filters are in force).
  */
 export function JobTable({

@@ -9,7 +9,7 @@ import { resetBootstrapForTests } from '../../server/bootstrap.ts';
 import { SETUP_CLOSED_MESSAGE } from '../../server/desktop.ts';
 import { getDb, resetDbForTests } from '../../server/db.ts';
 
-// Design 6.4, D104: the setup page is closed to a browser while the shell's secret is configured, and neither page
+// The setup page is closed to a browser while the shell's secret is configured, and neither page
 // is shown to the app window.
 const SECRET = 'pages-per-start-secret';
 const jar = vi.hoisted(() => ({ secret: undefined as string | undefined }));

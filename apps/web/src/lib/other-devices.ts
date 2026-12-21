@@ -1,4 +1,4 @@
-// The words and the small rules of the Settings section "Other devices" (design 6.7), apart from the component so a unit test can reach them.
+// The words and the small rules of the Settings section "Other devices", apart from the component so a unit test can reach them.
 // The shell chooses every sentence about the door (`apps/desktop/src/texts.ts`); what is here is the page's own text and how a failed call is shown.
 
 /** The section's own anchor, inside the pane "Desktop app" (the tray's "Other devices…" opens the app at the pane: `DESKTOP_APP_ANCHOR`). */

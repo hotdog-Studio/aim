@@ -1,4 +1,4 @@
-// Accessibility of a job's page (plan Task 64): a finished job (header, tiles, thumbnails, Settings
+// Accessibility of a job's page: a finished job (header, tiles, thumbnails, Settings
 // used, files and log) with its destination folder open, the Files tab with the Skipped filter
 // pressed and a row's details open, the tree view, a running job's log with Live only lines, and a
 // partial job whose Retry failed the keyboard reaches and presses.
@@ -94,8 +94,8 @@ describe('accessibility: job page', () => {
 
   it('a running job whose streamed log lines the stored log never gets: Live only', () => {
     const out = exportRoot('a11y-job-live');
-    // One job at a time (R215): `big` cannot start while `basic` runs, however slow the machine,
-    // so it is queued until then. The slow drop-in (R185) at 4 s a file makes `basic` take about
+    // One job at a time: `big` cannot start while `basic` runs, however slow the machine,
+    // so it is queued until then. The slow drop-in at 4 s a file makes `basic` take about
     // 20 s, far longer than the setup below (two badge waits, `big`'s detection at the 3 s poll,
     // the page's render), then `big` takes about 80 s, longer than the checks.
     cy.readSettings().then((settings) => {

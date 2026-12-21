@@ -1,4 +1,4 @@
-// Accessibility of the Dashboard's upload panel (plan Task 81): the panel open with nothing picked;
+// Accessibility of the Dashboard's upload panel: the panel open with nothing picked;
 // with the `basic` card's files checked, and its exporters menu open; an upload receiving, with its
 // device row and the status line under the top bar. axe in every look, then the keyboard: the panel
 // opened by Enter on "Upload photos…", every control by Tab, the exporters menu by Space.
@@ -21,7 +21,7 @@ const TOP_BAR = [
 
 /**
  * "Keep a folder…" shows only where the browser offers the folder picker (`canKeepFolders`): a secure context such as the local
- * stack on 127.0.0.1 — not Jenkins's stack, which the runner reaches by an http alias on its network (R726).
+ * stack on 127.0.0.1 — not Jenkins's stack, which the runner reaches by an http alias on its network.
  */
 const keepFolder = (win: Window): string[] => ('showDirectoryPicker' in win ? ['Keep a folder…'] : []);
 
@@ -48,7 +48,7 @@ describe('accessibility: upload panel', () => {
     cy.get('@panel').contains('button', 'Start upload').should('be.disabled');
     // Inline under the button, never a dialog.
     cy.get('[role=dialog], dialog, [aria-modal]').should('not.exist');
-    // Where the button is missing on desktop Chromium over plain http (Jenkins's stack), one line says why (D18); the window decides.
+    // Where the button is missing on desktop Chromium over plain http (Jenkins's stack), one line says why; the window decides.
     cy.window().then((win) => {
       const missingForHttp = !win.isSecureContext && !('showDirectoryPicker' in win) && /Chrome\//.test(win.navigator.userAgent);
       if (missingForHttp) cy.get('@panel').contains('Keep a folder… needs AIM over HTTPS').should('be.visible');

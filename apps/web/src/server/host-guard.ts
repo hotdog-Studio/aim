@@ -2,13 +2,13 @@ import { publicOrigin } from './env.ts';
 
 // With the login off (AIM_AUTH=off, or an empty AIM_USERNAME) every request is the anonymous session
 // and its CSRF token is the public constant `off`, so what keeps a web page the owner visits from
-// driving AIM is the request itself (D9, D45, C5-07): a mutation's Origin must be the app's own, and
+// driving AIM is the request itself: a mutation's Origin must be the app's own, and
 // with AIM_PUBLIC_URL set the Host must be its host too (a DNS-rebinding page arrives with the
 // attacker's host name).
 
 /**
  * Whether a request's `Host` may reach the app with the login off. With AIM_PUBLIC_URL set only its
- * host (with its port when it has one); unset, any host (D45: a LAN address or a name behind a
+ * host (with its port when it has one); unset, any host (a LAN address or a name behind a
  * proxy is the owner's own, and the mutation rule below carries the cross-site defence).
  */
 export function hostAllowed(host: string): boolean {

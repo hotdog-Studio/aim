@@ -10,7 +10,7 @@ import { exportRoot } from '../support/stack.ts';
 const out = exportRoot('15-drop');
 /** The minimums: a folder settles once it has held still 5 s, and an imported one is walked again every 30 s. */
 const DROP_TIMES = { drop_settle_s: 5, drop_rescan_s: 30 };
-/** The slow drop-in's wait before each file (R185), so the row is seen Importing. */
+/** The slow drop-in's wait before each file, so the row is seen Importing. */
 const SLOW_MS = 2000;
 /** The second job waits for the rescan (30 s), then the settle, then its own run. */
 const RESCAN_JOB_MS = 120_000;
@@ -47,7 +47,7 @@ describe('drop folder', () => {
       .as('first', { type: 'static' })
       .should('include', { status: 'success', volume_id: 'drop-phone', files_done: 1, files_skipped: 0 });
 
-    // Picked up at the next rescan; the clip already imported is skipped and not listed (R245).
+    // Picked up at the next rescan; the clip already imported is skipped and not listed.
     cy.dropFile(dji(1, 'phone'));
     cy.get<JobItem>('@first')
       .then((first) => cy.waitForJob({ after: first.id, timeout: RESCAN_JOB_MS }))

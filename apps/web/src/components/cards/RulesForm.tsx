@@ -58,7 +58,7 @@ function triOf(value: boolean | undefined): Tri {
   return value ? 'on' : 'off';
 }
 
-/** An instance's name, marked when it is disabled: its box still works, so a rule naming it is kept (R82). */
+/** An instance's name, marked when it is disabled: its box still works, so a rule naming it is kept. */
 const labelOf = (item: ExporterRef): string => (item.enabled ? item.name : `${item.name} (disabled)`);
 
 /** The exporters, enabled or not, that offer an override, each with its key. */
@@ -218,7 +218,7 @@ export interface RulesFormProps {
  * may be empty: no exporters (the card is not imported) or no transforms.
  * The offset is checked here first; the worker checks the rest.
  * Disabled instances are offered too, so a rule that names one survives an unrelated save; ids
- * of deleted instances are listed as "removed on save" and dropped (R82).
+ * of deleted instances are listed as "removed on save" and dropped.
  */
 export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesFormProps>): ReactElement {
   const [form, setForm] = useState(() => formOf(rules, context));

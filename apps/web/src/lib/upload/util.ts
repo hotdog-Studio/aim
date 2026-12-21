@@ -1,4 +1,4 @@
-/** Small helpers the engine and the modules split from it share (Task 127b): each is defined here once. */
+/** Small helpers the engine and the modules split from it share: each is defined here once. */
 
 /** A `catch` handler that does nothing and answers undefined. */
 export const ignore = (): undefined => undefined;

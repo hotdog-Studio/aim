@@ -37,7 +37,7 @@ function referenceWidth(): number {
 
 /**
  * Whether this machine's fonts are wider than the dev box's by more than 3 %. The 85 % headroom and
- * the wider-font stand-ins below are the dev box's proxies for wider fonts (R507, R516): where the
+ * the wider-font stand-ins below are the dev box's proxies for wider fonts: where the
  * fonts already are the wide stack (Jenkins), they would count the widening twice, so there the
  * stand-ins do not run and the local fonts must fit with a few pixels to spare instead (WIDE_FONTS_SLACK_PX).
  */
@@ -101,7 +101,7 @@ describe('<TopBar>', () => {
     cy.contains('a', 'Settings');
   });
 
-  // Design 6.4, D104: the app window is signed in with no user.
+  // The app window is signed in with no user.
   it('shows no user name and no Log out in the app window (no username), but keeps the bell and the pills', () => {
     cy.mount(<TopBar username={null} active="jobs" />);
     cy.contains('button', 'Log out').should('not.exist');
@@ -139,7 +139,7 @@ describe('<TopBar>', () => {
 
   it('touches the session with one /api/state call on mount', () => {
     cy.mount(<TopBar username="admin" active="dashboard" />);
-    // A page load is a person's action: this probe slides the session, so it carries no automatic marker (D60).
+    // A page load is a person's action: this probe slides the session, so it carries no automatic marker.
     cy.wait('@state').its('request.headers').should('not.have.property', 'x-aim-automatic');
     cy.get('@state.all').should('have.length', 1);
   });
@@ -205,7 +205,7 @@ describe('<TopBar> bell', () => {
     cy.intercept('GET', '/api/state', { statusCode: 200, body: emptyState }).as('state');
   });
 
-  it('is a link to the Notifications page, outside the four pills, with no count when mounted bare (R336)', () => {
+  it('is a link to the Notifications page, outside the four pills, with no count when mounted bare', () => {
     cy.mount(<TopBar username="admin" active="jobs" />);
     cy.get(BELL).should('have.length', 1).and('have.attr', 'href', '/notifications');
     cy.get(BELL).should('have.attr', 'title', 'Notifications').and('not.have.attr', 'aria-current');
@@ -476,7 +476,7 @@ describe('<TopBar> on a phone', () => {
     });
 
     // Font-dependent (the pills' text sets the nav's width), so it is registered only where the measured reference string
-    // says the fonts are the narrow stack (R516): on wide fonts the case is skipped, not a pass with no assertion (104).
+    // says the fonts are the narrow stack: on wide fonts the case is skipped, not a pass with no assertion (104).
     if (!WIDE_FONTS) {
       it('keeps the nav from scrolling on the narrow font stack', () => {
         cy.get(NAV).should(($nav) => {
@@ -596,7 +596,7 @@ const FONT_STACKS: ReadonlyArray<readonly [string, string]> = [
  * `-mx-1` margins (8 px in all), so the nav may not use a pixel more than the row gives it; 4 px of it stay spare, which
  * is what the old 98 % bound came to on a ~250 px room (about 5 px) less a pixel of rounding.
  *
- * The case is font-dependent, so it is gated by a MEASUREMENT, never by platform (R516): it is registered only where
+ * The case is font-dependent, so it is gated by a MEASUREMENT, never by platform: it is registered only where
  * `referenceWidth()` finds the pills' words more than 3 % wider than the dev box's 163.67 px (the Jenkins runner's fonts
  * measure about 187 px). Given that gate the slack is a tolerance, not a font width: `scrollWidth` and the room are
  * whole pixels, the pills' text widths fractional. It stays a pixel value because the rounding does not grow with the

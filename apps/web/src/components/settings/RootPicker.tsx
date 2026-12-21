@@ -164,10 +164,10 @@ function WebRootPicker({ value, onChange, error, schema, label }: Readonly<Widge
 export const FOLDER_DIALOG_FAILED = 'AIM could not open the folder dialog. Type the folder instead.';
 
 /**
- * A directory setting (`widget: 'dir'`). In a browser it is the web's own picker, above. In the desktop app (design 6.5) it is the text
+ * A directory setting (`widget: 'dir'`). In a browser it is the web's own picker, above. In the desktop app it is the text
  * input and **Choose…**, which opens the system's folder dialog at the field's value, where a new folder may be made; the web's own
  * folder list is not shown there. The typed value still works: a restic repository, which also takes a URL, is typed and saved as it
- * was typed. `note` is a sentence for under the field in the app (the OneDrive note, D119).
+ * was typed. `note` is a sentence for under the field in the app (the OneDrive note).
  */
 export function RootPicker({ note, ...field }: Readonly<WidgetProps & { note?: string }>): ReactElement {
   const desktop = useDesktop();

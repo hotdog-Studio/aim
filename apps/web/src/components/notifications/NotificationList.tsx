@@ -31,8 +31,8 @@ const sendRead = (body: MarkBody): Promise<{ unread: number }> =>
  * outcome updates the entry's deliveries. After the stream reconnects the list is fetched again,
  * since the frames of the gap are lost. "Mark read" and "Mark all read" grey entries here through
  * their own answers; another tab's marking changes the bell's count but not this list until the next
- * reconnect or reload. "Mark all read" sends the newest id shown (R319), and under an event filter
- * the event too, so only that event's entries are marked (C5-04, D11). The page keys this
+ * reconnect or reload. "Mark all read" sends the newest id shown, and under an event filter
+ * the event too, so only that event's entries are marked. The page keys this
  * component by its query, so a filter or page change starts from the new server list.
  */
 export function NotificationList({
@@ -50,7 +50,7 @@ export function NotificationList({
       setItems((current) => withNotification(current, event, query));
   });
 
-  // Frames sent while the stream was down are lost: fetch the page again (Task 127b). The answer replaces
+  // Frames sent while the stream was down are lost: fetch the page again. The answer replaces
   // the list; a failed fetch leaves it as it was, and the next reconnect or a reload tries again.
   useStreamReconnect(() => {
     // The ids held now: an entry the list gains before the answer comes is a live one, and stays.

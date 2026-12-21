@@ -11,7 +11,7 @@ export function formatEta(s: number | null): string {
 /**
  * A job's capture dates (`date_min`, `date_max`) as days: '2026-10-01 – 2026-10-03', one date
  * when they share a day or one is missing, '—' when there are none. These are wall-clock EXIF
- * values, so they are cut, never converted (R78); notifications print the same range.
+ * values, so they are cut, never converted; notifications print the same range.
  */
 export function formatCaptureRange(min: string | null | undefined, max: string | null | undefined): string {
   return formatDateRange(min, max) || '—';
@@ -31,7 +31,7 @@ export function formatAverageRate(bytes: number, from: string | null | undefined
 
 /**
  * A file's capture time (`taken_at`) to the second: '2026-10-01 23:30:59', '—' when unknown.
- * EXIF wall-clock time, so it is cut and never converted (R78).
+ * EXIF wall-clock time, so it is cut and never converted.
  */
 export function formatCaptureTime(takenAt: string | null | undefined): string {
   return takenAt ? takenAt.slice(0, 19).replace('T', ' ') : '—';
@@ -57,7 +57,7 @@ export function formatTimestamp(iso: string | null | undefined, tz: string, opti
 /**
  * How long before `now` (epoch ms) the instant `iso` was, in one rough unit: 'just now' under a
  * minute (and for an instant ahead of `now`), '3 min ago', '2 h ago', '4 d ago'. '' when `iso` is
- * unreadable. It depends on the clock, so a component shows it only once mounted (R352).
+ * unreadable. It depends on the clock, so a component shows it only once mounted.
  */
 export function formatAgo(iso: string, now: number): string {
   const at = new Date(iso).getTime();

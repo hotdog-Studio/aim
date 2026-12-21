@@ -37,7 +37,7 @@ const BADGES: Record<Exclude<DeviceState, 'error'>, BadgeLook> = {
   waiting: { text: 'Waiting', tone: 'info' },
   importing: { text: 'Importing', tone: 'info' },
   done: { text: 'Safe to remove', tone: 'ok' },
-  // The OS ejected the card (Task 192): nothing of AIM holds it, and its row stays after the card is pulled until a volume is listed at its slot again (a new plug), the same card is listed under another key, or a day has passed.
+  // The OS ejected the card: nothing of AIM holds it, and its row stays after the card is pulled until a volume is listed at its slot again (a new plug), the same card is listed under another key, or a day has passed.
   ejected: { text: 'Ejected — safe to remove', tone: 'ok' },
 };
 /** `done` for a source with nothing to remove (a drop folder, an upload), or whose cards are ejected before they are safe (`ejects`). */
@@ -45,13 +45,13 @@ const IMPORTED: BadgeLook = { text: 'Imported', tone: 'ok' };
 /** An upload whose browser has sent nothing for a while (R248c). */
 const WAITING_FOR_BROWSER: BadgeLook = { text: 'Waiting for the browser', tone: 'warn' };
 
-// `not_camera` too: a manual Import of a card without camera folders imports everything on it (D54, makes D42 true).
+// `not_camera` too: a manual Import of a card without camera folders imports everything on it.
 const IMPORTABLE: ReadonlySet<DeviceState> = new Set(['waiting', 'done', 'detected', 'error', 'not_camera']);
 
 /** What a manual Import does on a card shown as "No camera folders": the card's folders do not matter for it. */
 const NOT_CAMERA_IMPORT = 'A manual Import imports everything on this card, whatever its folders. Auto-import still skips it.';
 
-/** The one source kind the web still names: the browser upload, whose row is the sending browser (R470). */
+/** The one source kind the web still names: the browser upload, whose row is the sending browser. */
 const UPLOAD_KIND = 'upload';
 
 /** How often a waiting upload's countdown reads the clock again; no event arrives while the browser is quiet. */
@@ -153,9 +153,9 @@ function Progress({ job, name, quiet }: Readonly<{ job: JobView; name: string; q
  * actions on the right; progress while importing; new-file count, warning and notes below.
  * A drop folder or an upload has nothing to unmount or remove: no Unmount, and `done` reads
  * "Imported". A drop folder still changing is `detected` with the worker's "Settling…" as its
- * note, and Import ▾ imports it at once (R248). An upload's model reads "Upload", it offers no
+ * note, and Import ▾ imports it at once. An upload's model reads "Upload", it offers no
  * Import ▾ (it queues its own job), and while its browser is quiet the row turns amber and offers
- * "Go on without the rest" beside Cancel (R243, R248c).
+ * "Go on without the rest" beside Cancel.
  * The cancel prompt takes the focus on No, the safe choice, and its buttons are described by its
  * question; once it closes, the focus goes back to Cancel (while the import still shows it).
  */
@@ -214,7 +214,7 @@ export function DeviceCard({
   const notCamera = device.state === 'not_camera';
   // An ejected card is out of its reader: no job to start, nothing to unmount, nothing to ignore.
   const ejected = device.state === 'ejected';
-  // The source says whether there is anything to unplug (its capabilities), not its kind's name (R470).
+  // The source says whether there is anything to unplug (its capabilities), not its kind's name.
   const removable = device.capabilities.removable;
   // An upload queues its own job: Import ▾ on its row (waiting between the attach and the job's start,
   // or done) would race that, and its rules are set on Cards like any card's.

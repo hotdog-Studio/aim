@@ -18,7 +18,7 @@ import type { Widgets } from './SchemaForm.tsx';
 import { TestButton } from './TestButton.tsx';
 import { UnknownConfig } from './UnknownConfig.tsx';
 
-/** How the worker's last delivery for one notifier went (`/state` `health.notifiers`, R117). */
+/** How the worker's last delivery for one notifier went (`/state` `health.notifiers`). */
 export type NotifierDelivery = HealthView['notifiers'][string];
 
 export interface NotifierInstanceFormProps {
@@ -30,7 +30,7 @@ export interface NotifierInstanceFormProps {
   errors: readonly FieldError[];
   /** Its last delivery as the worker reported it when the page loaded; undefined when none is known. */
   lastDelivery?: NotifierDelivery;
-  /** The container's zone, in which the last delivery's time shows (R78). */
+  /** The container's zone, in which the last delivery's time shows. */
   tz: string;
   widgets?: Widgets;
   onChange(next: NotifierInstance): void;
@@ -41,7 +41,7 @@ export interface NotifierInstanceFormProps {
  * One notifier (spec "Settings", group 4): its header (InstanceHeader: name, enable toggle, type,
  * Remove), the events it sends, its title and body templates, its plugin's config and "Send test",
  * which tests the config as held here under the instance's id so the server restores the saved
- * secrets (R66). A failed last delivery shows as a badge in its header, with when it was and the
+ * secrets. A failed last delivery shows as a badge in its header, with when it was and the
  * error under it.
  */
 export function NotifierInstanceForm({

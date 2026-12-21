@@ -1,4 +1,4 @@
-// The visual accessibility pass's measurements (plan Task 64, docs/accessibility.md). With
+// The visual accessibility pass's measurements (see docs/accessibility.md). With
 // CYPRESS_A11Y_SHOTS=1 the a11y specs screenshot every state in every look, and looks.ts records
 // beside each screenshot what a picture shows badly or not at all: what scrolls sideways, the
 // targets under 24 px, the headings and the title, the contrast axe could not decide, what moves

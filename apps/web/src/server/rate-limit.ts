@@ -64,7 +64,7 @@ export class LoginRateLimiter {
     this.failures.delete(ip);
   }
 
-  /** Forgets every ip (the e2e reset hook, R179). */
+  /** Forgets every ip (the e2e reset hook). */
   clear(): void {
     this.failures.clear();
   }

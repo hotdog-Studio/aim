@@ -19,7 +19,7 @@ export default async function JobsPage({ searchParams }: Readonly<{ searchParams
   await connection(); // never prerendered: reads SQLite
   await requireSessionRSC();
   const query = catalogueQuery(await searchParams);
-  const tz = timeZone(); // dates show in TZ, and the date filters are TZ days (R78, R80)
+  const tz = timeZone(); // dates show in TZ, and the date filters are TZ days
   const db = getDb();
   const settings = readStoredSettings(db);
   const exporters = exporterRefs(settings);

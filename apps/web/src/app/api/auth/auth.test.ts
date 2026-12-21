@@ -46,7 +46,7 @@ interface Opts {
   ip?: string;
 }
 function post(route: typeof login, name: string, body: unknown, o: Opts = {}): Promise<Response> {
-  // The Origin a same-origin browser POST carries (AIM_AUTH=off refuses a mutation without it, D9).
+  // The Origin a same-origin browser POST carries (AIM_AUTH=off refuses a mutation without it).
   const headers: Record<string, string> = { 'content-type': 'application/json', 'x-forwarded-for': o.ip ?? ip, origin: 'http://localhost' };
   if (o.cookie) headers.cookie = o.cookie;
   if (o.csrf) headers[CSRF_HEADER] = o.csrf;
@@ -127,7 +127,7 @@ describe('auth routes', { timeout: 20_000 }, () => {
       expect(unknown.status).toBe(401);
     });
 
-    it('answers 429 with retry_after_s at the fifth wrong password (D10, C5-08)', async () => {
+    it('answers 429 with retry_after_s at the fifth wrong password', async () => {
       await doSetup();
       for (let i = 0; i < 4; i++) expect((await doLogin('wrong password')).status).toBe(401);
       const res = await doLogin('wrong password');
@@ -161,7 +161,7 @@ describe('auth routes', { timeout: 20_000 }, () => {
       expect(loginLimiter.blocked(ip)).toBe(false);
     });
 
-    it('answers 429 to a correct sixth attempt: five failures block the ip (D10)', async () => {
+    it('answers 429 to a correct sixth attempt: five failures block the ip', async () => {
       await doSetup();
       for (let i = 0; i < 5; i++) await doLogin('wrong password');
       const right = await doLogin();
@@ -229,7 +229,7 @@ describe('auth routes', { timeout: 20_000 }, () => {
   });
 
   describe('bootstrap', () => {
-    it('runs from setup: with the AIM_USERNAME user set, a first setup finds setup already complete (R47)', async () => {
+    it('runs from setup: with the AIM_USERNAME user set, a first setup finds setup already complete', async () => {
       vi.stubEnv('AIM_USERNAME', 'envuser');
       vi.stubEnv('AIM_PASSWORD', 'env password 1');
       const res = await doSetup();
@@ -260,7 +260,7 @@ describe('auth routes', { timeout: 20_000 }, () => {
     });
 
     it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'user:pw@aim.lan:8090', 'https://u:p@aim.lan'])(
-      'warns once that AIM_PUBLIC_URL %s is ignored, without echoing it (R792)',
+      'warns once that AIM_PUBLIC_URL %s is ignored, without echoing it',
       async (bad) => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         vi.stubEnv('AIM_PUBLIC_URL', bad);
@@ -335,7 +335,7 @@ describe('auth routes', { timeout: 20_000 }, () => {
       expect(sessionRows()).toBe(0);
     });
 
-    it("answers 204 under AIM_AUTH=off with X-AIM-CSRF: off, and 403 without it (R65)", async () => {
+    it("answers 204 under AIM_AUTH=off with X-AIM-CSRF: off, and 403 without it", async () => {
       vi.stubEnv('AIM_AUTH', 'off');
       expect((await post(logout, 'logout', {})).status).toBe(403);
       expect((await post(logout, 'logout', {}, { csrf: 'off' })).status).toBe(204);
@@ -375,7 +375,7 @@ describe('auth routes', { timeout: 20_000 }, () => {
       expect((await doLogin()).status).toBe(401);
     });
 
-    it('answers 400 Login is disabled under AIM_AUTH=off (after the CSRF check, R65)', async () => {
+    it('answers 400 Login is disabled under AIM_AUTH=off (after the CSRF check)', async () => {
       vi.stubEnv('AIM_AUTH', 'off');
       const body = { current: 'x', new: 'brand new pass' };
       expect((await post(password, 'password', body)).status).toBe(403);

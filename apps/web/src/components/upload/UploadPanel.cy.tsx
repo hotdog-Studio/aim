@@ -172,7 +172,7 @@ describe('<UploadPanel>', () => {
     sessionStorage.removeItem('aim.upload.closed');
   });
 
-  it('remembers a Close for the browser session, and leaves the identity key alone (D14)', () => {
+  it('remembers a Close for the browser session, and leaves the identity key alone', () => {
     mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
     cy.contains('button', 'Close').click();
     cy.wrap(null).should(() => {
@@ -180,7 +180,7 @@ describe('<UploadPanel>', () => {
     });
   });
 
-  describe('Import what arrived beside Cancel (D13)', () => {
+  describe('Import what arrived beside Cancel', () => {
     it('is offered with Cancel once the job is made, never before', () => {
       const aim = stubAim();
       mountPanel(new UploadEngine({ fetch: aim.fetch }));
@@ -244,7 +244,7 @@ describe('<UploadPanel>', () => {
     });
   });
 
-  describe('where "Keep a folder…" would be, over plain http (D18)', () => {
+  describe('where "Keep a folder…" would be, over plain http', () => {
     const NEEDS = 'Keep a folder… needs AIM over HTTPS';
     let secure: PropertyDescriptor | undefined;
     let picker: PropertyDescriptor | undefined;
@@ -325,7 +325,7 @@ describe('<UploadPanel>', () => {
     cy.contains('label', 'Upload as').find('select').should('be.visible');
     cy.contains('button', 'Choose photos…').should('be.visible');
     cy.contains('button', 'Choose a folder…').should('be.visible');
-    // The import's own extensions too: Windows file dialogs filter by MIME type, and RAW files have none there (R273).
+    // The import's own extensions too: Windows file dialogs filter by MIME type, and RAW files have none there.
     cy.get('input[type=file][multiple]').should(
       'have.attr',
       'accept',
@@ -368,7 +368,7 @@ describe('<UploadPanel>', () => {
     cy.contains('1 ignored: hidden files, types the import list leaves out, or sidecars of files already imported').should('be.visible');
   });
 
-  it('says of a sidecar picked more than once under one path that it is not sent, not that its file was imported (D50)', () => {
+  it('says of a sidecar picked more than once under one path that it is not sent, not that its file was imported', () => {
     const aim = stubAim({ check: { ...CHECKED, ignored: [{ n: 3, reason: 'same_path' }] } });
     mountPanel(new UploadEngine({ fetch: aim.fetch }));
     pickFour();
@@ -423,7 +423,7 @@ describe('<UploadPanel>', () => {
     });
   });
 
-  it('offers Try again in the refusal of a check, and checks the same files again (R296)', () => {
+  it('offers Try again in the refusal of a check, and checks the same files again', () => {
     const aim = stubAim({ refuseChecks: 1 });
     mountPanel(new UploadEngine({ fetch: aim.fetch }));
     pickFour();
@@ -491,7 +491,7 @@ describe('<UploadPanel>', () => {
     });
   });
 
-  it('checks no exporter disabled since it was chosen when the checklist opens (R295)', () => {
+  it('checks no exporter disabled since it was chosen when the checklist opens', () => {
     const aim = stubAim();
     const engine = new UploadEngine({ fetch: aim.fetch });
     mountPanel(engine);
@@ -554,7 +554,7 @@ describe('<UploadPanel>', () => {
     mountPanel(new UploadEngine({ fetch: aim.fetch }));
     pickFour();
     cy.contains('button', 'Start upload').click();
-    cy.contains('output', 'Reconnecting…').should('be.visible'); // a status line in amber, not an alert (R294)
+    cy.contains('output', 'Reconnecting…').should('be.visible'); // a status line in amber, not an alert
     cy.contains('Uploading · paused').should('be.visible');
     cy.contains(KEEP_OPEN).should('be.visible');
   });
@@ -603,7 +603,7 @@ describe('<UploadPanel>', () => {
     cy.contains(KEEP_OPEN).should('be.visible');
   });
 
-  it('offers New device…, named after the browser, while this browser has no card (R267)', () => {
+  it('offers New device…, named after the browser, while this browser has no card', () => {
     const engine = new UploadEngine({ fetch: stubAim().fetch });
     mountPanel(engine, [{ id: `upload-${PIXEL}`, label: 'Pixel · Chrome' }]);
     cy.contains('label', 'Upload as')
@@ -859,7 +859,7 @@ describe('<UploadPanel>', () => {
       });
     });
 
-    describe('in a browser without webkitGetAsEntry (R669)', () => {
+    describe('in a browser without webkitGetAsEntry', () => {
       let descriptor: PropertyDescriptor | undefined;
 
       beforeEach(() => {

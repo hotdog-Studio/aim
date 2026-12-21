@@ -60,7 +60,7 @@ interface CallOpts {
 }
 
 function call(route: RouteHandler, method: string, url: string, o: CallOpts = {}): Promise<Response> {
-  // The Origin a same-origin browser POST carries: AIM_AUTH=off refuses a mutation without it (D9).
+  // The Origin a same-origin browser POST carries: AIM_AUTH=off refuses a mutation without it.
   const headers: Record<string, string> = { origin: 'http://localhost', ...o.headers };
   if (o.session !== false) headers.cookie = cookie;
   if (o.csrf !== false) headers[CSRF_HEADER] = typeof o.csrf === 'string' ? o.csrf : csrf;
@@ -162,7 +162,7 @@ describe('command routes', () => {
     expect(s.calls).toEqual([]);
   });
 
-  it("under AIM_AUTH=off the mark-read route still answers 403 without X-AIM-CSRF, and forwards with 'off' (R65)", async () => {
+  it("under AIM_AUTH=off the mark-read route still answers 403 without X-AIM-CSRF, and forwards with 'off'", async () => {
     vi.stubEnv('AIM_AUTH', 'off');
     const s = await startStub({ 'POST /notifications/read': () => ({ status: 200, body: { unread: 0 } }) });
     const markRead = (o: CallOpts) => call(notificationsRead.POST, 'POST', '/api/notifications/read', { body: { up_to: 5 }, session: false, ...o });
@@ -173,7 +173,7 @@ describe('command routes', () => {
     expect(s.calls).toHaveLength(1);
   });
 
-  it("under AIM_AUTH=off still answers 403 without X-AIM-CSRF, and forwards with 'off' (R65)", async () => {
+  it("under AIM_AUTH=off still answers 403 without X-AIM-CSRF, and forwards with 'off'", async () => {
     vi.stubEnv('AIM_AUTH', 'off');
     const s = await startStub({ 'POST /devices/fake-basic/import': () => ({ status: 202, body: { job_id: 3 } }) });
     expect((await importCard({ body: {}, session: false, csrf: false })).status).toBe(403);
@@ -184,7 +184,7 @@ describe('command routes', () => {
     expect(s.calls).toHaveLength(1);
   });
 
-  it('under AIM_AUTH=off refuses a mutation from another origin or with none, before the worker is called (D9, C5-07)', async () => {
+  it('under AIM_AUTH=off refuses a mutation from another origin or with none, before the worker is called', async () => {
     vi.stubEnv('AIM_AUTH', 'off');
     const s = await startStub({ 'POST /devices/fake-basic/import': () => ({ status: 202, body: { job_id: 3 } }) });
     const send = (origin?: string) =>
@@ -228,9 +228,9 @@ describe('command routes', () => {
     expect(s.calls).toEqual([]);
   });
 
-  // The owner's D60: only a person's actions slide the session. The event hub's /api/state probes (on open
+  // Only a person's actions slide the session. The event hub's /api/state probes (on open
   // and on error) and the live log's poll say they are automatic; a plain load of the same route still slides.
-  describe('the automatic marker (D60)', () => {
+  describe('the automatic marker', () => {
     /** A session last slid 20 minutes ago (past the 5-minute interval): the expiry a plain request would move. */
     function dueSession(): string {
       const due = new Date(Date.now() + SESSION_SHORT_MS - 20 * 60_000).toISOString();
@@ -282,7 +282,7 @@ describe('command routes', () => {
     expect(s.calls).toEqual([{ method: 'POST', path: '/devices/fake-basic/import', body: { exporters: ['nas'] } }]);
   });
 
-  it('forwards a bodiless import as {} and relays 202 (R63)', async () => {
+  it('forwards a bodiless import as {} and relays 202', async () => {
     const s = await startStub({ 'POST /devices/fake-basic/import': () => ({ status: 202, body: { job_id: 8 } }) });
     const res = await importCard();
     expect(res.status).toBe(202);
@@ -502,7 +502,7 @@ describe('command routes', () => {
   });
 });
 
-describe('worker timeouts (R64)', () => {
+describe('worker timeouts', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -512,7 +512,7 @@ describe('worker timeouts (R64)', () => {
     { url: '/api/exporters/test', route: exportersTest.POST, upstream: 'POST /plugins/test', body: { type: 'immich', config: {} } },
     { url: '/api/notifiers/test', route: notifiersTest.POST, upstream: 'POST /plugins/test', body: { type: 'ntfy', config: {} } },
     { url: '/api/devices/fake-basic/unmount', route: unmountRoute.POST, upstream: 'POST /devices/fake-basic/unmount', params: { id: 'fake-basic' } },
-    // C5-05: the worker answers after rm -r thumbs/ and an UPDATE over every row, or a card's rows are deleted.
+    // The worker answers after rm -r thumbs/ and an UPDATE over every row, or a card's rows are deleted.
     { url: '/api/thumbs/clear', route: thumbsClear.POST, upstream: 'POST /thumbs/clear' },
     { url: '/api/volumes/v1', route: volume.DELETE, method: 'DELETE', upstream: 'DELETE /volumes/v1', params: { id: 'v1' } },
     { url: '/api/volumes/v1/history', route: volumeHistory.DELETE, method: 'DELETE', upstream: 'DELETE /volumes/v1/history', params: { id: 'v1' } },
@@ -534,7 +534,7 @@ describe('worker timeouts (R64)', () => {
   });
 });
 
-describe('plugin tests of a saved instance (R66)', () => {
+describe('plugin tests of a saved instance', () => {
   const SECRET = 'secret-1a2b';
   const MASKED = '••••1a2b';
   const schema = { type: 'object', properties: { url: { type: 'string' }, api_key: { type: 'string', secret: true } } };

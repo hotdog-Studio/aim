@@ -13,9 +13,9 @@ export const PluginTestRouteBodySchema = PluginTestBodySchema.omit({ kind: true 
 
 /**
  * POST /api/exporters/test and /api/notifiers/test. The browser only ever holds a saved secret's
- * mask, so with an `id` the masked values are first restored from that stored instance (ruling
- * R66); without one the config goes as sent. The worker's `POST /plugins/test` gets
- * `{ kind, type, config }`, with 30 s to answer (a slow remote, R64), and its status and JSON
+ * mask, so with an `id` the masked values are first restored from that stored instance;
+ * without one the config goes as sent. The worker's `POST /plugins/test` gets
+ * `{ kind, type, config }`, with 30 s to answer (a slow remote), and its status and JSON
  * are relayed as `forward` relays them.
  */
 export function pluginTestRoute(kind: PluginTestBody['kind']): RouteHandler {

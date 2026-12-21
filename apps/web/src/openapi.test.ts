@@ -10,7 +10,7 @@ import { REPO, WEB_DOC, loadYaml, operationsOf, refsOf, resolveRef, sprintVersio
 import type { Json } from '@test/helpers/openapi-docs.ts';
 import { ENUMS, ZOD_SCHEMAS, jsonSchemaOf } from './openapi-zod.ts';
 
-// docs/openapi.yaml is the web app's HTTP API (D23, G-018, Task 175). This test keeps it true: every
+// docs/openapi.yaml is the web app's HTTP API. This test keeps it true: every
 // route file and exported method under app/api is in the document and the other way round, the
 // request bodies and query parameters are the zod schemas the routes parse with, the row-shaped
 // responses name every database column, and docs/api.md lists each operation and no other.

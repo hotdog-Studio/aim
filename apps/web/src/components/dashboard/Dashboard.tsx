@@ -26,7 +26,7 @@ export interface DashboardProps {
   autoImport: boolean;
   /** Whether the worker answered when the page was rendered. */
   serviceOk: boolean;
-  /** The container's time zone, for timestamps (R78). */
+  /** The container's time zone, for timestamps. */
   tz: string;
 }
 
@@ -72,7 +72,7 @@ function commandsFor(d: DeviceView) {
 
 /**
  * "Upload as": the upload cards (GET /api/volumes, fstype 'upload'), each by its nickname, else its
- * label. An ignored card takes no upload (R270), so it is not offered.
+ * label. An ignored card takes no upload, so it is not offered.
  */
 async function readUploadCards(): Promise<UploadPanelProps['cards']> {
   const volumes = await api<VolumeListItem[]>('/api/volumes');
@@ -110,8 +110,8 @@ function OpenUploadPanel({ exporters }: Readonly<{ exporters: ExporterRef[] }>):
  * Writes `on` as the one key of the stored document it changes: reads the document with its
  * revision, sends the whole of it back with that revision (masked secrets come back as stored; a
  * missing revision, as an older answer has, saves without one). A 409 means the document moved on
- * between the read and the write (Task 134b): read it again and apply the key once more, once
- * (R737); a second 409 throws "settings changed elsewhere; try again." (R741), any other failure as it is.
+ * between the read and the write: read it again and apply the key once more, once
+ *; a second 409 throws "settings changed elsewhere; try again.", any other failure as it is.
  */
 async function saveAutoImport(on: boolean, retry = true): Promise<{ ok: true; reloaded?: boolean } | undefined> {
   const { settings, revision } = await api<{ settings: AppSettings; revision?: number }>('/api/settings');
@@ -130,9 +130,9 @@ async function saveAutoImport(on: boolean, retry = true): Promise<{ ok: true; re
 
 /**
  * "Upload photos…" at the head of the device list and, under it when open, the inline upload panel
- * (R243, never a modal). The open flag lives in the app shell's provider (R237), so leaving the page
+ * (never a modal). The open flag lives in the app shell's provider, so leaving the page
  * and coming back keeps the panel as it was. A reloaded page that finds its upload waiting opens it,
- * so the resume prompt shows, unless the panel was closed this browser session (D14): then a Close
+ * so the resume prompt shows, unless the panel was closed this browser session: then a Close
  * sticks, and one line, "An upload is waiting — Open", reopens it.
  */
 function UploadArea({ exporters }: Readonly<{ exporters: ExporterRef[] }>): ReactElement {
@@ -184,7 +184,7 @@ export function Dashboard({ initial, recent, exporters, autoImport, serviceOk, t
     setAutoNotReloaded(false);
     try {
       const answer = await saveAutoImport(on);
-      // Written, but the worker was down for the reload (R85).
+      // Written, but the worker was down for the reload.
       setAutoNotReloaded(answer?.reloaded === false);
     } catch (err) {
       setAuto(!on);

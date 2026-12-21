@@ -1,5 +1,5 @@
-// Accessibility of the dashboard (plan Task 64): no card (and no exporter: the paused banner), a
-// card importing (the slow drop-in, R185), a card safe to remove, the Cancel prompt open, and a drop
+// Accessibility of the dashboard: no card (and no exporter: the paused banner), a
+// card importing (the slow drop-in), a card safe to remove, the Cancel prompt open, and a drop
 // folder imported (flow 9); axe in every look, then the keyboard: the skip link, every control by
 // Tab, Enter and Space.
 import { checkEveryLook, tabThroughBothSizes } from '../../support/looks.ts';

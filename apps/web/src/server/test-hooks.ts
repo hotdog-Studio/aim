@@ -12,14 +12,14 @@ export const TestCardBodySchema = z.object({ name: z.string() });
 export const TestSeedBodySchema = z.looseObject({});
 
 /**
- * An e2e test hook (spec "E2E target", R153): the worker's `POST /test/<hook>` behind the session
+ * An e2e test hook (spec "E2E target"): the worker's `POST /test/<hook>` behind the session
  * and CSRF checks of every command route, its status and body relayed. Without `AIM_TEST_HOOKS=1`
  * in the web's env it answers 404 before any check, as a route that does not exist. The worker's
  * slow timeout: a plug copies a whole card, a reset waits for running jobs to stop, a seed writes up to
  * two thousand jobs.
  *
  * A reset the worker carried out also forgets every failed login (both limiters live in this
- * process, R179), so one spec's lockout cannot lock the next spec out of the session its own
+ * process), so one spec's lockout cannot lock the next spec out of the session its own
  * reset needs.
  */
 export function testHook(hook: 'plug' | 'unplug' | 'reset' | 'seed', body?: z.ZodType): RouteHandler {

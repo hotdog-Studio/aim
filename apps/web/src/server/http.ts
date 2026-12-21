@@ -58,7 +58,7 @@ export function handle(
 }
 
 /**
- * Appends the slid session's refresh cookie (ruling R57) unless the response already sets or
+ * Appends the slid session's refresh cookie unless the response already sets or
  * clears the session cookie itself (logout), which wins.
  */
 function withRefreshCookie(req: Request, res: Response): Response {
@@ -88,7 +88,7 @@ async function readChunk(reader: ReadableStreamDefaultReader<Uint8Array>): Promi
 /**
  * The body as text, read no further than `maxBytes`: a larger declared Content-Length is
  * refused before reading, a longer stream as soon as it passes the cap. Unless `json`, the first
- * chunk that holds a byte is 415 (the stream is cancelled): an empty body has no type to check (R759).
+ * chunk that holds a byte is 415 (the stream is cancelled): an empty body has no type to check.
  */
 async function readBodyText(req: Request, maxBytes: number, json: boolean): Promise<string> {
   if (Number(req.headers.get('content-length')) > maxBytes) throw tooLarge();
@@ -114,7 +114,7 @@ async function readBodyText(req: Request, maxBytes: number, json: boolean): Prom
 /**
  * Whether the request names `application/json` (parameters such as a charset allowed). Any other
  * type, or none, is 415: a cross-site page can send text/plain, form and multipart bodies with no
- * preflight, and only a JSON content type forces one the app never grants (C5-02).
+ * preflight, and only a JSON content type forces one the app never grants.
  */
 function isJson(req: Request): boolean {
   const type = (req.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
@@ -126,7 +126,7 @@ function isJson(req: Request): boolean {
  * allow MAX_MANIFEST_BYTES) against `schema`; a schema failure throws the ZodError for `handle`.
  * With `optional`, an empty body parses as `{}`. A body with bytes in it must come with
  * `Content-Type: application/json` (415 otherwise); an empty one (no body, or a stream that reads zero
- * bytes) is bodiless whatever its Content-Type: 400, or `{}` when `optional` (R759).
+ * bytes) is bodiless whatever its Content-Type: 400, or `{}` when `optional`.
  */
 export async function readJson<T>(
   req: Request,

@@ -18,13 +18,13 @@ export interface SourceListProps {
   /** The last refusal's field errors, dotted paths into `sources` as given (`sources.0.config.dir`). */
   errors: readonly FieldError[];
   widgets?: Widgets;
-  /** The worker's tools report (Task 190). */
+  /** The worker's tools report. */
   tools?: readonly ToolView[];
   onChange(next: SourceInstance[]): void;
 }
 
 /**
- * The sources AIM watches, an unordered list of instances (a source has no `order`, R472), each
+ * The sources AIM watches, an unordered list of instances (a source has no `order`), each
  * with its form inline, an Add picker of the installed source types (the built-in ones and the
  * drop-ins) below, and a warning while none is enabled. Controlled: every edit calls `onChange`
  * with the whole list; nothing is saved here.

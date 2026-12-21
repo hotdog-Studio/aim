@@ -14,13 +14,13 @@ export const CHUNK_BASE_TIMEOUT_MS = 30_000;
 /** The slowest rate a chunk is waited for: 32 KiB/s, so an 8 MiB chunk gets about five minutes. */
 export const MIN_CHUNK_BYTES_PER_S = 32 * 1024;
 
-/** The rate the worker is allowed to hash a finished file at when it answers the chunk that completed it: 16 MiB/s (R906). */
+/** The rate the worker is allowed to hash a finished file at when it answers the chunk that completed it: 16 MiB/s. */
 export const HASH_BYTES_PER_S = 16 * 1024 * 1024;
 
 /**
  * How long a chunk of `bytes` may go unanswered: a base wait, plus the time its bytes need at `MIN_CHUNK_BYTES_PER_S`.
  * The chunk that completes a file (`whole` is the file's size) is answered only after the worker has hashed the whole
- * file, so it also gets `whole` at `HASH_BYTES_PER_S` (R906). Whole milliseconds.
+ * file, so it also gets `whole` at `HASH_BYTES_PER_S`. Whole milliseconds.
  */
 export const chunkTimeoutMs = (bytes: number, whole = 0): number =>
   Math.ceil(CHUNK_BASE_TIMEOUT_MS + (bytes * 1000) / MIN_CHUNK_BYTES_PER_S + (whole * 1000) / HASH_BYTES_PER_S);
@@ -154,7 +154,7 @@ export const waiting = (o: UploadOffsets): boolean =>
 /** A lost answer or a 5xx: worth asking for the offsets again. */
 export const isTransient = (err: unknown): boolean => !(err instanceof ApiError) || err.status >= 500;
 export const isQueued = (err: unknown): boolean => err instanceof ApiError && err.status === 409 && err.details?.queued === true;
-/** A 409 without `queued`: a chunk still arriving or being hashed, a file that failed, or a job that stopped receiving (R260). */
+/** A 409 without `queued`: a chunk still arriving or being hashed, a file that failed, or a job that stopped receiving. */
 export const conflictOf = (err: unknown): ApiError | undefined => (err instanceof ApiError && err.status === 409 ? err : undefined);
 /** A 416's offset: where the server's copy of the file ends. */
 export function refusedOffset(err: unknown): number | undefined {

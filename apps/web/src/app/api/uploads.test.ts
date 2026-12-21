@@ -316,7 +316,7 @@ describe('PUT /api/uploads/{job}/files/{n}', () => {
   });
 
   it.each(['text/plain', 'application/json', 'multipart/form-data; boundary=x'])(
-    'answers 415 for a %s chunk and never calls the worker (R256)',
+    'answers 415 for a %s chunk and never calls the worker',
     async (type) => {
       const s = await startStub({});
       const res = await putChunk('abcdef', { 'content-type': type, 'content-range': RANGE, 'content-length': '6' });
@@ -326,7 +326,7 @@ describe('PUT /api/uploads/{job}/files/{n}', () => {
     },
   );
 
-  it('forwards a chunk sent without a content type as application/octet-stream (R256)', async () => {
+  it('forwards a chunk sent without a content type as application/octet-stream', async () => {
     let type: string | undefined;
     const s = await startStub({
       'PUT /uploads/7/files/0': (req) => {
@@ -342,7 +342,7 @@ describe('PUT /api/uploads/{job}/files/{n}', () => {
     expect(s.calls).toMatchObject([{ method: 'PUT', body: { bytes: 6 } }]);
   });
 
-  it('ends quietly with a 499 when the browser goes away mid-chunk, and the worker request ends too (R257)', async () => {
+  it('ends quietly with a 499 when the browser goes away mid-chunk, and the worker request ends too', async () => {
     const total = 3 * MiB;
     const s = await startStub({ 'PUT /uploads/7/files/0': () => ({ status: 200, body: { offset: total, done: true } }) });
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});

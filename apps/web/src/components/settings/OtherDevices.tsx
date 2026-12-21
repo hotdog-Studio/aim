@@ -10,7 +10,7 @@ import { ERROR, HINT, MUTED, WARNING } from '../ui/text.ts';
 import { useWindow } from '../WindowContext.tsx';
 
 /**
- * The switch "Let other devices open AIM" (design 6.7, D108), shown only in the desktop app's window: in a browser there is no bridge and the section is
+ * The switch "Let other devices open AIM", shown only in the desktop app's window: in a browser there is no bridge and the section is
  * not there at all. The shell owns the switch: turning it on asks the user in a message box of the shell's own, the shell remembers it, and the addresses
  * to type, the warnings and the problem are what the shell tells (`getOtherDevices`); the page shows them as text and holds no rule of its own. While no
  * browser sign-in user exists the switch cannot be turned on. The state is asked for when the section appears, every `POLL_MS` while the switch is on, and

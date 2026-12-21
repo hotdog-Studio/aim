@@ -344,7 +344,7 @@ describe('sliding cookie refresh', () => {
   });
 });
 
-describe('automatic requests do not slide the session (the owner\'s D60)', () => {
+describe('automatic requests do not slide the session', () => {
   const MARKED = { headers: { [AUTOMATIC_HEADER]: '1' } };
 
   it('requireSession with slide:false leaves expires_at and sets no refresh cookie', async () => {
@@ -443,7 +443,7 @@ describe('requireSession', () => {
     });
   });
 
-  // D9, R750, C5-07: the login is off for AIM_AUTH=off and for an empty AIM_USERNAME alike.
+  // The login is off for AIM_AUTH=off and for an empty AIM_USERNAME alike.
   describe('with the login off', () => {
     const at = (url: string, init: RequestInit = {}) => new Request(url, init);
 
@@ -452,7 +452,7 @@ describe('requireSession', () => {
       ['an empty AIM_USERNAME', { AIM_USERNAME: '' }],
     ] as const;
 
-    it.each(login)('accepts any Host when AIM_PUBLIC_URL is unset, with %s (D45)', async (_name, env) => {
+    it.each(login)('accepts any Host when AIM_PUBLIC_URL is unset, with %s', async (_name, env) => {
       for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
       vi.stubEnv('AIM_PUBLIC_URL', '');
       for (const host of ['nas.lan:8090', '192.168.1.20:8090', 'localhost:8000']) {
@@ -461,7 +461,7 @@ describe('requireSession', () => {
       }
     });
 
-    it.each(login)('refuses a cross-site POST and passes a same-origin one when AIM_PUBLIC_URL is unset, with %s (D45)', async (_name, env) => {
+    it.each(login)('refuses a cross-site POST and passes a same-origin one when AIM_PUBLIC_URL is unset, with %s', async (_name, env) => {
       for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
       vi.stubEnv('AIM_PUBLIC_URL', '');
       const post = (origin?: string) =>
@@ -554,7 +554,7 @@ describe('requireCsrf', () => {
     expect(() => requireCsrf(req('GET', 'wrong'), session)).not.toThrow();
   });
 
-  it("still runs under AIM_AUTH=off, where the anonymous session's token is 'off' (R65)", () => {
+  it("still runs under AIM_AUTH=off, where the anonymous session's token is 'off'", () => {
     vi.stubEnv('AIM_AUTH', 'off');
     const anon = anonymousSession();
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {

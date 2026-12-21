@@ -17,7 +17,7 @@ export interface SourceInstanceFormProps {
   plugin: PluginDescription | undefined;
   errors: readonly FieldError[];
   widgets?: Widgets;
-  /** The worker's tools report (Task 190): a type that needs a missing tool says so under the header. */
+  /** The worker's tools report: a type that needs a missing tool says so under the header. */
   tools?: readonly ToolView[];
   onChange(next: SourceInstance): void;
   onRemove(): void;

@@ -54,7 +54,7 @@ function mount(): void {
 const pipeline = 'section:has(h2:contains("Pipeline"))';
 const instance = (name: string): string => `${pipeline} li[aria-label="${name}"]`;
 
-describe('<SettingsPage> pickers in the desktop app (design 6.5)', () => {
+describe('<SettingsPage> pickers in the desktop app', () => {
   beforeEach(removeBridge);
   afterEach(removeBridge);
 
@@ -126,7 +126,7 @@ describe('<SettingsPage> pickers in a browser', () => {
   });
 });
 
-describe('<SettingsPage> other devices in the desktop app (design 6.7)', () => {
+describe('<SettingsPage> other devices in the desktop app', () => {
   beforeEach(removeBridge);
   afterEach(removeBridge);
 

@@ -79,7 +79,7 @@ describe('<RulesForm>', () => {
     transformsBox().should('contain.text', 'removed on save: old');
   });
 
-  it('keeps rules that name disabled instances through a save of another field (R82)', () => {
+  it('keeps rules that name disabled instances through a save of another field', () => {
     const rules: CardRules = {
       exporters: ['nas', 'cold'],
       transforms: ['dng'],
@@ -281,7 +281,7 @@ describe('<RulesForm>', () => {
     cy.wait('@patch').its('request.body').should('deep.equal', { rules });
   });
 
-  it('offers a Media server instance the folder template override, and saves it (D20)', () => {
+  it('offers a Media server instance the folder template override, and saves it', () => {
     const media: RulesContext = {
       ...context,
       exporters: [{ id: 'jelly', type: 'media_server', name: 'Jellyfin', enabled: true, order: 0, folder_template: 'Videos/{YYYY}' }],
@@ -400,7 +400,7 @@ describe('<RulesForm>', () => {
   });
 });
 
-describe('<RulesForm> after import (a drop folder card, Task 137)', () => {
+describe('<RulesForm> after import (a drop folder card)', () => {
   const DROP = { method: 'PATCH', pathname: '/api/volumes/drop-phone' };
   const mountDrop = (rules: CardRules | null = null): void => {
     cy.mount(<RulesForm volumeId="drop-phone" rules={rules} context={context} onSaved={cy.stub().as('saved')} />);

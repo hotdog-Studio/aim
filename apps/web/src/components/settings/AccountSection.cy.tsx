@@ -106,7 +106,7 @@ describe('<AccountSection>', () => {
   });
 });
 
-// Design 6.4, D104: the app window is signed in with no user, so the section offers the browser sign-in instead.
+// The app window is signed in with no user, so the section offers the browser sign-in instead.
 describe('<AccountSection> in the app window', () => {
   function mountInWindow(browserUsername: string | null): void {
     cy.mount(

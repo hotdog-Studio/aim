@@ -23,7 +23,7 @@ export interface ExporterChecklistProps {
 }
 
 /**
- * The exporter checkboxes Import ▾ and the upload panel's "change" open inline (R295): one box per
+ * The exporter checkboxes Import ▾ and the upload panel's "change" open inline: one box per
  * enabled exporter, checked from `initial` each time the list is mounted, and the action button,
  * disabled while no box it shows is checked. An id of `initial` that is not enabled (any more: the
  * upload engine keeps its choice across pages) is neither checked nor sent. With none enabled, it

@@ -41,7 +41,7 @@ const FOLDER_PICK: Record<string, string> = { webkitdirectory: '' };
 /**
  * What "Choose photos…" offers: photos, videos and audio, and the import's default extensions by name, since
  * Chrome and Edge on Windows filter the dialog by the OS's MIME registrations, which lack the RAW types
- * (R273). The `.xmp` sidecars too (D15), so a picked RAW can be picked with its edits. iOS still shows its Photos picker.
+ *. The `.xmp` sidecars too, so a picked RAW can be picked with its edits. iOS still shows its Photos picker.
  */
 const PHOTO_PICK = ['image/*', 'video/*', 'audio/*', ...DEFAULT_EXTENSIONS.split(',').map((ext) => `.${ext}`), '.xmp'].join(',');
 
@@ -54,7 +54,7 @@ const canPickFolders = (): boolean => 'webkitdirectory' in HTMLInputElement.prot
 const cannotPickFolders = (): boolean => false;
 /** "Keep a folder…" needs Chromium's `showDirectoryPicker`; the same rule on the server and at hydration: not there. */
 const useCanKeepFolders = (): boolean => useSyncExternalStore(neverChanges, canKeepFolders, cannotPickFolders);
-/** Chromium without a secure context has no `showDirectoryPicker`: where the button would be, one line says why (D18). */
+/** Chromium without a secure context has no `showDirectoryPicker`: where the button would be, one line says why. */
 const useKeepNeedsHttps = (): boolean => useSyncExternalStore(neverChanges, keepFoldersNeedHttps, cannotPickFolders);
 const NEEDS_HTTPS = 'Keep a folder… needs AIM over HTTPS';
 
@@ -127,7 +127,7 @@ function cardOptions(cards: UploadPanelProps['cards'], ownId: string): CardOptio
 
 /**
  * "Upload as": this browser's card first, "(this device)", then the other upload cards; "New device…"
- * (named after the browser) only while this browser has no card in the list (R267). The engine's card
+ * (named after the browser) only while this browser has no card in the list. The engine's card
  * always carries the listed label of a card that exists, pushed in as soon as `cards` shows it, so a
  * manifest never names an existing card after the user agent.
  */
@@ -191,7 +191,7 @@ function CardChooser({
 /**
  * "Choose photos…" and, where the browser can, "Choose a folder…": buttons that open hidden file inputs;
  * and, on Chromium (`onKeep` given), "Keep a folder…", which keeps the folder for later; on Chromium over plain
- * http (`needsHttps`) the one line that says that button needs AIM over HTTPS (D18).
+ * http (`needsHttps`) the one line that says that button needs AIM over HTTPS.
  */
 function Pickers({
   onPick,
@@ -225,8 +225,8 @@ function Pickers({
 }
 
 /**
- * Why files are not sent: hidden ones, types the import list leaves out, sidecars of files already imported (D15), and
- * sidecars that cannot be told apart because they or their file were picked more than once under one path (D50); when one of
+ * Why files are not sent: hidden ones, types the import list leaves out, sidecars of files already imported, and
+ * sidecars that cannot be told apart because they or their file were picked more than once under one path; when one of
  * those is a clip's essential file (a P2 audio channel) the clip will fail without it, and the line says so.
  */
 function ignoredHint(ignored: UploadCheck['ignored']): string {
@@ -323,8 +323,8 @@ function JobLines({ state }: Readonly<{ state: EngineState }>): ReactElement {
 }
 
 /**
- * The engine's message: an amber status line while it reconnects, whatever the message says (R294),
- * else an alert, with "Try again" after a refused check, a signed-out one included (R296).
+ * The engine's message: an amber status line while it reconnects, whatever the message says,
+ * else an alert, with "Try again" after a refused check, a signed-out one included.
  */
 function MessageLine({
   state,
@@ -352,7 +352,7 @@ function Actions({ state, engine, startRef }: Readonly<{ state: EngineState; eng
   if (isBusy(state)) {
     return (
       <div className="flex flex-wrap items-center gap-2">
-        {/* D13: at any time a job exists; the file in flight is left out. Cancel still discards. */}
+        {/* At any time a job exists; the file in flight is left out. Cancel still discards. */}
         {state.jobId !== undefined && <Button onClick={() => void engine.importArrived()}>Import what arrived</Button>}
         <Button variant="danger" onClick={() => void engine.cancel()}>
           Cancel
@@ -375,7 +375,7 @@ function Actions({ state, engine, startRef }: Readonly<{ state: EngineState; eng
 }
 
 /**
- * The inline upload panel (R243, never a modal): "Upload as", the pickers, what was picked and what
+ * The inline upload panel (never a modal): "Upload as", the pickers, what was picked and what
  * the check found, the exporters line, the job's progress or the resume prompt, the warning to keep
  * the page open (the wake lock's fallback), Start upload and Cancel. It reads the app shell's engine.
  */

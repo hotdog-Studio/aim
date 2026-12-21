@@ -74,7 +74,7 @@ function countsLine($group: JQuery): string {
 }
 
 /**
- * Observes the list requests whose query holds `query` under an alias of their own (R618). `cy.wait('@files')` takes the
+ * Observes the list requests whose query holds `query` under an alias of their own. `cy.wait('@files')` takes the
  * next request of any kind, so on a loaded machine a late earlier request (the first load) can answer the wait meant for the
  * filter's, and an assertion on that request's URL then never changes. Register it before the click that sends the request;
  * it only observes, the generic intercept still replies.
@@ -125,7 +125,7 @@ describe('<FilesTab>', () => {
     cy.contains('legend', 'Filter by state').parent('fieldset').find('button').should('have.length', 4);
   });
 
-  describe('on a drop-folder job, whose already imported files have no rows (R245, R292, R300)', () => {
+  describe('on a drop-folder job, whose already imported files have no rows', () => {
     // All counts the listed rows only: the 210 skipped files are counted by the job, not listed.
     const dropCounts = { ...counts, all: 130, skippedUnlisted: 210 };
     // One skipped file is listed (a new file every exporter found at the destination), 209 are not.
@@ -188,10 +188,10 @@ describe('<FilesTab>', () => {
         });
     });
 
-    // One mount per `it` (Task 127b, item 14): the scheme is emulated before the mount, and each form
+    // One mount per `it`: the scheme is emulated before the mount, and each form
     // of the counts line is checked on its own.
     for (const scheme of ['light', 'dark'] as const) {
-      it(`passes axe with the counts line of a job that also lists skipped files, ${scheme} (R343)`, () => {
+      it(`passes axe with the counts line of a job that also lists skipped files, ${scheme}`, () => {
         cy.intercept(FILES, { body: page([file(), skipped]) });
         cy.emulateColorScheme(scheme);
         mountTab({ counts: mixedCounts, dropJob: true });
@@ -200,7 +200,7 @@ describe('<FilesTab>', () => {
         cy.checkA11y();
       });
 
-      it(`passes axe with the counts line of a job that lists no skipped files, ${scheme} (R343)`, () => {
+      it(`passes axe with the counts line of a job that lists no skipped files, ${scheme}`, () => {
         cy.intercept(FILES, { body: page([file(), skipped]) });
         cy.emulateColorScheme(scheme);
         mountTab({ counts: dropCounts, dropJob: true });
@@ -232,7 +232,7 @@ describe('<FilesTab>', () => {
       cy.contains('button', /^Skipped 210$/).should('not.have.attr', 'aria-describedby');
     });
 
-    it('leaves Skipped out, and reads All, when nothing was skipped: a folder’s first import (decision 5 of Task 126)', () => {
+    it('leaves Skipped out, and reads All, when nothing was skipped: a folder’s first import', () => {
       cy.intercept(FILES, { body: page([file()]) });
       mountTab({ counts: { ...counts, all: 130, skipped: 0, skippedUnlisted: 0 }, dropJob: true });
       cy.contains('legend', 'Filter by state')
@@ -344,7 +344,7 @@ describe('<FilesTab>', () => {
     cy.get('@detail.all').should('have.length', 1);
   });
 
-  it('links an Immich result to its asset, and any http(s) location; a path stays mono text (R110)', () => {
+  it('links an Immich result to its asset, and any http(s) location; a path stays mono text', () => {
     const asset = '5f1c9b2e-0d4a-4c1e-9f3a-2b7d8e6c4a10';
     const b2 = 'https://f000.backblazeb2.com/file/photos/DSC04512.ARW';
     cy.intercept(FILES, { body: page([file()]) });
@@ -411,7 +411,7 @@ describe('<FilesTab>', () => {
     });
   });
 
-  it('shows a derived file’s result beside the original’s, labelled by its variant, its link without the prefix (R139)', () => {
+  it('shows a derived file’s result beside the original’s, labelled by its variant, its link without the prefix', () => {
     const asset = '5f1c9b2e-0d4a-4c1e-9f3a-2b7d8e6c4a10';
     const proxyAsset = '0b9e4d2c-7a1f-4e3b-8c5d-6f2a1e9b7c40';
     cy.window().then((win) => {
@@ -465,7 +465,7 @@ describe('<FilesTab>', () => {
       });
   });
 
-  it('labels a failed derived file’s result by its variant, with no location and no link (R143)', () => {
+  it('labels a failed derived file’s result by its variant, with no location and no link', () => {
     cy.intercept(FILES, { body: page([file({ relpath: 'DCIM/100MSDCF/MOV00004.MP4', status: 'failed' })]) });
     cy.intercept(
       { method: 'GET', pathname: '/api/jobs/1/files/7' },
@@ -746,7 +746,7 @@ describe('<FilesTab>', () => {
       cy.get('#file-150').should(inView);
       scrollBox().scrollTo('top');
       cy.contains('button', 'Imported 118').click();
-      // Not '@files': nothing waited for the first load, so that wait would be answered by it (R618).
+      // Not '@files': nothing waited for the first load, so that wait would be answered by it.
       cy.wait('@imported').its('request.url').should('include', 'status=imported');
       cy.contains('IMPORTED/DSC00150.ARW').should('exist');
       settle();
@@ -775,7 +775,7 @@ describe('<FilesTab>', () => {
       cy.wait('@page3').its('request.query').should('deep.equal', { page: '3' });
     });
 
-    it('leaves a hash that names no rowid alone: #file-0, or a number past a safe integer (R226)', () => {
+    it('leaves a hash that names no rowid alone: #file-0, or a number past a safe integer', () => {
       setHash('file-0');
       mountTab();
       cy.wait('@files').its('request.query').should('deep.equal', {});
@@ -794,7 +794,7 @@ describe('<FilesTab>', () => {
 
     it('a strip click clears the filter, the search and the tree view', () => {
       cy.intercept(FILES, (req) => req.reply(req.query.view === 'tree' ? { tree, counts } : page(fullPage('DCIM')))).as('any');
-      // One alias per step: each wait is for its own request, however many an earlier step left unconsumed (R618).
+      // One alias per step: each wait is for its own request, however many an earlier step left unconsumed.
       watchQuery('skipped', { status: 'skipped' });
       watchQuery('search', { q: 'DSC' });
       watchQuery('tree', { view: 'tree' });

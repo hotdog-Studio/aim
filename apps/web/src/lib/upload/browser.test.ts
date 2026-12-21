@@ -117,7 +117,7 @@ describe('rememberJob', () => {
   });
 });
 
-describe('the Close that sticks for the browser session (D14)', () => {
+describe('the Close that sticks for the browser session', () => {
   it('is not closed in a fresh session, and is once remembered', () => {
     const session = memoryStorage();
     expect(closedForSession(session)).toBe(false);

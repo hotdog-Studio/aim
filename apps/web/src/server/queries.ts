@@ -34,7 +34,7 @@ export interface ExporterSummary {
   failed: number;
 }
 
-/** A job row for the lists. No `settings_snapshot`: list rows reach the browser, and only the detail reads it (R69). */
+/** A job row for the lists. No `settings_snapshot`: list rows reach the browser, and only the detail reads it. */
 export interface JobListItem extends Omit<JobRow, 'settings_snapshot'> {
   nickname: string | null;
   label: string | null;
@@ -45,20 +45,20 @@ export interface JobDetail extends Omit<JobListItem, 'exporter_summary'> {
   /**
    * Per exporter, in files; `verified` counts the files with a verified copy there, skipped ones included. `url`
    * is an Immich instance's `config.url` in the snapshot (not a secret): its result's asset link
-   * starts from it (R110). No other type's config reaches the client (R68).
+   * starts from it. No other type's config reaches the client.
    */
   exporter_summary: Array<ExporterSummary & { name: string; type: string; url?: string; verified: number }>;
   /** Files that landed (imported or partial) with at least one verified copy that did not fail: the worker's `Counts.verified`. */
   files_verified: number;
-  /** Files a retry would take (`countRetryableFiles`); Retry is disabled at zero (R141). */
+  /** Files a retry would take (`countRetryableFiles`); Retry is disabled at zero. */
   files_retryable: number;
-  /** The latest retry of this job's chain (`retriedAs`), or null when none retried it; Retry is disabled, linking it (D7). */
+  /** The latest retry of this job's chain (`retriedAs`), or null when none retried it; Retry is disabled, linking it. */
   retried_as: number | null;
   snapshot: Record<string, unknown> | null;
 }
 
 /**
- * An export result as the web shows it. `destination` is left out on purpose (R884): the worker records where a result landed (a restic
+ * An export result as the web shows it. `destination` is left out on purpose: the worker records where a result landed (a restic
  * repository, an Immich address) to compare it later, and that may hold credentials, so it is never in a payload, an event or the UI.
  */
 export type ExportResultView = Omit<ExportResultRow, 'destination'>;
@@ -70,7 +70,7 @@ export interface JobFileItem extends JobFileRow {
 /** The files filters the list, the tree and the csv share; paging and format are the list's own. */
 export type JobFilesFilter = Pick<JobFilesQuery, 'status' | 'exporter' | 'q'>;
 
-/** A `job_log` row with SQLite's rowid, the reader's key for de-duplicating a polled log (R71). */
+/** A `job_log` row with SQLite's rowid, the reader's key for de-duplicating a polled log. */
 export interface JobLogEntry extends JobLogRow {
   rowid: number;
 }
@@ -85,7 +85,7 @@ export function readStoredSettings(db: Db): AppSettings {
 
 /**
  * `readStoredSettings` with the row's revision (0 with no row), read in one statement so the two
- * belong together: a save compares its revision with this one (Task 134b).
+ * belong together: a save compares its revision with this one.
  */
 export function readStoredSettingsRow(db: Db): { settings: AppSettings; revision: number } {
   const row = db.sqlite.prepare("SELECT value, revision FROM settings WHERE key = 'app'").get() as
@@ -135,7 +135,7 @@ export function exporterIdsOf(job: Pick<JobRow, 'exporters'>): string[] {
 
 /**
  * An exporter's files in a job by their results there: each file once per state, however many
- * results it has (the original's and each derived file's, R139). A file whose original landed
+ * results it has (the original's and each derived file's). A file whose original landed
  * and whose proxy failed counts as done and as failed, so the chip is red.
  */
 function countResults(db: Db, jobId: number, exporterId: string): ExporterSummary & { verified: number } {
@@ -170,8 +170,8 @@ function countVerifiedFiles(db: Db, jobId: number): number {
 /**
  * The job's files a retry would take, by the worker's own rule (`retryRows` in `@aim/core/retry`, which the worker plans from):
  * `partial`, and `failed` with no reason (a support file whose copy failed keeps the reason `support`), and in a retry job the
- * files its cut left `cancelled` that still owe an instance that is enabled now (R838). A card read error (`failed`/`read_error`)
- * is never retried (R141).
+ * files its cut left `cancelled` that still owe an instance that is enabled now. A card read error (`failed`/`read_error`)
+ * is never retried.
  */
 export function countRetryableFiles(db: Db, jobId: number): number {
   return retryableCount(db, jobId, () => enabledInstanceIds(db, jobId));
@@ -186,7 +186,7 @@ function enabledInstanceIds(db: Db, jobId: number): string[] {
 }
 
 /**
- * The latest retry of `jobId`'s chain, the job to retry instead, or null when none retried it (D7, C1-09, R823): Retry is offered only
+ * The latest retry of `jobId`'s chain, the job to retry instead, or null when none retried it: Retry is offered only
  * on the latest job of a chain, whatever its outcome, and the worker answers 409 "Retried as #N" for an older one. Walks from the job to
  * its retry and that one's, to the end (the worker's `retriedAs`, apps/worker/src/retry.ts).
  */
@@ -246,7 +246,7 @@ export function listVolumes(db: Db, settings: AppSettings): VolumeListItem[] {
 
 /**
  * A page of jobs, newest first. A date-only `from`/`to` (YYYY-MM-DD, the filter form's) is a
- * calendar day in `tz`, the container's zone in which the UI shows times (R80): `from` starts
+ * calendar day in `tz`, the container's zone in which the UI shows times: `from` starts
  * at that day's local midnight, `to` ends before the next day's. A full instant is compared as
  * given, and so is a date-shaped value that is no real date (2026-02-30).
  */
@@ -297,7 +297,7 @@ export function recentJobs(db: Db, n = 5): JobListItem[] {
   return rows.map((row) => withSummary(db, row));
 }
 
-/** The exporter types whose `config.url` the job page gets, for their results' asset links (R110). */
+/** The exporter types whose `config.url` the job page gets, for their results' asset links. */
 const IMMICH_TYPES: ReadonlySet<string> = new Set(['immich', 'immich-cli']);
 
 /** An Immich instance's `config.url`; undefined for any other type, or a url that is not text. */
@@ -365,7 +365,7 @@ function deliveriesOf(db: Db, entryIds: number[]): Map<number, NotificationDeliv
         WHERE notification_id IN (${placeholders(entryIds)}) ORDER BY rowid`,
     )
     .all(...entryIds) as DeliveryRow[];
-  if (rows.length === 0) return byEntry; // no deliveries: the settings are not read (R411)
+  if (rows.length === 0) return byEntry; // no deliveries: the settings are not read
   const instances = new Map(readStoredSettings(db).notifiers.map((n) => [n.id, n]));
   for (const row of rows) {
     const instance = instances.get(row.notifier_id);
@@ -374,7 +374,7 @@ function deliveriesOf(db: Db, entryIds: number[]): Map<number, NotificationDeliv
       // A deleted instance shows its id; its type is no longer known.
       name: instance?.name ?? row.notifier_id,
       type: instance?.type ?? 'unknown',
-      // null is "sending…" (R329).
+      // null is "sending…".
       ok: row.ok === null ? null : row.ok === 1,
       ...(row.error === null ? {} : { error: row.error }),
       ...(row.ts === null ? {} : { ts: row.ts }),
@@ -394,9 +394,9 @@ const noNotificationsTable = (error: unknown): boolean =>
 
 /**
  * A page of the Notifications page's entries, newest first, as the live `notification` frame gives
- * them (`NotificationView`), each with its deliveries and its relative link (R331). `show=unread`
+ * them (`NotificationView`), each with its deliveries and its relative link. `show=unread`
  * lists the entries with no `read_at`. An empty page while migration 0005 has not made the table:
- * the page is guarded like the shell (R464, D33), and the stream fills it once the worker is up.
+ * the page is guarded like the shell, and the stream fills it once the worker is up.
  */
 export function listNotifications(db: Db, q: NotificationsQuery): NotificationsPage {
   try {
@@ -498,10 +498,10 @@ function filesWhere(jobId: number, q: JobFilesFilter): { where: string; params: 
 
 /**
  * The job's files per state, and `all`: every state is a key, zero when the job has none. A
- * drop-folder job lists only the files it acted on (R245): its `skipped` is the job's own
+ * drop-folder job lists only the files it acted on: its `skipped` is the job's own
  * `files_skipped` (the files already imported, which have no rows, and any listed new file every
  * exporter found at the destination), never fewer than its skipped rows; `skippedUnlisted` is the
- * part with no rows, and `all` stays the rows it lists (R292, R300; decision 5 of Task 126). Only a drop job has
+ * part with no rows, and `all` stays the rows it lists. Only a drop job has
  * `skippedUnlisted`.
  */
 export function jobFileCounts(db: Db, jobId: number): Record<string, number> {
@@ -521,7 +521,7 @@ export function jobFileCounts(db: Db, jobId: number): Record<string, number> {
     const listed = counts.skipped ?? 0;
     const skipped = job.files_skipped ?? 0;
     counts.skippedUnlisted = Math.max(0, skipped - listed);
-    // Never fewer than the rows the Skipped filter lists (decision 5 of Task 126).
+    // Never fewer than the rows the Skipped filter lists.
     counts.skipped = Math.max(skipped, listed);
   }
   return counts;
@@ -544,7 +544,7 @@ export function listJobFiles(
 
 /**
  * The page of the list (the filters, the order and `per_page` of `listJobFiles`) that holds the
- * job's file `rowid`; undefined when the filters leave it out or the job has no such file (R122).
+ * job's file `rowid`; undefined when the filters leave it out or the job has no such file.
  */
 export function pageOfRow(db: Db, jobId: number, rowid: number, q: JobFilesQuery): number | undefined {
   const { where, params } = filesWhere(jobId, q);
@@ -631,10 +631,10 @@ interface CsvLine {
 }
 
 /**
- * A file's csv lines (R139): the original's first, always there, then one for each variant of a
+ * A file's csv lines: the original's first, always there, then one for each variant of a
  * derived file, in the order its results came; a second derived file of a variant at the same
  * exporter takes a line of its own. A derived file's failure is stored as its variant alone
- * (`proxy:`, R143), so it lands on its variant's line too, never on the original's. Results of
+ * (`proxy:`), so it lands on its variant's line too, never on the original's. Results of
  * exporters without columns are left out.
  */
 function csvLines(results: readonly ExportResultView[], exporters: readonly CsvExporter[]): CsvLine[] {
@@ -710,7 +710,7 @@ END`;
 
 /**
  * A page of the job's files for its thumbnail strip, by rowid: the `limit` (the strip's page size
- * by default, at most STRIP_MAX_LIMIT) non-ignored files after the rowid `after` (R170), each with
+ * by default, at most STRIP_MAX_LIMIT) non-ignored files after the rowid `after`, each with
  * its kind from its relpath. A cursor or limit that is not a usable whole number means the
  * defaults, so no caller can fail the statement.
  */
@@ -773,7 +773,7 @@ export function thumbSource(db: Db, rowid: number): { jobId: number; rowid: numb
 /**
  * The job's log lines, oldest first, each with its rowid. `after` (an ISO timestamp) keeps the
  * lines at or after it: `>=`, so a line written in the cursor's own millisecond is never
- * skipped; the reader drops the ones it has by rowid (R71).
+ * skipped; the reader drops the ones it has by rowid.
  */
 export function jobLog(db: Db, jobId: number, after?: string): JobLogEntry[] {
   const afterClause = after === undefined ? '' : 'AND ts >= ?';
@@ -815,7 +815,7 @@ export interface DestinationFolder {
 /**
  * Where the job's files landed on disk, one entry per folder exporter of the job, in the job's
  * exporter order: the deepest directory that holds every location it wrote (`done`), a derived
- * file's read without its `<variant>:` prefix (R139). A folder exporter that wrote none is left
+ * file's read without its `<variant>:` prefix. A folder exporter that wrote none is left
  * out. Exporters are typed by the job's snapshot (`exporter_summary`).
  */
 export function destinationFolders(db: Db, job: Pick<JobDetail, 'id' | 'exporter_summary'>): DestinationFolder[] {

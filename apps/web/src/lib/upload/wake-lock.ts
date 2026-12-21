@@ -1,7 +1,7 @@
 import { ignore } from './util.ts';
 
 /**
- * The screen wake lock an upload holds while its job runs (R237): asked for as soon as it is wanted,
+ * The screen wake lock an upload holds while its job runs: asked for as soon as it is wanted,
  * let go once it is not, and asked for again when the page shows, since the browser lets it go while
  * the page is hidden. A refusal (a hidden page, a policy) is left to the panel's warning line. A
  * holder made disabled never asks.

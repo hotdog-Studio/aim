@@ -1,4 +1,4 @@
-// The e2e suite's node side outside Cypress (R182): every path a spec hands a `cy.task` resolves
+// The e2e suite's node side outside Cypress: every path a spec hands a `cy.task` resolves
 // against the repo root and must stay under e2e/. Vitest runs this file in the web project
 // (vitest.config.ts does not exclude cypress/ for the web project); the Cypress specs are *.cy.ts.
 import { execFile } from 'node:child_process';
@@ -19,7 +19,7 @@ afterEach(async () => {
   await rm(repoRoot, { recursive: true, force: true });
 });
 
-describe('cy.task paths (R182)', () => {
+describe('cy.task paths', () => {
   it.each(['../x', '/abs', 'e2e/../apps'])('refuses %s, which leaves e2e/', async (p) => {
     await expect(e2eTasks(repoRoot, '').readTree(p)).rejects.toThrow('cy.task paths stay under e2e/');
   });
@@ -29,7 +29,7 @@ describe('cy.task paths (R182)', () => {
   });
 });
 
-describe('the drop folder (flow 9, R291)', () => {
+describe('the drop folder (flow 9)', () => {
   /** The fixture cards' mtime: whole seconds, so a copy that keeps it compares equal. */
   const OCT_23 = new Date('2026-10-23T10:00:00Z');
   const OCT_24 = new Date('2026-10-24T10:00:00Z');
@@ -181,7 +181,7 @@ describe('readTree order (SW-A-10)', () => {
   });
 });
 
-describe('the fake camera (Task 172, D27)', () => {
+describe('the fake camera', () => {
   const OCT_23 = new Date('2026-10-23T10:00:00Z');
   /** Every script the tasks ran, with its arguments (the camera and cards folders left out). */
   let ran: Array<{ script: string; args: string[] }>;

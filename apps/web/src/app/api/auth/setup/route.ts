@@ -23,7 +23,7 @@ export const runtime = 'nodejs';
 const Body = z.object({ username: z.string().trim().min(1), password: z.string(), confirm: z.string() });
 
 /**
- * First-run setup. While the desktop shell's secret is configured (design 6.4, D104) the open setup is closed to
+ * First-run setup. While the desktop shell's secret is configured the open setup is closed to
  * everyone but the app's own window: a browser, or any program on the computer, gets 403. The window creates the first
  * user from its Account section under the CSRF check, and gets neither a cookie nor a session, since it needs none.
  */

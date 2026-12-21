@@ -66,7 +66,7 @@ describe('showcase: sign-in', () => {
       cy.wait('@login');
     }
     cy.get('p[role=alert]').should('contain.text', 'Too many attempts');
-    // Lifted at once, so no later spec meets the lockout (R179); the page keeps showing the refusal.
+    // Lifted at once, so no later spec meets the lockout; the page keeps showing the refusal.
     cy.testHook('reset');
     shoot('auth/login-locked-out');
   });

@@ -1,5 +1,5 @@
-// Accessibility of the jobs catalogue (plan Task 64): empty, and with rows including a partial job
-// (flow 06's unmounted share, R183) and its retry; axe in every look, then every control by Tab.
+// Accessibility of the jobs catalogue: empty, and with rows including a partial job
+// (flow 06's unmounted share) and its retry; axe in every look, then every control by Tab.
 import type { JobItem } from '../../support/commands.ts';
 import { checkEveryLook, tabThroughBothSizes } from '../../support/looks.ts';
 import { exportRoot } from '../../support/stack.ts';

@@ -4,7 +4,7 @@ import { createContext, useContext } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
 /**
- * What the page knows about the app window (design 6.4, D104): `null` in a browser, and in the window the name of the
+ * What the page knows about the app window: `null` in a browser, and in the window the name of the
  * user a browser signs in as, or `null` while none has been made yet. The server layout sets it from the request's
  * secret, so the Account section can offer "Browser sign-in" without the page ever holding the secret.
  */

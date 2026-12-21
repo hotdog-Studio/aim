@@ -1,11 +1,11 @@
-// The page's view of the desktop app's bridge, `window.aimDesktop` (design 6.2, 6.5). In the app's own window the shell's preload puts it
+// The page's view of the desktop app's bridge, `window.aimDesktop`. In the app's own window the shell's preload puts it
 // there; in a browser, and while the server renders the page, there is none and `aimDesktop()` says so.
 //
 // The declarations below mirror the shell's (`apps/desktop/src/bridge.ts`, `settings.ts`, `pickers.ts`, `page-calls.ts`, `network.ts`): the web cannot import the
 // shell's package. `apps/desktop/src/web-mirror.test.ts` compiles both and fails when they differ, so a change to one side without the
 // other is caught by the desktop tests. Only what the shell offers today is declared; each wave adds its calls on both sides.
 
-/** The operating system the app runs on: Windows only (D144). */
+/** The operating system the app runs on: Windows only. */
 export type DesktopPlatform = 'win32';
 
 /** The shell's settings, `desktop.json` in its data folder. */
@@ -60,7 +60,7 @@ export interface PageNotice {
 export const NOTICE_LIMITS = { title: 200, body: 1000, href: 500 } as const;
 
 /**
- * The switch "Let other devices open AIM" as the shell tells it (design 6.7; `OtherDevicesState` in the shell's `network.ts`, which `web-mirror.test.ts` compares).
+ * The switch "Let other devices open AIM" as the shell tells it (`OtherDevicesState` in the shell's `network.ts`, which `web-mirror.test.ts` compares).
  * `on` is what the shell remembers; `addresses` are what a person types, each with its interface's name; `nameUrl` is the computer's name, when it reaches
  * every address; `warnings` and `problem` are fixed sentences of the shell, shown as text.
  */
@@ -77,7 +77,7 @@ export interface OtherDevicesState {
 export interface AimDesktopInfo {
   version: string;
   platform: DesktopPlatform;
-  /** The sentence that says the default import folder was kept out of OneDrive (D119), or `null` when it was not. */
+  /** The sentence that says the default import folder was kept out of OneDrive, or `null` when it was not. */
   importFolderNote: string | null;
 }
 
@@ -98,7 +98,7 @@ export interface AimDesktop extends AimDesktopInfo {
   deviceAttached: () => void;
   /** What AIM is doing: the tray menu's second line. The empty text means no job is running. */
   setActivity: (text: string) => void;
-  /** The switch "Let other devices open AIM" as it is now (design 6.7). */
+  /** The switch "Let other devices open AIM" as it is now. */
   getOtherDevices: () => Promise<OtherDevicesState>;
   /** Turns the switch. Turning it on asks the user in a message box of the shell, and answers when the door has reported or after 10 seconds. A refusal rejects with the shell's sentence. */
   setOtherDevices: (on: boolean) => Promise<OtherDevicesState>;

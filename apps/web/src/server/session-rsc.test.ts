@@ -66,7 +66,7 @@ describe('session-rsc', () => {
     expect((await requireSessionRSC()).user).toEqual({ id: 0, username: 'anonymous' });
   });
 
-  it('bootstraps itself: the AIM_USERNAME user exists even under AIM_AUTH=off, which never asks setupAvailable (R47)', async () => {
+  it('bootstraps itself: the AIM_USERNAME user exists even under AIM_AUTH=off, which never asks setupAvailable', async () => {
     vi.stubEnv('AIM_AUTH', 'off');
     vi.stubEnv('AIM_USERNAME', 'envuser');
     vi.stubEnv('AIM_PASSWORD', 'env password 1');

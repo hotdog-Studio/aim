@@ -1,4 +1,4 @@
-// Accessibility of the sign-in pages (plan Task 64): /setup empty and with a validation error,
+// Accessibility of the sign-in pages: /setup empty and with a validation error,
 // /login empty, after a wrong password and locked out; axe in every look, then the keyboard.
 import { checkEveryLook, tabThroughBothSizes } from '../../support/looks.ts';
 import { PASSWORD, USERNAME } from '../../support/stack.ts';
@@ -74,7 +74,7 @@ describe('accessibility: sign-in pages', () => {
     }
     cy.get('p[role=alert]').should('contain.text', 'Too many attempts');
     // Lifted at once, before any check can fail: the page keeps showing the refusal, and no later
-    // spec's login meets the lockout (R179).
+    // spec's login meets the lockout.
     cy.testHook('reset');
     checkEveryLook();
   });

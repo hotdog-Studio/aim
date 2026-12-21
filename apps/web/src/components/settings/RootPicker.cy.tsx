@@ -48,7 +48,7 @@ function spyFetch(): void {
   });
 }
 
-describe('<RootPicker> in the desktop app (design 6.5)', () => {
+describe('<RootPicker> in the desktop app', () => {
   beforeEach(removeBridge);
   afterEach(removeBridge);
 

@@ -5,7 +5,7 @@ import { FIELD_ERROR, HINT, MUTED } from './text.ts';
 /**
  * A label above its control, with optional help and a validation error under it. When the
  * control is a single element it is described by both (`aria-describedby`, after any
- * description of its own) and marked `aria-invalid` while there is an error (R84); several
+ * description of its own) and marked `aria-invalid` while there is an error; several
  * children are left as they are.
  */
 export function Field({

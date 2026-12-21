@@ -1,4 +1,4 @@
-// A card's rules in the browser (Sprint 6 carry-over, R124): an override set on the Cards page tags
+// A card's rules in the browser (Sprint 6 carry-over): an override set on the Cards page tags
 // the card on the dashboard and files its next import; the form refuses a template that cannot
 // render, and the API a key the form never offers.
 import { byCodePoint } from '../support/code-point.ts';
@@ -55,7 +55,7 @@ describe('cards and rules', () => {
     );
   });
 
-  it('refuses an override template that cannot render in the form, and a key the form never offers through the API (R124)', () => {
+  it('refuses an override template that cannot render in the form, and a key the form never offers through the API', () => {
     const out = exportRoot('12-cards-rules-refused');
     cy.addFolderExporter('nas', `${out.stack}/nas`);
     cy.plug('basic');
@@ -64,7 +64,7 @@ describe('cards and rules', () => {
     openRules();
     cy.get('@override').type('{{}YYYY');
     cy.get('@row').contains('button', 'Save').click();
-    // The alert wraps a plain list (R983): a role on the <ul> itself would take away its list role.
+    // The alert wraps a plain list: a role on the <ul> itself would take away its list role.
     cy.get('@row')
       .find('[role=alert] > ul')
       .should('be.visible')

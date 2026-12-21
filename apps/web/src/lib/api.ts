@@ -110,7 +110,7 @@ export function errorMessages(err: unknown, scope?: string): string[] {
 /**
  * Whether the session is gone: `/api/state` answers 401. Any other answer, or no answer at all
  * (offline, the web app restarting, nothing within 5 s), is not proof of that, so it is false.
- * `automatic` marks a probe the page sends on its own (the event hub's), which must not slide the session (D60);
+ * `automatic` marks a probe the page sends on its own (the event hub's), which must not slide the session;
  * the default is a person's page load (the top bar's), which does.
  */
 export async function sessionExpired(opts: { automatic?: boolean } = {}): Promise<boolean> {

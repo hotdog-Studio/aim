@@ -12,7 +12,7 @@ import { WARNING } from '../ui/text.ts';
  * a warning under it in amber. A refused or unanswered test is shown as a failure. `subject` is
  * what the test ran on (the instance's config): the result shows only while it is unchanged, so
  * an edit since never sits beside a result that is not about it. `onResult` is handed every answer as it arrives (a refused or
- * unanswered test as the failure shown), for a form that uses what the test fetched, such as `options` (R597).
+ * unanswered test as the failure shown), for a form that uses what the test fetched, such as `options`.
  */
 export function TestButton({
   run,

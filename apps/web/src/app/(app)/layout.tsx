@@ -21,8 +21,8 @@ import { requireSessionRSC } from '../../server/session-rsc.ts';
  * for `api()`, the top bar with the theme toggle under its line on the right. The gate covers this
  * layout only: a page that reads data still looks the session up itself, since a layout does
  * not stop its children rendering. The uploader lives here, around the top bar and the pages, so
- * moving between pages never interrupts an upload (R237); its status line sits under the top bar.
- * The tab's one event stream lives here too (R322): the provider gets the unread count read now, so
+ * moving between pages never interrupts an upload; its status line sits under the top bar.
+ * The tab's one event stream lives here too: the provider gets the unread count read now, so
  * the first render has it, and every page and the bell read the same stream. The toasts and the tab
  * icon's red dot read it too, and so does the desktop app's bridge, which passes the unread count, the new notifications, a device being plugged in
  * and the activity to the app's shell (it renders nothing, and does nothing in a browser); the toast region is fixed-positioned, so it comes last. A muted
@@ -32,7 +32,7 @@ export default async function AppLayout({ children }: Readonly<{ children: React
   await connection(); // never prerendered: sessions live in SQLite
   const session = await requireSessionRSC();
   const unread = unreadNotifications(getDb());
-  // The app window (design 6.4, D104) is signed in with no user: the top bar names none, and the Account section offers
+  // The app window is signed in with no user: the top bar names none, and the Account section offers
   // the browser sign-in instead, so it is told which user a browser signs in as (none yet, or the first one's name).
   const inWindow = session.desktop === true;
   return (

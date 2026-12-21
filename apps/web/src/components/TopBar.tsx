@@ -12,7 +12,7 @@ import { Link } from './ui/Link.ts';
 
 type PillSection = 'dashboard' | 'jobs' | 'cards' | 'settings';
 
-/** The top bar's places: the four pills, and the bell (which is not a pill, R328). */
+/** The top bar's places: the four pills, and the bell (which is not a pill). */
 export type Section = PillSection | 'notifications';
 
 const SECTIONS: ReadonlyArray<{ id: PillSection; href: string; label: string }> = [
@@ -34,7 +34,7 @@ export function pillClass(current: boolean): string {
 }
 
 /**
- * The unread count's pill (R328): white on red-600 (4.77:1), the only red in the bar. It is for
+ * The unread count's pill: white on red-600 (4.77:1), the only red in the bar. It is for
  * the eye (hidden from assistive technology): the link's name carries the count as text.
  */
 export const UNREAD_PILL =
@@ -43,7 +43,7 @@ export const UNREAD_PILL =
 /**
  * The bell: a link to the Notifications page, which is navigation, so a link and not a button. It
  * is named "Notifications, 3 unread" in text (the visible pill is hidden from assistive technology)
- * and carries the same words as its title. Outside a provider the count is 0 (R336).
+ * and carries the same words as its title. Outside a provider the count is 0.
  */
 function Bell({ current }: Readonly<{ current: boolean }>): ReactElement {
   const unread = useUnreadCount();
@@ -84,7 +84,7 @@ async function touchSession(): Promise<void> {
 }
 
 /**
- * The line stays at the top of the window while the page scrolls (D160), at every width. The <header> around it is
+ * The line stays at the top of the window while the page scrolls, at every width. The <header> around it is
  * `display: contents`, so the line's containing block is the page and not the header, which a sticky box never leaves.
  * Its own page-coloured background hides what scrolls under it; `z-5` puts it above the page's own positioned parts and
  * below the skip link and the toasts (`z-10`). globals.css keeps `scroll-padding-top` for it, so a focused control or a
@@ -136,7 +136,7 @@ export function TopBar({
   loginDisabled = false,
   children,
 }: Readonly<{
-  /** Null in the app window (design 6.4, D104): it is signed in with no user, so there is no name and no Log out. */
+  /** Null in the app window: it is signed in with no user, so there is no name and no Log out. */
   username: string | null;
   active?: Section;
   /** No login (anonymous session): there is no user to name and nothing to log out of. */

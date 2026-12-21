@@ -1,4 +1,4 @@
-// The job page's thumbnail strip is paged (R170): the page carries the first tiles and a count, the rest come from
+// The job page's thumbnail strip is paged: the page carries the first tiles and a count, the rest come from
 // `GET /api/jobs/<id>/strip` as the grid scrolls. No server code here: the client component imports it too.
 
 /** Tiles in the page's first load, and in each page the route answers by default. */

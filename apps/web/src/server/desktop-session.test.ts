@@ -27,7 +27,7 @@ afterEach(async () => {
 const fromWindow = (method = 'GET', headers: Record<string, string> = {}): Request =>
   new Request('http://127.0.0.1:8000/api/x', { method, headers: { [DESKTOP_HEADER]: SECRET, ...headers } });
 
-// Design 6.4, D104: a request with the shell's secret is signed in with no user.
+// A request with the shell's secret is signed in with no user.
 describe('requireSession for the app window', () => {
   it('signs a request with the secret in, with no user, no cookie and no session row', () => {
     vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
@@ -88,7 +88,7 @@ describe('requireSession for the app window', () => {
   });
 });
 
-// Design 6.4, D104: the window's session has no user, and a reader that forgets signedInUser must fail loudly.
+// The window's session has no user, and a reader that forgets signedInUser must fail loudly.
 describe('the window session has no readable user', () => {
   it('throws when `user` is read, whoever reads it', () => {
     vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);

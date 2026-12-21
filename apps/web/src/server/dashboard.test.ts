@@ -61,7 +61,7 @@ describe('dashboardState', () => {
   });
 });
 
-describe('settingsHealth (the Settings page: R117 deliveries, SW-A-01 repairs, one request)', () => {
+describe('settingsHealth (the Settings page: deliveries, SW-A-01 repairs, one request)', () => {
   const phone = { ok: false, error: 'ntfy: HTTP 401 Unauthorized', at: '2026-10-28T09:15:02.000Z' };
   const desk = { ok: true, at: '2026-10-28T09:15:03.000Z' };
   const line = "Destination 'NAS' (folder) was not in use: Invalid input";
@@ -104,7 +104,7 @@ describe('settingsHealth (the Settings page: R117 deliveries, SW-A-01 repairs, o
     expect(await settingsHealth()).toEqual({ deliveries: { phone }, repairs: [line], tools: [], toolsChecked: false });
   });
 
-  it('carries the tools report, and leaves out an entry that is not a tool (Task 190)', async () => {
+  it('carries the tools report, and leaves out an entry that is not a tool', async () => {
     const ffmpeg = { name: 'ffmpeg', found: true, path: '/usr/bin/ffmpeg', neededBy: [{ kind: 'core', typeId: 'thumbnails', enabled: true }] };
     const shim = { name: 'immich', found: false, path: 'C:\\npm\\immich.cmd', problem: 'cmd-shim', neededBy: [] };
     const odd = [ffmpeg, 'x', null, { name: 'noFound', neededBy: [] }, { name: 'badNeeded', found: false, neededBy: 'x' }, { name: 'badEntry', found: false, neededBy: [{ kind: 'nope', typeId: 'a', enabled: true }] }, shim];

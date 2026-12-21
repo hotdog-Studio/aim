@@ -16,7 +16,7 @@ const SUBHEAD = 'font-semibold';
 
 /**
  * Change password: checked here first (8 characters, confirmed), then by `POST /api/auth/password`. With `forBrowser` (the app
- * window, which holds no user; D145) it changes the browser sign-in's password and asks for no current one: the server takes the
+ * window, which holds no user) it changes the browser sign-in's password and asks for no current one: the server takes the
  * window's request without it, and refuses a browser's.
  */
 function ChangePassword({ forBrowser = false }: Readonly<{ forBrowser?: boolean }>): ReactElement {
@@ -93,10 +93,10 @@ function ChangePassword({ forBrowser = false }: Readonly<{ forBrowser?: boolean 
 }
 
 /**
- * "Browser sign-in", the app window's only account control (design 6.4, D104): the window is signed in with no user, so a
+ * "Browser sign-in", the app window's only account control: the window is signed in with no user, so a
  * browser needs a user name and password made here. The form takes the setup page's fields, rules and messages and posts
  * to the setup route, which accepts the window for that. `onCreated` runs once the user exists (default: reload, so the
- * page is told who it is). Once it exists the window can set a new password for it with no old one, and sign every browser out (D145).
+ * page is told who it is). Once it exists the window can set a new password for it with no old one, and sign every browser out.
  */
 function BrowserSignIn({
   username,
@@ -183,7 +183,7 @@ function BrowserSignIn({
   );
 }
 
-/** The window's "Sign out all browsers" (D145): ends every browser session; the window itself has none and stays signed in. */
+/** The window's "Sign out all browsers": ends every browser session; the window itself has none and stays signed in. */
 function SignOutBrowsers(): ReactElement {
   const [done, setDone] = useState(false);
   return (
@@ -269,7 +269,7 @@ const reloadPage = (): void => window.location.reload();
  * Account and storage (spec "Settings", group 5): who is signed in, change password, log out
  * everywhere and clear thumbnails, each destructive one behind an inline confirm. `envUser`
  * says the account is the AIM_USERNAME one, whose password the env resets at every start.
- * `onLoggedOut` runs after the sessions are gone (default: go to /login). In the app window (design 6.4, D104; the page's
+ * `onLoggedOut` runs after the sessions are gone (default: go to /login). In the app window (the page's
  * `WindowContext`) there is no user, so "Browser sign-in" stands in for all of that (and, once the first user is made, offers
  * to change its password and to sign every browser out), and `onCreated` runs after its first user is made (default: reload). Under `AIM_AUTH=off`
  * (`authDisabled`) there is no login: one line says so in place of the account and sessions.

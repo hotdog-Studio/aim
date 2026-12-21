@@ -1,13 +1,13 @@
-/** A variant token and the rest of the location, as the worker writes a derived file's result (R127). */
+/** A variant token and the rest of the location, as the worker writes a derived file's result. */
 const VARIANT_PREFIX = /^([a-z0-9_-]+):(.*)$/s;
 /** An rclone location's own head, `<remote>:` (the worker's remote-name rule): its originals all start with one. */
 const RCLONE_REMOTE = /^\w[\w .@+-]*:/;
 
 /**
  * A result location split into the variant of the derived file it belongs to and the location
- * itself (R139). The worker stores a derived file's location as `<variant>:<location>` (`proxy:abc123`
+ * itself. The worker stores a derived file's location as `<variant>:<location>` (`proxy:abc123`
  * for an Immich asset, `proxy:/srv/photos/proxy/…` for a folder copy); an original's has no variant.
- * A failed derived file's is the variant alone (`proxy:`, R143): its location is null.
+ * A failed derived file's is the variant alone (`proxy:`): its location is null.
  * A `<scheme>://` starts a URL (`https://…`, `s3://…`, `sftp://…`), not a variant. An rclone
  * location is `<remote>:<path>` itself, so for that type only a prefix with a remote after it,
  * or nothing, is a variant (`proxy:b2:photos/…`).

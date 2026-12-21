@@ -27,7 +27,7 @@ describe('proxy', () => {
     expect(proxy(req()).status).toBe(200);
   });
 
-  // D9, D45, R750, C5-07: with AIM_PUBLIC_URL set, a page asked for under another Host (a DNS-rebinding page, a LAN address nobody named) is refused.
+  // With AIM_PUBLIC_URL set, a page asked for under another Host (a DNS-rebinding page, a LAN address nobody named) is refused.
   it.each([
     ['AIM_AUTH=off', 'AIM_AUTH', 'off'],
     ['an empty AIM_USERNAME', 'AIM_USERNAME', ''],
@@ -72,7 +72,7 @@ describe('proxy', () => {
       '/login?next=%2Fjobs',
       '/setup',
       '/favicon.ico',
-      // C5-03: the site icon is linked from /login and /setup, so a signed-out browser must get the SVG, not a redirect.
+      // The site icon is linked from /login and /setup, so a signed-out browser must get the SVG, not a redirect.
       '/icon.svg',
       '/icon.svg?0123abcd',
       '/icon-unread.svg',

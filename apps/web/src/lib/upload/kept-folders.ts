@@ -3,7 +3,7 @@ import type { DirectoryHandle } from './entries.ts';
 /**
  * A folder the user keeps for later (Chromium's `showDirectoryPicker`): the handle itself, which the
  * browser stores by structured clone, and when it was kept and last sent (ISO times, `lastSent` null
- * until an upload from it finishes). The `id` is `crypto.randomUUID()` (R670).
+ * until an upload from it finishes). The `id` is `crypto.randomUUID()`.
  */
 export interface KeptFolder {
   id: string;
@@ -186,7 +186,7 @@ export interface KeepEnv {
 }
 
 /**
- * Desktop Chromium (Chrome, Edge, Opera, Brave) offers `showDirectoryPicker` only in a secure context (D18, RX-04):
+ * Desktop Chromium (Chrome, Edge, Opera, Brave) offers `showDirectoryPicker` only in a secure context:
  * where it is missing there, plain http on the LAN is the reason, and "Keep a folder…" needs AIM over HTTPS. Firefox,
  * Safari and the phones' browsers never have it, so for them the hint would send the user the wrong way.
  */

@@ -198,7 +198,7 @@ const stalled = (c: Call): Promise<Response> =>
     c.signal?.addEventListener('abort', () => reject(c.signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError')));
   });
 
-/** Every engine a test made, disposed after it so no watch (R269) polls on in the background. */
+/** Every engine a test made, disposed after it so no watch polls on in the background. */
 const engines: UploadEngine[] = [];
 
 function engineOf(aim: FakeAim, storage: Storage = memoryStorage(), deps: Partial<EngineDeps> = {}): UploadEngine {
@@ -229,7 +229,7 @@ async function quietFor(aim: FakeAim, ms: number): Promise<void> {
   expect(aim.calls.length).toBeGreaterThan(before);
 }
 
-/** A transfer's private steps a test wraps to land a Cancel right after an answer (R266). */
+/** A transfer's private steps a test wraps to land a Cancel right after an answer. */
 type Steps = Record<'receivingOffsets' | 'reconnect', (this: Transfer, attempt: number) => Promise<unknown>>;
 
 afterEach(() => {
@@ -339,7 +339,7 @@ describe('UploadEngine: picking and the check', () => {
     expect(engine.state.check).toBeUndefined();
   });
 
-  it('checks the same files again on retryCheck after a refused check (R296)', async () => {
+  it('checks the same files again on retryCheck after a refused check', async () => {
     const aim = new FakeAim();
     aim.once.push({ when: () => true, answer: () => reply(503, { error: 'Import service restarting' }) });
     const engine = engineOf(aim);
@@ -552,7 +552,7 @@ describe('UploadEngine: sending', () => {
     expect(engine.state.phase).toBe('done');
   });
 
-  it('never goes back to receiving when Cancel lands right after the offsets answered (R266)', async () => {
+  it('never goes back to receiving when Cancel lands right after the offsets answered', async () => {
     const aim = new FakeAim();
     const engine = engineOf(aim);
     await engine.pick(picked([photo('a.jpg', 10)]));
@@ -572,7 +572,7 @@ describe('UploadEngine: sending', () => {
     expect(engine.state.phase).toBe('idle');
   });
 
-  it('never goes back to receiving when Cancel lands right after a reconnect’s offsets answered (R266)', async () => {
+  it('never goes back to receiving when Cancel lands right after a reconnect’s offsets answered', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     aim.once.push({ when: isPut(0), answer: () => new TypeError('fetch failed') });
@@ -598,7 +598,7 @@ describe('UploadEngine: sending', () => {
     expect(engine.state.phase).toBe('idle');
   });
 
-  it('tries finish once more after RETRY_MS[0] when its answer is lost (R266)', async () => {
+  it('tries finish once more after RETRY_MS[0] when its answer is lost', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     aim.once.push({ when: (c) => c.path.endsWith('/finish'), answer: () => new TypeError('fetch failed') });
@@ -615,7 +615,7 @@ describe('UploadEngine: sending', () => {
     expect(engine.state.phase).toBe('done');
   });
 
-  it('gives up on finish after a second 5xx and ends done all the same (R266)', async () => {
+  it('gives up on finish after a second 5xx and ends done all the same', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     const unavailable = { when: (c: Call) => c.path.endsWith('/finish'), answer: () => reply(503, { error: 'Import service restarting' }) };
@@ -661,7 +661,7 @@ describe('UploadEngine: sending', () => {
     });
   });
 
-  it('resends once from an offset a 416 repeats, then skips that file and goes on (R259)', async () => {
+  it('resends once from an offset a 416 repeats, then skips that file and goes on', async () => {
     const aim = new FakeAim();
     // The worker refuses a total that differs from the manifest's size with 416 and the unchanged offset.
     const refused = { when: isPut(0), answer: () => reply(416, { error: 'Content-Range total does not match', offset: 0 }) };
@@ -758,7 +758,7 @@ describe('UploadEngine: sending', () => {
     expect(rememberedJob(storage)).toBeUndefined();
   });
 
-  it("fails with the 409's message when the offsets show the job has ended (R260)", async () => {
+  it("fails with the 409's message when the offsets show the job has ended", async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     aim.once.push({
@@ -782,7 +782,7 @@ describe('UploadEngine: sending', () => {
     expect(rememberedJob(storage)).toBeUndefined();
   });
 
-  it('counts a file as sent when its last chunk’s retry meets "already arriving" and the worker then finishes it (R260)', async () => {
+  it('counts a file as sent when its last chunk’s retry meets "already arriving" and the worker then finishes it', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     // The last chunk's answer is lost while the worker still writes it: the offsets show nothing yet.
@@ -820,7 +820,7 @@ describe('UploadEngine: sending', () => {
     expect(engine.state.message).toBeUndefined();
   });
 
-  it('skips a file whose row says it failed, counts it and goes on (R260)', async () => {
+  it('skips a file whose row says it failed, counts it and goes on', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     aim.once.push({
@@ -848,7 +848,7 @@ describe('UploadEngine: sending', () => {
     });
   });
 
-  it('sends nothing while a resync finds the job scanning, until a later poll says receiving (R263)', async () => {
+  it('sends nothing while a resync finds the job scanning, until a later poll says receiving', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     aim.once.push({
@@ -876,7 +876,7 @@ describe('UploadEngine: sending', () => {
     expect(engine.state.phase).toBe('done');
   });
 
-  it('goes by the rows when a resync finds the job past receiving: a failed row is skipped, not sent (R263)', async () => {
+  it('goes by the rows when a resync finds the job past receiving: a failed row is skipped, not sent', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     // "Go on without the rest" was pressed while this chunk's answer was lost.
@@ -951,7 +951,7 @@ describe('UploadEngine: sending', () => {
     expect(engine.state.phase).toBe('done');
   });
 
-  describe('a 409 "already arriving" after a chunk timed out (R907)', () => {
+  describe('a 409 "already arriving" after a chunk timed out', () => {
     const arriving = { when: isPut(0), answer: () => reply(409, { error: 'A chunk of a.jpg is already arriving' }) };
 
     /** A 10-byte file whose first chunk stalls and times out, then meets `conflicts` 409s; `clock.t` is the engine's own clock. */
@@ -989,7 +989,7 @@ describe('UploadEngine: sending', () => {
     });
   });
 
-  it('forgets the window of a timed-out chunk once a chunk of that file is accepted: a later 409 counts again (R907)', async () => {
+  it('forgets the window of a timed-out chunk once a chunk of that file is accepted: a later 409 counts again', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     const clock = { t: 0 }; // the engine's clock never moves: the window of the first timeout would hold for ever
@@ -1116,7 +1116,7 @@ describe('UploadEngine: sending', () => {
     expect(rememberedJob(storage)?.jobId).toBe(JOB);
   });
 
-  it('skips a file whose chunk meets five 409s in a row (R260)', async () => {
+  it('skips a file whose chunk meets five 409s in a row', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     for (let i = 0; i < 5; i++) {
@@ -1135,7 +1135,7 @@ describe('UploadEngine: sending', () => {
     expect(engine.state).toMatchObject({ phase: 'done', message: '1 file could not be sent; the import goes on without it.' });
   });
 
-  // The flag decides, never the words: another text with the flag polls (SW-B-14); the same words without it do not (see R260 above).
+  // The flag decides, never the words: another text with the flag polls; the same words without it do not.
   it.each(['Upload is not receiving', 'Wait your turn'])('goes back to polling on a 409 queued (%s), then carries on', async (error) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
@@ -1284,7 +1284,7 @@ describe('UploadEngine: cancel', () => {
   });
 });
 
-describe('UploadEngine: resuming after a reload (R250)', () => {
+describe('UploadEngine: resuming after a reload', () => {
   it('finds the remembered job paused, then sends only what has not arrived', async () => {
     const small = photo('small.jpg', 5 * MiB);
     const big = photo('big.mov', 9 * MiB);
@@ -1368,7 +1368,7 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
     ['is gone', (aim: FakeAim) => {
       aim.once.push({ when: () => true, answer: () => reply(404, { error: 'Not found' }) });
     }],
-  ])('goes back to idle, the job forgotten, when a waiting job %s before the re-pick (R269)', async (_case, end) => {
+  ])('goes back to idle, the job forgotten, when a waiting job %s before the re-pick', async (_case, end) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const storage = memoryStorage();
     rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);
@@ -1398,7 +1398,7 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
       engine.dispose();
       return Promise.resolve();
     }],
-  ])('stops watching a waiting job on %s (R269)', async (_case, stop) => {
+  ])('stops watching a waiting job on %s', async (_case, stop) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const storage = memoryStorage();
     rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);
@@ -1416,7 +1416,7 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
     expect(aim.log().filter((line) => line === OFFSETS)).toHaveLength(2);
   });
 
-  it('says the page is signed out and stops watching when the waiting job answers 401 (R269)', async () => {
+  it('says the page is signed out and stops watching when the waiting job answers 401', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const storage = memoryStorage();
     rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);
@@ -1466,7 +1466,7 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
   });
 });
 
-describe('UploadEngine: import what arrived (D13)', () => {
+describe('UploadEngine: import what arrived', () => {
   const CANCEL = `POST /api/jobs/${JOB}/cancel`;
   const isFinish = (c: Call): boolean => c.method === 'POST' && c.path === `/api/uploads/${JOB}/finish`;
 
@@ -1533,7 +1533,7 @@ describe('UploadEngine: import what arrived (D13)', () => {
     expect(rememberedJob(storage)).toBeUndefined();
   });
 
-  it('watches a reloaded page again after a failed press, so the job ending elsewhere is noticed (R269)', async () => {
+  it('watches a reloaded page again after a failed press, so the job ending elsewhere is noticed', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const storage = memoryStorage();
     rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);
@@ -1739,7 +1739,7 @@ describe('UploadEngine: the screen wake lock', () => {
     expect(sentinels[1]!.release).toHaveBeenCalled();
   });
 
-  it('stops listening for the page showing once the engine is disposed (Task 127b, item 12)', async () => {
+  it('stops listening for the page showing once the engine is disposed', async () => {
     const { sentinels, request, page } = grantWakeLocks();
     const aim = new FakeAim();
     let answerChunk: (() => void) | undefined;
@@ -1793,7 +1793,7 @@ describe('UploadEngine: the screen wake lock', () => {
     await started;
   });
 
-  it('keeps holding it while it reconnects, whatever the message line says meanwhile (R294)', async () => {
+  it('keeps holding it while it reconnects, whatever the message line says meanwhile', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { sentinels } = grantWakeLocks();
     const aim = new FakeAim();
@@ -1836,7 +1836,7 @@ describe('UploadEngine: the screen wake lock', () => {
   });
 });
 
-describe('UploadEngine: kept folders (R671)', () => {
+describe('UploadEngine: kept folders', () => {
   /** A KeptFolders whose touches are recorded; `touch` may be made to fail. */
   function recorded(fail = false): KeptFolders & { touched: string[] } {
     const touched: string[] = [];
@@ -1961,7 +1961,7 @@ describe('UploadEngine: kept folders (R671)', () => {
     expect(engineOf(new FakeAim(), memoryStorage(), { keptFolders: kept }).keptFolders).toBe(kept);
   });
 
-  it('exports its one note for files that could not be read, which the panel shows too (R739)', () => {
+  it('exports its one note for files that could not be read, which the panel shows too', () => {
     expect(unreadableNote(1)).toBe('1 file could not be read and will not be sent.');
     expect(unreadableNote(3)).toBe('3 files could not be read and will not be sent.');
   });

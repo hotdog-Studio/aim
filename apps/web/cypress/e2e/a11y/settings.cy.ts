@@ -1,4 +1,4 @@
-// Accessibility of the Settings page (plan Task 64): every section with an exporter, its layout
+// Accessibility of the Settings page: every section with an exporter, its layout
 // editor previewing the last import and its root browser open, a field error, and a notifier's
 // Test result; axe in every look, then every control by Tab.
 import type { NotifierInstance } from '@aim/core/settings';

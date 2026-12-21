@@ -42,7 +42,7 @@ describe('needsNotes on a feature whose missing tools tools:fetch can fetch', ()
   });
 });
 
-describe('needsNotes on a feature whose missing tools a person installs (Linux, design 6.8)', () => {
+describe('needsNotes on a feature whose missing tools a person installs (Linux)', () => {
   const apt = (name: string, install: string, ...by: ToolView['neededBy']): ToolView => ({ ...missing(name, ...by), install });
 
   it('ends the note with "To install: " and each distinct text once: the Hugin family is one command, a project release a phrase', () => {

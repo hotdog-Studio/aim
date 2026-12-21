@@ -41,7 +41,7 @@ describe('<OtherDevices> in a browser', () => {
   });
 });
 
-describe('<OtherDevices> in the app window (design 6.7)', () => {
+describe('<OtherDevices> in the app window', () => {
   beforeEach(removeBridge);
   afterEach(removeBridge);
 

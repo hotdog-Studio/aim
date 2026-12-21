@@ -6,7 +6,7 @@ export interface PickedFile {
   relpath: string;
 }
 
-/** What a drop yielded: the files read, and how many entries could not be read and were left out (R713). */
+/** What a drop yielded: the files read, and how many entries could not be read and were left out. */
 export interface Dropped {
   files: PickedFile[];
   unreadable: number;
@@ -69,7 +69,7 @@ async function entriesOf(dir: FileSystemDirectoryEntry, found: Dropped): Promise
 
 /**
  * Adds `entry` (a file, or a folder's files below it) to `found` in the order read; hidden names are left out.
- * `name` is what the entry is sent under when that is not its own (a dropped folder's repeated name, R738).
+ * `name` is what the entry is sent under when that is not its own (a dropped folder's repeated name).
  */
 async function walk(entry: FileSystemEntry, prefix: string, found: Dropped, name = entry.name): Promise<void> {
   if (isHidden(entry.name) || full(found)) return;
@@ -88,7 +88,7 @@ async function walk(entry: FileSystemEntry, prefix: string, found: Dropped, name
 
 /**
  * The name a dropped folder is sent under: its own, else "<name> (2)", "(3)"… the first that no other folder of the drop has
- * taken (R738). Names compare without regard to case (`taken` holds them lower-case), as Windows and macOS destinations do;
+ * taken. Names compare without regard to case (`taken` holds them lower-case), as Windows and macOS destinations do;
  * each folder keeps its own spelling.
  */
 function rootName(name: string, taken: Set<string>): string {
@@ -102,7 +102,7 @@ function rootName(name: string, taken: Set<string>): string {
   return unique;
 }
 
-/** Whether the drop holds a folder this browser cannot walk: items without the entry API that look like a directory (R669). */
+/** Whether the drop holds a folder this browser cannot walk: items without the entry API that look like a directory. */
 export function foldersUnsupported(items: DataTransferItemList): boolean {
   return itemsOf(items).some((item) => 'file' in item && item.entryless && looksLikeFolder(item.file));
 }
@@ -112,7 +112,7 @@ export function foldersUnsupported(items: DataTransferItemList): boolean {
  * is when picked): a dropped folder walked into its files with paths below the folder's own name
  * (`Trip/100CANON/a.jpg`), hidden entries left out, in the order the browser reads them, and no more
  * than one file past the engine's cap. A second dropped folder with the same name goes under `Trip (2)`,
- * a third under `Trip (3)`, so their files keep apart (R738). Plain dropped files come by their names. Call it inside the drop
+ * a third under `Trip (3)`, so their files keep apart. Plain dropped files come by their names. Call it inside the drop
  * handler: the browser empties the list afterwards, so every item is read before the first wait. A
  * browser without `webkitGetAsEntry` hands a dropped folder over as an empty bare file: that one is left
  * out (see `foldersUnsupported`).

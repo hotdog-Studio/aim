@@ -11,7 +11,7 @@ import { FOCUS_RING } from '../ui/focusRing.ts';
 import { ERROR, MUTED } from '../ui/text.ts';
 import { useHidesSkipped, useLooksOn, useOpenedFile, useReportGrid } from './HideSkipped.tsx';
 
-/** The window event a tile click sends, naming its file: the Files tab brings the file's row into view (R122). */
+/** The window event a tile click sends, naming its file: the Files tab brings the file's row into view. */
 export const SHOW_FILE_EVENT = 'aim:show-file';
 
 export interface ShowFileDetail {
@@ -72,7 +72,7 @@ const appended = (files: readonly StripFile[], more: readonly StripFile[]): Stri
 
 /**
  * The job's thumbnail strip, under the summary tiles. The page carries the first 60 tiles and the
- * job's `total` (R170); the rest come from `GET /api/jobs/<id>/strip`, 60 at a time, when the end
+ * job's `total`; the rest come from `GET /api/jobs/<id>/strip`, 60 at a time, when the end
  * of the grid scrolls into view (an IntersectionObserver) or at "Load more (N more)", the keyboard's
  * way, which hands the focus to the first tile it adds that shows. A failed load says so, stops the automatic
  * loading and leaves "Load more" to try again; a page shorter than asked for is the end. A click on
@@ -126,7 +126,7 @@ export function ThumbStrip({
   const note = useRef<HTMLParagraphElement>(null);
   const button = useRef<HTMLButtonElement>(null);
 
-  // The page refreshes in place when its job ends (R132) and Next keeps this state across it, so
+  // The page refreshes in place when its job ends and Next keeps this state across it, so
   // what the server now sends replaces what is held, loaded pages included: other first tiles, a
   // new total, or another count of thumbnails made (`ready`, which covers the rows of later pages
   // too). The same data again (any other re-render) changes nothing.

@@ -75,7 +75,7 @@ const folderNoRoots = {
   properties: Object.fromEntries(Object.entries(folderSchema.properties).filter(([key]) => key !== 'root' && key !== 'videos_root' && key !== 'audio_root')),
 };
 
-/** The rclone exporter's config schema as the worker emits it (`RcloneConfigSchema`: the whole layout, sidecars included (R477), no roots, no collision or verify). */
+/** The rclone exporter's config schema as the worker emits it (`RcloneConfigSchema`: the whole layout, sidecars included, no roots, no collision or verify). */
 const rcloneSchema = {
   type: 'object',
   properties: {
@@ -168,7 +168,7 @@ describe('<LayoutEditor>', () => {
     cy.contains('label', 'Preset').find('select').select('Custom');
     cy.contains('label', 'Folder template').find('input').should('have.value', '{YYYY}/{MM}');
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { preset: 'custom', folder_template: '{YYYY}/{MM}' });
-    // A callback `should` retries until the options are there; a `.then` snapshot would not (197, the R556 pattern).
+    // A callback `should` retries until the options are there; a `.then` snapshot would not.
     cy.contains('label', 'Preset').find('select')
       .find('option')
       .should(($options) => {
@@ -698,7 +698,7 @@ describe('<RootPicker>', () => {
     cy.contains('label', 'Root').parent().contains('button', 'Browse').should('not.have.attr', 'aria-controls');
   });
 
-  it('does not say "not a mountpoint" for a Windows worker, whatever the folder (Task 184)', () => {
+  it('does not say "not a mountpoint" for a Windows worker, whatever the folder', () => {
     cy.intercept(DIRS, { body: listing('/import/photos', ['2026'], { is_mountpoint: false, platform: 'win32' }) }).as('dirs');
     mountPicker();
     cy.contains('label', 'Root').parent().contains('button', 'Browse').click();

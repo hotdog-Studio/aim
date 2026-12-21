@@ -31,7 +31,7 @@ function TypedFile({ value, onChange, error, schema, label }: Readonly<WidgetPro
 }
 
 /**
- * A file setting (`widget: 'file'`, with the `extension` the file must have, such as `.cube`). In the desktop app (design 6.5) it is the
+ * A file setting (`widget: 'file'`, with the `extension` the file must have, such as `.cube`). In the desktop app it is the
  * text input and **Choose…**, which opens the system's file dialog filtered to that kind of file, at the field's value. A browser, and an
  * extension the shell has no dialog for, give a plain text input: the value is typed. The page names only a kind from the shell's fixed
  * list, never a filter of its own.

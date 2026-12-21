@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { splitVariant } from './variant.ts';
 
 describe('splitVariant', () => {
-  it("splits a derived file's <variant>: prefix from its location (R139)", () => {
+  it("splits a derived file's <variant>: prefix from its location", () => {
     expect(splitVariant('proxy:5f1c9b2e-0d4a-4c1e-9f3a-2b7d8e6c4a10', 'immich')).toEqual({
       variant: 'proxy',
       location: '5f1c9b2e-0d4a-4c1e-9f3a-2b7d8e6c4a10',
@@ -47,7 +47,7 @@ describe('splitVariant', () => {
     expect(splitVariant('proxy:My Drive:2026/a.mp4', 'rclone')).toEqual({ variant: 'proxy', location: 'My Drive:2026/a.mp4' });
   });
 
-  it("reads a failed derived file's bare <variant>: as its variant with no location, for any type (R143)", () => {
+  it("reads a failed derived file's bare <variant>: as its variant with no location, for any type", () => {
     for (const type of ['folder', 'immich', 'rclone', undefined]) {
       expect(splitVariant('proxy:', type)).toEqual({ variant: 'proxy', location: null });
     }

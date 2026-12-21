@@ -1,5 +1,5 @@
 /**
- * The event stream's session guard (C5-01). `/api/events` checks the session once, at connect; a
+ * The event stream's session guard. `/api/events` checks the session once, at connect; a
  * stream then lives as long as the tab, so logout, "Log out everywhere" and expiry would leave it
  * delivering device names, paths and notification text to a signed-out browser. The guard re-checks
  * the session on a timer, no longer than the worker's 15 s `ping` event apart, and closes the stream when
@@ -24,7 +24,7 @@ const realTicker: Ticker = {
 
 let ticker: Ticker = realTicker;
 
-/** Tests drive the check by hand (R501); call with nothing to restore the real timer. */
+/** Tests drive the check by hand; call with nothing to restore the real timer. */
 export function setTickerForTests(replacement?: Ticker): void {
   ticker = replacement ?? realTicker;
 }

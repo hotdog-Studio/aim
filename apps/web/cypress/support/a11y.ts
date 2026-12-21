@@ -1,4 +1,4 @@
-// The accessibility commands (plan Task 64, R204). `checkA11y` runs axe-core's WCAG 2.1 A and AA
+// The accessibility commands. `checkA11y` runs axe-core's WCAG 2.1 A and AA
 // rules through cypress-axe, whose own checkA11y it replaces, and fails with every violation in one
 // message, so the junit report shows them; `emulateColorScheme` turns the page light or dark, and
 // `emulateReducedMotion` has it prefer less motion, through Chromium's DevTools protocol;

@@ -4,7 +4,7 @@ import { usePathname } from 'next/navigation.js';
 import { useEffect } from 'react';
 import { useUnreadCount } from '../hooks/EventsProvider.tsx';
 
-/** The site icon with a red dot (`public/icon-unread.svg`, R327). */
+/** The site icon with a red dot (`public/icon-unread.svg`). */
 export const UNREAD_ICON = '/icon-unread.svg';
 
 /** Where the icon link keeps the href Next wrote, with its `?hash`: the one to go back to. */
@@ -35,11 +35,11 @@ function apply(unread: boolean): void {
  * dot, and at the site icon again at zero. It changes the one link Next wrote from `app/icon.svg`
  * rather than rendering a second one (browsers pick between two as they please), and does it in an
  * effect, so the server's markup is untouched (no hydration mismatch, and nothing hand-placed in
- * <head>, R229). Next writes that link again whenever the metadata renders again (a page change, and
+ * <head>). Next writes that link again whenever the metadata renders again (a page change, and
  * the `router.refresh()` after every job ends), with its original href or as a new element, so
  * while anything is unread a MutationObserver on <head> puts the red dot back at once; a link it has
  * not seen is a new original. At zero it restores and watches no more. The Badging API is not used
- * (R327). Renders nothing.
+ *. Renders nothing.
  */
 export function TabIcon(): null {
   const unread = useUnreadCount() > 0;

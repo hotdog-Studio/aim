@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-/** How often the clock ticks: the cadence of every "(N min ago)" (R427). */
+/** How often the clock ticks: the cadence of every "(N min ago)". */
 export const MINUTE_CLOCK_MS = 60_000;
 
 const listeners = new Set<() => void>();
@@ -35,8 +35,8 @@ function subscribe(listener: () => void): () => void {
 
 /**
  * The time of the shared minute clock, in ms, or 0 on the server, in the browser's first render
- * and while the clock is stopped, so what reads the clock prints nothing there (R352, no hydration
- * mismatch) and fills in once mounted. Every reader shares one timer (Task 127b, item 26).
+ * and while the clock is stopped, so what reads the clock prints nothing there (no hydration
+ * mismatch) and fills in once mounted. Every reader shares one timer.
  */
 export function useMinuteClock(): number {
   return useSyncExternalStore(

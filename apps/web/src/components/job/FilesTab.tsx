@@ -41,7 +41,7 @@ const FILTERS: ReadonlyArray<{ key: string; label: string; status?: string }> = 
   { key: 'ignored', label: 'Ignored', status: 'ignored' },
   { key: 'failed', label: 'Failed', status: 'failed' },
 ];
-/** The filters a count of 0 leaves out: there is nothing to filter to (the owner's call 5 of Task 126). */
+/** The filters a count of 0 leaves out: there is nothing to filter to. */
 const HIDDEN_AT_ZERO: ReadonlySet<string> = new Set(['partial', 'skipped']);
 
 const SEARCH_SETTLE_MS = 300;
@@ -95,7 +95,7 @@ interface RowAsk {
 }
 
 /**
- * Brings a row into view (R122). A strip click (`aim:show-file`) or a hash change to
+ * Brings a row into view. A strip click (`aim:show-file`) or a hash change to
  * `#file-<rowid>` calls `open`, which sets the list up to load the page that holds the row; once
  * the list for `url` has loaded with the row in it, the row is scrolled to the middle of the view
  * (the browser's own jump leaves it under the table's sticky header). When that list is already
@@ -162,7 +162,7 @@ function useShownRow(
  * read from its own record (`GET /api/jobs/<id>/files/<rowid>`) once, when `wanted` (skipped files are hidden and the
  * tree is showing). Empty when the file is not a skipped one, has no folder, or could not be read; undefined until
  * known. A refusal is not retried and says nothing: the folder simply hides with the others. The request is marked automatic
- * (D60): the person asked for the tree, and this lookup is the page's own, so it does not slide the session.
+ *: the person asked for the tree, and this lookup is the page's own, so it does not slide the session.
  */
 function useOpenedDirs(jobId: number, opened: number | undefined, wanted: boolean): string[] | undefined {
   const [found, setFound] = useState<{ rowid: number; dirs: string[] }>();
@@ -274,10 +274,10 @@ interface CountsLineProps {
 /**
  * The filter links with the job's counts, `All 340 · Imported 118 · Skipped 210 · …`, the one in
  * force pressed; Partial and Skipped only when above 0, on every job (the owner's
- * call 5). A drop job's files already imported have no rows (`counts.skippedUnlisted`, R300), so its
+ * call 5). A drop job's files already imported have no rows (`counts.skippedUnlisted`), so its
  * All reads `Listed N` while some are unlisted: N is the rows, not every file. When none of its
  * skipped files is listed, Skipped is plain text, `Skipped N (not listed)`, with nothing to filter to
- * (R292); otherwise the Skipped filter lists the rows there are, and `(M not listed)` follows it in
+ *; otherwise the Skipped filter lists the rows there are, and `(M not listed)` follows it in
  * muted text, which also describes the button (`aria-describedby`).
  */
 function CountsLine({ counts, status, dropJob, onFilter }: Readonly<CountsLineProps>): ReactElement {
@@ -418,9 +418,9 @@ interface FilesTabProps {
  * the folders of every matching file. Filters, search and paging stay in this component. A
  * thumbnail strip click (`aim:show-file`, or the URL's `#file-<rowid>` changing) switches to the
  * list with no filter and no search, opens the page that holds the file's row and scrolls it into
- * view (R122). A drop-folder job (`dropJob`) lists only the files it acted on: while some are not
+ * view. A drop-folder job (`dropJob`) lists only the files it acted on: while some are not
  * listed its All link reads Listed, and its Skipped entry tells the listed from the unlisted
- * (`CountsLine`; R245, R292, R300). The Skipped filter is the person asking for skipped files: while it is the
+ * (`CountsLine`). The Skipped filter is the person asking for skipped files: while it is the
  * selected state the job page's "Hide skipped" counts as off (`useReportFiles`). While skipped files are hidden the
  * list looks on by itself: when fewer rows show than a page holds and pages remain it asks for the next page, through
  * the request the pager makes, one at a time, until a page's worth shows or the last page is held; the rows append

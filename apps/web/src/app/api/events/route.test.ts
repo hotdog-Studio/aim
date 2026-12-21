@@ -30,7 +30,7 @@ const get = (signal?: AbortSignal, cookie?: string) =>
     { params: Promise.resolve({}) },
   );
 
-/** A ticker the test drives by hand: `tick()` runs the checks as the timer would every SESSION_CHECK_MS (R501). */
+/** A ticker the test drives by hand: `tick()` runs the checks as the timer would every SESSION_CHECK_MS. */
 function manualTicker() {
   const checks: Array<() => void> = [];
   let stopped = 0;
@@ -176,7 +176,7 @@ describe('GET /api/events', () => {
     await next;
   });
 
-  // C5-01: a revoked or expired session loses its stream within one ping.
+  // A revoked or expired session loses its stream within one ping.
   describe('with the login on', () => {
     let cookie: string;
     let token: string;
@@ -275,7 +275,7 @@ describe('GET /api/events', () => {
       await next;
     });
 
-    // The owner's D60: only a person's actions slide the session. D55's watchdog makes reconnects routine,
+    // Only a person's actions slide the session. The watchdog makes reconnects routine,
     // so a connect must not push expires_at out, or an idle tab would never expire (final review CW-1).
     it.each([false, true])('a connect does not slide the session (remember: %s)', async (remember) => {
       await startStub(['{"a":1}']);

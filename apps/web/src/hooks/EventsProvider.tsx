@@ -14,15 +14,15 @@ import { EventHub } from './event-hub.ts';
 
 const EventsContext = createContext<EventHub | undefined>(undefined);
 
-/** The tab's shared hub, or undefined outside an `EventsProvider` (R336: nothing here throws). */
+/** The tab's shared hub, or undefined outside an `EventsProvider` (nothing here throws). */
 export function useEventHub(): EventHub | undefined {
   return useContext(EventsContext);
 }
 
 /**
- * The tab's one event stream (R322): it wraps the top bar and every page of the app layout, opens
+ * The tab's one event stream: it wraps the top bar and every page of the app layout, opens
  * the single `EventSource('/api/events')`, and keeps the unread count. `useEvents` inside it reads
- * this stream instead of opening its own (R337). `initialUnread` is the server's count at render:
+ * this stream instead of opening its own. `initialUnread` is the server's count at render:
  * the hub's first value, so the first client render prints what the server printed (no hydration
  * mismatch); the stream is opened in an effect, never during render.
  */
@@ -67,7 +67,7 @@ export function useEventFrames(listener: (event: AimEvent) => void): void {
 /**
  * `listener` each time the tab's stream comes back after a drop (not on its first open): frames
  * sent while it was down are lost, so a component that keeps a list from them fetches it again
- * (Task 127b). Never called outside a provider. The listener may change between renders without
+ *. Never called outside a provider. The listener may change between renders without
  * resubscribing.
  */
 export function useStreamReconnect(listener: () => void): void {

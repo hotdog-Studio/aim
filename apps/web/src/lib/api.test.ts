@@ -75,14 +75,14 @@ describe('api', () => {
     expect((err as ApiError).errors).toBeUndefined();
   });
 
-  it('says "AIM answered <status>" when a non-JSON error has no status text, as over HTTP/2 (C5-06)', async () => {
+  it('says "AIM answered <status>" when a non-JSON error has no status text, as over HTTP/2', async () => {
     stubFetch(reply(502, '<html>bad gateway</html>'));
     const err = await api('/api/x').catch((e: unknown) => e);
     expect(err).toMatchObject({ status: 502, message: 'AIM answered 502' });
     expect(errorMessages(err)).toEqual(['AIM answered 502']);
   });
 
-  it('says it too for a JSON error whose error is not text, and for apiRaw (C5-06)', async () => {
+  it('says it too for a JSON error whose error is not text, and for apiRaw', async () => {
     stubFetch(reply(520, { error: 7 }));
     expect(await api('/api/x').catch((e: unknown) => e)).toMatchObject({ message: 'AIM answered 520' });
     stubFetch(reply(504, 'gateway timeout'));
@@ -155,7 +155,7 @@ describe('apiRaw', () => {
   });
 });
 
-describe("automatic requests (the owner's D60)", () => {
+describe("automatic requests", () => {
   const headerOf = () => new Headers((fetchMock.mock.calls[0]![1] as RequestInit).headers).get('x-aim-automatic');
 
   it('api() sends the automatic marker only when asked', async () => {

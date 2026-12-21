@@ -7,7 +7,7 @@ const out = exportRoot('16-notifications');
 
 /** The bell in the top bar: its title is its accessible name, "Notifications" or "Notifications, N unread". */
 const BELL = 'header a[href="/notifications"]';
-/** The tab's icon link: the site icon, or `icon-unread.svg` while anything is unread (R327). */
+/** The tab's icon link: the site icon, or `icon-unread.svg` while anything is unread. */
 const TAB_ICON = 'link[rel="icon"]';
 const UNREAD_ICON = 'icon-unread.svg';
 

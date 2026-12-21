@@ -1,4 +1,4 @@
-// What the desktop app's click on a notification tells the page (design 6.6, D158): the shell opens the entry's page with `aim_read=<id>` in
+// What the desktop app's click on a notification tells the page: the shell opens the entry's page with `aim_read=<id>` in
 // the address, and the page that loads (only one with the app's bridge, `DesktopBridge`) marks that entry read as following its link inside
 // AIM does, and takes the word out of the address, so a reload or a copied address carries nothing. The shell makes no request of its own.
 

@@ -14,7 +14,7 @@ const RAW = 'application/octet-stream';
 const CLIENT_GONE = 499;
 
 /**
- * R256: a chunk is raw bytes. A Content-Type other than application/octet-stream (parameters and
+ * A chunk is raw bytes. A Content-Type other than application/octet-stream (parameters and
  * case aside) is 415, so a JSON body is never appended to a file; none at all is accepted (a
  * `Blob.slice()` carries no type) and forwarded as octet-stream, as the worker requires.
  */
@@ -53,7 +53,7 @@ function contentLength(req: Request, span: number): string {
  * here (it sits outside the 1 MiB JSON cap). The worker's status and JSON are relayed unchanged: 200
  * `{ offset, done, mismatch? }`, 416 `{ error, offset }`, 409 `{ error, queued? }`, 413, 404.
  *
- * R257: a browser that goes away mid-chunk (a phone that slept) is routine, not an error. Its
+ * A browser that goes away mid-chunk (a phone that slept) is routine, not an error. Its
  * `req.signal` has already aborted the worker's request; the route ends quietly with a 499 nobody
  * reads instead of logging a 500.
  */

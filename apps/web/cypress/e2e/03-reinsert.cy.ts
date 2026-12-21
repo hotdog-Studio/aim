@@ -1,11 +1,11 @@
 // Flow 3 (spec "E2E", core flows): plug the same card again: zero new files. The spec runs flow
-// 2's import itself (R184), then pulls the card and plugs it back in. A check that finds nothing
-// leaves no job (Task w10empty): the card's row says it was checked and the job list does not grow.
+// 2's import itself, then pulls the card and plugs it back in. A check that finds nothing
+// leaves no job: the card's row says it was checked and the job list does not grow.
 import type { JobItem } from '../support/commands.ts';
 import { BASIC_DATED, exportRoot } from '../support/stack.ts';
 
 const out = exportRoot('03-reinsert');
-/** The slow drop-in's wait before each file (R185): the first job runs for about 1.5 s. */
+/** The slow drop-in's wait before each file: the first job runs for about 1.5 s. */
 const SLOW_MS = 300;
 
 describe('re-insert', () => {

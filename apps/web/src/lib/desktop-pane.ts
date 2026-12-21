@@ -1,4 +1,4 @@
-// The words and the small rules of the Settings pane "Desktop app" (D153), apart from the component so a unit test can reach them. The pane mirrors the tray menu's settings, so its
+// The words and the small rules of the Settings pane "Desktop app", apart from the component so a unit test can reach them. The pane mirrors the tray menu's settings, so its
 // words are the tray's, character for character (`apps/desktop/src/texts.ts`): `web-mirror.test.ts` in the desktop package compares each one, because the web cannot import them.
 import type { DesktopSettings } from './desktop.ts';
 

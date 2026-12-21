@@ -301,7 +301,7 @@ describe('<NotificationList>', () => {
       cy.contains('button', 'Mark read').should('not.exist');
     });
 
-    it('"Mark all read" under an event filter posts the event with the newest id (C5-04, D11)', () => {
+    it('"Mark all read" under an event filter posts the event with the newest id', () => {
       cy.intercept(READ, { body: { unread: 5 } }).as('read');
       mountList(
         [entry(40, { event: 'job.problem' }), entry(12, { event: 'job.problem' })],
@@ -386,7 +386,7 @@ describe('<NotificationList>', () => {
       cy.get('ul.space-y-1 > li').first().should('contain.text', 'Card 2 imported');
     });
 
-    it('keeps the list at the page size, dropping the oldest as a new entry arrives (decision 3)', () => {
+    it('keeps the list at the page size, dropping the oldest as a new entry arrives', () => {
       mountList([entry(3), entry(2), entry(1)], query({ show: 'all', per_page: 3 }));
       openStream();
       emit(frame(entry(4)));
@@ -457,7 +457,7 @@ describe('<NotificationList>', () => {
       cy.get('details li').should('contain.text', 'sending…');
     });
 
-    describe('after the stream reconnects (Task 127b)', () => {
+    describe('after the stream reconnects', () => {
       const LIST = { method: 'GET', pathname: '/api/notifications' };
       const reconnect = () => {
         cy.then(() => FakeEventSource.latest().fail());
@@ -475,7 +475,7 @@ describe('<NotificationList>', () => {
         reconnect();
         cy.wait('@list').then(({ request }) => {
           expect(request.url).to.match(/\/api\/notifications\?show=all&event=job\.finished&page=1&per_page=50$/);
-          // A reconnect's resync is the page's own, no person's: it must not slide the session (D60).
+          // A reconnect's resync is the page's own, no person's: it must not slide the session.
           expect(request.headers['x-aim-automatic']).to.equal('1');
         });
         cy.get('ul.space-y-1 > li').should('have.length', 2);
@@ -505,7 +505,7 @@ describe('<NotificationList>', () => {
       });
     });
 
-    it('opening the page marks nothing read: the entries stay unread, the bell count stays, and "Mark all read" still clears them (D164)', () => {
+    it('opening the page marks nothing read: the entries stay unread, the bell count stays, and "Mark all read" still clears them', () => {
       cy.intercept(READ, { body: { unread: 0 } }).as('read');
       cy.mount(
         <WithRouter router={stubRouter()}>

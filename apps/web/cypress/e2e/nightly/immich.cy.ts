@@ -1,4 +1,4 @@
-// The nightly Immich lane (plan Task 60, spec "E2E" nightly; R193–R195): the fixture card imported
+// The nightly Immich lane: the fixture card imported
 // into a real Immich v3.3.5 (docker-compose.e2e.immich.yml), its album and assets checked through
 // Immich's own API; after Forget history the card goes to Immich again and is skipped there as
 // duplicates; and an ntfy notifier's non-ASCII title, sent as an RFC 2047 encoded word, read back
@@ -125,7 +125,7 @@ describe('immich (nightly)', () => {
     cy.then(() => immichGet(apiKey, '/api/assets/statistics')).should('deep.equal', { images: 4, videos: 1, total: 5 });
     cy.get<JobItem>('@first').then(immichChip).should('have.attr', 'title', 'immich: 5 done · 0 skipped · 0 failed');
 
-    // R110: an Immich result links the asset's page under the instance's url, and that asset is this file.
+    // An Immich result links the asset's page under the instance's url, and that asset is this file.
     cy.contains('tr[id^="file-"]', 'DCIM/100MSDCF/DSC00001.JPG').as('row');
     cy.get('@row').contains('summary', 'See details…').click();
     cy.get('@row').contains('th', 'Exporter').closest('table').find('tbody tr').as('results');
@@ -142,7 +142,7 @@ describe('immich (nightly)', () => {
       .its('originalFileName')
       .should('eq', 'DSC00001.JPG');
 
-    // R193: with its dedupe records forgotten the card goes to Immich again, which already has every file.
+    // With its dedupe records forgotten the card goes to Immich again, which already has every file.
     cy.unplug('basic');
     cy.apiRequest('DELETE', `/api/volumes/${BASIC_ID}/history`).its('body').should('deep.equal', { deleted: 5 });
     cy.plug('basic');
@@ -155,7 +155,7 @@ describe('immich (nightly)', () => {
     cy.then(() => albums(apiKey)).should('deep.equal', [[ALBUM, 5]]);
     cy.then(() => immichGet(apiKey, '/api/assets/statistics')).its('total').should('eq', 5);
 
-    // R195: one message per finished job, each title as ntfy decoded AIM's encoded word.
+    // One message per finished job, each title as ntfy decoded AIM's encoded word.
     const poll: NtfyPoll = {
       server: ntfyUrl(),
       topic: TOPIC,

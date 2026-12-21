@@ -1,8 +1,8 @@
-// A stand-in for the desktop app's bridge, `window.aimDesktop` (design 6.5), for the component specs: the page is mounted in an ordinary
+// A stand-in for the desktop app's bridge, `window.aimDesktop`, for the component specs: the page is mounted in an ordinary
 // browser, so the shell's preload is not there and a spec sets the object itself. Each picker is a stub that answers with what the spec
 // says the "user" chose in the system's dialog, so what the page asks of the dialog can be read back. The four calls that tell the shell what is
-// going on (design 6.6) are stubs too: `@notify`, `@setUnread`, `@deviceAttached` and `@setActivity` record what the page passed. The two calls of the switch
-// for other devices (design 6.7) are `@getOtherDevices` and `@setOtherDevices`, and the shell behind them is what `installBridge` gives back: it remembers the switch
+// going on are stubs too: `@notify`, `@setUnread`, `@deviceAttached` and `@setActivity` record what the page passed. The two calls of the switch
+// for other devices are `@getOtherDevices` and `@setOtherDevices`, and the shell behind them is what `installBridge` gives back: it remembers the switch
 // as the shell does (turning it on makes the state the spec said it becomes, turning it off makes it off), and the spec may change what it says or make it refuse.
 
 import type { AimDesktop, DesktopPlatform, DesktopSettings, OtherDevicesState, PageSettings } from '../../src/lib/desktop.ts';
@@ -14,7 +14,7 @@ export interface StandInOptions {
   folder?: string | null;
   /** What the file dialog answers: the file chosen, or `null` for a cancel. */
   file?: string | null;
-  /** The sentence the shell gave for under the import folder (D119), or `null`. */
+  /** The sentence the shell gave for under the import folder, or `null`. */
   note?: string | null;
   /** The pickers fail instead (the dialog could not be opened). */
   fail?: boolean;

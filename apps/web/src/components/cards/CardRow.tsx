@@ -17,7 +17,7 @@ import { NicknameEdit } from './NicknameEdit.tsx';
 import { OfCard } from './OfCard.tsx';
 import { RulesForm } from './RulesForm.tsx';
 
-/** A listed card without its raw `rules` text: the row gets the rules parsed, and nothing in the browser reads the text (R82). */
+/** A listed card without its raw `rules` text: the row gets the rules parsed, and nothing in the browser reads the text. */
 export type CardVolume = Omit<VolumeListItem, 'rules'>;
 
 /** What the worker answers to a PATCH: the volume row, without the list's counts. */

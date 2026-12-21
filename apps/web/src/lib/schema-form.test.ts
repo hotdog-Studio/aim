@@ -93,7 +93,7 @@ describe('widgetOf', () => {
     });
   });
 
-  it('takes an options source that starts with test: for the list a Test answered with, before the API sources (R597)', () => {
+  it('takes an options source that starts with test: for the list a Test answered with, before the API sources', () => {
     expect(widgetOf({ type: 'string', options: 'test:libraries' })).toBe('testOptions');
     expect(widgetOf({ type: 'string', options: 'rclone/remotes' })).toBe('options');
     expect(widgetOf({ type: 'string', options: 'test:libraries', secret: true })).toBe('secret');

@@ -70,7 +70,7 @@ export function typeOf(prop: JsonSchema): string | undefined {
  * another type is shown read-only); a `widget` meta names a custom control when it is in
  * `registered`, else the property falls through to its plain input; `options` is a select
  * filled from the API, except `test:<key>`, a select over the list the last Test answered with
- * (R597); `enum` a select; then by type. What has no control (a record, a list of objects) is
+ *; `enum` a select; then by type. What has no control (a record, a list of objects) is
  * shown as read-only JSON.
  */
 export function widgetOf(prop: JsonSchema, registered: readonly string[] = []): Control {

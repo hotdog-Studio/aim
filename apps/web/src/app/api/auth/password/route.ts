@@ -21,7 +21,7 @@ const Body = z.object({ current: z.string(), new: z.string() });
 const WindowBody = z.object({ new: z.string() });
 
 /**
- * Changes a password. A browser's session changes its own user's and must give the current one. The app window (design 6.4, D104; D145)
+ * Changes a password. A browser's session changes its own user's and must give the current one. The app window
  * is signed in with no user, by the shell's secret and CSRF token, which no browser holds (`requireSession` gives that session only for a request
  * that carries the secret and not the door's mark): it sets the browser sign-in user's password with no old one. The browser's sessions are not ended.
  */

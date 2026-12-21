@@ -1,15 +1,15 @@
-// The nightly loop lane's flow 2 (plan Task 60, R197): the same auto-import, from a card that is a
+// The nightly loop lane's flow 2: the same auto-import, from a card that is a
 // real block device. The stack (docker-compose.e2e.loop.yml) runs the image privileged with
 // AIM_ALLOW_LOOP=1 and no fake devices, and its `loop` helper plugs a FAT32 image of the fixture
 // card `basic` in as a loop device, which the worker finds through lsblk → blkid → mount -o ro.
 // The test hooks need fake devices, so there is no reset: the spec runs once on a fresh stack
 // (scripts/preflight-nightly.mjs, Jenkinsfile.nightly). Other loop devices of the host reach the
-// worker too and are released as not cameras (R208): the card is told by its label and UUID.
+// worker too and are released as not cameras: the card is told by its label and UUID.
 import { BASIC_DATED, exportRoot } from '../../support/stack.ts';
 import type { LoopCard } from '../../tasks.ts';
 
 const out = exportRoot('nightly-loop-import');
-/** The slow drop-in's wait before each file (R185): about five seconds of `Importing` to watch. */
+/** The slow drop-in's wait before each file: about five seconds of `Importing` to watch. */
 const SLOW_MS = 1000;
 /** The card image's FAT label (the helper's AIM_LOOP_LABEL): its name on the dashboard and in the catalogue. */
 const LABEL = 'BASIC';
@@ -43,7 +43,7 @@ describe('loop import (nightly)', () => {
         order: 0,
         config: { root: `${out.stack}/nas` },
       };
-      // Second in order, so the job's files settle one a second (R185); it writes its own root.
+      // Second in order, so the job's files settle one a second; it writes its own root.
       const slow = {
         id: 'slow',
         type: 'slow-exporter',
@@ -78,7 +78,7 @@ describe('loop import (nightly)', () => {
     });
 
     cy.visit('/jobs');
-    // Files: to import / imported / skipped / ignored / failed (R180).
+    // Files: to import / imported / skipped / ignored / failed.
     cy.get('tbody tr').should('have.length', 1);
     cy.get('tbody tr').first().as('job');
     cy.get('@job').contains('td', new RegExp(`^${LABEL}$`)).should('be.visible');

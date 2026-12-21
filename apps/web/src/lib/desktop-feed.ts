@@ -1,4 +1,4 @@
-// What the page tells the desktop app's shell (design 6.6, D109): the unread count, each new notification, a device being plugged in, and what
+// What the page tells the desktop app's shell: the unread count, each new notification, a device being plugged in, and what
 // AIM is doing. It reads only the tab's one event stream (the `EventHub` the layout already has) and calls the bridge's four calls; it holds no
 // state of the app and decides nothing the shell decides (whether a notification is shown, whether the window opens). No React: the
 // subscription is the hub's own, so a hidden window's page, which does not render, still passes everything on.

@@ -137,7 +137,7 @@ describe('withNotification', () => {
     ]);
   });
 
-  it('drops the oldest entries beyond the page size as it adds one (decision 3)', () => {
+  it('drops the oldest entries beyond the page size as it adds one', () => {
     const full = [entry(3), entry(2), entry(1)];
     expect(withNotification(full, frame(entry(4)), query({ per_page: 3 })).map((n) => n.id)).toEqual([4, 3, 2]);
     // Under the page size nothing goes.

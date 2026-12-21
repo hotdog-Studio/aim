@@ -1,4 +1,4 @@
-// The local showcase's helpers (Task 180, SH-14/SH-15): `shoot` takes the pictures of one state in every look and records them,
+// The local showcase's helpers: `shoot` takes the pictures of one state in every look and records them,
 // `prepare` starts a state from a reset stack, and the small commands the specs share. Specs import from here only; the e2e
 // commands (cy.resetAim, cy.setupAndLogin, cy.apiRequest, ...) come from the e2e support file as in every e2e spec.
 import type { AppSettings } from '@aim/core/settings';
@@ -13,7 +13,7 @@ export function showcaseAt(): string {
   return at;
 }
 
-/** Text whose value changes from run to run (a time, a rate, a duration, free space): marked `data-volatile` where it renders (SH-15). */
+/** Text whose value changes from run to run (a time, a rate, a duration, free space): marked `data-volatile` where it renders. */
 const VOLATILE = '[data-volatile]';
 
 /** A mask: the element's own box painted solid and its text hidden. CSS, not `cy.screenshot({ blackout })`, which places its boxes by the element's position on the page and so mis-places them inside a scrolling box and in a stitched full-page picture. */
@@ -22,7 +22,7 @@ const mask = (selectors: readonly string[]): string => {
   return boxes.join(',') + '{color:transparent!important;background:#000!important;border-color:#000!important;text-shadow:none!important}';
 };
 
-/** The base state of a page also shows at 320 px and at 640x400 (1280x800 at 200 % zoom), as the visual pass's looks have it (D31). */
+/** The base state of a page also shows at 320 px and at 640x400 (1280x800 at 200 % zoom), as the visual pass's looks have it. */
 const BASE_LOOKS: readonly Look[] = [
   ...LOOKS,
   { viewport: 'narrow', scheme: 'light' },
@@ -129,7 +129,7 @@ function settled(win: Window, loading: boolean): Promise<boolean> {
 
 const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
 
-/** axe on the page as it stands, report only (D32): the result goes to the run's records, nothing fails. */
+/** axe on the page as it stands, report only: the result goes to the run's records, nothing fails. */
 function axeReport(id: string): void {
   cy.window({ log: false }).then((win) => {
     if (!('axe' in win)) cy.injectAxe();
@@ -190,7 +190,7 @@ function short(text: string): string {
 /**
  * A directory of this state's own for its exporters' roots: `<spec>-<start of the test's title>-<4 hex of the whole title>`, at most about
  * 50 characters, the same on every run and whatever else is added to or skipped in the file (a counter would shift, and with it the status
- * strip in every later picture; SH-15). One state has one root: its exporters sit in subfolders (`nas`, `slow`, `backup`). The root is
+ * strip in every later picture). One state has one root: its exporters sit in subfolders (`nas`, `slow`, `backup`). The root is
  * claimed with the run's node side, which fails the test at once if another state of the run has the same root.
  */
 export function showcaseRoot(spec: string): ExportRoot {
@@ -287,7 +287,7 @@ export function cardRow(name: string): Cypress.Chainable<JQuery<HTMLLIElement>> 
   return cy.contains('li', name);
 }
 
-/** Seeds history (Task 178's `POST /test/seed`), counted back from the showcase's instant. */
+/** Seeds history (`POST /test/seed`), counted back from the showcase's instant. */
 export function seed(body: Record<string, unknown>): Cypress.Chainable<Cypress.Response<unknown>> {
   return cy.apiRequest('POST', '/api/test/seed', { at: showcaseAt(), ...body });
 }

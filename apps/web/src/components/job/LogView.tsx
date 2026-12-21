@@ -26,7 +26,7 @@ export interface LogViewProps {
   jobId: number;
   /** The job is queued or running: stream its new lines and poll for the stored ones. */
   live: boolean;
-  /** The container's zone, in which the lines' times show (R78). */
+  /** The container's zone, in which the lines' times show. */
   tz: string;
 }
 
@@ -40,7 +40,7 @@ function byLogOrder(a: JobLogEntry, b: JobLogEntry): number {
   return a.rowid - b.rowid;
 }
 
-/** `rows` plus the `fresh` rows it does not hold yet (by rowid, R71), in log order. */
+/** `rows` plus the `fresh` rows it does not hold yet (by rowid), in log order. */
 function mergeRows(rows: JobLogEntry[], fresh: JobLogEntry[]): JobLogEntry[] {
   const held = new Set(rows.map((r) => r.rowid));
   const added = fresh.filter((r) => !held.has(r.rowid));
@@ -61,7 +61,7 @@ function pendingLines(streamed: LogLine[], rows: JobLogEntry[], jobId: number): 
     });
 }
 
-/** One log line: its time (the showcase masks that alone, SH-15), the level and the text, as one run of text. */
+/** One log line: its time (the showcase masks that alone), the level and the text, as one run of text. */
 function LineText({ l, tz }: Readonly<{ l: { ts: string | null; level: string | null; line: string | null }; tz: string }>): ReactElement {
   return (
     <>
@@ -118,7 +118,7 @@ function LogPanel({ jobId, live, tz, streamed, readJob }: Readonly<PanelProps>):
   /**
    * The scrollTop the follow last set (clamped, as read back), until the next scroll event. An
    * event at that position is the follow's own: the box was at the bottom, also when it shrank
-   * before the event came and now reads short of its end (R203). Any scroll event clears it, since
+   * before the event came and now reads short of its end. Any scroll event clears it, since
    * a follow that left scrollTop where it was sends none.
    */
   const followedTo = useRef<number | undefined>(undefined);
@@ -130,7 +130,7 @@ function LogPanel({ jobId, live, tz, streamed, readJob }: Readonly<PanelProps>):
   useEffect(() => {
     let stale = false;
     let held: JobLogEntry[] = [];
-    // Only the first read of a job in this tab is the page's load, a person's (D60). Each poll is the timer's, and so is
+    // Only the first read of a job in this tab is the page's load, a person's. Each poll is the timer's, and so is
     // the re-read when `live` flips for a job already read (it ended while the tab was open).
     const rerun = readJob.current === jobId;
     const read = async (url: string, automatic = false): Promise<void> => {
@@ -221,12 +221,12 @@ function LiveLog(props: Readonly<LogViewProps & { readJob: RefObject<number | un
  * The job's full log in mono, newest at the bottom, with a download link. While `live`, this
  * job's lines arrive over the event stream and the stored log is polled; when `live` turns
  * false the stream closes, polling stops and the whole log is read once more. This job leaving
- * the live set, also before the stream's first frame, refreshes the page (useEvents' `jobId`,
- * R132), which turns `live` false; another job ending does not.
+ * the live set, also before the stream's first frame, refreshes the page (useEvents' `jobId`),
+ * which turns `live` false; another job ending does not.
  */
 export function LogView(props: Readonly<LogViewProps>): ReactElement {
   // The panel is a different component live and not, so a job ending remounts it: this ref outlives that. Effects run
-  // child first, so the panel's first read of a job sees it unset; a later panel for the same job sees it set (D60).
+  // child first, so the panel's first read of a job sees it unset; a later panel for the same job sees it set.
   const readJob = useRef<number | undefined>(undefined);
   useEffect(() => {
     readJob.current = props.jobId;

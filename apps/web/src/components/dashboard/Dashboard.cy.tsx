@@ -63,9 +63,9 @@ const recent = (o: Partial<JobListItem> = {}): JobListItem => ({
 
 const EMPTY = 'Plug in a camera or card reader, or upload photos.';
 const RESUME = 'Pick the same photos again to resume; what already arrived is kept.';
-/** The engine's storage key: this browser's id, its card and a remembered upload (R250). */
+/** The engine's storage key: this browser's id, its card and a remembered upload. */
 const KEY = 'aim.upload';
-/** The session flag a Close of the upload panel leaves (D14). */
+/** The session flag a Close of the upload panel leaves. */
 const CLOSED = 'aim.upload.closed';
 const WAITING = 'An upload is waiting — Open';
 const KITCHEN = 'b'.repeat(32);
@@ -214,7 +214,7 @@ describe('<Dashboard>', () => {
     cy.contains('li', 'SONY_A7').should('be.visible');
   });
 
-  it('leaves an ignored upload card out of "Upload as" (R270)', () => {
+  it('leaves an ignored upload card out of "Upload as"', () => {
     const ignored = volume({ id: `upload-${'e'.repeat(32)}`, label: 'Old laptop', vendor: null, model: 'Upload', fstype: 'upload', ignored: 1 });
     cy.intercept('GET', '/api/volumes', { body: [...VOLUMES, ignored] }).as('volumes');
     mountDashboard();
@@ -273,7 +273,7 @@ describe('<Dashboard>', () => {
     cy.contains('1 file · 4 B').should('be.visible');
   });
 
-  it('opens the panel by itself when a reloaded page finds its upload waiting, so the resume prompt shows (R250)', () => {
+  it('opens the panel by itself when a reloaded page finds its upload waiting, so the resume prompt shows', () => {
     localStorage.setItem(KEY, JSON.stringify({ id: KITCHEN, cardId: KITCHEN, job: { jobId: 7, files: [[0, 'd'.repeat(32), 4]] } }));
     mountDashboard();
     cy.contains(RESUME).should('be.visible');
@@ -284,7 +284,7 @@ describe('<Dashboard>', () => {
     cy.contains('button', 'Upload photos…').should('be.visible');
   });
 
-  describe('a Close that sticks for the browser session (D14)', () => {
+  describe('a Close that sticks for the browser session', () => {
     const remember = (): void =>
       localStorage.setItem(KEY, JSON.stringify({ id: KITCHEN, cardId: KITCHEN, job: { jobId: 7, files: [[0, 'd'.repeat(32), 4]] } }));
 
@@ -480,7 +480,7 @@ describe('<Dashboard>', () => {
     cy.wait('@ignore').its('request.body').should('deep.equal', { ignored: true });
   });
 
-  it('imports a "No camera folders" card by hand through the same route as a camera card (D54)', () => {
+  it('imports a "No camera folders" card by hand through the same route as a camera card', () => {
     cy.intercept('POST', '/api/devices/SONY-1/import', { statusCode: 202, body: { job_id: 13 } }).as('import');
     mountDashboard({ initial: state({ devices: [{ ...card, state: 'not_camera' }] }) });
     cy.contains('A manual Import imports everything on this card').should('be.visible');
@@ -524,7 +524,7 @@ describe('<Dashboard>', () => {
     cy.contains('did not reload').should('not.exist');
   });
 
-  it('saves with the revision it read (Task 148, 104)', () => {
+  it('saves with the revision it read', () => {
     const settings = defaultSettings();
     cy.intercept('GET', '/api/settings', { body: { settings, revision: 7, plugins: [], plugin_errors: [] } });
     cy.intercept('PUT', '/api/settings', { body: { ok: true, reloaded: true, revision: 8 } }).as('put');
@@ -537,7 +537,7 @@ describe('<Dashboard>', () => {
     cy.get('[role=alert]').should('not.exist');
   });
 
-  it('re-reads and applies its one key again after a 409, then saves (Task 148, 104)', () => {
+  it('re-reads and applies its one key again after a 409, then saves', () => {
     const first = defaultSettings();
     const moved = { ...defaultSettings(), general: { ...first.general, inbox_events: ['elsewhere'] } };
     let reads = 0;
@@ -562,7 +562,7 @@ describe('<Dashboard>', () => {
     cy.get('[role=alert]').should('not.exist');
   });
 
-  it('puts the toggle back and says why after two 409s in a row (Task 148, 104)', () => {
+  it('puts the toggle back and says why after two 409s in a row', () => {
     cy.intercept('GET', '/api/settings', { body: { settings: defaultSettings(), revision: 3, plugins: [], plugin_errors: [] } }).as('get');
     cy.intercept('PUT', '/api/settings', { statusCode: 409, body: { error: 'stale', settings: defaultSettings(), revision: 4 } }).as('put');
     mountDashboard();
@@ -584,7 +584,7 @@ describe('<Dashboard>', () => {
     cy.get('@put.all').should('have.length', 1);
   });
 
-  it('says when auto-import is saved but the worker did not reload it (R85)', () => {
+  it('says when auto-import is saved but the worker did not reload it', () => {
     cy.intercept('GET', '/api/settings', { body: { settings: defaultSettings(), plugins: [], plugin_errors: [] } });
     cy.intercept('PUT', '/api/settings', { body: { ok: true, reloaded: false } }).as('put');
     mountDashboard();
@@ -662,7 +662,7 @@ describe('<Dashboard>', () => {
     cy.get('@refresh').should('not.have.been.called');
   });
 
-  it('shows "N tools missing" from a state frame and drops it when the tool is found (Task 190)', () => {
+  it('shows "N tools missing" from a state frame and drops it when the tool is found', () => {
     cy.intercept('GET', '/api/state', { body: state() }).as('state');
     mountDashboard();
     streamsOpened(1).then(() => FakeEventSource.latest().open());
@@ -742,7 +742,7 @@ describe('<Dashboard>', () => {
       cy.wrap(delays, { log: false }).should((started) => {
         expect(started.filter((ms) => ms === 1_000)).to.have.length(n);
       });
-    armed(1); // the session probe waits a second after the stream is lost (design 6.7)
+    armed(1); // the session probe waits a second after the stream is lost
     cy.tick(1_000);
     cy.wait('@state'); // the session probe; its answer arms the 1 s backoff
     armed(2);
@@ -751,7 +751,7 @@ describe('<Dashboard>', () => {
     cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
   });
 
-  it('holds one stream per tab inside the events provider, and still follows it (R322)', () => {
+  it('holds one stream per tab inside the events provider, and still follows it', () => {
     function Bell(): ReactElement {
       return <output data-cy="unread">{useUnreadCount()}</output>;
     }

@@ -158,7 +158,7 @@ describe('listVolumes', () => {
     expect(counts).toEqual({ v1: 4, v2: 2, v3: 0 });
   });
 
-  it('counts a recognised file once: a second index row with the same bytes under a shifted time is not another file (Task 196)', () => {
+  it('counts a recognised file once: a second index row with the same bytes under a shifted time is not another file', () => {
     const hour = 3_600_000;
     db.insert(importedFiles)
       .values([
@@ -225,7 +225,7 @@ describe('listJobs', () => {
     expect(listJobs(db, jq({ from: '2026-10-02T00:00:00Z', to: '2026-10-02T23:59:59Z' })).items.map((j) => j.id)).toEqual([2]);
   });
 
-  it('takes a date-only `to` as the whole of that day (R70)', () => {
+  it('takes a date-only `to` as the whole of that day', () => {
     db.insert(jobs).values({ id: 4, volume_id: 'v2', status: 'success', started_at: '2026-10-27T18:42:00.000Z' }).run();
     expect(listJobs(db, jq({ to: '2026-10-27' })).items.map((j) => j.id)).toEqual([4, 3, 2, 1]);
     expect(listJobs(db, jq({ to: '2026-10-26' })).items.map((j) => j.id)).toEqual([3, 2, 1]);
@@ -251,7 +251,7 @@ describe('listJobs', () => {
     expect(listJobs(db, jq({ from: '2026-02-30' }), 'America/New_York').total).toBe(4);
   });
 
-  describe('in a time zone (R80)', () => {
+  describe('in a time zone', () => {
     const ids = (o: Partial<JobsQuery>, tz?: string) => listJobs(db, jq(o), tz).items.map((j) => j.id);
 
     it('reads a date-only bound as that calendar day in the zone', () => {
@@ -291,7 +291,7 @@ describe('listJobs', () => {
     });
   });
 
-  it('leaves the settings snapshot out of every row but keeps the other job columns (R69)', () => {
+  it('leaves the settings snapshot out of every row but keeps the other job columns', () => {
     const items = listJobs(db, jq()).items;
     expect(items).toHaveLength(3);
     for (const item of items) {
@@ -316,7 +316,7 @@ describe('getJob', () => {
     expect(getJob(db, 1)!.exporter_summary[0]!.verified).toBe(1);
   });
 
-  it("counts an exporter's files once each, however many derived results a file has there (R139)", () => {
+  it("counts an exporter's files once each, however many derived results a file has there", () => {
     db.insert(exportResults)
       .values([
         // File 12 landed at NAS as itself (done in the fixture), a proxy and a still.
@@ -332,7 +332,7 @@ describe('getJob', () => {
     expect(listJobs(db, jq()).items.find((j) => j.id === 2)!.exporter_summary[0]).toEqual({ exporter_id: 'nas', done: 1, skipped: 1, failed: 1 });
   });
 
-  it("adds an Immich instance's snapshot url, which its result's link starts from (R110), and no other type's (R68)", () => {
+  it("adds an Immich instance's snapshot url, which its result's link starts from, and no other type's", () => {
     const immich = {
       ...snapshot,
       exporters: [
@@ -408,7 +408,7 @@ describe('getJob', () => {
   });
 });
 
-describe('countRetryableFiles (R141)', () => {
+describe('countRetryableFiles', () => {
   it('counts what the worker retries: partial, and failed without a card read error', () => {
     // Job 3 has one plain failure (row 15); a card read error beside it is not retryable.
     db.insert(jobFiles)
@@ -420,7 +420,7 @@ describe('countRetryableFiles (R141)', () => {
     expect(getJob(db, 1)!.files_retryable).toBe(0);
   });
 
-  it('counts the files a cut retry never reached that still owe an enabled instance, in a retry job only (R838)', () => {
+  it('counts the files a cut retry never reached that still owe an enabled instance, in a retry job only', () => {
     const store = (enabled: boolean): void => {
       const exporters = [{ id: 'nas', type: 'stub', name: 'NAS', order: 0, enabled, config: {} }];
       db.delete(settings).run();
@@ -528,7 +528,7 @@ describe('countRetryableFiles (R141)', () => {
     expect(countRetryableFiles(db, 4)).toBe(0);
   });
 
-  it('counts a support file whose copy failed, which keeps its reason, but not one that landed (Task 96)', () => {
+  it('counts a support file whose copy failed, which keeps its reason, but not one that landed', () => {
     db.insert(jobFiles)
       .values([
         { id: 16, job_id: 3, relpath: 'XDROOT/MEDIAPRO.XML', size: 9, status: 'failed', reason: 'support', error: 'nas: checksum mismatch' },
@@ -539,7 +539,7 @@ describe('countRetryableFiles (R141)', () => {
   });
 });
 
-describe('retriedAs (D7, C1-09)', () => {
+describe('retriedAs', () => {
   /** A retry of `of` on v1, ending `status`; `retryable` gives it a failed file. */
   function retry(id: number, of: number, status: string, retryable = false): void {
     db.insert(jobs).values({ id, volume_id: 'v1', status, retry_of: of }).run();
@@ -560,7 +560,7 @@ describe('retriedAs (D7, C1-09)', () => {
     expect(getJob(db, 5)!.retried_as).toBeNull();
   });
 
-  it('counts a retry whatever its outcome, so every older job of the chain points at the latest (R823)', () => {
+  it('counts a retry whatever its outcome, so every older job of the chain points at the latest', () => {
     for (const status of ['queued', 'running', 'success', 'partial', 'cancelled', 'failed']) {
       db.delete(jobFiles).where(eq(jobFiles.job_id, 4)).run();
       db.delete(jobs).where(eq(jobs.id, 4)).run();
@@ -598,7 +598,7 @@ describe('listJobFiles', () => {
     expect(listJobFiles(db, 2, fq({ per_page: 2, page: 5 }))).toMatchObject({ items: [], total: 3 });
   });
 
-  it('never carries the destination a result recorded: a restic repository or an Immich address may hold credentials (R884)', () => {
+  it('never carries the destination a result recorded: a restic repository or an Immich address may hold credentials', () => {
     db.sqlite.prepare("UPDATE export_results SET destination = 'https://user:secret@immich.lan' WHERE job_id = 2").run();
     const everywhere = [
       listJobFiles(db, 2, fq()).items,
@@ -621,7 +621,7 @@ describe('listJobFiles', () => {
   });
 });
 
-describe('pageOfRow (R122)', () => {
+describe('pageOfRow', () => {
   it('is the page of the list that holds the row, in relpath order under the same filters', () => {
     // Job 2 in relpath order: 12, 13, then 14 (MISC/readme.txt, ignored).
     expect(pageOfRow(db, 2, 14, fq({ per_page: 1 }))).toBe(3);
@@ -655,7 +655,7 @@ describe('jobFileCounts', () => {
     expect(jobFileCounts(db, 1)).toEqual({ ...none, all: 2, imported: 1, skipped: 1 });
   });
 
-  describe('a drop-folder job, which lists only the files it acted on (R245, R292, R300)', () => {
+  describe('a drop-folder job, which lists only the files it acted on', () => {
     beforeEach(() => {
       db.insert(volumes)
         .values([
@@ -699,7 +699,7 @@ describe('jobFileCounts', () => {
       expect(jobFileCounts(db, 7)).toEqual({ ...none, all: 1, skipped: 1, skippedUnlisted: 0 });
     });
 
-    it('never counts fewer skipped than the listed rows, nor below zero unlisted (decision 5 of Task 126)', () => {
+    it('never counts fewer skipped than the listed rows, nor below zero unlisted', () => {
       db.sqlite.prepare('UPDATE jobs SET files_skipped = 0 WHERE id = 7').run();
       expect(jobFileCounts(db, 7)).toEqual({ ...none, all: 1, skipped: 1, skippedUnlisted: 0 });
     });
@@ -798,7 +798,7 @@ describe('thumbStripFiles', () => {
     ]);
   });
 
-  it('pages the strip by rowid: a limit, and the rows after a cursor, ignored ones never counted (R170)', () => {
+  it('pages the strip by rowid: a limit, and the rows after a cursor, ignored ones never counted', () => {
     db.insert(jobs).values({ id: 8, volume_id: 'v1', status: 'success', started_at: '2026-10-07T10:00:00Z' }).run();
     db.insert(jobFiles)
       .values(
@@ -832,7 +832,7 @@ describe('thumbStripFiles', () => {
     expect(thumbStripTotal(db, 99)).toBe(0);
   });
 
-  it('caps a page at 200 tiles, however many are asked for (R170)', () => {
+  it('caps a page at 200 tiles, however many are asked for', () => {
     db.insert(jobs).values({ id: 9, volume_id: 'v1', status: 'success', started_at: '2026-10-08T10:00:00Z' }).run();
     db.insert(jobFiles)
       .values(Array.from({ length: 250 }, (_, i) => ({ id: 2000 + i, job_id: 9, relpath: `DCIM/IMG_${i}.JPG`, size: i, mtime: i, status: 'imported' })))
@@ -843,7 +843,7 @@ describe('thumbStripFiles', () => {
     expect(thumbStripFiles(db, 9, { limit: 120 })).toHaveLength(120);
   });
 
-  it('counts the job’s own rows with a thumbnail made, ignored rows left out: the strip refreshes when it changes (R170, R132)', () => {
+  it('counts the job’s own rows with a thumbnail made, ignored rows left out: the strip refreshes when it changes', () => {
     // Job 6 has one thumbnail of its own (row 60); its skipped rows take theirs from job 5 and never change.
     expect(thumbStripReady(db, 6)).toBe(1);
     db.sqlite.prepare('UPDATE job_files SET thumb = 1 WHERE id IN (63, 64)').run(); // 63 is ignored: not counted
@@ -1010,7 +1010,7 @@ describe('jobFilesCsv', () => {
     expect(lines[4]).toBe('');
   });
 
-  it("gives each derived file's results a line of their own, under the original's and named by their variant (R139)", () => {
+  it("gives each derived file's results a line of their own, under the original's and named by their variant", () => {
     db.insert(jobs)
       .values({
         id: 4, volume_id: 'v1', status: 'partial', exporters: JSON.stringify(['nas', 'photos', 'b2']),
@@ -1030,7 +1030,7 @@ describe('jobFilesCsv', () => {
         { file_rowid: 40, exporter_id: 'b2', status: 'done', location: 'b2:photos/2026/MOV00004.MOV' },
         { file_rowid: 40, exporter_id: 'nas', status: 'done', location: 'proxy:/nas/proxy/2026/MOV00004.mp4' },
         { file_rowid: 40, exporter_id: 'photos', status: 'done', location: 'proxy:asset-2' },
-        // A failed derived result is stored as its bare variant (R143), so it lands on that variant's line.
+        // A failed derived result is stored as its bare variant, so it lands on that variant's line.
         { file_rowid: 40, exporter_id: 'b2', status: 'failed', location: 'proxy:', error: 'quota exceeded' },
         { file_rowid: 40, exporter_id: 'gone', status: 'done', location: 'proxy:elsewhere' },
       ].map((r) => ({ job_id: 4, verified: 0, ...r })))
@@ -1049,7 +1049,7 @@ describe('jobFilesCsv', () => {
     ]);
   });
 
-  it("keeps the original's line for its own results when a derived file's failure came first (R143)", () => {
+  it("keeps the original's line for its own results when a derived file's failure came first", () => {
     db.insert(jobs).values({ id: 4, volume_id: 'v1', status: 'partial', exporters: JSON.stringify(['nas']) }).run();
     db.insert(jobFiles).values({ id: 40, job_id: 4, relpath: 'DCIM/MOV00004.MOV', size: 9, status: 'failed' }).run();
     db.insert(exportResults)
@@ -1107,7 +1107,7 @@ describe('jobLog', () => {
     expect(rows[0]).toEqual({ rowid: 1, job_id: 1, ts: '2026-10-01T10:00:01Z', level: 'info', line: 'one' });
   });
 
-  it('keeps the lines written in the cursor’s own millisecond (R71)', () => {
+  it('keeps the lines written in the cursor’s own millisecond', () => {
     expect(readJobLog(db, 1, '2026-10-01T10:00:02Z').map((l) => [l.rowid, l.line])).toEqual([[2, 'two'], [3, 'three']]);
     expect(readJobLog(db, 1, '2026-10-01T10:00:01Z').map((l) => l.line)).toEqual(['one', 'two', 'three']);
     expect(readJobLog(db, 1, '2026-10-01T10:00:03Z')).toEqual([]);
@@ -1193,7 +1193,7 @@ describe('destinationFolders', () => {
     expect(destinationFolders(db, getJob(db, 3)!)).toEqual([]);
   });
 
-  it("reads a derived file's location without its variant prefix (R139)", () => {
+  it("reads a derived file's location without its variant prefix", () => {
     expect(
       destinationOf(
         { file_rowid: 40, exporter_id: 'nas', status: 'done', location: '/mnt/nas/2026/10/01/40.MOV' },
@@ -1215,7 +1215,7 @@ describe('recentJobs', () => {
     expect(recentJobs(db).map((j) => j.id)).toEqual([3, 2, 1]);
   });
 
-  it('ships no settings snapshot to the dashboard (R69)', () => {
+  it('ships no settings snapshot to the dashboard', () => {
     for (const item of recentJobs(db)) {
       expect(item).not.toHaveProperty('settings_snapshot');
       expect(Object.keys(item)).toEqual(expect.arrayContaining(JOB_COLUMNS));

@@ -1,10 +1,10 @@
-// The e2e suite's commands (plan Task 58, R178, R187). They drive the stack over its HTTP API with
+// The e2e suite's commands. They drive the stack over its HTTP API with
 // one session: its cookie lives in the browser's cookie jar (cy.request shares it with the page),
 // its CSRF token in this module, because `Cypress.env()` is switched off (allowCypressEnv: false).
-// The test hooks need both (R153), and a reset deletes every user and session, so `resetAim` logs in
+// The test hooks need both, and a reset deletes every user and session, so `resetAim` logs in
 // first and leaves the stack at first run: a spec's beforeEach is `cy.resetAim()`, then, unless it
 // tests the first run itself, `cy.setupAndLogin()`. Waiting for the stack is a node-side poll
-// (cypress/tasks.ts, R207): the browser never waits a fixed time.
+// (cypress/tasks.ts): the browser never waits a fixed time.
 import type { FolderLayout } from '@aim/core/layout';
 import type { AppSettings } from '@aim/core/settings';
 import type { CameraPlug, DropCard, DropFile, JobItem, StackAnswer, StackSession } from '../tasks.ts';
@@ -36,8 +36,8 @@ declare global {
   namespace Cypress {
     interface Chainable {
       /**
-       * Back to a first start (no user, session, job, card or settings row; R178): the drop folder
-       * emptied (R291) and the fake camera pulled out, then log in and reset, waiting up to 30 s for a worker that is still starting.
+       * Back to a first start (no user, session, job, card or settings row): the drop folder
+       * emptied and the fake camera pulled out, then log in and reset, waiting up to 30 s for a worker that is still starting.
        */
       resetAim(): Chainable<void>;
       /** `/api/auth/setup` (a 409 once a user exists is fine), then a login whose session the other commands use. */
@@ -51,7 +51,7 @@ declare global {
       /** Removes the fake card `<name>`, as pulling it out would. */
       unplug(name: string): Chainable<void>;
       /**
-       * Plugs the fake camera in (D27): fixture cards copied into its store, then its row appears after the
+       * Plugs the fake camera in: fixture cards copied into its store, then its row appears after the
        * worker's next poll. Needs the e2e stack's fake gphoto2; `cy.resetAim()` pulls it out again.
        */
       plugCamera(camera: CameraPlug): Chainable<void>;
@@ -153,7 +153,7 @@ Cypress.Commands.add('setupAndLogin', (username = USERNAME, password = PASSWORD)
     body: { username, password },
     failOnStatusCode: false,
   }).then((res) => {
-    // A 429 is a lockout some spec left behind: only a reset lifts it (R179).
+    // A 429 is a lockout some spec left behind: only a reset lifts it.
     expect(res.status, `POST /api/auth/login as ${username}: ${JSON.stringify(res.body)}`).to.eq(200);
     csrf = res.body.csrf;
   });
@@ -175,7 +175,7 @@ Cypress.Commands.add('testHook', (hook, body) => {
 Cypress.Commands.add('resetAim', () => {
   // What a spec dropped into the stack's /drop (or the worker moved there, root-owned) would import again after every later reset
   // (whose rows hold no fingerprint any more), so it goes first; the reset's walk then sees the
-  // folder empty (R291, R305).
+  // folder empty.
   cy.task('dropClear', undefined, { log: false });
   // A camera a failed spec left plugged would show as a device in every later one.
   cy.task('cameraUnplug', undefined, { log: false });

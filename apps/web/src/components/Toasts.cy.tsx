@@ -147,7 +147,7 @@ const describeInfoLog = (): string =>
 /**
  * A fake clock for timers only (the page's Date and the stub fetch are left alone), plus a log of the 8 s timers the
  * toasts start and clear. The toasts start and clear them in an effect after the render, which `cy.get(TOAST)` does not
- * wait for: a `cy.tick` that runs first moves the fake clock before the timer exists (R501: the timing cases wait on
+ * wait for: a `cy.tick` that runs first moves the fake clock before the timer exists (the timing cases wait on
  * the log, never on real time).
  */
 function fakeClock(): void {
@@ -181,7 +181,7 @@ function fakeClock(): void {
  * Retries until the toasts have started `started` info timers, cleared `cleared` of them before they fired and cleared
  * `spent` after they fired, in all: the effect has run. A passive effect (and the one it triggers: a hover or focus
  * sets the stack's held state in an effect, and the clock stops in the next) runs after the paint, later under the
- * gate's load, so the window is 20 s (R501): a late effect is waited for, a wrong count never passes.
+ * gate's load, so the window is 20 s: a late effect is waited for, a wrong count never passes.
  */
 const infoTimers = (started: number, cleared = 0, spent = 0) =>
   cy.wrap(null, { log: false, timeout: 20_000 }).should(() => {
@@ -562,7 +562,7 @@ describe('<Toasts>', () => {
       cy.get(TOAST).should('have.length', 1);
     });
 
-    // A toast collapsed into "N more" counts its 8 s from its arrival (item 27, R449 amended): a
+    // A toast collapsed into "N more" counts its 8 s from its arrival : a
     // warn toast on top keeps the stack full, and the oldest toast is the one that is collapsed.
     it('lets a collapsed info toast whose time is spent go without ever showing it', () => {
       mountToasts();
@@ -617,7 +617,7 @@ describe('<Toasts>', () => {
       cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 2 imported');
       // The first toast's clock fired at 8 s, so the render that drops it clears a spent id (no pending timer is cleared):
       // that effect has run (and no clock was cleared and started anew, which would move the second toast's 8 s) before
-      // the clock moves on (R572, 250).
+      // the clock moves on.
       infoTimers(2, 0, 1);
       cy.tick(5_000);
       cy.get(TOAST).should('not.exist');
@@ -776,9 +776,9 @@ describe('<Toasts>', () => {
     });
   });
 
-  // R484: on a viewport shorter than the stack a focused control cannot be scrolled clear of a
+  // On a viewport shorter than the stack a focused control cannot be scrolled clear of a
   // persistent toast, so up to 480 px of height one toast shows and the rest are "N more".
-  describe('a short viewport (R484)', () => {
+  describe('a short viewport', () => {
     const SHORT = [800, 400] as const;
     const TALL = [800, 800] as const;
     /**

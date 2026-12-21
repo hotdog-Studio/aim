@@ -1,6 +1,6 @@
 // The Settings page in the browser (Sprint 4–6 carry-overs): a section saved through the form and
 // read back, the layout preview and the root browser, a notifier's test and its failed last
-// delivery (R117), and an rclone instance's form filled from rclone.conf.
+// delivery, and an rclone instance's form filled from rclone.conf.
 import type { NotifierInstance } from '@aim/core/settings';
 import { BASIC_MEDIA, exportRoot, taskTimeout } from '../support/stack.ts';
 import type { NotifierDelivery } from '../tasks.ts';
@@ -119,7 +119,7 @@ describe('settings', () => {
       .should(($dirs) => expect($dirs.toArray().map((b) => b.textContent)).to.deep.equal(['/import']));
   });
 
-  it("tests a notifier against a stub that refuses and one that answers, and badges a failed last delivery (R117)", () => {
+  it("tests a notifier against a stub that refuses and one that answers, and badges a failed last delivery", () => {
     addWebhook(REFUSED_URL, ['card.detected']);
     cy.visit('/settings');
     cy.get('li[aria-label="hook"]').as('hook');

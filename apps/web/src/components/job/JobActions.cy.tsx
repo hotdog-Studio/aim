@@ -4,7 +4,7 @@ const job = { id: 9, files_failed: 2, files_retryable: 2, volume_id: 'SONY-1' };
 const nas = { exporterId: 'nas', name: 'NAS', path: '/photos/2026/10' };
 
 describe('<JobActions>', () => {
-  it('offers no retry of an upload, whose files only the browser has, and says to upload them again (R242)', () => {
+  it('offers no retry of an upload, whose files only the browser has, and says to upload them again', () => {
     cy.intercept('POST', '/api/jobs/9/retry', cy.spy().as('retry'));
     cy.mount(<JobActions job={{ ...job, volume_id: 'upload-0f1e2d3c4b5a69788796a5b4c3d2e1f0' }} />);
     cy.contains('button', 'Retry failed').should('be.disabled').and('have.attr', 'title', 'Upload the files again');
@@ -28,7 +28,7 @@ describe('<JobActions>', () => {
     cy.get('@retry').should('not.have.been.called');
   });
 
-  it('says why there is nothing to retry for a job partial only from transform failures (R141)', () => {
+  it('says why there is nothing to retry for a job partial only from transform failures', () => {
     // Its message reads '2 transform failures', yet every file was imported: no file row to retry.
     cy.intercept('POST', '/api/jobs/9/retry', cy.spy().as('retry'));
     cy.mount(<JobActions job={{ ...job, files_failed: 0, files_retryable: 0 }} />);
@@ -36,7 +36,7 @@ describe('<JobActions>', () => {
     cy.get('@retry').should('not.have.been.called');
   });
 
-  it('cannot retry a job whose only failures are card read errors, and says so (R141)', () => {
+  it('cannot retry a job whose only failures are card read errors, and says so', () => {
     // The worker never retries a read error: its retry would answer 409 Nothing to retry.
     cy.intercept('POST', '/api/jobs/9/retry', cy.spy().as('retry'));
     cy.mount(<JobActions job={{ ...job, files_failed: 2, files_retryable: 0 }} />);
@@ -65,7 +65,7 @@ describe('<JobActions>', () => {
     cy.get('@retried').should('not.have.been.called');
   });
 
-  it('disables Retry for a job that was already retried and links the latest retry (D7)', () => {
+  it('disables Retry for a job that was already retried and links the latest retry', () => {
     cy.intercept('POST', '/api/jobs/9/retry', cy.spy().as('retry'));
     cy.mount(<JobActions job={{ ...job, retried_as: 12 }} />);
     cy.contains('button', 'Retry failed').should('be.disabled').and('have.attr', 'title', 'Already retried: retry the latest one');
@@ -76,7 +76,7 @@ describe('<JobActions>', () => {
     cy.contains('button', 'Retry failed').should('have.attr', 'title', 'Upload the files again');
   });
 
-  it("keeps Retry enabled with no retry of the job, and shows the worker's 409 for a retry it refuses as older (D7)", () => {
+  it("keeps Retry enabled with no retry of the job, and shows the worker's 409 for a retry it refuses as older", () => {
     cy.intercept('POST', '/api/jobs/9/retry', { statusCode: 409, body: { error: 'Retried as #12' } }).as('retry');
     cy.mount(<JobActions job={{ ...job, retried_as: null }} />);
     cy.contains('Retried as').should('not.exist');

@@ -102,7 +102,7 @@ describe('<DeviceCard> states', () => {
   });
 });
 
-describe('<DeviceCard> a card without camera folders (D54)', () => {
+describe('<DeviceCard> a card without camera folders', () => {
   const notCamera = (o: Partial<DeviceView> = {}): DeviceView => device({ state: 'not_camera', ...o });
 
   it('offers Import ▾, named by its text and described by the explanation under it', () => {
@@ -549,11 +549,11 @@ describe('<DeviceCard> an upload', () => {
   });
 });
 
-/** A card reader the OS mounts and AIM only reads: its cards are ejected by a request, not unmounted by AIM (Task 192). */
+/** A card reader the OS mounts and AIM only reads: its cards are ejected by a request, not unmounted by AIM. */
 const EJECTING_READER = { mounts: false, camera: false, cameraFolders: true, removable: true };
 const IN_USE = 'Windows could not eject this card: another program is using it';
 
-describe('<DeviceCard> of a source that ejects (Task 192)', () => {
+describe('<DeviceCard> of a source that ejects', () => {
   const reader = (o: Partial<DeviceView> = {}): DeviceView =>
     device({ sourceKind: 'usb-reader', sourceName: 'Card reader', capabilities: EJECTING_READER, ejects: true, ...o });
 
@@ -593,7 +593,7 @@ describe('<DeviceCard> of a source that ejects (Task 192)', () => {
     buttonsShouldBe(['Import ▾', 'Unmount', 'Ignore']);
   });
 
-  // Task 192's a11y items (final review): the buttons that go when the card is ejected held the focus; nothing said the card was ejected.
+  // The a11y items of the final review: the buttons that go when the card is ejected held the focus; nothing said the card was ejected.
   /** A card that ejects: its Unmount is answered by the worker's `ejected` state, as the live state delivers it. */
   function Ejects({ answers }: Readonly<{ answers: boolean }>): ReactElement {
     const [state, setState] = useState<DeviceState>('done');

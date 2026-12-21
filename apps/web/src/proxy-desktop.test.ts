@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DESKTOP_HEADER, DOOR_HEADER } from './server/desktop.ts';
 import { proxy } from './proxy.ts';
 
-// Design 6.4, D104: the app window's request needs no session cookie.
+// The app window's request needs no session cookie.
 const SECRET = 'proxy-per-start-secret';
 const req = (headers: Record<string, string> = {}) => new NextRequest('http://127.0.0.1:8000/jobs', { headers });
 const toLogin = (res: Response): boolean => res.status === 307 && new URL(res.headers.get('location')!).pathname === '/login';
@@ -33,7 +33,7 @@ describe('proxy and the app window', () => {
     expect(toLogin(proxy(new NextRequest('http://127.0.0.1:8000/jobs', { headers: twice })))).toBe(true);
   });
 
-  it('sends a request that carries the mark of the door to /login even with the right secret (design 6.7: it came from another device)', () => {
+  it('sends a request that carries the mark of the door to /login even with the right secret (it came from another device)', () => {
     vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
     for (const mark of ['1', '0', '']) {
       expect(toLogin(proxy(req({ [DESKTOP_HEADER]: SECRET, [DOOR_HEADER]: mark }))), JSON.stringify(mark)).toBe(true);

@@ -29,7 +29,7 @@ export interface EventsOptions {
   /** Runs once an open's `/api/state` answer has been dealt with: `applied` is false when it was not used. */
   onSnapshot?: (applied: boolean) => void;
   /**
-   * The job a live job page shows (R132). Only its end counts in `jobsEnded`, so another job
+   * The job a live job page shows. Only its end counts in `jobsEnded`, so another job
    * ending does not refresh that page. The page believes it live, so the hook starts with it
    * live (in `queue`, when `initial` holds it nowhere): a first snapshot or frame without it
    * (it ended before the stream opened) is its end. Read once, like `initial`. Without it, every
@@ -72,7 +72,7 @@ function updateFor(e: AimEvent, jobId: number | undefined): Update {
 }
 
 /**
- * The worker's live state, from the tab's one stream (R322, R337). Inside an `EventsProvider` the
+ * The worker's live state, from the tab's one stream. Inside an `EventsProvider` the
  * hook reads that stream and opens none; outside one (a bare component spec) it owns a private
  * stream, as it always did. Either way a mount starts from `initial`, then from the stream's live
  * state if the stream already has the worker's (a page change under the provider), and follows its

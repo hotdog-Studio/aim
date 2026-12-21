@@ -136,7 +136,7 @@ describe('EventsProvider', () => {
   installFakeEventSource();
   holdStateFetches();
 
-  it('holds one stream for the tab, however many hooks read it (R322)', () => {
+  it('holds one stream for the tab, however many hooks read it', () => {
     cy.intercept('GET', '/api/state', { body: emptyState }).as('state');
     mountWith(0, <Consumer key="a" name="a" />, <Consumer key="b" name="b" />, <Count key="c" />);
     open();
@@ -209,7 +209,7 @@ describe('EventsProvider', () => {
     cy.get('[data-cy=b-jobs]').should('have.text', '99');
   });
 
-  it("refreshes the page for a job that leaves one hook's set, not another's (R132)", () => {
+  it("refreshes the page for a job that leaves one hook's set, not another's", () => {
     cy.intercept('GET', '/api/state', { body: { ...emptyState, jobs: [job(7)] } }).as('state');
     mountWith(0, <Consumer key="a" name="a" jobId={7} />, <Consumer key="b" name="b" jobId={8} />);
     open();
@@ -234,7 +234,7 @@ describe('EventsProvider', () => {
     streamsOpened(1);
   });
 
-  describe('a hook that mounts later (R423, R478c)', () => {
+  describe('a hook that mounts later', () => {
     const move = () => cy.contains('button', 'Move to the dashboard').click();
 
     it('refreshes once for a job page whose job ended before it mounted', () => {
@@ -325,13 +325,13 @@ describe('EventsProvider', () => {
     const delays = fakeBackoff();
     mountWith(0, <Consumer key="a" name="a" />, <Consumer key="b" name="b" />);
     open();
-    // Neither the open's fetch nor the error's session probe has a person behind it: both are marked automatic (D60).
+    // Neither the open's fetch nor the error's session probe has a person behind it: both are marked automatic.
     cy.wait('@state').its('request.headers').should('have.property', 'x-aim-automatic', '1');
     cy.get('@state.all').should('have.length', 1);
     cy.then(() => FakeEventSource.latest().fail());
     cy.get('[data-cy=a-connected]').should('have.text', 'disconnected');
     cy.get('[data-cy=b-connected]').should('have.text', 'disconnected');
-    // The session probe waits a second after the error (the desktop shell's time to stop trusting the port, design 6.7): its timer is the first.
+    // The session probe waits a second after the error (the desktop shell's time to stop trusting the port): its timer is the first.
     backoffsArmed(delays, 1);
     cy.tick(1_000);
     // The probe is the second request; its answer is what arms the one backoff timer, and a tick before that would move a clock with nothing on it.
@@ -358,14 +358,14 @@ describe('EventsProvider', () => {
     open();
     cy.wait('@state');
     cy.then(() => FakeEventSource.latest().fail());
-    cy.tick(1_000); // the session probe waits a second after the error (design 6.7)
+    cy.tick(1_000); // the session probe waits a second after the error
     cy.wait('@state');
     cy.get('@unauthorized').should('have.been.calledOnce');
     cy.tick(30_000);
     streamsOpened(1);
   });
 
-  it('tells a reconnect subscriber when the stream comes back after a drop, not on the first open (Task 127b)', () => {
+  it('tells a reconnect subscriber when the stream comes back after a drop, not on the first open', () => {
     cy.intercept('GET', '/api/state', { body: emptyState }).as('state');
     const delays = fakeBackoff();
     mountWith(0, <Reconnects />);
@@ -373,7 +373,7 @@ describe('EventsProvider', () => {
     cy.wait('@state');
     cy.get('[data-cy=reconnects]').should('have.text', '0');
     cy.then(() => FakeEventSource.latest().fail());
-    // The probe waits a second after the error (design 6.7), and its answer arms the backoff; a tick before either would move a clock with nothing on it.
+    // The probe waits a second after the error, and its answer arms the backoff; a tick before either would move a clock with nothing on it.
     backoffsArmed(delays, 1);
     cy.tick(1_000);
     backoffsArmed(delays, 2);
@@ -400,7 +400,7 @@ describe('EventsProvider', () => {
     cy.get('@toLogin').should('have.been.calledOnce');
   });
 
-  it('is zero and silent outside a provider; a hook there opens its own stream (R336, R337)', () => {
+  it('is zero and silent outside a provider; a hook there opens its own stream', () => {
     cy.intercept('GET', '/api/state', { body: emptyState });
     cy.mount(
       <WithRouter router={stubRouter()}>
@@ -452,7 +452,7 @@ describe('EventsProvider', () => {
       cy.tick(1);
       cy.get('[data-cy=a-connected]').should('have.text', 'disconnected');
       cy.then(() => expect(FakeEventSource.latest().closed, 'the silent stream is closed').to.equal(true));
-      backoffsArmed(delays, 1); // the session probe's wait, as after an error (design 6.7)
+      backoffsArmed(delays, 1); // the session probe's wait, as after an error
       cy.tick(1_000);
       cy.wait('@state'); // the session probe
       backoffsArmed(delays, 2);
@@ -489,7 +489,7 @@ describe('EventsProvider', () => {
       cy.then(() => expect(FakeEventSource.latest().closed).to.equal(false));
       cy.tick(1);
       cy.then(() => expect(FakeEventSource.latest().closed, 'the connection that never opened is dropped').to.equal(true));
-      cy.tick(1_000); // the session probe waits a second (design 6.7)
+      cy.tick(1_000); // the session probe waits a second
       cy.wait('@state');
     });
 

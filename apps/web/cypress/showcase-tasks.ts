@@ -1,4 +1,4 @@
-// The local showcase's node side (Task 180, D29/D36, SH-14): the `cy.task` handlers cypress.config.ts adds in showcase mode
+// The local showcase's node side: the `cy.task` handlers cypress.config.ts adds in showcase mode
 // (AIM_E2E_SHOWCASE=1), on top of the e2e suite's own (tasks.ts), which keep working here: the showcase stack is
 // docker-compose.demo.yml + docker-compose.demo.hooks.yml with its folders at ./e2e/* and its compose project in AIM_E2E_ALIAS.
 // What differs from the e2e stack is that there are no fake devices, so a card is "inserted" by copying it into ./e2e/reader (the

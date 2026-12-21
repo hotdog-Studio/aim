@@ -64,7 +64,7 @@ function atBottom($box: JQuery): boolean {
  * Where the log box stood at its last scroll event. The component learns where the box is only
  * from that event (onScroll), and the browser fires it at its next frame, not when the box moves:
  * a line committed in between is placed by where the box was before. A test that moves the box
- * waits for the event before it sends the next line (R202).
+ * waits for the event before it sends the next line.
  */
 interface Scrolls {
   atBottom?: boolean;
@@ -137,7 +137,7 @@ describe('<LogView>', () => {
     cy.wrap(FakeEventSource).its('instances').should('have.length', 0);
   });
 
-  it("reads another job's log plainly after a first one: a change of job is a person's navigation, not a re-read (D60)", () => {
+  it("reads another job's log plainly after a first one: a change of job is a person's navigation, not a re-read", () => {
     cy.intercept(LOG, { body: [scanning] }).as('log');
     cy.intercept({ method: 'GET', pathname: '/api/jobs/2/log' }, { body: [scanning] }).as('log2');
     cy.clock(Date.now(), ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout']);
@@ -223,7 +223,7 @@ describe('<LogView>', () => {
       cy.intercept(LOG, (req) => req.reply(req.query.after ? [suspicious, copied] : [scanning, suspicious])).as('log');
       cy.clock(Date.now(), ['setInterval', 'clearInterval']);
       cy.mount(log(stubRouter(), true));
-      // The page's first read is a person's load and slides the session; each poll is the timer's and does not (D60).
+      // The page's first read is a person's load and slides the session; each poll is the timer's and does not.
       cy.wait('@log').its('request.headers').should('not.have.property', 'x-aim-automatic');
       cy.get('li').should('have.length', 2);
       streamsOpened(1).then(() => {
@@ -254,7 +254,7 @@ describe('<LogView>', () => {
       cy.get('li').should('have.length', 3);
     });
 
-    it('re-reads the whole log without sliding the session when the job ends in an open tab (D60)', () => {
+    it('re-reads the whole log without sliding the session when the job ends in an open tab', () => {
       cy.intercept('GET', '/api/state', { body: stillRunning });
       cy.intercept(LOG, { body: [scanning] }).as('log');
       cy.clock(Date.now(), ['setInterval', 'clearInterval']);
@@ -314,7 +314,7 @@ describe('<LogView>', () => {
         .and('have.class', 'text-zinc-500')
         .find('span:not([data-volatile])')
         .should('have.text', 'Live only');
-      // The only other span is each line's time, which the showcase masks (SH-15).
+      // The only other span is each line's time, which the showcase masks.
       cy.get('li span:not([data-volatile])').should('have.length', 1);
     });
 
@@ -364,7 +364,7 @@ describe('<LogView>', () => {
       cy.get('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
     });
 
-    it('keeps following when a line and a shrink land in the same frame (R203)', () => {
+    it('keeps following when a line and a shrink land in the same frame', () => {
       const many = Array.from({ length: 200 }, (_, i) => ({ ...scanning, rowid: i + 1, line: `line ${i + 1}` }));
       const line = (text: string) => ({ type: 'log', job_id: 1, ts: '2026-10-27T18:43:00.000Z', level: 'info', line: text }) as const;
       const scrolls: Scrolls = {};
@@ -395,7 +395,7 @@ describe('<LogView>', () => {
       cy.get('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
     });
 
-    it('follows again once scrolled back to the bottom after a stored row took a streamed line’s place (R203)', () => {
+    it('follows again once scrolled back to the bottom after a stored row took a streamed line’s place', () => {
       const many = Array.from({ length: 200 }, (_, i) => ({ ...scanning, rowid: i + 1, line: `line ${i + 1}` }));
       const ts = '2026-10-27T18:43:00.000Z';
       const stored = { ...scanning, rowid: 201, ts, line: 'stored later' } satisfies JobLogEntry;
@@ -427,7 +427,7 @@ describe('<LogView>', () => {
       cy.get('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
     });
 
-    it('refreshes the job page once this job leaves the live set, and not when another job does (R132)', () => {
+    it('refreshes the job page once this job leaves the live set, and not when another job does', () => {
       const other: JobView = { ...runningJob, id: 2, volume_id: 'GOPRO-1' };
       cy.intercept('GET', '/api/state', { body: stillRunning });
       cy.intercept(LOG, { body: [scanning] }).as('log');
@@ -444,7 +444,7 @@ describe('<LogView>', () => {
       cy.get('@refresh').should('have.been.calledOnce'); // exactly once: job 2 did not count
     });
 
-    it('refreshes once and stops polling when the job ended before the stream’s first frame (R132)', () => {
+    it('refreshes once and stops polling when the job ended before the stream’s first frame', () => {
       cy.intercept('GET', '/api/state', { body: emptyState }).as('state'); // job 1 is no longer in the worker's hands
       cy.intercept(LOG, { body: [scanning] }).as('log');
       cy.clock(Date.now(), ['setInterval', 'clearInterval']);

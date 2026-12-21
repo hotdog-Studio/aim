@@ -7,7 +7,7 @@ const BACKOFF_MAX_MS = 10_000;
 /** Three of the worker's 15 s pings: a stream that has said nothing for this long is taken as lost, however it looks to the browser. */
 export const STREAM_SILENCE_MS = 45_000;
 /**
- * After the stream drops, the check of the session waits this long (design 6.7). In the desktop app the supervisor tells the shell that the web ended, and the shell
+ * After the stream drops, the check of the session waits this long. In the desktop app the supervisor tells the shell that the web ended, and the shell
  * stops sending anything to the port, within a few milliseconds of the web's end; a second gives it that time before the page sends a request to a port that may have
  * changed hands. A browser sees no other difference: the check, and the reconnect after it, come a second later.
  */
@@ -36,7 +36,7 @@ export const navigation = { toLogin: (): void => window.location.assign('/login'
 
 /**
  * `GET /api/state`; undefined when it fails or answers non-2xx. Marked automatic: the hub asks on every
- * open, and no person is behind it, so it must not slide the session (the owner's D60).
+ * open, and no person is behind it, so it must not slide the session.
  */
 async function fetchSnapshot(): Promise<StateSnapshot | undefined> {
   try {
@@ -49,7 +49,7 @@ async function fetchSnapshot(): Promise<StateSnapshot | undefined> {
 
 /**
  * One `EventSource('/api/events')` and what it carries: the connect, backoff and resync logic that
- * `useEvents` once ran for itself (R322). The `EventsProvider` owns one for the tab; a `useEvents`
+ * `useEvents` once ran for itself. The `EventsProvider` owns one for the tab; a `useEvents`
  * outside a provider owns a private one. Each open also fetches `/api/state`; that snapshot is
  * applied only if no `state` frame has arrived since the open (the worker's stream starts with
  * one, which is fresher). A dropped stream is retried with a backoff of 1 s doubling to 10 s,

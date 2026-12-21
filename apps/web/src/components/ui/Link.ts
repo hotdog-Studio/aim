@@ -1,7 +1,7 @@
 import NextLink from 'next/link.js';
 
 /**
- * `next/link`'s Link, typed: the one import of it for every component, client or server (R81).
+ * `next/link`'s Link, typed: the one import of it for every component, client or server.
  *
  * Under `module: nodenext` TypeScript reads the default import of the CJS `next/link.js` as the
  * whole module object (TS2604). Reaching for `NextLink.default` instead breaks server

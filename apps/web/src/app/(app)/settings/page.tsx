@@ -12,16 +12,16 @@ import { settingsForPage } from '../../../server/settings.ts';
 export const metadata: Metadata = { title: 'Settings' };
 
 /**
- * Settings (`/settings`). The client gets only the masked document (R68). Without the worker
- * nothing can be masked, so the page then offers the account section alone (R79). The worker's
- * health, read alongside, flags the notifiers whose last delivery failed (R117) and lists what it
+ * Settings (`/settings`). The client gets only the masked document. Without the worker
+ * nothing can be masked, so the page then offers the account section alone. The worker's
+ * health, read alongside, flags the notifiers whose last delivery failed and lists what it
  * repaired in the stored settings (SW-A-01); a worker that cannot answer it, or answers it
  * malformed, leaves them unflagged and the list empty.
  */
 export default async function SettingsRoute() {
   await connection(); // never prerendered: reads SQLite and the worker
   const session = await requireSessionRSC();
-  // The app window (design 6.4) has no user: its Account section reads the browser sign-in from the page's window context.
+  // The app window has no user: its Account section reads the browser sign-in from the page's window context.
   const username = signedInUser(session)?.username ?? '';
   // In the window the account that matters is the browser sign-in's: a password set from the window is reset at the next start when the environment names it.
   const envUser = envUserResets(session.desktop ? (browserUsername(getDb()) ?? '') : username);

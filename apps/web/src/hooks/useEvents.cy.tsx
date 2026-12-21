@@ -98,7 +98,7 @@ describe('useEvents', () => {
     cy.wait('@state');
     cy.get('@unauthorized').should('not.have.been.called');
     cy.then(() => FakeEventSource.latest().fail());
-    cy.tick(1_000); // the session probe waits a second after the error (design 6.7)
+    cy.tick(1_000); // the session probe waits a second after the error
     cy.wait('@state');
     cy.get('@unauthorized').should('have.been.calledOnce');
     cy.tick(30_000); // well past every backoff step
@@ -147,7 +147,7 @@ describe('useEvents', () => {
     cy.get('@refresh').should('have.been.calledThrice');
   });
 
-  describe('with a jobId (a live job page, R132)', () => {
+  describe('with a jobId (a live job page)', () => {
     it('refreshes once when the first snapshot lacks that job: it ended before the stream opened', () => {
       cy.intercept('GET', '/api/state', { body: { ...emptyState, jobs: [{ ...job(3), id: 8 }] } }).as('state');
       mountAndOpen(emptyState, { jobId: 7 });

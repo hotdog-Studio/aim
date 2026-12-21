@@ -7,7 +7,7 @@ import { WorkerDownError, workerJson } from './worker-client.ts';
 /**
  * The worker's state for the dashboard's first render. When the worker is down, answers
  * non-2xx or rejects the web's token, the page still renders: the empty state with the service
- * shown down, and the live stream catches up once the worker is back (R79). Any other failure
+ * shown down, and the live stream catches up once the worker is back. Any other failure
  * is a bug and propagates.
  */
 export async function dashboardState(): Promise<{ state: StateSnapshot; serviceOk: boolean }> {
@@ -48,11 +48,11 @@ const isTool = (v: unknown): v is ToolView =>
 
 /** The things the Settings page reads from the worker's health. */
 export interface SettingsHealth {
-  /** The worker's last delivery per notifier (R117); undefined when the worker cannot say. */
+  /** The worker's last delivery per notifier; undefined when the worker cannot say. */
   deliveries: HealthView['notifiers'] | undefined;
   /** What the worker repaired when it read the stored settings (SW-A-01); empty when nothing was or the worker cannot say. */
   repairs: string[];
-  /** The worker's tools report (Task 190); empty when it cannot say or is older than the report. */
+  /** The worker's tools report; empty when it cannot say or is older than the report. */
   tools: ToolView[];
   /** Whether the worker has made its first tools report (`health.tools_checked`): false means `tools` is empty because it has not looked yet. True when the worker cannot say. */
   toolsChecked: boolean;
@@ -61,7 +61,7 @@ export interface SettingsHealth {
 }
 
 /**
- * The Settings page's view of `/state` `health`, from one request: the last delivery per notifier (`health.notifiers`, R117) and
+ * The Settings page's view of `/state` `health`, from one request: the last delivery per notifier (`health.notifiers`) and
  * what the worker repaired in the stored settings (`health.settings_repairs`, SW-A-01). Whatever the worker cannot say (down, an error
  * answer as `dashboardState`, a body without it, an older worker) is undefined or empty, so the page still renders; an entry that
  * is not a delivery, or a repair that is not text, is left out. Any other failure propagates.

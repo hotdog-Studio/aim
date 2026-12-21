@@ -65,7 +65,7 @@ const doc = (): AppSettings =>
     notifiers: [{ id: 'phone', type: 'ntfy', name: 'Phone' }],
   });
 
-// The general settings the Import behaviour form holds: all but inbox_events, the Notifications section's (R338).
+// The general settings the Import behaviour form holds: all but inbox_events, the Notifications section's.
 const importBehaviourOf = (general: GeneralSettings): Partial<GeneralSettings> => ({ ...general, inbox_events: undefined });
 
 describe('the Import behaviour form', () => {
@@ -77,7 +77,7 @@ describe('the Import behaviour form', () => {
     expect(generalFrom(form)).toEqual(importBehaviourOf(general));
   });
 
-  it('leaves inbox_events out: the Notifications section holds it (R338)', () => {
+  it('leaves inbox_events out: the Notifications section holds it', () => {
     const form = generalFormOf({ ...defaultSettings().general, inbox_events: ['card.detected'] });
     expect(form).not.toHaveProperty('inbox_events');
     expect(generalFrom(form)).not.toHaveProperty('inbox_events');
@@ -92,7 +92,7 @@ describe('the Import behaviour form', () => {
     expect(sent.extensions).toBe('jpg,arw');
   });
 
-  it('holds the upload patience as text and keeps it on the way back, so saving the section never resets it (R252)', () => {
+  it('holds the upload patience as text and keeps it on the way back, so saving the section never resets it', () => {
     const general = { ...defaultSettings().general, upload_resume_window_s: 3600 };
     const form = generalFormOf(general);
     expect(form.upload_resume_window_s).toBe('3600');
@@ -102,7 +102,7 @@ describe('the Import behaviour form', () => {
     expect(generalClaims()).toContainEqual({ path: 'general.upload_resume_window_s', nested: false });
   });
 
-  it('holds the drop folder settle and rescan times as text and keeps them on the way back (R282)', () => {
+  it('holds the drop folder settle and rescan times as text and keeps them on the way back', () => {
     const general = { ...defaultSettings().general, drop_settle_s: 120, drop_rescan_s: 900 };
     const form = generalFormOf(general);
     expect([form.drop_settle_s, form.drop_rescan_s]).toEqual(['120', '900']);
@@ -227,7 +227,7 @@ describe('savedForm', () => {
     expect(saved.exporters.map((e) => e.config)).toEqual([
       { url: 'http://immich.lan', api_key: '••••wxyz' },
       { url: 'http://b.lan', api_key: '••••1a2b' }, // a mask stays itself
-      { token: '••••9876', port: 1 }, // a type the worker does not describe: every string (R51)
+      { token: '••••9876', port: 1 }, // a type the worker does not describe: every string
     ]);
     expect(saved.transforms[0]!.config).toEqual({ license: '••••5678' });
     expect(saved.notifiers[0]!.config).toEqual({ url: 'https://g.lan', auth: { token: '••••' } });
@@ -264,7 +264,7 @@ describe('errors', () => {
     expect(sectionOf('')).toBeUndefined();
   });
 
-  it('claims the group fields of a transform whose type takes groups, and of no other (R538)', () => {
+  it('claims the group fields of a transform whose type takes groups, and of no other', () => {
     const grouped = { ...plugin('transformer', 'timelapse', 'Timelapse', z.object({})), groups: { by: 'sequence', min_files: 24 } } satisfies PluginDescription;
     const instance = { ...doc().transforms[0]!, type: 'timelapse' };
     const claims = pipelineClaims({ transforms: [instance], exporters: [] }, [grouped]).map((c) => c.path);
@@ -273,7 +273,7 @@ describe('errors', () => {
     expect(plain.some((p) => p.includes('.group.'))).toBe(false);
   });
 
-  it('sets and unsets group settings one key at a time, none left meaning none (R538)', () => {
+  it('sets and unsets group settings one key at a time, none left meaning none', () => {
     expect(mergedGroup(undefined, { by: 'folder' })).toEqual({ by: 'folder' });
     expect(mergedGroup({ by: 'folder', min_files: 5 }, { max_gap_s: 3 })).toEqual({ by: 'folder', min_files: 5, max_gap_s: 3 });
     expect(mergedGroup({ by: 'folder', min_files: 5 }, { min_files: undefined })).toEqual({ by: 'folder' });
@@ -343,7 +343,7 @@ describe('errors', () => {
     expect(claims.some((c) => c.path.startsWith('sources.1.config'))).toBe(false);
   });
 
-  it('claims every general key in exactly one section, the section its errors belong to; inbox_events is the Notifications section\'s (R338)', () => {
+  it('claims every general key in exactly one section, the section its errors belong to; inbox_events is the Notifications section\'s', () => {
     const settings = doc();
     const sections = {
       general: generalClaims(),

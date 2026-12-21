@@ -3,7 +3,7 @@ import { hostAllowed, originAllowed } from './host-guard.ts';
 
 afterEach(() => vi.unstubAllEnvs());
 
-// D9 as amended by D45, C5-07: with the login off, AIM_PUBLIC_URL pins the host; unset, any host is the owner's own.
+// With the login off, AIM_PUBLIC_URL pins the host; unset, any host is the owner's own.
 describe('hostAllowed', () => {
   it('accepts any host when AIM_PUBLIC_URL is unset (a LAN address, a name, localhost)', () => {
     vi.stubEnv('AIM_PUBLIC_URL', '');
@@ -25,7 +25,7 @@ describe('hostAllowed', () => {
     expect(hostAllowed('localhost:8090')).toBe(false);
   });
 
-  // R792: `aim.lan:8090` parses with protocol `aim.lan:` and an empty host; it must not lock every request out.
+  // `aim.lan:8090` parses with protocol `aim.lan:` and an empty host; it must not lock every request out.
   it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'not a url', 'https://u:p@aim.lan'])(
     'treats AIM_PUBLIC_URL %s as unset: any Host, same-origin mutations',
     (bad) => {

@@ -24,7 +24,7 @@ export interface InstanceHeaderProps {
   leading?: ReactNode;
   /** Badges after the type (a notifier's failed last delivery). */
   badges?: ReactNode;
-  /** Lines under the row, in the warning colour: the tool this type needs and AIM cannot find (Task 190). */
+  /** Lines under the row, in the warning colour: the tool this type needs and AIM cannot find. */
   notes?: readonly string[];
   onChange(patch: InstancePatch): void;
   onRemove(): void;

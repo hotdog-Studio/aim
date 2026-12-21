@@ -27,17 +27,17 @@ export interface EngineState {
   message?: string;
   /**
    * Waiting to ask for the offsets again after a lost answer or a 5xx (phase paused): the wake lock
-   * is held and the message line is a status, not an alert, whatever `message` says meanwhile (R294).
+   * is held and the message line is a status, not an alert, whatever `message` says meanwhile.
    */
   reconnecting: boolean;
-  /** The server refused the check of the picked files (idle, `message` says why): a retry may pass (R296). */
+  /** The server refused the check of the picked files (idle, `message` says why): a retry may pass. */
   checkRefused: boolean;
   card: UploadCard;
   exporters?: string[];
 }
 
 /**
- * A reloaded page found its upload waiting (R250): a job exists, nothing is picked, and it needs the same
+ * A reloaded page found its upload waiting: a job exists, nothing is picked, and it needs the same
  * photos picked again. The one definition: the engine, the panel and the Dashboard all ask it (SW-B-20).
  */
 export const awaitsRepick = (state: EngineState): boolean => state.phase === 'paused' && state.jobId !== undefined && state.picked === 0;

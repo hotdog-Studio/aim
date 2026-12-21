@@ -42,7 +42,7 @@ export interface WidgetProps {
   label: string;
 }
 export type Widget = (props: WidgetProps) => ReactElement;
-/** Custom widgets by the name a property's `widget` meta gives (Task 41 registers `dir`). */
+/** Custom widgets by the name a property's `widget` meta gives. */
 export type Widgets = Readonly<Record<string, Widget>>;
 
 /** The lists a Test answered with (`TestResult.options`), by key. */
@@ -121,7 +121,7 @@ function TextInput({ control, name, prop, value, label, help, error, onChange }:
 
 /**
  * A secret: a password input holding the mask the API sent. Focusing it clears it for a new
- * value; typing replaces it. Emptying it never deletes a saved secret (R86): the saved mask is
+ * value; typing replaces it. Emptying it never deletes a saved secret: the saved mask is
  * emitted again and shows on blur, so the key stays and the server keeps the stored value. A
  * secret that was never saved (no mask yet) is removed when emptied. The saved mask is the one it
  * mounted with, or a newer one handed down (a save's read-back); the help spells it out, since
@@ -265,7 +265,7 @@ function OptionsSelect({ value, label, help, error, onChange, source }: Readonly
 const TEST_LIST_HINT = 'Press Test to load the list';
 
 /**
- * A field whose choices come from the instance's last Test (`options: 'test:<key>'`, R597): a select of that list, storing the
+ * A field whose choices come from the instance's last Test (`options: 'test:<key>'`): a select of that list, storing the
  * choice's value and showing its label; a stored value the list lacks stays offered. Until a Test has answered with the list
  * (or when it is empty) it is a text input holding the stored value, with the hint to press Test.
  */

@@ -74,8 +74,8 @@ export function pluginFor(plugins: readonly PluginDescription[], kind: PluginKin
 /**
  * `sent`, a document the server has just saved, as the page holds it from then on: each
  * instance's secrets masked by its type's schema, as GET /api/settings shows them (a type the
- * worker does not describe: every string, R51). A secret typed for that save is stored, so its
- * field shows the stored mask until the next one (R86). Every other value stays as sent.
+ * worker does not describe: every string). A secret typed for that save is stored, so its
+ * field shows the stored mask until the next one. Every other value stays as sent.
  */
 export function savedForm(sent: AppSettings, plugins: readonly PluginDescription[]): AppSettings {
   const masked = <T extends { type: string; config: Record<string, unknown> }>(list: T[], kind: PluginKind): T[] =>
@@ -141,7 +141,7 @@ export function newTransform(plugin: PluginDescription, list: readonly Transform
 }
 
 /**
- * A transform's group settings with `patch` applied (R538): a key patched to undefined is unset (the type's default applies),
+ * A transform's group settings with `patch` applied: a key patched to undefined is unset (the type's default applies),
  * and no key left means no group settings at all.
  */
 export function mergedGroup(group: GroupSettings | undefined, patch: GroupSettings): GroupSettings | undefined {
@@ -170,7 +170,7 @@ export function newNotifier(plugin: PluginDescription): NotifierInstance {
   };
 }
 
-/** A new enabled source instance of `plugin`'s type, named after it, with an empty config (a source has no order, R472). */
+/** A new enabled source instance of `plugin`'s type, named after it, with an empty config (a source has no order). */
 export function newSource(plugin: PluginDescription): SourceInstance {
   return { id: instanceId(plugin.typeId), type: plugin.typeId, name: plugin.displayName, enabled: true, config: {} };
 }
@@ -199,7 +199,7 @@ export function passwordProblems(form: PasswordForm, needCurrent = true): Partia
 
 // ── Errors ───────────────────────────────────────────────────────────────────
 
-/** The general key the Notifications section shows (its "AIM" row), not Import behaviour (R338). */
+/** The general key the Notifications section shows (its "AIM" row), not Import behaviour. */
 const INBOX_EVENTS = 'general.inbox_events';
 
 /** The section that owns a dotted error path: by its first segment, but `general.inbox_events` is the Notifications section's. */
@@ -232,7 +232,7 @@ function instanceClaims(prefix: string, plugin: PluginDescription | undefined, r
   return plugin ? [...own, ...schemaClaims(plugin.schema, `${prefix}.config`, registered)] : own;
 }
 
-/** The group settings a transform type that takes groups shows (R538). */
+/** The group settings a transform type that takes groups shows. */
 const GROUP_KEYS = ['by', 'max_gap_s', 'min_files', 'same_camera'] as const;
 
 /** The fields the pipeline shows, transforms then exporters. */
@@ -258,7 +258,7 @@ export function sourceClaims(sources: readonly SourceInstance[], plugins: readon
   return sources.flatMap((s, i) => instanceClaims(`sources.${i}`, pluginFor(plugins, KIND_OF.sources, s.type), registered));
 }
 
-/** The fields the Notifications section shows: the events the page keeps (its "AIM" row, R338), then each notifier's form. */
+/** The fields the Notifications section shows: the events the page keeps (its "AIM" row), then each notifier's form. */
 export function notifierClaims(
   notifiers: readonly NotifierInstance[],
   plugins: readonly PluginDescription[],

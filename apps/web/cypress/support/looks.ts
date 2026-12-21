@@ -1,4 +1,4 @@
-// The looks every accessibility check runs in (plan Task 64): desktop and phone, light and dark.
+// The looks every accessibility check runs in: desktop and phone, light and dark.
 // With CYPRESS_A11Y_SHOTS=1 (visual.ts) each check also takes the visual pass: a screenshot of the
 // state in those looks and at 320 px and the 200 % zoom proxy, the measurements beside it, and each
 // kind of control focused in both schemes. Side effect free, so a spec may import it (the commands

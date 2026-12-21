@@ -72,7 +72,7 @@ describe('<StatusStrip>', () => {
     cy.contains('[data-tone="warn"]', 'Settings repaired').parent().contains('a', 'see Settings').should('have.attr', 'href', '/settings');
   });
 
-  it('reads a frame without settings_repairs (a worker older than the web) as nothing repaired (R888)', () => {
+  it('reads a frame without settings_repairs (a worker older than the web) as nothing repaired', () => {
     const older: Partial<HealthView> = health();
     delete older.settings_repairs;
     cy.mount(<StatusStrip health={older as HealthView} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
@@ -86,7 +86,7 @@ describe('<StatusStrip>', () => {
     cy.contains('Settings repaired').should('not.exist');
   });
 
-  describe('tools missing (Task 190)', () => {
+  describe('tools missing', () => {
     const tool = (name: string, enabled: boolean, found = false): HealthView['tools'][number] => ({
       name,
       found,

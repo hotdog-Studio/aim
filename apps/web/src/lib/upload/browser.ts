@@ -10,7 +10,7 @@ export interface BrowserIdentity {
   cardId?: string;
 }
 
-/** The running upload (R250): its job and the manifest's `[n, xxh128, size]` of every file to send, to match a re-pick by hash. */
+/** The running upload: its job and the manifest's `[n, xxh128, size]` of every file to send, to match a re-pick by hash. */
 export interface RememberedJob {
   jobId: number;
   files: Array<[n: number, xxh128: string, size: number]>;
@@ -86,7 +86,7 @@ export function rememberCard(cardId: string, storage: Storage | undefined = page
   write(storage, { ...storedOrFresh(storage), cardId });
 }
 
-/** Remembers the running upload, so a reloaded page can resume it (R250). */
+/** Remembers the running upload, so a reloaded page can resume it. */
 export function rememberJob(job: RememberedJob, storage: Storage | undefined = pageStorage()): void {
   write(storage, { ...storedOrFresh(storage), job });
 }
@@ -102,7 +102,7 @@ export function forgetJob(storage: Storage | undefined = pageStorage()): void {
   if (stored?.job !== undefined) write(storage, { ...stored, job: undefined }); // JSON leaves the undefined key out
 }
 
-/** The panel's Close (D14): a bare flag in the tab's sessionStorage, apart from the identity under `aim.upload`. */
+/** The panel's Close: a bare flag in the tab's sessionStorage, apart from the identity under `aim.upload`. */
 const CLOSED_KEY = 'aim.upload.closed';
 
 /** The page's sessionStorage; undefined outside a browser, or where reaching it throws (blocked storage). */

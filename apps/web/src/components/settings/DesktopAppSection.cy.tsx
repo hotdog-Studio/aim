@@ -28,7 +28,7 @@ describe('<DesktopAppSection> in a browser', () => {
   });
 });
 
-describe('<DesktopAppSection> in the app window (D153)', () => {
+describe('<DesktopAppSection> in the app window', () => {
   beforeEach(removeBridge);
   afterEach(removeBridge);
 

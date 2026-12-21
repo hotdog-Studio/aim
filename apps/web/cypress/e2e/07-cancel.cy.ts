@@ -1,5 +1,5 @@
 // Flow 7 (spec "E2E", core flows): cancel mid-job keeps the completed files. The job runs the
-// slow drop-in alone (R185), so it is still copying when the cancel lands, and its root then holds
+// slow drop-in alone, so it is still copying when the cancel lands, and its root then holds
 // exactly the files the job reports done.
 import type { JobItem } from '../support/commands.ts';
 import { exportRoot } from '../support/stack.ts';

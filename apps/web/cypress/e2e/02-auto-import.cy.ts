@@ -3,7 +3,7 @@
 import { BASIC_DATED, exportRoot } from '../support/stack.ts';
 
 const out = exportRoot('02-auto-import');
-/** The slow drop-in's wait before each file (R185): about five seconds of `Importing` to watch. */
+/** The slow drop-in's wait before each file: about five seconds of `Importing` to watch. */
 const SLOW_MS = 1000;
 
 describe('auto-import', () => {
@@ -14,7 +14,7 @@ describe('auto-import', () => {
 
   it('imports a plugged card with live progress, then shows it safe to remove and in the catalogue', () => {
     cy.addFolderExporter('nas', `${out.stack}/nas`);
-    // Second in order, so the job's files settle one a second (R185); it writes its own root.
+    // Second in order, so the job's files settle one a second; it writes its own root.
     cy.addExporter('slow-exporter', 'slow', { root: `${out.stack}/slow`, delay_ms: SLOW_MS });
     cy.visit('/');
     cy.contains('Plug in a camera or card reader, or upload photos.').should('be.visible');
@@ -30,7 +30,7 @@ describe('auto-import', () => {
     cy.jobs().should('have.length', 1);
 
     cy.visit('/jobs');
-    // Files: to import / imported / skipped / ignored / failed (R180).
+    // Files: to import / imported / skipped / ignored / failed.
     cy.get('tbody tr').first().as('job');
     cy.get('@job').contains('td', /^basic$/).should('be.visible');
     cy.get('@job').contains('td', /^success$/).should('be.visible');

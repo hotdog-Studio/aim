@@ -6,17 +6,17 @@ import { showcaseTasks } from './cypress/showcase-tasks.ts';
 // Two testing types; paths here are relative to apps/web.
 // - component: the client components, mounted by the Next preset. Cypress has no Turbopack
 //   support, so the preset runs on webpack.
-// - e2e (plan Task 58): the built image's stack (docker-compose.e2e.yml) through the browser, at
+// - e2e: the built image's stack (docker-compose.e2e.yml) through the browser, at
 //   CYPRESS_BASE_URL. Every runner sets it: Jenkins to this executor's alias on nginx_net, the local
 //   mirror (scripts/preflight-image.mjs) to the port it reads back; by hand the compose file
-//   publishes 127.0.0.1:8000 (R177). The push run never picks up cypress/e2e/nightly/** (R189):
+//   publishes 127.0.0.1:8000. The push run never picks up cypress/e2e/nightly/**:
 //   the nightly job sets AIM_E2E_NIGHTLY=1, which runs those specs and only those, each lane
 //   naming its own with --spec (each needs its lane's stack: Jenkinsfile.nightly, preflight:nightly).
 // On CI each type writes junit where its Jenkins Report stage reads it, under results/ at the repo root.
 const junit = (dir: string) =>
   process.env.CI ? { reporter: 'junit', reporterOptions: { mochaFile: `../../results/${dir}/[hash].xml` } } : {};
 const nightly = process.env.AIM_E2E_NIGHTLY === '1';
-// The local showcase (Task 180, D29/D36): `corepack pnpm showcase` sets AIM_E2E_SHOWCASE=1, which runs cypress/e2e/showcase/** and only
+// The local showcase: `corepack pnpm showcase` sets AIM_E2E_SHOWCASE=1, which runs cypress/e2e/showcase/** and only
 // those, against its own stack (docker-compose.demo.yml + docker-compose.demo.hooks.yml), and AIM_SHOWCASE_DIR, the run's folder:
 // every screenshot is written under <dir>/raw/<spec>/<screen>/<state>/<look>.png, which scripts/showcase-index.mjs moves to
 // <dir>/shots/<screen>/<state>/<look>.png. The push run and the nightly lanes never pick them up.
@@ -75,7 +75,7 @@ export default defineConfig({
       showcaseAt: process.env.AIM_SHOWCASE_AT ?? '',
     },
     setupNodeEvents(on, config) {
-      // cy.task paths are relative to the repo root, two levels up (R182); its polls ask the stack
+      // cy.task paths are relative to the repo root, two levels up; its polls ask the stack
       // at the base URL the specs visit.
       const repoRoot = path.resolve(config.projectRoot, '..', '..');
       const tasks = e2eTasks(repoRoot, config.baseUrl ?? '');

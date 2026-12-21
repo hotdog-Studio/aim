@@ -21,7 +21,7 @@ import { TestCardBodySchema } from './server/test-hooks.ts';
 
 /**
  * The zod schemas whose JSON Schema `docs/openapi.yaml` and `docs/openapi-worker.yaml` carry under
- * `components.schemas` (D23, Task 175): one source of truth, so the documents cannot drift from the
+ * `components.schemas`: one source of truth, so the documents cannot drift from the
  * code that parses a request. `openapi.test.ts` compares each entry with its component, and
  * `OPENAPI_UPDATE=1 corepack pnpm exec vitest run apps/web/src/openapi.test.ts` rewrites them.
  *

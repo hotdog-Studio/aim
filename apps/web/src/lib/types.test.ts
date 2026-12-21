@@ -50,7 +50,7 @@ describe('overrideKeyOf', () => {
   });
 });
 
-describe('rulesContext (R72, R82)', () => {
+describe('rulesContext', () => {
   const settings = AppSettingsSchema.parse({
     general: { auto_import: false, require_dcim: true, extensions: 'jpg,wav', poll_interval_s: 5, ask_on_new_card: true },
     exporters: [
@@ -120,7 +120,7 @@ describe('rulesContext (R72, R82)', () => {
     ]);
   });
 
-  it('offers the folder template override for a media server and carries none of its address or key (D20)', () => {
+  it('offers the folder template override for a media server and carries none of its address or key', () => {
     const media = AppSettingsSchema.parse({
       exporters: [
         {

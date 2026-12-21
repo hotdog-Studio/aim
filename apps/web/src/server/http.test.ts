@@ -138,7 +138,7 @@ describe('readJson', () => {
     await expect(readJson(post('{"name":"nas"}'), Body)).resolves.toEqual({ name: 'nas' });
   });
 
-  // C5-02: a cross-site page can send text/plain, form and multipart bodies without a preflight.
+  // A cross-site page can send text/plain, form and multipart bodies without a preflight.
   describe('content type', () => {
     const withType = (type: string | undefined, body = '{"name":"nas"}') =>
       new Request('http://localhost/api/x', { method: 'POST', body, headers: type ? { 'content-type': type } : {} });
@@ -174,7 +174,7 @@ describe('readJson', () => {
       expect(await res.json()).toEqual({ error: 'Content-Type must be application/json' });
     });
 
-    // R759: an empty body has no type to check, whatever the Content-Type says (or does not).
+    // An empty body has no type to check, whatever the Content-Type says (or does not).
     describe('an empty body', () => {
       const Optional = z.object({ exporters: z.array(z.string()).optional() });
       const emptyStream = (type?: string) =>

@@ -6,7 +6,7 @@ const withHeader = (value: string | null): Headers => new Headers(value === null
 
 afterEach(() => vi.unstubAllEnvs());
 
-// Design 6.4, D104: the shell's per-start secret, in the environment and as a header on every window request.
+// The shell's per-start secret, in the environment and as a header on every window request.
 describe('isDesktopRequest', () => {
   it('is true only for the header that equals the secret', () => {
     expect(isDesktopRequest(withHeader(SECRET), { AIM_DESKTOP_SECRET: SECRET })).toBe(true);
@@ -32,7 +32,7 @@ describe('isDesktopRequest', () => {
     }
   });
 
-  it('reads nothing but the header and the variable (design 6.4: not AIM_DESKTOP, not the address)', () => {
+  it('reads nothing but the header and the variable (not AIM_DESKTOP, not the address)', () => {
     const req = new Headers({ host: '127.0.0.1:8000', 'x-forwarded-for': '127.0.0.1' });
     expect(isDesktopRequest(req, { AIM_DESKTOP: '1', AIM_DESKTOP_SECRET: SECRET })).toBe(false);
     expect(isDesktopRequest(withHeader(SECRET), { AIM_DESKTOP: '0', AIM_DESKTOP_SECRET: SECRET })).toBe(true);
@@ -47,7 +47,7 @@ describe('isDesktopRequest', () => {
   });
 });
 
-// Design 6.7: the door that carries other devices' requests to this web sets `x-aim-door` on everything it forwards; such a request is never the window, even with the
+// The door that carries other devices' requests to this web sets `x-aim-door` on everything it forwards; such a request is never the window, even with the
 // right secret. Anyone can send the header to the web directly: it only ever takes rights away.
 describe('isDesktopRequest and the mark of the door', () => {
   const marked = (value: string, secret: string | null = SECRET): Headers => {
@@ -100,7 +100,7 @@ describe('SETUP_CLOSED_MESSAGE', () => {
   });
 });
 
-// The shell proves nothing listens in the web's place before it sends the secret (design 6.4): the web answers an HMAC of a nonce.
+// The shell proves nothing listens in the web's place before it sends the secret: the web answers an HMAC of a nonce.
 describe('desktopProof', () => {
   const PROOF_SECRET = 'ab'.repeat(32);
   const NONCE = '0123456789abcdef'.repeat(4);

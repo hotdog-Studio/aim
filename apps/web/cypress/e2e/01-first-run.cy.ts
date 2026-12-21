@@ -36,7 +36,7 @@ describe('first run', () => {
   });
 
   describe('the login rate limit', () => {
-    // The lockout is per address and only a reset lifts it (R179): a failure between the fifth wrong
+    // The lockout is per address and only a reset lifts it: a failure between the fifth wrong
     // password and the test's own reset must not leave every later spec's login at 429. A cookie in the
     // jar means setupAndLogin got in, so the reset has its session and its CSRF token. The test says when
     // it has reset itself, so a passing run does not reset twice.
@@ -50,7 +50,7 @@ describe('first run', () => {
       });
     });
 
-    it('refuses the fifth wrong password with "Too many attempts", until a reset (R179, D10)', () => {
+    it('refuses the fifth wrong password with "Too many attempts", until a reset', () => {
       // The session the reset at the end needs: once locked out, no login could get one. /login
       // still shows its form to a signed-in browser.
       cy.setupAndLogin();

@@ -156,7 +156,7 @@ function FolderName({
 
 /** The root pickers, when the type declares `root`; each with its default from the schema. */
 function RootPickers({ value, fields, mirrored, errorAt, set, pathPrefix }: Readonly<PartProps & { pathPrefix: string }>): ReactElement | null {
-  // The app says under the root why its default import folder is not in Pictures, when it kept it out of OneDrive (D119).
+  // The app says under the root why its default import folder is not in Pictures, when it kept it out of OneDrive.
   const importFolderNote = useDesktop()?.importFolderNote ?? undefined;
   if (!Object.hasOwn(fields, 'root')) return null;
   const props = ({ key, label, schema }: (typeof ROOTS)[number]): WidgetProps => {

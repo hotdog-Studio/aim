@@ -23,7 +23,7 @@ describe('sentenceOf', () => {
   });
 });
 
-describe('the section\'s fixed words and anchors (design 6.7)', () => {
+describe('the section\'s fixed words and anchors', () => {
   it('are the sentences the design gives, and the anchors the tray and the link use', () => {
     expect(NEEDS_SIGN_IN).toBe('Other devices sign in with a name and password. Create the browser sign-in first.');
     expect(NOT_ENCRYPTED).toBe('The connection is not encrypted. Use this only on a network you trust.');

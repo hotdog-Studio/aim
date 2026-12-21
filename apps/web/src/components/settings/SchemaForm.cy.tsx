@@ -20,7 +20,7 @@ const immich = {
 
 const rclone = { type: 'object', properties: { remote: { type: 'string', options: 'rclone/remotes' } } };
 
-/** A media-server config in little: `library` is picked from the list a Test fetched (R597). */
+/** A media-server config in little: `library` is picked from the list a Test fetched. */
 const server = {
   type: 'object',
   properties: {
@@ -132,7 +132,7 @@ describe('<SchemaForm>', () => {
     cy.contains('Where Immich answers').should('be.visible');
   });
 
-  it('replaces the secret with what is typed, and emptying it keeps the saved one (R86)', () => {
+  it('replaces the secret with what is typed, and emptying it keeps the saved one', () => {
     mount(immich, { url: 'http://immich.lan', api_key: '••••1a2b' });
     cy.contains('label', 'Api key').find('input').should('have.attr', 'placeholder', 'Leave empty to keep the saved secret');
     cy.contains('label', 'Api key').find('input').type('new-key');
@@ -170,7 +170,7 @@ describe('<SchemaForm>', () => {
     cy.contains('button', 'Read back').click(); // the stored form, read back after the save
     cy.contains('label', 'Api key').parent().find('p').should('have.text', 'Saved: ••••wxyz');
     cy.contains('label', 'Api key').find('input').should('have.value', '••••wxyz');
-    // Emptied now, it keeps the newly saved secret (R86).
+    // Emptied now, it keeps the newly saved secret.
     cy.contains('label', 'Api key').find('input').focus();
     cy.contains('label', 'Api key').find('input').should('have.value', '').type('x').clear();
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { api_key: '••••wxyz' });
@@ -241,7 +241,7 @@ describe('<SchemaForm>', () => {
     cy.get('@remotes.all').should('have.length', 1);
   });
 
-  it('shows a test: options field as a text input with its hint until a Test has answered, keeping the stored value (R597)', () => {
+  it('shows a test: options field as a text input with its hint until a Test has answered, keeping the stored value', () => {
     mount(server, { library: 'a1b2' });
     cy.contains('label', 'Library').find('input').should('have.value', 'a1b2');
     cy.contains('label', 'Library').find('select').should('not.exist');
@@ -251,7 +251,7 @@ describe('<SchemaForm>', () => {
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { library: 'z9' });
   });
 
-  it('shows a test: options field as a select of the Test list once it has one, storing the id and showing the name (R597)', () => {
+  it('shows a test: options field as a select of the Test list once it has one, storing the id and showing the name', () => {
     mount(server, {}, { testOptions: LIBRARIES });
     cy.contains('label', 'Library').find('input').should('not.exist');
     cy.contains('label', 'Library')
@@ -264,7 +264,7 @@ describe('<SchemaForm>', () => {
     cy.get('@change').its('lastCall.args.0').should('deep.equal', {});
   });
 
-  it('keeps a stored library the Test list does not hold, offered beside the list (R597)', () => {
+  it('keeps a stored library the Test list does not hold, offered beside the list', () => {
     mount(server, { library: 'gone' }, { testOptions: LIBRARIES });
     cy.contains('label', 'Library').find('select').should('have.value', 'gone');
     cy.contains('label', 'Library')

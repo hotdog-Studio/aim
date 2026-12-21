@@ -1,7 +1,7 @@
 // The job page in the browser (Sprint 4 and 6 carry-overs): the thumbnail strip and its jumps to
-// the Files tab (R122), the rest of a long strip loaded on scroll (R170), a file's detail fetched on its first open, a derived file's
-// result (R139), Retry when only a transform failed (R141), the page refreshing when its own job
-// ends (R132), and an id that is no job.
+// the Files tab, the rest of a long strip loaded on scroll, a file's detail fetched on its first open, a derived file's
+// result, Retry when only a transform failed, the page refreshing when its own job
+// ends, and an id that is no job.
 import type { JobItem } from '../support/commands.ts';
 import { exportRoot } from '../support/stack.ts';
 
@@ -64,7 +64,7 @@ describe('job page', () => {
     cy.setupAndLogin();
   });
 
-  it('shows a thumbnail per file, each tile scrolling the Files tab to its row, the same tile again too (R122)', () => {
+  it('shows a thumbnail per file, each tile scrolling the Files tab to its row, the same tile again too', () => {
     const out = exportRoot('10-job-page-thumbs');
     cy.addFolderExporter('nas', `${out.stack}/nas`);
     cy.plug('big');
@@ -110,7 +110,7 @@ describe('job page', () => {
       });
   });
 
-  it('draws the first 60 thumbnails from the page and the rest through /api/jobs/:id/strip as the strip scrolls in (R170)', () => {
+  it('draws the first 60 thumbnails from the page and the rest through /api/jobs/:id/strip as the strip scrolls in', () => {
     const out = exportRoot('10-job-page-many');
     cy.addFolderExporter('nas', `${out.stack}/nas`);
     cy.plug('many');
@@ -158,7 +158,7 @@ describe('job page', () => {
     cy.get('@detail.all').should('have.length', 1);
   });
 
-  it("labels a derived file's results by its variant: a path without the prefix, a web address as its link (R139)", () => {
+  it("labels a derived file's results by its variant: a path without the prefix, a web address as its link", () => {
     const out = exportRoot('10-job-page-variant');
     cy.addFolderExporter('nas', `${out.stack}/nas`, { folder_template: '{variant}/{YYYY}/{YYYY}-{MM}-{DD}' });
     // apps/worker/test/fixtures/plugins/url-exporter.mjs: every file done at `<base><variant>/<relpath>`.
@@ -176,7 +176,7 @@ describe('job page', () => {
     cy.get('@row').contains('summary', 'See details…').click();
     // Each result as exporter, status, variant label, location text and link. The original's web
     // address is no variant (`https:` followed by `//`); the derived one's `proxy:` prefix is, and
-    // the link goes to the address after it. An .mp4 of an .MP4 keeps its source's relpath (R140).
+    // the link goes to the address after it. An .mp4 of an .MP4 keeps its source's relpath.
     cy.get('@row')
       .contains('th', 'Exporter')
       .closest('table')
@@ -203,7 +203,7 @@ describe('job page', () => {
     cy.task<string[]>('readTree', `${out.repo}/nas`).should('include', 'proxy/2026/2026-10-23/MOV00004.MP4');
   });
 
-  it('disables Retry on a job partial only because a transform failed: there is nothing to retry (R141)', () => {
+  it('disables Retry on a job partial only because a transform failed: there is nothing to retry', () => {
     const out = exportRoot('10-job-page-transform-failed');
     cy.addFolderExporter('nas', `${out.stack}/nas`);
     // apps/worker/test/fixtures/plugins/flaky-transform.mjs: throws on the first file it is given.
@@ -226,10 +226,10 @@ describe('job page', () => {
     });
   });
 
-  it('refreshes itself when its own job ends: running, then success, on the same page (R132)', () => {
+  it('refreshes itself when its own job ends: running, then success, on the same page', () => {
     const out = exportRoot('10-job-page-live');
     cy.addFolderExporter('nas', `${out.stack}/nas`);
-    // The slow drop-in (R185): about five seconds of a running job to watch.
+    // The slow drop-in: about five seconds of a running job to watch.
     cy.addExporter('slow-exporter', 'slow', { root: `${out.stack}/slow`, delay_ms: 1000 });
     cy.visit('/');
     cy.plug('basic');

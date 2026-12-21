@@ -1,4 +1,4 @@
-// Accessibility of the Notifications page (plan Task 122): empty, with an unread entry, and with the
+// Accessibility of the Notifications page: empty, with an unread entry, and with the
 // entry read; axe in every look, then every control by Tab. With no notifier configured an entry
 // says "Shown here only"; the Deliveries <details> is covered by the component spec.
 import { checkEveryLook, tabThroughBothSizes } from '../../support/looks.ts';

@@ -7,7 +7,7 @@ import { migrateDb, users } from '@aim/core/db';
 import { resetBootstrapForTests } from '../../../server/bootstrap.ts';
 import { getDb, resetDbForTests } from '../../../server/db.ts';
 
-// Design 6.4, D104: the settings page reads the session's user through signedInUser, which the window's session answers null.
+// The settings page reads the session's user through signedInUser, which the window's session answers null.
 const SECRET = 'settings-per-start-secret';
 vi.mock('next/headers.js', () => ({
   cookies: () => Promise.resolve({ get: () => undefined }),

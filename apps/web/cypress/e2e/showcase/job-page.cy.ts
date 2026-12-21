@@ -144,7 +144,7 @@ describe('showcase: job page', () => {
     insert('many');
     cy.waitForJob({ timeout: 180_000 }).should('include', { status: 'success' }).then((job) => visitJob(job.id));
     cy.get('section[aria-label="Thumbnails"]').as('strip').find('li').should('have.length.at.least', 60);
-    // The 61st tile loads when the strip's end scrolls into view (R170); a full-page picture would scroll it in during the first look only.
+    // The 61st tile loads when the strip's end scrolls into view; a full-page picture would scroll it in during the first look only.
     cy.get('@strip').find('li').eq(59).scrollIntoView();
     cy.get('@strip').find('li').should('have.length', 61);
     shoot('job-page/many-thumbnails');

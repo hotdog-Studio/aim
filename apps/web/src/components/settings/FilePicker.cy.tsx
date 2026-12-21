@@ -41,7 +41,7 @@ function mount(initial: Config = {}, more: { form?: Config; errors?: Array<{ pat
 
 const input = () => cy.contains('label', 'LUT (.cube)').find('input');
 
-describe('<FilePicker> in the desktop app (design 6.5)', () => {
+describe('<FilePicker> in the desktop app', () => {
   beforeEach(removeBridge);
   afterEach(removeBridge);
 

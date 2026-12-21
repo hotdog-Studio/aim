@@ -39,7 +39,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// The owner's D60: no automatic traffic slides the session. The hub's two /api/state probes are automatic.
+// No automatic traffic slides the session. The hub's two /api/state probes are automatic.
 describe('EventHub /api/state probes', () => {
   it('marks the open-time snapshot fetch as automatic', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify(emptyState), { status: 200 }));
@@ -67,7 +67,7 @@ describe('EventHub /api/state probes', () => {
   });
 });
 
-// Design 6.7: in the desktop app a second after the stream drops is what the shell is given to stop trusting a port that may have changed hands.
+// In the desktop app a second after the stream drops is what the shell is given to stop trusting a port that may have changed hands.
 describe('EventHub after the stream drops', () => {
   it('waits one second before it asks whether the session is gone, and sends nothing to the server before then', async () => {
     fetchMock.mockResolvedValue(new Response('{}', { status: 200 }));

@@ -27,7 +27,7 @@ export default async function NotificationsPage({
   await connection(); // never prerendered: reads SQLite
   await requireSessionRSC();
   const query = notificationsQuery(await searchParams);
-  const tz = timeZone(); // times show in TZ, as everywhere (R78)
+  const tz = timeZone(); // times show in TZ, as everywhere
   const { items, total, page, per_page } = listNotifications(getDb(), query);
   const noun = query.show === 'unread' ? 'unread notification' : 'notification';
   return (

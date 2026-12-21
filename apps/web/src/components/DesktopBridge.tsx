@@ -8,7 +8,7 @@ import { connectDesktop } from '../lib/desktop-feed.ts';
 import { clickedEntry, withoutClickedEntry } from '../lib/desktop-read.ts';
 
 /**
- * Tells the desktop app's shell what is going on (design 6.6, D109): the unread count (what the tab's icon reads), each new notification, a device
+ * Tells the desktop app's shell what is going on: the unread count (what the tab's icon reads), each new notification, a device
  * being plugged in, and what AIM is doing. The shell turns them into a system notification while the window is hidden or not in front, the tray's
  * unread icon, the window opening on a card, and the tray menu's status line. It reads only the tab's one event stream, which the layout's
  * `EventsProvider` already has, and renders nothing. In a browser, and on a page the shell gave no bridge, there is no `window.aimDesktop`: it

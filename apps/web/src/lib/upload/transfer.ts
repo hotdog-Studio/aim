@@ -18,7 +18,7 @@ export const RETRY_MS: readonly number[] = [1000, 2000, 4000, 8000, 16000, 30000
 
 /** The rate is the bytes sent over about this long. */
 const RATE_WINDOW_MS = 5000;
-/** R260's bound: a file whose chunks meet this many 409s in a row is skipped. */
+/** The bound: a file whose chunks meet this many 409s in a row is skipped. */
 const MAX_CONFLICTS = 5;
 
 /** The message as the transfer starts waiting to ask for the offsets again (`reconnecting`). */
@@ -33,7 +33,7 @@ const ENDED: Partial<Record<JobStatus, string>> = {
 const skippedNote = (k: number): string => `${filesWord(k)} could not be sent; the import goes on without ${k === 1 ? 'it' : 'them'}.`;
 
 /**
- * POST finish, once more after RETRY_MS[0] when its answer is lost or a 5xx (R266). The call's refusal (undefined
+ * POST finish, once more after RETRY_MS[0] when its answer is lost or a 5xx. The call's refusal (undefined
  * once answered) as `{ refusal }`, or undefined when `live()` went false meanwhile: the caller stops. The one copy
  * for a transfer's own end and the engine's "Import what arrived", which differ only in what a refusal leads to.
  */
@@ -102,7 +102,7 @@ export class Transfer {
   private readonly sizes: ReadonlyMap<number, number>;
   private readonly offsets = new Map<number, number>();
   private readonly done = new Set<number>();
-  /** Files given up on: a second checksum mismatch, a 416 repeating its offset (R259), a failed row or 409s in a row (R260). */
+  /** Files given up on: a second checksum mismatch, a 416 repeating its offset, a failed row or 409s in a row. */
   private readonly skipped = new Set<number>();
   private readonly resent = new Set<number>();
   private readonly refused = new Set<number>();
@@ -111,7 +111,7 @@ export class Transfer {
   private readonly controller = new AbortController();
   /** n → the lost answers and 5xx its chunks have met since one was last accepted: its next resync waits RETRY_MS[count] (the last one from then on). Another file's chunk landing does not start it over. */
   private readonly failures = new Map<number, number>();
-  /** n → the time (the host's clock) until which a 409 for it may be the worker still holding a chunk the browser gave up on (R907). */
+  /** n → the time (the host's clock) until which a 409 for it may be the worker still holding a chunk the browser gave up on. */
   private readonly abandoned = new Map<number, number>();
   private queue: number[] = [];
   /** Σ offsets. */
@@ -132,7 +132,7 @@ export class Transfer {
   async run(): Promise<void> {
     this.host.patch({ phase: 'queued', jobId: this.jobId, bytesToSend: sumOf(this.sizes.values()), message: undefined });
     const offsets = await this.receivingOffsets(0);
-    if (offsets === undefined || !this.live()) return; // R266: a 401 or Cancel may land after the answer
+    if (offsets === undefined || !this.live()) return; // a 401 or Cancel may land after the answer
     this.receive(offsets);
     this.queue = [...this.files.keys()].filter((n) => !this.done.has(n) && !this.skipped.has(n));
     await Promise.all(Array.from({ length: PARALLEL_FILES }, () => this.work()));
@@ -151,7 +151,7 @@ export class Transfer {
 
   /**
    * The job's offsets once it is past waiting: receiving, or a later phase, where the rows say what
-   * arrived (R263). While it waits (queued, mounting, scanning) it is asked again every QUEUE_POLL_MS;
+   * arrived. While it waits (queued, mounting, scanning) it is asked again every QUEUE_POLL_MS;
    * after a lost answer or a 5xx, after RETRY_MS[attempt]. Undefined when the upload stopped (signed
    * out, failed, ended, cancelled); the state says why.
    */
@@ -172,7 +172,7 @@ export class Transfer {
     return undefined;
   }
 
-  /** R263: the job waits to receive: phase queued, nothing sent, and the offsets asked again after QUEUE_POLL_MS. */
+  /** The job waits to receive: phase queued, nothing sent, and the offsets asked again after QUEUE_POLL_MS. */
   private async requeued(): Promise<UploadOffsets | undefined> {
     this.host.patch({ phase: 'queued', message: undefined });
     await sleep(QUEUE_POLL_MS);
@@ -188,7 +188,7 @@ export class Transfer {
 
   /**
    * Takes the server's offsets → phase receiving. A row with an error is a file the worker gave up on
-   * (skipped, R260); an empty file counts as sent at once (the worker needs no chunk for it).
+   * (skipped); an empty file counts as sent at once (the worker needs no chunk for it).
    */
   private receive(offsets: UploadOffsets): void {
     for (const f of offsets.files) this.setOffset(f.n, f.offset, f.done);
@@ -201,7 +201,7 @@ export class Transfer {
     this.host.patch({ phase: 'receiving', message, filesDone: this.done.size, bytesSent: this.sent, rateBps: 0 });
   }
 
-  /** The worker gave up on these rows' files (an error, not done): none of them is sent again (R260). */
+  /** The worker gave up on these rows' files (an error, not done): none of them is sent again. */
   private applyRows(offsets: UploadOffsets): void {
     for (const f of offsets.files) {
       if (f.error !== undefined && !f.done) this.skipped.add(f.n);
@@ -234,7 +234,7 @@ export class Transfer {
     }
     const end = Math.min(start + CHUNK_BYTES, file.size);
     const chunk: Chunk = { bytes: file.slice(start, end), range: `bytes ${start}-${end - 1}/${file.size}` };
-    if (end >= file.size) chunk.whole = file.size; // answered only once the worker has hashed the whole file (R906)
+    if (end >= file.size) chunk.whole = file.size; // answered only once the worker has hashed the whole file
     let answer: ChunkAnswer;
     try {
       answer = await this.host.transport.chunk(this.jobId, n, chunk, this.controller.signal);
@@ -264,13 +264,13 @@ export class Transfer {
 
   /**
    * A 416 resyncs to its offset at once; a lost answer or a 5xx waits and asks for the offsets first;
-   * a 409 `queued` polls until the job receives again; any other 409 asks for the file's row (R260);
+   * a 409 `queued` polls until the job receives again; any other 409 asks for the file's row;
    * a 401 or 403 pauses signed out; a 404 or anything else fails. A chunk that got no answer at all for a file whose
    * bytes can no longer be read (removed, locked or changed after the pick) is no lost connection: the file is skipped.
    */
   private async chunkRefused(n: number, start: number, err: unknown, chunk: Chunk): Promise<void> {
     if (!this.live()) return;
-    // R907: the worker may still hold the request the browser abandoned; its 409s are waited out for twice the chunk's window.
+    // The worker may still hold the request the browser abandoned; its 409s are waited out for twice the chunk's window.
     if (isTimeout(err)) this.abandoned.set(n, this.host.now() + 2 * chunkTimeoutMs(chunk.bytes.size, chunk.whole));
     const offset = refusedOffset(err);
     const conflict = conflictOf(err);
@@ -281,9 +281,9 @@ export class Transfer {
     else this.stop(err);
   }
 
-  /** R260: a 409 is never the end by itself; the file's row decides. Five in a row for one file and it is skipped. */
+  /** A 409 is never the end by itself; the file's row decides. Five in a row for one file and it is skipped. */
   private async conflicted(n: number, conflict: ApiError): Promise<void> {
-    // Inside the window the worker may still hold the abandoned chunk: wait and look at the offsets, without counting (R907).
+    // Inside the window the worker may still hold the abandoned chunk: wait and look at the offsets, without counting.
     const held = this.host.now() < (this.abandoned.get(n) ?? 0);
     const count = (this.conflicts.get(n) ?? 0) + (held ? 0 : 1);
     this.conflicts.set(n, count);
@@ -295,8 +295,8 @@ export class Transfer {
   }
 
   /**
-   * R260: file n's row, asked after RETRY_MS[0]. Done → finished; the job waiting to receive → poll
-   * (R263); the job ended → the upload is over (with the 409's message when one prompted this).
+   * File n's row, asked after RETRY_MS[0]. Done → finished; the job waiting to receive → poll
+   *; the job ended → the upload is over (with the 409's message when one prompted this).
    * Receiving or later, the row decides: failed or missing → skipped; every byte there but not done →
    * the worker is hashing it, ask again; else resend from its offset. Every other failed row is
    * skipped as well, so after "Go on without the rest" (or the window's end) no other file costs a
@@ -347,7 +347,7 @@ export class Transfer {
     else this.fail(conflict.message);
   }
 
-  /** R259: a 416 that repeats the offset just sent from means the file itself is wrong; one resend, then it is skipped. */
+  /** A 416 that repeats the offset just sent from means the file itself is wrong; one resend, then it is skipped. */
   private async resyncFile(n: number, start: number, offset: number): Promise<void> {
     if (offset === start && this.refused.has(n)) {
       this.skip(n);
@@ -379,7 +379,7 @@ export class Transfer {
   private async resync(begin: () => Promise<UploadOffsets | undefined>): Promise<boolean> {
     const offsets = await begin();
     this.resyncing = undefined;
-    if (offsets === undefined || !this.live()) return false; // R266: a 401 or Cancel may land after the answer
+    if (offsets === undefined || !this.live()) return false; // a 401 or Cancel may land after the answer
     this.receive(offsets);
     return true;
   }
@@ -406,7 +406,7 @@ export class Transfer {
 
   /**
    * Tells the worker the browser has sent all it can; the rest of the files become not received. A
-   * lost answer or a 5xx is tried once more after RETRY_MS[0] (R266), so the worker does not wait out its
+   * lost answer or a 5xx is tried once more after RETRY_MS[0], so the worker does not wait out its
    * patience. A 404 or 409: the job left receiving by itself, every file having arrived. A second
    * failure: the worker goes on by itself once its patience runs out, with what arrived. A 401 or 403 pauses.
    */

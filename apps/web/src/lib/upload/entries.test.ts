@@ -67,7 +67,7 @@ describe('filesFromDataTransfer', () => {
     expect(await filesFromDataTransfer(list as unknown as DataTransferItemList)).toEqual([]);
   });
 
-  it('without the entry API takes plain files and leaves a folder-like file out (R669)', async () => {
+  it('without the entry API takes plain files and leaves a folder-like file out', async () => {
     const photo = new File(['photo bytes'], 'a.jpg', { type: 'image/jpeg' });
     const raw = new File(['r'.repeat(5000)], 'b.cr3');
     const folder = new File([], 'Trip');
@@ -141,7 +141,7 @@ describe('walkDropped', () => {
     expect(reads).toBe(MAX_UPLOAD_FILES + 1);
   });
 
-  it('keeps two dropped folders with the same name apart: the second under "<name> (2)", the third "<name> (3)" (R738)', async () => {
+  it('keeps two dropped folders with the same name apart: the second under "<name> (2)", the third "<name> (3)"', async () => {
     const found = await walkDropped(
       listOf(
         dirEntry('Trip', [fileEntry('a.jpg')]),

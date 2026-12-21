@@ -6,13 +6,13 @@ import { unreadableNote } from '../../lib/upload/engine.ts';
 import { foldersUnsupported, walkDropped } from '../../lib/upload/entries.ts';
 import type { Dropped } from '../../lib/upload/entries.ts';
 
-/** R669: a browser without `webkitGetAsEntry` cannot walk a dropped folder. */
+/** A browser without `webkitGetAsEntry` cannot walk a dropped folder. */
 const FOLDERS_UNSUPPORTED = 'Dropped folders are not supported in this browser; use the folder button instead.';
 const DROP_UNREADABLE = 'The dropped items could not be read.';
 const DROP_EMPTY = 'Nothing to upload was found in what was dropped.';
 
 /**
- * What a drop says beside the panel, if anything: R669's sentence for a folder this browser cannot walk,
+ * What a drop says beside the panel, if anything: the sentence for a folder this browser cannot walk,
  * and how many entries could not be read (all of them: that nothing could be), else that nothing was found.
  */
 function dropNoteOf(unsupported: boolean, { files, unreadable }: Dropped): string | undefined {

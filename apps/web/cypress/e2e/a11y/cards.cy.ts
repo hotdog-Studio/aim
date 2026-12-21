@@ -1,4 +1,4 @@
-// Accessibility of the Cards page (plan Task 64): no card yet, and a card with its history and
+// Accessibility of the Cards page: no card yet, and a card with its history and
 // its rules form opened by keyboard; axe in every look, then every control by Tab.
 import { checkEveryLook, focusOn, tabThroughBothSizes } from '../../support/looks.ts';
 import { exportRoot } from '../../support/stack.ts';

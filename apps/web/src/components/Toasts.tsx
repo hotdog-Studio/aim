@@ -12,18 +12,18 @@ import { Button } from './ui/Button.tsx';
 import { NotificationBody } from './notifications/NotificationBody.tsx';
 import { Link } from './ui/Link.ts';
 
-/** How many toasts show at once (R324); the rest collapse into one "N more" line. */
+/** How many toasts show at once; the rest collapse into one "N more" line. */
 export const MAX_SHOWN = 3;
-/** How many show on a short viewport (R484): one, so a persistent toast covers no more than it must. */
+/** How many show on a short viewport: one, so a persistent toast covers no more than it must. */
 export const MAX_SHOWN_SHORT = 1;
 /**
- * A viewport this high or lower is short (R484): the 640x400 reflow look and a phone held sideways
+ * A viewport this high or lower is short: the 640x400 reflow look and a phone held sideways
  * (about 360 to 430 px) are, with margin. A stack of three toasts is a large part of such a viewport,
  * a focused control cannot be scrolled clear of it, and a nested scroll container ignores the root's
  * scroll padding.
  */
 export const SHORT_VIEWPORT = '(max-height: 480px)';
-/** How long an info toast stays (R325); a warn or error toast stays until it is closed. */
+/** How long an info toast stays; a warn or error toast stays until it is closed. */
 export const INFO_HIDE_MS = 8_000;
 
 /** The root attribute set while any toast shows; `globals.css` makes room below the page for the stack. */
@@ -35,7 +35,7 @@ const RESERVE_EXTRA_PX = 32;
 
 /** The stack's corner: fixed bottom right, no wider than a 320 px screen less its gutter. */
 export const REGION = 'fixed bottom-4 right-4 z-10 max-w-[20rem]';
-/** One toast: bordered like the page's boxes, no shadow, no animation (R341). */
+/** One toast: bordered like the page's boxes, no shadow, no animation. */
 export const TOAST =
   '[overflow-wrap:anywhere] rounded-sm border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 ' +
   'dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100';
@@ -43,7 +43,7 @@ export const TOAST =
 const STACKED = 'mt-2';
 
 /**
- * Following a toast's link marks its entry read (R326). Fire and forget: the page it goes to does
+ * Following a toast's link marks its entry read. Fire and forget: the page it goes to does
  * not wait for it, and a failure only leaves the entry unread, which the bell shows.
  */
 function markRead(id: number): void {
@@ -60,7 +60,7 @@ function watchShortViewport(onChange: () => void): () => void {
 }
 
 /**
- * Whether the viewport is short (R484), following a resize. The server and the first client render
+ * Whether the viewport is short, following a resize. The server and the first client render
  * say no, so they agree; the real answer follows at once after mount.
  */
 function useShortViewport(): boolean {
@@ -187,8 +187,8 @@ function useScrollRoom(region: HTMLElement | null, showing: boolean): void {
 }
 
 /**
- * The toast stack (R323–R326): a new entry from the tab's stream pops up, newest on top, at most
- * three (one on a short viewport, R484) with the rest as "N more" linking to the page. Only live `notification` frames raise one:
+ * The toast stack: a new entry from the tab's stream pops up, newest on top, at most
+ * three (one on a short viewport) with the rest as "N more" linking to the page. Only live `notification` frames raise one:
  * the entries already unread when the tab opened do not, a delivery's update of an entry (`update`)
  * is not a new entry, and the Notifications page, which lists the entry itself, shows none (the
  * ones on screen when the user gets there go, the "N more" line with them).
@@ -196,7 +196,7 @@ function useScrollRoom(region: HTMLElement | null, showing: boolean): void {
  * An `info` toast hides after 8 s counted from its arrival, shown or collapsed into "N more" (a
  * collapsed one whose time runs out never shows, and leaves the count). The clock of a toast stops
  * while the pointer is over it or the focus is inside it and starts again from the full 8 s after
- * (WCAG 2.2.1, R449).
+ * (WCAG 2.2.1).
  *
  * The stack is mounted from the start and empty, so the server and the first client render agree,
  * and its polite live region (an `<output>`) is there before a toast is added to it: info and warn

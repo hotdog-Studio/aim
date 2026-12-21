@@ -18,7 +18,7 @@ describe('the site icon', () => {
   });
 });
 
-// The unread icon is the site icon with a red dot (R327): `TabIcon` swaps the icon link's href to it
+// The unread icon is the site icon with a red dot: `TabIcon` swaps the icon link's href to it
 // while anything is unread. It is a static file, so it is served from `public/`.
 const UNREAD_ICON = join(import.meta.dirname, '..', '..', 'public', 'icon-unread.svg');
 

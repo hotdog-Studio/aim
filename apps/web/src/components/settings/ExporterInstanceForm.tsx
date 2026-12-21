@@ -44,7 +44,7 @@ type TransformPatch = Partial<Pick<TransformInstance, 'apply_to' | 'keep_origina
 
 /**
  * A transform's filter (spec "Transform plugins"): the kinds and extensions it applies to, and whether originals are kept; for a
- * type that takes groups (R538) also how its groups form, with the type's own defaults shown for what is left unset.
+ * type that takes groups also how its groups form, with the type's own defaults shown for what is left unset.
  */
 function TransformFilter({
   instance,
@@ -120,16 +120,16 @@ function TransformFilter({
 }
 
 /**
- * One pipeline instance's settings: the type's hint when it has one (R596), its config, generated from the type's JSON Schema; for a
+ * One pipeline instance's settings: the type's hint when it has one, its config, generated from the type's JSON Schema; for a
  * transform, the filter; and a Test button when the type supports one, which tests the config as
  * held here (masked secrets included) under the instance's id, so the server restores the saved
- * secrets (R66).
+ * secrets.
  *
  * A folder-like type (one whose schema has `folder_template`) edits the layout keys it declares,
  * and its roots when it declares `root`, in the LayoutEditor; a SchemaForm of the remaining
  * fields follows. Both emit the whole config, so neither drops the other's keys. `widgets`
  * carries the custom widgets (such as `dir`) down to SchemaForm. The form holds the lists the instance's last Test answered with
- * (`TestResult.options`, R597): a field marked `options: 'test:<key>'` is a select over them. A later Test that answers with no
+ * (`TestResult.options`): a field marked `options: 'test:<key>'` is a select over them. A later Test that answers with no
  * lists (a failure) leaves the last ones in place, and an edit to the config does not drop them.
  */
 export function ExporterInstanceForm<T extends ExporterInstance>({

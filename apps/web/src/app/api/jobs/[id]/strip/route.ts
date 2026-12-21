@@ -14,7 +14,7 @@ const StripQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(STRIP_MAX_LIMIT).default(STRIP_PAGE_SIZE),
 });
 
-/** The job page's thumbnail strip, a page at a time (R170): `{ items: StripFile[], total }`, rowid order, ignored files left out. */
+/** The job page's thumbnail strip, a page at a time: `{ items: StripFile[], total }`, rowid order, ignored files left out. */
 export const GET = handle(async (req, ctx) => {
   requireSession(req);
   const id = parseRowId((await ctx.params).id ?? '');

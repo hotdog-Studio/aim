@@ -1,13 +1,13 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
-// The web's side of the app window's sign-in (design 6.4, D104). The desktop shell makes a random secret at each
+// The web's side of the app window's sign-in. The desktop shell makes a random secret at each
 // start, hands it to this process as AIM_DESKTOP_SECRET and attaches it as `x-aim-desktop` to every request its own
 // window sends. A request that carries it is signed in with no user; nothing else about it is special.
 
 export const DESKTOP_HEADER = 'x-aim-desktop';
 
 /**
- * The mark the door sets on everything it forwards (design 6.7, D108): the small process through which other devices on the network reach this web, which itself stays on
+ * The mark the door sets on everything it forwards: the small process through which other devices on the network reach this web, which itself stays on
  * 127.0.0.1. A request that carries it came from the network and is never the app's window (`isDesktopRequest`, the proof route, the first-run setup). The door also removes
  * `x-aim-desktop` from every request it carries, so this is a second lock beside that one. Anyone can send the mark to this web directly; it only ever takes rights away.
  * scripts/lan-door.mjs has the same name (a script test pins the two).
@@ -55,7 +55,7 @@ const NONCE_MIN = 32;
 const NONCE_MAX = 128;
 
 /**
- * The proof that this web holds the shell's secret (design 6.4): the HMAC-SHA256, in hex, of `PROOF_PREFIX` and `nonce` under
+ * The proof that this web holds the shell's secret: the HMAC-SHA256, in hex, of `PROOF_PREFIX` and `nonce` under
  * `AIM_DESKTOP_SECRET`. The shell asks before it sends the secret anywhere or loads the page, so a program that took the port
  * after the free check cannot receive either. `null`, with nothing computed, when the variable is unset or empty or the nonce is
  * not 32 to 128 hexadecimal characters. It never returns the secret and reads nothing of the request.

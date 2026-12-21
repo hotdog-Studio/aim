@@ -10,7 +10,7 @@ export const metadata: Metadata = { title: 'Create the first user' };
 
 /**
  * Reachable only while no user exists; afterwards it disables itself. While the desktop shell's secret is configured
- * (design 6.4, D104) it is closed to a browser, which is told where the password is set, because any program on the
+ * it is closed to a browser, which is told where the password is set, because any program on the
  * computer could otherwise claim it; the app's own window never sees it (its first user is made in Settings).
  */
 export default async function SetupPage() {

@@ -41,7 +41,7 @@ export async function generateMetadata({ params }: JobRoute): Promise<Metadata> 
 /**
  * Job detail (`/jobs/:id`): the summary, the thumbnail strip, the settings it ran with, every file
  * found on the card, the log and the actions. The strip carries its first 60 tiles and a count; the
- * rest come from `/api/jobs/:id/strip` as it scrolls (R170). An unknown id is a 404: `retry of #N`
+ * rest come from `/api/jobs/:id/strip` as it scrolls. An unknown id is a 404: `retry of #N`
  * can name a deleted job. "Hide skipped" sits at the heading's top right and governs the strip and the Files list (one
  * browser-side choice, `HideSkipped.tsx`); `skippedRows` is the count its line shows.
  */
@@ -53,10 +53,10 @@ export default async function JobPage({ params }: JobRoute) {
   const job = jobId === null ? null : getJob(db, jobId);
   if (!job) notFound();
 
-  const tz = timeZone(); // instants show in TZ (R78)
+  const tz = timeZone(); // instants show in TZ
   const live = job.status === 'running' || job.status === 'queued';
-  // Names from the job's snapshot: the exporters it ran, as they were named then (R68: no config,
-  // only the type and the url an Immich asset link starts from, R110). The header chips and the
+  // Names from the job's snapshot: the exporters it ran, as they were named then (no config,
+  // only the type and the url an Immich asset link starts from). The header chips and the
   // file rows share them, so both agree after a rename.
   const exporters = job.exporter_summary.map(({ exporter_id, name, type, url }) => ({ id: exporter_id, name, type, url }));
   const captured = formatCaptureRange(job.date_min, job.date_max);

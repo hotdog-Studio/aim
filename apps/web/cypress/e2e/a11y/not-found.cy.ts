@@ -1,4 +1,4 @@
-// Accessibility of the not-found pages (plan Task 64): an address no page answers (the root
+// Accessibility of the not-found pages: an address no page answers (the root
 // not-found page) and a job id that is no job (the job page's own); axe in every look, then the
 // keyboard: the skip link to the page's content.
 import { checkEveryLook, tabThroughBothSizes } from '../../support/looks.ts';

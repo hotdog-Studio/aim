@@ -35,14 +35,14 @@ const doc: AppSettings = AppSettingsSchema.parse({
     { id: 'old', type: 'gone', name: 'Old', enabled: false, order: 1, config: { token: '••••9876' } },
   ],
 });
-/** The revision the page loads with (Task 134b): a save sends it back. */
+/** The revision the page loads with: a save sends it back. */
 const REVISION = 3;
 const initial: MaskedSettings = { settings: doc, plugins, plugin_errors: [], revision: REVISION };
 
 const PUT = { method: 'PUT', pathname: '/api/settings' };
 const GET = { method: 'GET', pathname: '/api/settings' };
 
-/** What GET /api/settings answers: a save reads the stored document first (R88). */
+/** What GET /api/settings answers: a save reads the stored document first. */
 function stored(settings: AppSettings = doc): void {
   cy.intercept(GET, { body: { settings, plugins, plugin_errors: [], revision: REVISION } }).as('get');
 }
@@ -146,8 +146,8 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
   });
 
-  it('keeps the stored inbox_events through an Import behaviour save, and nothing else of the stored general (R370)', () => {
-    // inbox_events is the Notifications section's (R338); the stored poll interval is not carried over an emptied field.
+  it('keeps the stored inbox_events through an Import behaviour save, and nothing else of the stored general', () => {
+    // inbox_events is the Notifications section's; the stored poll interval is not carried over an emptied field.
     stored({ ...doc, general: { ...doc.general, poll_interval_s: 9, inbox_events: ['job.problem'] } });
     cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
     mount();
@@ -179,7 +179,7 @@ describe('<SettingsPage>', () => {
     cy.get(section('Pipeline')).find('li[aria-label="NAS 2"]').should('exist');
   });
 
-  it('lays the saved section over the stored document, so a change made elsewhere since stays (R88)', () => {
+  it('lays the saved section over the stored document, so a change made elsewhere since stays', () => {
     // The dashboard turned auto-import off after this page loaded with it on.
     stored({ ...doc, general: { ...doc.general, auto_import: false } });
     cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
@@ -198,7 +198,7 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.disabled');
   });
 
-  it("keeps another section's unsaved edits when a save brings a newer document (R88)", () => {
+  it("keeps another section's unsaved edits when a save brings a newer document", () => {
     stored({ ...doc, general: { ...doc.general, auto_import: false } });
     cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
     mount();
@@ -212,7 +212,7 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
   });
 
-  it('sends nothing when the stored document cannot be read first, and keeps the edits (R88)', () => {
+  it('sends nothing when the stored document cannot be read first, and keeps the edits', () => {
     cy.intercept(GET, { statusCode: 503, body: { error: 'Import service restarting' } });
     mount();
     spyFetch();
@@ -233,7 +233,7 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).contains('button', 'Save').click();
     cy.get(section('Import behaviour')).contains('label', 'Poll interval').parent().should('contain.text', 'Too big');
     cy.get(section('Import behaviour')).find('[role=alert]').should('contain.text', 'Not saved.');
-    // Only the read of the stored document went out (R88); no PUT.
+    // Only the read of the stored document went out; no PUT.
     cy.get('@fetch').should('have.been.calledOnceWith', '/api/settings');
     cy.get('@fetch').should('not.have.been.calledWithMatch', '/api/settings', { method: 'PUT' });
   });
@@ -279,7 +279,7 @@ describe('<SettingsPage>', () => {
     cy.get(section('Pipeline')).find('[role=alert]').should('not.exist');
   });
 
-  it('says when the change is saved but the worker did not reload it (R85)', () => {
+  it('says when the change is saved but the worker did not reload it', () => {
     cy.intercept(PUT, { body: { ok: true, reloaded: false } });
     mount();
     cy.get(section('Import behaviour')).contains('label', 'Only camera folders').find('input').uncheck();
@@ -291,7 +291,7 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.disabled');
   });
 
-  it('reads a 503 as not saved: the edits stay and the section stays dirty (R85)', () => {
+  it('reads a 503 as not saved: the edits stay and the section stays dirty', () => {
     cy.intercept(PUT, { statusCode: 503, body: { error: 'Import service restarting' } });
     mount();
     cy.get(section('Import behaviour')).contains('label', 'Only camera folders').find('input').uncheck();
@@ -359,7 +359,7 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
   });
 
-  it('shows the server’s own message when a save fails, and no reload notice (Task 134b)', () => {
+  it('shows the server’s own message when a save fails, and no reload notice', () => {
     cy.intercept(PUT, { statusCode: 500, body: { error: 'The database is locked' } });
     mount();
     cy.get(section('Import behaviour')).contains('label', 'Extensions').find('input').clear().type('jpg,arw');
@@ -368,7 +368,7 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).should('not.contain.text', 'changed elsewhere');
   });
 
-  describe('a revision behind (Task 134b)', () => {
+  describe('a revision behind', () => {
     /** The document as someone else saved it meanwhile: another poll interval and thumbnails off, NAS renamed, the camera source off. */
     const elsewhere: AppSettings = {
       ...doc,
@@ -522,7 +522,7 @@ describe('<SettingsPage>', () => {
       cy.wait('@put').its('request.body.sources').should('deep.equal', doc.sources.map((x) => ({ ...x, enabled: false })));
     });
 
-    it('keeps the sources stored elsewhere through a save of another section (R88)', () => {
+    it('keeps the sources stored elsewhere through a save of another section', () => {
       const only = doc.sources.slice(0, 1);
       stored({ ...doc, sources: only });
       cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
@@ -541,7 +541,7 @@ describe('<SettingsPage>', () => {
     });
   });
 
-  describe('the AIM row (R338)', () => {
+  describe('the AIM row', () => {
     /** The row above the notifier instances: the events the Notifications page keeps. */
     const aim = (): string => `${section('Notifications')} fieldset:has(> legend:contains("AIM"))`;
 
@@ -607,7 +607,7 @@ describe('<SettingsPage>', () => {
       cy.get(section('Notifications')).contains('button', 'Save').should('be.enabled');
     });
 
-    it('takes the stored events when a newer document arrives and the row holds no edit (R88)', () => {
+    it('takes the stored events when a newer document arrives and the row holds no edit', () => {
       stored({ ...doc, general: { ...doc.general, inbox_events: ['card.detected'] } });
       cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
       mount();
@@ -635,7 +635,7 @@ describe('<SettingsPage>', () => {
     });
   });
 
-  it("flags each notifier whose last delivery failed, from the worker's health (R117)", () => {
+  it("flags each notifier whose last delivery failed, from the worker's health", () => {
     const notifier = (id: string, name: string) => ({ id, type: 'ntfy', name, config: { topic: id } });
     const settings = AppSettingsSchema.parse({ ...doc, notifiers: [notifier('phone', 'Phone'), notifier('desk', 'Desk')] });
     cy.mount(
@@ -659,7 +659,7 @@ describe('<SettingsPage>', () => {
     cy.get(section('Notifications')).find('[data-tone=fail]').should('have.length', 1);
   });
 
-  it('adds an Immich exporter and saves its key, then shows the stored mask; a test names the instance (R86, R66)', () => {
+  it('adds an Immich exporter and saves its key, then shows the stored mask; a test names the instance', () => {
     const immich: PluginDescription = {
       kind: 'exporter',
       typeId: 'immich',
@@ -706,7 +706,7 @@ describe('<SettingsPage>', () => {
     cy.get(photos).contains('label', 'Api key').find('input').should('have.value', '••••wxyz');
     cy.get(photos).contains('label', 'Api key').parent().should('contain.text', 'Saved: ••••wxyz');
     cy.get(section('Pipeline')).contains('button', 'Save').should('be.disabled');
-    // A test goes with the instance id, so the server restores the key behind the mask (R66).
+    // A test goes with the instance id, so the server restores the key behind the mask.
     cy.get(photos).contains('button', 'Test').click();
     cy.wait('@pluginTest')
       .its('request.body')
@@ -714,7 +714,7 @@ describe('<SettingsPage>', () => {
         expect(body.id).to.match(/^immich-[0-9a-f]{6}$/);
         expect(body).to.deep.include({ type: 'immich', config: { url: 'http://immich.lan:2283', api_key: '••••wxyz' } });
       });
-    // Emptied, the key stays the saved one (R86): the next save sends its mask back.
+    // Emptied, the key stays the saved one: the next save sends its mask back.
     cy.get(photos).contains('label', 'Api key').find('input').focus();
     cy.get(photos).contains('label', 'Api key').find('input').should('have.value', '').type('x').clear().blur();
     cy.get(photos).contains('label', 'Url').find('input').clear().type('http://photos.lan');
@@ -722,7 +722,7 @@ describe('<SettingsPage>', () => {
     cy.wait('@put').its('request.body.exporters.2.config').should('deep.equal', { url: 'http://photos.lan', api_key: '••••wxyz' });
   });
 
-  describe('tools (Task 190)', () => {
+  describe('tools', () => {
     const video = described('transformer', 'video', {});
     const withVideo: MaskedSettings = {
       ...initial,
@@ -767,7 +767,7 @@ describe('<SettingsPage>', () => {
       cy.get('section#tools li:contains("ffmpeg")').should('contain.text', 'Not installed — needed by Thumbnails, video');
     });
 
-    it('says the Immich CLI that ships with AIM is included with it and where, found, with no "Needs" line (D74)', () => {
+    it('says the Immich CLI that ships with AIM is included with it and where, found, with no "Needs" line', () => {
       const entry = 'C:\\aim\\worker\\node_modules\\@immich\\cli\\bin\\immich';
       mountWithTools([{ name: 'immich', found: true, path: entry, bundled: true, neededBy: [need('exporter', 'immich-cli')] }]);
       cy.get('section#tools li:contains("immich")').should('contain.text', `Included with AIM at ${entry}`).and('not.contain.text', 'Found at').and('not.contain.text', 'Not installed');

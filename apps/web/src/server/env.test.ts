@@ -59,7 +59,7 @@ describe('env', () => {
     expect(publicOrigin()).toBeUndefined();
   });
 
-  // R792: one parser for AIM_PUBLIC_URL; anything but a full http(s) address with a host counts as unset.
+  // One parser for AIM_PUBLIC_URL; anything but a full http(s) address with a host counts as unset.
   describe('AIM_PUBLIC_URL', () => {
     const BAD = ['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'not a url', 'mailto:me@aim.lan', 'user:pw@aim.lan:8090', 'https://u:p@aim.lan'];
 

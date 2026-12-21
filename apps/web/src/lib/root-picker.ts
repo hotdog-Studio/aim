@@ -13,7 +13,7 @@ export interface DirListing {
   platform: 'linux' | 'win32' | 'darwin';
 }
 
-/** Whether the picker says "not a mountpoint" for a folder: only for a Linux worker, where the note means something (design 5.3). */
+/** Whether the picker says "not a mountpoint" for a folder: only for a Linux worker, where the note means something. */
 export const notesMountpoint = (listing: Pick<DirListing, 'platform'>): boolean => listing.platform === 'linux';
 
 /**

@@ -1708,7 +1708,7 @@ describe('Hide skipped on the job page', () => {
         cy.get('@file100.all').should('have.length', 1);
       });
 
-      it('marks its request for the file automatic (D60): the person asked for the tree, not for this lookup', () => {
+      it('marks its request for the file automatic: the person asked for the tree, not for this lookup', () => {
         serveTree({ all: FULL }, { 100: inA });
         linkTo(100);
         cy.mount(<TreeView />);

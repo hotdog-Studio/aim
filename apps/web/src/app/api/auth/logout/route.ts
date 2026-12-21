@@ -17,7 +17,7 @@ export const POST = handle(async (req) => {
   }
   requireCsrf(req, session);
   const db = getDb();
-  // The app window has no user and no session row (design 6.4): its own has nothing to end, and it sets no cookie. With `all=1` it ends every session row
+  // The app window has no user and no session row: its own has nothing to end, and it sets no cookie. With `all=1` it ends every session row
   // there is, whoever it belongs to (a second user may exist, `AIM_USERNAME`); every row is a browser's, and the window's own stays. Only a request with the shell's secret is the window (`requireSession`).
   if (session.desktop) {
     if (new URL(req.url).searchParams.get('all') === '1') await deleteEverySession(db);

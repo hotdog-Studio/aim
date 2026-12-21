@@ -5,7 +5,7 @@ import { authDisabled, ignoredPublicUrl } from './env.ts';
 
 let started: Promise<void> | undefined;
 
-/** Once per process: creates or refreshes the AIM_USERNAME user and warns when login is disabled or AIM_PUBLIC_URL is ignored (R792). A failure is not cached. */
+/** Once per process: creates or refreshes the AIM_USERNAME user and warns when login is disabled or AIM_PUBLIC_URL is ignored. A failure is not cached. */
 export function bootstrap(): Promise<void> {
   started ??= (async () => {
     if (authDisabled()) console.warn('Login is disabled (AIM_AUTH=off or an empty AIM_USERNAME): every request runs as an anonymous user');

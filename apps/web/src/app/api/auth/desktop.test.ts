@@ -14,7 +14,7 @@ import { POST as logout } from './logout/route.ts';
 import { POST as password } from './password/route.ts';
 import { POST as setup } from './setup/route.ts';
 
-// Design 6.4, D104: the web's side of the app window's sign-in, through the routes.
+// The web's side of the app window's sign-in, through the routes.
 const SECRET = 'route-per-start-secret';
 const noParams = { params: Promise.resolve({}) };
 const IP = '10.9.9.9';
@@ -80,7 +80,7 @@ describe('POST /api/auth/setup with AIM_DESKTOP_SECRET set', { timeout: 20_000 }
     expect(sessionRows()).toBe(0);
   });
 
-  it('treats a request that carries the mark of the door as a browser, with the right secret and the right token: 403, no user (design 6.7)', async () => {
+  it('treats a request that carries the mark of the door as a browser, with the right secret and the right token: 403, no user', async () => {
     for (const value of ['1', '0', '']) {
       const headers = { 'content-type': 'application/json', origin: 'http://localhost', [DESKTOP_HEADER]: SECRET, [DOOR_HEADER]: value };
       const res = await setup(new Request('http://localhost/api/auth/setup', { method: 'POST', headers: { ...headers, 'x-aim-csrf': desktopCsrf() }, body: JSON.stringify(first) }), noParams);

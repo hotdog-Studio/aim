@@ -12,7 +12,7 @@ export interface UploadContextValue {
   /** Whether the Dashboard's upload panel is open; kept here so leaving the page and coming back keeps it. */
   open: boolean;
   /**
-   * Whether the panel was closed (its Close) since it was last opened, for this browser session (D14): a waiting
+   * Whether the panel was closed (its Close) since it was last opened, for this browser session: a waiting
    * upload does not reopen it by itself then; the Dashboard says one line instead. Opening it clears the flag.
    */
   closed: boolean;
@@ -23,12 +23,12 @@ export interface UploadContextValue {
 const UploadContext = createContext<UploadContextValue | undefined>(undefined);
 
 /**
- * The app shell's one UploadEngine (R237): it wraps the top bar and every page, so moving between
+ * The app shell's one UploadEngine: it wraps the top bar and every page, so moving between
  * pages never interrupts an upload, and the engine takes the screen wake lock while it sends. A
  * component spec passes its own `engine` (a stubbed fetch). The engine's first state is the same on
  * the server and in the browser (idle, nothing rendered), so hydration agrees; a remembered upload
- * (R250) is looked up once mounted, in the browser only, and watched while it waits for a re-pick
- * until the provider unmounts (R269).
+ * is looked up once mounted, in the browser only, and watched while it waits for a re-pick
+ * until the provider unmounts.
  */
 export function UploadProvider({ engine: given, children }: Readonly<{ engine?: UploadEngine; children: ReactNode }>): ReactElement {
   const [engine] = useState(() => given ?? new UploadEngine({ wakeLock: true }));

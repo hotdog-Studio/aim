@@ -1,7 +1,7 @@
 import type { NotificationLevel } from '@aim/core/notifications';
 import type { Tone } from '../components/ui/Badge.tsx';
 
-// What the bell, the toasts and the Notifications page share (Task 127b, item 28): each is defined here once.
+// What the bell, the toasts and the Notifications page share: each is defined here once.
 
 /** The Notifications page's path. */
 export const NOTIFICATIONS = '/notifications';

@@ -161,7 +161,7 @@ describe('<NotifierInstanceForm>', () => {
     lastChange().its('config').should('deep.equal', { url: 'http://apprise:8000/x', key: '••••_key', urls: '••••.com' });
   });
 
-  it('sends a test with the instance id, type and config as held (R66)', () => {
+  it('sends a test with the instance id, type and config as held', () => {
     cy.intercept('POST', '/api/notifiers/test', { body: { ok: false, message: 'Topic not found' } }).as('pluginTest');
     mount();
     cy.contains('button', 'Send test').click();
@@ -176,7 +176,7 @@ describe('<NotifierInstanceForm>', () => {
     cy.contains('button', 'Send test').should('not.exist');
   });
 
-  it('flags a notifier whose last delivery failed, with the error and when, in the container’s zone (R117)', () => {
+  it('flags a notifier whose last delivery failed, with the error and when, in the container’s zone', () => {
     mount(phone, ntfy, [], { ok: false, error: 'ntfy: HTTP 401 Unauthorized', at: '2026-10-28T09:15:02.000Z' });
     cy.contains('[data-tone=fail]', 'last delivery failed').should('be.visible');
     cy.contains('p', 'ntfy: HTTP 401 Unauthorized')

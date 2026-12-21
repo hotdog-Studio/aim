@@ -25,7 +25,7 @@ const NO_MATCH = 'None of these files are in the paused upload; pick the same ph
 /** What letting an ended upload go clears: its job, its message and its counts. */
 const LET_GO = { jobId: undefined, message: undefined, filesDone: 0, bytesSent: 0, rateBps: 0 } satisfies Partial<EngineState>;
 
-/** The note for `k` files that could not be read: the engine's own, and the panel's for a drop or a kept folder (R739). */
+/** The note for `k` files that could not be read: the engine's own, and the panel's for a drop or a kept folder. */
 export const unreadableNote = (k: number): string => `${filesWord(k)} could not be read and will not be sent.`;
 
 /** A job exists and has not ended (done or failed): the job Cancel cancels. */
@@ -44,13 +44,13 @@ export interface EngineDeps {
   wakeLock?: boolean;
   userAgent?: string;
   storage?: Storage;
-  /** The folders this browser keeps (R671); IndexedDB by default, opened only when one is used. */
+  /** The folders this browser keeps; IndexedDB by default, opened only when one is used. */
   keptFolders?: KeptFolders;
 }
 
 /** What a pick may say about where its files came from. */
 export interface PickOptions {
-  /** The kept folder the files were walked from: it is stamped as sent when this upload finishes (R671). */
+  /** The kept folder the files were walked from: it is stamped as sent when this upload finishes. */
   from?: string;
 }
 
@@ -64,7 +64,7 @@ function manifestOf(files: readonly PickedFile[], hashes: ReadonlyArray<string |
   });
 }
 
-/** The remembered files found again among `files` by hash and size (R250). */
+/** The remembered files found again among `files` by hash and size. */
 function matchFiles(wanted: RememberedJob['files'], files: readonly File[], hashes: ReadonlyArray<string | undefined>): Map<number, File> {
   const byContent = new Map<string, File>();
   files.forEach((file, i) => {
@@ -98,7 +98,7 @@ function idleState(card: UploadCard, exporters: string[] | undefined, message?: 
   };
 }
 
-/** A remembered job that still waits for this browser, as the page finds it after a reload (R250). */
+/** A remembered job that still waits for this browser, as the page finds it after a reload. */
 function pausedAfterReload(job: RememberedJob, offsets: UploadOffsets | undefined): Partial<EngineState> {
   const bytes = sumOf(job.files.map(([, , size]) => size));
   return {
@@ -137,7 +137,7 @@ export class UploadEngine {
   /** The running job's sending; a newer run aborts it. */
   private sending: Transfer | undefined;
   private restoring: Promise<void> | undefined;
-  /** Bumped by dispose(): a watch of an older generation stops (R269). */
+  /** Bumped by dispose(): a watch of an older generation stops. */
   private watch = 0;
   private watching = false;
 
@@ -154,9 +154,9 @@ export class UploadEngine {
   }
 
   /**
-   * Looks up the job a reloaded page remembers (R250): still queued or receiving → phase paused with
+   * Looks up the job a reloaded page remembers: still queued or receiving → phase paused with
    * the resume prompt; ended or gone → forgotten. While the prompt waits for a re-pick, the job is
-   * watched (R269). The provider calls it once mounted, in the browser only; a second call answers the
+   * watched. The provider calls it once mounted, in the browser only; a second call answers the
    * same lookup and watches again if a teardown stopped the watch.
    */
   restore(): Promise<void> {
@@ -169,7 +169,7 @@ export class UploadEngine {
   }
 
   /**
-   * The engine's owner is going away: the watch of R269 stops and the wake lock holder stops
+   * The engine's owner is going away: the watch stops and the wake lock holder stops
    * listening for the page showing. An upload under way is left alone.
    */
   dispose(): void {
@@ -204,7 +204,7 @@ export class UploadEngine {
    * hashing, `hashed` counts), then checks (POST /api/uploads/check) → phase checked. More than MAX_UPLOAD_FILES: phase idle with message 'Pick at
    * most 10,000 files at a time'. A file that cannot be read is left out and counted in `message`.
    * `from` names the kept folder the files were walked from: when this upload finishes it is stamped
-   * as sent (R671); a pick without one touches nothing, and a new pick or Cancel lets the old one go.
+   * as sent; a pick without one touches nothing, and a new pick or Cancel lets the old one go.
    */
   async pick(picked: readonly PickedFile[], options: PickOptions = {}): Promise<void> {
     if (this.busy()) return;
@@ -236,7 +236,7 @@ export class UploadEngine {
     return this.rechoose({ exporters: ids });
   }
 
-  /** The panel's "Try again" after a refused check: the same files are checked again; nothing otherwise (R296). */
+  /** The panel's "Try again" after a refused check: the same files are checked again; nothing otherwise. */
   retryCheck(): Promise<void> {
     const { phase, checkRefused } = this.current;
     return phase === 'idle' && checkRefused ? this.recheck() : Promise.resolve();
@@ -328,7 +328,7 @@ export class UploadEngine {
   }
 
   /**
-   * "Import what arrived" (D13), at any time a job exists: the sending stops (the chunk in flight is aborted, its
+   * "Import what arrived", at any time a job exists: the sending stops (the chunk in flight is aborted, its
    * file left out), POST finish makes the job go on with the files that are whole, and the upload ends done. Unlike
    * Cancel the job is kept, not discarded. A lost answer or a 5xx is tried once more after RETRY_MS[0]; a second
    * one leaves the upload paused with the server's message, the job remembered, for another press. A 401 or 403
@@ -345,7 +345,7 @@ export class UploadEngine {
     const { refusal } = sent;
     if (signedOut(refusal) || (refusal !== undefined && isTransient(refusal))) {
       this.patch({ phase: 'paused', message: signedOut(refusal) ? SIGNED_OUT : messageOf(refusal) });
-      this.watchWhileAwaitingRepick(); // a reloaded page is waiting for its photos again (R269)
+      this.watchWhileAwaitingRepick(); // a reloaded page is waiting for its photos again
       return;
     }
     this.from = undefined;
@@ -358,7 +358,7 @@ export class UploadEngine {
   }
 
   private patch(change: Partial<EngineState>): void {
-    // Only reconnect() sets the flag: any other change of phase leaves the reconnect (R294).
+    // Only reconnect() sets the flag: any other change of phase leaves the reconnect.
     const reconnecting = change.reconnecting ?? (change.phase === undefined && this.current.reconnecting);
     this.current = { ...this.current, ...change, reconnecting };
     if (change.phase === 'done') this.touchKept();
@@ -464,7 +464,7 @@ export class UploadEngine {
   }
 
   /**
-   * R269: while a restored job waits for its photos to be picked again, ask every QUEUE_POLL_MS whether
+   * While a restored job waits for its photos to be picked again, ask every QUEUE_POLL_MS whether
    * it still receives. "Go on without the rest" from any browser, the worker's own patience, the end of
    * the job or a 404 all end the wait here: the job is forgotten and the engine goes back to idle, so no
    * stale prompt (or a Cancel that would cancel the files that did arrive) stays on screen. One watch at
@@ -535,7 +535,7 @@ export class UploadEngine {
     return this.sending.run();
   }
 
-  /** R237: the screen stays awake while the job runs (queued, receiving, reconnecting, finishing). */
+  /** The screen stays awake while the job runs (queued, receiving, reconnecting, finishing). */
   private syncWakeLock(): void {
     const { phase, reconnecting } = this.current;
     this.wakeLock.hold(reconnecting || phase === 'queued' || phase === 'receiving' || phase === 'finishing');

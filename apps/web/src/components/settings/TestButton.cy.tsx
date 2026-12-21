@@ -23,7 +23,7 @@ describe('<TestButton>', () => {
     cy.contains('[data-tone=ok]', 'ok').parent().should('contain.text', 'Connected');
   });
 
-  it('hands every answer to onResult, a refused test as the failure it is shown as (R597)', () => {
+  it('hands every answer to onResult, a refused test as the failure it is shown as', () => {
     const answered: TestResult = { ok: true, message: 'Jellyfin 10.10.3, 2 libraries', options: { libraries: [{ value: 'a1', label: 'Home videos' }] } };
     const onResult = cy.stub().as('onResult');
     cy.mount(<TestButton run={() => Promise.resolve(answered)} onResult={onResult} />);

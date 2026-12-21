@@ -38,7 +38,7 @@ export const SESSION_COOKIE = 'aim_session';
 export const CSRF_HEADER = 'x-aim-csrf';
 /**
  * Sent as `1` by the web app's own timers and reconnects (the event hub's `/api/state` probes, the live
- * log's poll): such a request is fully authenticated but does not slide the session (the owner's D60), so
+ * log's poll): such a request is fully authenticated but does not slide the session, so
  * an open tab nobody touches expires as usual. Only a person's actions slide it. The header can only
  * lower what a request does to the session, so a client that sends it gains nothing.
  */
@@ -63,7 +63,7 @@ export interface SessionInfo {
   /** Set-Cookie value carrying the slid expiry to the browser; `getSession` sets it when `slid`. */
   refreshCookie?: string;
   /**
-   * True for the app window's session (design 6.4, D104): signed in with no user. Reading its `user` throws:
+   * True for the app window's session: signed in with no user. Reading its `user` throws:
    * read the user through `signedInUser`.
    */
   desktop?: true;
@@ -192,7 +192,7 @@ export function anonymousSession(): SessionInfo {
 }
 
 /**
- * The session of a request that carries the desktop shell's secret (design 6.4, D104): no user, no row, no cookie, and
+ * The session of a request that carries the desktop shell's secret: no user, no row, no cookie, and
  * a CSRF token made once per web process. `tokenHash` is empty, as for the anonymous session, so nothing looks it up.
  * Its `user` is typed like any session's (the existing readers' types stay) but reading it throws: a reader that forgets
  * `signedInUser` fails loudly instead of showing an empty name or acting on user 0. The property is not enumerable, so
@@ -217,11 +217,11 @@ export function signedInUser(session: SessionInfo): SessionInfo['user'] | null {
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
- * With the login off (D9, D45, R750, C5-07) every request is the anonymous session, so the request
+ * With the login off every request is the anonymous session, so the request
  * itself must say it is meant for this app. A mutation carries an Origin that is the app's own: with
  * AIM_PUBLIC_URL unset the Origin's host:port equals the request's Host (same-origin), so a
  * cross-site form fails. A DNS-rebinding page is same-origin with its own (rebound) Host and so
- * passes: only AIM_PUBLIC_URL, which pins the Host and the Origin to one address, stops it (D45).
+ * passes: only AIM_PUBLIC_URL, which pins the Host and the Origin to one address, stops it.
  * A request with no Host header is judged by its URL's host.
  */
 function requireLoginOffOrigin(req: Request): void {
@@ -236,7 +236,7 @@ function requireLoginOffOrigin(req: Request): void {
  * The session of a request. It throws an HttpError: 401 without a valid session, or the login-off Host/Origin refusal (403).
  * A request with the desktop shell's secret is the window's session, with no user (the login-off session wins when both apply).
  * It slides the session's expiry (and the response then carries the refreshed cookie) unless `opts.slide` is false or the
- * request carries AUTOMATIC_HEADER: a stream connect and the web app's own timers must not (the owner's D60).
+ * request carries AUTOMATIC_HEADER: a stream connect and the web app's own timers must not.
  * The lookup is synchronous (SQLite), so this is no promise: a route calls it plainly inside its async handler, where a throw is
  * a rejection `handle` turns into the answer.
  */
@@ -260,7 +260,7 @@ const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /**
  * A mutating method must carry X-AIM-CSRF equal to the session's token (constant-time compare);
- * GET and HEAD are never checked. It runs under AIM_AUTH=off too (ruling R65): the anonymous
+ * GET and HEAD are never checked. It runs under AIM_AUTH=off too: the anonymous
  * session's token is 'off', so callers send `X-AIM-CSRF: off`, which a cross-site form cannot.
  */
 export function requireCsrf(req: Request, s: SessionInfo): void {
@@ -330,7 +330,7 @@ export function envUserResets(username: string, env: Record<string, string | und
   return username !== '' && env.AIM_USERNAME === username && !!password && PasswordSchema.safeParse(password).success;
 }
 
-/** The first user (the one browser sign-in made from the app window, design 6.4), or null while none exists. */
+/** The first user (the one browser sign-in made from the app window), or null while none exists. */
 export function browserUser(db: Db): { id: number; username: string } | null {
   return db.select({ id: users.id, username: users.username }).from(users).orderBy(users.id).limit(1).get() ?? null;
 }
@@ -346,7 +346,7 @@ export function userCount(db: Db): Promise<number> {
 
 /**
  * Whether the session behind `tokenHash` still exists and has not expired, without sliding it: the
- * event stream asks while it relays (C5-01). An expired row is deleted, as a lookup by token does.
+ * event stream asks while it relays. An expired row is deleted, as a lookup by token does.
  */
 export function sessionStillValid(tokenHash: string, now: Date = new Date()): boolean {
   return liveSessionRow(getDb(), tokenHash, now) !== null;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { mergeEdits } from './settings-merge.ts';
 
-describe('mergeEdits(base, draft, server): the user’s unsaved edits over a document that changed elsewhere (Task 134b)', () => {
+describe('mergeEdits(base, draft, server): the user’s unsaved edits over a document that changed elsewhere', () => {
   it('takes the server’s value for what the user did not edit', () => {
     expect(mergeEdits({ a: 1, b: 2 }, { a: 1, b: 2 }, { a: 5, b: 6 })).toEqual({ a: 5, b: 6 });
   });
@@ -58,7 +58,7 @@ describe('mergeEdits(base, draft, server): the user’s unsaved edits over a doc
       expect(mergeEdits([inst('a'), inst('b')], [inst('a'), inst('b', { name: 'mine' })], [inst('a')])).toEqual([inst('a')]);
     });
 
-    describe('with an `order` (Task 148, 106)', () => {
+    describe('with an `order`', () => {
       const ranked = (id: string, order: number, extra: Record<string, unknown> = {}) => ({ ...inst(id, extra), order });
 
       it('renumbers 0…n−1 when both sides added an instance (no duplicate orders)', () => {

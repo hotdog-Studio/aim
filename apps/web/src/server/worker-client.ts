@@ -14,7 +14,7 @@ export { WorkerDownError } from './errors.ts';
 export type WorkerInit = RequestInit & { timeoutMs?: number };
 
 const DEFAULT_TIMEOUT_MS = 10_000;
-/** For worker calls that can take longer (R64): a plugin test against a slow remote, an unmount. */
+/** For worker calls that can take longer: a plugin test against a slow remote, an unmount. */
 export { SLOW_CALL_TIMEOUT_MS as SLOW_TIMEOUT_MS } from '@aim/core/util';
 const DOWN_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND']);
 
@@ -140,7 +140,7 @@ async function bodyOf(res: Response, caller?: AbortSignal | null): Promise<unkno
   }
 }
 
-/** Ruling R48: the worker's `error` text, 'validation' for its `{ errors }`, else the bare status. */
+/** The worker's `error` text, 'validation' for its `{ errors }`, else the bare status. */
 function errorMessage(status: number, body: unknown): string {
   const b = typeof body === 'object' && body !== null ? (body as { error?: unknown; errors?: unknown }) : {};
   if (typeof b.error === 'string') return b.error;
@@ -164,9 +164,9 @@ export interface ForwardOptions {
   body?: z.ZodType;
   /** Whether the CSRF header is checked; every method but GET by default. */
   mutating?: boolean;
-  /** An empty request body is parsed as `{}` (a schema whose fields are all optional, ruling R63). */
+  /** An empty request body is parsed as `{}` (a schema whose fields are all optional). */
   optionalBody?: boolean;
-  /** How long the worker has to answer, in ms (`workerFetch`'s 10 s when omitted, R64). */
+  /** How long the worker has to answer, in ms (`workerFetch`'s 10 s when omitted). */
   timeoutMs?: number;
 }
 

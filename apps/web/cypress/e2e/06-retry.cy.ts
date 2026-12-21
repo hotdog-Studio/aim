@@ -1,5 +1,5 @@
 // Flow 6 (spec "E2E", core flows): a failed exporter goes red, then "Retry failed" succeeds once
-// the fault is gone. The fault is the real-world one of an unmounted NAS share (R183): `backup`
+// the fault is gone. The fault is the real-world one of an unmounted NAS share: `backup`
 // requires its root to be a mountpoint, which a folder under /import is not.
 import type { JobItem } from '../support/commands.ts';
 import { BASIC_DATED, exportRoot } from '../support/stack.ts';

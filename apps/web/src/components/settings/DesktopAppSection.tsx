@@ -12,7 +12,7 @@ import { ERROR, HINT, MUTED } from '../ui/text.ts';
 import { OtherDevices } from './OtherDevices.tsx';
 
 /**
- * The Settings pane "Desktop app" (D153), shown only in the desktop app's window: in a browser there is no bridge and the pane is not there at all. It mirrors the tray menu's
+ * The Settings pane "Desktop app", shown only in the desktop app's window: in a browser there is no bridge and the pane is not there at all. It mirrors the tray menu's
  * settings, in the tray's order and with its words, each in step both ways: a change here is stored by the shell and shows in the tray, and a change in the tray (or in Task Manager,
  * for the start entry) shows here, because the shell pushes every change of its settings (`onSettingsChanged`) and the pane reads them again when the window is shown again.
  * The page holds no rule of its own beyond what the shell says: a refusal of the system comes back as a sentence under its switch, and the switch shows what the shell has.

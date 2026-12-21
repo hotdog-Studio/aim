@@ -50,16 +50,16 @@ import { ToolsSection } from './ToolsSection.tsx';
 /** Custom SchemaForm widgets by their `widget` meta name: `dir` is the directory picker. */
 const WIDGETS: Widgets = { dir: RootPicker };
 /**
- * The same in the desktop app, which also has the system's file dialog: `file` is the file picker (design 6.5). A browser does not
+ * The same in the desktop app, which also has the system's file dialog: `file` is the file picker. A browser does not
  * register it, so a `file` field falls through to its plain text input there, exactly as a field with no widget does.
  */
 const APP_WIDGETS: Widgets = { ...WIDGETS, file: FilePicker };
 
 /** What a PUT of the whole document came to. */
 type PutResult =
-  /** Written; `revision` is the stored document's new one, when the answer says; `warnings` the enabled instances that need a tool that is not installed (Task 190). */
+  /** Written; `revision` is the stored document's new one, when the answer says; `warnings` the enabled instances that need a tool that is not installed. */
   | { kind: 'saved'; revision?: number; warnings?: string[] }
-  /** Written, but the worker was down for the reload: it reads it at its next start (R85). */
+  /** Written, but the worker was down for the reload: it reads it at its next start. */
   | { kind: 'not-reloaded'; revision?: number }
   | { kind: 'refused'; errors: FieldError[] }
   /** Not written: the stored document changed since the page loaded it (409); this is the current one. */
@@ -72,9 +72,9 @@ type Outcome = Exclude<PutResult, { kind: 'refused' | 'stale' }> | { kind: 'stal
 /** What a stale save tells the user, in the section saved: nothing was written, the page was reloaded. */
 const CHANGED_ELSEWHERE = 'Settings changed elsewhere; reloaded';
 
-/** A 503 comes only from before the write (R85): nothing was saved. */
+/** A 503 comes only from before the write: nothing was saved. */
 const WORKER_DOWN = 'Not saved: the worker is unreachable. Try again.';
-/** Nothing is sent when the stored document cannot be read first (R88). */
+/** Nothing is sent when the stored document cannot be read first. */
 const NOT_READ = 'Not saved: could not read the current settings. Try again.';
 
 /** The stored document as `GET /api/settings` answers it now, in pipeline order; undefined when it cannot be read. */
@@ -95,14 +95,14 @@ function staleOf(err: ApiError): PutResult | undefined {
   return { kind: 'stale', settings: parsed.data, revision };
 }
 
-/** What a save's answer adds to the outcome: the new revision, and the tool warnings when there are some (Task 190). */
+/** What a save's answer adds to the outcome: the new revision, and the tool warnings when there are some. */
 function savedFields(answer: { revision?: number; warnings?: string[] } | undefined): { revision?: number; warnings?: string[] } {
   const revision = answer?.revision === undefined ? {} : { revision: answer.revision };
   const warnings = Array.isArray(answer?.warnings) && answer.warnings.length > 0 ? { warnings: answer.warnings } : {};
   return { ...revision, ...warnings };
 }
 
-/** PUTs `doc` as built on `revision`, the stored document's revision the page last knew (Task 134b). */
+/** PUTs `doc` as built on `revision`, the stored document's revision the page last knew. */
 async function putSettings(doc: AppSettings, revision: number): Promise<PutResult> {
   try {
     const answer = await api<{ ok: true; reloaded?: boolean; revision?: number; warnings?: string[] } | undefined>('/api/settings', {
@@ -235,24 +235,24 @@ function afterSave<T>(sent: T, saved: T): (current: T) => T {
 }
 
 export interface SettingsPageProps {
-  /** The masked document from `readSettingsMasked`: the only settings a client component gets (R68). */
+  /** The masked document from `readSettingsMasked`: the only settings a client component gets. */
   initial: MaskedSettings;
   username: string;
   /** The account is the AIM_USERNAME one, whose password the env resets at every start. */
   envUser: boolean;
   /** `AIM_AUTH=off`: there is no login, so no password or sessions to manage. */
   authDisabled?: boolean;
-  /** The worker's last delivery per notifier id (`/state` `health.notifiers`, R117), as at page load; none when the worker could not say. */
+  /** The worker's last delivery per notifier id (`/state` `health.notifiers`), as at page load; none when the worker could not say. */
   notifierHealth?: HealthView['notifiers'];
   /** What the worker repaired when it read the stored settings (`/state` `health.settings_repairs`, SW-A-01), as at page load; none when nothing was or the worker could not say. */
   repairs?: readonly string[];
-  /** The worker's tools report (`/state` `health.tools`, Task 190), as at page load; none when the worker could not say. */
+  /** The worker's tools report (`/state` `health.tools`), as at page load; none when the worker could not say. */
   tools?: readonly ToolView[];
   /** Whether that report has been made (`health.tools_checked`): false reads "Checking…" in the Tools section, not an empty list. Default true. */
   toolsChecked?: boolean;
   /** Why the tools report failed (`health.tools_error`), while none has been made: the Tools section then says the check failed. */
   toolsError?: string;
-  /** The container's zone, in which a last delivery's time shows (R78). */
+  /** The container's zone, in which a last delivery's time shows. */
   tz: string;
 }
 
@@ -269,7 +269,7 @@ const NO_TOOLS: readonly ToolView[] = [];
  * revision of the document the page was built on; when the server's moved on (another tab, the
  * API) it answers 409 with the current document: nothing is saved, every section reloads with the
  * user's unsaved edits kept where the server did not change the same key, and the section saved
- * says "Settings changed elsewhere; reloaded" (Task 134b). A notifier whose last
+ * says "Settings changed elsewhere; reloaded". A notifier whose last
  * delivery failed is flagged; that shows as the page loaded, with no live updates. So do the repairs the worker made reading the stored
  * settings: an instance it dropped is not in use, and a banner at the top says which (SW-A-01).
  */
@@ -293,9 +293,9 @@ export function SettingsPage({
   const [pipeline, setPipeline] = useState(() => pipelineOf(doc));
   const [notifiers, setNotifiers] = useState(() => doc.notifiers);
   const [sources, setSources] = useState(() => doc.sources);
-  /** The events the Notifications page keeps (`general.inbox_events`, the "AIM" row): the Notifications section's, R338. */
+  /** The events the Notifications page keeps (`general.inbox_events`, the "AIM" row): the Notifications section's. */
   const [inbox, setInbox] = useState(() => doc.general.inbox_events);
-  /** The stored document's revision as the page last knew it: a save sends it back, and a 409 means it is behind (Task 134b). */
+  /** The stored document's revision as the page last knew it: a save sends it back, and a 409 means it is behind. */
   const [revision, setRevision] = useState(initial.revision);
   const [outcomes, setOutcomes] = useState<Partial<Record<SectionName, Outcome>>>({});
   const [saving, setSaving] = useState<SectionName>();
@@ -330,7 +330,7 @@ export function SettingsPage({
   }
 
   /**
-   * The stored document changed under the page (a 409 to `section`'s save, Task 134b): every
+   * The stored document changed under the page (a 409 to `section`'s save): every
    * section is reloaded from `theirs`, `doc` being what the drafts were made from. A draft keeps
    * its unsaved edits where the server did not change the same key (`mergeEdits`), a key the
    * server changed takes its value, and `section` says why nothing was saved. Edits made while
@@ -349,7 +349,7 @@ export function SettingsPage({
   }
 
   /**
-   * Saves `section` (R88): reads the stored document first, so a change made since elsewhere (the
+   * Saves `section`: reads the stored document first, so a change made since elsewhere (the
    * dashboard's auto-import toggle, another tab) is not undone, and sends it with only this
    * section's draft laid over it (`withDraft`). On success its saved form (`savedForm`: the secrets
    * masked as the server shows them, so a secret typed for this save shows as its mask) becomes
@@ -460,7 +460,7 @@ export function SettingsPage({
           void save(
             'general',
             // An emptied number is left out: the schema fills in its default. inbox_events is the
-            // Notifications section's (R338): the stored one goes through untouched (R370).
+            // Notifications section's: the stored one goes through untouched.
             (stored) => ({ ...stored, general: { ...(generalFrom(general) as GeneralSettings), inbox_events: stored.general.inbox_events } }),
             generalClaims(),
             (saved) => setGeneral(afterSave(general, generalFormOf(saved.general))),

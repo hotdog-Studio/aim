@@ -4,7 +4,7 @@ import type { AppSettings, ExporterInstance, GeneralSettings } from '@aim/core/s
 
 /**
  * What a client component may know about an exporter instance. Never its `config`: that holds
- * secrets such as the Immich API key, and the stored settings are not masked (R68).
+ * secrets such as the Immich API key, and the stored settings are not masked.
  */
 export type ExporterRef = Pick<ExporterInstance, 'id' | 'type' | 'name' | 'enabled' | 'order'>;
 
@@ -18,7 +18,7 @@ export function exporterRefs(settings: AppSettings): ExporterRef[] {
 
 /**
  * The `exporter_overrides` key the Cards rules form offers for an exporter of `type`, if it offers
- * one: core's `OVERRIDE_KEYS`, which the worker also enforces on PATCH (R124).
+ * one: core's `OVERRIDE_KEYS`, which the worker also enforces on PATCH.
  */
 export function overrideKeyOf(type: string): OverrideKey | undefined {
   return OVERRIDE_KEYS.get(type);
@@ -29,8 +29,8 @@ export type RulesExporter = ExporterRef & Partial<Record<OverrideKey, string>>;
 
 /**
  * What the Cards rules form needs of the settings, and nothing more: client components never get
- * `AppSettings` (R72). Every instance is listed, disabled ones too (`enabled: false`), so stored
- * rules that name a disabled instance can be shown and kept (R82).
+ * `AppSettings`. Every instance is listed, disabled ones too (`enabled: false`), so stored
+ * rules that name a disabled instance can be shown and kept.
  */
 export interface RulesContext {
   exporters: RulesExporter[];
@@ -47,7 +47,7 @@ function rulesExporter(exporter: ExporterInstance): RulesExporter {
 
 /**
  * The rules form's context: every exporter and transform, enabled or not, in pipeline order, and
- * the three behaviour defaults a card can override (R82). Of an exporter's config it copies only
+ * the three behaviour defaults a card can override. Of an exporter's config it copies only
  * the value of its type's override key (see `overrideKeyOf`), and only when that is a string.
  */
 export function rulesContext(settings: AppSettings): RulesContext {

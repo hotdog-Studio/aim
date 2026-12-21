@@ -9,7 +9,7 @@ import { resetBootstrapForTests } from '../../server/bootstrap.ts';
 import { desktopCsrf } from '../../server/desktop.ts';
 import { getDb, resetDbForTests } from '../../server/db.ts';
 
-// Design 6.4, D104: what the signed-in layout tells the top bar and the Account section about the app window.
+// What the signed-in layout tells the top bar and the Account section about the app window.
 const SECRET = 'layout-per-start-secret';
 const jar = vi.hoisted(() => ({ secret: undefined as string | undefined, token: undefined as string | undefined }));
 vi.mock('next/headers.js', () => ({

@@ -15,7 +15,7 @@ function make() {
 }
 
 describe('LoginRateLimiter', () => {
-  it('blocks at the 5th failure (D10, C5-08) and unblocks after the window', () => {
+  it('blocks at the 5th failure and unblocks after the window', () => {
     const { limiter, advance } = make();
     for (let i = 0; i < 4; i++) limiter.fail('1.1.1.1');
     expect(limiter.blocked('1.1.1.1')).toBe(false);

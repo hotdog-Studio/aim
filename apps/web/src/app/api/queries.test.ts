@@ -87,7 +87,7 @@ describe('query routes', () => {
       expect((await call(getJobs, '/api/jobs?per_page=0')).status).toBe(400);
     });
 
-    describe('the job page thumbnail strip (R170)', () => {
+    describe('the job page thumbnail strip', () => {
       const strip = async (url: string, id = '1') => {
         const res = await call(getStrip, url, { id });
         return { status: res.status, body: (await res.json()) as { items: Array<{ rowid: number; relpath: string }>; total: number } };
@@ -118,7 +118,7 @@ describe('query routes', () => {
       });
     });
 
-    it('reports rules that name a deleted instance or override a key the exporter does not offer (R124)', async () => {
+    it('reports rules that name a deleted instance or override a key the exporter does not offer', async () => {
       const db = getDb();
       const stored = defaultSettings();
       stored.exporters = [{ id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root: '/nas' } }];
@@ -142,7 +142,7 @@ describe('query routes', () => {
       ]);
     });
 
-    it('reads a date-only job filter as a calendar day in TZ (R80)', async () => {
+    it('reads a date-only job filter as a calendar day in TZ', async () => {
       // 20:30 on 27 October in New York, already the 28th in UTC.
       getDb().insert(jobs).values({ id: 2, volume_id: 'v1', status: 'success', started_at: '2026-10-28T00:30:00.000Z' }).run();
       const ids = async (url: string) =>
@@ -186,7 +186,7 @@ describe('query routes', () => {
       expect((await call(getFiles, '/api/jobs/99/files', { id: '99' })).status).toBe(404);
     });
 
-    it('answers the page holding the file `around` names, ignoring `page`; page 1 for a file the list leaves out (R122)', async () => {
+    it('answers the page holding the file `around` names, ignoring `page`; page 1 for a file the list leaves out', async () => {
       const db = getDb();
       db.insert(jobs).values({ id: 2, volume_id: 'v1', status: 'success', started_at: '2026-10-02T10:00:00Z' }).run();
       // Rowid order is not relpath order: 21 (A), 22 (B), then 20 (C).
@@ -233,7 +233,7 @@ describe('query routes', () => {
       });
     });
 
-    it("reads the csv's locations by the exporter types in the job's snapshot: an rclone remote is no variant (R139)", async () => {
+    it("reads the csv's locations by the exporter types in the job's snapshot: an rclone remote is no variant", async () => {
       const db = getDb();
       const snapshot = { exporters: [{ id: 'b2', type: 'rclone', name: 'B2', config: { remote: 'b2' } }] };
       db.insert(jobs)
@@ -279,7 +279,7 @@ describe('query routes', () => {
         { rowid: 1, job_id: 1, ts: '2026-10-01T10:00:01Z', level: 'info', line: 'first' },
         { rowid: 2, job_id: 1, ts: '2026-10-01T10:00:02Z', level: 'warn', line: 'second' },
       ]);
-      // `after` keeps the cursor's own millisecond (R71); the reader de-duplicates by rowid.
+      // `after` keeps the cursor's own millisecond; the reader de-duplicates by rowid.
       const rows = (await (await call(getLog, '/api/jobs/1/log?after=2026-10-01T10:00:02Z', { id: '1' })).json()) as Array<{ rowid: number; line: string }>;
       expect(rows.map((r) => [r.rowid, r.line])).toEqual([[2, 'second']]);
       const text = await call(getLog, '/api/jobs/1/log?format=text', { id: '1' });
@@ -427,7 +427,7 @@ describe('query routes', () => {
         expect(far.deliveries).toEqual([{ ...PHONE, ok: true, ts: '2026-10-01T11:00:06Z' }]);
       });
 
-      it('reads the stored settings only for a page that has deliveries (R411)', async () => {
+      it('reads the stored settings only for a page that has deliveries', async () => {
         // Without the settings table the read throws: an empty page, or one with no log rows, must not make it.
         const db = getDb();
         db.sqlite.exec('DROP TABLE settings');
@@ -485,7 +485,7 @@ describe('query routes', () => {
         }
       });
 
-      it('lists none, without throwing, until migration 0005 has made the table; then lists the entries (R464, D33)', async () => {
+      it('lists none, without throwing, until migration 0005 has made the table; then lists the entries', async () => {
         resetDbForTests();
         const old = await mkdtemp(path.join(tmpdir(), 'aim-web-list-before-0005-'));
         try {

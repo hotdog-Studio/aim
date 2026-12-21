@@ -7,7 +7,7 @@ import { ImportBehaviour } from './ImportBehaviour.tsx';
 
 const PATIENCE = 'Upload patience (seconds)';
 
-/** What a send holds: the general settings but inbox_events, which the Notifications section owns (R338). */
+/** What a send holds: the general settings but inbox_events, which the Notifications section owns. */
 const formKeysOf = (general: GeneralSettings): Partial<GeneralSettings> =>
   Object.fromEntries(Object.entries(general).filter(([key]) => key !== 'inbox_events'));
 
@@ -56,7 +56,7 @@ describe('<ImportBehaviour> upload patience', () => {
   });
 });
 
-describe('<ImportBehaviour> drop folder times (R282)', () => {
+describe('<ImportBehaviour> drop folder times', () => {
   const DROP = [
     { label: 'Drop folder settle (seconds)', key: 'drop_settle_s', stored: 120, min: '5', max: '3600' },
     { label: 'Drop folder rescan (seconds)', key: 'drop_rescan_s', stored: 900, min: '30', max: '86400' },
@@ -87,7 +87,7 @@ describe('<ImportBehaviour> drop folder times (R282)', () => {
   });
 });
 
-describe('<ImportBehaviour> default types the list leaves out (Task 93)', () => {
+describe('<ImportBehaviour> default types the list leaves out', () => {
   const HINT = 'Your list leaves out types AIM now imports by default:';
 
   it('names exactly the missing types, in the default order', () => {

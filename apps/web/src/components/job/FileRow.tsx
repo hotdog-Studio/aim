@@ -15,7 +15,7 @@ export interface ExporterName {
   id: string;
   name: string;
   type: string;
-  /** The instance's `config.url` (not a secret): an Immich result's asset page is under it (R110). */
+  /** The instance's `config.url` (not a secret): an Immich result's asset page is under it. */
   url?: string;
 }
 
@@ -74,7 +74,7 @@ interface ResultLine {
 
 /**
  * A file's results as rows. An exporter has a result for the original and one for each derived
- * file (R139), so a row's key is its exporter and variant, numbered when several share both.
+ * file, so a row's key is its exporter and variant, numbered when several share both.
  */
 function resultLines(results: readonly ExportResult[], exporters: readonly ExporterName[]): ResultLine[] {
   const seen = new Map<string, number>();

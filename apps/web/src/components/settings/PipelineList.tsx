@@ -23,7 +23,7 @@ export interface PipelineListProps {
   /** The last refusal's field errors, dotted paths into these lists as given (`exporters.0.config.root`). */
   errors: readonly FieldError[];
   widgets?: Widgets;
-  /** The worker's tools report (Task 190): a type that needs a missing tool says so under its header. */
+  /** The worker's tools report: a type that needs a missing tool says so under its header. */
   tools?: readonly ToolView[];
   onChange(next: PipelineLists): void;
 }

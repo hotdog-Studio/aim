@@ -8,7 +8,7 @@ function describedBy(selector: string): Cypress.Chainable<string[]> {
   });
 }
 
-describe('<Field> (R84)', () => {
+describe('<Field>', () => {
   it('describes its control by the help and the error, and marks it invalid', () => {
     cy.mount(
       <Field label="Root" help="Where the files go" error="Does not exist">

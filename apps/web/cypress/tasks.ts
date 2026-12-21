@@ -1,14 +1,14 @@
-// The e2e suite's node side: the `cy.task` handlers cypress.config.ts registers (R182). A path a
+// The e2e suite's node side: the `cy.task` handlers cypress.config.ts registers. A path a
 // spec passes is relative to the REPO root, where the e2e stack's binds live (`e2e/import/<root>`
 // is the container's `/import/<root>`), and must stay under `e2e/`. There is no rm or chmod: on
 // Jenkins what the stack wrote is root-owned, out of the agent user's reach. The one exception is
-// `e2e/drop`, the stack's `/drop` (flow 9; the stack has mounted it read-write since Task 137, though production's
+// `e2e/drop`, the stack's `/drop` (flow 9; the stack has mounted it read-write, though production's
 // default is `:ro`): these tasks write there as the runner's user (the runner makes the folder before
-// `up`, R290), so they may empty it too (R291); the stack's after-import step can write there as root (a done
+// `up`), so they may empty it too; the stack's after-import step can write there as root (a done
 // folder), which `dropClear` removes through the stack. Waiting for
-// the stack happens here too (R207): a bounded poll sends the browser session's cookie to the
+// the stack happens here too: a bounded poll sends the browser session's cookie to the
 // stack's base URL from Node, so no spec or command waits a fixed time in the browser. The nightly
-// lanes' services are driven from here as well (plan Task 60): Immich's first admin and API key,
+// lanes' services are driven from here as well: Immich's first admin and API key,
 // ntfy's cached messages, and the loop helper that plugs a card image in as a loop device.
 import { execFile } from 'node:child_process';
 import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -26,7 +26,7 @@ const execFileAsync = promisify(execFile);
 /** A job as `GET /api/jobs` lists it (the counters as the jobs table holds them). */
 export type JobItem = Omit<JobRow, 'settings_snapshot' | 'status'> & { status: JobStatus };
 
-/** How the worker's last delivery for one notifier went (`/api/state` `health.notifiers`, R117). */
+/** How the worker's last delivery for one notifier went (`/api/state` `health.notifiers`). */
 export type NotifierDelivery = HealthView['notifiers'][string];
 
 /** What `stackSql` answers: the rows of a query, or how many rows a change touched. */
@@ -119,7 +119,7 @@ export interface CameraPart {
 }
 
 /**
- * The fake camera plugged in (Task 172): one store (`store_00010001`) holding every part, in one
+ * The fake camera plugged in: one store (`store_00010001`) holding every part, in one
  * rename, so the worker's poll sees all of it or none. The identity keys are what the fake gphoto2
  * answers (test/fixtures/bin/gphoto2: `MAKER` Nikon Corporation, `MODEL` Nikon Z 6_2, `SERIAL`
  * 6012345, `PORT` usb:001,004 when left out). Plugging replaces the camera's state.
@@ -169,7 +169,7 @@ export type E2eTasks = {
   /**
    * The nightly Immich at `baseUrl` (as this machine reaches it) once it answers its ping: its first
    * admin signed up (one already there is fine), logged in, and a new API key with every permission
-   * made for AIM (R194). The key is the answer's `secret`; no error message carries it.
+   * made for AIM. The key is the answer's `secret`; no error message carries it.
    */
   immichBootstrap(baseUrl: string): Promise<ImmichKey>;
   /** The messages ntfy holds for the topic once there are `count`; past `timeoutMs` an error with those seen. */
@@ -215,8 +215,8 @@ const TERMINAL: ReadonlySet<JobStatus> = new Set(['success', 'partial', 'failed'
 
 /**
  * The e2e stack's compose project, which a runner names in AIM_E2E_ALIAS: on Jenkins this
- * executor's (R201) or the nightly lane's, locally the nightly lane's (scripts/preflight-nightly.mjs);
- * otherwise `aim-e2e`, as scripts/preflight-image.mjs and the by-hand commands in task 58a's notes
+ * executor's or the nightly lane's, locally the nightly lane's (scripts/preflight-nightly.mjs);
+ * otherwise `aim-e2e`, as scripts/preflight-image.mjs and the by-hand commands
  * name it.
  */
 const composeProject = (): string => process.env.AIM_E2E_ALIAS ?? 'aim-e2e';
@@ -406,7 +406,7 @@ async function pollUntil<T>(look: Look<T>, intervalMs: number, deadline: number,
 
 /**
  * Removes `/drop/<name>` inside the stack's container, as root: the done folder the worker's after-import
- * step makes there (Task 137) is root-owned, out of the runner's reach. `name` is one entry of the drop folder.
+ * step makes there is root-owned, out of the runner's reach. `name` is one entry of the drop folder.
  */
 const removeInStack = (name: string): Promise<unknown> =>
   execFileAsync('docker', ['compose', '-p', composeProject(), 'exec', '-T', 'aim', 'rm', '-rf', `/drop/${name}`]);

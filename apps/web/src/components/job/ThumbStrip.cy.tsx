@@ -120,7 +120,7 @@ describe('<ThumbStrip>', () => {
     cy.get('[role=alert]').should('not.exist');
   });
 
-  it('follows the page when it refreshes in place: new tiles, thumbnails and total replace what it held (R132)', () => {
+  it('follows the page when it refreshes in place: new tiles, thumbnails and total replace what it held', () => {
     silenceObserver();
     const plain = (count: number): StripFile[] => photos(count).map((f) => ({ ...f, thumb: false }));
     function Refreshing() {
@@ -177,7 +177,7 @@ describe('<ThumbStrip>', () => {
     cy.get('a[href^="#file-"]').should('have.length', 120);
   });
 
-  it('refreshes the strip when more thumbnails are ready, though the first 60 tiles are the same files (R132)', () => {
+  it('refreshes the strip when more thumbnails are ready, though the first 60 tiles are the same files', () => {
     silenceObserver();
     stripPages(150);
     function Refreshing() {
@@ -326,7 +326,7 @@ describe('<ThumbStrip>', () => {
     cy.location('hash').should('eq', '#file-43');
   });
 
-  it('asks the Files tab for the row on every click, the same tile again too: aim:show-file with the rowid (R122)', () => {
+  it('asks the Files tab for the row on every click, the same tile again too: aim:show-file with the rowid', () => {
     const asked: unknown[] = [];
     const onShowFile = (event: Event): void => {
       asked.push((event as CustomEvent).detail);
