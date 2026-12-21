@@ -12,8 +12,8 @@ import { derivedPath } from './paths.ts';
 import { runTool, ToolError } from './tools.ts';
 
 /**
- * What the three transforms that merge a group of pictures into one share (the HDR merge, Task 110; the panorama, Task 111; the
- * focus stack, Task 112): which picture a shot contributes (R539), the progress bar, the pass-through, the scratch folder, the
+ * What the three transforms that merge a group of pictures into one share (the HDR merge, the panorama, the
+ * focus stack): which picture a shot contributes, the progress bar, the pass-through, the scratch folder, the
  * metadata copy and the Hugin align step. Each transform keeps only what differs: its tool arguments, its reasons to pass a group
  * through, and how it names the output.
  */
@@ -92,11 +92,11 @@ async function readStart(file: string, bytes: number): Promise<Buffer> {
  * per grid cell. `magnification` adds `-m` (optimise the field of view of every frame but the first: the change of magnification
  * a focus step causes), which only the focus stack wants.
  *
- * `tolerance` adds `-t 5`, the largest control point error kept (default 3 pixels; Task 198): Hugin 2025.0.1, the build `tools:fetch`
+ * `tolerance` adds `-t 5`, the largest control point error kept (default 3 pixels): Hugin 2025.0.1, the build `tools:fetch`
  * unpacks, cannot fit the field of view with the default on the lane's breathing bracket (1.2 % growth per step: "An error occurred during
  * optimization"; 0.6 %: "detection parameters or don't optimize HFOV"), and with 5 it fits it from 0.3 % to 5 % growth with the same 16 points per cell
  * (more points per cell, the first thing tried, fitted it but made the plain bracket's stack less sharp). Debian's Hugin 2022 fits it with the
- * default. That is a fact about a version of the tool, not a platform, so no platform decides it (D115, Task 210): the alignment is run
+ * default. That is a fact about a version of the tool, not a platform, so no platform decides it: the alignment is run
  * without `-t` first and, when that run does not succeed, once more with it (`alignShots`).
  */
 export const alignArgs = (prefix: string, images: readonly string[], magnification = false, tolerance = false): string[] => [
@@ -111,9 +111,9 @@ export const alignArgs = (prefix: string, images: readonly string[], magnificati
 ];
 
 /**
- * exiftool's arguments to give a merged picture the metadata of its source (the best source of the first shot, R687): everything but
+ * exiftool's arguments to give a merged picture the metadata of its source (the best source of the first shot): everything but
  * the embedded images (they show the frame, not the merge) and the stale pixel sizes (the merge is cropped to the area every frame
- * covers: `STALE_SIZE_TAGS`, R689). `orientation` decides the
+ * covers: `STALE_SIZE_TAGS`). `orientation` decides the
  * `Orientation` tag: `'keep'` copies it as it is (align_image_stack and enfuse do not turn the pixels by EXIF, proven in the Linux
  * lane), `1` writes upright (Hugin's remap does turn them, so copying the first picture's tag would turn the panorama twice).
  */
@@ -201,7 +201,7 @@ export function passThrough(labels: Labels, group: readonly MediaFile[], reason:
 
 /** One shot of the group as a picture the tools read. */
 export interface Shot {
-  /** The member of the group the pixels come from (R570: the files a merge yields are the ones it used). */
+  /** The member of the group the pixels come from (the files a merge yields are the ones it used). */
   member: MediaFile;
   /** The picture the tools read: the member itself (a camera JPEG, PNG or TIFF) or a JPEG extracted from its RAW. */
   image: string;
@@ -227,7 +227,7 @@ async function previewShot(run: ShotRun, members: readonly MediaFile[], scratch:
   return { member: raw, image, from: 'preview' };
 }
 
-/** The group's shots in order, one per stem (R539, the JPEG preferred), and the relpaths of the files that give no picture. */
+/** The group's shots in order, one per stem (the JPEG preferred), and the relpaths of the files that give no picture. */
 export async function shotsOf(run: ShotRun, group: readonly MediaFile[], scratch: string): Promise<{ shots: Shot[]; unusable: string[] }> {
   const jpegs = new Map(onePerStem(group, IMAGE_EXTENSIONS).map((f) => [stemKey(f.relpath), f]));
   // One stem after the other: each RAW's extraction runs exiftool, and the shots keep the group's order.
@@ -250,7 +250,7 @@ export function usedLine(labels: Labels, first: MediaFile, shots: readonly Shot[
 }
 
 /**
- * Copies the metadata of `sources` (the first shot's members, best source first, R687) onto the merge: the first one exiftool can
+ * Copies the metadata of `sources` (the first shot's members, best source first) onto the merge: the first one exiftool can
  * read gives it, so a RAW it cannot open falls back to the shot's JPEG, the best metadata available. When none can be copied that is a
  * warning naming the best source, and the good merge stays without the metadata.
  */
@@ -281,7 +281,7 @@ export function toolSaid(error: unknown): string | undefined {
 export interface FuseSpec {
   labels: Labels;
   deps: MergeDeps;
-  /** `align_image_stack`'s arguments for the pictures; `retry` is the second run, after the first did not succeed, which adds `-t 5` (D115). */
+  /** `align_image_stack`'s arguments for the pictures; `retry` is the second run, after the first did not succeed, which adds `-t 5`. */
   align(prefix: string, images: readonly string[], retry: boolean): string[];
   /** `enfuse`'s arguments for the aligned TIFFs and the output. */
   enfuse(aligned: readonly string[], out: string): string[];
@@ -290,7 +290,7 @@ export interface FuseSpec {
 /** What one align-and-blend run works on. */
 export interface FuseRun {
   first: MediaFile;
-  /** The files the merge's metadata is copied from, the first shot's members, best source first (R687). */
+  /** The files the merge's metadata is copied from, the first shot's members, best source first. */
   sources: readonly MediaFile[];
   shots: readonly Shot[];
   out: string;
@@ -352,9 +352,9 @@ async function firstAlignBound(deps: MergeDeps, shots: readonly Shot[]): Promise
 }
 
 /**
- * Runs `align_image_stack` for every transform that aligns (D115, D125, Task 210): the old way first, under a bound scaled to the
+ * Runs `align_image_stack` for every transform that aligns: the old way first, under a bound scaled to the
  * pictures (`firstAlignBoundMs`, said once in the job log before the run), and, when that run did not succeed (it failed, ran out of
- * its time, or exited 0 with too few pictures; D125 says every alignment is retried like this), once more with `-t 5` under the long
+ * its time, or exited 0 with too few pictures; every alignment is retried like this), once more with `-t 5` under the long
  * bound (`ALIGN_TIMEOUT_MS`, or the bound the dependencies give, which also caps the first run), on a scratch folder cleared of what the first run left; a line in the job log says the second run is about
  * to start, because it may take far longer than the first. A cancel stops the job as it always did and starts no second run; nor does a
  * missing tool. The aligned TIFFs in order, or what the tool said: with both runs unsuccessful that is the first outcome with the
@@ -395,7 +395,7 @@ export async function fuse(spec: FuseSpec, run: FuseRun): Promise<string | undef
 
 // --- The output ------------------------------------------------------------------------------------------
 
-/** What a merge made: the picture, and the members of the group it used (R570). */
+/** What a merge made: the picture, and the members of the group it used. */
 export interface Merged {
   file: MediaFile;
   used: MediaFile[];
@@ -444,7 +444,7 @@ export async function mergeInto(run: MergeRun, work: (scratch: string) => Promis
 
 /**
  * What the group gives back: the members the merge used (the JPEG of a RAW+JPEG pair, the RAW whose preview was taken), then the
- * merge. The stage keeps or drops exactly those by `keep_original` (R570): a member not handed back (the RAW beside a used JPEG, a
+ * merge. The stage keeps or drops exactly those by `keep_original`: a member not handed back (the RAW beside a used JPEG, a
  * group that passes through) is left as it is. A throw before that leaves every original flowing on.
  */
 export async function* yieldMerge(group: readonly MediaFile[], ctx: ExportContext, derive: () => Promise<Merged | undefined>): AsyncGenerator<MediaFile> {
@@ -489,7 +489,7 @@ export async function deriveFused(job: FuseJob, group: readonly MediaFile[], ctx
   const bar = barOf(group);
   const reason = incompleteBracket(group, stemsOf(group).size) ?? job.refusal(group);
   if (reason !== undefined) return passThrough(job.labels, group, reason, bar, ctx);
-  // The same every run (overwritten), apart per instance, folder, source extension and variant (R564).
+  // The same every run (overwritten), apart per instance, folder, source extension and variant.
   const out = derivedPath(ctx, job.typeId, job.instanceId, first, job.suffix);
   const run: MergeRun = { group, out, relpath: relpathWith(first, job.suffix), variant: job.variant, bar, ctx };
   return await mergeInto(run, (scratch) => blend(job, run, scratch));

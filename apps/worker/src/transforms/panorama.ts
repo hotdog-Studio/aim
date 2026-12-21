@@ -11,18 +11,18 @@ import { derivedPath } from './paths.ts';
 import { runTool, ToolError } from './tools.ts';
 
 /**
- * The built-in panorama (Task 111): one wide picture from a sequence of overlapping shots, made with Hugin's command-line chain:
+ * The built-in panorama: one wide picture from a sequence of overlapping shots, made with Hugin's command-line chain:
  * `pto_gen` (a project from the pictures and their EXIF), `cpfind` (control points: the same details found in neighbouring
  * pictures), `cpclean` (drops the wrong ones), `autooptimiser` (positions, projection and size), `pano_modify` (the canvas and the
  * crop to the area every picture covers) and `hugin_executor --stitching` (remaps the pictures and blends them with `enblend`).
- * It is a grouped transform (R538): the stage hands it one sequence per call, the panorama sits on the sequence's first file's row,
+ * It is a grouped transform: the stage hands it one sequence per call, the panorama sits on the sequence's first file's row,
  * and with `keep_original` off the pictures it used are dropped for it.
  *
- * Like the HDR merge it takes one picture per stem (R539): the JPEG of a RAW+JPEG pair, else the largest JPEG embedded in the RAW.
+ * Like the HDR merge it takes one picture per stem: the JPEG of a RAW+JPEG pair, else the largest JPEG embedded in the RAW.
  * A sequence that does not form a panorama (too few control points, pictures nothing joins, a canvas or a crop Hugin cannot work
- * out) is not a failure either: its pictures pass through untouched with one warning (R599, the owner's call of 2026-11-08; a burst
+ * out) is not a failure either: its pictures pass through untouched with one warning (the owner's call of 2026-11-08; a burst
  * of ordinary shots must not make every job `partial`). A tool that crashes, runs out of time or fails to stitch still FAILS the
- * sequence, and a throw before the yields leaves every original flowing on (R570).
+ * sequence, and a throw before the yields leaves every original flowing on.
  */
 
 export const PANORAMA_TYPE = 'panorama';
@@ -42,7 +42,7 @@ const LABELS: Labels = { label: 'Panorama', noun: 'panorama', unit: 'pictures' }
 /**
  * The lines of `cpclean`'s output worth quoting when it could not join the pictures: "Skipped step 2 because of unconnected image
  * pairs" on stdout and "Panorama should contain at least 3 control point" on stderr (`runTool`'s `onStderr` hands it over as it is
- * written, so it is kept although cpclean exits 0; ledger 111). Its other lines ("Removed 2 control points in step 1") are
+ * written, so it is kept although cpclean exits 0). Its other lines ("Removed 2 control points in step 1") are
  * statistics, not a reason.
  */
 const SAID = /unconnected|too few|at least/i;
@@ -244,7 +244,7 @@ async function step(chain: Chain, n: number, label: string, work: () => Promise<
 }
 
 /**
- * The pictures do not form a panorama (R599, the owner's call of 2026-11-08): too few control points, pictures that nothing
+ * The pictures do not form a panorama (the owner's call of 2026-11-08): too few control points, pictures that nothing
  * joins, a project the optimiser leaves with a single picture, a canvas or a crop Hugin cannot work out. It is not a tool failure:
  * the sequence passes through untouched with one warning. A tool that crashes, runs out of time or fails to stitch is still a
  * failure.
@@ -372,7 +372,7 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
   const bar = barOf(group);
   // A RAW+JPEG pair is one picture: fewer than two stems is no sequence.
   if (new Set(group.map((f) => stemKey(f.relpath))).size < 2) return passThrough(LABELS, group, 'a panorama needs at least two different pictures', bar, ctx);
-  // `<workDir>/panorama-<instance>/<folders>/<EXT>/<variant or original>/<stem>.panorama.jpg`, the same every run (overwritten; R564).
+  // `<workDir>/panorama-<instance>/<folders>/<EXT>/<variant or original>/<stem>.panorama.jpg`, the same every run (overwritten).
   const out = derivedPath(ctx, PANORAMA_TYPE, job.instanceId, first, '.panorama.jpg');
   if (![...group.map((f) => f.path), out].every((file) => fitsProject(file))) return passThrough(LABELS, group, 'a double quote or a line break in a name cannot be written into a Hugin project (panoramas do not support such names)', bar, ctx);
   const run: MergeRun = { group, out, relpath: relpathWith(first, '.panorama.jpg'), variant: PANORAMA_VARIANT, bar, ctx };

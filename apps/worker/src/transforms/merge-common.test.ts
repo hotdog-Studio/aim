@@ -64,7 +64,7 @@ describe('the arguments', () => {
     expect(alignArgs('/w/aligned-', ['/c/a.jpg'], true)).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg']);
   });
 
-  it('adds -t 5 (the largest control point error kept) only when asked, which is the retry of a fit that failed (Task 210, D115)', () => {
+  it('adds -t 5 (the largest control point error kept) only when asked, which is the retry of a fit that failed', () => {
     expect(alignArgs('/w/aligned-', ['/c/a.jpg'], true, true)).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '-t', '5', '/c/a.jpg']);
     expect(alignArgs('/w/aligned-', ['/c/a.jpg'], false, true)).toEqual(['-a', '/w/aligned-', '-C', '-c', '16', '-t', '5', '/c/a.jpg']);
     expect(alignArgs('/w/aligned-', ['/c/a.jpg'], true, false)).not.toContain('-t');
@@ -73,7 +73,7 @@ describe('the arguments', () => {
   it('copies everything but the embedded images and the stale pixel sizes, keeping the orientation unless told to write it upright', () => {
     const kept = copyArgs('/c/a.jpg');
     expect(kept.slice(0, 3)).toEqual(['-TagsFromFile', '/c/a.jpg', '-all:all']);
-    // R689: the four stale size tags, PixelXDimension and PixelYDimension too (the merge is cropped).
+    // The four stale size tags, PixelXDimension and PixelYDimension too (the merge is cropped).
     expect(kept.slice(-9)).toEqual(['-x', 'ExifImageWidth', '-x', 'ExifImageHeight', '-x', 'PixelXDimension', '-x', 'PixelYDimension', '-overwrite_original']);
     expect(kept.join(' ')).toMatch(/-x PreviewImage/);
     expect(kept.join(' ')).not.toMatch(/Orientation/);
@@ -203,7 +203,7 @@ describe('the metadata', () => {
     expect(ctx.logs).toEqual(['warn: Test merge: the metadata of A/1.JPG could not be copied onto the merge, which has none of it: no exiftool']);
   });
 
-  it('falls back to the next member of the shot when exiftool cannot read the best source (R687, the best metadata available)', async () => {
+  it('falls back to the next member of the shot when exiftool cannot read the best source (the best metadata available)', async () => {
     const [raw, jpeg] = [await photo('A/1.NEF'), await photo('A/1.JPG')];
     const written: string[][] = [];
     const deps = mergeDeps({
@@ -238,7 +238,7 @@ describe('what a tool said', () => {
       new ToolError(message, { tool: 'align_image_stack', kind, code, stderr: '' }, new SysError('align_image_stack', [], code, '', undefined, kind));
     const failed = tool('align_image_stack exited with code 1', 'exit', 1);
     const timedOut = tool('align_image_stack timed out after 5s', 'timeout', null);
-    // A message that SAYS "timed out" but whose kind is another one is not a timeout (ledger 94).
+    // A message that SAYS "timed out" but whose kind is another one is not a timeout.
     const misleading = tool('align_image_stack could not run: it timed out waiting for a lock', 'failed', null);
     const missing = new Error('align_image_stack not found');
     expect(toolSaid(failed)).toBe('align_image_stack exited with code 1');

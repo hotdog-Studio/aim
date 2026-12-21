@@ -13,7 +13,7 @@ import { embeddedPreviews } from '../previews.ts';
 import { previewJpegTransformer } from './preview-jpeg.ts';
 
 /**
- * The RAW and MPO transform over the owner's own camera files (Task 105), which no tool can make: a real RAW from a
+ * The RAW and MPO transform over the owner's own camera files, which no tool can make: a real RAW from a
  * camera, with the maker's real embedded preview, and a real 3D photo. The generated cases (a DNG with a PreviewImage, an
  * MPO built from bytes) run in `preview-jpeg.test.ts`; this file runs one case per file the owner has put in
  * `test/fixtures/media/` (its README says how to name them) and is skipped for each that is absent.
@@ -49,7 +49,7 @@ describe.skipIf(RAWS.length === 0)('the owner\'s RAW files', () => {
     const source = path.join(OWNER_DIR, name);
     const { made, ctx } = await derive(name, {});
     if (made.length === 1) {
-      // Too small a preview (or none) for the default 1600 px: the original only, and the job log said why (ledger 255).
+      // Too small a preview (or none) for the default 1600 px: the original only, and the job log said why.
       expect(made[0]!.path).toBe(source);
       expect(ctx.logs).toEqual([expect.stringMatching(/^info: .*(no embedded JPEG preview in |the largest embedded preview of ).*pass through unconverted$/)]);
       return;

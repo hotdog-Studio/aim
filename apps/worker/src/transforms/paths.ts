@@ -6,8 +6,8 @@ import type { ExportContext, MediaFile } from '@aim/core/plugins';
 const MAX_SEGMENT_BYTES = 240;
 
 /**
- * Whether the work dir's file system ignores case (R786): the worker probes it once at start-up (`detectWorkDirCase`, lifecycle.ts) and
- * sets it here; a test sets it to drive both modes. Only then does a cased folder or stem get a hash of its own (R775, R784): on a
+ * Whether the work dir's file system ignores case: the worker probes it once at start-up (`detectWorkDirCase`, lifecycle.ts) and
+ * sets it here; a test sets it to drive both modes. Only then does a cased folder or stem get a hash of its own: on a
  * case-sensitive file system, which every ordinary Linux install has, the work path keeps its cased names, which restic snapshots,
  * the job UI and the manifest show. Starts case-sensitive.
  */
@@ -34,9 +34,9 @@ const hashed = (clean: string, text: string): string => {
 };
 
 /**
- * An INJECTIVE path segment for a folder name that came from a card (C4-02, R775): `slug` is lossy (`Zoë` and `Zoé` are both `Zo_`,
+ * An INJECTIVE path segment for a folder name that came from a card: `slug` is lossy (`Zoë` and `Zoé` are both `Zo_`,
  * every all-CJK name is `_`), and the work dir may sit on a file system that ignores case (`DCIM` and `dcim` are one folder there). So a
- * segment that had a character replaced, is over 240 bytes or (only on a work dir that ignores case, R786) holds an upper-case ASCII letter also carries `~` and 8 hex digits of the
+ * segment that had a character replaced, is over 240 bytes or (only on a work dir that ignores case) holds an upper-case ASCII letter also carries `~` and 8 hex digits of the
  * original text (the slug is cut so the whole stays within 240 bytes). `~` is outside the kept set, so a name that was already clean
  * can never read as a hashed one. A lower-case clean name is written as it is.
  */
@@ -58,7 +58,7 @@ export const NO_EXTENSION = '@none';
 /**
  * The folder segment for a source extension. An all-upper-case one (`JPG`, `CR3`, `360`) is written as it is; any other (`jpg`,
  * `Jpg`) gets `@` and a mask of its letters' case (`jpg@lll`, `Jpg@ull`), so `IMG_1.JPG` and `IMG_1.jpg` (which share one folder
- * on a file system that ignores case, such as a FAT card's copy or an NTFS drive) differ by more than case (ledger 270).
+ * on a file system that ignores case, such as a FAT card's copy or an NTFS drive) differ by more than case.
  */
 function extensionSegment(ext: string): string {
   if (ext === '') return NO_EXTENSION;
@@ -70,7 +70,7 @@ function extensionSegment(ext: string): string {
 }
 
 /**
- * Where a file derived from `file` goes inside the job's work dir (R564), the one computation every built-in transform shares:
+ * Where a file derived from `file` goes inside the job's work dir, the one computation every built-in transform shares:
  * `<workDir>/<typeId>-<instanceId>/<file's folders>/<SOURCE EXT>/<file's variant or 'original'>/[<~stem hash>/]<stem><ext>` (`<SOURCE EXT>`
  * as `extensionSegment` writes it; the stem's own folder only when the stem holds a cased letter, `stemParts`).
  *
@@ -84,7 +84,7 @@ function extensionSegment(ext: string): string {
  * - variant (the stage hands later instances the earlier ones' derived files, and a derived file of the same extension shares
  *   its source's relpath: a `.jpg` share copy of a `.jpg` original is the same stem and extension).
  * Every part but the stem and `ext` is slugged (a folder or an extension that had a character replaced also carries a short hash of
- * its original text, `safeSegment`, so two names that differ only outside ASCII never share a path, C4-02); the caller creates the folder (`mkdir(path.dirname(out), { recursive: true })`).
+ * its original text, `safeSegment`, so two names that differ only outside ASCII never share a path); the caller creates the folder (`mkdir(path.dirname(out), { recursive: true })`).
  */
 /** The UTF-8 prefix of `text` of at most `bytes` bytes, cut on a code-point boundary. */
 function cutBytes(text: string, bytes: number): string {
@@ -101,8 +101,8 @@ function cutBytes(text: string, bytes: number): string {
 /**
  * The file name a derived file gets, and a folder in front of it when needed. The name stays `<stem><ext>` (the exporters and the
  * Immich CLI name the asset by it, and editing software relinks by it) unless it passes 240 bytes: then the stem is cut on a code-point
- * boundary and ends in the hash suffix of the whole stem, extension included in the budget. On a work dir whose file system ignores case (R786) a stem
- * with a cased letter (R775: two stems that differ only in case are one file there) goes in a folder named by the hash suffix of the stem, so
+ * boundary and ends in the hash suffix of the whole stem, extension included in the budget. On a work dir whose file system ignores case a stem
+ * with a cased letter (two stems that differ only in case are one file there) goes in a folder named by the hash suffix of the stem, so
  * its own name is not changed.
  */
 function stemParts(stem: string, ext: string): { folder: string[]; name: string } {

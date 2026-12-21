@@ -21,10 +21,10 @@ import { createHeifTransformer } from './heif.ts';
 import { createWasmDecoder } from './heif-decode.ts';
 
 /**
- * The HEIC/HEIF transform, which decodes with the built-in decoder (libheif as WebAssembly) on every platform (D114). First over real HEVC
+ * The HEIC/HEIF transform, which decodes with the built-in decoder (libheif as WebAssembly) on every platform. First over real HEVC
  * files that are committed (test/fixtures/heic), on every machine: this is what the whole product runs. Then over files the lane makes with
  * heif-enc (libheif-examples, which the lane image still installs for this one purpose and which has no Windows build): the only place a
- * 10-bit file exists, so the only proof of the built-in decoder's 10-bit pictures (R534, R535). The decoder's own pictures are judged
+ * 10-bit file exists, so the only proof of the built-in decoder's 10-bit pictures. The decoder's own pictures are judged
  * against the known source picture (heif-wasm.test.ts holds the grid and rotation cases); no libheif program is the judge.
  */
 const HAS_HEIF = await commandExists('heif-enc');
@@ -395,7 +395,7 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform over files heif-enc makes', 
     // once held against, is no longer in the product): the 10-bit file was encoded from the known scene (a 16-bit PNG), so the JPEG is
     // judged against that scene. Measured in the Linux lane (Debian bookworm, libheif-js 1.23.5) on 2026-11-18: mean difference 1.12 of 255 and
     // the worst quarter 1.0. The limits keep about twice that for the encoders' noise (mean 2.5, quarter 3) and stay under what a wrong colour
-    // matrix costs on these saturated colours (5 to 30 in a quarter, R1135's measurement), or a decode that drops or mis-scales the extra bits (tens).
+    // matrix costs on these saturated colours (5 to 30 in a quarter, as measured), or a decode that drops or mis-scales the extra bits (tens).
     it('makes the picture of the known scene of a 10-bit file (the one a 10-bit decode is judged by)', async () => {
       const jpeg = await deriveOne('tenBit');
       const truth = path.join(dir, 'ten-bit-source.png');

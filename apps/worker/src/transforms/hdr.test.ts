@@ -27,7 +27,7 @@ describe('the settings', () => {
     }
   });
 
-  it('is the built-in "hdr" type, grouped by bracket from three files (R538)', () => {
+  it('is the built-in "hdr" type, grouped by bracket from three files', () => {
     expect(hdrTransformer).toMatchObject({ typeId: 'hdr', displayName: 'HDR merge', pluginKind: 'transformer', groups: { by: 'bracket', min_files: 3 } });
     expect(resolveGroup(hdrTransformer.groups!)).toEqual({ by: 'bracket', min_files: 3, same_camera: true });
   });
@@ -132,7 +132,7 @@ async function run(transformer: Transformer, group: MediaFile[]): Promise<Array<
 
 const make = (given: Record<string, unknown> = {}, instance = 'hdr-1'): Transformer => createHdrTransformer(deps).create(instance, config(given));
 
-/** The folder the first shot's merge goes in (its own stem folder, R775). */
+/** The folder the first shot's merge goes in (its own stem folder). */
 const outDirOf = (): string => path.dirname(derivedPath(ctx, 'hdr', 'hdr-1', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.hdr.jpg'));
 
 beforeEach(async () => {
@@ -202,13 +202,13 @@ describe('hdr transformer', () => {
     expect(written).toEqual([{ file: merged.path, args: copyArgs(group[0]!.path) }]);
   });
 
-  it('copies the metadata from the RAW of the first shot, though its JPEG sorts first and gives the pixels (R687)', async () => {
+  it('copies the metadata from the RAW of the first shot, though its JPEG sorts first and gives the pixels', async () => {
     const jpegs = await bracket(3);
     const nef = await rawOf(jpegs[0]!, 'NEF');
     const group = [jpegs[0]!, nef, jpegs[1]!, await rawOf(jpegs[1]!, 'NEF'), jpegs[2]!, await rawOf(jpegs[2]!, 'NEF')];
     const merged = (await run(make(), group)).at(-1)!;
     expect(written).toEqual([{ file: merged.path, args: copyArgs(nef.path) }]);
-    // The pixels stay the camera JPEGs' (R539).
+    // The pixels stay the camera JPEGs'.
     expect(calls[0]!.args.slice(calls[0]!.args.indexOf('16') + 1)).toEqual(jpegs.map((f) => f.path));
   });
 
@@ -216,7 +216,7 @@ describe('hdr transformer', () => {
     const jpegs = await bracket(3);
     const pairs = [jpegs[0]!, await rawOf(jpegs[0]!), jpegs[1]!, await rawOf(jpegs[1]!), jpegs[2]!, await rawOf(jpegs[2]!)];
     const out = await run(make(), pairs);
-    // Only the pictures it used are handed back (R570): the RAWs beside them are left as they are by the stage.
+    // Only the pictures it used are handed back: the RAWs beside them are left as they are by the stage.
     expect(out.slice(0, 3).map((f) => f.path)).toEqual(jpegs.map((f) => f.path));
     expect(out).toHaveLength(4);
     expect(calls[0]!.args.slice(calls[0]!.args.indexOf('16') + 1)).toEqual(jpegs.map((f) => f.path));
@@ -224,7 +224,7 @@ describe('hdr transformer', () => {
     expect(ctx.logs.at(-1)).toBe('info: HDR merge: DCIM/100CANON/IMG_0001.JPG from 3 shots (camera JPEGs)');
   });
 
-  it('merges a RAW+JPEG bracket from the grouping to the merge: six files form one group, the three JPEGs are used and the RAWs are left (R574, R570)', async () => {
+  it('merges a RAW+JPEG bracket from the grouping to the merge: six files form one group, the three JPEGs are used and the RAWs are left', async () => {
     const jpegs = await bracket(3);
     const raws = await Promise.all(jpegs.map((f) => rawOf(f)));
     const groups = formGroups([...jpegs, ...raws], resolveGroup(hdrTransformer.groups!));
@@ -298,7 +298,7 @@ describe('hdr transformer', () => {
     expect(ctx.logs).toEqual(["info: HDR merge: DCIM/100CANON/IMG_0001.JPG and 2 more are left as they are: the camera's bracket has 5 shots and 3 are here"]);
   });
 
-  it('leaves a focus bracket alone: blending the exposures of focus steps is not an HDR (R578)', async () => {
+  it('leaves a focus bracket alone: blending the exposures of focus steps is not an HDR', async () => {
     const group = await bracket(3, { bracket: { kind: 'focus' } });
     const out = await run(make(), group);
     expect(out).toHaveLength(0);
@@ -334,7 +334,7 @@ describe('hdr transformer', () => {
     expect(out[2]!.variant).toBe('hdr');
   });
 
-  it('forms the brackets by the same second and exposure compensation when the files carry nothing else (R538)', async () => {
+  it('forms the brackets by the same second and exposure compensation when the files carry nothing else', async () => {
     const group = await bracket(3);
     const stray = (await bracket(1)).map((f) => ({ ...f, relpath: 'DCIM/100CANON/IMG_0099.JPG', taken: { ...f.taken!, second: 30 } }));
     const groups = formGroups([...group, ...stray], resolveGroup(hdrTransformer.groups!));
@@ -381,7 +381,7 @@ describe('hdr transformer', () => {
     expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack', 'align_image_stack']);
   });
 
-  describe('the alignment run the old way first and once more with -t 5 when it does not succeed (Task 210, D115, D125)', () => {
+  describe('the alignment run the old way first and once more with -t 5 when it does not succeed', () => {
     const failsBy = (call: Call, said = 'Error: An error occurred during optimization'): SysError => new SysError(call.cmd, call.args, 255, said);
     const timesOut = (call: Call): SysError => new SysError(call.cmd, call.args, null, '', 'align_image_stack timed out after 1200000ms', 'timeout');
     const alignCalls = (): Call[] => calls.filter((c) => c.cmd === 'align_image_stack');

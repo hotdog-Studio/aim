@@ -4,9 +4,9 @@ import { exclude, STALE_SIZE_TAGS, tagsFromFileArgs } from './copy-tags.ts';
 import { bestSourceOf, isRaw, stemKey } from './frames.ts';
 
 /**
- * The files of one shot (R686, R687): the RAW and the JPEG of a pair, the same folder and name. Two halves: the stage finds a
+ * The files of one shot: the RAW and the JPEG of a pair, the same folder and name. Two halves: the stage finds a
  * file's shot-mates (`sameShotOf`, set as `ExportContext.sameShot`), and the metadata stamp starts a JPEG's sidecar or copy from the
- * RAW among them (`rawTwin`, `twinSidecarArgs`, `twinCopyArgs`). Moved out of `metadata.ts` in Task 145 (R732).
+ * RAW among them (`rawTwin`, `twinSidecarArgs`, `twinCopyArgs`). Moved out of `metadata.ts`.
  */
 
 // --- Finding a file's shot-mates (the stage) ---------------------------------------------------------------
@@ -40,7 +40,7 @@ export function addParentLinks(links: ParentLinks, files: readonly MediaFile[]):
 }
 
 /**
- * The relpath of the ORIGINAL a derived file came from (R731): its `derivedFrom`, followed through the derived files in between
+ * The relpath of the ORIGINAL a derived file came from: its `derivedFrom`, followed through the derived files in between
  * (a plugin may have named an intermediate anything) until it names an original. An original wins a relpath a derived file shares
  * with it (a same-extension derived file keeps its source's relpath), a relpath with several parents tries them in the order they
  * were derived, and a loop ends the walk. A chain that reaches no original ends at its first dead end.
@@ -62,8 +62,8 @@ export function rootOf(derivedFrom: string, originals: OriginalsByStem, links: P
 }
 
 /**
- * R686: the other originals that share `file`'s folder and stem (`stemKey`, as the pairing of a RAW+JPEG groups them), copies the
- * plugin may not change. A derived file takes its ROOT original's shot (R731: `derivedFrom` followed to the first original, whatever
+ * the other originals that share `file`'s folder and stem (`stemKey`, as the pairing of a RAW+JPEG groups them), copies the
+ * plugin may not change. A derived file takes its ROOT original's shot (`derivedFrom` followed to the first original, whatever
  * the derived files in between are named), and no file is its own twin: an original is not among its own shot-mates, nor is the
  * root of a derived file.
  */
@@ -75,7 +75,7 @@ export function sameShotOf(file: MediaFile, originals: OriginalsByStem, links: P
 
 // --- The RAW twin (the metadata stamp) ---------------------------------------------------------------------
 
-/** What a JPEG's own pixels contradict: the previews and sizes of the RAW (R689's list) and its orientation. */
+/** What a JPEG's own pixels contradict: the previews and sizes of the RAW and its orientation. */
 const NOT_FROM_THE_TWIN = [...PREVIEW_TAGS, ...STALE_SIZE_TAGS, 'Orientation'];
 
 /**
@@ -88,10 +88,10 @@ export const twinSidecarArgs = (twin: string): string[] => ['-wm', 'cg', '-TagsF
 /** exiftool's arguments to give the copy of a JPEG the RAW `twin`'s tags: the RAW's value wins a conflict, the JPEG keeps its own orientation and sizes. */
 export const twinCopyArgs = (twin: string): string[] => tagsFromFileArgs(twin, { exclude: NOT_FROM_THE_TWIN });
 
-/** The other originals of `file`'s shot, for an original (R686); a derived file has none, it must not take back what its maker dropped. */
+/** The other originals of `file`'s shot, for an original; a derived file has none, it must not take back what its maker dropped. */
 export const shotMatesOf = (file: MediaFile, ctx: ExportContext): readonly MediaFile[] => (file.derivedFrom === undefined ? (ctx.sameShot ?? []) : []);
 
-/** The RAW of a photo's shot (R687), or undefined: the file is no photo, is a RAW itself, or has no RAW twin. */
+/** The RAW of a photo's shot, or undefined: the file is no photo, is a RAW itself, or has no RAW twin. */
 export function rawTwin(file: MediaFile, shot: readonly MediaFile[]): MediaFile | undefined {
   const photos = shot.filter((f) => f.kind === 'photo');
   if (file.kind !== 'photo' || isRaw(file.relpath) || photos.length === 0) return undefined;

@@ -27,7 +27,7 @@ export interface TagsFromFileOptions {
 /**
  * exiftool's arguments to give the file they are written to every tag of `src` but `exclude`: `-TagsFromFile <src> -all:all`, the
  * `-x` pairs, `-Orientation#=1` when `orientation` is `1`, then `-overwrite_original` (no `_original` file is left). The one shape
- * the DNG, the RAW preview, the stereo right eye, the merges and the metadata stamp's RAW twin share (Task 145).
+ * the DNG, the RAW preview, the stereo right eye, the merges and the metadata stamp's RAW twin share.
  */
 export const tagsFromFileArgs = (src: string, { exclude: skipped, orientation = 'keep' }: TagsFromFileOptions): string[] => [
   '-TagsFromFile',

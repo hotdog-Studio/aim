@@ -27,7 +27,7 @@ describe('the settings', () => {
     }
   });
 
-  it('is the built-in "timelapse" type, grouped by sequence with the automatic gap and 24 files (R538)', () => {
+  it('is the built-in "timelapse" type, grouped by sequence with the automatic gap and 24 files', () => {
     expect(timelapseTransformer).toMatchObject({ typeId: 'timelapse', displayName: 'Timelapse', pluginKind: 'transformer', groups: { by: 'sequence', min_files: 24 } });
     expect(resolveGroup(timelapseTransformer.groups!)).toEqual({ by: 'sequence', min_files: 24, same_camera: true });
   });
@@ -66,7 +66,7 @@ describe('the arguments', () => {
     ]);
   });
 
-  it('dates and attributes the container (R688): creation_time, then the camera as QuickTime keys, which needs use_metadata_tags', () => {
+  it('dates and attributes the container: creation_time, then the camera as QuickTime keys, which needs use_metadata_tags', () => {
     const args = ffmpegArgs('/work/a.txt', '/work/a.mp4', config(), { creation_time: '2026-05-01T10:00:00Z', make: 'Canon', model: 'EOS R5' });
     expect(args.slice(-9)).toEqual([
       '-metadata', 'creation_time=2026-05-01T10:00:00Z',
@@ -80,7 +80,7 @@ describe('the arguments', () => {
   });
 });
 
-// Task 210 (design §6.12, D115): the two additions are tool-version fixes, so every platform gets them. They were measured with ffmpeg 9 (the
+// The two additions are tool-version fixes, so every platform gets them. They were measured with ffmpeg 9 (the
 // Windows build); Debian's 5.1 takes them without a change in the output (timelapse.lane.test.ts proves both against the real tools).
 describe('ffmpegArgs: the range made explicit and the frame count held, everywhere', () => {
   const vf = (args: string[]): string => args[args.indexOf('-vf') + 1]!;
@@ -98,7 +98,7 @@ describe('ffmpegArgs: the range made explicit and the frame count held, everywhe
   });
 });
 
-describe('containerTagsOf (R688)', () => {
+describe('containerTagsOf', () => {
   const at = (relpath: string, patch: Partial<MediaFile> = {}): MediaFile => shot(relpath, { taken_at: '2026-05-01T10:00:00', camera: 'EOS R5', make: 'Canon', ...patch });
 
   it("takes the first frame's capture time and camera", () => {
@@ -112,7 +112,7 @@ describe('containerTagsOf (R688)', () => {
     expect(containerTagsOf([shot('D/A.JPG')], [shot('D/A.JPG')], 'UTC')).toEqual({});
   });
 
-  it('writes the TRUE UTC instant of the first frame, its wall clock read in the worker zone (RX-01; R694 retired)', () => {
+  it('writes the TRUE UTC instant of the first frame, its wall clock read in the worker zone', () => {
     const frames = [at('D/A.JPG'), at('D/B.JPG', { taken_at: '2026-05-01T10:00:10' })];
     // 10:00 on 1 May 2026: BST (UTC+1) in London, EDT (UTC-4) in New York, +12 in Auckland, nothing in UTC.
     expect(containerTagsOf(frames, frames, 'Europe/London').creation_time).toBe('2026-05-01T09:00:00Z');
@@ -137,7 +137,7 @@ describe('containerTagsOf (R688)', () => {
     }
   });
 
-  it("reads back as the first frame's wall clock through AIM's own reader, whatever the zone (RX-01)", async () => {
+  it("reads back as the first frame's wall clock through AIM's own reader, whatever the zone", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'aim-tl-time-'));
     try {
       for (const tz of ['Europe/London', 'America/New_York', 'Pacific/Auckland', 'UTC']) {
@@ -156,7 +156,7 @@ describe('containerTagsOf (R688)', () => {
     }
   }, 20_000);
 
-  it("fills the camera from the RAW of the first frame's shot when its JPEG carries none (R687)", () => {
+  it("fills the camera from the RAW of the first frame's shot when its JPEG carries none", () => {
     const jpg = at('D/A.JPG', { camera: undefined, make: undefined });
     const raw = at('D/A.NEF', { camera: 'Z 6', make: 'NIKON' });
     expect(containerTagsOf([jpg], [jpg, raw, at('D/B.NEF', { camera: 'Else', make: 'Else' })], 'UTC')).toEqual({ creation_time: '2026-05-01T10:00:00Z', make: 'NIKON', model: 'Z 6' });
@@ -261,7 +261,7 @@ describe('timelapse transformer', () => {
     expect(entries).toHaveLength(30);
     expect(entries).toEqual(group.map((f) => `file '${f.path.replaceAll('\\', '/')}'`));
     expect(calls[0]!.list.match(/^duration 0\.041667$/gm)).toHaveLength(30);
-    // The first frame dates the container and names the camera (R688).
+    // The first frame dates the container and names the camera.
     const tags = { creation_time: '2026-05-01T10:00:00Z', make: 'Canon', model: 'EOS R5' };
     expect(calls[0]!.args).toEqual(ffmpegArgs(calls[0]!.args[calls[0]!.args.indexOf('-i') + 1]!, calls[0]!.args.at(-1)!, config(), tags, { frames: 30 }));
     expect(calls[0]!.args).toContain('creation_time=2026-05-01T10:00:00Z');
@@ -305,7 +305,7 @@ describe('timelapse transformer', () => {
     expect(ctx.progressCalls.reduce((sum, [bytes]) => sum + bytes, 0)).toBe(2 * group.reduce((sum, f) => sum + f.size, 0));
   });
 
-  it('passes a run through with one log line when a frame path holds a line break, as the panorama does (C4-06)', async () => {
+  it('passes a run through with one log line when a frame path holds a line break, as the panorama does', async () => {
     const group = await frames(30);
     const odd = { ...group[7]!, path: group[7]!.path.replace('IMG_0008', 'IMG_0008\nfile') };
     const withBreak = group.map((f, i) => (i === 7 ? odd : f));
@@ -329,12 +329,12 @@ describe('timelapse transformer', () => {
     const pairs = jpegs.flatMap((f) => [f, { ...f, relpath: f.relpath.replace('.JPG', '.CR3'), path: f.path.replace('.JPG', '.CR3') }]);
     expect(framesOf(pairs)).toHaveLength(30);
     const raws = await frames(30, 10, 'CR3');
-    // No frame, nothing yielded: the stage leaves every RAW as it is (R570).
+    // No frame, nothing yielded: the stage leaves every RAW as it is.
     expect(await run(make(), raws)).toEqual([]);
     expect(calls).toEqual([]);
   });
 
-  it('yields only the frames it uses and the video: a RAW, a video or a picture it cannot decode is left to the stage (R570)', async () => {
+  it('yields only the frames it uses and the video: a RAW, a video or a picture it cannot decode is left to the stage', async () => {
     const group = await frames(30);
     const raw: MediaFile = { ...group[0]!, relpath: 'DCIM/100CANON/IMG_0001.CR3', path: path.join(dir, 'raw.cr3'), fileRowId: 98 };
     const clip: MediaFile = { ...group[1]!, relpath: 'DCIM/100CANON/MVI_0001.MP4', path: path.join(dir, 'clip.mp4'), kind: 'video', fileRowId: 99 };
@@ -371,7 +371,7 @@ describe('timelapse transformer', () => {
     expect(ctx.progressCalls.length).toBeGreaterThan(1);
   });
 
-  it('also counts the members that are no frame, so the whole group\'s input size is reached (ledger 328)', async () => {
+  it('also counts the members that are no frame, so the whole group\'s input size is reached', async () => {
     const group = await frames(30);
     const raw: MediaFile = { ...group[0]!, relpath: 'DCIM/100CANON/IMG_0001.CR3', path: path.join(dir, 'raw.cr3'), size: 5000, fileRowId: 98 };
     const clip: MediaFile = { ...group[1]!, relpath: 'DCIM/100CANON/MVI_0001.MP4', path: path.join(dir, 'clip.mp4'), size: 7000, kind: 'video', fileRowId: 99 };

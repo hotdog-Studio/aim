@@ -7,7 +7,7 @@ import { twinCopyArgs, twinSidecarArgs } from './same-shot.ts';
 import { tagsFromFileArgs } from './copy-tags.ts';
 
 /**
- * Task 145 (143): one `tagsFromFileArgs` builds the exiftool argument list of the DNG, the RAW preview, the stereo right eye and the
+ * One `tagsFromFileArgs` builds the exiftool argument list of the DNG, the RAW preview, the stereo right eye and the
  * merges. Every caller's list is pinned here as spelt out literally, so folding the copies into one helper could not move a flag.
  */
 

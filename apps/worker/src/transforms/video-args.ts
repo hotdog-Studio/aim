@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { VideoConfig } from './video.ts';
 
 /**
- * What the video transform decides from a clip, apart from running anything (split out of `video.ts`, ledger 192): the ffprobe
+ * What the video transform decides from a clip, apart from running anything (split out of `video.ts`): the ffprobe
  * answer read into a `VideoInfo`, and the whole ffmpeg command line for it. Pure: the transformer decides the inputs (probe,
  * capabilities, hardware) and this lays out the arguments.
  */

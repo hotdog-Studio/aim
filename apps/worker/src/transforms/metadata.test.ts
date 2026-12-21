@@ -15,7 +15,7 @@ import { MetadataConfigSchema, createMetadataTransformer, locate, metadataTransf
 import type { MetadataConfig, TrackPoint } from './metadata.ts';
 import { derivedPath } from './paths.ts';
 
-/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app, D144), an unset list in desktop mode. */
+/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app), an unset list in desktop mode. */
 const ANY_FOLDER_STUBS = [
   () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
   ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
@@ -349,7 +349,7 @@ describe('a sidecar stamp', () => {
   });
 });
 
-describe('sidecar_naming (R602)', () => {
+describe('sidecar_naming', () => {
   const XMP = (settings: string): string =>
     `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="${settings}"/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>`;
   const where = (sidecar: SidecarOutput): string => path.relative(ctx.workDir, sidecar.path).split(path.sep).join('/');
@@ -386,7 +386,7 @@ describe('sidecar_naming (R602)', () => {
     expect(path.basename(copy!.path)).toBe('IMG_0001.JPG');
   });
 
-  describe('the seed reads whichever of the two names the camera or an earlier stamp left (R602)', () => {
+  describe('the seed reads whichever of the two names the camera or an earlier stamp left', () => {
     const cardXmp = async (name: string, exposure: string): Promise<void> => {
       await writeFile(path.join(dir, 'card', 'DCIM', '100MSDCF', name), XMP(exposure));
     };
@@ -433,7 +433,7 @@ describe('sidecar_naming (R602)', () => {
   });
 });
 
-describe('a derived file of the same extension as its source (R564)', () => {
+describe('a derived file of the same extension as its source', () => {
   /** The photo and a smaller JPEG derived from it, which shares its relpath and extension, as a share copy or a HEIC conversion does. */
   async function pairWithDerived(): Promise<{ original: MediaFile; derived: MediaFile }> {
     const original = await photo();
@@ -587,7 +587,7 @@ describe('geotagging from a GPX track', () => {
     expect(ctx.logs.filter((l) => l.includes('could not be read'))).toHaveLength(1);
   });
 
-  describe('a derived file whose transform removed the location (C4-03, D17)', () => {
+  describe('a derived file whose transform removed the location', () => {
     /** A share copy of the photo: derived, no sidecar of its own, and `locationRemoved` as the share transform marks it. */
     const shareCopy = async (patch: Partial<MediaFile> = {}): Promise<MediaFile> => {
       const original = await photo();
@@ -617,7 +617,7 @@ describe('geotagging from a GPX track', () => {
     });
   });
 
-  describe('a file that has a position of its own (R565)', () => {
+  describe('a file that has a position of its own', () => {
     const OWN = ['-GPSLatitude=10', '-GPSLatitudeRef=N', '-GPSLongitude=20', '-GPSLongitudeRef=E'];
 
     it('keeps it: the track does not geotag the file, and the job log says so once', async () => {
@@ -695,7 +695,7 @@ describe('write: copy', () => {
     expect(tags['GPS:GPSLongitudeRef']).toBe('E');
   });
 
-  it('keeps the source’s variant in the copy’s, so a stamped share copy is still a share copy (ledger 299)', async () => {
+  it('keeps the source’s variant in the copy’s, so a stamped share copy is still a share copy', async () => {
     const original = await photo();
     const small = path.join(dir, 'work', 'share', 'IMG_0001.JPG');
     await mkdir(path.dirname(small), { recursive: true });
@@ -708,7 +708,7 @@ describe('write: copy', () => {
     expect(plain!.variant).toBe('stamped');
   });
 
-  it('lets a track replace the camera’s own position in the copy when gpx_overwrite is on, and keeps it when off (ledger 299)', async () => {
+  it('lets a track replace the camera’s own position in the copy when gpx_overwrite is on, and keeps it when off', async () => {
     const tracks = await gpxDir('day.gpx', [['2026-10-23T14:30:00Z', 51, -1, 100], ['2026-10-23T14:31:00Z', 52, 1, 200]]);
     const file = await photo();
     await writeTags(file.path, ['-GPSLatitude=10', '-GPSLatitudeRef=N', '-GPSLongitude=20', '-GPSLongitudeRef=E']);
@@ -750,7 +750,7 @@ describe('write: copy', () => {
   });
 });
 
-describe('the best metadata of the shot (R687)', () => {
+describe('the best metadata of the shot', () => {
   const RAW_TAGS = ['-Make=NIKON', '-Model=Z 6', '-LensModel=NIKKOR Z 24-70', '-Artist=Raw Artist', '-GPSLatitude=51.5', '-GPSLatitudeRef=N', '-GPSLongitude=0.1', '-GPSLongitudeRef=W', '-Orientation#=6', '-ExifImageWidth=6000'];
   const CARD_XMP = `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -926,7 +926,7 @@ describe('the best metadata of the shot (R687)', () => {
     expect(ctx.logs).toEqual([`warn: Metadata stamp: the tags of ${nef.relpath} could not be copied into the copy of ${jpg.relpath}, which has only the stamp: File format error`]);
   });
 
-  it('says the twin warning once per job and reason: three pairs failing alike are one line, a new reason is another (R695 e)', async () => {
+  it('says the twin warning once per job and reason: three pairs failing alike are one line, a new reason is another', async () => {
     let reason = 'File format error';
     const type = createMetadataTransformer({
       exiftoolWrite: (_file, args) => (args.includes('-TagsFromFile') ? Promise.reject(new Error(reason)) : Promise.resolve()),
@@ -948,7 +948,7 @@ describe('the best metadata of the shot (R687)', () => {
   }, 15_000); // a real exiftool under the lane's load (1.0 s measured)
 });
 
-describe('validate and create (R533)', () => {
+describe('validate and create', () => {
   const problems = (config: Record<string, unknown>) => metadataTransformer.validate!(MetadataConfigSchema.parse(config), {} as never);
 
   it('accepts no tracks folder and an existing folder under the allowed roots', async () => {

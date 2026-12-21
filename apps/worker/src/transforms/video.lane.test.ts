@@ -11,7 +11,7 @@ import { commandExists } from '../sys.ts';
 import { videoTransformer } from './video.ts';
 
 /**
- * The video transform against the real ffmpeg and ffprobe, over clips the lane generates (R534, R535). It runs where the
+ * The video transform against the real ffmpeg and ffprobe, over clips the lane generates. It runs where the
  * tools are (preflight:linux installs them and fails loudly without them) and is skipped on a box without ffmpeg.
  */
 const HAS_FFMPEG = (await commandExists('ffmpeg')) && (await commandExists('ffprobe'));

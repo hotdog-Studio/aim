@@ -18,9 +18,9 @@ import { dngTransformer } from './dng.ts';
 import { derivedPath } from './paths.ts';
 
 /**
- * The DNG transform against the real dnglab, the release the Dockerfile pins (R541, R534). It runs where dnglab is
+ * The DNG transform against the real dnglab, the release the Dockerfile pins. It runs where dnglab is
  * (preflight:linux installs the pinned .deb and fails loudly without it) and is skipped on a box without it. No tool can
- * make a RAW with real sensor data (R535), so what runs for real is the command path: the pinned version, dnglab taking
+ * make a RAW with real sensor data, so what runs for real is the command path: the pinned version, dnglab taking
  * every option the transform passes, its refusal of a file it has no decoder for, and its failure on a missing one. A
  * supported camera's conversion runs over the RAW files the owner has put in `test/fixtures/media/` (its README says how
  * to name them), one case per file, and is skipped when there are none.
@@ -92,7 +92,7 @@ describe.skipIf(!HAS_DNGLAB)('the DNG transform against the real dnglab', { time
     const { made, ctx } = await derive(source);
     expect(made).toHaveLength(1);
     expect(ctx.logs).toEqual([]);
-    // The transform makes the work folder before it runs dnglab, so no folder is the proof that dnglab never ran (ledger 309).
+    // The transform makes the work folder before it runs dnglab, so no folder is the proof that dnglab never ran.
     expect(existsSync(path.join(ctx.workDir, 'dng-lane'))).toBe(false);
   });
 });
@@ -116,7 +116,7 @@ describe.skipIf(!HAS_DNGLAB || RAWS.length === 0)('the owner\'s RAW files', { ti
     const [dngTags, rawTags] = await Promise.all([tagsOf(dng.path!), tagsOf(source)]);
     expect(dngTags.FileType).toBe('DNG');
     expect([dngTags.Make, dngTags.Model]).toEqual([rawTags.Make, rawTags.Model]);
-    // The DNG carries the whole of the original's metadata (the copy of Task 133e), not only the camera's name: every one of these
+    // The DNG carries the whole of the original's metadata, not only the camera's name: every one of these
     // the RAW has is the DNG's too.
     for (const tag of ['LensModel', 'ExposureTime', 'FNumber', 'ISO', 'FocalLength', 'Artist'] as const) {
       if (rawTags[tag] !== undefined) expect(String(dngTags[tag]), tag).toBe(String(rawTags[tag]));

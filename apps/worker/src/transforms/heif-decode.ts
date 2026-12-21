@@ -8,7 +8,7 @@ import { runTool, ToolError } from './tools.ts';
 
 /**
  * How the HEIC/HEIF transform decodes a picture: with libheif as WebAssembly (`libheif-js`, `heif-wasm.ts`), on every platform and in the
- * Docker image alike (D114; no libheif command-line tool is installed or asked for anywhere). The decode runs in a child process of its
+ * Docker image alike (no libheif command-line tool is installed or asked for anywhere). The decode runs in a child process of its
  * own: a HEIC off a camera card is hostile input, and a file that makes the decoder run out of memory or spin must cost that one process
  * and nothing more. The child runs under a time limit, the job's cancel ends it, and it writes a `.part` that is renamed into place only
  * when it finished.

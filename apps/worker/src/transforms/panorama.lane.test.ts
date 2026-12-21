@@ -71,7 +71,7 @@ describe.skipIf(!HAS_HUGIN)('the panorama against the real Hugin chain', { timeo
   it('stitches overlapping crops of one wide picture, found by the grouping, into one JPEG about as wide as the picture', async () => {
     const { files: paths, scene } = await makePanorama(path.join(dir, 'wide'));
     const files = await group(paths);
-    // One second apart, a gap of 3 seconds: the three frames are one sequence (R538).
+    // One second apart, a gap of 3 seconds: the three frames are one sequence.
     const groups = formGroups(files, resolveGroup(panoramaTransformer.groups!));
     expect(groups.map((g) => g.map((f) => f.relpath))).toEqual([files.map((f) => f.relpath)]);
 
@@ -147,7 +147,7 @@ describe.skipIf(!HAS_HUGIN)('the panorama against the real Hugin chain', { timeo
     expect(ctx.logs.some((l) => /scaled down to 1000x\d+$/.test(l))).toBe(true);
   });
 
-  it('lets a sequence of unrelated frames through untouched with one warning in Hugin\'s words, not as a failure (R599)', async () => {
+  it('lets a sequence of unrelated frames through untouched with one warning in Hugin\'s words, not as a failure', async () => {
     const paths = await makeUnrelated(path.join(dir, 'unrelated'));
     const files = await group(paths);
     const ctx = makeTestContext();
@@ -156,14 +156,14 @@ describe.skipIf(!HAS_HUGIN)('the panorama against the real Hugin chain', { timeo
     const made: Array<Partial<MediaFile>> = [];
     for await (const out of transformer.transform(files.map((f) => structuredClone(f)), ctx)) made.push(out);
     // The warning carries what cpclean printed about the unconnected pictures: stdout's "unconnected image pairs" or stderr's
-    // "at least 3 control point", which `onStderr` keeps although cpclean exits 0 (ledger 111).
+    // "at least 3 control point", which `onStderr` keeps although cpclean exits 0.
     expect(ctx.logs).toEqual([
       expect.stringMatching(/^warn: Panorama: DCIM\/100CANON\/IMG_0001\.JPG and 2 more are left as they are, they do not form a panorama: too few control points to join the pictures \(\d+ control points?, \d of 3 pictures joined\)/),
     ]);
     expect(ctx.logs[0]).toMatch(/: .*(unconnected image|at least 3 control point)/);
     expect(made).toEqual([]);
     expect((await Promise.all(paths.map((p) => stat(p)))).every((s) => s.size > 0)).toBe(true);
-    // Nothing is left under the instance's work folder (each upper-case stem has a folder of its own, R775).
+    // Nothing is left under the instance's work folder (each upper-case stem has a folder of its own).
     const left = (await readdir(path.join(ctx.workDir, 'panorama-lane'), { recursive: true, withFileTypes: true })).filter((e) => e.isFile());
     expect(left).toEqual([]);
   });

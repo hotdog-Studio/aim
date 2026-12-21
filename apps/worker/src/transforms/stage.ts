@@ -20,7 +20,7 @@ export interface TransformFailure {
   error: string;
 }
 
-/** An instance that could not run at all (R126): no plugin provides its type, its settings are invalid or `create()` threw. */
+/** An instance that could not run at all: no plugin provides its type, its settings are invalid or `create()` threw. */
 export interface BrokenTransform {
   instance: string;
   error: string;
@@ -39,7 +39,7 @@ export interface TransformOutcome {
   files: MediaFile[];
   failures: TransformFailure[];
   broken: BrokenTransform[];
-  /** Set only when a group's merge dropped members (R538); the importer settles those rows before export. */
+  /** Set only when a group's merge dropped members; the importer settles those rows before export. */
   merged?: MergedMember[];
 }
 
@@ -59,12 +59,12 @@ export function appliesTo(instance: TransformInstance, file: MediaFile): boolean
 
 /**
  * Runs the enabled `instances` in order over `files`, each on the files it applies to, a later
- * one taking what an earlier one derived. Each file goes to its own `transform([file], ctx)` call
- * (R125), so a throw is that file's failure and its original flows on; a type that takes groups
- * (R538) gets one call per group of the files its instance applies to, and a throw fails the
+ * one taking what an earlier one derived. Each file goes to its own `transform([file], ctx)` call,
+ * so a throw is that file's failure and its original flows on; a type that takes groups
+ * gets one call per group of the files its instance applies to, and a throw fails the
  * whole group. With nothing to do, `files` itself comes back and the work dir is never touched.
  *
- * `originalOnly` holds the `fileRowId`s of the files a retry exports as the originals they are (O10: a merged group's first file and
+ * `originalOnly` holds the `fileRowId`s of the files a retry exports as the originals they are (a merged group's first file and
  * its members): a type that takes groups forms none over them and so neither merges them again nor calls the plugin for them, as for a
  * file the instance does not apply to; a type that takes single files still applies to them.
  */
@@ -77,7 +77,7 @@ export async function runTransforms(
 ): Promise<TransformOutcome> {
   const outcome: TransformOutcome = { files, failures: [], broken: [] };
   const originals = originalsByStem(files);
-  // Indexed across the whole run, so a derived file a later instance drops (`keep_original` off) still joins the chain to its root (R731).
+  // Indexed across the whole run, so a derived file a later instance drops (`keep_original` off) still joins the chain to its root.
   const parents = addParentLinks(new Map(), files);
   for (const instance of instances) {
     if (ctx.cancelled()) break;
@@ -98,11 +98,11 @@ interface InstanceRun {
   derived: Map<MediaFile, MediaFile[]>;
   /** The group members a merge replaced: they leave the files when `keep_original` is off. */
   dropped: Set<MediaFile>;
-  /** The members a group call yielded back (R570): the group's consumed set. A member it did not yield is left as it is. */
+  /** The members a group call yielded back: the group's consumed set. A member it did not yield is left as it is. */
   consumed: Set<MediaFile>;
-  /** The job's originals by stem, indexed once per run: the other files of a single file's shot (`ExportContext.sameShot`, R686). */
+  /** The job's originals by stem, indexed once per run: the other files of a single file's shot (`ExportContext.sameShot`). */
   originals: OriginalsByStem;
-  /** Where each file an earlier instance derived came from, by its relpath: how a derived file's root original is found (R731). */
+  /** Where each file an earlier instance derived came from, by its relpath: how a derived file's root original is found. */
   parents: ParentLinks;
   /** The variant of a derived file that named none. */
   fallback: string;
@@ -150,14 +150,14 @@ async function runInstance(
     if (run.dropped.has(f)) return [];
     const made = run.derived.get(f) ?? [];
     if (made.length === 0) return [f];
-    // A group's member the transform did not yield was not used: it stays whatever `keep_original` says (R570).
+    // A group's member the transform did not yield was not used: it stays whatever `keep_original` says.
     return instance.keep_original || (run.grouped && !run.consumed.has(f)) ? [f, ...made] : made;
   });
 }
 
 /**
- * What the transform is called with, one call each: a file, or for a grouped type a group (R538). A group is formed from
- * originals alone: a file an earlier instance derived is never a member, nor is one a retry exports as it is (`originalOnly`, O10).
+ * What the transform is called with, one call each: a file, or for a grouped type a group. A group is formed from
+ * originals alone: a file an earlier instance derived is never a member, nor is one a retry exports as it is (`originalOnly`).
  */
 function unitsOf(
   input: MediaFile[],
@@ -224,7 +224,7 @@ async function runUnit(run: InstanceRun, unit: MediaFile[]): Promise<boolean> {
 }
 
 /**
- * The members after the first that the transform yielded back (its consumed set, R570) are replaced by the merged file `into`:
+ * The members after the first that the transform yielded back (its consumed set) are replaced by the merged file `into`:
  * they leave the files and are recorded for the importer. A member it did not yield (a RAW it had no use for) is not touched.
  */
 function dropMembers(run: InstanceRun, unit: readonly MediaFile[], into: MediaFile): void {
@@ -237,7 +237,7 @@ function dropMembers(run: InstanceRun, unit: readonly MediaFile[], into: MediaFi
 }
 
 /**
- * R138: a derived file without a variant takes `variant`, its instance's id as a token, so its
+ * A derived file without a variant takes `variant`, its instance's id as a token, so its
  * location is still stored as `<variant>:…` and `{variant}` renders in layouts. True when one had none.
  */
 function nameUnnamed(derived: MediaFile[], variant: string): boolean {
@@ -250,15 +250,15 @@ function nameUnnamed(derived: MediaFile[], variant: string): boolean {
   return named;
 }
 
-/** R144: what a variant is, lower-cased; the web reads exactly this token set as a stored location's `<variant>:` prefix. */
+/** What a variant is, lower-cased; the web reads exactly this token set as a stored location's `<variant>:` prefix. */
 const VARIANT_TOKEN = /^[a-z0-9_-]+$/;
 
-/** R138, R144: an instance's id as a variant: lower-cased, each run of characters outside the token set a `-`. */
+/** An instance's id as a variant: lower-cased, each run of characters outside the token set a `-`. */
 const variantOfId = (id: string): string => id.toLowerCase().replaceAll(/[^a-z0-9_-]+/g, '-');
 
 /**
- * R144: a derived file's variant, lower-cased. It prefixes the stored location and names the
- * `{variant}` folder, so one that is no plain token fails its source file. None stays none (R138).
+ * a derived file's variant, lower-cased. It prefixes the stored location and names the
+ * `{variant}` folder, so one that is no plain token fails its source file. None stays none.
  */
 function variantOf(out: Partial<MediaFile>): string | undefined {
   if (!out.variant) return undefined;
@@ -282,13 +282,13 @@ function transformerFor(instance: TransformInstance, registry: PluginRegistry): 
 }
 
 /**
- * The files derived from `sources`: one file, or a group (R538). Its input is read-only to the plugin, which gets deep copies
+ * The files derived from `sources`: one file, or a group. Its input is read-only to the plugin, which gets deep copies
  * (sidecars and capture time included), so nothing it writes there reaches the originals; what it hands back at a member's
- * relpath and path is that original itself, which the stage keeps or drops by `keep_original` (R125). Any other output is a
+ * relpath and path is that original itself, which the stage keeps or drops by `keep_original`. Any other output is a
  * derived file, even under the same relpath (a derived file differs by path), and sits on the first source's row. A
- * `{ path, role: 'sidecar' }` output is no file (R537): it is recorded on the real first source once the plugin has finished
+ * `{ path, role: 'sidecar' }` output is no file: it is recorded on the real first source once the plugin has finished
  * without a throw, so a failed unit keeps none of them. `yielded` is the sources the plugin handed back as originals: for a
- * group, the members it consumed (R570); a member it did not hand back is left as it is.
+ * group, the members it consumed; a member it did not hand back is left as it is.
  */
 async function transformFiles(
   transformer: Transformer,
@@ -325,7 +325,7 @@ async function sidecarPath(out: { path?: unknown }): Promise<string> {
 }
 
 /**
- * Records `sidecar` as one the exporters copy beside `source` (R537). It replaces a card sidecar of the same name (whatever the
+ * Records `sidecar` as one the exporters copy beside `source`. It replaces a card sidecar of the same name (whatever the
  * case), so the copy set holds one file under that name, and so a sidecar already recorded under that name (the transform ran
  * again, or another instance made one: the last wins).
  */
@@ -333,7 +333,7 @@ function attachSidecar(source: MediaFile, sidecar: string): void {
   const name = path.basename(sidecar).toLowerCase();
   if (source.sidecars !== undefined) {
     const named = (relpath: string): boolean => path.posix.basename(relpath).toLowerCase() === name;
-    // The card's file stays in the drop folder (it is not copied), so the exporters are told it was taken out: a linked clip must not leave it alone there (D48, D56).
+    // The card's file stays in the drop folder (it is not copied), so the exporters are told it was taken out: a linked clip must not leave it alone there.
     const replaced = source.sidecars.filter((relpath) => named(relpath));
     if (replaced.length > 0) source.replacedSidecars = [...(source.replacedSidecars ?? []), ...replaced];
     source.sidecars = source.sidecars.filter((relpath) => !named(relpath));
@@ -347,7 +347,7 @@ function attachSidecar(source: MediaFile, sidecar: string): void {
 /**
  * A derived file as the exporters get it: on its source's row, from its source, with the source's
  * capture time, camera and mtime unless it has its own. Its size, kind and extension are its own,
- * its variant a lower-case token (R144), and it has no sidecars, camera proxy, source path, checksum or SHA-1,
+ * its variant a lower-case token, and it has no sidecars, camera proxy, source path, checksum or SHA-1,
  * even from a plugin that spread its source into it. Drop-ins are plain JavaScript, so any field
  * may be missing.
  */
@@ -386,7 +386,7 @@ async function adopt(out: Partial<MediaFile>, source: MediaFile): Promise<MediaF
 }
 
 /**
- * R140: a derived file's relpath is its source's with its own extension (its path's), so the
+ * A derived file's relpath is its source's with its own extension (its path's), so the
  * folder layout, `{filename}` and an Immich upload name its real format; with the same format
  * (in any case) it is the source's relpath as is.
  */

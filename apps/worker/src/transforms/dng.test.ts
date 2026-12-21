@@ -74,7 +74,7 @@ describe('the arguments', () => {
     expect(unsupportedMessage('No decoder found')).toBeUndefined();
   });
 
-  it('reads the exit code and the stderr from the tool error\'s fields, not from its sentence or its cause (ledger 313)', () => {
+  it('reads the exit code and the stderr from the tool error\'s fields, not from its sentence or its cause', () => {
     const fields = (code: number | null, stderr: string) => ({ tool: 'dnglab', kind: code === null ? ('failed' as const) : ('exit' as const), code, stderr });
     // A message that says nothing and no cause at all: the fields alone decide.
     expect(unsupportedMessage(new ToolError('dnglab exited with code 7', fields(7, NO_DECODER_STDERR), undefined))).toBe("No decoder found, model 'Z 9', make: 'NIKON CORPORATION', mode: ''");
@@ -287,7 +287,7 @@ describe('dng transformer: a camera dnglab does not support', () => {
     ]);
   });
 
-  it('says each refused camera once, keyed by dnglab\'s model message (ledger 309)', async () => {
+  it('says each refused camera once, keyed by dnglab\'s model message', async () => {
     const other = NO_DECODER_STDERR.replaceAll("model 'Z 9', make: 'NIKON CORPORATION'", "model 'GFX100', make: 'FUJIFILM'");
     convert = (call) => Promise.reject(new SysError('dnglab', call.args, 7, path.basename(call.args.at(-2)!).startsWith('FUJI') ? other : NO_DECODER_STDERR));
     const transformer = make();
@@ -422,7 +422,7 @@ describe('dng transformer: the original\'s metadata', () => {
     expect(ctx.logs).toEqual([]);
   }, 15_000); // a real exiftool under the lane's load (0.7 s measured)
 
-  it('takes the original\'s metadata but not its embedded preview images: the DNG keeps its own preview setting (R685)', async () => {
+  it('takes the original\'s metadata but not its embedded preview images: the DNG keeps its own preview setting', async () => {
     convert = dnglabOfSony;
     const jpeg = path.join(dir, 'embedded.jpg');
     await writeFile(jpeg, await sharp({ create: { width: 160, height: 120, channels: 3, background: '#ff0000' } }).jpeg().toBuffer());

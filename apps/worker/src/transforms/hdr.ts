@@ -4,14 +4,14 @@ import { alignArgs as mergedAlignArgs, copyArgs as mergedCopyArgs, fusedTransfor
 import type { FuseJob, Labels, MergeDeps } from './merge-common.ts';
 
 /**
- * The built-in HDR merge (Task 110): one picture from an exposure bracket. `align_image_stack` (Hugin's tool) lines up
+ * The built-in HDR merge: one picture from an exposure bracket. `align_image_stack` (Hugin's tool) lines up
  * hand-held frames and `enfuse` blends them by exposure ("exposure fusion": the well-exposed parts of each frame are kept, so
- * there is no separate tone-mapping step). It is a grouped transform (R538): the stage hands it one bracket per call, the merged
+ * there is no separate tone-mapping step). It is a grouped transform: the stage hands it one bracket per call, the merged
  * file sits on the bracket's first file's row, and with `keep_original` off the frames are dropped for it.
  *
- * `enfuse` reads JPEG, TIFF and PNG, never RAW, so each shot contributes one such picture (R539): the JPEG of a RAW+JPEG
- * pair, else the largest JPEG embedded in the RAW (Task 105's extractor). The job log says which it used. A group whose files say
- * they are a FOCUS bracket passes through (R578; the focus stack takes those). What the group transforms share (the shots, the
+ * `enfuse` reads JPEG, TIFF and PNG, never RAW, so each shot contributes one such picture: the JPEG of a RAW+JPEG
+ * pair, else the largest JPEG embedded in the RAW (the one the `preview-jpeg` transform extracts). The job log says which it used. A group whose files say
+ * they are a FOCUS bracket passes through (the focus stack takes those). What the group transforms share (the shots, the
  * align step, the scratch folder, the metadata copy, the pass-through) lives in `merge-common.ts`.
  */
 
@@ -63,7 +63,7 @@ export const copyArgs = (src: string): string[] => mergedCopyArgs(src, 'keep');
 /** The things tests replace: a RAW's embedded preview and the exiftool write. */
 export type HdrDeps = MergeDeps;
 
-/** The merge's job for one instance: `<workDir>/hdr-<instance>/<folders>/<EXT>/<variant or original>/<stem>.hdr.<jpg|tif>` is where it goes (R564). */
+/** The merge's job for one instance: `<workDir>/hdr-<instance>/<folders>/<EXT>/<variant or original>/<stem>.hdr.<jpg|tif>` is where it goes. */
 const jobOf = (instanceId: string, config: HdrConfig, deps: HdrDeps): FuseJob => ({
   labels: LABELS,
   deps,
@@ -73,7 +73,7 @@ const jobOf = (instanceId: string, config: HdrConfig, deps: HdrDeps): FuseJob =>
   suffix: `.hdr.${config.format === 'tiff' ? 'tif' : 'jpg'}`,
   align: alignArgs,
   enfuse: (aligned, out) => enfuseArgs(aligned, out, config),
-  // A focus bracket is the focus stack's (R578), the mirror of its exposure check.
+  // A focus bracket is the focus stack's, the mirror of its exposure check.
   refusal: (group) => refuseKind(group, 'focus'),
 });
 

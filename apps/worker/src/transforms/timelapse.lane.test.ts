@@ -61,7 +61,7 @@ describe.skipIf(!HAS_FFMPEG)('the timelapse transform against the real ffmpeg', 
     expect(await videoFacts(video!.path!)).toMatchObject({ codec_name: 'h264', pix_fmt: 'yuv420p', color_range: 'tv', r_frame_rate: '24/1', nb_read_frames: 30, width: 640, height: 480 });
   });
 
-  it('dates the container at the first frame and names its camera (R688)', async () => {
+  it('dates the container at the first frame and names its camera', async () => {
     const frames = (await group(await makeFrames(path.join(dir, 'tags'), 30))).map((f) => ({ ...f, taken_at: '2026-05-01T10:00:00', make: 'Canon', camera: 'EOS R5' }));
     const tags = await containerTags((await timelapse(frames)).video!.path!);
     expect(tags['creation_time']).toMatch(/^2026-05-01T10:00:00/);
@@ -69,7 +69,7 @@ describe.skipIf(!HAS_FFMPEG)('the timelapse transform against the real ffmpeg', 
     expect(tags['com.apple.quicktime.model']).toBe('EOS R5');
   });
 
-  it("stores the first frame's TRUE UTC instant whatever the process zone, and AIM reads it back as the frame's wall clock (RX-01; R694 retired)", async () => {
+  it("stores the first frame's TRUE UTC instant whatever the process zone, and AIM reads it back as the frame's wall clock", async () => {
     // The frame was taken at 10:00 on the camera's wall clock; the worker's TZ decides which instant that is. ffmpeg runs under a
     // different process zone (Tokyo), which must change nothing: the worker writes the instant with a Z.
     const frames = (await group(await makeFrames(path.join(dir, 'zone'), 30))).map((f) => ({ ...f, taken_at: '2026-05-01T10:00:00' }));
@@ -119,7 +119,7 @@ describe.skipIf(!HAS_FFMPEG)('the timelapse transform against the real ffmpeg', 
     expect((await videoFacts(video!.path!)).nb_read_frames).toBe(30);
   });
 
-  // Task 198: the concat list and ffmpeg's own argument for the frames' folder, with letters outside ASCII and a path past the 260 characters of MAX_PATH.
+  // The concat list and ffmpeg's own argument for the frames' folder, with letters outside ASCII and a path past the 260 characters of MAX_PATH.
   it('reads frames from a folder with non-ASCII letters whose path runs past 260 characters', async () => {
     const deep = path.join(dir, 'Ünï cödé 日本', ...Array.from({ length: 6 }, (_, i) => `${i}-${'long folder name '.repeat(3).trim()}`));
     expect(deep.length).toBeGreaterThan(260);

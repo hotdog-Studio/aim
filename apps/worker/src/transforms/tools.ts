@@ -6,7 +6,7 @@ import type { SysErrorKind } from '../sys.ts';
 /**
  * What every built-in transform runs its tools through (ffmpeg, exiftool, dnglab, ...): `sys.ts`'s
  * streaming runner with the job's cancel wired to the child, the last stderr lines in the error, and
- * ffmpeg's `-progress pipe:1` output turned into the bytes the job's progress counts (R532).
+ * ffmpeg's `-progress pipe:1` output turned into the bytes the job's progress counts.
  */
 
 /** How many of a failed tool's last stderr lines the error carries. */
@@ -75,7 +75,7 @@ export async function runTool(tool: string, args: string[], opts: RunToolOptions
 }
 
 /**
- * A tool that ran and failed, in its own words, with what a caller must not have to parse out of them (ledger 94, 313): why it
+ * A tool that ran and failed, in its own words, with what a caller must not have to parse out of them: why it
  * failed (`kind`: an exit, a timeout, ...), its exit `code` and the tail of its `stderr`. The original SysError is its `cause`.
  */
 export class ToolError extends Error {
@@ -157,11 +157,11 @@ export function ffmpegLines(report: (progress: FfmpegProgress) => void): (line: 
 }
 
 /**
- * Turns ffmpeg's out-time into `ctx.progress(delta, current)` calls (R532): the share of the source's
+ * Turns ffmpeg's out-time into `ctx.progress(delta, current)` calls: the share of the source's
  * `sourceSize` that `outTimeMs` is of `durationMs`, reported as bytes as it grows. A time that goes
  * back or repeats reports nothing, `progress=end` counts what is left, and the total never passes
  * `sourceSize`. Without a duration (a clip ffprobe gave none for) the bytes ffmpeg has written so far (`total_size`) stand in:
- * not the source's share, but it moves, and `progress=end` still counts what is left (ledger 190).
+ * not the source's share, but it moves, and `progress=end` still counts what is left.
  */
 export function bytesReporter(
   ctx: Pick<ExportContext, 'progress'>,

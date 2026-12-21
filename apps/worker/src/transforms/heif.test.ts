@@ -14,7 +14,7 @@ import { RESULT_PREFIX } from './heif-wasm.ts';
 import { derivedPath } from './paths.ts';
 
 describe('the arguments', () => {
-  it('builds exiftool\'s copy: everything but the pixel size, and the ICC profile, from the source, then Orientation 1 (ledger 227)', () => {
+  it('builds exiftool\'s copy: everything but the pixel size, and the ICC profile, from the source, then Orientation 1', () => {
     expect(exiftoolCopyArgs('/card/IMG_1.HEIC')).toEqual([
       '-TagsFromFile',
       '/card/IMG_1.HEIC',
@@ -152,7 +152,7 @@ describe('heif transformer', () => {
     expect(await readFile(jpeg!.path!)).toEqual(TINY_JPEG);
   });
 
-  it('puts the JPEG of a derived photo under its variant, apart from the original\'s (R564)', async () => {
+  it('puts the JPEG of a derived photo under its variant, apart from the original\'s', async () => {
     const file = await photo('DCIM/100APPLE/IMG_0001.HEIC');
     const [, fromDerived] = await run(make(), { ...file, variant: 'stamped' });
     expect(fromDerived!.path).toBe(derivedPath(ctx, 'heif', 'heif-1', { relpath: 'DCIM/100APPLE/IMG_0001.HEIC', variant: 'stamped' }, '.jpg'));
@@ -330,7 +330,7 @@ describe('heif transformer: 10-bit HDR', () => {
 });
 
 describe('heif transformer: a file with several images', () => {
-  it('says once per job, not once per file, that it took the primary image (ledger 228)', async () => {
+  it('says once per job, not once per file, that it took the primary image', async () => {
     answers.child = childMaking(2, 2);
     const transformer = make();
     await run(transformer, await photo('DCIM/100/IMG_1.HEIC'));
@@ -345,7 +345,7 @@ describe('heif transformer: a file with several images', () => {
   });
 });
 
-describe('heif transformer: one decoder on every platform (D114)', () => {
+describe('heif transformer: one decoder on every platform', () => {
   /** Runs `body` with `process.platform` reading as `platform`: the transform must not ask. */
   const onPlatform = async (platform: NodeJS.Platform, body: () => Promise<void>): Promise<void> => {
     const real = Object.getOwnPropertyDescriptor(process, 'platform')!;

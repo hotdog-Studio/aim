@@ -15,14 +15,14 @@ import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 
 /**
- * The built-in metadata stamp (Task 107): the photographer's name, copyright and keywords, the card's nickname and the job's id,
+ * The built-in metadata stamp: the photographer's name, copyright and keywords, the card's nickname and the job's id,
  * and a position from a GPX track, written as IPTC Core in XMP. By default it hands back an `.xmp` sidecar for each file (the
- * stage records it as the file's sidecar, R537; named `<stem>.xmp`, or `<file>.<ext>.xmp` as darktable does with `sidecar_naming:
- * full`, R602) and writes nothing to the file itself; `write: copy` stamps a copy instead (variant `stamped`, or
+ * stage records it as the file's sidecar; named `<stem>.xmp`, or `<file>.<ext>.xmp` as darktable does with `sidecar_naming:
+ * full`) and writes nothing to the file itself; `write: copy` stamps a copy instead (variant `stamped`, or
  * `<variant>-stamped` for a derived file). A camera's own `.xmp` is copied first and the stamp merged into the copy, so what
  * Lightroom keeps in it survives. The original is never written to. What it writes is in `docs/operations.md`.
  *
- * The files of one shot are one picture (R687): a JPEG whose RAW twin is in the job (`ctx.sameShot`, R686) starts its sidecar, or its
+ * The files of one shot are one picture: a JPEG whose RAW twin is in the job (`ctx.sameShot`) starts its sidecar, or its
  * stamped copy, from the RAW's tags (the lens, the position, the maker's notes the camera wrote only into the RAW), and a card `.xmp`
  * the scan attached to the twin seeds it too. Only originals: a derived file (a share copy that dropped the position) takes nothing.
  */
@@ -294,7 +294,7 @@ interface Job {
   track?: Promise<TrackPoint[]>;
 }
 
-/** The problems with a config that passed the schema; used by the save-time hook and again by `create()` (R533). */
+/** The problems with a config that passed the schema; used by the save-time hook and again by `create()`. */
 function configProblems(config: MetadataConfig): SourceConfigProblem[] {
   const dir = config.gpx_dir?.trim() ?? '';
   if (dir === '') return [];
@@ -370,11 +370,11 @@ async function fixFor(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fi
 }
 
 /**
- * The track's position, unless the file has one of its own and `gpx_overwrite` is off (R565). The file is read only when the track
+ * The track's position, unless the file has one of its own and `gpx_overwrite` is off. The file is read only when the track
  * covers it. In sidecar mode the `.xmp` the sidecar starts from is read too, as part of what the file already says, and so is its RAW twin.
  */
 async function ownOrTrackFix(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fix | undefined> {
-  // A derived file whose transform removed the location (a share copy) is never geotagged, whatever the order of the two in the chain (C4-03, D17).
+  // A derived file whose transform removed the location (a share copy) is never geotagged, whatever the order of the two in the chain.
   if (file.locationRemoved === true) {
     if ((job.config.gpx_dir?.trim() ?? '') !== '') sayOnce(job, ctx, onceKey('location-removed'), 'A copy whose location was removed (a share copy) is not geotagged from the track (this line is said once per job)');
     return undefined;
@@ -401,12 +401,12 @@ async function stampOf(job: Job, file: MediaFile, ctx: ExportContext): Promise<S
   };
 }
 
-/** Where `file`'s sidecar goes: `<stem>.xmp`, or with `sidecar_naming: full` `<file>.<ext>.xmp` as darktable names it (R602). */
+/** Where `file`'s sidecar goes: `<stem>.xmp`, or with `sidecar_naming: full` `<file>.<ext>.xmp` as darktable names it. */
 const sidecarOut = (job: Job, ctx: ExportContext, file: MediaFile): string =>
   derivedPath(ctx, METADATA_TYPE, job.instanceId, file, job.config.sidecar_naming === 'full' ? `${path.posix.extname(file.relpath)}.xmp` : '.xmp');
 
 /**
- * Whether `xmp` is an `.xmp` that belongs to `file`, under either name a sidecar can have (R602): its stem (`IMG_0001.xmp`) or
+ * Whether `xmp` is an `.xmp` that belongs to `file`, under either name a sidecar can have: its stem (`IMG_0001.xmp`) or
  * its whole name (`IMG_0001.CR3.xmp`). `parse` is the path module of the place `xmp` is named in (a relpath is POSIX, a work-dir
  * path is the platform's).
  */
@@ -426,7 +426,7 @@ async function xmpHeldBy(holder: MediaFile, file: MediaFile): Promise<string | u
 /**
  * The `.xmp` the camera (or another program) made for `file`, under its stem or its whole name, found beside it or on the card, or
  * undefined. The scan gives a card's `IMG_0001.xmp` to ONE member of a RAW+JPEG pair (the first by relpath), so a member without one
- * reads it from the twin that holds it (R687): both members start from it.
+ * reads it from the twin that holds it: both members start from it.
  */
 async function cameraXmp(file: MediaFile, shot: readonly MediaFile[]): Promise<string | undefined> {
   const own = await xmpHeldBy(file, file);
@@ -516,7 +516,7 @@ async function makeCopy(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportCont
   return { ...file, path: out, size: (await stat(out)).size, variant: stampedVariant(file) };
 }
 
-/** `stamped`, behind the source's own variant when it has one (`share-stamped`): a stamped copy of a derived file must not read as a stamped original (ledger 299). */
+/** `stamped`, behind the source's own variant when it has one (`share-stamped`): a stamped copy of a derived file must not read as a stamped original. */
 const stampedVariant = (file: MediaFile): string => (file.variant === undefined ? 'stamped' : `${file.variant}-stamped`);
 
 /** The original first, then its sidecar or its stamped copy: a failure after the original still leaves the original flowing on. */

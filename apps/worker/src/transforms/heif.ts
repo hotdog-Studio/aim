@@ -11,8 +11,8 @@ import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 
 /**
- * The built-in HEIC/HEIF transform (Task 104): a JPEG copy of each phone `.heic`, `.heif` and Canon or Sony `.hif` still.
- * The built-in decoder (libheif as WebAssembly, `heif-decode.ts`) makes the JPEG on every platform, the Docker image included (D114), and
+ * The built-in HEIC/HEIF transform: a JPEG copy of each phone `.heic`, `.heif` and Canon or Sony `.hif` still.
+ * The built-in decoder (libheif as WebAssembly, `heif-decode.ts`) makes the JPEG on every platform, the Docker image included, and
  * applies the file's rotation and mirror properties itself. exiftool then copies the EXIF, XMP and ICC profile across and sets
  * `Orientation` to 1, because the pixels are already upright and the EXIF turn libheif leaves in the JPEG would turn them a second time.
  * 10-bit HDR files (PQ, HLG) are left alone: neither libheif nor anything else here can tone-map them, and a plain 8-bit copy would
@@ -48,7 +48,7 @@ export const isHdrTransfer = (transfer: number | undefined): boolean => transfer
  * exiftool's arguments to give the JPEG the source's metadata: everything (EXIF with the capture time, camera and
  * `OffsetTime*`, XMP, maker notes) but the pixel size, and the ICC profile, whatever the decoder carried over itself; then
  * `Orientation` 1, after the copy so the copy does not bring the source's turn back. The size tags (`ExifImageWidth`/`Height`,
- * `PixelX`/`YDimension`) stay the JPEG's own: a HEIC's are the unrotated grid and the JPEG's pixels are upright (ledger 227).
+ * `PixelX`/`YDimension`) stay the JPEG's own: a HEIC's are the unrotated grid and the JPEG's pixels are upright.
  * `-overwrite_original` leaves no `_original` file.
  */
 export const exiftoolCopyArgs = (src: string): string[] => ['-TagsFromFile', src, '-all:all', ...exclude(STALE_SIZE_TAGS), '-icc_profile', '-Orientation#=1', '-overwrite_original'];

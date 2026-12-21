@@ -28,7 +28,7 @@ describe('the settings', () => {
     }
   });
 
-  it('is the built-in "focus-stack" type, grouped by bracket from three files (R538)', () => {
+  it('is the built-in "focus-stack" type, grouped by bracket from three files', () => {
     expect(focusStackTransformer).toMatchObject({ typeId: 'focus-stack', displayName: 'Focus stacking', pluginKind: 'transformer', groups: { by: 'bracket', min_files: 3 } });
     expect(resolveGroup(focusStackTransformer.groups!)).toEqual({ by: 'bracket', min_files: 3, same_camera: true });
   });
@@ -43,7 +43,7 @@ describe('the arguments', () => {
     expect(alignArgs('/w/aligned-', ['/c/a.jpg', '/c/b.jpg'])).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg', '/c/b.jpg']);
   });
 
-  it('adds -t 5 only for the retry (Task 210, D115): Hugin 2025 cannot fit the magnification with its default control point error limit of 3 pixels', () => {
+  it('adds -t 5 only for the retry: Hugin 2025 cannot fit the magnification with its default control point error limit of 3 pixels', () => {
     expect(alignArgs('/w/aligned-', ['/c/a.jpg', '/c/b.jpg'], true)).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '-t', '5', '/c/a.jpg', '/c/b.jpg']);
   });
 
@@ -138,7 +138,7 @@ async function run(transformer: Transformer, group: MediaFile[]): Promise<Array<
 
 const make = (given: Record<string, unknown> = {}, instance = 'fs-1'): Transformer => createFocusStackTransformer(deps).create(instance, config(given));
 
-/** The folder the first shot's stack goes in (its own stem folder, R775). */
+/** The folder the first shot's stack goes in (its own stem folder). */
 const outDirOf = (): string => path.dirname(derivedPath(ctx, 'focus-stack', 'fs-1', { relpath: 'DCIM/100OLYMP/P0001.JPG' }, '.stacked.jpg'));
 
 beforeEach(async () => {
@@ -210,7 +210,7 @@ describe('focus-stack transformer', () => {
     expect(written[0]!.args.join(' ')).not.toMatch(/Orientation/);
   });
 
-  it('copies the metadata from the RAW of the first shot, though its JPEG sorts first (R687)', async () => {
+  it('copies the metadata from the RAW of the first shot, though its JPEG sorts first', async () => {
     const jpegs = await bracket(3);
     const nef = await rawOf(jpegs[0]!, 'NEF');
     const stacked = (await run(make(), [jpegs[0]!, nef, jpegs[1]!, jpegs[2]!])).at(-1)!;
@@ -221,7 +221,7 @@ describe('focus-stack transformer', () => {
     const jpegs = await bracket(3);
     const pairs = [jpegs[0]!, await rawOf(jpegs[0]!), jpegs[1]!, await rawOf(jpegs[1]!), jpegs[2]!, await rawOf(jpegs[2]!)];
     const out = await run(make(), pairs);
-    // Only the pictures it used are handed back (R570): the RAWs beside them are left as they are by the stage.
+    // Only the pictures it used are handed back: the RAWs beside them are left as they are by the stage.
     expect(out.slice(0, 3).map((f) => f.path)).toEqual(jpegs.map((f) => f.path));
     expect(out).toHaveLength(4);
     expect(inputsOf(calls[0]!)).toEqual(jpegs.map((f) => f.path));
@@ -229,7 +229,7 @@ describe('focus-stack transformer', () => {
     expect(ctx.logs.at(-1)).toBe('info: Focus stack: DCIM/100OLYMP/P0001.JPG from 3 shots (camera JPEGs)');
   });
 
-  it('stacks a RAW+JPEG bracket from the grouping to the stack: six files form one group, the three JPEGs are used and the RAWs are left (R574, R570)', async () => {
+  it('stacks a RAW+JPEG bracket from the grouping to the stack: six files form one group, the three JPEGs are used and the RAWs are left', async () => {
     const jpegs = await bracket(3);
     const raws = await Promise.all(jpegs.map((f) => rawOf(f)));
     const groups = formGroups([...jpegs, ...raws], resolveGroup(focusStackTransformer.groups!));
@@ -347,7 +347,7 @@ describe('focus-stack transformer', () => {
     await expect(readdir(outDirOf())).resolves.toEqual([]);
   });
 
-  describe('the alignment run the old way first and once more with -t 5 when it fails or times out (Task 210, D115, D125)', () => {
+  describe('the alignment run the old way first and once more with -t 5 when it fails or times out', () => {
     const failsBy = (call: Call, said = 'Error: An error occurred during optimization'): SysError => new SysError(call.cmd, call.args, 255, said);
     const alignCalls = (): Call[] => calls.filter((c) => c.cmd === 'align_image_stack');
 
@@ -402,7 +402,7 @@ describe('focus-stack transformer', () => {
 
     const timesOut = (call: Call): SysError => new SysError(call.cmd, call.args, null, '', 'align_image_stack timed out after 1200000ms', 'timeout');
 
-    it('runs again with -t 5 when the first run ran out of time (D125), under the same time bound, and says so in the log', async () => {
+    it('runs again with -t 5 when the first run ran out of time, under the same time bound, and says so in the log', async () => {
       tools = async (call) => {
         if (call.cmd === 'align_image_stack' && alignCalls().length === 1) throw timesOut(call);
         return fakeTools(call);
@@ -589,7 +589,7 @@ describe('focus-stack transformer', () => {
       expect(calls.find((c) => c.cmd === 'enfuse')!.args.some((a) => a.endsWith('aligned-0003.tif'))).toBe(false);
     });
 
-    it('runs again with -t 5 when the first run exits 0 with too few pictures (D125), and goes on when the second writes them all', async () => {
+    it('runs again with -t 5 when the first run exits 0 with too few pictures, and goes on when the second writes them all', async () => {
       tools = async (call) => {
         if (call.cmd === 'align_image_stack' && alignCalls().length === 1) {
           await writeFile(`${call.args[call.args.indexOf('-a') + 1]!}0000.tif`, 'one');

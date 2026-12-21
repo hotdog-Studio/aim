@@ -9,7 +9,7 @@ import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 
 /**
- * The built-in share-copy transform (Task 106): a smaller sRGB JPEG of each photo, upright, with the place taken out, to send
+ * The built-in share-copy transform: a smaller sRGB JPEG of each photo, upright, with the place taken out, to send
  * to people. sharp does the pixels (the orientation applied, the colours converted to sRGB, the long edge reduced, the JPEG
  * encoded) and writes no metadata of its own but the sRGB profile; exiftool then copies the wanted tags back from the source,
  * `remove_location` leaving the place tags out, and `remove_all_metadata` skipping the copy. It runs on Windows (sharp ships
@@ -182,7 +182,7 @@ function renderCopy(buf: Buffer, config: ShareConfig): Promise<Buffer> {
 /**
  * The classes sharp's error messages fall into, in the order they are tried: the first whose pattern matches names the reason. A
  * message carries details that differ per file (libjpeg's "Bogus DQT index 15", a size), so the once-line is keyed on the class and
- * a job logs one line per class, with the first file's own message in its text (deferred 19).
+ * a job logs one line per class, with the first file's own message in its text.
  */
 const REASON_CLASSES: ReadonlyArray<readonly [string, RegExp]> = [
   ['unsupported', /unsupported/i],
@@ -263,7 +263,7 @@ async function derive(job: Job, file: MediaFile, ctx: ExportContext): Promise<Me
   }
   if (!finished) return passThrough(file, ctx);
   ctx.progress(file.size, file.relpath);
-  // A copy without its place (the place tags left out, or no metadata at all) is marked, so the metadata stamp's GPX geotag does not put a position back (C4-03, D17).
+  // A copy without its place (the place tags left out, or no metadata at all) is marked, so the metadata stamp's GPX geotag does not put a position back.
   const placeless = job.config.remove_location || job.config.remove_all_metadata;
   return { ...file, path: out, size: (await stat(out)).size, variant: 'share', ...(placeless ? { locationRemoved: true as const } : {}) };
 }

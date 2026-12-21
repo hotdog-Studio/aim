@@ -205,7 +205,7 @@ describe('a Display P3 photo from a phone', () => {
     expect(kept['Panasonic:City']).toBe('Rio');
   });
 
-  it('drops a position a maker keeps in its own XMP namespace (a DJI drone’s GpsLatitude) unless remove_location is off (ledger 276)', async () => {
+  it('drops a position a maker keeps in its own XMP namespace (a DJI drone’s GpsLatitude) unless remove_location is off', async () => {
     const file = await photoAt('DCIM/DJI_0001.JPG', await srgbJpeg());
     // Vendor namespaces are covered by the bare `GPS*` name, whatever the group; QuickTime's `GPSCoordinates` is too, but exiftool
     // cannot write a QuickTime tag into a still, so a video's place is not reachable by this transform in the first place.
@@ -257,7 +257,7 @@ describe('remove_all_metadata', () => {
   });
 });
 
-describe('the location-removed marker (C4-03, D17)', () => {
+describe('the location-removed marker', () => {
   it('marks the copy when the place was removed, so the metadata stamp does not put a track position back', async () => {
     const file = await phonePhoto(await p3Jpeg());
     expect(await copyOf(file)).toMatchObject({ variant: 'share', locationRemoved: true });
@@ -406,7 +406,7 @@ describe('what it leaves alone', () => {
     expect(ctx.progressCalls).toHaveLength(2);
   });
 
-  it('says each reason a file is not copied once, so a second reason is not silenced by the first (ledger 254)', async () => {
+  it('says each reason a file is not copied once, so a second reason is not silenced by the first', async () => {
     const transformer = share();
     const gif = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#808080' } }).gif().toBuffer();
     const files = [
@@ -421,7 +421,7 @@ describe('what it leaves alone', () => {
     expect(lines.some((l) => l.includes('gif'))).toBe(true);
   });
 
-  it('says one line per class of reason, not per file: corrupt pictures sharp words differently share it, and the line keeps the first message (deferred 19)', async () => {
+  it('says one line per class of reason, not per file: corrupt pictures sharp words differently share it, and the line keeps the first message', async () => {
     const transformer = share();
     const jpeg = await srgbJpeg();
     // Both are corrupt headers, but libjpeg's words differ ("Bogus DQT index" after four bytes, "contains no image" after twenty).
@@ -455,7 +455,7 @@ describe('what it leaves alone', () => {
   });
 
   it('passes a picture sharp reads the header of but cannot decode through, with one line per job', async () => {
-    // An AVIF whose coded picture is overwritten (the payload of its `mdat` box set to 0xFF, ledger 276): the header boxes are
+    // An AVIF whose coded picture is overwritten (the payload of its `mdat` box set to 0xFF): the header boxes are
     // whole (sharp reads the format and the size) but libheif cannot decode the picture. Corrupting the data on purpose, rather
     // than cutting the file short, does not depend on how a libheif version treats a truncated file.
     const noisy = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#808080', noise: { type: 'gaussian', mean: 128, sigma: 60 } } })
@@ -509,13 +509,13 @@ describe('outputs and failures', () => {
     const second = await copyOf(file);
     expect(first.path).toBe(second.path);
     expect(first.path).toBe(derivedPath(ctx, 'share', 'share-1', { relpath: file.relpath }, '.jpg'));
-    // Whatever the work dir's case mode (R786), the instance leads, the variant follows the folders and the file keeps its own name.
+    // Whatever the work dir's case mode, the instance leads, the variant follows the folders and the file keeps its own name.
     const parts = path.relative(ctx.workDir, first.path!).split(path.sep);
     expect([parts[0], parts.includes('original'), parts.at(-1)]).toEqual(['share-share-1', true, 'IMG_0007.jpg']);
     expect(first.size).toBe((await stat(first.path!)).size);
   });
 
-  it('puts the copy of a derived file under its variant, apart from an original of the same stem and extension (R564)', async () => {
+  it('puts the copy of a derived file under its variant, apart from an original of the same stem and extension', async () => {
     const file = await photoAt('DCIM/100CANON/IMG_0007.JPG', await srgbJpeg());
     const fromOriginal = await copyOf(file);
     const fromDerived = await copyOf({ ...file, variant: 'share' });

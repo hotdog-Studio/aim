@@ -95,7 +95,7 @@ describe('appliesTo', () => {
 });
 
 /**
- * A transform that writes `<stem>.xmp` in the work dir and yields it as the file's sidecar (R537), after the original. `missing`
+ * A transform that writes `<stem>.xmp` in the work dir and yields it as the file's sidecar, after the original. `missing`
  * yields a sidecar that was never written, `throws` fails after yielding one, `with-still` also derives a still.
  */
 function sidecarMaker(typeId: string, mode: 'plain' | 'missing' | 'throws' | 'with-still' | 'own-folder' = 'plain'): TransformerType {
@@ -271,7 +271,7 @@ describe('runTransforms', () => {
     const out = await runTransforms([transform({ apply_to: { kinds: ['video'] } })], registry, files, ctx);
 
     expect(out.failures).toEqual([]);
-    // The fixture yields the clip back as well: that is the original, not a second file (R125).
+    // The fixture yields the clip back as well: that is the original, not a second file.
     expect(out.files).toHaveLength(4);
     out.files.slice(0, 3).forEach((f, i) => expect(f).toBe(files[i]));
     expect(files).toEqual(before);
@@ -290,7 +290,7 @@ describe('runTransforms', () => {
   it("gives a derived file its source's dates and camera unless it has its own, its own size and kind, no sidecars", async () => {
     // From a plugin that names only its path and relpath, and from one that spreads its source in.
     for (const type of ['still', 'spread-still']) {
-      // The clip carries the hashes its original job recorded, as in a retry, and where it was read from (DO5).
+      // The clip carries the hashes its original job recorded, as in a retry, and where it was read from.
       const files = cardFiles();
       Object.assign(files[2]!, { checksum: 'c'.repeat(32), sha1: 's'.repeat(40), sourcePath: files[2]!.path, cameraProxy: `${DCIM}/C.LRV` });
       const out = await runTransforms(
@@ -308,7 +308,7 @@ describe('runTransforms', () => {
       expect(derived.sourcePath).toBeUndefined();
       expect(derived.checksum).toBeUndefined();
       expect(derived.sha1).toBeUndefined();
-      // R140: the clip's relpath with the still's own extension, so `{filename}` names a JPEG.
+      // The clip's relpath with the still's own extension, so `{filename}` names a JPEG.
       expect(derived.relpath).toBe(`${DCIM}/C.jpg`);
       expect(ctx.render('{filename}', derived)).toBe('C.jpg');
     }
@@ -332,7 +332,7 @@ describe('runTransforms', () => {
     expect(own.files[3]!.taken).toBeUndefined();
   });
 
-  it('names a derived file without a variant after its instance, warning once per instance (R138)', async () => {
+  it('names a derived file without a variant after its instance, warning once per instance', async () => {
     const out = await runTransforms(
       [transform({ id: 'stills', type: 'nameless-still', name: 'Stills' })],
       registry,
@@ -348,7 +348,7 @@ describe('runTransforms', () => {
     expect(ctx.logs).toEqual(['warn: Transform "Stills" (stills) gave a derived file no variant; using "stills"']);
   });
 
-  it("makes that variant a plain token of the instance's id: lower case, any other run of characters a dash (R138, R144)", async () => {
+  it("makes that variant a plain token of the instance's id: lower case, any other run of characters a dash", async () => {
     const out = await runTransforms(
       [transform({ id: 'Stills 2.0', type: 'nameless-still', name: 'Stills' })],
       registry,
@@ -361,7 +361,7 @@ describe('runTransforms', () => {
     expect(ctx.logs).toEqual(['warn: Transform "Stills" (Stills 2.0) gave a derived file no variant; using "stills-2-0"']);
   });
 
-  it("lower-cases a derived file's variant (R144)", async () => {
+  it("lower-cases a derived file's variant", async () => {
     const out = await runTransforms(
       [transform({ id: 'spelled', type: 'spelled', apply_to: { kinds: ['video'] }, config: { variant: 'Proxy_HD-2' } })],
       registry,
@@ -378,7 +378,7 @@ describe('runTransforms', () => {
   });
 
   it.each(['my proxy', 'proxy:hd', '../proxy', 'prøxy'])(
-    'fails the file whose derived file has the variant %j, no plain token; its original flows on (R144)',
+    'fails the file whose derived file has the variant %j, no plain token; its original flows on',
     async (variant) => {
       const files = cardFiles();
       const out = await runTransforms(
@@ -430,7 +430,7 @@ describe('runTransforms', () => {
     ['a type no plugin provides', { type: 'ghost' }, 'Unknown transformer type "ghost"'],
     ['settings its type refuses', { type: 'sized' }, expect.stringMatching(/^Invalid settings: width: /)],
     ['a create() that throws', { type: 'broken-create' }, 'no codec'],
-  ])('fails every file it applies to and reports the instance for %s; the originals flow on (R126)', async (_case, patch, error) => {
+  ])('fails every file it applies to and reports the instance for %s; the originals flow on', async (_case, patch, error) => {
     const files = cardFiles();
     const out = await runTransforms([transform({ ...patch, apply_to: { kinds: ['photo'] } })], registry, files, ctx);
     expect(out.files).toEqual(files);
@@ -476,7 +476,7 @@ describe('runTransforms', () => {
     expect(files).toEqual(before);
   });
 
-  it('hands a single-file transform the other originals of its shot as sameShot, and none to a lone file or a group (R686)', async () => {
+  it('hands a single-file transform the other originals of its shot as sameShot, and none to a lone file or a group', async () => {
     const seen = new Map<string, string[] | undefined>();
     const key = (f: MediaFile): string => (f.variant === undefined ? f.relpath : `${f.relpath}|${f.variant}`);
     registry.register({
@@ -505,7 +505,7 @@ describe('runTransforms', () => {
     });
   });
 
-  it('gives a derived file the originals of its shot but its own source, and a copy of each (R686)', async () => {
+  it('gives a derived file the originals of its shot but its own source, and a copy of each', async () => {
     const seen = new Map<string, string[] | undefined>();
     let twin: MediaFile | undefined;
     registry.register({
@@ -537,7 +537,7 @@ describe('runTransforms', () => {
     expect(twin?.relpath).toBe('meddled');
   });
 
-  it('matches a derived file to its shot by its parent\'s relpath, though the plugin named the derived file anything (R695 c)', async () => {
+  it('matches a derived file to its shot by its parent\'s relpath, though the plugin named the derived file anything', async () => {
     const seen = new Map<string, string[] | undefined>();
     registry.register(still('renamed-still', () => ({ relpath: `${DCIM}/elsewhere/renamed.jpg` })));
     registry.register({
@@ -615,7 +615,7 @@ describe('runTransforms', () => {
     return Object.fromEntries(seen);
   }
 
-  it('gives a derived-of-derived file the twins of its ROOT original, though the intermediate is named anything (R731)', async () => {
+  it('gives a derived-of-derived file the twins of its ROOT original, though the intermediate is named anything', async () => {
     const seen = await shotsAfterTwoHops('renamed', `${DCIM}/elsewhere/renamed.jpg`);
     // `two` derived from the renamed file `one` made: its parent is a derived file no original shares a stem with.
     expect(seen[`${DCIM}/third/A.one-renamed.two-renamed.jpg|two-renamed`]).toEqual([`${DCIM}/A.NEF`]);
@@ -623,7 +623,7 @@ describe('runTransforms', () => {
     expect(seen[`${DCIM}/elsewhere/renamed.jpg|one-renamed`]).toEqual([`${DCIM}/A.NEF`]);
   });
 
-  it('never lists a file\'s own root original as its twin, whatever stem an intermediate has (R731)', async () => {
+  it('never lists a file\'s own root original as its twin, whatever stem an intermediate has', async () => {
     const seen = await shotsAfterTwoHops('stem', `${DCIM}/A.png`);
     // The intermediate shares A's stem; the derived file behind it came from A.JPG, which is its source and not a twin.
     expect(seen[`${DCIM}/third/A.one-stem.two-stem.jpg|two-stem`]).toEqual([`${DCIM}/A.NEF`]);
@@ -631,7 +631,7 @@ describe('runTransforms', () => {
     expect(seen[`${DCIM}/A.JPG|`]).toEqual([`${DCIM}/A.NEF`]);
   });
 
-  it('keeps the chain to the root when an instance in between drops the intermediate (keep_original off, R731)', async () => {
+  it('keeps the chain to the root when an instance in between drops the intermediate (keep_original off)', async () => {
     const renamed = await shotsAfterTwoHops('drop-renamed', `${DCIM}/elsewhere/renamed.jpg`, true);
     // `two` replaced `one`'s renamed file (and A.JPG) with its own derived files; the one behind the renamed file is still A's.
     expect(renamed[`${DCIM}/third/A.one-drop-renamed.two-drop-renamed.jpg|two-drop-renamed`]).toEqual([`${DCIM}/A.NEF`]);
@@ -704,7 +704,7 @@ describe('runTransforms', () => {
     ]);
   });
 
-  describe('a sidecar output (R537)', () => {
+  describe('a sidecar output', () => {
     const stamp = (patch: Record<string, unknown> = {}): TransformInstance =>
       transform({ id: 'stamp', type: 'stamp', name: 'Stamp', apply_to: { kinds: ['photo'] }, ...patch });
 
@@ -759,7 +759,7 @@ describe('runTransforms', () => {
       expect(files[0]!.sidecars).toEqual([`${DCIM}/A.THM`]);
       expect(files[0]!.derivedSidecars).toEqual([path.join(workDir, 'A.xmp')]);
       expect(files[1]!.sidecars).toEqual([`${DCIM}/B.THM`]);
-      // The card's file the sidecar replaced is remembered, so an exporter knows one is owed (D48, D56); a file with none replaced has the field unset.
+      // The card's file the sidecar replaced is remembered, so an exporter knows one is owed; a file with none replaced has the field unset.
       expect(files[0]!.replacedSidecars).toEqual([`${DCIM}/a.XMP`]);
       expect(files[1]!.replacedSidecars).toBeUndefined();
     });
@@ -813,7 +813,7 @@ describe('runTransforms', () => {
   });
 });
 
-describe('grouped transforms (R538)', () => {
+describe('grouped transforms', () => {
   let ctx: TestExportContext;
   let dir: string;
   /** Each `transform` call of the merge types: the relpaths of the files it was given. */
@@ -888,7 +888,7 @@ describe('grouped transforms (R538)', () => {
     registry.register(merge('merge-throws', true, 'throws'));
     registry.register(merge('merge-sidecar', true, 'sidecar'));
     registry.register(custom('merge-nothing', async function* (f) { yield* f; }));
-    // Uses only the JPEG members: it hands those back (its consumed set, R570) and leaves the others to the stage.
+    // Uses only the JPEG members: it hands those back (its consumed set) and leaves the others to the stage.
     registry.register(
       custom('merge-frames', async function* (f, c) {
         await mkdir(c.workDir, { recursive: true });
@@ -988,7 +988,7 @@ describe('grouped transforms (R538)', () => {
     return { raw, clip, jpegs, all: [raw, ...jpegs, clip] };
   }
 
-  it('drops only the members the transform yielded under keep_original off: a RAW and a video it did not use flow on (R570)', async () => {
+  it('drops only the members the transform yielded under keep_original off: a RAW and a video it did not use flow on', async () => {
     // P0.CR3 sorts before P1.JPG in the same second, so the RAW opens the group: the merged file sits on its row.
     const { raw, clip, jpegs, all } = await pairAndClip('P0.CR3');
     const out = await runTransforms([grouped({ type: 'merge-frames', keep_original: false })], registry, all, ctx);
@@ -1050,7 +1050,7 @@ describe('grouped transforms (R538)', () => {
     expect(out.files.map((f) => path.basename(f.path))).toEqual(['P1.JPG', 'P2.JPG', 'P101.JPG', 'P101.merged.jpg', 'P102.JPG', 'P103.JPG']);
   });
 
-  it('forms no group over the files a retry exports as originals (O10): the grouped type is not called for them, a single-file type still is', async () => {
+  it('forms no group over the files a retry exports as originals: the grouped type is not called for them, a single-file type still is', async () => {
     const files = await run(4);
     const originalOnly = new Set(files.map((f) => f.fileRowId));
     const out = await runTransforms([grouped({ keep_original: false }), transform({ id: 'one', type: 'single', name: 'Single', keep_original: true })], registry, files, ctx, originalOnly);
@@ -1176,7 +1176,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     'proxy', 'dropped', 'flaky', 'ghost', 'clash', 'refused', 'phase', 'nameless', 'still', 'cased', 'spaced',
     'proxied-flaky', 'stills', 'cut', 'again', 'stamped', 'merged', 'merged-kept', 'merge-fails', 'merge-retry', 'merge-gone', 'merge-held',
   ];
-  /** The card of the derived-chain case (R564), kept apart from the list above. */
+  /** The card of the derived-chain case, kept apart from the list above. */
   const CHAIN_CARDS = ['derived-chain'];
   let worker: TestWorker;
   /** What the recorder instance was given: each file as it reached it, and its row's status once reported. */
@@ -1299,7 +1299,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
   };
 
   /**
-   * A JPEG copy of each file, written where `derivedPath` puts it (R564) and named after the instance and the source's variant, so
+   * A JPEG copy of each file, written where `derivedPath` puts it and named after the instance and the source's variant, so
    * a second instance handed the first's copy of a `.jpg` makes a copy of a copy of the same stem and extension.
    */
   const jpegCopier: TransformerType = {
@@ -1471,7 +1471,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
       ['rec', 'done', 'rec'],
       ['rec', 'done', 'proxy:rec'],
     ]);
-    // R127: each file read from its own local copy, the clip's row settled only with both results
+    // Each file read from its own local copy, the clip's row settled only with both results
     // in, and the free-space figure counts the proxy.
     expect(recorded.files.slice(-2)).toEqual([
       { variant: undefined, path: original, row: 'pending' },
@@ -1515,7 +1515,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     ]);
   });
 
-  it('fails every file for a transform no plugin provides, with a system error, and exports the originals (R126)', async () => {
+  it('fails every file for a transform no plugin provides, with a system error, and exports the originals', async () => {
     const root = path.join(worker.configDir, 'nas-ghost');
     configure([nas(root)], [{ id: 'ghost', type: 'ghost', name: 'Ghost', apply_to: { kinds: ['video'] } }]);
     const events: NotifyEvent[] = [];
@@ -1553,7 +1553,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     expect(await tree(root)).toEqual(BASIC_ORIGINALS);
   });
 
-  it("fails the clip's row when its instance failed the original, though it exported the proxy (R127)", async () => {
+  it("fails the clip's row when its instance failed the original, though it exported the proxy", async () => {
     const root = path.join(worker.configDir, 'nas-clash');
     await mkdir(path.join(root, 'originals'), { recursive: true });
     await writeFile(path.join(root, 'originals', 'MOV00004.MP4'), 'another clip');
@@ -1572,7 +1572,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     ]);
   });
 
-  it("stores a failed proxy's location as its variant alone, so its result reads as the proxy's (R143)", async () => {
+  it("stores a failed proxy's location as its variant alone, so its result reads as the proxy's", async () => {
     const root = path.join(worker.configDir, 'nas-refused');
     await mkdir(path.join(root, 'proxy'), { recursive: true });
     await writeFile(path.join(root, 'proxy', 'MOV00004.MP4'), 'another proxy');
@@ -1588,7 +1588,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     ]);
   });
 
-  it("stores a nameless derived file's location under its instance's id (R138)", async () => {
+  it("stores a nameless derived file's location under its instance's id", async () => {
     const root = path.join(worker.configDir, 'nas-nameless');
     configure([nas(root)], [{ id: 'copies', type: 'nameless', name: 'Copies', apply_to: { kinds: ['video'] } }]);
     const job = await importCard('fake-nameless');
@@ -1601,7 +1601,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     expect(logOf(job.id)).toContain('warn: Transform "Copies" (copies) gave a derived file no variant; using "copies"');
   });
 
-  it("lands a JPEG still of the clip under the still's own extension, not the clip's (R140)", async () => {
+  it("lands a JPEG still of the clip under the still's own extension, not the clip's", async () => {
     const root = path.join(worker.configDir, 'nas-still');
     configure([nas(root)], [{ id: 'still', type: 'jpeg-still', name: 'Still', apply_to: { kinds: ['video'] } }]);
     const job = await importCard('fake-still');
@@ -1615,7 +1615,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     ]);
   });
 
-  it('stores a variant lower-cased, the same in its location and its {variant} folder (R144)', async () => {
+  it('stores a variant lower-cased, the same in its location and its {variant} folder', async () => {
     const root = path.join(worker.configDir, 'nas-cased');
     configure(
       [nas(root)],
@@ -1631,7 +1631,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     ]);
   });
 
-  it('ends partial with one transform failure for a variant that is no plain token; the original is exported (R144)', async () => {
+  it('ends partial with one transform failure for a variant that is no plain token; the original is exported', async () => {
     const root = path.join(worker.configDir, 'nas-spaced');
     configure(
       [nas(root)],
@@ -1695,7 +1695,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     ]);
   });
 
-  it('keeps a second instance’s copy of the first’s same-stem, same-extension copy apart from its copy of the original, and exports all (R564)', async () => {
+  it('keeps a second instance’s copy of the first’s same-stem, same-extension copy apart from its copy of the original, and exports all', async () => {
     const root = path.join(worker.configDir, 'nas-derived-chain');
     const onlyJpg = { kinds: ['photo'], extensions: ['jpg'] };
     configure(
@@ -1771,7 +1771,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     ]);
     expect(await readFile(blocker, 'utf8')).toBe(await readFile(original, 'utf8'));
   });
-  it('lands the sidecar a transform made beside each photo, counts its bytes, and exports it as no file of its own (R537)', async () => {
+  it('lands the sidecar a transform made beside each photo, counts its bytes, and exports it as no file of its own', async () => {
     const root = path.join(worker.configDir, 'nas-stamped');
     configure(
       [nas(root)],
@@ -1798,7 +1798,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
   });
   const rowOf = (jobId: number, relpath: string) => filesOf(jobId).find((f) => f.relpath === relpath)!;
 
-  it('exports a merged file on the first file’s row and settles the members it replaced as skipped / merged (R538)', async () => {
+  it('exports a merged file on the first file’s row and settles the members it replaced as skipped / merged', async () => {
     const root = path.join(worker.configDir, 'nas-merged');
     configure([nas(root)], [mergerInstance({ keep_original: false })]);
     const job = await importCard('fake-merged');
@@ -1831,7 +1831,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     expect(filesOf(job.id).some((f) => f.reason === 'merged')).toBe(false);
   });
 
-  it('retries a failed merged first row over every member’s original: the failed instance exports each, the merge is not re-made, one warn says so (O10)', async () => {
+  it('retries a failed merged first row over every member’s original: the failed instance exports each, the merge is not re-made, one warn says so', async () => {
     const root = path.join(worker.configDir, 'nas-merge-retry');
     const other = path.join(worker.configDir, 'other-merge-retry');
     // A different file where the merge goes, and a skip collision: the merged file fails at `nas`. So does the RAW of the first
@@ -1901,7 +1901,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
       [`${DCIM}/DSC00003.JPG`, retryId],
       [`${DCIM}/MOV00004.MP4`, first.id],
     ]);
-    // The instance that kept the merged file holds the members too: its per-instance record is written with the retry's (GC7).
+    // The instance that kept the merged file holds the members too: its per-instance record is written with the retry's.
     const holders = (volume: string, name: string) =>
       worker.db
         .select()
@@ -1918,7 +1918,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     expect(await tree(other)).toEqual(otherBefore);
   });
 
-  it('records the holders of a member that failed in the retry: not offered to them again, retryable for the instance that failed it (O10)', async () => {
+  it('records the holders of a member that failed in the retry: not offered to them again, retryable for the instance that failed it', async () => {
     const root = path.join(worker.configDir, 'nas-merge-held');
     const other = path.join(worker.configDir, 'other-merge-held');
     // The merged file fails at `nas`, and so does the third JPEG's original in the retry.
@@ -1963,7 +1963,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     expect(resultsOf(later.id, rowOf(later.id, `${DCIM}/DSC00003.JPG`).id).map((r) => r[0])).toEqual(['nas']);
   });
 
-  it('fails a member that left the card as missing from card, leaves it out of the dedupe index, and keeps it retryable (O10, R29)', async () => {
+  it('fails a member that left the card as missing from card, leaves it out of the dedupe index, and keeps it retryable', async () => {
     const root = path.join(worker.configDir, 'nas-merge-gone');
     const blocker = path.join(root, 'merged', 'DSC00001.merged.jpg');
     await mkdir(path.dirname(blocker), { recursive: true });

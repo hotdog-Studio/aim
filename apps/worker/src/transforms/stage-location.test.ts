@@ -13,7 +13,7 @@ import { builtinRegistry } from '../plugins/load.ts';
 import { runTransforms } from './stage.ts';
 
 /**
- * C4-03 (D17) through the stage, with the real built-in transforms: a share copy whose location was removed never gains a GPS
+ * A removed location through the stage, with the real built-in transforms: a share copy whose location was removed never gains a GPS
  * position from the metadata stamp's GPX folder, whichever of the two runs first. The original keeps being geotagged.
  */
 

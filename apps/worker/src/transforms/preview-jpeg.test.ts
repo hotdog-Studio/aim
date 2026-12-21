@@ -128,7 +128,7 @@ const sizeOf = async (file: string): Promise<{ width?: number; height?: number }
   return { width, height };
 };
 
-/** The names of the files under `dir`, however deep (each upper-case stem has a folder of its own, R775). */
+/** The names of the files under `dir`, however deep (each upper-case stem has a folder of its own). */
 const filesUnder = async (dir: string): Promise<string[]> =>
   (await readdir(dir, { recursive: true, withFileTypes: true })).filter((e) => e.isFile()).map((e) => e.name).sort((a, b) => a.localeCompare(b));
 
@@ -205,7 +205,7 @@ describe('a RAW, with fake previews', () => {
     expect(fakes.writes).toEqual([{ file: jpeg!.path, args: rawCopyArgs(file.path) }]);
   });
 
-  it('puts the JPEG of a derived RAW under its variant, apart from the original\'s (R564)', async () => {
+  it('puts the JPEG of a derived RAW under its variant, apart from the original\'s', async () => {
     const file = await fileAt('DCIM/100MSDCF/DSC00001.ARW', 'photo', { variant: 'stamped' });
     const [, jpeg] = await run(fakeTransformer({ JpgFromRaw: await solid(2400, 1600) }, fakes), file);
     expect(jpeg!.path).toBe(derivedPath(ctx, 'preview-jpeg', 'prev-1', { relpath: 'DCIM/100MSDCF/DSC00001.ARW', variant: 'stamped' }, '.jpg'));
@@ -234,7 +234,7 @@ describe('a RAW, with fake previews', () => {
     expect(ctx.progressCalls).toEqual([[a.size, a.relpath], [b.size, b.relpath]]);
   });
 
-  it('says each camera\'s line once: a second camera is not silenced by the first (ledger 254)', async () => {
+  it('says each camera\'s line once: a second camera is not silenced by the first', async () => {
     const small = await solid(1280, 720);
     const transformer = fakeTransformer({ PreviewImage: small }, fakes);
     for (const [name, camera] of [['A', 'ILCE-7M3'], ['B', 'ILCE-7M3'], ['C', 'ILCE-9'], ['D', 'ILCE-9']] as const) {

@@ -5,7 +5,7 @@ import sharp from 'sharp';
 
 /**
  * The built-in HEIC/HEIF decoder: libheif compiled to WebAssembly (the `libheif-js` package, whose `.wasm` file ships inside it), for
- * every platform, the Docker image included (D114; no libheif command-line tool is installed or asked for). It decodes the file's primary
+ * every platform, the Docker image included (no libheif command-line tool is installed or asked for). It decodes the file's primary
  * image to 8-bit RGB (libheif applies the rotation, mirror and crop properties and the colour matrix the file signals itself) and
  * sharp writes the JPEG. A HEIC is hostile input: this module is only ever run in a child process of its own (`heif-wasm-child.ts`,
  * started by `heif-decode.ts` with AIM's own Node under a time limit that the job's cancel also ends), so a file that makes the decoder
@@ -141,7 +141,7 @@ const sizeOf = (bytes: number): string => (bytes >= 1024 * 1024 ? `${(bytes / (1
  * option (`ignore_transformations`, `convert_hdr_to_8bit` at byte 20) left at libheif's default of 0. A 10-bit file is therefore DECODED,
  * and libheif reduces its samples to the 8-bit target in its own colour conversion. WHY that comes out right with byte 20 at 0 was not read
  * in libheif's source: the evidence is the Linux lane's case "makes the picture of the known scene of a 10-bit file" (heif.lane.test.ts),
- * where this decoder's picture of the lane's real 10-bit file is judged against the scene it was encoded from (before D114 it was held
+ * where this decoder's picture of the lane's real 10-bit file is judged against the scene it was encoded from (it was once held
  * against `heif-convert`'s picture of the same file, and the two agreed within a mean of 2 of 255). No 10-bit file can be made on Windows,
  * so that case is the only proof, and it
  * must not be skipped or removed unless this decoder refuses bit depths above 8 instead (`_heif_image_handle_get_luma_bits_per_pixel` is

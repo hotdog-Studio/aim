@@ -26,7 +26,7 @@ import { endExiftool, getExiftool } from '../dates.ts';
 import { commandExists } from '../sys.ts';
 
 /**
- * The Sprint 14 exit check (Task 130, R540): one card built by the lane's own tools, every built-in transform enabled once,
+ * The Sprint 14 exit check: one card built by the lane's own tools, every built-in transform enabled once,
  * one real worker and one job, and each variant must come out exactly once with every original kept. It runs where the tools are
  * (`corepack pnpm preflight:linux` installs them and fails loudly without them) and the whole block is skipped, as one, on a box
  * without them. Nothing is committed: the card is generated in the worker's fake-device folder.
@@ -34,7 +34,7 @@ import { commandExists } from '../sys.ts';
  * What the card holds, and what keeps the sets apart (every group transform sees every photo, so a set that looks like another's
  * kind must not be mistaken for it). Each set is retimed into an hour of its own (the bracket 11:00, the panorama 12:00, the focus
  * bracket 13:00, the interval frames 15:00, the PNG the next morning), so no gap, camera or extension of one set can ever reach
- * another; the instances' extensions and gaps below are a second line of defence, not the only one (ledger 130):
+ * another; the instances' extensions and gaps below are a second line of defence, not the only one:
  * - videos: an HEVC clip, an AVCHD `.MTS` and a Motion-JPEG `.AVI` -> a `proxy` each.
  * - a 3DS-style MPO -> a `jpeg` (its left eye); an iPhone-style HEIC -> a `jpeg`.
  * - a PNG (the only `.png`) that the share copy and the metadata stamp are limited to -> `share` and `stamped`.
@@ -46,8 +46,8 @@ import { commandExists } from '../sys.ts';
  * - thirty interval frames two seconds apart (Nikon) -> `timelapse`; no other set has 24 files.
  * - no RAW: the dng transform runs with nothing to convert and must make no `dng` variant (its pass-through).
  */
-// restic is the Restic exporter's tool, not a transform's: it is listed so the smoke check below also holds for every tool the image carries (R534, R598).
-// The HEIC transform needs no tool (D114: the built-in decoder serves every platform), and the card's HEIC is a committed file the Windows
+// restic is the Restic exporter's tool, not a transform's: it is listed so the smoke check below also holds for every tool the image carries.
+// The HEIC transform needs no tool (the built-in decoder serves every platform), and the card's HEIC is a committed file the Windows
 // HEIF encoder wrote (with the same camera tags) on every machine.
 const NEEDED = ['ffmpeg', 'dnglab', 'align_image_stack', 'enfuse', 'enblend', 'pto_gen', 'restic'] as const;
 const MISSING = (await Promise.all(NEEDED.map(async (tool) => ((await commandExists(tool)) ? undefined : tool)))).filter((tool) => tool !== undefined);
@@ -55,7 +55,7 @@ const READY = MISSING.length === 0;
 const SKIPPED_NOTE = READY ? '' : ' (skipped: this machine lacks ' + MISSING.join(', ') + '; it runs in the Linux lane)';
 
 /**
- * The names `scripts/smoke.mjs` checks for the tools above (ledger 130: derived, not a second list). A tool that stands for or
+ * The names `scripts/smoke.mjs` checks for the tools above (derived, not a second list). A tool that stands for or
  * brings others is spelled out: ffprobe ships with ffmpeg; `pano_modify` stands for hugin-tools (pto_gen, cpfind, cpclean,
  * autooptimiser and hugin_executor are in the same package).
  */
@@ -263,7 +263,7 @@ describe.skipIf(!READY)(
 
     it('makes no DNG without a RAW, the dng transform running over the card and passing it through', () => {
       // It ran (the timing wrapper saw its calls: a transform that never started would also "make no DNG"), found no RAW and said
-      // nothing: no `dng` variant, no dnglab line, no failure of its own (ledger 130).
+      // nothing: no `dng` variant, no dnglab line, no failure of its own.
       expect(spent.has('dng')).toBe(true);
       expect(results().filter((r) => r.location?.startsWith('dng:'))).toEqual([]);
       expect(logOf()).not.toMatch(/dnglab|Transform "DNG"/);

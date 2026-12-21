@@ -3,8 +3,8 @@ import { RAW_EXTENSIONS } from '@aim/core/layout';
 import type { MediaFile } from '@aim/core/plugins';
 
 /**
- * Which picture of a group a merging transform reads (R539): one image per stem, so the JPEG of a RAW+JPEG pair is one picture
- * and its RAW is not a second one. Shared by the timelapse (Task 109) and the HDR merge (Task 110).
+ * Which picture of a group a merging transform reads: one image per stem, so the JPEG of a RAW+JPEG pair is one picture
+ * and its RAW is not a second one. Shared by the timelapse and the HDR merge.
  */
 
 /** The lower-case extension of a relpath without its dot. */
@@ -17,7 +17,7 @@ export const stemKey = (relpath: string): string => relpath.slice(0, relpath.len
 export const isRaw = (relpath: string): boolean => RAW_EXTENSIONS.has(extOf(relpath));
 
 /**
- * The files of one shot (a RAW+JPEG pair, the same folder and name), best source of metadata first (R687): the RAW members by
+ * The files of one shot (a RAW+JPEG pair, the same folder and name), best source of metadata first: the RAW members by
  * relpath, then the others by relpath. The RAW carries the most (the lens, the position, the maker's notes).
  */
 export function sourcesOf(shot: readonly MediaFile[]): MediaFile[] {
@@ -26,13 +26,13 @@ export function sourcesOf(shot: readonly MediaFile[]): MediaFile[] {
   return [...raws, ...byRelpath.filter((f) => !raws.includes(f))];
 }
 
-/** The best source of a shot (R687): its RAW member (the first by relpath of two), else the first member by relpath. */
+/** The best source of a shot: its RAW member (the first by relpath of two), else the first member by relpath. */
 export const bestSourceOf = (shot: readonly MediaFile[]): MediaFile => sourcesOf(shot)[0]!;
 
 /** The members of the group's first shot: the files that share the first file's stem. */
 export const firstShotOf = (group: readonly MediaFile[]): MediaFile[] => group.filter((f) => stemKey(f.relpath) === stemKey(group[0]!.relpath));
 
-/** The sources a merge copies its metadata from, best first: the first shot's members in the order of `sourcesOf` (R687). */
+/** The sources a merge copies its metadata from, best first: the first shot's members in the order of `sourcesOf`. */
 export const firstShotSources = (group: readonly MediaFile[]): MediaFile[] => sourcesOf(firstShotOf(group));
 
 /** The group's photos whose extension is in `extensions`, one per stem (the first of each, in the group's order). */

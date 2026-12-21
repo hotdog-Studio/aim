@@ -46,7 +46,7 @@ describe('the settings', () => {
     }
   });
 
-  it('is the built-in "panorama" type, grouped by sequence with a gap of 3 seconds from two files (R538)', () => {
+  it('is the built-in "panorama" type, grouped by sequence with a gap of 3 seconds from two files', () => {
     expect(panoramaTransformer).toMatchObject({ typeId: 'panorama', displayName: 'Panorama', pluginKind: 'transformer', groups: { by: 'sequence', max_gap_s: 3, min_files: 2 } });
     expect(resolveGroup(panoramaTransformer.groups!)).toEqual({ by: 'sequence', max_gap_s: 3, min_files: 2, same_camera: true });
   });
@@ -237,7 +237,7 @@ async function run(transformer: Transformer, group: MediaFile[]): Promise<Array<
 const make = (given: Record<string, unknown> = {}, instance = 'pano-1', group?: ResolvedGroup): Transformer =>
   createPanoramaTransformer(deps).create(instance, config(given), group);
 
-/** The folder the first picture's panorama goes in (its own stem folder, R775). */
+/** The folder the first picture's panorama goes in (its own stem folder). */
 const outputDirOf = (): string => path.dirname(derivedPath(ctx, 'panorama', 'pano-1', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.panorama.jpg'));
 
 beforeEach(async () => {
@@ -313,7 +313,7 @@ describe('panorama transformer', () => {
     expect(written).toEqual([{ file: stitched.path, args: copyArgs(group[0]!.path) }]);
   });
 
-  it('copies the metadata from the RAW of the first picture, though its JPEG sorts first (R687)', async () => {
+  it('copies the metadata from the RAW of the first picture, though its JPEG sorts first', async () => {
     const jpegs = await sequence(3);
     const nef = await rawOf(jpegs[0]!, 'NEF');
     const stitched = (await run(make(), [jpegs[0]!, nef, jpegs[1]!, jpegs[2]!])).at(-1)!;
@@ -355,7 +355,7 @@ describe('panorama transformer', () => {
     const jpegs = await sequence(3);
     const pairs = [jpegs[0]!, await rawOf(jpegs[0]!), jpegs[1]!, await rawOf(jpegs[1]!), jpegs[2]!, await rawOf(jpegs[2]!)];
     const out = await run(make(), pairs);
-    // Only the pictures it used are handed back (R570): the RAWs beside them are left as they are by the stage.
+    // Only the pictures it used are handed back: the RAWs beside them are left as they are by the stage.
     expect(out.slice(0, 3).map((f) => f.path)).toEqual(jpegs.map((f) => f.path));
     expect(out).toHaveLength(4);
     expect(calls[0]!.args.slice(2)).toEqual(jpegs.map((f) => f.path));
@@ -445,7 +445,7 @@ describe('panorama transformer', () => {
     expect(out).toHaveLength(3);
   });
 
-  it('forms its sequences by a gap of 3 seconds from two files (R538)', async () => {
+  it('forms its sequences by a gap of 3 seconds from two files', async () => {
     const group = await sequence(3);
     const far = (await sequence(2)).map((f, i) => ({ ...f, relpath: `DCIM/100CANON/IMG_009${i}.JPG`, taken: { ...f.taken!, minute: 30, second: i * 10 } }));
     const groups = formGroups([...group, ...far], resolveGroup(panoramaTransformer.groups!));
@@ -470,12 +470,12 @@ describe('panorama transformer', () => {
   });
 });
 
-describe('pictures that do not form a panorama pass through (R599)', () => {
+describe('pictures that do not form a panorama pass through', () => {
   const FIRST = 'DCIM/100CANON/IMG_0001.JPG';
   /** The one warning a declined sequence leaves, for `reason`: it names the first file and how many more were left. */
   const warning = (more: number, reason: string): string => `warn: Panorama: ${FIRST} and ${more} more are left as they are, they do not form a panorama: ${reason}`;
 
-  /** Runs a sequence that must be declined: nothing is handed back (the stage leaves every original as it is, R570), nothing throws, no work file is left. */
+  /** Runs a sequence that must be declined: nothing is handed back (the stage leaves every original as it is), nothing throws, no work file is left. */
   async function declined(group: MediaFile[]): Promise<void> {
     expect(await run(make(), group)).toEqual([]);
     expect(ctx.progressCalls.reduce((sum, [bytes]) => sum + bytes, 0)).toBe(group.reduce((sum, f) => sum + f.size, 0));
@@ -485,7 +485,7 @@ describe('pictures that do not form a panorama pass through (R599)', () => {
   it('lets the pictures through with one warning in Hugin\'s words when cpfind finds no control points', async () => {
     world.pairs = [];
     // What the real cpclean prints for frames that share nothing (Hugin 2022.0, lane run): statistics and the unconnected pairs on
-    // stdout, "at least 3 control point" on stderr, which `runTool` hands over as it is written (ledger 111), so Hugin's own
+    // stdout, "at least 3 control point" on stderr, which `runTool` hands over as it is written, so Hugin's own
     // refusal is the reason quoted.
     world.cpcleanSays = [
       'Step 1: Do image pair control point checking...',
@@ -555,7 +555,7 @@ describe('pictures that do not form a panorama pass through (R599)', () => {
     expect(calls.map((c) => c.cmd)).not.toContain('pano_modify');
   });
 
-  it('reads the instance\'s min_files as the fewest pictures the optimised project must hold (deferred 16), never below 2', async () => {
+  it('reads the instance\'s min_files as the fewest pictures the optimised project must hold, never below 2', async () => {
     const five = await sequence(5);
     world.pairs = [[0, 1], [1, 2], [2, 3], [3, 4]];
     // The optimiser leaves three of the five pictures.

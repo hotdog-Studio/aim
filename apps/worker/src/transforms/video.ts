@@ -13,7 +13,7 @@ import { bytesReporter, ffmpegLines, runTool } from './tools.ts';
 import { derivedPath } from './paths.ts';
 
 /**
- * The built-in video transform (Task 103): one type with two presets, run through ffmpeg.
+ * The built-in video transform: one type with two presets, run through ffmpeg.
  * `proxy` makes an H.264/AAC copy scaled to `max_height` that keeps the source's timecode, frame
  * rate and audio channel count, so editing software relinks it; `compatible` makes a full-resolution
  * constant-frame-rate MP4 of a file a browser will not play, repackaging without re-encoding what is
@@ -23,7 +23,7 @@ import { derivedPath } from './paths.ts';
 
 export const VIDEO_TYPE = 'video';
 
-/** The one extension a LUT file may have: the check below and the file field's dialog (design 6.5) say the same thing. */
+/** The one extension a LUT file may have: the check below and the file field's dialog say the same thing. */
 export const LUT_EXTENSION = '.cube';
 
 export const VideoConfigSchema = z.object({
@@ -49,7 +49,7 @@ export const VideoConfigSchema = z.object({
     .optional()
     .meta({
       title: 'LUT (.cube)',
-      // A file field: the desktop app opens its file dialog filtered to this extension; a browser shows a text input (design 6.5).
+      // A file field: the desktop app opens its file dialog filtered to this extension; a browser shows a text input.
       widget: 'file',
       extension: LUT_EXTENSION,
       description:
@@ -97,7 +97,7 @@ function normalised(config: VideoConfig): VideoConfig {
 }
 
 /**
- * Problems with a config that passed the schema that need no disk: the part `create()` checks again (R533), which is synchronous.
+ * Problems with a config that passed the schema that need no disk: the part `create()` checks again, which is synchronous.
  * Whether the LUT file is there is `lutFileProblem`'s, asked by the save-time hook and again once per job before the first encode.
  */
 function configProblems(given: VideoConfig): SourceConfigProblem[] {
@@ -117,7 +117,7 @@ function lutShapeProblem(lut: string): string | undefined {
   return undefined;
 }
 
-/** Why the file at `lut` cannot be read as a LUT, or undefined. Asynchronous: the event loop is not held for a slow share (ledger 191). */
+/** Why the file at `lut` cannot be read as a LUT, or undefined. Asynchronous: the event loop is not held for a slow share. */
 async function lutFileProblem(lut: string): Promise<string | undefined> {
   try {
     return (await stat(lut)).isFile() ? undefined : 'Not a file';
@@ -126,7 +126,7 @@ async function lutFileProblem(lut: string): Promise<string | undefined> {
   }
 }
 
-/** The save-time hook (R533): the disk-free problems, then, when the LUT's name is fine, whether its file is there. */
+/** The save-time hook: the disk-free problems, then, when the LUT's name is fine, whether its file is there. */
 async function validate(given: VideoConfig): Promise<SourceConfigProblem[]> {
   const problems = configProblems(given);
   const { lut } = normalised(given);
@@ -195,7 +195,7 @@ async function chooseHardware(job: Job, deps: VideoDeps, ctx: ExportContext): Pr
   return 'off';
 }
 
-/** A job for one instance; a config that fails the save-time checks throws (R533), as `create()` must. */
+/** A job for one instance; a config that fails the save-time checks throws, as `create()` must. */
 function newJob(instanceId: string, given: VideoConfig, deps: VideoDeps): Job {
   const config = normalised(given);
   const problems = configProblems(config);

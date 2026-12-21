@@ -13,8 +13,8 @@ import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 
 /**
- * The built-in timelapse (Task 109): one H.264 MP4 from a run of interval shots, made by ffmpeg's concat demuxer. It is the first
- * grouped transform (R538): the stage hands it one group of consecutive shots per call, the merged file sits on the group's first
+ * The built-in timelapse: one H.264 MP4 from a run of interval shots, made by ffmpeg's concat demuxer. It is the first
+ * grouped transform: the stage hands it one group of consecutive shots per call, the merged file sits on the group's first
  * file's row, and with `keep_original` off the frames it uses (and no other file of the run) are dropped for it. The group's gap is automatic (1.5 times the median
  * interval the card shows) unless the instance sets one, and a group needs 24 files (`min_files`, the type's default).
  *
@@ -46,7 +46,7 @@ export const framesOf = (files: readonly MediaFile[]): MediaFile[] => onePerStem
 /** `'a path'` for a concat list: a single quote inside is closed, escaped and reopened; a backslash is literal inside quotes. */
 const quoted = (file: string): string => "'" + file.replaceAll("'", String.raw`'\''`) + "'";
 
-/** ffmpeg reads the concat list line by line, so a line break in a path would split its entry and the rest be read as a directive (C4-06). */
+/** ffmpeg reads the concat list line by line, so a line break in a path would split its entry and the rest be read as a directive. */
 const LINE_BREAK = /[\r\n]/;
 
 /** The path as ffmpeg's list wants it: forward slashes on Windows (the list's quotes make a backslash literal, and a drive letter's colon is no problem to the demuxer). */
@@ -65,7 +65,7 @@ export function concatList(frames: readonly string[], fps: number, platform: Pla
 /** The scale filter: never taller than `maxHeight`, an even width and height (yuv420p needs both), the aspect kept. */
 export const scaleFilter = (maxHeight: number): string => String.raw`scale=-2:trunc(min(ih\,${maxHeight})/2)*2`;
 
-/** What the container says about the shot (R688): when the first frame was taken and by which camera. */
+/** What the container says about the shot: when the first frame was taken and by which camera. */
 export interface ContainerTags {
   creation_time?: string;
   make?: string;
@@ -76,7 +76,7 @@ export interface ContainerTags {
  * The instant of the first frame as ffmpeg's `creation_time` wants it: the frame's capture wall clock (the camera's clock, no zone)
  * read in the worker's zone `tz` (the process zone when undefined), as ISO-8601 UTC with a `Z`. QuickTime stores a creation time
  * as a UTC instant, and AIM's own reader (`dates.ts`) renders a video's zoneless date in `tz`, so the value read back is the
- * first frame's wall clock again (RX-01; R694, which wrote the wall clock with a `Z`, is retired). Computed here, never left to
+ * first frame's wall clock again. Computed here, never left to
  * ffmpeg's process zone.
  */
 function creationTimeOf(frame: MediaFile, tz: string | undefined): string | undefined {
@@ -86,9 +86,9 @@ function creationTimeOf(frame: MediaFile, tz: string | undefined): string | unde
 }
 
 /**
- * The container tags of a timelapse (R688, RX-01): the first frame's capture time as the true UTC instant (`creationTimeOf`), and
+ * The container tags of a timelapse: the first frame's capture time as the true UTC instant (`creationTimeOf`), and
  * its make and model. The first frame's own Make and Model win; a JPEG that has
- * none (a phone export, a program's JPEG) takes them from the best source of its shot (R687), the RAW among `group`.
+ * none (a phone export, a program's JPEG) takes them from the best source of its shot, the RAW among `group`.
  */
 export function containerTagsOf(frames: readonly MediaFile[], group: readonly MediaFile[], tz?: string): ContainerTags {
   const start = frames[0];
@@ -118,12 +118,11 @@ export interface EncodeTarget {
 }
 
 /**
- * ffmpeg's arguments: the list in, an H.264 MP4 at a constant `fps` out, the container dated and attributed (R688), progress on stdout.
+ * ffmpeg's arguments: the list in, an H.264 MP4 at a constant `fps` out, the container dated and attributed, progress on stdout.
  *
- * Two things are asked of every ffmpeg, on every platform (D115: they are fixes for a version of the tool, not for a platform, and gating them
- * hid that; the Windows build is ffmpeg 9, Debian's is 5.1, and both give the same video with them; Task 198 measured the cause, Task 210
- * widened them): JPEG frames are full range and 9's `format=yuv420p` no longer converts the range, so the video would be tagged full range
- * (`yuvj420p`) where 5.1 makes limited-range `yuv420p`: `scale=out_range=tv` makes the range explicit; and `-fps_mode cfr` adds one more
+ * Two things are asked of every ffmpeg, on every platform (they are fixes for a version of the tool, not for a platform, and gating them
+ * hid that; the Windows build is ffmpeg 9, Debian's is 5.1, and both give the same video with them): JPEG frames are full range and 9's `format=yuv420p` no longer converts the range,
+ * so the video would be tagged full range (`yuvj420p`) where 5.1 makes limited-range `yuv420p`: `scale=out_range=tv` makes the range explicit; and `-fps_mode cfr` adds one more
  * frame at some rates (45 pictures at 30 fps gave 46 frames, because a duration of 0.033333 s is a hair under a period): `-frames:v` holds
  * the video to one frame per picture, which the rule "one video frame per picture" always meant.
  */
@@ -214,7 +213,7 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
   await mkdir(path.dirname(out), { recursive: true });
   await rm(out, { force: true });
   await encode(job, frames, containerTagsOf(frames, group, ctx.tz), { list: out.replace(/\.mp4$/, '.txt'), out }, ctx);
-  // The stage counts every file of the group as input: what the video is not made of (a RAW, a clip, a picture ffmpeg cannot decode) is counted here (ledger 328).
+  // The stage counts every file of the group as input: what the video is not made of (a RAW, a clip, a picture ffmpeg cannot decode) is counted here.
   const used = new Set<MediaFile>(frames);
   for (const file of group) if (!used.has(file)) ctx.progress(file.size, file.relpath);
   const { size } = await stat(out);
@@ -223,7 +222,7 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
 }
 
 /**
- * The group's frames first (the originals the video is made of: its consumed set, R570), then its timelapse; a failure after the
+ * The group's frames first (the originals the video is made of: its consumed set), then its timelapse; a failure after the
  * frames still leaves them flowing on. A member that is no frame (a RAW, a video, a picture ffmpeg cannot decode) is not yielded:
  * the stage leaves it as it is, whatever `keep_original` says.
  */

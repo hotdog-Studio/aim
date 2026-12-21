@@ -4,7 +4,7 @@ import type { MediaFile, ResolvedGroup } from '@aim/core/plugins';
 import { extOf, stemKey } from './frames.ts';
 
 /**
- * Forms the groups of a grouped transform (Task 109, R538): which of the files an instance applies to belong together. A file
+ * Forms the groups of a grouped transform: which of the files an instance applies to belong together. A file
  * is in at most one group, a file in none is simply not transformed, and a group smaller than `min_files` dissolves. Capture
  * time is the wall clock the dates phase read (`taken`, no time zone), at one-second resolution.
  */
@@ -14,7 +14,7 @@ const BRACKET_GAP_S = 5;
 /** What an automatic gap is: this many times the median interval of the candidate run. */
 const AUTO_GAP_FACTOR = 1.5;
 /**
- * The coarse bound of the automatic gap (R569): shots further apart than this (seconds) are never one candidate run, so the
+ * The coarse bound of the automatic gap: shots further apart than this (seconds) are never one candidate run, so the
  * median that sets a run's gap is its own, not the card's. A sequence slower than this needs its gap set by hand.
  */
 export const AUTO_SPLIT_S = 60;
@@ -47,7 +47,7 @@ export function medianOf(values: readonly number[]): number | undefined {
 }
 
 /**
- * The automatic gap of a run of capture times (R538, R569): 1.5 times the median interval between neighbours. Zero intervals (several
+ * The automatic gap of a run of capture times: 1.5 times the median interval between neighbours. Zero intervals (several
  * shots in one second) are left out of the median; when there are no other intervals the gap is 0 and only shots of one second join.
  */
 export function autoGapS(times: ReadonlyArray<number | undefined>): number {
@@ -62,7 +62,7 @@ const cameraKey = (file: MediaFile): string => `${file.make ?? ''}\n${file.camer
 const namesCamera = (file: MediaFile): boolean => (file.make ?? '') !== '' || (file.camera ?? '') !== '';
 
 /**
- * The camera key `same_camera` splits by (R601). A file that names no camera is a camera of its own, with one exception: a
+ * The camera key `same_camera` splits by. A file that names no camera is a camera of its own, with one exception: a
  * picture that shares its folder and stem with a RAW that does name one (a camera JPEG stripped of its Make and Model beside its
  * RAW) takes the RAW's, so the pair stays one shot instead of being cut in two. A file that names a camera keeps it, and a stray
  * file with no RAW of its stem is still split from the cameras around it; `same_camera: false` is the way round that.
@@ -101,7 +101,7 @@ const within = (gap: number) => (run: readonly MediaFile[], next: MediaFile): bo
 
 /**
  * Consecutive shots: a gap of at most `max_gap_s` between neighbours. With no `max_gap_s` the gap is automatic and per candidate
- * run (R569): the files are first cut wherever two neighbours are more than `AUTO_SPLIT_S` apart, then each candidate's own
+ * run: the files are first cut wherever two neighbours are more than `AUTO_SPLIT_S` apart, then each candidate's own
  * median interval sets its 1.5 times gap and it is cut again at that. A candidate left under `min_files` dissolves (the caller
  * filters). Files with no capture time join nothing.
  */
@@ -128,9 +128,9 @@ function numberedJoins(run: readonly MediaFile[], next: MediaFile): boolean {
 /**
  * Whether `next` continues a series the camera marks but does not number: close in time, and for an exposure bracket an offset the
  * series does not have yet. A focus bracket has no offset to tell its shots apart (a Canon focus bracket leaves the compensation
- * at 0 on every shot), so its shots join on time alone (R578): the same kind, the same camera (the caller's partition), the gap.
+ * at 0 on every shot), so its shots join on time alone: the same kind, the same camera (the caller's partition), the gap.
  *
- * Two known edges, documented rather than coded (ledger B1-1, B1-2; the operator-facing sentences are in docs/operations.md): the
+ * Two known edges, documented rather than coded (the operator-facing sentences are in docs/operations.md): the
  * gap is measured between neighbours, so a run is bounded by the time between its shots and not by its total span, and an
  * unmarked stray shot that carries a new offset within the gap joins a marked series (`offsetJoins`); and two focus brackets
  * shot less than the gap apart (5 s unless set) are one run, because nothing in a focus bracket's tags tells where one ends and
@@ -151,7 +151,7 @@ function fallbackJoins(run: readonly MediaFile[], next: MediaFile): boolean {
 }
 
 /**
- * One side marked, the other not (R580). An offset-only maker (Nikon's `ExposureBracketValue`: 0 on the middle shot, no mode tag)
+ * One side marked, the other not. An offset-only maker (Nikon's `ExposureBracketValue`: 0 on the middle shot, no mode tag)
  * marks its outer shots `exposure` through their non-zero offsets and leaves the middle one with an `ev` alone (R571b: a zero
  * offset marks nothing, or Canon's every-photo `AEBBracketValue: 0` would). The unmarked shot continues the marked exposure
  * series when it carries an `ev`, is within the gap and its offset is new to the series, and a marked shot continues a series
@@ -177,7 +177,7 @@ function bracketJoins(run: readonly MediaFile[], next: MediaFile, gap: number): 
 
 /**
  * The files of one shot stand for it as one: the first of them, with the bracket data of the first member that has any, so a
- * RAW+JPEG pair (R574) is one shot whose offset or number is stated once, and a member with no tags (or the same offset written
+ * RAW+JPEG pair is one shot whose offset or number is stated once, and a member with no tags (or the same offset written
  * another way) is the same shot rather than a repeated offset.
  */
 function shotOf(members: readonly MediaFile[]): MediaFile {
@@ -187,7 +187,7 @@ function shotOf(members: readonly MediaFile[]): MediaFile {
 
 /**
  * Exposure and focus brackets: the camera's own numbering or marking first, then the same second with a different compensation.
- * The files sharing a stem (R574: the RAW and the JPEG of one shot) enter and leave a run together, and the series is judged per
+ * The files sharing a stem (the RAW and the JPEG of one shot) enter and leave a run together, and the series is judged per
  * shot; the runs hold the files, so `min_files` still counts files.
  */
 function bracketRuns(part: readonly MediaFile[], group: ResolvedGroup): MediaFile[][] {

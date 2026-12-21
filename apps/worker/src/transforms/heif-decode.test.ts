@@ -15,7 +15,7 @@ import { childEntryOf, createWasmDecoder, DECODE_TIMEOUT_MS } from './heif-decod
 import type { BoundTimer, DecodeNotes } from './heif-decode.ts';
 import { MAX_FILE_BYTES, MAX_PIXELS, RESULT_PREFIX } from './heif-wasm.ts';
 
-/** How the built-in decoder, the only one on every platform (D114), runs: in a process of its own, bounded, cancellable, writing a `.part`. */
+/** How the built-in decoder, the only one on every platform, runs: in a process of its own, bounded, cancellable, writing a `.part`. */
 let dir: string;
 let ctx: TestExportContext;
 let said: Array<[string, string]>;

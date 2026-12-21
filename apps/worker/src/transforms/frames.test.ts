@@ -10,7 +10,7 @@ describe('isRaw', () => {
   });
 });
 
-describe('the best source of a shot (R687)', () => {
+describe('the best source of a shot', () => {
   it('is the RAW member, though its JPEG sorts first by relpath', () => {
     const shot = [photo('A/1.JPG'), photo('A/1.NEF')];
     expect(bestSourceOf(shot).relpath).toBe('A/1.NEF');

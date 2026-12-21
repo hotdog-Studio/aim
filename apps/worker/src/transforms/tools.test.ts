@@ -113,7 +113,7 @@ describe('bytesReporter', () => {
     expect(ctx.progressCalls).toEqual([[800, undefined]]);
   });
 
-  it('goes by the output size so far when the clip has no duration, never past the source size (ledger 190)', () => {
+  it('goes by the output size so far when the clip has no duration, never past the source size', () => {
     const report = bytesReporter(ctx, 800, 0, 'A.MTS');
     report({ outTimeMs: 100, done: false });
     report({ totalSize: 300, done: false });
@@ -149,7 +149,7 @@ describe('ffmpegLines', () => {
 });
 
 describe('runTool', () => {
-  it('gives the stream a note that lands in the job log as a warning: how the tool was ended, what was left running (final review I2 (1))', async () => {
+  it('gives the stream a note that lands in the job log as a warning: how the tool was ended, what was left running', async () => {
     fake(async (opts) => {
       opts.onNote?.('The process list could not be read: what it started may be left running.');
       return ok;
@@ -180,7 +180,7 @@ describe('runTool', () => {
     expect(ctx.progressCalls).toEqual([[200, 'A.MP4'], [200, 'A.MP4']]);
   });
 
-  it('hands every stderr line to onStderr as the tool writes it (ledger 111)', async () => {
+  it('hands every stderr line to onStderr as the tool writes it', async () => {
     fake(async (opts) => {
       opts.onStderrLine?.('Panorama should contain at least 3 control point');
       opts.onStderrLine?.('second');
@@ -226,7 +226,7 @@ describe('runTool', () => {
     expect(error.message).toBe('exiftool timed out after 50ms: partial');
   });
 
-  it('knows a timeout by the SysError\'s kind, not by its words (ledger 94)', async () => {
+  it('knows a timeout by the SysError\'s kind, not by its words', async () => {
     fake(async () => {
       throw new SysError('exiftool', ['x'], null, '', 'exiftool x timed out after 50ms but this one only says so', 'failed');
     });
@@ -234,7 +234,7 @@ describe('runTool', () => {
     expect(error.message).toBe('exiftool could not run');
   });
 
-  it('carries the reason, the exit code and the stderr tail as fields, so a caller reads them instead of the sentence (ledger 94, 313)', async () => {
+  it('carries the reason, the exit code and the stderr tail as fields, so a caller reads them instead of the sentence', async () => {
     fake(async () => {
       throw new SysError('dnglab', ['convert'], 7, 'first\nNo decoder found, model \'X\'');
     });

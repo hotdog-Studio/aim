@@ -12,7 +12,7 @@ import { tree } from '../../test/helpers/tree.ts';
 import { endExiftool } from '../dates.ts';
 
 /**
- * The metadata stamp through a real import (ledger 299, R602): the camera's own `.xmp` is found by the scan, listed on its RAW as
+ * The metadata stamp through a real import: the camera's own `.xmp` is found by the scan, listed on its RAW as
  * a sidecar, taken as the seed of the stamped sidecar, and the stamped file lands beside the RAW under the name the instance
  * gives it (`DSC.xmp`, or `DSC.ARW.xmp` with `sidecar_naming: full`). The unit cases in `metadata.test.ts` hand the transform a
  * `sidecars` list; these prove the list is the one the importer builds.
@@ -95,7 +95,7 @@ describe('the metadata stamp through the worker', { timeout: 60_000 }, () => {
     expect((await tagsOf(path.join(root, '2026', '2026-10-23', 'DSC.xmp')))['XMP-dc:Creator']).toBeUndefined();
   });
 
-  it('stamps the camera JPEG of a pair from its RAW, end to end: the stage hands the JPEG its twin and its sidecar carries the RAW\'s lens and position (R686, R687)', async () => {
+  it('stamps the camera JPEG of a pair from its RAW, end to end: the stage hands the JPEG its twin and its sidecar carries the RAW\'s lens and position', async () => {
     const root = path.join(worker.configDir, 'nas-pair-lens');
     const job = await importWith('pair-lens', root, { sidecar_naming: 'full' }, ['jpg']);
 

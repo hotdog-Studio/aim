@@ -74,7 +74,7 @@ describe.skipIf(!HAS_HUGIN)('the HDR merge against the real align_image_stack an
   it('merges a bracket the grouping finds into one JPEG whose mid-tones sit between the darkest and the brightest frame', async () => {
     const paths = await makeBracket(path.join(dir, 'plain'));
     const files = await group(paths);
-    // The grouping reads the tags the generator wrote: the same second, three exposure compensations, one bracket (R538).
+    // The grouping reads the tags the generator wrote: the same second, three exposure compensations, one bracket.
     const groups = formGroups(files, resolveGroup(hdrTransformer.groups!));
     expect(groups.map((g) => g.map((f) => f.relpath))).toEqual([files.map((f) => f.relpath)]);
 
@@ -93,7 +93,7 @@ describe.skipIf(!HAS_HUGIN)('the HDR merge against the real align_image_stack an
     expect(blended).toBeLessThan(bright);
   });
 
-  it('groups and merges a third-stop bracket: exiftool reads -2/3 and +2/3 back as the strings "-2/3" and "+2/3" (R579)', async () => {
+  it('groups and merges a third-stop bracket: exiftool reads -2/3 and +2/3 back as the strings "-2/3" and "+2/3"', async () => {
     const paths = await makeBracket(path.join(dir, 'thirds'), { stops: [-2 / 3, 0, 2 / 3] });
     const files = await group(paths);
     // The real read-back: the camera-less fallback (the same second, different compensations) has an offset for every frame.
@@ -170,11 +170,11 @@ describe.skipIf(!HAS_HUGIN)('the HDR merge against the real align_image_stack an
     // product's own count check (two aligned pictures for three) is what leaves the bracket alone there. Either way the originals come back.
     const reason = process.platform === 'win32' ? 'align_image_stack wrote 2 aligned pictures for 3' : 'align_image_stack exited with code';
     expect(ctx.logs.some((l) => l.includes(`left as they are: ${reason}`))).toBe(true);
-    // The HDR merge's alignment is retried like every other (D125): once more with -t 5, which meets the same frame and fails too, on both lanes.
+    // The HDR merge's alignment is retried like every other: once more with -t 5, which meets the same frame and fails too, on both lanes.
     expect(ctx.logs.some((l) => l.includes('HDR merge: ') && l.includes('running the alignment once more with -t 5'))).toBe(true);
     expect(ctx.logs.some((l) => l.includes('the retry with -t 5 failed too'))).toBe(true);
     expect(ctx.logs.some((l) => l.includes('which worked'))).toBe(false);
-    // Nothing is left under the instance's work folder (each upper-case stem has a folder of its own, R775).
+    // Nothing is left under the instance's work folder (each upper-case stem has a folder of its own).
     const left = (await readdir(path.join(ctx.workDir, 'hdr-lane'), { recursive: true, withFileTypes: true })).filter((e) => e.isFile());
     expect(left).toEqual([]);
   });

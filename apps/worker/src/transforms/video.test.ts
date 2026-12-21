@@ -13,7 +13,7 @@ import { canCopyVideo, ffmpegArgs, filterPathOf, HDR_CHAIN, HDR_FALLBACK_CHAIN, 
 import type { ArgsInput, VideoInfo } from './video-args.ts';
 import { derivedPath } from './paths.ts';
 
-/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app, D144), an unset list in desktop mode. */
+/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app), an unset list in desktop mode. */
 const ANY_FOLDER_STUBS = [
   () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
   ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
@@ -156,7 +156,7 @@ describe('ffmpegArgs: HDR', () => {
     expect(args.join(' ')).not.toContain('zscale');
   });
 
-  it('tone-maps before the GPU upload when a hardware encoder is in use, and still tags the result (ledger 190)', () => {
+  it('tone-maps before the GPU upload when a hardware encoder is in use, and still tags the result', () => {
     const vaapi = argsFor(hlg, { hardware: 'vaapi' });
     expect(vaapi[vaapi.indexOf('-vf') + 1]).toBe(String.raw`scale=-2:min(ih\,1080),${HDR_CHAIN},format=nv12,hwupload`);
     expect(vaapi).toContain('h264_vaapi');
@@ -239,7 +239,7 @@ describe('the config schema', () => {
     expect(VideoConfigSchema.parse({})).toEqual({ preset: 'proxy', max_height: 1080, quality: 'balanced', use_camera_proxy: true, hardware: 'off' });
   });
 
-  it('describes the LUT as a file field with its extension, for the desktop app\'s file dialog (design 6.5)', () => {
+  it('describes the LUT as a file field with its extension, for the desktop app\'s file dialog', () => {
     const schema = z.toJSONSchema(VideoConfigSchema, { io: 'input' }) as { properties: Record<string, Record<string, unknown>> };
     expect(schema.properties.lut).toMatchObject({ type: 'string', widget: 'file', extension: LUT_EXTENSION, title: 'LUT (.cube)' });
     expect(LUT_EXTENSION).toBe('.cube');
@@ -336,7 +336,7 @@ describe('video transformer', () => {
     expect(encodes()[0]!.args.at(-1)).toBe(proxy!.path);
   });
 
-  it('puts the proxy of a derived clip under its variant, apart from the original\'s (R564)', async () => {
+  it('puts the proxy of a derived clip under its variant, apart from the original\'s', async () => {
     const file = await clip('DCIM/100/C0001.MP4');
     const [, fromOriginal] = await run(make(), file);
     const [, fromDerived] = await run(make(), { ...file, variant: 'mp4' });
@@ -541,7 +541,7 @@ describe('video transformer: HDR and hardware', () => {
     expect(ctx.logs[0]).toMatch(/^warn: Hardware encoding \(vaapi\) is not available: .*\/dev\/dri/);
   });
 
-  // Task 198: VAAPI and QSV are encoders of a Linux render device; the hint about the container is the Linux image's. Whatever the render node
+  // VAAPI and QSV are encoders of a Linux render device; the hint about the container is the Linux image's. Whatever the render node
   // says, a worker that is not on Linux takes the software line with its own reason.
   it.each([
     ['win32', 'vaapi', 'Windows'],
@@ -571,7 +571,7 @@ describe('video transformer: HDR and hardware', () => {
   });
 });
 
-describe('video transformer: the config checks (R533)', () => {
+describe('video transformer: the config checks', () => {
   let roots: string;
   const settings = {} as never;
   const problems = async (cfg: Record<string, unknown>) => videoTransformer.validate!(videoTransformer.config.parse(cfg), settings);
@@ -650,11 +650,11 @@ describe('video transformer: the config checks (R533)', () => {
     expect(() => make({ max_height: 100 })).toThrow('max_height: Must be at least 240');
   });
 
-  it('does not need the LUT file at create(): the file is checked at save time and again once per job (ledger 191)', async () => {
+  it('does not need the LUT file at create(): the file is checked at save time and again once per job', async () => {
     expect(() => make({ lut: path.join(roots, 'luts', 'later.cube') })).not.toThrow();
   });
 
-  it('fails a clip with a plain sentence, before ffmpeg runs, when the LUT was deleted after the instance was saved (ledger 190)', async () => {
+  it('fails a clip with a plain sentence, before ffmpeg runs, when the LUT was deleted after the instance was saved', async () => {
     const lut = path.join(roots, 'luts', 'slog3.cube');
     await writeFile(lut, 'LUT_3D_SIZE 2');
     const transformer = make({ lut });

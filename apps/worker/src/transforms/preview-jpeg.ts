@@ -12,7 +12,7 @@ import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 
 /**
- * The built-in RAW and MPO transform (Task 105). Not a RAW decoder: a RAW file already holds the camera's own JPEG
+ * The built-in RAW and MPO transform. Not a RAW decoder: a RAW file already holds the camera's own JPEG
  * rendering, and the transform hands that on, the largest embedded one (the thumbnailer's extraction, `previews.ts`), upright
  * and with the RAW's metadata. A preview too small to be worth it (`min_long_edge`) is not used and the RAW passes through. An
  * MPO (a 3D camera's file, two JPEGs in one) gives its left eye as it is and, if asked, its right eye. What each maker
@@ -50,7 +50,7 @@ export const isMpo = (relpath: string): boolean => extOf(relpath) === 'mpo';
 /**
  * exiftool's arguments to give the preview the RAW's metadata (EXIF with the capture time and camera, XMP, maker notes where
  * a JPEG can hold them): everything but the embedded images (the JPEG already is the picture, and a RAW's thumbnail is not upright)
- * and the pixel size the RAW states (the preview is a different size; ledger 255), then `Orientation` 1 after the copy, because the
+ * and the pixel size the RAW states (the preview is a different size), then `Orientation` 1 after the copy, because the
  * pixels are upright (the RAW's turn, or failing that the preview's own, was applied to them) and the tag would turn them again.
  * The preview's own ICC profile stays (the RAW's is not copied over it).
  */

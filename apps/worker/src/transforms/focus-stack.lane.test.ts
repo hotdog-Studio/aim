@@ -189,7 +189,7 @@ describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack 
     // is all on the left (the frame's width less the stack's): the stack's pixel (0, 0) is the first frame's (crop, 0).
     const origin = { x: main.origins[0]!.x + BRACKET_FRAME.width - meta.width!, y: main.origins[0]!.y };
     const measured = await Promise.all(main.centres.map((_, k) => bandSharpness(main, k, { file: stacked!.path!, origin })));
-    // The ratios are logged so the lane's output shows how much room the bound has (ledger 407).
+    // The ratios are logged so the lane's output shows how much room the bound has.
     for (const m of measured) console.info(`focus-stack lane: stack/own sharpness ratio ${(m.stack! / m.own).toFixed(3)} (band ${m.band})`);
     for (const m of measured) {
       // Close to the sharpest input, and far from the blurred one: a stack that averaged the frames would sit in between, near 0.5.
@@ -216,7 +216,7 @@ describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack 
     for (const m of measured) expect(m.stack!, JSON.stringify(measured)).toBeGreaterThan(20 * m.soft);
   });
 
-  it('needs -m for that: align_image_stack without it lines the same breathing bracket up worse (ledger 407)', async () => {
+  it('needs -m for that: align_image_stack without it lines the same breathing bracket up worse', async () => {
     const breathing = await makeFocusBracket(path.join(dir, 'breathing-compared'), { breathing: 0.012 });
     const [m, plain] = [await alignedDifference(breathing, true), await alignedDifference(breathing, false)];
     const [withM, without] = [m.difference, plain.difference];
@@ -295,7 +295,7 @@ describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack 
     // The retry happened and failed too, on both lanes (the second run meets the same frame).
     expect(retryLines(ctx.logs)).toEqual({ before: true, worked: false });
     expect(ctx.logs.some((l) => l.includes('the retry with -t 5 failed too'))).toBe(true);
-    // Nothing is left under the instance's work folder (each upper-case stem has a folder of its own, R775).
+    // Nothing is left under the instance's work folder (each upper-case stem has a folder of its own).
     const left = (await readdir(path.join(ctx.workDir, 'focus-stack-lane'), { recursive: true, withFileTypes: true })).filter((e) => e.isFile());
     expect(left).toEqual([]);
   });

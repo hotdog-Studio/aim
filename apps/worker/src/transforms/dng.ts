@@ -11,8 +11,8 @@ import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 
 /**
- * The built-in DNG conversion (Task 108): an Adobe DNG copy of each camera RAW, made by `dnglab convert` (a static Rust
- * binary the image downloads at a pinned release and SHA-256, R541). The camera's own file is the original and flows on
+ * The built-in DNG conversion: an Adobe DNG copy of each camera RAW, made by `dnglab convert` (a static Rust
+ * binary the image downloads at a pinned release and SHA-256). The camera's own file is the original and flows on
  * as it is; whether it is kept after the import is the instance's `keep_original`, and turning that off discards it
  * (docs/operations.md says so plainly). A camera dnglab has no decoder for is not a failure: the original goes on alone
  * and dnglab's own message is in the job log. Once dnglab has run, the DNG carries every tag of the original (the capture time, the
@@ -73,7 +73,7 @@ const EXIT_UNCONVERTIBLE = 7;
  * file, a crash, a damaged file of a camera it knows). For a camera with no decoder dnglab exits 7 and prints
  * `No decoder found, model 'X', make: 'Y', mode: ''` on stderr. Exit 7 alone is not enough: dnglab puts `Unsupported file:`
  * in front of any conversion error, so a refusal is exit 7 AND `No decoder found` in the stderr tail; everything else fails the
- * file. Both are read from the `ToolError`'s own fields (`kind`, `code`, `stderr`, ledger 313), not from its sentence or its cause.
+ * file. Both are read from the `ToolError`'s own fields (`kind`, `code`, `stderr`), not from its sentence or its cause.
  */
 export function unsupportedMessage(error: unknown): string | undefined {
   if (!(error instanceof ToolError) || error.kind !== 'exit' || error.code !== EXIT_UNCONVERTIBLE) return undefined;
@@ -114,7 +114,7 @@ async function convert(job: Job, file: MediaFile, out: string, ctx: ExportContex
 
 /**
  * Copies every tag of the original into the DNG, but not its embedded images (`PREVIEW_TAGS`: the preview, the thumbnail, the
- * full-size JPEG; R685): `exiftool -TagsFromFile <original> -all:all -x <each image tag>`. The DNG's preview is the instance's own
+ * full-size JPEG): `exiftool -TagsFromFile <original> -all:all -x <each image tag>`. The DNG's preview is the instance's own
  * setting (dnglab makes it, or does not), and the RAW's JPEGs would only make the DNG larger; the maker notes stay. The original
  * is the source of truth for the picture's metadata (the capture time, the camera's make and model as the camera spelt them, the
  * lens, the exposure, the position), whereas dnglab writes `Make` and `Model` from its own camera table (`Sony` for a file that says

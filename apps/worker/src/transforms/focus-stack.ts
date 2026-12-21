@@ -4,15 +4,15 @@ import { alignArgs as mergedAlignArgs, fusedTransformer, mergeDeps, refuseKind }
 import type { FuseJob, Labels, MergeDeps } from './merge-common.ts';
 
 /**
- * The built-in focus stack (Task 112): one picture, sharp all through, from a focus bracket (the same scene shot with the focus
+ * The built-in focus stack: one picture, sharp all through, from a focus bracket (the same scene shot with the focus
  * moved a step each time, as macro and landscape shooters do). `align_image_stack -m` lines the frames up and corrects the
  * change of magnification a focus step causes ("focus breathing"); `enfuse` then blends them by contrast with hard masks, so
- * every part of the picture comes whole from the one frame in which it is sharpest. It is the HDR merge's twin (Task 110) with
- * other tool settings: a grouped transform (R538) that hands the stage one bracket per call, the stack sits on the first file's
- * row, and with `keep_original` off the frames it used are dropped for it (R570). Both run on the shared flow in `merge-common.ts`.
+ * every part of the picture comes whole from the one frame in which it is sharpest. It is the HDR merge's twin with
+ * other tool settings: a grouped transform that hands the stage one bracket per call, the stack sits on the first file's
+ * row, and with `keep_original` off the frames it used are dropped for it. Both run on the shared flow in `merge-common.ts`.
  *
- * `enfuse` reads JPEG, TIFF and PNG, never RAW, so each shot contributes one such picture (R539): the JPEG of a RAW+JPEG pair,
- * else the largest JPEG embedded in the RAW (Task 105's extractor). The job log says which it used.
+ * `enfuse` reads JPEG, TIFF and PNG, never RAW, so each shot contributes one such picture: the JPEG of a RAW+JPEG pair,
+ * else the largest JPEG embedded in the RAW (the one the `preview-jpeg` transform extracts). The job log says which it used.
  */
 
 export const FOCUS_STACK_TYPE = 'focus-stack';
@@ -60,7 +60,7 @@ export const enfuseArgs = (aligned: readonly string[], out: string, config: Focu
 /** The things tests replace: a RAW's embedded preview and the exiftool write. */
 export type FocusStackDeps = MergeDeps;
 
-/** The stack's job for one instance: `<workDir>/focus-stack-<instance>/<folders>/<EXT>/<variant or original>/<stem>.stacked.<jpg|tif>` is where it goes (R564). */
+/** The stack's job for one instance: `<workDir>/focus-stack-<instance>/<folders>/<EXT>/<variant or original>/<stem>.stacked.<jpg|tif>` is where it goes. */
 const jobOf = (instanceId: string, config: FocusStackConfig, deps: FocusStackDeps): FuseJob => ({
   labels: LABELS,
   deps,

@@ -47,7 +47,7 @@ describe('captureSeconds and orderFiles', () => {
   });
 });
 
-describe('medianOf and autoGapS (R538: 1.5 times the median interval)', () => {
+describe('medianOf and autoGapS (1.5 times the median interval)', () => {
   it('takes the middle of an odd list and the mean of the middle two of an even one', () => {
     expect([medianOf([3, 1, 2]), medianOf([4, 1, 2, 3]), medianOf([7])]).toEqual([2, 2.5, 7]);
     expect(medianOf([])).toBeUndefined();
@@ -118,7 +118,7 @@ describe('formGroups by sequence', () => {
     expect(formGroups(paused, resolveGroup({ min_files: 3 }))).toHaveLength(2);
   });
 
-  it('finds a 30-frame 2 s sequence on a card of 200 ordinary shots minutes apart: one group of 30, nothing else (R569)', () => {
+  it('finds a 30-frame 2 s sequence on a card of 200 ordinary shots minutes apart: one group of 30, nothing else', () => {
     const ordinary = Array.from({ length: 200 }, (_, i) => shot(`${D}/O${String(i).padStart(3, '0')}.JPG`, i * 180));
     const sequence = Array.from({ length: 30 }, (_, i) => shot(`${D}/S${String(i).padStart(3, '0')}.JPG`, 9000 + 7 + i * 2));
     const groups = formGroups([...ordinary, ...sequence], resolveGroup({ min_files: 24 }));
@@ -126,7 +126,7 @@ describe('formGroups by sequence', () => {
     expect(groups[0]!.map((f) => f.relpath)).toEqual(sequence.map((f) => f.relpath));
   });
 
-  it('finds the sequence when the ordinary shots are faster than its interval: clusters of five shots 3 s apart, 10 minutes between (R569)', () => {
+  it('finds the sequence when the ordinary shots are faster than its interval: clusters of five shots 3 s apart, 10 minutes between', () => {
     const ordinary = Array.from({ length: 40 }, (_, c) => Array.from({ length: 5 }, (_, i) => shot(`${D}/C${c}_${i}.JPG`, c * 600 + i * 3))).flat();
     const sequence = Array.from({ length: 30 }, (_, i) => shot(`${D}/S${String(i).padStart(3, '0')}.JPG`, 100 + i * 10));
     const groups = formGroups([...ordinary, ...sequence], resolveGroup({ min_files: 24 }));
@@ -299,7 +299,7 @@ describe('formGroups by bracket', () => {
     expect(names(formGroups(files, resolved({ by: 'bracket', min_files: 2 })))).toEqual([['1.JPG', '2.JPG']]);
   });
 
-  describe('a RAW+JPEG pair is one shot (R574)', () => {
+  describe('a RAW+JPEG pair is one shot', () => {
     /** A RAW and a JPEG of each stem, the JPEG repeating the RAW's bracket data unless `jpeg` says otherwise. */
     const pairs = (data: MediaBracket[], at = 0, jpeg: (bracket: MediaBracket) => MediaBracket | undefined = (x) => x): MediaFile[] =>
       data.flatMap((bracket, i) => {
@@ -352,7 +352,7 @@ describe('formGroups by bracket', () => {
     });
   });
 
-  describe('focus brackets join on time alone (R578)', () => {
+  describe('focus brackets join on time alone', () => {
     const canon = (relpath: string, at: number, patch: Partial<MediaFile> = {}): MediaFile =>
       shot(relpath, at, { bracket: bracketOf(tags({ FocusBracketing: 'Enable', ExposureCompensation: 0 })), make: 'Canon', camera: 'EOS R5', ...patch });
 
@@ -387,7 +387,7 @@ describe('formGroups by bracket', () => {
     });
   });
 
-  describe('an offset-only maker (R580): the outer shots carry a non-zero offset, the middle one 0 and no mode tag', () => {
+  describe('an offset-only maker: the outer shots carry a non-zero offset, the middle one 0 and no mode tag', () => {
     /** What bracketOf reads from Nikon's ExposureBracketValue alone. */
     const nikon = (relpath: string, at: number, value: number | string, patch: Partial<MediaFile> = {}): MediaFile =>
       shot(relpath, at, { bracket: bracketOf(tags({ ExposureBracketValue: value })), ...patch });
@@ -452,7 +452,7 @@ describe('formGroups by bracket', () => {
       expect(formGroups(files, resolved({ by: 'bracket' }))).toEqual([]);
     });
 
-    it('keeps RAW+JPEG pairs one shot each (R574): three offset-only pairs form one group of six', () => {
+    it('keeps RAW+JPEG pairs one shot each: three offset-only pairs form one group of six', () => {
       const pairs = [-1, 0, 1].flatMap((v, i) => [nikon(`${D}/DSC_000${i + 1}.NEF`, i, v), nikon(`${D}/DSC_000${i + 1}.JPG`, i, v)]);
       expect(names(formGroups(pairs, resolved({ by: 'bracket' })))).toEqual([['DSC_0001.JPG', 'DSC_0001.NEF', 'DSC_0002.JPG', 'DSC_0002.NEF', 'DSC_0003.JPG', 'DSC_0003.NEF']]);
     });
@@ -465,7 +465,7 @@ describe('formGroups with same_camera and a JPEG that lacks Make and Model', () 
   const strippedPairs = (n: number): MediaFile[] =>
     Array.from({ length: n }, (_, i) => [shot(`${D}/${i + 1}.CR3`, i, CANON), shot(`${D}/${i + 1}.JPG`, i)]).flat();
 
-  it('gives a JPEG the Make and Model of the RAW it shares its stem with, so a pair stays one shot (R601)', () => {
+  it('gives a JPEG the Make and Model of the RAW it shares its stem with, so a pair stays one shot', () => {
     const files = strippedPairs(3);
     expect(names(formGroups(files, resolved({ by: 'sequence', max_gap_s: 5 })))).toEqual([['1.CR3', '1.JPG', '2.CR3', '2.JPG', '3.CR3', '3.JPG']]);
   });
