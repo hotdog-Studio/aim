@@ -1,4 +1,4 @@
-// The notification seam (design 6.6): one notice, shown the way this system and this install can show it. Plain logic: Electron's
+// The notification seam: one notice, shown the way this system and this install can show it. Plain logic: Electron's
 // `Notification`, the tray and the file system come in as parameters, and nothing here loads Electron.
 //
 // Windows shows a toast only for an app that has a Start menu entry (the installer writes one; the

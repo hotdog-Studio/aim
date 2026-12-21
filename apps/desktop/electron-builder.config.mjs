@@ -1,12 +1,12 @@
-// The packager's configuration for the desktop app (design 6.10, Task 221): electron-builder 26.18.1, pinned. `corepack pnpm build:desktop` (scripts/build-desktop.mjs)
+// The packager's configuration for the desktop app: electron-builder 26.18.1, pinned. `corepack pnpm build:desktop` (scripts/build-desktop.mjs)
 // passes this file to it as `--config`; scripts/desktop-config.test.mjs pins every value below and checks the whole object against the packager's own schema.
 //
-// What it makes, in `dist/desktop/`: for Windows x64 (the desktop app is Windows-only, D144) the unpacked app, a per-user installer and a zip of the same folder:
+// What it makes, in `dist/desktop/`: for Windows x64 (the desktop app is Windows-only) the unpacked app, a per-user installer and a zip of the same folder:
 //   dist/desktop/win-unpacked/           AIM.exe, resources/app.asar (the shell: dist/main.cjs, dist/preload.cjs, static/) and resources/aim/ (the server folder)
 //   dist/desktop/AIM-<version>-win-x64-setup.exe, dist/desktop/AIM-<version>-win-x64.zip
 // The packager takes the platform and the architecture from its command line (scripts/build-desktop.mjs): the `win` block is read for `--win`.
 //
-// Everything that needs a program from the internet is named in the report of Task 221; the settings that keep it short are the icon (an .ico, so that the packager
+// Everything that needs a program from the internet is named in scripts/build-desktop.mjs; the settings that keep it short are the icon (an .ico, so that the packager
 // runs no icon tool) and the unsigned Windows build below.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -29,7 +29,7 @@ export { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName };
 /** Electron's zip for Windows x64, and its SHA-256 in ELECTRON_CHECKSUMS. */
 export const ELECTRON_ZIP = electronZipName('win32', 'x64');
 
-/** The server folder's place inside `resources/`: `<resources>/aim` is where the shell looks (design 6.1). */
+/** The server folder's place inside `resources/`: `<resources>/aim` is where the shell looks. */
 export const SERVER_FOLDER = 'aim';
 /** Where the build puts the server folder before the packager copies it into the app (scripts/build-desktop.mjs makes it with `build:app --with-node`). */
 export const SERVER_BUILD_DIR = path.join(ROOT, 'dist', 'desktop-aim');
@@ -37,7 +37,7 @@ export const SERVER_BUILD_DIR = path.join(ROOT, 'dist', 'desktop-aim');
 export const OUTPUT_DIR = path.join(ROOT, 'dist', 'desktop');
 
 /**
- * Electron's fuses (design 6.10; the shell's security review): a packaged AIM cannot be turned into a general-purpose runtime.
+ * Electron's fuses (the shell's security review): a packaged AIM cannot be turned into a general-purpose runtime.
  * - `runAsNode: false`: `ELECTRON_RUN_AS_NODE` is not honoured, so `AIM.exe` never runs as a plain Node that runs anyone's script.
  * - `enableNodeOptionsEnvironmentVariable: false`: `NODE_OPTIONS` (and `NODE_EXTRA_CA_CERTS`) are ignored.
  * - `enableNodeCliInspectArguments: false`: `--inspect` and its kin are ignored, and SIGUSR1 starts no inspector.
@@ -45,7 +45,7 @@ export const OUTPUT_DIR = path.join(ROOT, 'dist', 'desktop');
  * - `enableEmbeddedAsarIntegrityValidation: true`: the archive's header hash, which the packager writes into the program, is checked when the archive loads (Electron 30 and later).
  * - `grantFileProtocolExtraPrivileges: false`: a page loaded from `file:` has no more than a page in a browser has (no `fetch` of other `file:` assets, no service worker, no access to every other `file:` frame).
  *   The shell's only `file:` pages are its starting page and its failed page; they are in `asarUnpack` below, and the shell loads them from `app.asar.unpacked/static` (apps/desktop/src/boot.ts).
- * Whether the app starts with all six, and the two pages show their text, is shown by the app smoke (Task 232), not here.
+ * Whether the app starts with all six, and the two pages show their text, is shown by the app smoke, not here.
  * The server folder is outside the archive and is not covered: it is plain files, started by AIM's own Node as a child process, never by Electron.
  */
 export const FUSES = {
@@ -68,7 +68,7 @@ export function releaseVersion(root = ROOT) {
 }
 
 /**
- * The tools the installer carries as archives of their own (D170): the ones the Windows x64 platform ships in the manifest (`shippedToolIds`). The packager's copy of the server folder
+ * The tools the installer carries as archives of their own: the ones the Windows x64 platform ships in the manifest (`shippedToolIds`). The packager's copy of the server folder
  * leaves their folders out, so its archive of the app holds none of them; scripts/build-desktop.mjs makes one archive for each and puts the folders back into the unpacked app and the zip.
  */
 const WINDOWS_KEY = platformKey('win32', 'x64');
@@ -78,7 +78,7 @@ export const serverFilter = (toolIds, key = WINDOWS_KEY) => ['**/*', ...toolIds.
 
 /**
  * The configuration for `version`. `serverDir` is the server folder to copy into `resources/aim/`, `outputDir` where the packager writes. Both default to the
- * build's own folders; a test hands others. `toolIds` are the tools left out of the copy (the installer's own archives carry them, D170).
+ * build's own folders; a test hands others. `toolIds` are the tools left out of the copy (the installer's own archives carry them).
  */
 export function createConfig({ version = releaseVersion(), serverDir = SERVER_BUILD_DIR, outputDir = OUTPUT_DIR, toolIds = shippedToolIds(loadManifest(), WINDOWS_KEY) } = {}) {
   return {
@@ -94,7 +94,7 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     // in the packager's targets/targetUtil.js, used for NSIS's APP_FILENAME), and the workspace's `@aim/desktop` would make `%LOCALAPPDATA%\Programs\@aimdesktop`. The workspace package keeps its name.
     extraMetadata: { name: PRODUCT_NAME, version },
     directories: { output: outputDir, buildResources: 'build' },
-    // The shell's two bundles and its two static pages, and package.json (the packager adds it). The shell has no runtime dependency (design 6.1): nothing of node_modules goes in.
+    // The shell's two bundles and its two static pages, and package.json (the packager adds it). The shell has no runtime dependency: nothing of node_modules goes in.
     files: ['dist/**/*', 'static/**/*'],
     asar: true,
     // The shell's two pages stay outside the archive: with the fuse above off, a `file:` page is read from a plain folder (`app.asar.unpacked/static`, where boot.ts points the shell).
@@ -104,7 +104,7 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     // here); a `beforeBuild` that answers false is the packager's own way to say "node_modules are handled outside": no rebuild, no collection, no pnpm.
     beforeBuild: () => false,
     // The server folder, the notice and the licence beside the archive. A program cannot be started from inside an archive, so `aim/` (Node, the helper, the tools) is plain files.
-    // The five optional tools are left out of the app's archive: the installer carries each as an archive of its own and unpacks the ticked ones after the app (D170, installer.nsh), and the
+    // The five optional tools are left out of the app's archive: the installer carries each as an archive of its own and unpacks the ticked ones after the app (installer.nsh), and the
     // build puts them back into the unpacked app and the zip (scripts/build-desktop.mjs), which stay whole.
     extraResources: [
       { from: serverDir, to: SERVER_FOLDER, filter: serverFilter(toolIds) },
@@ -132,14 +132,14 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       ],
       // The program asks for no elevation (the manifest says asInvoker).
       requestedExecutionLevel: 'asInvoker',
-      // Unsigned (D111, D120): nothing is signed and no certificate is configured. Say so, so that the packager does not look at every program of the server folder (node.exe, ffmpeg.exe, ...)
+      // Unsigned: nothing is signed and no certificate is configured. Say so, so that the packager does not look at every program of the server folder (node.exe, ffmpeg.exe, ...)
       // to sign it, and never changes one of them. The icon and the version are still put into AIM.exe.
       signExecutable: false,
       artifactName: 'AIM-${version}-win-${arch}.${ext}',
     },
     nsis: {
       artifactName: 'AIM-${version}-win-${arch}-setup.${ext}',
-      // A short wizard for the signed-in user only (D150): the components page (what AIM installs, with the optional tools to untick: D151, D152), the progress page and the Finish page
+      // A short wizard for the signed-in user only: the components page (what AIM installs, with the optional tools to untick), the progress page and the Finish page
       // ("Run AIM", "Start when I sign in"). No welcome, licence or folder page: the folder is %LOCALAPPDATA%\Programs\AIM, as it was. What keeps it from ever asking for administrator
       // rights is `perMachine: false` (the template then says `RequestExecutionLevel user`), `allowElevation: false` (no all-users choice) and build/installer.nsh, which answers the
       // install-mode page "the current user" so that the page never shows. The pages, the choices and the Finish page's two boxes are installer.nsh's; scripts/desktop-config.test.mjs pins them.
@@ -155,7 +155,7 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       // No auto-update in this release: no blockmap, no differential package, and no elevation helper beside the program (it exists for per-machine installs).
       differentialPackage: false,
       packElevateHelper: false,
-      // The orderly stop in place of the packager's forced one (design 6.10); `build/installer.nsh`, found in the build resources folder.
+      // The orderly stop in place of the packager's forced one; `build/installer.nsh`, found in the build resources folder.
       include: 'installer.nsh',
       // `warningsAsErrors` is left at the packager's default (true), on purpose: it shows no compiler output unless DEBUG is set, so a warning in a script nobody has compiled would pass unseen
       // if this were off; on, the first build stops with the compiler's own message.

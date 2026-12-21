@@ -1,4 +1,4 @@
-// The window's right-click menu (D159). Electron shows none unless the app makes one, and the window has no application menu. Plain logic like `tray.ts`: what is under the pointer
+// The window's right-click menu. Electron shows none unless the app makes one, and the window has no application menu. Plain logic like `tray.ts`: what is under the pointer
 // comes in (the `context-menu` event's parameters), a template goes out, and Electron's contents, menu and clipboard come in as parameters, so nothing here loads Electron.
 //
 // What the menu is, by what is under the pointer, on a page of the app's own origin:
@@ -159,7 +159,7 @@ export interface ContextMenuDeps {
   contents: MenuContents;
   /** The origin the window was secured for, undefined until `secure` was called: a window that trusts nothing yet is showing the shell's own page. */
   origin: () => string | undefined;
-  /** The web is no longer trusted (design 6.7). */
+  /** The web is no longer trusted. */
   distrusted: () => boolean;
   /** The window's budgeted opener for the system's browser, the same one a clicked link uses. */
   open: (href: string) => void;

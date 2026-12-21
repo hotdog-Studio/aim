@@ -1,4 +1,4 @@
-// readSettings tells three cases apart (Task 217, fix round 3): absent, read but not usable, and could not be read. The file system is real;
+// readSettings tells three cases apart: absent, read but not usable, and could not be read. The file system is real;
 // the calls that must fail are replaced.
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

@@ -1,4 +1,4 @@
-// The shell and start at sign-in (design 6.6, D109): a start the sign-in entry made (`--hidden`) stays in the tray, the system's entry is read once
+// The shell and start at sign-in: a start the sign-in entry made (`--hidden`) stays in the tray, the system's entry is read once
 // at each start so the setting says what is real, and every change of the switch makes the entry follow. The shell, its server, window, tray and
 // the start entry's control are the fakes of shell-harness.ts.
 import { describe, expect, it, vi } from 'vitest';
@@ -296,7 +296,7 @@ describe('a change of the switch makes the entry follow', () => {
     expect(h.autostart.apply).not.toHaveBeenCalled();
   });
 
-  it('is still told to the settings hook, which Tasks 227 and 228 may use', async () => {
+  it('is still told to the settings hook', async () => {
     const h = await running({ tray: true, autostart: { entry: false } });
     await h.pageSettings().update({ startAtSignIn: true });
     await flush();

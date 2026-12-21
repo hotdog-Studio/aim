@@ -1,4 +1,4 @@
-// The shell's state machine (design 6.2): it owns the single-instance lock, AIM's server and the window, and decides when each starts and ends.
+// The shell's state machine: it owns the single-instance lock, AIM's server and the window, and decides when each starts and ends.
 // Plain logic: Electron's lock, quit and window, the files, the ports, the server and the clock all come in as parameters, so every path
 // is tested on fakes, and nothing here loads Electron.
 //
@@ -7,13 +7,13 @@
 //   - the window stays and says AIM is stopping until the supervisor has exited, and only then does the app quit;
 //   - the app never exits while its server lives, and never ends the server any other way than the supervisor's own stop;
 //   - a start that does not come up shows why and the log's last lines, and a server nobody owns is stopped;
-//   - the web must prove it holds the secret before the secret is attached to any request or its page is loaded (design 6.4);
+//   - the web must prove it holds the secret before the secret is attached to any request or its page is loaded;
 //   - no path ends with a process the user cannot reach: a hidden window always has a tray whose menu quits, and a second launch still
-//     shows the window (design 6.6);
+//     shows the window;
 //   - a start the system's sign-in entry made (`--hidden`) makes the window and does not show it; the tray is the way in, and with no tray the
-//     window is shown (design 6.6).
+//     window is shown.
 //
-// The tray (design 6.6, D103): with one, closing the window while AIM starts or runs HIDES it and AIM goes on; the tray's menu opens the window
+// The tray: with one, closing the window while AIM starts or runs HIDES it and AIM goes on; the tray's menu opens the window
 // and quits. Without one (the system gave none) every close behaves as it did before the tray: it stops AIM.
 //
 // This file keeps the life cycle only: the state, the lock, the start (the proof, a failed start), the stop (asking the supervisor, its exit) and
@@ -62,10 +62,10 @@ export type { Shell, ShellDeps, ShellState, ShellWindow, WindowHandlers } from '
 export { OPEN_ON_CARD_GAP_MS } from './page-side.ts';
 export { MAX_ACTIVITY_CHARS, activityText } from './tray-side.ts';
 
-/** Where Settings shows the pane "Desktop app" (D153), which holds the switch for other devices: the tray's "Other devices…" opens the app here. The pane is the section whose id is this fragment. */
+/** Where Settings shows the pane "Desktop app", which holds the switch for other devices: the tray's "Other devices…" opens the app here. The pane is the section whose id is this fragment. */
 export const OTHER_DEVICES_PATH = '/settings#desktop-app';
 
-/** A stop, and the app's quit, wait this long for an off that is being written again, no longer (design 6.7): a disk that never answers must not keep AIM from stopping. */
+/** A stop, and the app's quit, wait this long for an off that is being written again, no longer: a disk that never answers must not keep AIM from stopping. */
 export const OFF_WRITE_WAIT_MS = 2000;
 
 /** The ack of a launch may hold the window back this long, no longer: a write that cannot finish (a stalled disk) is logged and the window is shown without it. */
@@ -138,7 +138,7 @@ export function createShell(deps: ShellDeps): Shell {
     },
     saved: (next, previous) => {
       autostart.follow(next, previous);
-      // An off that could not be written is written again with every change that works (design 6.7).
+      // An off that could not be written is written again with every change that works.
       trust.devices.saved(next.otherDevices);
       return deps.settingsSaved?.(next, previous);
     },
@@ -271,7 +271,7 @@ export function createShell(deps: ShellDeps): Shell {
   const withRevision = (document: DesktopSettings): PageSettings => ({ ...document, revision });
 
   /**
-   * The settings as the window's page reads and changes them (D146). A read asks the real start entry first, so a switch turned off in Task Manager shows as off; a change of
+   * The settings as the window's page reads and changes them. A read asks the real start entry first, so a switch turned off in Task Manager shows as off; a change of
    * `startAtSignIn` answers only after the entry followed it, and a refusal of the system is a `SettingsRefusedError` (the switch is already back as the system has it).
    */
   const pageSettings: SettingsAccess = {
@@ -331,7 +331,7 @@ export function createShell(deps: ShellDeps): Shell {
   function askStop(): void {
     if (handle === undefined || !alive || stopAsked) return;
     stopAsked = true;
-    // From a stop on, the window trusts the port no more (design 6.7).
+    // From a stop on, the window trusts the port no more.
     trust.distrustWeb();
     const server = handle;
     // An off that could not be saved is written once more first, so the next start does not open the door again; the stop waits for it for `OFF_WRITE_WAIT_MS` at most.
@@ -353,7 +353,7 @@ export function createShell(deps: ShellDeps): Shell {
       return;
     }
     if (state !== 'stopping') {
-      // The window trusts the web no more before it shows anything else (design 6.7).
+      // The window trusts the web no more before it shows anything else.
       trust.distrustWeb();
       setState('stopping');
       attempt(() => window?.showStatus(STOPPING_HEADING, STOPPING_DETAIL));
@@ -411,7 +411,7 @@ export function createShell(deps: ShellDeps): Shell {
     try {
       if (window === undefined) throw new Error('there is no window');
       window.showFailure({ heading, reason, log });
-      // A window that was hidden is shown: a server that ended by itself while nobody looked is something the user must see (design 6.6).
+      // A window that was hidden is shown: a server that ended by itself while nobody looked is something the user must see.
       if (visibility.hidden()) visibility.reveal();
     } catch {
       attempt(() => deps.showError(reason));
@@ -439,7 +439,7 @@ export function createShell(deps: ShellDeps): Shell {
   /** The window of a start the sign-in entry made has been shown (or the switch said to stay in the tray): once per run, so a window the user hid again is not shown by a start that goes on. */
   let signInDecided = false;
 
-  /** A start the sign-in entry made (`--hidden`) shows the window when "Show the window at sign-in" and "Start when I sign in" are both on (D148); otherwise it stays in the tray (a hand-made `AIM.exe --hidden` with the start off is not a sign-in start). */
+  /** A start the sign-in entry made (`--hidden`) shows the window when "Show the window at sign-in" and "Start when I sign in" are both on; otherwise it stays in the tray (a hand-made `AIM.exe --hidden` with the start off is not a sign-in start). */
   function showForSignIn(settings: DesktopSettings): void {
     if (signInDecided || deps.startHidden !== true) return;
     signInDecided = true;
@@ -490,7 +490,7 @@ export function createShell(deps: ShellDeps): Shell {
     if (!live(id)) return;
     if (!(await workerHoldsFolder(server, lockBefore, id))) return;
     // Whatever answers the health route is not yet known to be AIM's web: another program may have taken the port after the free check.
-    // The web proves it holds the secret, and only then does anything go into the window (design 6.4).
+    // The web proves it holds the secret, and only then does anything go into the window.
     if (!(await proveWeb(ports.webPort, secret, id))) return;
     // The window's session is kept between runs: whatever an earlier visitor of the port left in it that runs code (a service worker, a
     // cached script) is cleared before the page loads, and a clearing that fails is a failed start.
@@ -500,13 +500,13 @@ export function createShell(deps: ShellDeps): Shell {
       throw new ClearStateError();
     }
     if (!live(id)) return;
-    // A stop that began without the shell (the supervisor said so, design 6.7) leaves nothing to open.
+    // A stop that began without the shell (the supervisor said so) leaves nothing to open.
     if (!alive || trust.distrusted()) throw supervisorEnded();
     shown.secure(origin, secret);
     trust.trustOrigin(origin);
     setState('running');
     shown.loadApp(origin);
-    // A switch that was left on opens the door now, with no question, and only after the proof (design 6.7).
+    // A switch that was left on opens the door now, with no question, and only after the proof.
     trust.devices.started();
   }
 
@@ -949,7 +949,7 @@ export function createShell(deps: ShellDeps): Shell {
 
   /**
    * Another launch told this AIM its id. The ack comes first, before anything is shown or stopped: it is this AIM's word that it was told. It is decided at EVERY ask, because a launch asks again every
-   * 500 ms with the same id. An AIM that is stopping acknowledges a launch only while it is finishing a file (one AIM, D157): the window, with its progress and Quit now, is raised at the first
+   * 500 ms with the same id. An AIM that is stopping acknowledges a launch only while it is finishing a file (one AIM): the window, with its progress and Quit now, is raised at the first
    * ask that is acknowledged and the launch ends by itself. A stopping AIM with no file in flight writes none, and neither does one that has ended: the launch waits for the old AIM's lock and starts
    * (a person who quits and opens AIM again gets an AIM), and a launch asked before the first file was reported is acknowledged at a later ask.
    */

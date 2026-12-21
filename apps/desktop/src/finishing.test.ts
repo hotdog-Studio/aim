@@ -13,7 +13,7 @@ describe('formatBytes writes sizes the way the app does', () => {
 });
 
 describe('sizesText: how far a file is', () => {
-  it('names the unit on both values, also when it is the same one (D163)', () => {
+  it('names the unit on both values, also when it is the same one', () => {
     expect(sizesText(3_200_000_000, 8_000_000_000)).toBe('3.2 GB of 8 GB');
     expect(sizesText(950_000_000, 8_000_000_000)).toBe('950 MB of 8 GB');
     expect(sizesText(0, 8_000_000_000)).toBe('0 B of 8 GB');
@@ -30,7 +30,7 @@ describe('sizesText: how far a file is', () => {
   });
 });
 
-describe('finishingText: the line the Stopping window shows (D155)', () => {
+describe('finishingText: the line the Stopping window shows', () => {
   it('names the file and how far it is', () => {
     expect(finishingText(line())).toBe('Finishing BIG_0001.MOV (3.2 GB of 8 GB)');
     expect(finishingText(line({ bytesTotal: null }))).toBe('Finishing BIG_0001.MOV (3.2 GB done)');

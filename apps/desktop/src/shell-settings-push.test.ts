@@ -1,4 +1,4 @@
-// The shell and the settings the window's page shows (D153): every change of the settings document is pushed to the window, whoever made it (the tray, the page, the real
+// The shell and the settings the window's page shows: every change of the settings document is pushed to the window, whoever made it (the tray, the page, the real
 // start entry), and the page's "Open the log folder" opens the same folder as the tray's item. The shell, its window and its tray are the fakes of shell-harness.ts.
 import { describe, expect, it } from 'vitest';
 import { flush, harness, running } from '../test/shell-harness.ts';

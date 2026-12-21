@@ -34,7 +34,7 @@ describe('the bridge', () => {
     expect(bridge.importFolderNote).toBe(INFO.importFolderNote);
   });
 
-  it('exposes no call that returns the secret, the environment or a path (design 6.4)', () => {
+  it('exposes no call that returns the secret, the environment or a path', () => {
     const names = Object.keys(createBridge(INFO, vi.fn(), vi.fn())).join(' ').toLowerCase();
     for (const word of ['secret', 'env', 'path', 'token', 'header']) expect(names).not.toContain(word);
     expect(Object.values(CHANNELS).join(' ').toLowerCase()).not.toMatch(/secret|env|path|token/);
@@ -80,7 +80,7 @@ describe('the bridge', () => {
 });
 
 
-describe('the two calls of the switch for other devices (design 6.7)', () => {
+describe('the two calls of the switch for other devices', () => {
   it('send over their own channels: the state is asked for with nothing, and the switch is turned with a true or false, and answer what came back', async () => {
     const invoke = vi.fn(async (channel: string) => ({ channel }));
     const bridge = createBridge(INFO, invoke, vi.fn());
@@ -133,7 +133,7 @@ describe('the two settings calls', () => {
   });
 });
 
-describe('the four calls that tell the shell what is going on (design 6.6)', () => {
+describe('the four calls that tell the shell what is going on', () => {
   const NOTICE = { id: 7, title: 'SONY-1 imported', body: '340 files', href: '/jobs/12' };
 
   it('send what the page gave over their own channels, and answer nothing: they are fire-and-forget', () => {
@@ -194,7 +194,7 @@ describe('installBridge (what the preload does)', () => {
     expect(expose).not.toHaveBeenCalled();
   });
 
-  it('exposes nothing on any other kind of page than the app\'s own and the shell\'s own, with the information there (design 6.2)', () => {
+  it('exposes nothing on any other kind of page than the app\'s own and the shell\'s own, with the information there', () => {
     for (const protocol of ['https:', 'about:', 'data:', 'aim:', 'blob:', 'HTTP:', 'File:', '']) {
       const expose = vi.fn();
       expect(installBridge([infoArgument(INFO)], protocol, vi.fn(), expose, vi.fn()), protocol).toBe(false);
@@ -202,7 +202,7 @@ describe('installBridge (what the preload does)', () => {
     }
   });
 
-  it('gives the shell\'s own pages (file:) only the Stopping bridge, never the app\'s, with or without the information on the command line (D155)', () => {
+  it('gives the shell\'s own pages (file:) only the Stopping bridge, never the app\'s, with or without the information on the command line', () => {
     for (const argv of [[infoArgument(INFO)], ['aim.exe']]) {
       const expose = vi.fn();
       expect(installBridge(argv, 'file:', vi.fn(), expose, vi.fn())).toBe(true);
@@ -214,7 +214,7 @@ describe('installBridge (what the preload does)', () => {
   });
 });
 
-describe('the Stopping bridge (D155)', () => {
+describe('the Stopping bridge', () => {
   const VIEW: StoppingView = { n: 2, progress: 'Finishing a.mov (1 GB of 2 GB)', announce: 'Finishing a.mov.', quit: { state: 'offered', label: 'Quit now', cost: 'It costs.' } };
 
   it('asks the shell for the view and for Quit now over channels of their own, carrying nothing the page chose', async () => {
@@ -259,7 +259,7 @@ describe('the Stopping bridge (D155)', () => {
   });
 });
 
-describe('the subscription to the settings (D153)', () => {
+describe('the subscription to the settings', () => {
   /** A subscribe that remembers its listeners by channel, as the preload's `ipcRenderer.on` does, and the means to push to them. */
   function pushes() {
     const listeners = new Map<string, Set<(payload: unknown) => void>>();
@@ -332,7 +332,7 @@ describe('the subscription to the settings (D153)', () => {
   });
 });
 
-describe('the log folder call (D153)', () => {
+describe('the log folder call', () => {
   it('is an invoke of its own channel that carries no argument: the page passes no path', async () => {
     const invoke = vi.fn(() => Promise.resolve(undefined));
     await expect(createBridge(INFO, invoke, vi.fn()).openLogFolder()).resolves.toBeUndefined();

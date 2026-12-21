@@ -1,4 +1,4 @@
-// The programs the desktop packager downloads for the Windows app, pinned in ONE small place (design 6.10, Task 231): Electron's own zip. Three readers hold the same facts and none of them types them again: the packager's configuration
+// The programs the desktop packager downloads for the Windows app, pinned in ONE small place: Electron's own zip. Three readers hold the same facts and none of them types them again: the packager's configuration
 // (apps/desktop/electron-builder.config.mjs: Electron's version and the zips' hashes it gives the packager), the build (scripts/build-desktop.mjs: what the packager
 // would have to download, checked before any slow step) and the fetcher that puts them where the packager looks (scripts/fetch-packager.mjs, run once as a layer of the
 // lane image). The lane image's hash takes in THIS file and the fetcher and nothing else of them, so a change to the build or the configuration that is not a pin

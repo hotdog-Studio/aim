@@ -13,7 +13,7 @@ export const PREVIOUS_RUN_DETAIL = 'Another run of AIM is still using this setti
 export const STOPPING_HEADING = 'Stopping AIM…';
 export const STOPPING_DETAIL = 'AIM is stopping. A file that is being copied is finished first, however long that takes, so that no file is lost. This window closes by itself.';
 
-/** Quit now (D155): the button the Stopping window offers while a file is being finished, what it costs in a few words, and what the window says once it was pressed. */
+/** Quit now: the button the Stopping window offers while a file is being finished, what it costs in a few words, and what the window says once it was pressed. */
 export const QUIT_NOW_LABEL = 'Quit now';
 export const QUIT_NOW_COST = 'Stops AIM at once. The file being copied is not finished: AIM removes the half copy and copies the file again next time.';
 export const QUIT_NOW_ASKED = 'Stopping now. This window closes by itself.';
@@ -42,19 +42,19 @@ export function relaunchFailedText(): string {
   return `${RELAUNCH_FAILED_TEXT} ${RELAUNCH_UNRESPONSIVE_WINDOWS}`;
 }
 
-/** The sentence for Settings when the default import folder was kept out of OneDrive (D119). It is plain on purpose: the docs task quotes it. */
+/** The sentence for Settings when the default import folder was kept out of OneDrive. It is plain on purpose: the docs task quotes it. */
 export const IMPORT_FOLDER_NOTE =
   'Your Pictures folder is inside OneDrive, so the default import folder is the AIM folder in your user folder instead: OneDrive would upload your raw photos and video and replace them with online-only placeholders. You can still choose a OneDrive folder yourself.';
 
-/** What the failed page says when the program on AIM's port could not prove it is AIM's own web (design 6.4). */
+/** What the failed page says when the program on AIM's port could not prove it is AIM's own web. */
 export const PROOF_FAILED_TEXT =
   "Another program is answering on AIM's port, so AIM did not open its page and sent it nothing. Close that program, or restart the computer, then start AIM again.";
 
-/** What the failed page says when the web gave no proof in time, twice: a slow or hung web, not a stranger (design 6.4). */
+/** What the failed page says when the web gave no proof in time, twice: a slow or hung web, not a stranger. */
 export const PROOF_NO_ANSWER_TEXT =
   "AIM's web did not give its proof in time, so AIM did not open its page and sent it nothing. Start AIM again. If this keeps happening, another program may be using AIM's port.";
 
-/** What the failed page says when the window's old service workers and caches could not be cleared before its page was opened (design 6.4); the window's storage has a folder of its own in AIM's data folder. */
+/** What the failed page says when the window's old service workers and caches could not be cleared before its page was opened; the window's storage has a folder of its own in AIM's data folder. */
 export const CLEAR_FAILED_TEXT =
   'AIM could not clear what an earlier visit left in its window, so it did not open its page. Start AIM again. If this keeps happening, close AIM and delete the window folder in its data folder.';
 
@@ -97,7 +97,7 @@ export function unexpectedExitText(exitCode: number): string {
   return exitCode < 0 ? 'AIM stopped unexpectedly.' : `AIM stopped unexpectedly (exit code ${exitCode}).`;
 }
 
-// ── The tray (design 6.6) ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── The tray ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export const TRAY_TOOLTIP = 'AIM';
 export const TRAY_OPEN = 'Open AIM';
@@ -114,20 +114,20 @@ export const START_ENTRY_REFUSED = "Windows did not let AIM change its start-up 
 /** What the page says when the file manager could not open the log folder (the real text is logged in the main process). */
 export const LOG_FOLDER_FAILED = 'AIM could not open the log folder.';
 
-/** The menu's second line (design 6.6): by the shell's state, and in `running` the activity text the page gave, or `TRAY_STATUS_IDLE` when there is none. */
+/** The menu's second line: by the shell's state, and in `running` the activity text the page gave, or `TRAY_STATUS_IDLE` when there is none. */
 export const TRAY_STATUS_STARTING = 'Starting…';
 export const TRAY_STATUS_STOPPING = 'Stopping…';
 export const TRAY_STATUS_IDLE = 'Idle';
 
-/** The notice shown the first time the window's close hides it (design 6.6). */
+/** The notice shown the first time the window's close hides it. */
 export const TRAY_HINT_TITLE = 'AIM is still running';
 export const TRAY_HINT_BODY = "AIM stays in the tray so imports keep going. To stop it, choose Quit AIM from the tray icon's menu.";
 
 /**
- * The question Quit asks while an import runs (design 6.6). What the detail says is what the worker does: a stop waits for the file in flight to land, however long
- * that takes (D154: `shutdown` in apps/worker/src/lifecycle.ts), and the job is then marked failed with the message `interrupted` (`failUnfinished`, lifecycle.ts); at the next
+ * The question Quit asks while an import runs. What the detail says is what the worker does: a stop waits for the file in flight to land, however long
+ * that takes (`shutdown` in apps/worker/src/lifecycle.ts), and the job is then marked failed with the message `interrupted` (`failUnfinished`, lifecycle.ts); at the next
  * start a card or camera still plugged in imports again with `auto_import` on, and the files the interrupted job finished are skipped (docs/operations.md, "Start-up"; the card
- * gate, apps/worker/src/devices-gate.ts). Quit now, which the Stopping window offers (D155), is the way out of a long wait.
+ * gate, apps/worker/src/devices-gate.ts). Quit now, which the Stopping window offers, is the way out of a long wait.
  */
 export const QUIT_QUESTION_TITLE = 'AIM';
 export const QUIT_QUESTION_MESSAGE = 'An import is running';
@@ -136,7 +136,7 @@ export const QUIT_QUESTION_DETAIL =
 export const QUIT_QUESTION_QUIT = 'Quit AIM';
 export const QUIT_QUESTION_CANCEL = 'Cancel';
 
-// ── The right-click menu (D159) ──────────────────────────────────────────────────────────────────────────────────────────────
+// ── The right-click menu ──────────────────────────────────────────────────────────────────────────────────────────────
 
 /** The labels of the window's right-click menu: only these, and no developer tools, new window, Save as, search, share or spelling item. */
 export const MENU_UNDO = 'Undo';
@@ -150,9 +150,9 @@ export const MENU_BACK = 'Back';
 export const MENU_FORWARD = 'Forward';
 export const MENU_RELOAD = 'Reload';
 
-// ── Other devices (design 6.7) ────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── Other devices ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The question the switch asks before AIM opens to other devices (design 6.7): fixed text of the shell, never the page's. Keep off is the default and the one Escape gives. */
+/** The question the switch asks before AIM opens to other devices: fixed text of the shell, never the page's. Keep off is the default and the one Escape gives. */
 export const OTHER_DEVICES_QUESTION_TITLE = 'AIM';
 export const OTHER_DEVICES_QUESTION_MESSAGE = 'Let other devices open AIM?';
 export const OTHER_DEVICES_QUESTION_DETAIL =
@@ -187,7 +187,7 @@ export const warningAnotherProgram = (url: string): string => `Another program i
 export const STOPPING_UNASKED_DETAIL = 'AIM is being ended in order. A file that is being copied is finished first, however long that takes, so that no file is lost.';
 
 /**
- * What the failed page says when AIM's web part ended and the supervisor ended AIM with it (design 6.7). It is shown when the line arrives, while the worker may
+ * What the failed page says when AIM's web part ended and the supervisor ended AIM with it. It is shown when the line arrives, while the worker may
  * still be finishing the file it is copying, so it speaks in the present. What the worker does with the import is what the quit question says
  * (`QUIT_QUESTION_DETAIL`): a stop gives it until its file boundary, then it is recorded as failed (interrupted), and the next start imports a card or camera that is
  * still plugged in again when automatic import is on, skipping the files already imported; otherwise the person starts the import.
@@ -195,7 +195,7 @@ export const STOPPING_UNASKED_DETAIL = 'AIM is being ended in order. A file that
 export const WEB_ENDED_TEXT =
   "AIM's web part stopped, so AIM is being ended in order. Close this window or quit AIM from the tray, then start it again. An import that was running is being ended and is recorded as failed (interrupted); the files already copied stay copied. The next time AIM starts, a card or camera that is still plugged in imports again if automatic import is on, and skips the files already imported; otherwise start the import yourself.";
 
-// ── AIM's web port is taken (design 6.7) ───────────────────────────────────────────────────────────────────────────────────
+// ── AIM's web port is taken ───────────────────────────────────────────────────────────────────────────────────
 
 /** The longest program name the page shows: what the system says a program is called is not the shell's to trust to any length. */
 const MAX_PROGRAM_NAME = 64;

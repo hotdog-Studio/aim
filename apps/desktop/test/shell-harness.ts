@@ -33,7 +33,7 @@ export function fakeServer() {
   const stop = vi.fn(() => exited.promise);
   /** What the shell wrote for the door: `lan on` and `lan off`, as the typed choice. */
   const lan = vi.fn<(command: 'on' | 'off') => void>();
-  /** Quit now (D155): what the shell asked of the supervisor beyond the stop. */
+  /** Quit now: what the shell asked of the supervisor beyond the stop. */
   const quitNow = vi.fn<() => void>();
   const handle: ServerHandle = { ready: ready.promise, stop, quitNow, exited: exited.promise, lan };
   return {

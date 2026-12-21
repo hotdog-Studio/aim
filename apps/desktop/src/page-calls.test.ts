@@ -3,7 +3,7 @@ import { MAX_ACTIVITY_INPUT_CHARS, MAX_BODY_CHARS, MAX_HREF_CHARS, MAX_TITLE_CHA
 
 const NOTICE = { id: 7, title: 'SONY-1 imported', body: '340 files (6.4 GB) in 4 min 12 s.', href: '/jobs/12' };
 
-describe('a path of the app itself (design 6.6)', () => {
+describe('a path of the app itself', () => {
   it.each(['/', '/jobs/12', '/notifications', '/settings#other-devices', '/jobs?status=failed', '/jobs/José Müller', '/a b'])('accepts %s', (href) => {
     expect(isAppPath(href)).toBe(true);
   });
@@ -34,7 +34,7 @@ describe('a path of the app itself (design 6.6)', () => {
   });
 });
 
-describe('the notice the page gives (design 6.6)', () => {
+describe('the notice the page gives', () => {
   it('is the four things and nothing else, as the page gave them', () => {
     expect(parseNotice(NOTICE)).toEqual(NOTICE);
     expect(parseNotice(Object.assign(Object.create(null) as object, NOTICE))).toEqual(NOTICE);

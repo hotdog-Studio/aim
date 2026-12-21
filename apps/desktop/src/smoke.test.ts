@@ -816,7 +816,7 @@ describe('the reads of the shell\'s own window', () => {
   });
 });
 
-describe('the right-click menu check of the shell\'s own window (D159)', () => {
+describe('the right-click menu check of the shell\'s own window', () => {
   it('right-clicks the app\'s page after the keys, and records the menus the window made and what they hold', async () => {
     const h = harness();
     const smoke = startSmoke(h.deps);

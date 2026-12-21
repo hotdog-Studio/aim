@@ -1,4 +1,4 @@
-// The shell's one rule about Electron (design 6.1, 6.13): only main.ts and preload.ts load the `electron` package as a value.
+// The shell's one rule about Electron: only main.ts and preload.ts load the `electron` package as a value.
 // Its program is fetched the first time anything loads it, so a module that did would download it in a test, in the image's
 // build, in a lane. Every other module takes what it needs as parameters, and may name Electron's types with `import type`.
 import { readFileSync, readdirSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
-/** The two files that may load Electron (Task 218 writes them). */
+/** The two files that may load Electron. */
 const MAY_LOAD = new Set(['main.ts', 'preload.ts']);
 const THIS_FILE = path.basename(fileURLToPath(import.meta.url));
 

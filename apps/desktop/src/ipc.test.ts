@@ -414,7 +414,7 @@ describe('the pickers\' handlers', () => {
   });
 });
 
-describe('the switch for other devices (design 6.7)', () => {
+describe('the switch for other devices', () => {
   type Handlers = ReturnType<typeof createHandlers>;
   const folderCall = (handlers: Handlers, event: InvokeEventLike, payload?: unknown) => handlers[CHANNELS.pickFolder](event, payload);
   const fileCall = (handlers: Handlers, event: InvokeEventLike, payload?: unknown) => handlers[CHANNELS.pickFile](event, payload);

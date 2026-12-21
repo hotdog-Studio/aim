@@ -65,7 +65,7 @@ describe('serverEnv', () => {
     env: {} as NodeJS.ProcessEnv,
   };
 
-  it('the shell\'s whole contract, with the folders of a user folder that holds a space and a non-ASCII letter (review focus 2)', () => {
+  it('the shell\'s whole contract, with the folders of a user folder that holds a space and a non-ASCII letter', () => {
     expect(serverEnv(base)).toEqual({
       AIM_DESKTOP: '1',
       AIM_PARENT_LINK: 'stdin',
@@ -90,7 +90,7 @@ describe('serverEnv', () => {
     expect(env).toMatchObject({ Path: String.raw`C:\Windows`, TZ: 'Europe/Berlin', AIM_ALLOWED_ROOTS: String.raw`D:\Photos`, AIM_TOOLS_DIR: String.raw`D:\Tools`, NODE_OPTIONS: '--no-warnings' });
   });
 
-  it('drops every variable that begins with AIM_START_ (the supervisor\'s own test seams, which replace its children\'s commands), in any case, and keeps the others that begin alike (design 6.7)', () => {
+  it('drops every variable that begins with AIM_START_ (the supervisor\'s own test seams, which replace its children\'s commands), in any case, and keeps the others that begin alike', () => {
     const planted = {
       AIM_START_CMDS: '[["node","evil.mjs"]]',
       AIM_START_DOOR_CMD: '["node","evil-door.mjs"]',
@@ -124,7 +124,7 @@ describe('serverEnv', () => {
     });
   });
 
-  describe('a folder or path the user named in the environment wins over the shell\'s default (design 6.1)', () => {
+  describe('a folder or path the user named in the environment wins over the shell\'s default', () => {
     it.each([
       ['AIM_CONFIG_DIR', String.raw`D:\Mine\config`],
       ['AIM_IMPORT_ROOT', String.raw`D:\Mine\import`],
@@ -455,7 +455,7 @@ describe('startServer: the supervisor ends before ready', () => {
     expect(w.clock.pending).toBe(0);
   });
 
-  it('exit code 3 gives the reason "already-running" and says AIM is already running on this config folder (review focus 3)', async () => {
+  it('exit code 3 gives the reason "already-running" and says AIM is already running on this config folder', async () => {
     const w = world();
     w.health.splice(0, 1, 'ECONNREFUSED');
     const handle = startServer(w.deps);
@@ -731,7 +731,7 @@ describe('startServer: the bound of the wait for a stop', () => {
 
 const line = (object: unknown): string => `@aim ${JSON.stringify(object)}\n`;
 
-describe('startServer: the bound counts from the last sign of life (D154)', () => {
+describe('startServer: the bound counts from the last sign of life', () => {
   const finishing = line({ type: 'finishing', file: 'BIG_0001.MOV', bytesDone: 10, bytesTotal: 100, files: 1 });
 
   it('a finishing line restarts the bound: a supervisor that keeps saying it finishes a file is not ended, however long it takes', async () => {
@@ -801,7 +801,7 @@ describe('startServer: the bound counts from the last sign of life (D154)', () =
   });
 });
 
-describe('startServer: Quit now (D155)', () => {
+describe('startServer: Quit now', () => {
   const finishing = line({ type: 'finishing', file: 'BIG_0001.MOV', bytesDone: 10, bytesTotal: 100, files: 1 });
 
   it('writes the line stop now after the stop, once however often it is asked, and the stop line is not written again', async () => {
@@ -866,7 +866,7 @@ describe('startServer: Quit now (D155)', () => {
   });
 });
 
-describe('startServer: what the supervisor says (design 6.7)', () => {
+describe('startServer: what the supervisor says', () => {
   function listening() {
     const statuses: StatusLine[] = [];
     const told: unknown[] = [];
@@ -930,7 +930,7 @@ describe('startServer: what the supervisor says (design 6.7)', () => {
   });
 });
 
-describe('startServer: lan (design 6.7)', () => {
+describe('startServer: lan', () => {
   it('writes the two lines the supervisor understands, each ended by a line feed', async () => {
     const w = world();
     const handle = startServer(w.deps);

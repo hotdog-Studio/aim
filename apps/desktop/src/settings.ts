@@ -1,12 +1,12 @@
-// The shell's own settings file, `desktop.json` in the data folder (design 6.2, 6.3). Plain logic: the file system comes in as a parameter,
+// The shell's own settings file, `desktop.json` in the data folder. Plain logic: the file system comes in as a parameter,
 // so a failing write is tested on a fake, and nothing here loads Electron.
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { renameOnce, renameRetry, retryRefused, waitFor } from './rename-retry.ts';
 
 /**
- * What the shell remembers. The ports are wave 2's (design 6.2: the web's origin must not change between starts); the switches `startAtSignIn`, `showWindowAtSignIn`
- * and `openOnCard` are the tray's, and `otherDevices` is the shell's own (design 6.7): it is written only by the shell, after the native question, and the page
+ * What the shell remembers. The ports are wave 2's (the web's origin must not change between starts); the switches `startAtSignIn`, `showWindowAtSignIn`
+ * and `openOnCard` are the tray's, and `otherDevices` is the shell's own: it is written only by the shell, after the native question, and the page
  * cannot set it (`PAGE_SETTINGS`). The key `network` of an earlier build is not a setting any more: a file that still holds it keeps it as
  * a key this release does not know, and nothing reads it. A key a release does not know is ignored when reading and a key that is missing takes
  * its default, so a later release adds a setting without a migration.
@@ -15,7 +15,7 @@ export interface DesktopSettings {
   webPort: number;
   workerPort: number;
   startAtSignIn: boolean;
-  /** A start at sign-in shows the window instead of staying in the tray (D148). Used only while `startAtSignIn` is on. */
+  /** A start at sign-in shows the window instead of staying in the tray. Used only while `startAtSignIn` is on. */
   showWindowAtSignIn: boolean;
   openOnCard: boolean;
   otherDevices: boolean;

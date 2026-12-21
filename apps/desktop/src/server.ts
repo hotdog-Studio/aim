@@ -1,4 +1,4 @@
-// AIM's server as the shell sees it (design 6.1, 6.2): the environment the shell gives it, and its life as a child process. Plain logic:
+// AIM's server as the shell sees it: the environment the shell gives it, and its life as a child process. Plain logic:
 // the process, the web request and the clock come in as parameters, so the tests run it on fakes, and nothing here loads Electron.
 import path from 'node:path';
 import type { DesktopPaths } from './paths.ts';
@@ -8,7 +8,7 @@ import type { StatusLine } from './status-lines.ts';
 /** The exit code of a supervisor that finds another AIM on the same config folder (`ALREADY_RUNNING_EXIT`, apps/worker/src/config-dir.ts). */
 export const ALREADY_RUNNING_EXIT = 3;
 
-/** The exit code of a supervisor whose web ended under it (`WEB_ENDED_EXIT` in scripts/start.mjs; `shell-network.test.ts` compares the two): AIM was ended with it (design 6.7). */
+/** The exit code of a supervisor whose web ended under it (`WEB_ENDED_EXIT` in scripts/start.mjs; `shell-network.test.ts` compares the two): AIM was ended with it. */
 export const WEB_ENDED_EXIT = 70;
 
 /** How long after the start the shell waits for the web's health route to answer: a first start migrates the database and starts Next. */
@@ -16,7 +16,7 @@ export const READY_TIMEOUT_MS = 180_000;
 
 /**
  * The supervisor's own bound on a stop under the parent link: its kill delay (38 s, `AIM_START_KILL_AFTER_MS`, which the shell never changes: `serverEnv` drops the variable) plus
- * `STOP_BOUND_MARGIN_MS` (5 s) of scripts/start.mjs, counted from the supervisor's last sign of life: the stop, or its last `finishing` line (D154). A supervisor that has not ended
+ * `STOP_BOUND_MARGIN_MS` (5 s) of scripts/start.mjs, counted from the supervisor's last sign of life: the stop, or its last `finishing` line. A supervisor that has not ended
  * within it is blocked, and one that is finishing a file is not: it says so about once a second. `server.test.ts` pins the number to the script.
  */
 export const SUPERVISOR_STOP_BOUND_MS = 43_000;
@@ -33,11 +33,11 @@ export const POLL_MS = 500;
 /** How long one ask of the health route may take before it is cut and asked again: a listener that accepts and stalls must not use up the whole start. */
 export const REQUEST_TIMEOUT_MS = 10_000;
 
-/** The variables whose folders and paths are the shell's default: a non-empty value already in the shell's environment wins (design 6.1). */
+/** The variables whose folders and paths are the shell's default: a non-empty value already in the shell's environment wins. */
 const OVERRIDABLE = ['AIM_CONFIG_DIR', 'AIM_IMPORT_ROOT', 'AIM_LOG_FILE', 'AIM_BUNDLED_TOOLS_DIR', 'AIM_HELPER_PATH'] as const;
 
 /**
- * The config folder the worker keeps `aim.lock` in: the shell's own `AIM_CONFIG_DIR` when it is not blank (`serverEnv` lets it win, design 6.1), else the plan's. Every reader of the
+ * The config folder the worker keeps `aim.lock` in: the shell's own `AIM_CONFIG_DIR` when it is not blank (`serverEnv` lets it win), else the plan's. Every reader of the
  * lock the shell wires (the wait for the worker, the wait for a previous run, `--quit`, the port module) reads THIS folder, never the plan's alone.
  */
 export function effectiveConfigDir(env: NodeJS.ProcessEnv, defaultDir: string): string {
@@ -102,7 +102,7 @@ export interface ServerEnvOptions {
 
 /**
  * The variables the supervisor reads as its own test seams (`AIM_START_CMDS` replaces its children's commands, `AIM_START_DOOR_CMD` the door's, ...): they are not
- * for an installation, so none reaches it from the shell's environment (design 6.7). Matched in any case, as Windows names its variables.
+ * for an installation, so none reaches it from the shell's environment. Matched in any case, as Windows names its variables.
  */
 const SUPERVISOR_SEAMS = 'AIM_START_';
 
@@ -116,8 +116,8 @@ function named(env: NodeJS.ProcessEnv, name: string): string | undefined {
  * The environment of the supervisor. The shell's contract with the server is always the shell's: `AIM_DESKTOP=1`, the parent link on
  * standard input, the window's secret, the web's port and loopback address, and the worker's address. The folders and paths are the
  * shell's default and a non-blank value of their own variable in the shell's environment wins, so a run of the packed app can be pointed
- * at another folder (design 6.1). `AIM_HELPER_PATH` is the shell's. Every other variable passes through unchanged;
- * `AIM_ALLOWED_ROOTS` is not set, because unset means any folder in desktop mode (D113, D122). Every variable whose name begins with
+ * at another folder. `AIM_HELPER_PATH` is the shell's. Every other variable passes through unchanged;
+ * `AIM_ALLOWED_ROOTS` is not set, because unset means any folder in desktop mode. Every variable whose name begins with
  * `AIM_START_` is dropped (the supervisor's test seams: a value planted in the user's environment must not replace its children's commands). An override that is not a full path is
  * an error (`overrideProblem`).
  */
@@ -180,7 +180,7 @@ export interface ServerChild {
     write: (chunk: string) => unknown;
     on: (event: 'error', listener: (error: Error) => void) => unknown;
   };
-  /** What the supervisor writes (design 6.7): read for as long as it lives, because a pipe nobody reads would one day block the writer. */
+  /** What the supervisor writes: read for as long as it lives, because a pipe nobody reads would one day block the writer. */
   stdout: {
     on(event: 'data', listener: (chunk: string | Uint8Array) => void): unknown;
     on(event: 'error', listener: (error: Error) => void): unknown;
@@ -239,26 +239,26 @@ export interface ServerHandle {
   ready: Promise<void>;
   /**
    * Asks the supervisor to stop in order, with the line `stop` on its standard input, and resolves with its exit code when it has ended.
-   * It waits as long as the supervisor takes (a running import finishes its file, however long that takes: D154): the supervisor ends everything it started in order, by force only after
+   * It waits as long as the supervisor takes (a running import finishes its file, however long that takes): the supervisor ends everything it started in order, by force only after
    * its own kill delay, and ends ITSELF at its own bound, both counted from its last sign of life. If it has not exited after `STOP_WAIT_MS` without one (that bound and a margin: it is
    * blocked), the shell ends it through its handle, once, and says so; the helper's job then ends what is left. A second call, or a call after the end, writes nothing more and gives the same answer.
    */
   stop: () => Promise<number>;
   /**
-   * Quit now (D155): the line `stop now` on the supervisor's input, which ends the wait for the file in flight at once. A stop first if none was asked (the line `stop`, then this one), and
+   * Quit now: the line `stop now` on the supervisor's input, which ends the wait for the file in flight at once. A stop first if none was asked (the line `stop`, then this one), and
    * the bound counts from now; the supervisor's later reports are no sign of life. Asked once, however often it is called; nothing is written once the supervisor has ended.
    */
   quitNow: () => void;
   /** Resolves, never rejects, when the supervisor has ended: its exit code, or -1 when it had none (a signal, or it never started). */
   exited: Promise<number>;
   /**
-   * Writes `lan on` or `lan off` to the supervisor, which opens or closes the door (design 6.7). A typed choice: nothing else is ever written by it. Nothing is
+   * Writes `lan on` or `lan off` to the supervisor, which opens or closes the door. A typed choice: nothing else is ever written by it. Nothing is
    * written once a stop was asked or the supervisor has ended; a write that fails is not an error of the caller.
    */
   lan: (command: 'on' | 'off') => void;
 }
 
-/** AIM's own Node in the server folder: node.exe in the folder `node` of the server folder (scripts/tools-manifest.mjs `nodeProgramOf`, design 6.1). */
+/** AIM's own Node in the server folder: node.exe in the folder `node` of the server folder (scripts/tools-manifest.mjs `nodeProgramOf`). */
 export function serverNodePath(aimDir: string): string {
   return path.win32.join(aimDir, 'node', 'node.exe');
 }
@@ -273,7 +273,7 @@ const ignore = (): void => undefined;
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
- * Starts AIM's server: `<aimDir>/node/node.exe <aimDir>/start.mjs` with `deps.env` (design 6.1: nothing else is started). The supervisor
+ * Starts AIM's server: `<aimDir>/node/node.exe <aimDir>/start.mjs` with `deps.env` (nothing else is started). The supervisor
  * reads the parent link on its standard input: the line `stop` stops AIM in order, and so does this process ending, however it ends.
  * `ready` waits for the web's health route, which is 503 until the database is migrated.
  */
@@ -407,7 +407,7 @@ export function startServer(deps: ServerDeps): ServerHandle {
     deps.clock.sleep(STOP_WAIT_MS, disarm.signal).then(endByHandle, ignore);
   }
 
-  /** The supervisor said it is finishing the file in flight (D154): while a stop is on, the bound counts from now, unless Quit now was asked (the bound counts from that). */
+  /** The supervisor said it is finishing the file in flight: while a stop is on, the bound counts from now, unless Quit now was asked (the bound counts from that). */
   function signOfLife(): void {
     if (stopRequested && !quitAsked) armStopBound();
   }

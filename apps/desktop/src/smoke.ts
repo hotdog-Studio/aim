@@ -1,4 +1,4 @@
-// What the shell says about itself to the app smoke (design 6.13, `corepack pnpm preflight:app`). Plain logic: Electron's objects come in as small
+// What the shell says about itself to the app smoke (`corepack pnpm preflight:app`). Plain logic: Electron's objects come in as small
 // interfaces that the real ones satisfy, the file and the clock as parameters, so every decision is tested on fakes and nothing here loads Electron.
 //
 // With `AIM_DESKTOP_SMOKE=<file>` set, and only then, the shell writes that file: what it observed of itself and of its window, as DATA. It judges

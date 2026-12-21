@@ -1,4 +1,4 @@
-// writeSettings against a refused rename, a failing write, a read that is refused, and two spellings of one path (Task 217, fix round 2).
+// writeSettings against a refused rename, a failing write, a read that is refused, and two spellings of one path.
 // settings.test.ts has the rest. The file system is real; the calls that must fail are replaced.
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

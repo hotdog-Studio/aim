@@ -8,7 +8,7 @@ import { SECRET, flush, harness, running } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
 import { CLEAR_FAILED_TEXT, PROOF_FAILED_TEXT, SETTINGS_UNREADABLE_TEXT, PROOF_NO_ANSWER_TEXT, STARTING_HEADING, STOPPING_HEADING, failureText } from './texts.ts';
 
-describe('a second launch (review focus 3)', () => {
+describe('a second launch', () => {
   it('starts no server, creates no window, reads and writes no file, and exits', async () => {
     const h = harness({ lock: false });
     await h.shell.start();
@@ -103,7 +103,7 @@ describe('the start', () => {
     expect(given.env.AIM_BUNDLED_TOOLS_DIR).toContain('win32-x64');
   });
 
-  it('gives the secret to the server and to the window and to nothing else (design 6.4)', async () => {
+  it('gives the secret to the server and to the window and to nothing else', async () => {
     const h = await running({ log: ['a log line'] });
     const everywhere = JSON.stringify([
       (h.window.showStatus as ReturnType<typeof vi.fn>).mock.calls,
@@ -118,7 +118,7 @@ describe('the start', () => {
   });
 });
 
-describe('the ports (design 6.2)', () => {
+describe('the ports', () => {
   it('keeps the remembered pair when it is free, and writes no file', async () => {
     const h = await running({ saved: { ...DEFAULT_SETTINGS, webPort: 8100, workerPort: 8101 } });
     expect(h.window.loadApp).toHaveBeenCalledWith('http://127.0.0.1:8100');
@@ -159,7 +159,7 @@ describe('the ports (design 6.2)', () => {
   });
 });
 
-describe('a start that does not come up (design 6.2)', () => {
+describe('a start that does not come up', () => {
   it('already running (exit code 3): the failed page says so and carries the last lines of the log; no stop is asked of a server that is gone', async () => {
     const h = harness({ log: ['one', 'two', 'three'] });
     void h.shell.start();
@@ -277,7 +277,7 @@ describe('the server dying while AIM runs', () => {
   });
 });
 
-describe('closing the window stops AIM, visibly (design 6.2)', () => {
+describe('closing the window stops AIM, visibly', () => {
   it('keeps the window and says it is stopping; the app quits when the supervisor has exited, not before', async () => {
     const h = await running();
     expect(h.handlers().mayClose()).toBe(false);
@@ -352,7 +352,7 @@ describe('closing the window stops AIM, visibly (design 6.2)', () => {
     expect(h.server.stop).toHaveBeenCalledTimes(1);
   });
 
-  it('a shut-down asked while a server lives is held back, the orderly stop is asked at once, and the app quits when the supervisor has exited (design 6.2)', async () => {
+  it('a shut-down asked while a server lives is held back, the orderly stop is asked at once, and the app quits when the supervisor has exited', async () => {
     const h = await running();
     expect(h.handlers().holdSessionEnd(['shutdown'])).toBe(true);
     expect(h.server.stop).toHaveBeenCalledTimes(1);
@@ -428,7 +428,7 @@ describe('closing the window stops AIM, visibly (design 6.2)', () => {
   });
 });
 
-describe('the server must prove it holds the secret before the window trusts it (design 6.4)', () => {
+describe('the server must prove it holds the secret before the window trusts it', () => {
   const nonce = 'ee'.repeat(32);
 
   it('asks the web on the chosen port with a fresh nonce after it is ready, and loads the app only when the proof is right', async () => {
@@ -553,7 +553,7 @@ describe('the server must prove it holds the secret before the window trusts it 
     }
   });
 
-  it('clears what an earlier visit left in the window after the proof and BEFORE the secret is attached and the page loaded (design 6.4)', async () => {
+  it('clears what an earlier visit left in the window after the proof and BEFORE the secret is attached and the page loaded', async () => {
     const h = await running();
     const order = h.events.filter((event) => ['askProof', 'prepare', 'secure', 'loadApp'].includes(event));
     expect(order).toEqual(['askProof', 'prepare', 'secure', 'loadApp']);
@@ -606,7 +606,7 @@ describe('the server must prove it holds the secret before the window trusts it 
   });
 });
 
-describe('no path ends with a process that has no window, holds the lock and cannot quit (design 6.2)', () => {
+describe('no path ends with a process that has no window, holds the lock and cannot quit', () => {
   it('a window that cannot be made: a message box says so, the app quits, and start() does not reject', async () => {
     const h = harness({ createWindowThrows: true });
     await expect(h.shell.start()).resolves.toBeUndefined();

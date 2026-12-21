@@ -1,8 +1,8 @@
-// The folders of the desktop app (design 6.3, D113, D119). Plain logic: the platform, the environment and the system's own folder names come in
+// The folders of the desktop app. Plain logic: the platform, the environment and the system's own folder names come in
 // as parameters, so the tables are tested on any machine, and nothing here loads Electron.
 import path from 'node:path';
 
-/** The operating system the app runs on: Windows only (D144; the core's `Platform` has more). The web mirrors this type (`apps/web/src/lib/desktop.ts`, pinned by `web-mirror.test.ts`). */
+/** The operating system the app runs on: Windows only (the core's `Platform` has more). The web mirrors this type (`apps/web/src/lib/desktop.ts`, pinned by `web-mirror.test.ts`). */
 export type DesktopPlatform = 'win32';
 
 export interface DesktopPaths {
@@ -14,7 +14,7 @@ export interface DesktopPaths {
   logFile: string;
   /** The shell's settings, `desktop.json` in the data folder. */
   settingsFile: string;
-  /** The default import folder: `AIM` in the user's Pictures, or in the user's folder when Pictures is inside OneDrive (D119). */
+  /** The default import folder: `AIM` in the user's Pictures, or in the user's folder when Pictures is inside OneDrive. */
   importRoot: string;
 }
 
@@ -32,7 +32,7 @@ const LOG_FOLDER = 'logs';
 const LOG_NAME = 'aim.log';
 /** The shell's settings file inside the data folder. */
 const SETTINGS_NAME = 'desktop.json';
-/** The variables that name a OneDrive folder, the personal and the business one (D119). */
+/** The variables that name a OneDrive folder, the personal and the business one. */
 const ONEDRIVE_VARIABLES = ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial'] as const;
 
 /** A variable's value when it is set and not empty, as the core reads the folder variables (`given` in packages/core/src/platform.ts). */
@@ -51,7 +51,7 @@ function dataDirOf(env: NodeJS.ProcessEnv, home: string): string {
 }
 
 /**
- * Whether `pictures` is inside the folder one of OneDrive's variables names (D119). The comparison is by folders, not by
+ * Whether `pictures` is inside the folder one of OneDrive's variables names. The comparison is by folders, not by
  * letters (`OneDrive2` is not inside `OneDrive`), ignores case as Windows does, and counts the OneDrive folder itself as inside.
  */
 export function isUnderOneDrive(env: NodeJS.ProcessEnv, pictures: string): boolean {
@@ -65,9 +65,9 @@ export function isUnderOneDrive(env: NodeJS.ProcessEnv, pictures: string): boole
 }
 
 /**
- * The shell's folders (design 6.3). `known` is what the system says (Electron's `pictures` and `home`); `env` is the shell's
+ * The shell's folders. `known` is what the system says (Electron's `pictures` and `home`); `env` is the shell's
  * environment. When Pictures is inside a OneDrive folder the import folder is `AIM` in the user's folder, so raw files and video
- * do not upload and turn into online-only placeholders (D119); the shell tells the user why (`isUnderOneDrive`).
+ * do not upload and turn into online-only placeholders; the shell tells the user why (`isUnderOneDrive`).
  */
 export function desktopPaths(env: NodeJS.ProcessEnv, known: KnownFolders): DesktopPaths {
   const p = path.win32;

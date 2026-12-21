@@ -183,7 +183,7 @@ describe('the web\'s mirror of the bridge', () => {
   });
 });
 
-describe('the pane "Desktop app" and the tray menu (D153)', () => {
+describe('the pane "Desktop app" and the tray menu', () => {
   it("says the tray's words, character for character, in the tray's order", () => {
     expect(START_AT_SIGN_IN).toBe(TRAY_START_AT_SIGN_IN);
     expect(SHOW_WINDOW_AT_SIGN_IN).toBe(TRAY_SHOW_WINDOW_AT_SIGN_IN);

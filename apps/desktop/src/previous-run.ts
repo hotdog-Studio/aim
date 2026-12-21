@@ -1,4 +1,4 @@
-// The wait for a previous run of AIM that is still stopping (design 6.2). A supervisor that a killed shell left behind stops in order (the encode is ended at its file boundary: 8 to 9 s
+// The wait for a previous run of AIM that is still stopping. A supervisor that a killed shell left behind stops in order (the encode is ended at its file boundary: 8 to 9 s
 // measured, 45 s at worst), and in that time a new start finds the config folder's lock held and the server answers "already running". The shell holds Electron's single-instance
 // lock, so it is the only AIM.exe of this user: whoever holds the config lock is an earlier run still stopping, and the start waits for it instead of failing. Plain logic: the lock
 // reader (the port module's `lockHeld`), the pause and the stop signal come in as parameters, and nothing here loads Electron.

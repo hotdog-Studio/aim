@@ -1,4 +1,4 @@
-// The Stopping window while AIM finishes a file (D154, D155) and what the tray says: the shell with the supervisor's `finishing` lines, Quit now from the window, and the stop of
+// The Stopping window while AIM finishes a file and what the tray says: the shell with the supervisor's `finishing` lines, Quit now from the window, and the stop of
 // a launch that asked for it. The shell, its server, window and tray are the fakes of shell-harness.ts.
 import { describe, expect, it, vi } from 'vitest';
 import type { StatusLine } from './status-lines.ts';
@@ -18,7 +18,7 @@ async function stopping(options: Options = {}) {
 
 const views = (h: Awaited<ReturnType<typeof stopping>>) => h.window.showStopping.mock.calls.map(([view]) => view);
 
-describe('the progress the Stopping window shows (D155)', () => {
+describe('the progress the Stopping window shows', () => {
   it('names the file AIM is finishing and how far it is, without loading a page: the window is given a newer view each time', async () => {
     const h = await stopping();
     const loads = h.window.showStatus.mock.calls.length;
@@ -56,7 +56,7 @@ describe('the progress the Stopping window shows (D155)', () => {
   });
 });
 
-describe('Quit now from the window (D155)', () => {
+describe('Quit now from the window', () => {
   it('writes the line to the supervisor once, and the window then says AIM is stopping now', async () => {
     const h = await stopping();
     h.say(finishing());
@@ -158,7 +158,7 @@ describe('a launch that asked for the stop (`AIM.exe --quit`, the installer)', (
   });
 });
 
-describe('the mark `AIM.exe --quit` reads to know that AIM is finishing a file (D156)', () => {
+describe('the mark `AIM.exe --quit` reads to know that AIM is finishing a file', () => {
   it('is written each time the supervisor says a file is being finished, and removed when the shell ends', async () => {
     const h = await stopping();
     expect(h.deps.touchFinishing).not.toHaveBeenCalled();

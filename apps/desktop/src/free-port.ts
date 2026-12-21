@@ -1,8 +1,8 @@
-// The real "is this port free" check (design 6.2). A port is free when the shell can listen on it on the loopback address AND no program
+// The real "is this port free" check. A port is free when the shell can listen on it on the loopback address AND no program
 // answers a connection there afterwards: on Windows a bind on loopback can succeed while another program holds the wildcard address, and
 // the first start of AIM's server would then fail on a port the shell had called free, so the check asks for a connection. It never listens
 // on any other address: the first listen of a program with no rule on the wildcard address raises Windows' firewall question, and that question
-// belongs to the "Other devices" switch (design 6.7), not to AIM.exe at its first start. Nothing here loads Electron.
+// belongs to the "Other devices" switch, not to AIM.exe at its first start. Nothing here loads Electron.
 import net from 'node:net';
 
 /** The one address the shell listens on and connects to: the one AIM's web server binds. */

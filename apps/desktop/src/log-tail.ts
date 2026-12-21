@@ -1,4 +1,4 @@
-// The last lines of the log, for the failed page (design 6.2). Plain logic: the file read comes in as a parameter, and nothing here loads
+// The last lines of the log, for the failed page. Plain logic: the file read comes in as a parameter, and nothing here loads
 // Electron. What it returns is TEXT, one string per line: nothing read from the file is ever markup, and the page shows it as text.
 import { open } from 'node:fs/promises';
 

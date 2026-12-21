@@ -1,4 +1,4 @@
-// "Let other devices open AIM" as the shell decides it (design 6.7, D108): what the page is told, the question asked before the door opens, what
+// "Let other devices open AIM" as the shell decides it: what the page is told, the question asked before the door opens, what
 // is remembered, what is sent to the supervisor and when. The web never leaves 127.0.0.1; the door (scripts/lan-door.mjs, started by the supervisor
 // on `lan on`) is what listens on the machine's private addresses, and it tells the supervisor, and the supervisor tells this module, what it holds.
 // Plain logic: the pipe's lines, the question's dialog, the settings, the clock and the supervisor's input all come in as parameters, so every rule

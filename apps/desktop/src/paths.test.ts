@@ -5,7 +5,7 @@ import { desktopPaths, isUnderOneDrive } from './paths.ts';
 const WIN_ENV = { LOCALAPPDATA: String.raw`C:\Users\anna\AppData\Local`, USERPROFILE: String.raw`C:\Users\anna` };
 const WIN_KNOWN = { pictures: String.raw`C:\Users\anna\Pictures`, home: String.raw`C:\Users\anna` };
 
-describe('desktopPaths: the folder table (design 6.3)', () => {
+describe('desktopPaths: the folder table', () => {
   it('the data folder is local app data, the config folder is inside it, the import folder is Pictures\\AIM', () => {
     expect(desktopPaths(WIN_ENV, WIN_KNOWN)).toEqual({
       dataDir: String.raw`C:\Users\anna\AppData\Local\AIM`,
@@ -30,7 +30,7 @@ describe('desktopPaths: the folder table (design 6.3)', () => {
     expect(desktopPaths({ ...WIN_ENV, AIM_CONFIG_DIR: String.raw`D:\elsewhere` }, WIN_KNOWN).configDir).toBe(String.raw`C:\Users\anna\AppData\Local\AIM\config`);
   });
 
-  it('builds a user folder with a space and a non-ASCII letter without changing it (review focus 2)', () => {
+  it('builds a user folder with a space and a non-ASCII letter without changing it', () => {
     const env = { LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local`, USERPROFILE: String.raw`C:\Users\José Müller` };
     const known = { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` };
     const paths = desktopPaths(env, known);
@@ -41,7 +41,7 @@ describe('desktopPaths: the folder table (design 6.3)', () => {
   });
 });
 
-describe('desktopPaths: the OneDrive rule (D119)', () => {
+describe('desktopPaths: the OneDrive rule', () => {
   const inOneDrive = { pictures: String.raw`C:\Users\anna\OneDrive\Pictures`, home: String.raw`C:\Users\anna` };
 
   it.each(['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial'])('Pictures inside the folder %s names puts the import folder in the user folder', (name) => {
@@ -93,7 +93,7 @@ describe('desktopPaths: the OneDrive rule (D119)', () => {
   });
 });
 
-describe('desktopPaths and the core: one rule for the config folder (ruling of Task 217)', () => {
+describe('desktopPaths and the core: one rule for the config folder', () => {
   const rows = [
     { platform: 'win32' as const, env: WIN_ENV, known: WIN_KNOWN },
     { platform: 'win32' as const, env: { USERPROFILE: String.raw`C:\Users\José Müller` }, known: { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` } },

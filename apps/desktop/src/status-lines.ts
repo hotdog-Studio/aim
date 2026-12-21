@@ -1,4 +1,4 @@
-// What the supervisor says on its standard output (design 6.7): one line at a time, each exactly `@aim ` and one JSON object. The shell reads that
+// What the supervisor says on its standard output: one line at a time, each exactly `@aim ` and one JSON object. The shell reads that
 // pipe for as long as the supervisor lives, and trusts none of it: a line is a status only when its prefix, its JSON and the types of its members are
 // right; what is not is dropped, and one drop is logged for the whole run. Plain logic: the pipe's chunks come in as parameters, and nothing here
 // loads Electron. This module imports nothing of the shell, so `server.ts` can read the pipe without a cycle.
@@ -38,7 +38,7 @@ export interface FailedMember extends DoorMember {
 export type StatusLine =
   | { type: 'web'; state: 'ended' }
   | { type: 'stopping' }
-  /** The supervisor is waiting for the file in flight (D154): `file` is its base name as text (empty when nothing is left of it once cleaned), `bytesTotal` is null when its size is not known, `files` is how many are in flight. */
+  /** The supervisor is waiting for the file in flight: `file` is its base name as text (empty when nothing is left of it once cleaned), `bytesTotal` is null when its size is not known, `files` is how many are in flight. */
   | { type: 'finishing'; file: string; bytesDone: number; bytesTotal: number | null; files: number }
   | { type: 'door'; state: 'on'; port: number; held: DoorMember[]; failed: FailedMember[] }
   | { type: 'door'; state: 'off' }
@@ -85,7 +85,7 @@ export function isAddressOf(address: string, family: 4 | 6): boolean {
 }
 
 /**
- * Whether `address` is one the door may listen in (design 6.7): IPv4 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `100.64.0.0/10`, IPv6 `fd00::/8`; never unspecified, loopback,
+ * Whether `address` is one the door may listen in: IPv4 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `100.64.0.0/10`, IPv6 `fd00::/8`; never unspecified, loopback,
  * broadcast, link-local, public or IPv4-mapped. The same ranges as the door's own `addressRange` in scripts/lan-door.mjs, which `status-lines.test.ts` runs one table through; the shell
  * keeps only such addresses, so a report that names any other (a relayed or planted one) shows nothing of it.
  */

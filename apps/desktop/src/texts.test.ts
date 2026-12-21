@@ -66,14 +66,14 @@ describe('the other texts', () => {
     expect(STOPPING_HEADING).toBe('Stopping AIM…');
   });
 
-  it('has the import-folder sentence that says why (D119), plainly', () => {
+  it('has the import-folder sentence that says why, plainly', () => {
     expect(IMPORT_FOLDER_NOTE).toContain('OneDrive');
     expect(IMPORT_FOLDER_NOTE).toContain('online-only');
     expect(IMPORT_FOLDER_NOTE).toContain('choose a OneDrive folder');
   });
 });
 
-describe('the words of the switch for other devices (design 6.7)', () => {
+describe('the words of the switch for other devices', () => {
   it('are the shell\'s fixed sentences, one by one: the question, the problems, the refusals, the warning and the end of the web', async () => {
     const t = await import('./texts.ts');
     expect(t.OTHER_DEVICES_QUESTION_MESSAGE).toBe('Let other devices open AIM?');
@@ -117,7 +117,7 @@ describe('the words of the switch for other devices (design 6.7)', () => {
     expect(t.STOPPING_UNASKED_DETAIL).toContain('ended in order');
   });
 
-  it('say, in the Stopping window, that a file is finished first and no file is lost, with no time of 30 seconds, and what Quit now costs in a few words (D154, D155)', async () => {
+  it('say, in the Stopping window, that a file is finished first and no file is lost, with no time of 30 seconds, and what Quit now costs in a few words', async () => {
     const t = await import('./texts.ts');
     for (const text of [t.STOPPING_DETAIL, t.STOPPING_UNASKED_DETAIL]) {
       expect(text).toContain('however long that takes');

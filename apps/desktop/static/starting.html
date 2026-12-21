@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-WN5B4P6Vc/j9lN8YxJjKhTGtTdFPAWRwjRnmELISyoA='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-owKF0E5y4U04wf7bktvfupYN9Lbknqrw36gAeSfcQKI='">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AIM</title>
 <style>
@@ -36,7 +36,7 @@ document.title = heading;
 document.getElementById('heading').textContent = heading;
 document.getElementById('detail').textContent = query.get('detail') ?? '';
 
-// While AIM finishes a file the shell tells this page which one and how far, and offers Quit now (D155). The shell's own preload gives the page `aimStopping` and nothing else;
+// While AIM finishes a file the shell tells this page which one and how far, and offers Quit now. The shell's own preload gives the page `aimStopping` and nothing else;
 // every word of a view is the shell's, set as text. A view older than the newest one shown is dropped. The progress line is not a live region: the screen reader is told
 // only `announce`, which changes when the file does, so it is not read out twice a second.
 const stopping = globalThis.aimStopping;

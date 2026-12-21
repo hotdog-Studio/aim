@@ -1,4 +1,4 @@
-// A page that dies or does not load while AIM runs (the final review's I1): the shell loads the app again a few times, then shows a page of its own, and does nothing when AIM is not
+// A page that dies or does not load while AIM runs: the shell loads the app again a few times, then shows a page of its own, and does nothing when AIM is not
 // running or its web is no longer trusted. The shell, its server, window and tray are the fakes of shell-harness.ts.
 import { describe, expect, it } from 'vitest';
 import { PAGE_RELOAD_MAX, PAGE_RELOAD_WINDOW_MS } from './page-loss.ts';

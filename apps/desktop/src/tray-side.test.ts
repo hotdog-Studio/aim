@@ -48,7 +48,7 @@ function world(over: Partial<TraySideDeps> = {}) {
   };
 }
 
-describe('the status line while a file is being finished (D154)', () => {
+describe('the status line while a file is being finished', () => {
   it('says that a file is being finished in a stop the window asked for and in one nobody asked for, and "Stopping…" until one is', () => {
     let text: string | undefined;
     const asked = world({ finishingText: () => text });

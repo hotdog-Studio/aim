@@ -6,7 +6,7 @@
 // nothing: no server, no window, no settings read or written. It waits until the lock is free AND the config folder's lock is free AND no program runs from the install's
 // server folder (the server of the run that is ending holds its files, the install folder's among them, until it has ended) and tells the installer with its exit code.
 //
-// How long it waits (D156): AIM finishes the file it is copying before it quits, however long that takes, so a launch that waits for it waits as long as the stopping AIM says it is finishing a
+// How long it waits: AIM finishes the file it is copying before it quits, however long that takes, so a launch that waits for it waits as long as the stopping AIM says it is finishing a
 // file (the mark of `finishing-mark.ts`), and keeps `QUIT_WAIT_MS` from the last time it said so (or from the start, when it never did). `--quit --bounded` (the silent installer's) never waits
 // longer than `QUIT_WAIT_MS`: a run nobody watches does not wait without end.
 export const QUIT_ARGUMENT = '--quit';

@@ -1,4 +1,4 @@
-// Who holds AIM's web port, and whether it is a leftover of the user's own AIM that may be ended (design 6.7). It runs when the web could not bind its port, and at the
+// Who holds AIM's web port, and whether it is a leftover of the user's own AIM that may be ended. It runs when the web could not bind its port, and at the
 // start before the shell steps around a taken saved port.
 // Plain logic: the system's programs, the clock and the lock come in as parameters, so every path is tested on fakes, and nothing here loads Electron.
 //

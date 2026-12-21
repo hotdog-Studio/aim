@@ -138,7 +138,7 @@ describe('isBoundedQuit (the silent installer: it never waits without end)', () 
   });
 });
 
-describe('waitForOtherInstance waits as long as the running AIM is finishing a file (D156) and keeps its bound otherwise', () => {
+describe('waitForOtherInstance waits as long as the running AIM is finishing a file and keeps its bound otherwise', () => {
   /** The AIM is finishing a file for `finishingMs` of the wait (its mark is fresh), then it is quiet: a stop that has nothing more to do. */
   function finishingFor(finishingMs: number, takenFor = Number.POSITIVE_INFINITY, bounded = false) {
     const d = deps(takenFor);
@@ -186,7 +186,7 @@ describe('waitForOtherInstance waits as long as the running AIM is finishing a f
   });
 });
 
-describe("waitForOtherInstance also waits for the config folder's lock (D2): the server may still hold the install folder's files after the shell has gone", () => {
+describe("waitForOtherInstance also waits for the config folder's lock: the server may still hold the install folder's files after the shell has gone", () => {
   it('does not answer 0 while the instance lock is free but the config lock is held: the lock is given back between looks, and 0 comes when the server has let go', async () => {
     const d = deps(0, 0, 4);
     await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(0);
@@ -241,7 +241,7 @@ describe("waitForOtherInstance also waits for the config folder's lock (D2): the
   });
 });
 
-describe('waitForOtherInstance also waits for the programs of the install folder (M1) and reads a stale lock as free (I1)', () => {
+describe('waitForOtherInstance also waits for the programs of the install folder and reads a stale lock as free', () => {
   it('does not answer 0 while a program still runs from resources/aim (the supervisor, the web, the helper): the lock is given back between looks', async () => {
     const d = deps(0, 0, 0, 3);
     await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(0);

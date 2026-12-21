@@ -1,4 +1,4 @@
-// The window's visibility and close (design 6.2, 6.6): whether it is hidden or shown, what a close does in each state, the hint the first hide gives, and
+// The window's visibility and close: whether it is hidden or shown, what a close does in each state, the hint the first hide gives, and
 // the put-back of a window a question had to show. Plain logic: the window, the state, the tray and the settings come in as parameters, and nothing
 // here loads Electron.
 //
@@ -40,7 +40,7 @@ export interface WindowVisibility {
   showForQuestion: () => () => void;
   /**
    * The window's close. With a tray, while AIM starts or runs, the window is hidden and AIM goes on; while it stops the close is refused
-   * and a failed start or run ends the app once no server lives, as without a tray (design 6.6, 6.2).
+   * and a failed start or run ends the app once no server lives, as without a tray.
    */
   mayClose: () => boolean;
   /** The system asks whether the session may end: true holds the shut-down back, and the orderly stop has been asked. */

@@ -1,4 +1,4 @@
-// The page's calls into the shell (design 6.6, Task 227): the four calls the window's page makes (a notification, the unread count, a device that
+// The page's calls into the shell: the four calls the window's page makes (a notification, the unread count, a device that
 // was attached, what AIM is doing), and what the shell does with each. The window's handlers have already checked who is calling and what; each call
 // waits for a running AIM. Plain logic: the window, the tray's calls, the clock and the notifier come in as parameters, and nothing here loads Electron.
 import type { Notice } from './notify.ts';
@@ -7,10 +7,10 @@ import { createPageNotices } from './page-notices.ts';
 import type { ShellState, ShellWindow } from './shell-types.ts';
 import type { TrayHandle } from './tray.ts';
 
-/** The question for other devices is refused for this long after a reveal that a page call caused (design 6.7), so a page cannot show the window and ask at once. */
+/** The question for other devices is refused for this long after a reveal that a page call caused, so a page cannot show the window and ask at once. */
 export const PAGE_REVEAL_REFUSAL_MS = 5000;
 
-/** The window opens for a card at most once in this long (design 6.6): a card, or a page that says so in a loop, cannot hold it in front. */
+/** The window opens for a card at most once in this long: a card, or a page that says so in a loop, cannot hold it in front. */
 export const OPEN_ON_CARD_GAP_MS = 5000;
 
 export interface PageSideDeps {
@@ -42,7 +42,7 @@ export interface PageSide {
 }
 
 export function createPageSide(deps: PageSideDeps): PageSide {
-  /** When a page call last made the window come forward, on the clock that cannot go backwards (design 6.7): the question for other devices waits `PAGE_REVEAL_REFUSAL_MS` after it. */
+  /** When a page call last made the window come forward, on the clock that cannot go backwards: the question for other devices waits `PAGE_REVEAL_REFUSAL_MS` after it. */
   let pageRevealedAt: number | undefined;
   /** When `deviceAttached` last showed the window. */
   let openedOnCardAt: number | undefined;
@@ -65,7 +65,7 @@ export function createPageSide(deps: PageSideDeps): PageSide {
   });
 
   /**
-   * The page's `deviceAttached`: the window is shown, as Open AIM does, when `openOnCard` is on in the settings last read or written (design 6.6),
+   * The page's `deviceAttached`: the window is shown, as Open AIM does, when `openOnCard` is on in the settings last read or written,
    * at most once in `OPEN_ON_CARD_GAP_MS`, so a page that calls in a loop cannot keep the window in front. It never navigates.
    */
   function deviceAttached(): void {
@@ -73,7 +73,7 @@ export function createPageSide(deps: PageSideDeps): PageSide {
     const time = deps.monotonic();
     if (openedOnCardAt !== undefined && time - openedOnCardAt < OPEN_ON_CARD_GAP_MS) return;
     openedOnCardAt = time;
-    // A window that comes forward because the page said so is not one the user chose to look at: the question for other devices waits (design 6.7).
+    // A window that comes forward because the page said so is not one the user chose to look at: the question for other devices waits.
     if (deps.window()?.inFront() !== true) pageRevealedAt = deps.monotonic();
     deps.reveal();
   }

@@ -1,4 +1,4 @@
-// The switch "Let other devices open AIM" and the web that ended, as the shell wires them (design 6.7): the shell's side of Task 228b, on the shell's own harness.
+// The switch "Let other devices open AIM" and the web that ended, as the shell wires them, on the shell's own harness.
 import { describe, expect, it } from 'vitest';
 import { flush, harness, running } from '../test/shell-harness.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
@@ -289,7 +289,7 @@ describe('turning it off', () => {
     expect(h.file().otherDevices).toBe(true);
   });
 
-  describe('an off that could not be saved (design 6.7)', () => {
+  describe('an off that could not be saved', () => {
     async function pending() {
       const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, otherDevices: true } });
       h.breakWrites(true);
@@ -487,7 +487,7 @@ describe('what the shell forgets', () => {
   });
 });
 
-describe('a web that has ended (design 6.7)', () => {
+describe('a web that has ended', () => {
   it('on the line, while running: the window is distrusted first, the failed page says why, and the tray follows', async () => {
     const h = await running({ tray: true });
     h.events.length = 0;
@@ -707,7 +707,7 @@ describe('a stop that began while AIM was starting', () => {
   });
 });
 
-describe('the shell\'s own stop (design 6.7)', () => {
+describe('the shell\'s own stop', () => {
   it('distrusts the window before the stop is written and before the stopping page is shown', async () => {
     const h = await running();
     h.events.length = 0;

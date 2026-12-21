@@ -1,4 +1,4 @@
-// Quit and the questions (design 6.6, 6.7): Quit from the tray, with its question while an import runs, and the question for other devices. Both
+// Quit and the questions: Quit from the tray, with its question while an import runs, and the question for other devices. Both
 // questions are the window's native dialogs, asked on the window with the window in front, and put away again when they changed nothing. Plain
 // logic: the window, the state and the life cycle's calls come in as parameters, and nothing here loads Electron.
 import type { ShellState, ShellWindow } from './shell-types.ts';

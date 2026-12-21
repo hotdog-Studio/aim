@@ -1,4 +1,4 @@
-// When a notification AIM recorded is shown by the system (design 6.6, D109): only when the user cannot see the page, once for each id, and at
+// When a notification AIM recorded is shown by the system: only when the user cannot see the page, once for each id, and at
 // most a few in a minute. How it is shown (a system notification or the tray's balloon) is `notify.ts`'s. Plain logic: the window, the clock
 // and the notifier come in as parameters, and nothing here loads Electron.
 //

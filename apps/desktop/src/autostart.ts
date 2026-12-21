@@ -1,4 +1,4 @@
-// Start at sign-in (design 6.6, D109): the system starts AIM when the user signs in, and AIM then starts hidden in the tray. Plain logic: Electron's two
+// Start at sign-in: the system starts AIM when the user signs in, and AIM then starts hidden in the tray. Plain logic: Electron's two
 // login-item calls come in as parameters, so the cases run on any machine, and nothing here loads Electron.
 //
 // The system's own per-user start entry, through Electron: the value `ENTRY_NAME` under

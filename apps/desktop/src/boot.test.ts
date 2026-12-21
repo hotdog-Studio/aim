@@ -31,7 +31,7 @@ describe('planBoot: the mode of the launch', () => {
   });
 });
 
-describe('planBoot: the icons (the tray, design 6.6)', () => {
+describe('planBoot: the icons (the tray)', () => {
   it('packaged: the icons are in resources/icons beside the server folder', () => {
     const win = planBoot(WIN);
     expect(win.ok && win.iconsDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons`);
@@ -44,7 +44,7 @@ describe('planBoot: the icons (the tray, design 6.6)', () => {
 });
 
 describe('planBoot', () => {
-  it('the window\'s own storage is a folder beside config, the settings file and the logs, in local app data (design 6.3)', () => {
+  it('the window\'s own storage is a folder beside config, the settings file and the logs, in local app data', () => {
     const plan = planBoot(WIN);
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
@@ -67,7 +67,7 @@ describe('planBoot', () => {
     expect(dev.ok && dev.staticDir).toBe(String.raw`C:\repo\apps\desktop\static`);
   });
 
-  it('says whether the app is packaged: the start entry is written only by a packaged app (design 6.6)', () => {
+  it('says whether the app is packaged: the start entry is written only by a packaged app', () => {
     const win = planBoot(WIN);
     const dev = planBoot({ ...WIN, packaged: false, appPath: String.raw`C:\repo\apps\desktop` });
     expect(win.ok && win.packaged).toBe(true);
@@ -79,7 +79,7 @@ describe('planBoot', () => {
     expect(win.ok && win.aimDir).toBe(String.raw`C:\Repo\A.I.M\dist\aim`);
   });
 
-  it('carries the sentence about the import folder when Pictures is inside OneDrive (D119)', () => {
+  it('carries the sentence about the import folder when Pictures is inside OneDrive', () => {
     const inOneDrive = planBoot({
       ...WIN,
       env: { ...WIN.env, OneDrive: String.raw`C:\Users\José Müller\OneDrive` },
@@ -94,7 +94,7 @@ describe('planBoot', () => {
     expect(plan.ok && plan.paths.importRoot).toBe(String.raw`C:\Users\anna\Pictures\AIM`);
   });
 
-  it('refuses at once, in one plain sentence, on a system that has no desktop app (the app is Windows-only, D144)', () => {
+  it('refuses at once, in one plain sentence, on a system that has no desktop app (the app is Windows-only)', () => {
     for (const platform of ['linux', 'darwin', 'freebsd']) {
       const plan = planBoot({ ...WIN, platform });
       expect(plan.ok).toBe(false);

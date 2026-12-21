@@ -1,4 +1,4 @@
-// The question Quit asks while an import runs (design 6.6). Plain logic: the system's message box comes in as a parameter (in main.ts it is
+// The question Quit asks while an import runs. Plain logic: the system's message box comes in as a parameter (in main.ts it is
 // Electron's `dialog.showMessageBox` on the app's window), and nothing here loads Electron.
 import { QUIT_QUESTION_CANCEL, QUIT_QUESTION_DETAIL, QUIT_QUESTION_MESSAGE, QUIT_QUESTION_QUIT, QUIT_QUESTION_TITLE } from './texts.ts';
 

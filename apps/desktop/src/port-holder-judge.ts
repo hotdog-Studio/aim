@@ -1,4 +1,4 @@
-// The four tests of "provably a leftover AIM of this user" (design 6.7); how a program, an account and a start time are compared comes in as `JudgeRules`. Windows compares the
+// The four tests of "provably a leftover AIM of this user"; how a program, an account and a start time are compared comes in as `JudgeRules`. Windows compares the
 // holder's owner SID with the SID of the shell's own token (read once, by the caller).
 //   (a) the holder's program is this install's server Node;
 //   (b) it runs as the current user;

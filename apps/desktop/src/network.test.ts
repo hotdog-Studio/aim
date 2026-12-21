@@ -92,7 +92,7 @@ function input(extra: Partial<StateInput> = {}): StateInput {
 }
 const doorOn = (held: DoorMember[], failed: FailedMember[] = []): DoorView => ({ kind: 'on', held, failed });
 
-describe('describeState: what the page is told (design 6.7)', () => {
+describe('describeState: what the page is told', () => {
   it('says AIM is not running when it is not, whatever the switch and the door', () => {
     expect(describeState(input({ running: false }))).toEqual({ on: true, port: null, addresses: [], nameUrl: null, warnings: [], problem: PROBLEM_NOT_RUNNING });
     expect(describeState(input({ port: undefined }))).toMatchObject({ port: null, problem: PROBLEM_NOT_RUNNING });
@@ -643,7 +643,7 @@ describe('turning it on', () => {
   });
 });
 
-describe('the last word wins when an on and an off meet (design 6.7)', () => {
+describe('the last word wins when an on and an off meet', () => {
   it('an off that arrives while the Allow\'s write is held: the door ends off, the file says off, and both calls answer off', async () => {
     const h = harness();
     h.holdWrites();
@@ -735,7 +735,7 @@ describe('turning it off', () => {
     expect(h.log).toHaveBeenCalledTimes(1);
   });
 
-  describe('an off that could not be saved stays pending (design 6.7)', () => {
+  describe('an off that could not be saved stays pending', () => {
     async function pending() {
       const h = harness({ remembered: true });
       h.breakWrites(new Error('disk full'));

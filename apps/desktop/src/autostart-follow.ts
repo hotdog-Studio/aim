@@ -1,4 +1,4 @@
-// The start entry's follower (design 6.6, D109): what keeps the system's start entry and the `startAtSignIn` setting saying the same thing.
+// The start entry's follower: what keeps the system's start entry and the `startAtSignIn` setting saying the same thing.
 // Plain logic: the entry's control, the settings store and the log come in as parameters, and nothing here loads Electron.
 //
 // Two things drive it: the start's read of the real entry (`reconcile`: the real state wins, the setting is made to say what the entry is), and
@@ -17,7 +17,7 @@ export interface AutostartFollowDeps {
 
 export interface AutostartFollow {
   /**
-   * The start's read of the system's start entry (design 6.6): the real state wins, so the setting is made to say what the entry is (an entry
+   * The start's read of the system's start entry: the real state wins, so the setting is made to say what the entry is (an entry
    * removed by hand reads as off). A state that cannot be read changes nothing and is logged. `read` is the settings file as the start read it.
    */
   reconcile: (read: DesktopSettings) => Promise<void>;
@@ -28,7 +28,7 @@ export interface AutostartFollow {
    */
   follow: (next: DesktopSettings, previous: DesktopSettings | undefined) => void;
   /**
-   * The page's read (D146): what the entry really is, read and changing nothing, and the setting is made to say it (a switch turned off in Task Manager reads as off). It waits for the
+   * The page's read: what the entry really is, read and changing nothing, and the setting is made to say it (a switch turned off in Task Manager reads as off). It waits for the
    * steps asked of the entry before it, and changes nothing while a change of the switch is still being followed (that change is the user's later word). A state that cannot be read changes
    * nothing and is logged.
    */

@@ -1,8 +1,8 @@
-// The desktop shell's main process (design 6.1, 6.2): the one file that starts Electron for real. It holds no decision: how a launch begins is
+// The desktop shell's main process: the one file that starts Electron for real. It holds no decision: how a launch begins is
 // `enter` (entry.ts), and every rule below it is in a module that a test runs on fakes (`planBoot`, `createShell`, `createShellWindow`,
 // `isPortFree`, `readLogTail`, `askProof`, `waitForOtherInstance`). This file gives them Electron's objects, the real files and the real
 // clock. One of the two files that load Electron (src/imports.test.ts); Sonar does not count its coverage, as no unit test can load it
-// (sonar-project.properties). Task 222's smoke test is what runs it.
+// (sonar-project.properties). The app smoke test is what runs it.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync, writeSync } from 'node:fs';
@@ -37,7 +37,7 @@ import { STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STIL
 import { createTray } from './tray.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
 
-// The app smoke's recorder (design 6.13, smoke.ts): `undefined` unless AIM_DESKTOP_SMOKE names a file, and then the shell only observes and writes that file.
+// The app smoke's recorder (smoke.ts): `undefined` unless AIM_DESKTOP_SMOKE names a file, and then the shell only observes and writes that file.
 const smoke = startSmoke({
   env: process.env,
   pid: process.pid,
@@ -126,7 +126,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     quit: () => app.quit(),
     showError: (message) => dialog.showErrorBox('AIM', message),
     createWindow: (handlers, pageSettings, options) => {
-      // A start the sign-in entry made makes the window and does not show it (design 6.6).
+      // A start the sign-in entry made makes the window and does not show it.
       const win = new BrowserWindow(windowOptions({ preload: plan.preloadFile, info, devTools: plan.devTools, show: !options.hidden }));
       smoke?.watch(win.webContents, win);
       return createShellWindow({
@@ -139,7 +139,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
             shellLog.line('aim: the system could not open a link in the browser');
           });
         }),
-        // The right-click menu (D159; `context-menu.ts` makes the template): a native menu at the pointer, on this window. The link's address goes to the clipboard as plain text.
+        // The right-click menu (`context-menu.ts` makes the template): a native menu at the pointer, on this window. The link's address goes to the clipboard as plain text.
         // In smoke mode the menu is only recorded (the labels of its items): a native menu waits for a person, and nobody is there.
         // The frame and the source of the menu are handed on as Electron's popup asks (`context`). Smoke mode builds the menu (so Electron's own check of the template runs) but never pops it up.
         popupMenu: (template, context) => {
@@ -150,9 +150,9 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
         writeText: (text) => clipboard.writeText(text),
         ipc: ipcMain,
         settings: pageSettings,
-        // The system's dialogs open on the app's window (design 6.5); what they may ask is `pickers.ts`'s.
+        // The system's dialogs open on the app's window; what they may ask is `pickers.ts`'s.
         dialog: { showOpenDialog: (options) => dialog.showOpenDialog(win, options) },
-        // The question Quit asks while an import runs (design 6.6), on the same window.
+        // The question Quit asks while an import runs, on the same window.
         questionDialog: { showMessageBox: (options) => dialog.showMessageBox(win, options) },
         log: (error) => {
           console.error('aim: a settings or dialog call failed:', error);
@@ -203,7 +203,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
       }),
     notify: (notice, tray, onClick) => notifier.notify(notice, tray, onClick),
     startHidden: isHiddenStart(process.argv),
-    // Start at sign-in (design 6.6). An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry.
+    // Start at sign-in. An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry.
     autostart: autostartFor({
       packaged: plan.packaged,
       deps: {

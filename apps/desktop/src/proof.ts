@@ -1,4 +1,4 @@
-// The web's proof that it holds the window's secret (design 6.4). The shell asks for it after the server answers its health route and
+// The web's proof that it holds the window's secret. The shell asks for it after the server answers its health route and
 // BEFORE the secret is attached to any request or the app's page is loaded: the port may have been taken by another program after the
 // free-port check, and that program must get neither the secret nor a place in the trusted window. Plain logic: the web request comes in
 // as a parameter, and nothing here loads Electron.

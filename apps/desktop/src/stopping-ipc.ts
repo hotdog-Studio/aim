@@ -1,4 +1,4 @@
-// The main process's side of the Stopping page's bridge (D155): the page of the shell's own that says AIM is stopping asks for the view the shell holds and for Quit now. Plain logic:
+// The main process's side of the Stopping page's bridge: the page of the shell's own that says AIM is stopping asks for the view the shell holds and for Quit now. Plain logic:
 // Electron's `ipcMain` comes in as a parameter, and nothing here loads Electron.
 //
 // The rule of who may call is stricter than the app's and different from it: the app's page is refused once the web is no longer trusted (a stop began), and this page exists only

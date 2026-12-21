@@ -40,7 +40,7 @@ function notifier(options: { entry?: boolean; supported?: boolean; showThrows?: 
   };
 }
 
-describe('the application id (design 6.6)', () => {
+describe('the application id', () => {
   it('is the packager\'s APP_ID and PRODUCT_NAME, word for word (the shell cannot import the packager\'s file at run time)', () => {
     const config = readFileSync(CONFIG, 'utf8');
     expect(config).toContain(`export const APP_ID = '${APP_USER_MODEL_ID}';`);
@@ -119,7 +119,7 @@ describe('showing a notice', () => {
   });
 });
 
-describe('a click on a notice (design 6.6)', () => {
+describe('a click on a notice', () => {
   it('a system notification\'s click runs what the notice asked for, once per click', () => {
     const n = notifier({ entry: true });
     const onClick = vi.fn();

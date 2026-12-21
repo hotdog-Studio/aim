@@ -1,4 +1,4 @@
-// The four calls that tell the shell what is going on (design 6.6), as the main process receives them: each is checked like the settings calls
+// The four calls that tell the shell what is going on, as the main process receives them: each is checked like the settings calls
 // (`isTrustedCall`, then the payload), does nothing when refused, and answers the page nothing either way.
 import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS } from './bridge.ts';

@@ -1,4 +1,4 @@
-// The start's worker takes the config folder's lock, or its supervisor ends because it could not (design 6.2). The web is healthy once the database is migrated, long before the worker
+// The start's worker takes the config folder's lock, or its supervisor ends because it could not. The web is healthy once the database is migrated, long before the worker
 // has taken the lock: on a PC that is slow, or when the previous run's worker is still stopping and holds the lock, the web of a new start can answer its health route and give its
 // proof, and the window go to `running`, while the worker is still on its way to being refused ("AIM is already running", exit code 3). The supervisor then stops the web and ends, and a
 // shell that is already `running` can only say "AIM stopped unexpectedly (exit code 3)" (the app smoke's red of 2026-11-25).

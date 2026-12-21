@@ -134,7 +134,7 @@ describe('a launch whose lock is held by an AIM that does not answer (one that i
     expect(gained?.kind === 'gained' ? gained.waitedMs : 0).toBeGreaterThanOrEqual(LAUNCH_ACK_WAIT_MS);
   });
 
-  // A holder that wrote no ack is what a killed or crashed AIM looks like from here, and an AIM that is stopping with no file in flight or has ended (an AIM that is finishing a file acknowledges the launch, D157: the cases 'writes the ack while it is stopping in order' and 'writes no ack once it has ended either' below).
+  // A holder that wrote no ack is what a killed or crashed AIM looks like from here, and an AIM that is stopping with no file in flight or has ended (an AIM that is finishing a file acknowledges the launch: the cases 'writes the ack while it is stopping in order' and 'writes no ack once it has ended either' below).
   it('waits for a holder that wrote no ack, as a stopping AIM does, and starts as a first launch when that holder has exited, long after the box was shown', async () => {
     const { h, started } = await waiting({ launchWait: true });
     await waitLooks(h, 40);

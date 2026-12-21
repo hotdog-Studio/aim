@@ -1,4 +1,4 @@
-// The shell's side of the Stopping window (D154, D155): what the supervisor's `finishing` lines make of the page (which file AIM is finishing and how far it is, and Quit now), what the
+// The shell's side of the Stopping window: what the supervisor's `finishing` lines make of the page (which file AIM is finishing and how far it is, and Quit now), what the
 // tray says meanwhile, and the installer's sign that a file is being finished. Plain logic: the window, the state and the life cycle's calls come in as parameters, and nothing here
 // loads Electron.
 import { attempt } from './attempt.ts';

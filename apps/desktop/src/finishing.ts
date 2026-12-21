@@ -1,4 +1,4 @@
-// What the Stopping window says while AIM finishes the file in flight (D154, D155): the words for the supervisor's `finishing` line, and the view the shell gives the page. Plain
+// What the Stopping window says while AIM finishes the file in flight: the words for the supervisor's `finishing` line, and the view the shell gives the page. Plain
 // logic over text; nothing here loads Electron. Everything in a view is shown as TEXT (the page sets `textContent`), and the file's name is already cleaned and cut (`fileText`).
 import type { StatusLine } from './status-lines.ts';
 import { QUIT_NOW_ASKED, QUIT_NOW_COST, QUIT_NOW_LABEL } from './texts.ts';
@@ -10,7 +10,7 @@ const UNITS = ['KB', 'MB', 'GB', 'TB', 'PB'];
 
 /**
  * A size the way the app writes it: decimal (1000-based), '0 B', '512 KB', '6.4 GB'. The same function as `formatBytes` of packages/core/src/notifications.ts, which the web uses
- * everywhere; the shell holds no dependency (design 6.1), so it is copied, and `finishing.test.ts` runs both over the same sizes.
+ * everywhere; the shell holds no dependency, so it is copied, and `finishing.test.ts` runs both over the same sizes.
  */
 export function formatBytes(n: number): string {
   if (!Number.isFinite(n) || n < 0) return '0 B';
@@ -26,7 +26,7 @@ export function formatBytes(n: number): string {
 }
 
 /**
- * How far a file is: "3.2 GB of 8 GB" (the unit on both values, also when it is the same one, D163), "950 MB of 8 GB", and with no total known what is done, "3.2 GB done". More done than the whole is the whole.
+ * How far a file is: "3.2 GB of 8 GB" (the unit on both values, also when it is the same one), "950 MB of 8 GB", and with no total known what is done, "3.2 GB done". More done than the whole is the whole.
  */
 export function sizesText(done: number, total: number | null): string {
   if (total === null) return `${formatBytes(done)} done`;

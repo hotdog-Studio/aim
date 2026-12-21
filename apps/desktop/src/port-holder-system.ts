@@ -84,7 +84,7 @@ export async function configLockToken(configDir: string): Promise<string | undef
 
 /**
  * The three readers of the config folder's lock the shell wires, for the folder the worker really uses (`effectiveConfigDir`: the shell's own `AIM_CONFIG_DIR` over the plan's):
- * whether a live AIM holds it (D1's wait, `--quit` and the port module) and its token (the wait for a start's worker).
+ * whether a live AIM holds it (the wait for a previous run, `--quit` and the port module) and its token (the wait for a start's worker).
  */
 export function lockReadersFor(env: NodeJS.ProcessEnv, defaultDir: string): { lockHeld: () => Promise<boolean>; lockToken: () => Promise<string | undefined> } {
   const dir = effectiveConfigDir(env, defaultDir);

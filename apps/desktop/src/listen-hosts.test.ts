@@ -1,4 +1,4 @@
-// The shell's one rule about listening (design 6.2, 6.7): nothing in the shell listens on an address other than loopback. Windows raises its
+// The shell's one rule about listening: nothing in the shell listens on an address other than loopback. Windows raises its
 // firewall question the first time a program with no rule listens on the wildcard address, even for a moment, and the question belongs to the
 // "Other devices" switch, which the supervisor's own `node.exe` answers for, never to AIM.exe at its first start. This reads every source file
 // of the shell (tests excepted) so that a later change cannot bring a wildcard listen back. The reading of the text (comments and strings told from code) is

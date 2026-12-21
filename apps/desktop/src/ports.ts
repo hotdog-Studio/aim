@@ -1,4 +1,4 @@
-// The web's and the worker's ports (design 6.2). Plain logic: whether a port is free is asked through a parameter, so a busy port is tested
+// The web's and the worker's ports. Plain logic: whether a port is free is asked through a parameter, so a busy port is tested
 // without opening one, and nothing here loads Electron.
 
 /** The pair the shell uses: the web server's port and the worker's. */

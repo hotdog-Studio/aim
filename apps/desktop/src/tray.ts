@@ -1,4 +1,4 @@
-// The tray icon and its menu (design 6.6, D103). Plain logic: Electron's `Tray`, `Menu` and `nativeImage` come in as parameters, so the menu
+// The tray icon and its menu. Plain logic: Electron's `Tray`, `Menu` and `nativeImage` come in as parameters, so the menu
 // and every click are tested on fakes, and nothing here loads Electron.
 //
 // The menu is built again from `view()` whenever the shell says something it shows has changed (`refresh`), because a native menu is a
@@ -17,7 +17,7 @@ export interface TrayView {
   startAtSignIn: boolean;
   showWindowAtSignIn: boolean;
   openOnCard: boolean;
-  /** The icon is the unread picture: something is unread and AIM is running (design 6.6). */
+  /** The icon is the unread picture: something is unread and AIM is running. */
   unread: boolean;
 }
 
@@ -139,7 +139,7 @@ export function createTray<Image extends IconImage, Menu>(deps: TrayDeps<Image, 
       { label: asLabel(view.status), enabled: false },
       { type: 'separator' },
       switchItem(TRAY_START_AT_SIGN_IN, 'startAtSignIn', view.startAtSignIn),
-      // Greyed while the start at sign-in is off: there is no sign-in start for it to change (D148).
+      // Greyed while the start at sign-in is off: there is no sign-in start for it to change.
       switchItem(TRAY_SHOW_WINDOW_AT_SIGN_IN, 'showWindowAtSignIn', view.showWindowAtSignIn, view.startAtSignIn),
       switchItem(TRAY_OPEN_ON_CARD, 'openOnCard', view.openOnCard),
       { label: TRAY_OTHER_DEVICES, click: () => guarded(deps.actions.otherDevices) },
@@ -163,7 +163,7 @@ export function createTray<Image extends IconImage, Menu>(deps: TrayDeps<Image, 
     return unreadImage;
   }
 
-  /** Sets the picture the view says (design 6.6); only when it changes. A picture that is missing leaves the plain one, once logged. */
+  /** Sets the picture the view says; only when it changes. A picture that is missing leaves the plain one, once logged. */
   function showIcon(): void {
     try {
       const wanted = deps.view().unread;

@@ -27,7 +27,7 @@ function made(options: { stopping?: boolean; alive?: boolean; window?: boolean; 
   return { side: createStoppingSide(deps), shown, events, state };
 }
 
-describe('the view of a stop that is finishing a file (D155)', () => {
+describe('the view of a stop that is finishing a file', () => {
   it('has none until a file is being finished', () => {
     const m = made();
     expect(m.side.view()).toBeUndefined();
@@ -70,7 +70,7 @@ describe('the view of a stop that is finishing a file (D155)', () => {
   });
 });
 
-describe('Quit now from the window (D155)', () => {
+describe('Quit now from the window', () => {
   it('is taken once, while a file is being finished and AIM is stopping: the supervisor is told, and the window says AIM is stopping now', () => {
     const m = made();
     m.side.onFinishing(line());

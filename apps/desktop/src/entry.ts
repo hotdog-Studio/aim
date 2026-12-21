@@ -1,4 +1,4 @@
-// How the shell begins (design 6.1, 6.2): what `main.ts` does the moment Electron loads it, decided here so a test runs every path on fakes.
+// How the shell begins: what `main.ts` does the moment Electron loads it, decided here so a test runs every path on fakes.
 // Plain logic: Electron's folders, message box and exit, the file system and the shell's own start all come in as parameters, and nothing
 // here loads Electron.
 //

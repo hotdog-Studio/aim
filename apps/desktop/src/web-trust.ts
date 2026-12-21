@@ -1,4 +1,4 @@
-// Trust and the status lines (design 6.7): whether the window may still trust the web on its port, what the supervisor's status lines do to it, and
+// Trust and the status lines: whether the window may still trust the web on its port, what the supervisor's status lines do to it, and
 // the switch "Let other devices open AIM" with what it is given. Plain logic: the window, the settings store, the clock and the life cycle's calls come
 // in as parameters, and nothing here loads Electron.
 //
@@ -37,7 +37,7 @@ export interface WebTrustDeps {
   /** The web ended while AIM was still starting, before any page of the app was loaded: the shell looks at who holds the port. Called after the failed page is up. */
   webEndedWhileStarting: () => void;
   refreshTray: () => void;
-  /** The supervisor says it is finishing the file in flight (D154): the Stopping window and the tray follow (`stopping-side.ts`). */
+  /** The supervisor says it is finishing the file in flight: the Stopping window and the tray follow (`stopping-side.ts`). */
   finishing: (line: FinishingLine) => void;
   log: (error: unknown) => void;
 }
@@ -56,12 +56,12 @@ export interface WebTrust {
   /** The web is no longer trusted: the window was told, once, and there is no way back in this run. */
   distrusted: () => boolean;
   /**
-   * The web is no longer trusted (design 6.7): the window attaches the secret to nothing, cancels every request to the app's origin, never loads the app again and refuses
+   * The web is no longer trusted: the window attaches the secret to nothing, cancels every request to the app's origin, never loads the app again and refuses
    * every call of the bridge, and the shell forgets the door. Synchronous: nothing is awaited between the reason (a status line, the supervisor's exit, a stop) and this.
    */
   distrustWeb: () => void;
   /**
-   * The supervisor says the web ended (design 6.7), or its exit code does. The window is distrusted before anything else; then, when AIM was starting or running, the
+   * The supervisor says the web ended, or its exit code does. The window is distrusted before anything else; then, when AIM was starting or running, the
    * failed page says why at once (the log's last lines follow when they are read), a hidden window is shown, and the state is `failed`. During a stop the stopping page stays.
    * Said again, or after the failed page is up, it changes nothing.
    */
@@ -81,15 +81,15 @@ export function createWebTrust(deps: WebTrustDeps): WebTrust {
   const { store } = deps;
   /** The app's origin, once the window may load it; none again once the web is no longer trusted. */
   let appOrigin: string | undefined;
-  /** The web's port and the environment the supervisor was given, once the start has chosen them: what the switch for other devices checks the login against (design 6.7). */
+  /** The web's port and the environment the supervisor was given, once the start has chosen them: what the switch for other devices checks the login against. */
   let webPort: number | undefined;
   let serverEnvironment: NodeJS.ProcessEnv | undefined;
-  /** The web is no longer trusted (design 6.7): the window was told, once, and there is no way back in this run. */
+  /** The web is no longer trusted: the window was told, once, and there is no way back in this run. */
   let distrusted = false;
   /** An origin was trusted at some time in this run: from then on the distrust has no way back. */
   let everTrusted = false;
 
-  /** The switch "Let other devices open AIM" (design 6.7): the decisions are `network.ts`'s; this is what it is given. */
+  /** The switch "Let other devices open AIM": the decisions are `network.ts`'s; this is what it is given. */
   const devices = createOtherDevices({
     running: () => deps.state() === 'running' && !distrusted,
     port: () => webPort,

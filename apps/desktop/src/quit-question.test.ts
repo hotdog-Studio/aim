@@ -5,7 +5,7 @@ import { QUIT_QUESTION_CANCEL, QUIT_QUESTION_DETAIL, QUIT_QUESTION_MESSAGE, QUIT
 
 const answering = (response: number) => vi.fn<QuestionDialog['showMessageBox']>(async () => ({ response }));
 
-describe('the question Quit asks while an import runs (design 6.6)', () => {
+describe('the question Quit asks while an import runs', () => {
   it('asks "An import is running" with Quit AIM and Cancel, Cancel being both the default and what Escape gives', async () => {
     const showMessageBox = answering(1);
     await askToQuit({ showMessageBox });

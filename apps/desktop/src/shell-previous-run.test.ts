@@ -52,7 +52,7 @@ async function passPauses(h: ReturnType<typeof harness>, times: number): Promise
   }
 }
 
-describe('a start that finds the earlier run still stopping (D1)', () => {
+describe('a start that finds the earlier run still stopping', () => {
   it('says AIM is waiting for its previous run, not that it could not start, while the config lock is held', async () => {
     const { h, lock } = await alreadyRunningStart();
     expect(h.window.showStatus).toHaveBeenLastCalledWith(STARTING_HEADING, PREVIOUS_RUN_DETAIL);

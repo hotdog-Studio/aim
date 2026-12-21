@@ -1,4 +1,4 @@
-// What the shell works out before Electron is ready (design 6.3, ruling on where things live): its folders, where the window keeps its own
+// What the shell works out before Electron is ready: its folders, where the window keeps its own
 // storage, where the server folder is, and the import folder's note. Plain logic: the platform, the environment and what Electron knows come
 // in as parameters, so the answers are tested on any machine, and nothing here loads Electron.
 import path from 'node:path';
@@ -8,21 +8,21 @@ import { isQuitRequest } from './quit-request.ts';
 import { effectiveLogFile, overrideProblem, withoutBadOverrides } from './server.ts';
 import { IMPORT_FOLDER_NOTE } from './texts.ts';
 
-/** The sentence for a start on any system but Windows: the desktop app is Windows-only (D144), and the same words end the worker's own start. */
+/** The sentence for a start on any system but Windows: the desktop app is Windows-only, and the same words end the worker's own start. */
 export const WINDOWS_ONLY_MESSAGE = 'the AIM desktop app runs on Windows only; on Linux, run the server image (docker)';
 
 /** The folder inside the data folder that holds the window's own storage (Electron's user data), beside `config`, the logs and the settings file. */
 export const WINDOW_STORAGE_FOLDER = 'window';
 
 export interface BootInput {
-  /** Node's `process.platform`. Only `win32` has an app (D144). */
+  /** Node's `process.platform`. Only `win32` has an app. */
   platform: string;
   env: NodeJS.ProcessEnv;
   /** Electron's `app.getPath('pictures')` and `'home'`, read by `readKnownFolders`: a Pictures folder the system cannot name is `''`. */
   known: KnownFolders;
   /** Electron's `app.isPackaged`. */
   packaged: boolean;
-  /** Electron's `process.resourcesPath`: in a packaged app the folder that holds `aim` beside the app (Task 221 lays it out). */
+  /** Electron's `process.resourcesPath`: in a packaged app the folder that holds `aim` beside the app. */
   resourcesPath: string;
   /** Electron's `app.getAppPath()`: in an unpackaged run, `apps/desktop`. */
   appPath: string;
@@ -49,7 +49,7 @@ export type BootPlan =
       staticDir: string;
       /** The folder of the icon files (the tray's): `resources/icons` of a packaged app, `apps/desktop/build/icons` (what `build:desktop` renders) in an unpackaged run. */
       iconsDir: string;
-      /** Electron's `app.isPackaged`: an installed app or a zip. Only a packaged app writes a start entry, because the entry names the program, which in an unpackaged run is Electron's own (design 6.6). */
+      /** Electron's `app.isPackaged`: an installed app or a zip. Only a packaged app writes a start entry, because the entry names the program, which in an unpackaged run is Electron's own. */
       packaged: boolean;
       /** The developer tools are allowed only in an unpackaged run. */
       devTools: boolean;

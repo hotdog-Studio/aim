@@ -1,4 +1,4 @@
-// The window and what keeps it safe (design 6.4, D104). Plain logic: Electron's session, web contents and window come in as small
+// The window and what keeps it safe. Plain logic: Electron's session, web contents and window come in as small
 // interfaces that the real objects satisfy, so the rules are tested on fakes, and nothing here loads Electron.
 //
 // The page is trusted with nothing. It has no Node and no way to read the window's secret (the secret is added to its requests below,
@@ -27,7 +27,7 @@ export const SECRET_HEADER = 'x-aim-desktop';
 export type ClearableStorage = 'serviceworkers' | 'cachestorage';
 
 /**
- * What `prepare` clears from the window's persistent session at every start (design 6.4): service workers and cache storage (and the HTTP
+ * What `prepare` clears from the window's persistent session at every start: service workers and cache storage (and the HTTP
  * cache and the code caches, beside them). What it keeps is the page's own state that AIM relies on, none of which runs code before the
  * page does: local storage, IndexedDB (the theme, the upload identity, the kept folders) and the cookies are data the page reads.
  */
@@ -76,7 +76,7 @@ function redirectsOutside(details: { url: string; statusCode: number; resourceTy
 }
 
 /**
- * Whether the shell still trusts the web on the window's origin (design 6.7). It starts trusting and is thrown once, by the shell, the moment the web has ended or a stop
+ * Whether the shell still trusts the web on the window's origin. It starts trusting and is thrown once, by the shell, the moment the web has ended or a stop
  * began: from then on the secret is attached to nothing, every request to the origin is cancelled, the app is never loaded again and every call of the bridge is refused.
  * There is no way back: a web that is trusted again is a new start, with a new window state, a new secret and a new proof. The one exception is a start that never got as far
  * as `secure` (nothing was ever trusted, no secret was ever attached, no page of the app was ever loaded): `reset` takes the distrust back for it (`ShellWindow.rearm`).
@@ -125,12 +125,12 @@ function onOriginHost(url: string, origin: string): boolean {
 }
 
 /**
- * Puts the secret on every request the window's session sends to `origin`, and on nothing else (design 6.4). `origin` is exactly
+ * Puts the secret on every request the window's session sends to `origin`, and on nothing else. `origin` is exactly
  * `http://127.0.0.1:<port>`: not `localhost`, not another port. The listener sees EVERY request of the session, because Chromium carries a
  * custom header across a redirect: a request that arrives at a hop with the header (or one the page set under this name, in any case)
  * has it taken off unless the hop's own URL is on the origin. A response of the origin that redirects a request outside it is cancelled
  * (except a top-level navigation, which `guardNavigation` refuses), so the request never leaves, with the header or without it. This
- * is the one place that does it. Once `trust` is thrown (design 6.7) it attaches the secret to nothing, and cancels every response from the origin's host.
+ * is the one place that does it. Once `trust` is thrown it attaches the secret to nothing, and cancels every response from the origin's host.
  */
 export function attachSecret(session: Pick<SessionLike, 'webRequest'>, origin: string, secret: string, trust?: Pick<Distrust, 'distrusted'>): void {
   session.webRequest.onBeforeSendHeaders((details, callback) => {
@@ -145,7 +145,7 @@ export function attachSecret(session: Pick<SessionLike, 'webRequest'>, origin: s
 }
 
 /**
- * Once `trust` is thrown (design 6.7), every request to the origin's host is cancelled before it is made (and a response of one already in flight is cancelled by
+ * Once `trust` is thrown, every request to the origin's host is cancelled before it is made (and a response of one already in flight is cancelled by
  * `attachSecret`'s listener). Registered with no filter, and the only listener this module registers for the event: a session keeps one listener for each event.
  */
 export function refuseAfterDistrust(session: Pick<SessionLike, 'webRequest'>, origin: string, trust: Pick<Distrust, 'distrusted'>): void {
@@ -184,7 +184,7 @@ export interface ContentsLike {
 export { EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS } from './external-link.ts';
 
 /**
- * Keeps the window inside `origin` (design 6.4). A navigation of the page, a frame in it or a redirect to anywhere else is stopped. A
+ * Keeps the window inside `origin`. A navigation of the page, a frame in it or a redirect to anywhere else is stopped. A
  * link that goes to an http or https address elsewhere is opened by `openExternal`, within a budget (`EXTERNAL_OPEN_LIMIT` a minute); a redirect
  * or a frame that goes elsewhere opens nothing (a server or an embedded page did that, not the user), and anything but http and https
  * (`file:`, a custom scheme, `javascript:`, an address with a password) is refused outright. Every new window is denied. `open` is the budgeted opener (made from `openExternal`
@@ -249,7 +249,7 @@ export interface WindowOptions {
 }
 
 /**
- * The window's options (design 6.4): context isolation and the sandbox on, no Node anywhere in the page, no webview, web security as
+ * The window's options: context isolation and the sandbox on, no Node anywhere in the page, no webview, web security as
  * the browser has it. The preload is told `info`, which is not secret. `devTools` is true only in an unpackaged run.
  */
 export function windowOptions(input: { preload: string; info: AimDesktopInfo; devTools: boolean; show?: boolean }): WindowOptions {
@@ -279,7 +279,7 @@ export function windowOptions(input: { preload: string; info: AimDesktopInfo; de
       spellcheck: false,
       devTools: input.devTools,
       // A hidden window's page is what receives AIM's events and passes the notifications, the unread count and a device being plugged in to the
-      // shell (design 6.6), for hours, with the window closed to the tray. Electron's default (true) slows the timers of a page it does not show
+      // shell, for hours, with the window closed to the tray. Electron's default (true) slows the timers of a page it does not show
       // (to about one a second, then one a minute), and the page's stream reconnect and its silence watchdog are timers: a stream that dropped
       // would stay down while nobody looks. So the page is kept awake. The cost is that a hidden page keeps running its few animations.
       backgroundThrottling: false,
@@ -351,9 +351,9 @@ export interface ShellWindowDeps {
   /** Electron's `ipcMain`. */
   ipc: IpcMainLike;
   settings: SettingsAccess;
-  /** The system's open dialog on this window (Electron's `dialog.showOpenDialog` with the window bound): what the pickers open (design 6.5). */
+  /** The system's open dialog on this window (Electron's `dialog.showOpenDialog` with the window bound): what the pickers open. */
   dialog: PickerDialog;
-  /** The system's message box on this window (Electron's `dialog.showMessageBox` with the window bound): the question Quit asks while an import runs (design 6.6). */
+  /** The system's message box on this window (Electron's `dialog.showMessageBox` with the window bound): the question Quit asks while an import runs. */
   questionDialog: QuestionDialog;
   /** Where the real error of a failed settings call or dialog goes (the main process's log); the page is told a fixed sentence. */
   log?: (error: unknown) => void;
@@ -375,7 +375,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
     win.webContents.loadURL(url).catch(() => undefined);
   };
   const isOwnContents = (sender: unknown): boolean => typeof sender === 'object' && sender !== null && (sender as { id?: unknown }).id === win.webContents.id;
-  // The Stopping page (D155) is the shell's own, and exists because a stop began: its two calls are answered from the start, for that page only, whether or not the web is trusted.
+  // The Stopping page is the shell's own, and exists because a stop began: its two calls are answered from the start, for that page only, whether or not the web is trusted.
   const stoppingPath = stoppingPagePath(deps.staticDir);
   registerStoppingHandlers(deps.ipc, createStoppingHandlers({ rule: { isOwnContents, pagePath: stoppingPath }, calls: deps.handlers.stopping, log: (error) => deps.log?.(error) }));
   win.on('close', (event) => {
@@ -441,7 +441,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       );
     },
     loadApp: (origin, appPath = '/') => {
-      // A web that is no longer trusted is never loaded again in this run (design 6.7).
+      // A web that is no longer trusted is never loaded again in this run.
       if (trust.distrusted()) return;
       // A path of the app's own origin only: whatever the path says, the window never leaves it.
       const target = new URL(appPath, origin);

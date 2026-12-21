@@ -1,4 +1,4 @@
-// The shell with a tray (design 6.6, D103): what a close does, the hint, the menu's status line and switches, Quit and its question, and what
+// The shell with a tray: what a close does, the hint, the menu's status line and switches, Quit and its question, and what
 // a hidden window still does. The shell, its server, window, settings file and tray are the fakes of shell-harness.ts.
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS } from './settings.ts';
@@ -37,7 +37,7 @@ async function inState(kind: Kind, options: Options = {}): Promise<Harness> {
 /** The window's close, as Electron asks it. */
 const close = (h: Harness): boolean => h.handlers().mayClose();
 
-describe('what the close does, by state (design 6.6, 6.2)', () => {
+describe('what the close does, by state', () => {
   it.each([
     ['starting', false, true],
     ['running', false, true],
@@ -138,7 +138,7 @@ describe('what the close does, by state (design 6.6, 6.2)', () => {
   });
 });
 
-describe('the hint, once (design 6.6)', () => {
+describe('the hint, once', () => {
   it('the first hide says AIM is still running, and saves that it did, keeping every other setting', async () => {
     const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, otherDevices: true, openOnCard: false } });
     close(h);
@@ -220,7 +220,7 @@ describe('the hint, once (design 6.6)', () => {
   });
 });
 
-describe('the menu\'s status line (design 6.6)', () => {
+describe('the menu\'s status line', () => {
   it('says Starting… while AIM starts', async () => {
     const h = await inState('starting', { tray: true });
     expect(h.trayView().status).toBe('Starting…');
@@ -297,7 +297,7 @@ describe('the menu\'s status line (design 6.6)', () => {
   });
 });
 
-describe('the activity text (design 6.6: bounded, one line, shown as text)', () => {
+describe('the activity text (bounded, one line, shown as text)', () => {
   it('turns every line break and run of white space into one space and trims the ends', () => {
     expect(activityText('  Importing\n41 of\r\n120\t cards  ')).toBe('Importing 41 of 120 cards');
   });
@@ -336,7 +336,7 @@ describe('the activity text (design 6.6: bounded, one line, shown as text)', () 
   });
 });
 
-describe('the two check items (design 6.6)', () => {
+describe('the two check items', () => {
   it('show startAtSignIn and openOnCard from the settings file', async () => {
     const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, startAtSignIn: true, openOnCard: false } });
     expect(h.trayView()).toMatchObject({ startAtSignIn: true, openOnCard: false });
@@ -457,7 +457,7 @@ describe('the two check items (design 6.6)', () => {
   });
 });
 
-describe('Open AIM, Other devices… and Open the log folder (design 6.6)', () => {
+describe('Open AIM, Other devices… and Open the log folder', () => {
   it('Open AIM shows the window and it is no longer hidden', async () => {
     const h = await running({ tray: true });
     close(h);
@@ -516,7 +516,7 @@ describe('Open AIM, Other devices… and Open the log folder (design 6.6)', () =
   });
 });
 
-describe('Quit AIM (design 6.6)', () => {
+describe('Quit AIM', () => {
   it('with nothing running asks nothing: the window shows the stopping page, the stop is asked once, and the app quits when the supervisor has exited, the tray gone first', async () => {
     const h = await running({ tray: true });
     close(h);
@@ -815,7 +815,7 @@ describe('--quit while the window is hidden (the installer)', () => {
   });
 });
 
-describe('a hidden window is still AIM running (design 6.6)', () => {
+describe('a hidden window is still AIM running', () => {
   it('a server that ends by itself shows the window with the failed page, in that order', async () => {
     const h = await running({ tray: true });
     close(h);
@@ -988,7 +988,7 @@ describe('one chain for every change of the settings file: the page, the menu, t
   });
 });
 
-describe('a Quit that must not be impossible (design 6.6)', () => {
+describe('a Quit that must not be impossible', () => {
   it('a question that could not be shown arms the next Quit of the run to quit without asking, as with nothing running', async () => {
     const h = await running({ tray: true });
     h.shell.setActivity('Importing');

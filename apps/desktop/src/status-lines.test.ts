@@ -9,7 +9,7 @@ const line = (object: unknown): string => `${STATUS_PREFIX}${JSON.stringify(obje
 const held = (address: string, name = 'Ethernet', family: 4 | 6 = 4): unknown => ({ address, family, interface: name });
 
 describe('parseStatusLine: the lines of the protocol', () => {
-  it('reads each line the supervisor writes (design 6.7)', () => {
+  it('reads each line the supervisor writes', () => {
     const cases: Array<[unknown, StatusLine]> = [
       [{ type: 'web', state: 'ended' }, { type: 'web', state: 'ended' }],
       [{ type: 'stopping' }, { type: 'stopping' }],
@@ -331,7 +331,7 @@ const RANGES: Array<[string, 4 | 6, boolean]> = [
   ['', 6, false],
 ];
 
-describe('isDoorAddress: the ranges the door listens in (design 6.7)', () => {
+describe('isDoorAddress: the ranges the door listens in', () => {
   it.each(RANGES)('%s as IPv%i: %s', (address, family, inRange) => {
     expect(isDoorAddress(address, family)).toBe(inRange);
   });
@@ -356,7 +356,7 @@ describe('isDoorAddress: the ranges the door listens in (design 6.7)', () => {
   });
 });
 
-describe('parseStatusLine: the finishing line (D154, D155)', () => {
+describe('parseStatusLine: the finishing line', () => {
   const finishing = { type: 'finishing', file: 'BIG_0001.MOV', bytesDone: 3_200_000_000, bytesTotal: 8_000_000_000, files: 1 };
 
   it('reads what the supervisor writes while a file is being finished, and is the supervisor\'s own text', async () => {

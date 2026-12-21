@@ -1,4 +1,4 @@
-# AIM's installer and uninstaller step "is the app running" (design 6.10, Task 221), in place of electron-builder's own.
+# AIM's installer and uninstaller step "is the app running", in place of electron-builder's own.
 #
 # The packager's stock step asks a running program to close once, waits about a second, then ends its whole process tree by force and goes on.
 # For AIM that is a hard end in the middle of an import: the database is left mid-write and a copy half done. This step asks the installed program to
@@ -26,7 +26,7 @@
 # no place there; the assisted, interactive uninstaller runs it inside its Uninstall section "to show progress", where the line is shown as it is in the installer, which is why it says "setup" and not "installer". The stopping window brought to the front is what the person sees in both. The failure box is AIM's too. A silent run (/S) answers Cancel: it stops with
 # exit code 1 and leaves the old version as it was. This script is not compiled or run until the build on Jenkins makes the installer.
 #
-# The status text says what the installer is doing (D170): in order, "AIM is being closed. ...", "AIM is closed." (the macro above), "Removing the old version…" (the end of that macro, only when an
+# The status text says what the installer is doing: in order, "AIM is being closed. ...", "AIM is closed." (the macro above), "Removing the old version…" (the end of that macro, only when an
 # older AIM is installed: its uninstall entry holds an UninstallString), "Installing AIM…" (customUnInstallCheck below: it runs when the old uninstaller has returned, or at once when there was none,
 # and the packager then unpacks the app), "Installing <tool>…" for each ticked optional tool (the generated aimInstallTools, run from customInstall after the app's files) and "Creating shortcuts…"
 # (aimApplyDesktopShortcut). Every line is printed the way the first two are (`textonly`, then `lastused`), and each is its own pair.
@@ -73,7 +73,7 @@
   !endif
 !macroend
 
-# The start entry of "Start when I sign in" goes with the program (design 6.6, Task 226).
+# The start entry of "Start when I sign in" goes with the program.
 #
 # AIM writes one per-user start entry for itself through Electron: a value named AIM_START_ENTRY (the application id, the name Electron uses when none is given) under HKCU\...\Run, and its approval under
 # HKCU\...\Explorer\StartupApproved\Run (the one Task Manager's "Startup apps" shows). Removing the program removes that entry, so nothing is left
@@ -97,7 +97,7 @@
   ${endIf}
 !macroend
 
-# ── The short wizard (D150, D151, D152; design 6.10) ───────────────────────────────────────────────────────────────────────────────────
+# ── The short wizard ───────────────────────────────────────────────────────────────────────────────────
 #
 # The installer is an assisted one for the signed-in user, in three pages: "Choose what AIM installs" (a components page: everything the app installs, the
 # optional tools with a box each), the progress page, and a Finish page with two boxes, "Run AIM" and "Start when I sign in". It never asks for administrator

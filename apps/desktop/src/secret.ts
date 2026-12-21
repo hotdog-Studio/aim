@@ -1,4 +1,4 @@
-// The window's secret (D104): made at each start, handed to the server as `AIM_DESKTOP_SECRET`, kept by the shell. Nothing here loads Electron.
+// The window's secret: made at each start, handed to the server as `AIM_DESKTOP_SECRET`, kept by the shell. Nothing here loads Electron.
 import { randomBytes } from 'node:crypto';
 
 /** The secret's size in bytes. */

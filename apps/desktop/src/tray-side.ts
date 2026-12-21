@@ -1,4 +1,4 @@
-// The tray's side of the shell (design 6.6, D103): the tray itself (made once, removed once), what its menu shows (the status line by state, the two
+// The tray's side of the shell: the tray itself (made once, removed once), what its menu shows (the status line by state, the two
 // check marks, the unread picture), and what its items do that are the tray's own (the two switches, the log folder). Plain logic: the tray's maker,
 // the settings store and the file manager's opener come in as parameters, and nothing here loads Electron.
 //
@@ -37,9 +37,9 @@ export interface TraySideDeps {
   state: () => ShellState;
   /** The heading the failed page has, which is also the status line in `failed`. */
   failedHeading: () => string;
-  /** The web is no longer trusted: a stop nobody asked for has begun (design 6.7). */
+  /** The web is no longer trusted: a stop nobody asked for has begun. */
   distrusted: () => boolean;
-  /** What the status line says while a file is being finished (D154), none when none is. */
+  /** What the status line says while a file is being finished, none when none is. */
   finishingText: () => string | undefined;
   store: SettingsStore;
   /** Makes the tray from what its menu shows and does; throws when the system gives none. Absent: there is no tray. */
@@ -49,7 +49,7 @@ export interface TraySideDeps {
 }
 
 export interface TraySide {
-  /** Makes the tray, or goes on without one (design 6.6): a system that refuses, or an icon that is missing, is logged. `actions` are the items that are not the tray's own. */
+  /** Makes the tray, or goes on without one: a system that refuses, or an icon that is missing, is logged. `actions` are the items that are not the tray's own. */
   make: (actions: ShellTrayActions) => TrayHandle | undefined;
   /** The tray, when the system gave one. */
   handle: () => TrayHandle | undefined;
@@ -80,14 +80,14 @@ export function createTraySide(deps: TraySideDeps): TraySide {
 
   const refresh = (): void => attempt(() => tray?.refresh());
 
-  /** The tray's icon is the unread picture: something is unread and AIM is running (design 6.6). */
+  /** The tray's icon is the unread picture: something is unread and AIM is running. */
   const unreadShown = (): boolean => unread > 0 && deps.state() === 'running';
 
   /** The tray's second line, by the state: the activity text (or idle) while running, else what the window says. */
   function statusLine(): string {
     switch (deps.state()) {
       case 'running':
-        // A stop nobody asked for has begun (design 6.7): the page is already the stopping page.
+        // A stop nobody asked for has begun: the page is already the stopping page.
         if (deps.distrusted()) return deps.finishingText() ?? TRAY_STATUS_STOPPING;
         return activity === '' ? TRAY_STATUS_IDLE : activity;
       case 'stopping':

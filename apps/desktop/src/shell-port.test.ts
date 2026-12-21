@@ -505,7 +505,7 @@ describe('what holds the port is named as it is NOW, and a later page never take
       expect(h.startServer).toHaveBeenCalledTimes(1);
     });
 
-    it('the start again for a free port does not use up the one for a leftover: a genuine leftover on the second start is still ended and the shell starts a third time (M5)', async () => {
+    it('the start again for a free port does not use up the one for a leftover: a genuine leftover on the second start is still ended and the shell starts a third time', async () => {
       const holders = vanishing();
       holders.end.mockImplementationOnce(() => Promise.resolve(false));
       holders.end.mockImplementation(() => Promise.resolve(true));
@@ -530,7 +530,7 @@ describe('what holds the port is named as it is NOW, and a later page never take
     });
   });
 
-  it('a pair the FIRST start stepped around is not saved again by a wait that follows a LATER start that did not step around (M4)', async () => {
+  it('a pair the FIRST start stepped around is not saved again by a wait that follows a LATER start that did not step around', async () => {
     const holders = fakeHolders({ own: true });
     // The holder of 8000 at the start is not provably the user's own (the start steps around it); the leftover judged after the web's end is.
     holders.looksOwn.mockImplementationOnce(() => false);

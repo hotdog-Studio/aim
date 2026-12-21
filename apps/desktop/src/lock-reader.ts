@@ -1,4 +1,4 @@
-// The shell's one reader of the config folder's lock (`aim.lock`): whether a live AIM holds it. D1's wait for a previous run, `AIM.exe --quit` and the port module's judgement
+// The shell's one reader of the config folder's lock (`aim.lock`): whether a live AIM holds it. the wait for a previous run, `AIM.exe --quit` and the port module's judgement
 // of a leftover all ask it. It decides with the WORKER's own evidence, in the worker's own order (`heldBy` in apps/worker/src/config-dir.ts, which the shell cannot import;
 // this is its copy, as `rename-retry.ts` copies the worker's retry, and `lock-reader.test.ts` reads the worker's source so the two cannot drift):
 //   1. the pid must be alive, or the lock is stale;

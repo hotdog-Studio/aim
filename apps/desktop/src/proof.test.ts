@@ -8,7 +8,7 @@ const NONCE = '0123456789abcdef'.repeat(4);
 // The same vector is in the web's test (apps/web/src/server/desktop.test.ts): the two sides agree on it.
 const VECTOR = 'c10d05d7d00058ae47120d88176e5ce8e0ada8b43b7f4733a035261bdb80125c';
 
-describe('the proof (design 6.4: the web proves it holds the secret before the shell sends it anywhere)', () => {
+describe('the proof (the web proves it holds the secret before the shell sends it anywhere)', () => {
   it('is the HMAC-SHA256 of the prefix and the nonce under the secret, as the web computes it', () => {
     expect(PROOF_PREFIX).toBe('aim-desktop-proof-v1:');
     expect(expectedProof(SECRET, NONCE)).toBe(VECTOR);

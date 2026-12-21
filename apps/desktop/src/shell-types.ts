@@ -1,4 +1,4 @@
-// The shell's types (design 6.2): where it is, what the window's close asks of it, the window as it uses it, what it is given and what it gives back.
+// The shell's types: where it is, what the window's close asks of it, the window as it uses it, what it is given and what it gives back.
 // Types only: `shell.ts` makes the shell, and re-exports these for the files that name them (`window.ts`, the tests' harness).
 import type { AutostartControl } from './autostart.ts';
 import type { PageSettings } from './bridge.ts';
@@ -40,13 +40,13 @@ export interface WindowHandlers {
    * a bounded reload while it runs, then a page of its own.
    */
   pageLost: () => void;
-  /** The four calls by which the window's page tells the shell what is going on (design 6.6); the window's handlers pass them on. */
+  /** The four calls by which the window's page tells the shell what is going on; the window's handlers pass them on. */
   page: PageCalls;
-  /** The two calls of the switch for other devices (design 6.7); the window's handlers pass them on. */
+  /** The two calls of the switch for other devices; the window's handlers pass them on. */
   otherDevices: OtherDevicesAccess;
-  /** The Stopping page's two calls (D155): the view the shell holds, and Quit now; answered for that page only. */
+  /** The Stopping page's two calls: the view the shell holds, and Quit now; answered for that page only. */
   stopping: StoppingCalls;
-  /** The page's "Open the log folder" (D153): opens the shell's own folder in the file manager; rejects with the file manager's text when it could not. */
+  /** The page's "Open the log folder": opens the shell's own folder in the file manager; rejects with the file manager's text when it could not. */
   logFolder: () => Promise<void>;
 }
 
@@ -55,7 +55,7 @@ export interface ShellWindow {
   /** A page with a heading and a line: starting, stopping. */
   showStatus: (heading: string, detail: string) => void;
   /**
-   * Gives the Stopping page the newest view (D155: the file AIM is finishing and how far it is, and Quit now), over the channel of that page; nothing is loaded. Only that page is
+   * Gives the Stopping page the newest view (the file AIM is finishing and how far it is, and Quit now), over the channel of that page; nothing is loaded. Only that page is
    * sent it (the page asks for the view when it loads, so one pushed before it listened is not lost); nothing otherwise, and a window that is gone gets nothing. Never throws.
    */
   showStopping: (view: StoppingView) => void;
@@ -63,7 +63,7 @@ export interface ShellWindow {
   showFailure: (failure: { heading: string; reason: string; log: string[] }) => void;
   /**
    * Clears what an earlier visit may have left in the window's session that runs code before the page does (service workers, cache
-   * storage, the HTTP cache), keeping the page's own state. After the proof, before `secure`; a rejection is a failed start (design 6.4).
+   * storage, the HTTP cache), keeping the page's own state. After the proof, before `secure`; a rejection is a failed start.
    */
   prepare: () => Promise<void>;
   /** Makes the window ready for the app at `origin`: the secret on its requests, its navigation, its permissions and the bridge. After the proof, before `loadApp`. */
@@ -76,22 +76,22 @@ export interface ShellWindow {
   hide: () => void;
   /** The native question Quit asks while an import runs, on this window: true when the user chose Quit AIM. A dialog that fails rejects. */
   askToQuit: () => Promise<boolean>;
-  /** The native question "Let other devices open AIM?" (design 6.7), on this window: true when the user chose Allow. A dialog that fails rejects. */
+  /** The native question "Let other devices open AIM?", on this window: true when the user chose Allow. A dialog that fails rejects. */
   askOtherDevices: () => Promise<boolean>;
   /**
-   * The settings document changed (D153): sends it to the app's own page in this window, over the one channel of the bridge's `onSettingsChanged`. Only a page of the app's origin,
+   * The settings document changed: sends it to the app's own page in this window, over the one channel of the bridge's `onSettingsChanged`. Only a page of the app's origin,
    * in a window that trusts its web, gets it; the shell's own pages and a window that is gone get nothing. Never throws.
    */
   settingsChanged: (settings: PageSettings) => void;
   /**
-   * The web is no longer trusted (design 6.7): from this call on the window attaches the secret to nothing, cancels every request to the app's origin, never loads the
+   * The web is no longer trusted: from this call on the window attaches the secret to nothing, cancels every request to the app's origin, never loads the
    * app again and refuses every call of the bridge. Synchronous, and there is no way back in this run.
    */
   distrust: () => void;
   /** Whether the user can see the page now: the window is shown, not minimised, and focused. */
   inFront: () => boolean;
   /**
-   * A start that never got as far as `secure` may be made again in this window (design 6.7: a leftover AIM was ended and the start goes on once): the distrust the
+   * A start that never got as far as `secure` may be made again in this window (a leftover AIM was ended and the start goes on once): the distrust the
    * web's end threw is taken back. True when it was; false when the window was ever secured, which is the one case with no way back (nothing is changed then).
    */
   rearm: () => boolean;
@@ -159,13 +159,13 @@ export interface ShellDeps {
   clock: ServerDeps['clock'];
   /** Where something that failed without stopping the shell is reported (the main process's log). */
   log: (error: unknown) => void;
-  /** This computer's name (`os.hostname()`): the address "Other devices" shows beside the numbers (design 6.7). */
+  /** This computer's name (`os.hostname()`): the address "Other devices" shows beside the numbers. */
   hostName: () => string;
   /** A clock in milliseconds that cannot go backwards (`performance.now()`): the switch's refusals after a Keep off are measured on it, never on the wall clock. */
   monotonic: () => number;
   /** Electron's `shell.openPath`: opens a folder in the file manager; resolves with an error text, empty when it worked. */
   openPath: (folder: string) => Promise<string>;
-  /** Makes the tray (design 6.6) from what its menu shows and does; throws when the system gives none. Absent: there is no tray. */
+  /** Makes the tray from what its menu shows and does; throws when the system gives none. Absent: there is no tray. */
   createTray?: (control: { view: () => TrayView; actions: TrayActions }) => TrayHandle;
   /** Shows a notice (`notify.ts`); `tray` is where Windows' balloon goes; `onClick` runs when the user clicks it. */
   notify?: (notice: Notice, tray?: TrayHandle, onClick?: () => void) => void;

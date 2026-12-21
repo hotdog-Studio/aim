@@ -251,7 +251,7 @@ describe('settings a later release added', () => {
   });
 });
 
-describe('the retired key `network` (design 6.7)', () => {
+describe('the retired key `network`', () => {
   const LEGACY = { webPort: 8040, workerPort: 8041, network: true } as unknown as Partial<DesktopSettings>;
 
   it('is not a setting of this release: a file that holds `network: true` opens nothing, and no key of that name is read', async () => {

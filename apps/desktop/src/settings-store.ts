@@ -1,11 +1,11 @@
-// The one place the shell's settings file is changed (design 6.2, 6.6). Plain logic: the file's read and write come in as parameters, and nothing
+// The one place the shell's settings file is changed. Plain logic: the file's read and write come in as parameters, and nothing
 // here loads Electron.
 //
 // Four things change `desktop.json` in the shell's process: the page's `setSettings`, the tray's two check items, the tray hint and the
 // ports a start chooses. Each is a read, a merge and a write of the WHOLE document, so two of them at once would lose one change. Every one
 // goes through `update`, which runs them one after another on one chain: the second reads only after the first has been written.
 // The store also remembers the document it last read or wrote (what the tray's check marks show) and tells what acts on the settings
-// (`saved`, Task 226's start-at-sign-in) after every write that worked.
+// (`saved`, the start-at-sign-in follower) after every write that worked.
 import type { DesktopSettings } from './settings.ts';
 
 export interface SettingsStoreDeps {

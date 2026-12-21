@@ -120,7 +120,7 @@ function fakeSession() {
   };
 }
 
-describe('attachSecret (design 6.4: the header on every request to the window\'s own origin, and on nothing else)', () => {
+describe('attachSecret (the header on every request to the window\'s own origin, and on nothing else)', () => {
   const sent = () => {
     const fake = fakeSession();
     attachSecret(fake.session, ORIGIN, SECRET);
@@ -277,7 +277,7 @@ function fakeContents() {
   return { contents, fire, open: (url: string) => openHandler?.({ url }), listeners, emit: (event: string, ...args: unknown[]) => raw.get(event)?.(...args) };
 }
 
-describe('guardNavigation (design 6.4: the window stays inside its own origin)', () => {
+describe('guardNavigation (the window stays inside its own origin)', () => {
   const guarded = (now = () => 1_000_000) => {
     const fake = fakeContents();
     const openExternal = vi.fn();
@@ -409,7 +409,7 @@ describe('windowOptions', () => {
   const info: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: null };
   const options = windowOptions({ preload: 'C:\\app\\dist\\preload.cjs', info, devTools: false });
 
-  it('has context isolation and the sandbox on and no Node in the page (design 6.4)', () => {
+  it('has context isolation and the sandbox on and no Node in the page', () => {
     expect(options.webPreferences).toMatchObject({
       contextIsolation: true,
       sandbox: true,
@@ -426,7 +426,7 @@ describe('windowOptions', () => {
     });
   });
 
-  it('keeps the page awake while the window is hidden: timers and the event stream are not throttled (design 6.6)', () => {
+  it('keeps the page awake while the window is hidden: timers and the event stream are not throttled', () => {
     // A hidden window's page must still receive AIM's events and run its handlers on time, for hours: that is what the notifications, the unread
     // icon and "open when a card is plugged in" rest on. Electron's default (true) slows a hidden page's timers; the page's reconnect and its
     // stream watchdog are timers.
@@ -439,7 +439,7 @@ describe('windowOptions', () => {
     expect(options.title).toBe('AIM');
   });
 
-  it('is made without being shown for a hidden start (design 6.6), and that changes no other option', () => {
+  it('is made without being shown for a hidden start, and that changes no other option', () => {
     const { preload } = options.webPreferences;
     const hidden = windowOptions({ preload, info, devTools: false, show: false });
     expect(hidden.show).toBe(false);
@@ -657,7 +657,7 @@ describe('a page that dies or does not load', () => {
   });
 });
 
-describe('the right-click menu of the window (D159)', () => {
+describe('the right-click menu of the window', () => {
   const NO_FLAGS = { canUndo: false, canCut: false, canCopy: false, canPaste: false, canSelectAll: false };
   /** A window as it is after a start: the Starting page, then the app (the history is `[starting, app]`). */
   const running = (handlers: Partial<WindowHandlers> = {}) => {
@@ -873,7 +873,7 @@ describe('createShellWindow', () => {
     await expect(call({ sender: 7, senderFrame: { url: `${ORIGIN}/`, parent: null } })).rejects.toThrow();
   });
 
-  describe('the push of a changed settings document (D153)', () => {
+  describe('the push of a changed settings document', () => {
     const CHANGED = { ...DEFAULT_SETTINGS, startAtSignIn: true, revision: 2 };
 
     it("goes to the window's own page, over its own channel, with the document and nothing else", () => {
@@ -1071,11 +1071,11 @@ describe('declineClientCertificate', () => {
   });
 });
 
-describe('a web that is no longer trusted (design 6.7: the web ended, or a stop began)', () => {
+describe('a web that is no longer trusted (the web ended, or a stop began)', () => {
   const ALL_URLS = [`${ORIGIN}/`, `${ORIGIN}/api/events`, `${ORIGIN}/_next/static/chunks/main.js`, 'ws://127.0.0.1:8000/socket', 'https://127.0.0.1:8000/', 'http://127.0.0.1:8000/a@b/'];
   const OTHER_URLS = ['https://example.com/', 'http://127.0.0.1:8001/state', 'http://127.0.0.1:80001/', 'file:///C:/app/static/failed.html', 'not a url', ''];
 
-  // Design 6.7: the web's port may change hands under any spelling of the machine's own address, so after the throw all of them are cancelled.
+  // The web's port may change hands under any spelling of the machine's own address, so after the throw all of them are cancelled.
   const LOOPBACK_URLS = [
     'http://localhost:8000/',
     'http://LOCALHOST:8000/x',
@@ -1287,7 +1287,7 @@ describe('a web that is no longer trusted (design 6.7: the web ended, or a stop 
   });
 });
 
-describe('the Stopping page of the window (D155)', () => {
+describe('the Stopping page of the window', () => {
   const VIEW: StoppingView = { n: 4, progress: 'Finishing BIG_0001.MOV (3.2 GB of 8 GB)', announce: 'Finishing BIG_0001.MOV.', quit: { state: 'offered', label: 'Quit now', cost: 'It costs.' } };
   const stoppingPage = (w: ReturnType<typeof shellWindow>): InvokeEventLike => ({ sender: { id: 7 }, senderFrame: { url: w.loaded.at(-1) ?? '', parent: null } });
 

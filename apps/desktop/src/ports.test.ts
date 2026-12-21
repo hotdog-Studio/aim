@@ -19,7 +19,7 @@ describe('choosePorts', () => {
     expect(await choosePorts(SAVED, isFree)).toEqual({ webPort: 8000, workerPort: 8001, changed: false });
   });
 
-  it('moves BOTH ports to the next pair up when the saved web port is busy (review focus 4)', async () => {
+  it('moves BOTH ports to the next pair up when the saved web port is busy', async () => {
     const { isFree } = check([8000]);
     expect(await choosePorts(SAVED, isFree)).toEqual({ webPort: 8002, workerPort: 8003, changed: true });
   });

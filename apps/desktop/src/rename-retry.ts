@@ -1,4 +1,4 @@
-// The shell's own copy of the worker's rename retry (apps/worker/src/fsutil.ts, `renameRetry`; design 5.3). The shell has no runtime
+// The shell's own copy of the worker's rename retry (apps/worker/src/fsutil.ts, `renameRetry`). The shell has no runtime
 // dependency and cannot import the worker, so the codes and the waits are written here, and rename-retry.test.ts compares them with
 // the worker's. On Windows a rename of a finished file into place, and a read of a file just written, can be refused for a moment while an
 // antivirus scanner, the search indexer or a sync tool holds the file; every such site in AIM retries instead of failing. This is the one

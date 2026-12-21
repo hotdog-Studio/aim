@@ -1,4 +1,4 @@
-// The main process's side of the bridge (design 6.4, 6.5): every handler checks who is calling before it does anything, and what it was sent.
+// The main process's side of the bridge: every handler checks who is calling before it does anything, and what it was sent.
 // Plain logic: Electron's `ipcMain` comes in as a parameter, and nothing here loads Electron.
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
 import type { ChannelName, PageSetting, PageSettings, PageSettingsPatch } from './bridge.ts';
@@ -30,7 +30,7 @@ export interface CallerRule {
   origin: string;
   isOwnContents: (sender: unknown) => boolean;
   /**
-   * True once the shell no longer trusts the web on the origin (design 6.7: the web ended, or a stop began): from then on every call is refused, whatever the
+   * True once the shell no longer trusts the web on the origin (the web ended, or a stop began): from then on every call is refused, whatever the
    * page says it is. Absent: never.
    */
   distrusted?: () => boolean;
@@ -128,10 +128,10 @@ export interface HandlerParts {
  * system's dialog (`dialog`, on the app's window) for a payload `pickers.ts` accepts, one dialog at a time: a call while one is open
  * is refused, so a page cannot stack dialogs (the flag belongs to `dialog`, not to this call, so handlers made again for the same window still see it). A starting folder that is not a plain local absolute path is dropped (`pickers.ts`). The pickers do not go through the settings.
  *
- * The four calls that tell the shell what is going on (`calls`, design 6.6) are checked the same way and then do not answer: a refused or malformed
+ * The four calls that tell the shell what is going on (`calls`) are checked the same way and then do not answer: a refused or malformed
  * call is dropped (the page is told nothing, so it learns nothing either), and a shell that fails in one is logged.
  *
- * The two calls of the switch for other devices (`otherDevices`, design 6.7) answer the state; the shell's own refusals (`OtherDevicesError`) keep their sentence, and
+ * The two calls of the switch for other devices (`otherDevices`) answer the state; the shell's own refusals (`OtherDevicesError`) keep their sentence, and
  * any other failure is logged and answered with a fixed one. `rule.distrusted` makes every handler refuse, the four fire-and-forget calls by dropping.
  */
 export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler> {

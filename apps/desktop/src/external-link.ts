@@ -1,4 +1,4 @@
-// Which addresses the window may open in the system's browser, and how many it may open (design 6.4). Plain logic. The navigation guard of `window.ts` (a clicked link) and the
+// Which addresses the window may open in the system's browser, and how many it may open. Plain logic. The navigation guard of `window.ts` (a clicked link) and the
 // right-click menu of `context-menu.ts` (its "Open in browser") use this one check and one budget, so a page that is not trusted cannot open links without end by either way.
 
 /** The budget of links that open in the system's browser: at most this many in any window of this many milliseconds, so a page that is not trusted cannot open them without end. */

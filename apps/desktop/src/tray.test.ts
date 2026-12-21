@@ -75,13 +75,13 @@ const flush = async (): Promise<void> => {
   for (let round = 0; round < 3; round++) await new Promise<void>((resolve) => setImmediate(resolve));
 };
 
-describe('the icon files (design 6.6: Windows uses .ico)', () => {
+describe('the icon files (Windows uses .ico)', () => {
   it('is icon.ico in the icons folder, joined the Windows way', () => {
     expect(trayIconFile(WIN_ICONS)).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon.ico`);
   });
 });
 
-describe('the unread icon files (design 6.6: the picture the tab shows when anything is unread)', () => {
+describe('the unread icon files (the picture the tab shows when anything is unread)', () => {
   it('is icon-unread.ico, beside the plain one', () => {
     expect(trayIconFile(WIN_ICONS, true)).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon-unread.ico`);
     expect(trayIconFile(WIN_ICONS, false)).toBe(trayIconFile(WIN_ICONS));
@@ -113,7 +113,7 @@ describe('making the tray', () => {
   });
 });
 
-describe('the menu (design 6.6)', () => {
+describe('the menu', () => {
   it('has exactly the design\'s items, in its order, with its labels and separators', () => {
     const { lastMenu } = harness();
     expect(lastMenu().map((entry) => (entry.type === 'separator' ? '---' : entry.label))).toEqual([
@@ -254,7 +254,7 @@ describe('a click on the icon itself', () => {
   });
 });
 
-describe('the unread picture (design 6.6)', () => {
+describe('the unread picture', () => {
   it('a refresh while something is unread sets the unread picture, and the plain one again when nothing is', () => {
     const unreadFile = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon-unread.ico`;
     const plainFile = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon.ico`;

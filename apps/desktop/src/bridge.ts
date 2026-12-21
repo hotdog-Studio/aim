@@ -1,10 +1,10 @@
-// The page's bridge to the shell (design 6.2, 6.5): `window.aimDesktop`, as the preload exposes it. The shape is defined once, here, as types
+// The page's bridge to the shell: `window.aimDesktop`, as the preload exposes it. The shape is defined once, here, as types
 // that a test and the preload both import; the web mirrors it in `apps/web/src/lib/desktop.ts`, and `web-mirror.test.ts` fails when the two differ. Plain logic: the IPC call and the
 // preload's `exposeInMainWorld` come in as parameters, and nothing here loads Electron.
 //
 // What the page gets is only what it could not do for itself and what it may know: the app's version, the platform, a sentence about the
 // import folder, and the shell's own switches. It gets no call that returns the window's secret, an environment variable or a file path the
-// page did not already have (design 6.4); the main process refuses a call from anywhere but the window's own page (`ipc.ts`).
+// page did not already have; the main process refuses a call from anywhere but the window's own page (`ipc.ts`).
 import type { StoppingView } from './finishing.ts';
 import type { OtherDevicesState } from './network.ts';
 import type { DesktopPlatform } from './paths.ts';
@@ -16,12 +16,12 @@ import type { DesktopSettings } from './settings.ts';
 export interface AimDesktopInfo {
   version: string;
   platform: DesktopPlatform;
-  /** The sentence that says the default import folder was kept out of OneDrive (D119), or `null` when it was not. */
+  /** The sentence that says the default import folder was kept out of OneDrive, or `null` when it was not. */
   importFolderNote: string | null;
 }
 
 /**
- * The settings the page may change: the shell's switches. The ports are the shell's to choose (design 6.2), and so is `otherDevices` (design 6.7: it is
+ * The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is
  * written only after the native question, through `setOtherDevices`), so the type and the main process both refuse them.
  */
 export const PAGE_SETTINGS = ['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown'] as const;
@@ -55,8 +55,8 @@ export interface PickFileOptions {
 }
 
 /**
- * `window.aimDesktop`: the information, the settings calls, the system's folder and file dialogs (design 6.5), the four calls by which
- * the page tells the shell what is going on (design 6.6), and the two calls of the switch for other devices (design 6.7). A picker answers with the path the user chose, or `null` when they cancelled.
+ * `window.aimDesktop`: the information, the settings calls, the system's folder and file dialogs, the four calls by which
+ * the page tells the shell what is going on, and the two calls of the switch for other devices. A picker answers with the path the user chose, or `null` when they cancelled.
  * The four calls are fire-and-forget: they answer nothing, and a refused one is dropped without a word to the page.
  */
 export interface AimDesktop extends AimDesktopInfo {
@@ -72,7 +72,7 @@ export interface AimDesktop extends AimDesktopInfo {
   deviceAttached: () => void;
   /** What AIM is doing: the tray menu's second line. The empty text means no job is running. */
   setActivity: (text: string) => void;
-  /** The switch "Let other devices open AIM" as it is now: what the shell remembers, the addresses to type, and what is wrong (design 6.7). */
+  /** The switch "Let other devices open AIM" as it is now: what the shell remembers, the addresses to type, and what is wrong. */
   getOtherDevices: () => Promise<OtherDevicesState>;
   /** Turns the switch. Turning it on asks the user in a message box of the shell; the call answers when the supervisor has said something about the door, or after 10 seconds. A refusal rejects with a sentence. */
   setOtherDevices: (on: boolean) => Promise<OtherDevicesState>;
@@ -160,7 +160,7 @@ const MAX_SENTENCE = 300;
 const REMOTE_PREFIX = /^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/;
 
 /**
- * A call whose refusal is a sentence the page shows: the switch for other devices (design 6.7) and the settings (a start entry the system refused). The main process rejects with the shell's own fixed sentence;
+ * A call whose refusal is a sentence the page shows: the switch for other devices and the settings (a start entry the system refused). The main process rejects with the shell's own fixed sentence;
  * Electron wraps it, and the wrapper is taken off here, so the page gets the sentence and nothing else. Anything that is not a short message is the general sentence.
  */
 async function sentenceCall(invoke: Invoke, channel: string, ...args: unknown[]): Promise<unknown> {
@@ -203,7 +203,7 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke, subscribe: Su
 }
 
 /**
- * The Stopping page's own bridge (D155), `window.aimStopping`: the page of the shell's own (`file:`) that says AIM is stopping asks for the view the shell holds, hears the newer ones, and
+ * The Stopping page's own bridge, `window.aimStopping`: the page of the shell's own (`file:`) that says AIM is stopping asks for the view the shell holds, hears the newer ones, and
  * asks for Quit now. It carries no setting, path or secret; the main process answers it only for that page (`stopping-ipc.ts`).
  */
 export interface AimStopping {
@@ -251,7 +251,7 @@ export function createStoppingBridge(invoke: Invoke, subscribe: Subscribe): AimS
 /** The name the bridge has on the page's `window`. */
 export const BRIDGE_NAME = 'aimDesktop';
 
-/** The kind of page that gets the bridge: the app's own, served over http on the loopback address. The shell's own pages (`file:`) get none (design 6.2). */
+/** The kind of page that gets the bridge: the app's own, served over http on the loopback address. The shell's own pages (`file:`) get none. */
 export const BRIDGE_PROTOCOL = 'http:';
 
 /**

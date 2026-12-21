@@ -24,7 +24,7 @@ function made(options: { seen?: boolean; seenThrows?: boolean } = {}) {
   return { notices, state, show, open, log };
 }
 
-describe('when a notice is shown (design 6.6)', () => {
+describe('when a notice is shown', () => {
   it('shows the notice with its title and body when the user cannot see the page', () => {
     const h = made();
     h.notices.accept(notice(1));

@@ -1,4 +1,4 @@
-// The shell and the four calls the page makes (design 6.6, D109): a system notification while the user cannot see the page, the tray's unread
+// The shell and the four calls the page makes: a system notification while the user cannot see the page, the tray's unread
 // picture, the window opening when a card is plugged in, and the menu's status line. The shell, its server, window, settings file and tray are
 // the fakes of shell-harness.ts.
 import { describe, expect, it, vi } from 'vitest';
@@ -26,7 +26,7 @@ const clickOn = (h: Harness, index = 0): void => {
 /** A running shell with a tray. */
 const started = (options: Options = {}): Promise<Harness> => running({ tray: true, ...options });
 
-describe('a notification while the user cannot see the page (design 6.6)', () => {
+describe('a notification while the user cannot see the page', () => {
   it('is shown with its title and body, and the tray, so Windows can use the balloon', async () => {
     const h = await started();
     h.handlers().page.notify(notice(1));
@@ -94,7 +94,7 @@ describe('a notification while the user cannot see the page (design 6.6)', () =>
   });
 });
 
-describe('a click on a notification (design 6.6)', () => {
+describe('a click on a notification', () => {
   it('shows the window and opens the app at the notification\'s page', async () => {
     const h = await started();
     h.handlers().mayClose();
@@ -168,7 +168,7 @@ describe('a click on a notification (design 6.6)', () => {
   });
 });
 
-describe('the unread icon (design 6.6)', () => {
+describe('the unread icon', () => {
   it('is the unread picture while the count is above zero, and the plain one at zero', async () => {
     const h = await started();
     expect(h.trayView().unread).toBe(false);
@@ -226,7 +226,7 @@ describe('the unread icon (design 6.6)', () => {
   });
 });
 
-describe('opening the window when a card is plugged in (design 6.6)', () => {
+describe('opening the window when a card is plugged in', () => {
   it('shows the window, as Open AIM does, when the switch is on (it is, by default)', async () => {
     const h = await started();
     h.handlers().mayClose();
@@ -324,7 +324,7 @@ describe('opening the window when a card is plugged in (design 6.6)', () => {
   });
 });
 
-describe('the activity line (design 6.6)', () => {
+describe('the activity line', () => {
   it('is what the page says AIM is doing, and Idle for the empty text', async () => {
     const h = await started();
     h.handlers().page.setActivity('Importing 41 of 120');

@@ -1,4 +1,4 @@
-// The shell's two pages of its own (design 6.2): they show text that the shell hands them in the address, and nothing else. They have no
+// The shell's two pages of its own: they show text that the shell hands them in the address, and nothing else. They have no
 // bridge, load nothing from anywhere, and never turn what they are given into markup.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -79,7 +79,7 @@ describe('what the pages do with what they are given', () => {
   });
 });
 
-describe('the Stopping page: progress and Quit now (D155)', () => {
+describe('the Stopping page: progress and Quit now', () => {
   const VIEW = (n: number, patch: Record<string, unknown> = {}) => ({
     n,
     progress: `Finishing BIG_0001.MOV (${n} GB of 8 GB)`,

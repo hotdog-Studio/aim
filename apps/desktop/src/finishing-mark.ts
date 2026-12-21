@@ -1,4 +1,4 @@
-// The mark an AIM that is stopping leaves while it finishes a file (D156): `AIM.exe --quit` (the installer's way to ask AIM to quit) has no other way to know that the AIM it waits for is
+// The mark an AIM that is stopping leaves while it finishes a file: `AIM.exe --quit` (the installer's way to ask AIM to quit) has no other way to know that the AIM it waits for is
 // finishing a file and not hung, so it waits for as long as the mark is fresh. The mark is a small file in Electron's `userData` folder (the one place every launch of the profile
 // shares, as the launch acks are); the time it was last written is all it says. Plain logic over an injected file system; nothing here loads Electron.
 import path from 'node:path';

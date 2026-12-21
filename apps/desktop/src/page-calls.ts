@@ -1,4 +1,4 @@
-// What the page may tell the shell, and how a call is checked (design 6.6): a notification to show, the unread count, a device that was
+// What the page may tell the shell, and how a call is checked: a notification to show, the unread count, a device that was
 // attached, and what AIM is doing. The page is trusted with nothing, so every value is checked before the shell acts on it; a value that
 // does not pass is no call at all. Plain logic: nothing here loads Electron.
 

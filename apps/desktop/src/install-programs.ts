@@ -1,5 +1,5 @@
 // Whether any program still runs from this install's server folder (`<install>\resources\aim`: the supervisor's Node, the web, the door, the helper, the tools). The installer's
-// `AIM.exe --quit` waits for none (design 6.6): the single-instance lock and the config folder's lock go before the supervisor has ended the web and let go of the helper's job, and an
+// `AIM.exe --quit` waits for none: the single-instance lock and the config folder's lock go before the supervisor has ended the web and let go of the helper's job, and an
 // installer that overwrote files in that gap would meet files in use. Windows only: off Windows nothing is asked and no program counts as running. Plain logic: the system's program comes in as a parameter.
 //
 // The listing is Windows PowerShell's `Get-WmiObject Win32_Process` (the same the port module uses), started by absolute path, with an argument array, no console window and a bound,

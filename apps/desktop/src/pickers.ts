@@ -1,4 +1,4 @@
-// The system's own folder and file dialogs, for the page's Choose… buttons (design 6.5). Plain logic: the dialog comes in as a parameter (in
+// The system's own folder and file dialogs, for the page's Choose… buttons. Plain logic: the dialog comes in as a parameter (in
 // main.ts it is Electron's `dialog.showOpenDialog` on the app's window), and nothing here loads Electron.
 //
 // The dialog is the user's hands, not the page's. The page supplies only a starting folder (a hint: it need not exist, and a dialog
@@ -17,7 +17,7 @@ export interface FileKindFilter {
   readonly extensions: readonly string[];
 }
 
-/** The fixed list of file kinds. Today one: the LUT files the video transform reads (design 6.5). */
+/** The fixed list of file kinds. Today one: the LUT files the video transform reads. */
 export const FILE_KINDS: Readonly<Record<FileKind, FileKindFilter>> = Object.freeze({
   lut: Object.freeze({ name: 'LUT files', extensions: Object.freeze(['cube']) }),
 });
