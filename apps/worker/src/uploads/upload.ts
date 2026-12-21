@@ -16,7 +16,7 @@ import type { ChunkAnswer, ChunkListener, ChunkRange, Received, RegistryDeps, Up
 
 /** Why a wanted file the browser never sent fails: `failed` / `not_received` in the job. */
 export const NOT_RECEIVED = 'not received';
-/** Why a file whose bytes twice did not hash to the manifest fails (review focus 2). */
+/** Why a file whose bytes twice did not hash to the manifest fails. */
 export const CHECKSUM_MISMATCH = 'checksum mismatch';
 /** A file is sent once more after a mismatch; the second mismatch fails it. */
 const MISMATCHES_ALLOWED = 2;
@@ -49,11 +49,11 @@ function checkRange(f: Incoming, range: ChunkRange): void {
 }
 
 /**
- * Writes `body` at `offset` of `part`, all or nothing (review focus 1): a body longer than its
+ * Writes `body` at `offset` of `part`, all or nothing: a body longer than its
  * range is too large; one that errors (the request was aborted) or ends short leaves the part cut
  * back to `offset` and rejects, so the browser sends the same chunk again. `arriving` is called,
  * synchronously, each time bytes come in, so a chunk that takes minutes over a slow uplink keeps its
- * upload's patience (R264).
+ * upload's patience.
  */
 async function writeChunk(part: string, offset: number, range: ChunkRange, body: Readable, arriving: () => void): Promise<void> {
   const expected = range.end - range.start + 1;
@@ -196,7 +196,7 @@ export class Upload {
     return path.join(this.workDir, `${n}.part`);
   }
 
-  /** The file's place, by its number (R255): two picked files with one relpath never meet here. */
+  /** The file's place, by its number: two picked files with one relpath never meet here. */
   private destOf(file: ManifestFile): string {
     return path.join(this.workDir, String(file.n), ...file.relpath.split('/'));
   }
@@ -231,7 +231,7 @@ export class Upload {
     return { offset: f.offset, done: true };
   }
 
-  /** The bytes are not the manifest's (review focus 2): the part goes and the file starts over, or fails at the second time. */
+  /** The bytes are not the manifest's: the part goes and the file starts over, or fails at the second time. */
   private async mismatch(f: Incoming, part: string): Promise<ChunkAnswer> {
     f.offset = 0;
     f.mismatches += 1;

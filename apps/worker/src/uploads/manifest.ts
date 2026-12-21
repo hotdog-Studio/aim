@@ -14,9 +14,9 @@ export interface AmbiguousSidecars {
   essential: string[];
 }
 
-/** Every sidecar path the pick lists twice: its own path, or its clip's, held more than once (R255, D50). */
+/** Every sidecar path the pick lists twice: its own path, or its clip's, held more than once. */
 function sidecarsListedTwice(files: readonly ScannedFile[]): Set<string> {
-  // Every picked file of a path counts, an already imported one too (R882): the pending twin would take its sidecar.
+  // Every picked file of a path counts, an already imported one too: the pending twin would take its sidecar.
   const picked = new Map<string, number>();
   for (const f of files) picked.set(f.relpath, (picked.get(f.relpath) ?? 0) + 1);
   const twice = new Set<string>();
@@ -45,11 +45,11 @@ function essentialsOwed(files: readonly ScannedFile[], essential: readonly strin
 }
 
 /**
- * Takes back the sidecars that cannot be told apart (R255: two picked files with one path, the second `IMG_0001.xmp` of a
+ * Takes back the sidecars that cannot be told apart (two picked files with one path, the second `IMG_0001.xmp` of a
  * flat pick from two folders): a sidecar whose own path the pick holds more than once, and every sidecar of a clip whose path
- * it holds more than once (D50: the pairing gives them all to the first of the twin clips, which may be the wrong one).
+ * it holds more than once (the pairing gives them all to the first of the twin clips, which may be the wrong one).
  * Everything after the pairing names a sidecar by its path, so the first clip would otherwise get the last one's bytes: they pair with no clip (their rows
- * stay `ignored` / `sidecar`) and are not sent (D50, R881). An ESSENTIAL one (a P2 audio channel, R860) stays listed once on
+ * stay `ignored` / `sidecar`) and are not sent. An ESSENTIAL one (a P2 audio channel) stays listed once on
  * its clip, and on every clip of the same path, instead, though it is not sent: its exporter then finds no file and fails the clip with the essential error,
  * where dropping it from the list would import the clip without its audio.
  */
@@ -65,7 +65,7 @@ export function unpairAmbiguous(files: readonly ScannedFile[]): AmbiguousSidecar
   return { paths: [...twice], essential };
 }
 
-/** The reason the check gives for an ignored file: a sidecar that cannot be told apart has its own (D50), and says if its clips will fail. */
+/** The reason the check gives for an ignored file: a sidecar that cannot be told apart has its own, and says if its clips will fail. */
 function ignoredReason(reason: string, ambiguous: boolean, essential: boolean): UploadCheck['ignored'][number]['reason'] {
   if (reason === 'sidecar') {
     if (!ambiguous) return 'sidecar';
@@ -76,7 +76,7 @@ function ignoredReason(reason: string, ambiguous: boolean, essential: boolean): 
 
 /**
  * The check call's answer, from `classifyFile` over the manifest with the card's keys and hashes, then the pairing table
- * over the whole pick as the job's scan runs it, sidecars listed as a card's are (D15): a file the table pairs with a clip
+ * over the whole pick as the job's scan runs it, sidecars listed as a card's are: a file the table pairs with a clip
  * that is pending (an `.xmp` beside its RAW, a voice memo beside its photo, a camera proxy beside its clip) travels with
  * it, so it is sent; one whose clip is not pending (already imported, or not in the pick) is answered as it stands, a
  * `sidecar` when the clip is in the pick, else a file type; no row is written. `instances` are the job's exporter ids in order (the override, else every enabled instance).

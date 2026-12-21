@@ -7,7 +7,7 @@ const FLAG_SWITCHES = ['fast-list', 'no-check-dest', 'ignore-checksum', 'size-on
 
 /**
  * The `extra_flags` an rclone instance may add to rcd: backend options and four safe switches. A
- * backend option always carries its value after `=` (a boolean one as `=true`, R129): every
+ * backend option always carries its value after `=` (a boolean one as `=true`): every
  * instance's flags share one rcd argv, where a value-taking option without one would take the
  * next instance's flag as its value.
  */
@@ -17,8 +17,8 @@ export const RCLONE_FLAG_ALLOWLIST = new RegExp(
 
 /**
  * The endings of backend option names the allowlist's pattern would let through but rcd must
- * never get: options that run a program (R105), and options that point a backend elsewhere (a
- * proxy included) or carry a credential (R115). rcd's flags apply to every remote of that backend,
+ * never get: options that run a program, and options that point a backend elsewhere (a
+ * proxy included) or carry a credential. rcd's flags apply to every remote of that backend,
  * so one `--sftp-host=attacker` would send each sftp remote's stored password to the attacker.
  */
 const DENIED_ENDINGS = [
@@ -67,7 +67,7 @@ export const isAllowedFlag = (flag: string): boolean => RCLONE_FLAG_ALLOWLIST.te
 /**
  * What the exporter asks of rcd: an `Rcd`, the worker's shared one, or a test's stand-in. A job
  * id is opaque: what `copyFile` returned, handed back to `jobStatus`, `stopJob` and as the
- * `job/<id>` name `stats` takes, which the shared rcd translates for the child that issued it (R109);
+ * `job/<id>` name `stats` takes, which the shared rcd translates for the child that issued it;
  * the copy itself runs in a stats group of the shared rcd's naming (141).
  */
 export type RcClient = Pick<Rcd, 'ensure' | 'listRemotes' | 'fsInfo' | 'stat' | 'jobStatus' | 'stats' | 'stopJob' | 'list'> & {

@@ -1,4 +1,4 @@
-/** How long a receiving upload goes without a chunk before its row says "Waiting for the browser" (R248c). */
+/** How long a receiving upload goes without a chunk before its row says "Waiting for the browser". */
 export const WAITING_AFTER_MS = 60_000;
 
 /** What a receiving upload's patience reports. */
@@ -12,9 +12,9 @@ export interface PatienceEvents {
 }
 
 /**
- * A receiving upload's patience (R242, R248): `WAITING_AFTER_MS` without a chunk calls `quiet` with
+ * A receiving upload's patience: `WAITING_AFTER_MS` without a chunk calls `quiet` with
  * the time it gives up at; the resume window without one calls `giveUp`. Bytes arriving (`touch`, as
- * they come in, not only once a chunk completes: R264) start both counts again, calling `resumed` if
+ * they come in, not only once a chunk completes) start both counts again, calling `resumed` if
  * it had gone quiet. The window is read at each check, so a changed setting applies at once; a timer
  * that fires early (a chunk came meanwhile) re-arms.
  */
@@ -43,7 +43,7 @@ export class Patience {
     if (!this.quiet) return;
     this.wake();
     // Quiet: the pending timer is for the window's end, and the next quiet spell must show after
-    // WAITING_AFTER_MS again, not when the window runs out (R248c).
+    // WAITING_AFTER_MS again, not when the window runs out.
     clearTimeout(this.timer);
     this.arm(Math.min(WAITING_AFTER_MS, this.windowMs()));
   }

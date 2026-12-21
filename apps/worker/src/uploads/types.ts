@@ -19,7 +19,7 @@ export interface RegistryDeps {
   /**
    * The job's live view, for the status and phase `offsets` reports. Undefined once the job is gone
    * (it ended, or was cancelled while queued, before the registry dropped the upload): `offsets` then
-   * answers 404 (R293).
+   * answers 404.
    */
   jobView(jobId: number): Pick<JobView, 'status' | 'phase'> | undefined;
   log(line: string): void;

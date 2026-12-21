@@ -165,7 +165,7 @@ describe('UploadRegistry', () => {
     expect(existsSync(part(0))).toBe(false);
   });
 
-  it('refuses a chunk that does not start at the offset and appends nothing (review focus 1)', async () => {
+  it('refuses a chunk that does not start at the offset and appends nothing', async () => {
     const { registry } = await receiving([{ relpath: 'IMG_0001.JPG', bytes: 'hello' }]);
 
     const early = await rejectionOf(registry.appendChunk(JOB, 0, range(3, 4, 5), body('lo')));
@@ -228,7 +228,7 @@ describe('UploadRegistry', () => {
     expect(await results).toEqual([expect.objectContaining({ n: 0, path: expect.any(String) })]);
   });
 
-  it('discards a file whose bytes do not hash to the manifest, then fails it at the second mismatch (review focus 2)', async () => {
+  it('discards a file whose bytes do not hash to the manifest, then fails it at the second mismatch', async () => {
     const { registry, results } = await receiving([{ relpath: 'IMG_0001.JPG', bytes: 'hello' }]);
 
     expect(await registry.appendChunk(JOB, 0, range(0, 4, 5), body('jello'))).toEqual({ offset: 0, done: false, mismatch: true });
@@ -241,7 +241,7 @@ describe('UploadRegistry', () => {
     expect(existsSync(path.join(workDir(), '0', 'IMG_0001.JPG'))).toBe(false);
   });
 
-  it('marks the view waiting after 60 s without a chunk and clears it with the next chunk (R248c)', async () => {
+  it('marks the view waiting after 60 s without a chunk and clears it with the next chunk', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const started = clock;
     const { registry } = await receiving([{ relpath: 'IMG_0001.JPG', bytes: 'hello' }]);
@@ -268,7 +268,7 @@ describe('UploadRegistry', () => {
     ]);
   });
 
-  it('never marks the view waiting while a slow chunk’s bytes keep arriving across the 60 s mark (R264)', async () => {
+  it('never marks the view waiting while a slow chunk’s bytes keep arriving across the 60 s mark', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     // Seven bytes, one every 20 s: one chunk in flight for two minutes, as over a slow uplink.
     const bytes = 'abcdefg';
@@ -281,7 +281,7 @@ describe('UploadRegistry', () => {
     expect(await results).toEqual([expect.objectContaining({ n: 0, path: expect.any(String) })]);
   });
 
-  it('clears waiting with the first bytes of a chunk, before the chunk completes (R264)', async () => {
+  it('clears waiting with the first bytes of a chunk, before the chunk completes', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { registry } = await receiving([{ relpath: 'IMG_0001.JPG', bytes: 'hello' }]);
     await advance(WAITING_AFTER_MS);
@@ -295,7 +295,7 @@ describe('UploadRegistry', () => {
     expect(patches).toHaveLength(2);
   });
 
-  it('counts the window only while receiving, then goes on without the files not sent (R242)', async () => {
+  it('counts the window only while receiving, then goes on without the files not sent', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     // Two and a half minutes: no multiple of the 60 s waiting check.
     const windowMs = 150_000;
@@ -327,12 +327,12 @@ describe('UploadRegistry', () => {
       { n: 1, relpath: 'IMG_0002.JPG', error: 'not received' },
     ]);
     expect(patches.at(-1)).toEqual([JOB, { waiting: undefined }]);
-    // The job page explains the files left out, not the worker's log alone (SW-B-12).
+    // The job page explains the files left out, not the worker's log alone.
     expect(jobLogs).toEqual([[JOB, 'warn', 'No chunk for 3 min; going on without the files not received']]);
     await expect(registry.appendChunk(JOB, 1, range(0, 4, 5), body('world'))).rejects.toThrow('Upload is not receiving');
   });
 
-  it('settles the files not received even when the job log refuses the give-up line (R904)', async () => {
+  it('settles the files not received even when the job log refuses the give-up line', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     jobLogFails = true;
     const registry = make(150_000);
@@ -427,7 +427,7 @@ describe('UploadRegistry', () => {
     expect(heard).toEqual([[3, 'DCIM/IMG_0001.JPG']]);
   });
 
-  it('stages each file by its number, so two with one relpath both land (R255)', async () => {
+  it('stages each file by its number, so two with one relpath both land', async () => {
     const { registry, results } = await receiving([
       { relpath: 'IMG_0001.JPG', bytes: 'first' },
       { relpath: 'IMG_0001.JPG', bytes: 'other' },
@@ -468,7 +468,7 @@ describe('UploadRegistry', () => {
     });
   });
 
-  it('answers 404 for the offsets of an upload whose job has no live view any more (R293)', async () => {
+  it('answers 404 for the offsets of an upload whose job has no live view any more', async () => {
     const registry = make(WINDOW_MS, () => undefined);
     const manifest = await manifestOf([{ relpath: 'IMG_0001.JPG', bytes: 'hello' }]);
     registry.register(VOLUME, manifest, [0]);
@@ -480,7 +480,7 @@ describe('UploadRegistry', () => {
 
 describe.runIf(process.platform === 'linux')('UploadRegistry on Linux (Linux only: ENAMETOOLONG at ext4 and PATH_MAX; Windows has its own limit)', () => {
   it('marks a file whose path is too long for the filesystem as that error (ENAMETOOLONG)', async () => {
-    // SW-B-11 (a): no segment can pass 255 bytes now (the cap is 240), so it is the whole path: 17 segments of 239 characters make a
+    // No segment can pass 255 bytes now (the cap is 240), so it is the whole path: 17 segments of 239 characters make a
     // relpath of 4085 (inside the manifest's 4096), and the work dir in front of it passes PATH_MAX (4096).
     const relpath = `${Array.from({ length: 17 }, () => 'a'.repeat(239)).join('/')}/x.JPG`;
     expect(relpath.length).toBeLessThan(4096);

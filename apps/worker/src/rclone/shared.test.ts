@@ -66,18 +66,18 @@ describe('rcloneFlags', () => {
     });
   });
 
-  it('drops the options that point every remote of a backend elsewhere or carry a credential (R115)', () => {
+  it('drops the options that point every remote of a backend elsewhere or carry a credential', () => {
     const redirecting = ['--sftp-host=x', '--s3-endpoint=x', '--b2-key=x', '--drive-impersonate=x', '--webdav-url=x', '--sftp-user=x'];
     const kept = ['--s3-storage-class=GLACIER', '--drive-chunk-size=64M', '--sftp-set-modtime=false', '--fast-list'];
     expect(rcloneFlags([rclone('evil', { extra_flags: [...redirecting, ...kept] })]).flags).toEqual(kept);
   });
 
-  it("starts rcd with one instance's bwlimit as --bwlimit, ahead of the extra flags (R108)", () => {
+  it("starts rcd with one instance's bwlimit as --bwlimit, ahead of the extra flags", () => {
     expect(rcloneFlags([rclone('nas', { bwlimit: ' 20M ', extra_flags: ['--fast-list'] })]).flags).toEqual(['--bwlimit', '20M', '--fast-list']);
     expect(rcloneFlags([rclone('nas', { bwlimit: '08:00,5M 23:00,off' })]).flags).toEqual(['--bwlimit', '08:00,5M 23:00,off']);
   });
 
-  it('takes the bwlimit of the lowest order when instances disagree, with one warning naming them (R108)', () => {
+  it('takes the bwlimit of the lowest order when instances disagree, with one warning naming them', () => {
     const { flags, warning } = rcloneFlags([
       rclone('b2', { bwlimit: '5M' }, true, 2),
       rclone('nas', { bwlimit: '20M' }, true, 1),
@@ -91,7 +91,7 @@ describe('rcloneFlags', () => {
     expect(rcloneFlags([rclone('a', { bwlimit: '5M' }), rclone('b', { bwlimit: '5M' })])).toEqual({ flags: ['--bwlimit', '5M'], owners: new Map() });
   });
 
-  it('leaves --bwlimit out when no enabled instance sets one (R108)', () => {
+  it('leaves --bwlimit out when no enabled instance sets one', () => {
     expect(rcloneFlags([rclone('a', { bwlimit: '' }), rclone('b', { bwlimit: '   ' }), rclone('c', { bwlimit: 5 }), rclone('d', {})])).toEqual({
       flags: [],
       owners: new Map(),
@@ -144,7 +144,7 @@ function overFakeChildren() {
   const fetchMock = vi.fn<typeof fetch>(async (input) => {
     const rc = new URL(String(input)).pathname.slice(1);
     events.push(rc);
-    // A daemon that does as asked: `core/quit` ends the stand-in, so a stop() does not wait out its 3 s (Task 187).
+    // A daemon that does as asked: `core/quit` ends the stand-in, so a stop() does not wait out its 3 s.
     if (rc === 'core/quit') children.at(-1)?.exit();
     return Response.json(answer(rc));
   });
@@ -323,7 +323,7 @@ describe('SharedRcd', () => {
     expect(h.built[0]!.rcd.list).toHaveBeenCalledWith('local:/x', 'sub', 1, { recurse: true, filesOnly: true });
   });
 
-  it("translates a façade id that differs from the child's own for stats and stopJob (R109)", async () => {
+  it("translates a façade id that differs from the child's own for stats and stopJob", async () => {
     const h = harness(['--fast-list']);
     await h.shared.copyFile('/card', 'a', 'local:/x', 'a');
     await h.shared.copyFile('/card', 'b', 'local:/x', 'b');
@@ -376,7 +376,7 @@ describe('SharedRcd', () => {
     expect(built.map((o) => o.env)).toEqual([env]);
   });
 
-  it('forgets a job once it reports finished; its id then answers locally (R109)', async () => {
+  it('forgets a job once it reports finished; its id then answers locally', async () => {
     const h = harness();
     const id = await h.shared.copyFile('/card', 'a', 'local:/x', 'a');
     const { rcd } = h.built[0]!;
@@ -386,7 +386,7 @@ describe('SharedRcd', () => {
     expect(rcd.jobStatus).toHaveBeenCalledTimes(1);
   });
 
-  it('answers the jobs of a replaced rcd locally, and never reuses their ids (R109)', async () => {
+  it('answers the jobs of a replaced rcd locally, and never reuses their ids', async () => {
     const h = harness(['--fast-list']);
     const before = [await h.shared.copyFile('/card', 'a', 'local:/x', 'a'), await h.shared.copyFile('/card', 'b', 'local:/x', 'b')];
     const old = h.built[0]!;
@@ -410,7 +410,7 @@ describe('SharedRcd', () => {
     expect(next.jobStatus).toHaveBeenCalledWith(1);
   });
 
-  it('answers locally for a job whose child was respawned since (R109)', async () => {
+  it('answers locally for a job whose child was respawned since', async () => {
     const h = harness();
     const id = await h.shared.copyFile('/card', 'a', 'local:/x', 'a');
     const { rcd } = h.built[0]!;
@@ -423,7 +423,7 @@ describe('SharedRcd', () => {
     expect(rcd.stopJob).not.toHaveBeenCalled();
   });
 
-  it('does not start a new rcd for a call suspended while a retire lands (R109)', async () => {
+  it('does not start a new rcd for a call suspended while a retire lands', async () => {
     const h = harness(['--fast-list']);
     await h.shared.ensure();
     const stat = h.shared.stat('local:/x', 'a');
@@ -466,7 +466,7 @@ describe('SharedRcd', () => {
     }
   });
 
-  it("never polls the respawned child for a job its dead predecessor issued, though both number from 1 (R109)", async () => {
+  it("never polls the respawned child for a job its dead predecessor issued, though both number from 1", async () => {
     const { shared, children, events } = overFakeChildren();
     try {
       const old = await shared.copyFile('/card', 'a', 'local:/x', 'a');
@@ -521,7 +521,7 @@ describe('SharedRcd', () => {
     expect(h.built[1]!.rcd.ensure).toHaveBeenCalledTimes(1);
   });
 
-  it('logs the flags warning once per rcd built, and rebuilds when only the bwlimit changed (R108)', async () => {
+  it('logs the flags warning once per rcd built, and rebuilds when only the bwlimit changed', async () => {
     const h = harness(['--bwlimit', '20M'], 'rclone instances set different bandwidth limits (…)');
     await h.shared.ensure();
     await h.shared.listRemotes();
@@ -605,7 +605,7 @@ function refusedWith(stderr: string, instances: ExporterInstance[]) {
   });
 }
 
-describe('SharedRcd start failures (R129)', () => {
+describe('SharedRcd start failures', () => {
   const instances = [
     rclone('cold', { extra_flags: ['--s3-storage-clas=GLACIER', '--fast-list'] }),
     rclone('b2', { extra_flags: ['--fast-list'] }),
@@ -675,7 +675,7 @@ describe.skipIf(!(await commandExists('rclone')))('SharedRcd against a real rclo
     }
   });
 
-  it('names the instance whose extra_flags hold a misspelt backend option (R129)', { timeout: 30_000 }, async () => {
+  it('names the instance whose extra_flags hold a misspelt backend option', { timeout: 30_000 }, async () => {
     const shared = new SharedRcd({
       configPath: path.join(dir, 'rclone.conf'),
       addr: freeAddr,

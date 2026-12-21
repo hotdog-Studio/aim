@@ -318,7 +318,7 @@ describe('Rcd.call', () => {
   });
 });
 
-describe('Rcd.ensure finds rclone through the tool resolver (Task 186)', () => {
+describe('Rcd.ensure finds rclone through the tool resolver', () => {
   const found = (path: string, runnable = true) =>
     vi.fn(async (name: string) => (runnable ? { name, path, via: 'tools' as const, runnable: true as const } : { name, path, via: 'path' as const, runnable: false as const, reason: 'cmd-shim' as const }));
 
@@ -464,7 +464,7 @@ describe('Rcd.ensure', () => {
     });
   });
 
-  it('counts the children it spawned in starts, a failed start included (R109)', async () => {
+  it('counts the children it spawned in starts, a failed start included', async () => {
     const h = harness();
     expect(h.rcd.starts).toBe(0);
     await h.rcd.ensure();
@@ -728,7 +728,7 @@ describe('Rcd.ensure', () => {
   });
 });
 
-describe('Rcd.ensure with an address function (R735)', () => {
+describe('Rcd.ensure with an address function', () => {
   /** A child that dies at once with rclone's bind error, as a taken port makes it. */
   const bindFailure = (): FakeChild => {
     const c = new FakeChild();
@@ -868,13 +868,13 @@ describe('Rcd.stop', () => {
     expect(h.ends).toHaveLength(1);
     expect(h.ends[0]?.pid).toBe(h.children[0].pid);
     expect(h.ends[0]?.opts).toMatchObject({ platform: currentPlatform(), grace: true, listTimeoutMs: RCD_END_LIST_MS });
-    // The creation bound is taken at the spawn: not later than now, and after the test began (final review N1).
+    // The creation bound is taken at the spawn: not later than now, and after the test began.
     expect(h.ends[0]?.opts.startedAt).toEqual(expect.any(Number));
     expect(h.ends[0]!.opts.startedAt!).toBeLessThanOrEqual(Date.now());
     expect(h.children[0].signals).toEqual(['SIGTERM']);
   });
 
-  it('hands the tree killer a warning that reaches the worker’s log (its `log` option) and stderr, and a log that throws loses the line, never the end (re-review 2)', async () => {
+  it('hands the tree killer a warning that reaches the worker’s log (its `log` option) and stderr, and a log that throws loses the line, never the end', async () => {
     const lines: string[] = [];
     const logged = harness({
       route: ignoresQuit,
@@ -977,7 +977,7 @@ describe('Rcd.stop', () => {
     expect(cancel?.aborted).toBe(true);
   });
 
-  it('never posts core/quit to a child that has not proved itself: another rcd may hold the port (R101)', async () => {
+  it('never posts core/quit to a child that has not proved itself: another rcd may hold the port', async () => {
     const h = harness({ route: () => Response.json({ pid: 999 }) });
     vi.useFakeTimers();
     const started = outcome(h.rcd.ensure());
@@ -1210,7 +1210,7 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
     await fs.mkdir(dst);
     configPath = path.join(dir, 'rclone.conf');
     await fs.writeFile(configPath, '[local]\ntype = local\n');
-    // Started here, on a free port tried again once when it was taken (R735); the intruder case below needs the address.
+    // Started here, on a free port tried again once when it was taken; the intruder case below needs the address.
     // The bandwidth cap keeps the 200 MiB copy running long enough for job/stop to land first.
     ({ rcd, addr } = await startRcd(configPath, ['--bwlimit', '20M']));
   });
@@ -1229,7 +1229,7 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
     TIMEOUT,
   );
 
-  // Task 198: `--config <path>` is the one place rclone is told where its config is (it never reads the user's %APPDATA%\rclone or ~/.config/rclone).
+  // `--config <path>` is the one place rclone is told where its config is (it never reads the user's %APPDATA%\rclone or ~/.config/rclone).
   it(
     'reads a config whose path has spaces and non-ASCII letters, and none other',
     async () => {
@@ -1355,7 +1355,7 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
   );
 });
 
-describe('Rcd credentials: a password made for each child (w3rcd)', () => {
+describe('Rcd credentials: a password made for each child', () => {
   const rcEnvOf = (h: Harness, call: number): NodeJS.ProcessEnv => h.spawnMock.mock.calls[call]![2].env ?? {};
   const userOf = (h: Harness, call: number): string => rcEnvOf(h, call).RCLONE_RC_USER ?? '';
   const passOf = (h: Harness, call: number): string => rcEnvOf(h, call).RCLONE_RC_PASS ?? '';
@@ -1832,7 +1832,7 @@ async function pidStatus(addr: string, authorization?: string): Promise<number> 
   return res.status;
 }
 
-describe.skipIf(!(await commandExists('rclone')))('Rcd credentials against a real rclone rcd (w3rcd)', () => {
+describe.skipIf(!(await commandExists('rclone')))('Rcd credentials against a real rclone rcd', () => {
   const TIMEOUT = 30_000;
   let dir: string;
   let configPath: string;

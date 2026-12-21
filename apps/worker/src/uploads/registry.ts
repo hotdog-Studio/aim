@@ -7,7 +7,7 @@ import { Upload } from './upload.ts';
 
 /**
  * The uploads in progress, in memory only: a worker restart forgets them, so a later chunk finds
- * nothing (404) and the job was failed `interrupted` at start-up (review focus 4).
+ * nothing (404) and the job was failed `interrupted` at start-up.
  */
 export class UploadRegistry {
   private readonly deps: RegistryDeps;
@@ -50,7 +50,7 @@ export class UploadRegistry {
 
   /**
    * NotFoundError when unknown (the job ended, or the worker restarted), and when the job has no live
-   * view any more though the upload is still held (a queued job cancelled before its drop, R293).
+   * view any more though the upload is still held (a queued job cancelled before its drop).
    */
   offsets(jobId: number): UploadOffsets {
     const upload = this.require(jobId);
@@ -78,7 +78,7 @@ export class UploadRegistry {
    * TooLargeError past MAX_CHUNK_BYTES; a second chunk for the same `n` while one is in flight →
    * ConflictError. On the last byte the file is checked against the manifest: it lands, or a
    * mismatch answers `{ offset: 0, done: false, mismatch: true }`. A chunk's bytes reset the patience
-   * timer and clear `waiting` as they arrive (R264), and again when the chunk is accepted.
+   * timer and clear `waiting` as they arrive, and again when the chunk is accepted.
    */
   appendChunk(jobId: number, n: number, range: ChunkRange, body: Readable): Promise<ChunkAnswer> {
     const upload = this.byJob.get(jobId);

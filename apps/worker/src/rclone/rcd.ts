@@ -20,7 +20,7 @@ export interface RcdOptions {
   /**
    * The rc API's loopback `host:port`: only a literal `127.0.0.1:<port>` can open the start's gate (rclone's own line names the address as an IP, and the
    * line is compared whole); a host name or an IPv6 address would never be announced, and the start would end at its time limit. A string is used as it is. A function is asked at each start (not at
-   * construction), and when that start fails because the port was taken it is asked once more for a fresh one (R735):
+   * construction), and when that start fails because the port was taken it is asked once more for a fresh one:
    * a caller that picks a free port closes its probe before rclone binds, so the port can go in between.
    * When omitted (production): `127.0.0.1:5572` at every start, and when that port is taken one free loopback port,
    * picked by the same rule, for the one retry; `rclone rcd answered on <addr>` in the worker's log names the real one.
@@ -152,7 +152,7 @@ const KEPT_RCLONE_ENV = new Set(['RCLONE_CONFIG_PASS', 'RCLONE_PASSWORD_COMMAND'
 
 /**
  * `env` without its RCLONE_* settings, bar KEPT_RCLONE_ENV: a stray RCLONE_DRY_RUN or
- * RCLONE_IGNORE_EXISTING would turn every copy into a no-op reported as success (R101), and a stray
+ * RCLONE_IGNORE_EXISTING would turn every copy into a no-op reported as success, and a stray
  * RCLONE_RC_NO_AUTH, RCLONE_RC_HTPASSWD, RCLONE_RC_ADDR or RCLONE_RC_USER would weaken or replace the rc settings
  * AIM gives each child (see Endpoint). Names compare upper-cased, as Windows reads them.
  */
@@ -206,7 +206,7 @@ class Endpoint {
   }
 }
 
-/** A loopback `host:port` on a port nothing listens on right now: the OS gives one for port 0, and the listener is closed before rclone binds it (so the start that uses it is tried again once, R735). */
+/** A loopback `host:port` on a port nothing listens on right now: the OS gives one for port 0, and the listener is closed before rclone binds it (so the start that uses it is tried again once). */
 async function freeLoopbackAddr(): Promise<string> {
   const server = net.createServer();
   try {
@@ -394,7 +394,7 @@ export class Rcd {
 
   /**
    * How many children this Rcd has spawned. rclone numbers jobs per process from 1, so a job id
-   * means something only to the child that issued it (R109).
+   * means something only to the child that issued it.
    */
   get starts(): number {
     return this.spawned;
@@ -546,7 +546,7 @@ export class Rcd {
 
   /**
    * Ends `proc`. A daemon that has answered `core/pid` with its own pid is first asked to quit through `core/quit` (on every
-   * platform) and given STOP_GRACE_MS to exit; one that never proved itself is not, since another rcd may hold the port (R101).
+   * platform) and given STOP_GRACE_MS to exit; one that never proved itself is not, since another rcd may hold the port.
    * What is still running then, or could not be asked, is ended with the tree killer, and waited for once more.
    */
   private async terminate(proc: RcdChild): Promise<void> {
@@ -582,7 +582,7 @@ export class Rcd {
   }
 
   /**
-   * Starts a child on the address the source gives. With a source, once more on a fresh address when the port was taken (R735),
+   * Starts a child on the address the source gives. With a source, once more on a fresh address when the port was taken,
    * and every start asks for the same first address again (5572 in production). That second start adds at most one more
    * READY_TIMEOUT_MS plus the end of its child to the worst case of a start; a taken port is normally told by the first child's exit
    * within a fraction of a second (128 ms measured), so the usual cost is one more start (the arithmetic is above READY_TIMEOUT_MS).
@@ -627,7 +627,7 @@ export class Rcd {
     const stops = this.stops;
     const found = await this.resolveFn(RCLONE);
     if (this.stops !== stops) throw new Error('rclone rcd was stopped before it started');
-    // A .cmd shim is never started (design 5.4), and a name that is nowhere is not handed to the system by its bare name (on Windows
+    // A .cmd shim is never started, and a name that is nowhere is not handed to the system by its bare name (on Windows
     // that would search the working directory): it fails as a spawn of a missing program did.
     // A program the installer left out is said so, not as a missing program.
     if (found === undefined) throw new SysError(RCLONE, args, null, '', leftOutWords(RCLONE) ?? `rclone rcd could not start: spawn ${RCLONE} ENOENT`);
@@ -692,7 +692,7 @@ export class Rcd {
 
   /**
    * Polls `core/pid` every POLL_MS, once the child says it listens, until it answers with our child's pid, so an rcd some other
-   * process left on the port is never driven (R101); fails once the child ends, once stop() has
+   * process left on the port is never driven; fails once the child ends, once stop() has
    * taken it, or at `deadline`. `foreign` is what the last other answer was: a pid, or a refusal of the password.
    */
   private async waitReady(proc: RcdChild, deadline: number, args: string[], foreign?: string): Promise<void> {

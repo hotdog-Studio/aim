@@ -46,7 +46,7 @@ describe('classifyManifest', () => {
     });
   });
 
-  it('sends a clip’s sidecars with it (D15): a voice memo beside its photo, a camera proxy beside its clip', () => {
+  it('sends a clip’s sidecars with it: a voice memo beside its photo, a camera proxy beside its clip', () => {
     const at = 1_800_000_000_000;
     const picked: ManifestFile[] = [
       { n: 0, relpath: 'IMG_0005.JPG', size: 3, mtime: at, xxh128: 'e'.repeat(32) },
@@ -67,7 +67,7 @@ describe('classifyManifest', () => {
     expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toMatchObject({ send: [0], ignored: [], bytes_to_send: 7 });
   });
 
-  it('sends an .xmp with the RAW it shares a folder and stem with, case aside (D15, R254)', () => {
+  it('sends an .xmp with the RAW it shares a folder and stem with, case aside', () => {
     const at = 1_800_000_000_000;
     const picked: ManifestFile[] = [
       { n: 0, relpath: 'Trip/DSC00003.ARW', size: 9, mtime: at, xxh128: 'e'.repeat(32) },
@@ -94,7 +94,7 @@ describe('classifyManifest', () => {
     });
   });
 
-  it('does not send a sidecar whose path the pick holds twice, and answers it with a reason of its own (D50, R881)', () => {
+  it('does not send a sidecar whose path the pick holds twice, and answers it with a reason of its own', () => {
     const at = 1_800_000_000_000;
     const picked: ManifestFile[] = [
       { n: 0, relpath: 'IMG_0009.CR2', size: 9, mtime: at, xxh128: 'a1'.repeat(16) },
@@ -113,7 +113,7 @@ describe('classifyManifest', () => {
     });
   });
 
-  it('does not send an essential audio channel whose path the pick holds twice either: its clips are to fail for want of it (R860, R881)', () => {
+  it('does not send an essential audio channel whose path the pick holds twice either: its clips are to fail for want of it', () => {
     const at = 1_800_000_000_000;
     const picked: ManifestFile[] = [
       { n: 0, relpath: 'CONTENTS/VIDEO/0001AB.MXF', size: 9, mtime: at, xxh128: 'a2'.repeat(16) },
@@ -130,7 +130,7 @@ describe('classifyManifest', () => {
     });
   });
 
-  it('does not send the one sidecar of two clips of one path either, nor the one essential channel, and says which fails its clips (D50)', () => {
+  it('does not send the one sidecar of two clips of one path either, nor the one essential channel, and says which fails its clips', () => {
     const at = 1_800_000_000_000;
     const picked: ManifestFile[] = [
       { n: 0, relpath: 'IMG_0010.CR2', size: 9, mtime: at, xxh128: 'a3'.repeat(16) },
@@ -149,7 +149,7 @@ describe('classifyManifest', () => {
     });
   });
 
-  it('does not send the sidecar of a clip path the pick holds twice when one of the twins is already imported (D50, R882)', () => {
+  it('does not send the sidecar of a clip path the pick holds twice when one of the twins is already imported', () => {
     const at = 1_800_000_000_000;
     const picked: ManifestFile[] = [
       // The card's imported IMG_0001.JPG (the beforeEach row: 5 bytes, mtime 1.7e12), picked again with its own bytes.
@@ -202,7 +202,7 @@ describe('unpairAmbiguous', () => {
     expect([owner.sidecars, second.sidecars]).toEqual([['CONTENTS/AUDIO/0001AB00.MXF'], ['CONTENTS/AUDIO/0001AB00.MXF']]);
   });
 
-  it('counts every picked file of a clip path, an already imported one too (R882)', () => {
+  it('counts every picked file of a clip path, an already imported one too', () => {
     const pending = clip(['Trip/IMG_1.xmp']);
     const imported = clip([]);
     pending.relpath = imported.relpath = 'Trip/IMG_1.CR2';

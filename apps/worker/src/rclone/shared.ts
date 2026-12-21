@@ -66,7 +66,7 @@ function refusedFlag(stderr: string): { flag: string; why: string } | undefined 
 
 /**
  * A start failure caused by an `extra_flags` option rclone does not know or whose value it
- * refuses, reworded to name the instances that set it (R129); every rclone instance fails with
+ * refuses, reworded to name the instances that set it; every rclone instance fails with
  * these words. Anything else as is.
  */
 function blameFlagOwners(err: unknown, owners: ReadonlyMap<string, readonly string[]> | undefined): unknown {
@@ -91,8 +91,8 @@ function bwlimitConflict(limited: ExporterInstance[]): string | undefined {
 
 /**
  * rcd's flags from the enabled rclone instances, by `order`: `--bwlimit` of the first that sets
- * one, as rclone's limiter is process-wide (R108), then the allowed `extra_flags` (allowlisted and
- * not denied: `isAllowedFlag`, R105/R115) of all of them, each once, with the instances that set each.
+ * one, as rclone's limiter is process-wide, then the allowed `extra_flags` (allowlisted and
+ * not denied: `isAllowedFlag`) of all of them, each once, with the instances that set each.
  */
 export function rcloneFlags(instances: ExporterInstance[]): RcdFlags {
   const rclone = instances.filter((e) => e.enabled && e.type === 'rclone').toSorted((a, b) => a.order - b.order);
@@ -141,11 +141,11 @@ function jobOfGroup(group: string | undefined): number | undefined {
 }
 
 /**
- * The worker's one `rclone rcd` (R90) behind the rc calls the exporter makes: built on first use
+ * The worker's one `rclone rcd` behind the rc calls the exporter makes: built on first use
  * with the flags of that moment, and replaced when a settings change alters them. A new rcd
  * starts only once the one it replaces has exited, so the two never contend for the port.
  *
- * Job ids are the façade's own (R109): rclone numbers jobs from 1 in every process, so after a
+ * Job ids are the façade's own: rclone numbers jobs from 1 in every process, so after a
  * replacement or a crash an old id would name another file's job. `copyFile` hands out ids that
  * never repeat; `jobStatus`, `stats('job/<id>')` and `stopJob` translate them for the child that
  * issued them, and answer locally (failed, no bytes, nothing to stop) once that child is gone.
