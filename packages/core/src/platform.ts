@@ -1,4 +1,4 @@
-// The one place the default folders live (design 5.1, D67, D69). Server-only: it builds paths with node:path, so it is
+// The one place the default folders live. Server-only: it builds paths with node:path, so it is
 // its own entry point (`@aim/core/platform`) and not one the browser bundle may load.
 import path from 'node:path';
 
@@ -19,15 +19,15 @@ export class ConfigDirRequired extends Error {
 }
 
 /**
- * Whether this process behaves as the desktop app: `AIM_DESKTOP` is exactly `1` (D122). The one switch; nothing is inferred from the
- * user id, a display, a container or Electron. The desktop app runs on Windows only (D144): a worker on another system refuses to start
+ * Whether this process behaves as the desktop app: `AIM_DESKTOP` is exactly `1`. The one switch; nothing is inferred from the
+ * user id, a display, a container or Electron. The desktop app runs on Windows only: a worker on another system refuses to start
  * with it set, and the folders below follow it on Windows alone.
  */
 export function isDesktop(env: NodeJS.ProcessEnv): boolean {
   return env.AIM_DESKTOP === '1';
 }
 
-/** `AIM_IMPORT_ROOT` when it is set and not blank: the import folder in every mode, on every platform (D113). */
+/** `AIM_IMPORT_ROOT` when it is set and not blank: the import folder in every mode, on every platform. */
 function importRootOverride(env: NodeJS.ProcessEnv): string | undefined {
   const value = env.AIM_IMPORT_ROOT?.trim();
   return value === undefined || value === '' ? undefined : value;
@@ -36,7 +36,7 @@ function importRootOverride(env: NodeJS.ProcessEnv): string | undefined {
 /** `value` when it is a non-empty variable, else undefined. */
 const given = (value: string | undefined): string | undefined => (value === undefined || value === '' ? undefined : value);
 
-/** The per-user config folder of the desktop app (D113, Windows only, D144): `<LOCALAPPDATA>\AIM\config` (`<USERPROFILE>\AppData\Local` when that is missing). No profile to build it from throws ConfigDirRequired, as macOS does. */
+/** The per-user config folder of the desktop app (Windows only): `<LOCALAPPDATA>\AIM\config` (`<USERPROFILE>\AppData\Local` when that is missing). No profile to build it from throws ConfigDirRequired, as macOS does. */
 function desktopConfigDir(env: NodeJS.ProcessEnv): string {
   const profile = given(env.USERPROFILE);
   const local = given(env.LOCALAPPDATA) ?? (profile === undefined ? undefined : path.win32.join(profile, 'AppData', 'Local'));
@@ -44,7 +44,7 @@ function desktopConfigDir(env: NodeJS.ProcessEnv): string {
   return path.win32.join(local, 'AIM', 'config');
 }
 
-/** The default import folder of the desktop app (D113, Windows only): `<USERPROFILE>\Pictures\AIM`; no profile throws ConfigDirRequired. */
+/** The default import folder of the desktop app (Windows only): `<USERPROFILE>\Pictures\AIM`; no profile throws ConfigDirRequired. */
 function desktopImportRoot(env: NodeJS.ProcessEnv): string {
   const home = given(env.USERPROFILE);
   if (home === undefined) throw new ConfigDirRequired();
@@ -84,7 +84,7 @@ export function configDirOf(env: NodeJS.ProcessEnv, platform: Platform = current
 }
 
 /**
- * Whether any folder on the computer may be used (D113, D122): `AIM_ALLOWED_ROOTS` is exactly `*` (after trimming), or it is unset or
+ * Whether any folder on the computer may be used: `AIM_ALLOWED_ROOTS` is exactly `*` (after trimming), or it is unset or
  * blank in the desktop app (Windows only). A `*` beside other entries is not this: `allowedRootsOf` reads those entries and drops the `*`. macOS has no
  * desktop default (its unset value stays a refusal), nor has Linux (the desktop app is Windows-only), so only an explicit `*` is any folder there.
  */

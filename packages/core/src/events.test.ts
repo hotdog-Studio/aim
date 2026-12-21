@@ -13,7 +13,7 @@ import {
 } from './events.ts';
 
 describe('JOB_PHASES', () => {
-  it('lists the phases in the order the importer runs them, an upload receiving right after scanning (R146)', () => {
+  it('lists the phases in the order the importer runs them, an upload receiving right after scanning', () => {
     expect(JOB_PHASES).toEqual(['mounting', 'scanning', 'receiving', 'downloading', 'reading_dates', 'transforming', 'copying', 'uploading', 'finishing']);
   });
 });
@@ -46,7 +46,7 @@ describe('request schemas', () => {
     expect(q.view).toBe('list');
     expect(q.per_page).toBe(200);
   });
-  it('JobFilesQuerySchema reads around as a rowid from a string, and leaves it out by default (R122)', () => {
+  it('JobFilesQuerySchema reads around as a rowid from a string, and leaves it out by default', () => {
     expect(JobFilesQuerySchema.parse({ around: '207' }).around).toBe(207);
     expect(JobFilesQuerySchema.parse({})).not.toHaveProperty('around');
     expect(JobFilesQuerySchema.safeParse({ around: '0' }).success).toBe(false);
@@ -94,12 +94,12 @@ describe('request schemas', () => {
       expect(MarkReadBodySchema.safeParse(bad).success).toBe(false);
     }
   });
-  it('MarkReadBodySchema takes an optional event with up_to, and refuses an unknown one (C5-04, D11)', () => {
+  it('MarkReadBodySchema takes an optional event with up_to, and refuses an unknown one', () => {
     expect(MarkReadBodySchema.parse({ up_to: 57, event: 'job.problem' })).toEqual({ up_to: 57, event: 'job.problem' });
     expect(MarkReadBodySchema.safeParse({ up_to: 57, event: 'job.exploded' }).success).toBe(false);
     expect(MarkReadBodySchema.parse({ ids: [3], event: 'job.problem' })).toEqual({ ids: [3] });
   });
-  it('MarkReadBodySchema is the non-strict union: ids win over up_to, and extra keys are stripped, not refused (R406)', () => {
+  it('MarkReadBodySchema is the non-strict union: ids win over up_to, and extra keys are stripped, not refused', () => {
     expect(MarkReadBodySchema.parse({ ids: [3, 5], up_to: 57 })).toEqual({ ids: [3, 5] });
     expect(MarkReadBodySchema.parse({ up_to: 57, ids: [] })).toEqual({ up_to: 57 });
     expect(MarkReadBodySchema.parse({ ids: [3], stray: true })).toEqual({ ids: [3] });

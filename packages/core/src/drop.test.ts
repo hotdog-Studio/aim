@@ -39,7 +39,7 @@ describe('DropStateSchema', () => {
     expect(DropStateSchema.parse(JSON.parse(JSON.stringify(state)))).toEqual(state);
   });
 
-  it('reads a state stored before the outcome existed as imported (R344)', () => {
+  it('reads a state stored before the outcome existed as imported', () => {
     const old = { fingerprint: FINGERPRINT, imported_at: '2026-11-05T10:00:00.000Z' };
     expect(DropStateSchema.parse(old)).toEqual({ ...old, outcome: 'imported' });
   });

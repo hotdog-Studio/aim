@@ -19,7 +19,7 @@ test('migration 0016 is the seventeenth entry of the journal', () => {
   expect(migrationTags().indexOf(TAG)).toBe(16);
 });
 
-test('a 0015 database keeps its rows; export_results gains destination and sidecar_copies gains location, xxh128 and destination, all null on old rows (R869, R870)', () => {
+test('a 0015 database keeps its rows; export_results gains destination and sidecar_copies gains location, xxh128 and destination, all null on old rows', () => {
   const db = openDb(path.join(tmp, 'aim.db'));
   try {
     migrateDb(db, { migrationsFolder: firstMigrations(16, tmp) });

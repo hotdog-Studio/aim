@@ -13,7 +13,7 @@ describe('safeRelpath', () => {
     'DCIM/100MSDCF/DSC00001.JPG',
     'IMG_1.HEIC',
     `${'a'.repeat(236)}.jpg`,
-    // SW-B-11 (a): the cap counts UTF-8 bytes, as GC path safety says (240): 80 characters of 3 bytes fit.
+    // The cap (240) counts UTF-8 bytes: 80 characters of 3 bytes fit.
     '写'.repeat(80),
     '🎞'.repeat(60),
   ])('accepts %s', (relpath) => {
@@ -31,7 +31,7 @@ describe('safeRelpath', () => {
     ['an empty segment', 'a//b.jpg'],
     ['a trailing slash', 'DCIM/'],
     ['a segment of 241 bytes', `${'a'.repeat(237)}.jpg`],
-    ['a segment of 100 three-byte characters (300 bytes, 100 chars: SW-B-11 a)', `${'写'.repeat(100)}.jpg`],
+    ['a segment of 100 three-byte characters (300 bytes, 100 chars)', `${'写'.repeat(100)}.jpg`],
     ['a segment of 61 four-byte characters (244 bytes)', '🎞'.repeat(61)],
     ['81 three-byte characters (243 bytes) in a second segment', `a/${'写'.repeat(81)}`],
     ['a NUL', 'a\u0000.jpg'],

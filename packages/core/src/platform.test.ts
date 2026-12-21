@@ -40,7 +40,7 @@ describe('currentPlatform', () => {
   });
 });
 
-describe('defaultDirs (design 5.1)', () => {
+describe('defaultDirs', () => {
   it('Linux: /config and /import, whatever the environment says', () => {
     expect(defaultDirs('linux', {})).toEqual({ configDir: '/config', importRoot: '/import' });
     expect(defaultDirs('linux', WINDOWS_ENV)).toEqual({ configDir: '/config', importRoot: '/import' });
@@ -134,7 +134,7 @@ describe('defaultImportRoot (the Folder and Manifest exporters\' form default)',
   });
 });
 
-describe('the default folders appear in product source only here (R1023)', () => {
+describe('the default folders appear in product source only here', () => {
   const repo = fileURLToPath(new URL('../../../', import.meta.url));
   const TEST_FILE = /\.(?:test\.tsx?|cy\.tsx?)$/;
   const SKIPPED_DIRS = new Set(['node_modules', 'test', 'fixtures', '.next', 'dist', 'cypress']);
@@ -165,7 +165,7 @@ describe('the default folders appear in product source only here (R1023)', () =>
   });
 });
 
-// Desktop mode (D122, D113, design 6.1; Windows only, D144): one variable, `AIM_DESKTOP=1`, picks the per-user folders and any-folder roots.
+// Desktop mode (Windows only): one variable, `AIM_DESKTOP=1`, picks the per-user folders and any-folder roots.
 const WIN_USER = { USERPROFILE: 'C:\\Users\\José Müller', LOCALAPPDATA: 'C:\\Users\\José Müller\\AppData\\Local' };
 const LINUX_USER = { HOME: '/home/jose' };
 const DESKTOP = { AIM_DESKTOP: '1' };
@@ -182,7 +182,7 @@ describe('isDesktop', () => {
   });
 });
 
-describe('defaultDirs in desktop mode (D113, D122)', () => {
+describe('defaultDirs in desktop mode', () => {
   it.each([
     ['Windows, both variables set', 'win32', { ...DESKTOP, ...WIN_USER }, { configDir: 'C:\\Users\\José Müller\\AppData\\Local\\AIM\\config', importRoot: 'C:\\Users\\José Müller\\Pictures\\AIM' }],
     ['Windows, LOCALAPPDATA missing: under the profile', 'win32', { ...DESKTOP, USERPROFILE: 'D:\\Users\\a' }, { configDir: 'D:\\Users\\a\\AppData\\Local\\AIM\\config', importRoot: 'D:\\Users\\a\\Pictures\\AIM' }],
@@ -224,7 +224,7 @@ describe('defaultDirs in desktop mode (D113, D122)', () => {
   });
 });
 
-describe('AIM_IMPORT_ROOT (D113)', () => {
+describe('AIM_IMPORT_ROOT', () => {
   it.each([
     ['linux', {}, '/pics/in'],
     ['win32', WINDOWS_ENV, 'F:\\Pics\\In'],
@@ -258,7 +258,7 @@ describe('AIM_IMPORT_ROOT (D113)', () => {
   });
 });
 
-describe('anyRootAllowed (D122, D113)', () => {
+describe('anyRootAllowed', () => {
   it.each<Platform>(['linux', 'win32'])('is true for exactly "*" on %s, in either mode, after trimming', (platform) => {
     for (const env of [{ AIM_ALLOWED_ROOTS: '*' }, { AIM_ALLOWED_ROOTS: ' * ' }, { ...DESKTOP, AIM_ALLOWED_ROOTS: '*' }]) expect(anyRootAllowed(env, platform)).toBe(true);
   });

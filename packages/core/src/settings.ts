@@ -5,7 +5,7 @@ import { isRecord } from './util.ts';
 import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE, NOTIFY_EVENTS, type NotifyEventName } from './notifications.ts';
 
 /**
- * The default `extensions` before Task 93 (pro video, RAW, 3DS and HEIF types; unchanged since
+ * The earlier default `extensions` (pro video, RAW, 3DS and HEIF types; unchanged since
  * commit 7220917). A stored list equal to it is the default saved long ago, not a choice, so it
  * reads as the current default (see migrateExtensions). Keep each retired default as its own constant.
  */
@@ -30,7 +30,7 @@ export const GeneralSettingsSchema = z.object({
   drop_settle_s: z.number().int().min(5).max(3600).default(60),
   drop_rescan_s: z.number().int().min(30).max(86400).default(300),
   upload_resume_window_s: z.number().int().min(60).max(86400).default(1800),
-  /** The events the notifications page keeps (owner decision 1); a new notifier's default. */
+  /** The events the notifications page keeps; a new notifier's default. */
   inbox_events: z.array(z.enum(NOTIFY_EVENTS)).default(defaultEvents),
 });
 
@@ -48,14 +48,14 @@ const bothKinds = (): MediaKind[] => ['photo', 'video'];
 // The kinds a transform can be limited to: every MediaKind (a typo or a kind dropped from MediaKind fails to compile).
 const KINDS = ['photo', 'video', 'audio'] as const satisfies readonly MediaKind[];
 
-/** How a grouped transform (Task 109, R538) forms its groups: consecutive shots, the camera's bracketing data, or one card folder. */
+/** How a grouped transform forms its groups: consecutive shots, the camera's bracketing data, or one card folder. */
 export const GROUP_BY = ['sequence', 'bracket', 'folder'] as const;
 export type GroupBy = (typeof GROUP_BY)[number];
 
 /**
- * A grouped transform's `group` settings (R538). Every field is optional and falls back to the transform type's own defaults, then
+ * A grouped transform's `group` settings. Every field is optional and falls back to the transform type's own defaults, then
  * to `resolveGroup`'s: `by` sequence, `min_files` 3, `same_camera` on. `max_gap_s` (the largest gap between neighbours, in seconds)
- * absent means auto for `sequence` (R569): shots over 60 seconds apart are never one run, and each run's gap is 1.5 times its own median
+ * absent means auto for `sequence`: shots over 60 seconds apart are never one run, and each run's gap is 1.5 times its own median
  * interval, unless the type declares a gap; a sequence slower than 60 seconds needs the gap set by hand, and a steady burst of ordinary
  * shots still forms a run (enable the transform where it is wanted). For `bracket` absent means 5 seconds, between shots the camera
  * marks but does not number; `folder` has no gap. `max_gap_s` must be positive.
@@ -103,9 +103,9 @@ export const SourceInstanceSchema = z.object({
 type SourceInstanceValue = z.infer<typeof SourceInstanceSchema>;
 
 /**
- * The instances a NEW install starts with, by platform (Task 192, design 6.6). Linux: the card reader and the camera, so an install
+ * The instances a NEW install starts with, by platform. Linux: the card reader and the camera, so an install
  * that predates sources as a plugin kind polls what it always did (the camera is on, but the worker polls it only when gphoto2 is
- * installed, or `AIM_PTP=1`). Windows: the card reader of the `volumes` type and the USB camera of the `wpd` type (Task 205; an install made before it
+ * installed, or `AIM_PTP=1`). Windows: the card reader of the `volumes` type and the USB camera of the `wpd` type (an install made before it
  * has no camera source until the user adds one in Settings, as this function is read only when a new install is seeded). macOS: none, the owner adds sources.
  *
  * Only the worker's `SettingsStore.seed` calls this with a platform; a parse of a stored document (the worker's, the web server's, the
@@ -127,7 +127,7 @@ export function defaultSourceInstances(platform: Platform = 'linux'): SourceInst
 }
 
 /**
- * The general settings a NEW install starts with where the platform decides (Task 192, D71): on Windows nothing ejects a card by
+ * The general settings a NEW install starts with where the platform decides: on Windows nothing ejects a card by
  * itself, so "Unmount when done" is off. Linux and macOS change nothing (an empty object), so a Linux seed is the document it always was.
  * Applied under the env seed (an `AIM_UNMOUNT_WHEN_DONE` still wins) by `SettingsStore.seed` only.
  */
@@ -225,7 +225,7 @@ export function parseSettings(json: unknown): AppSettings {
 export type InstanceListName = 'exporters' | 'transforms' | 'notifiers' | 'sources';
 
 /**
- * One repair of the lenient read, structured so a caller can word it (SW-A-01) without reading `replaced`. `message` is the schema's own
+ * One repair of the lenient read, structured so a caller can word it without reading `replaced`. `message` is the schema's own
  * wording of what was wrong, never the value: a config's secrets are not validated here, so none can be in it.
  * - `instance_dropped`: the entry `index` of `list` failed the schema and is not in use. `name` and `type` are the raw entry's, when
  *   they are text (neither is a secret); a wrong-typed one is left out.
@@ -241,10 +241,10 @@ export interface NormalisedSettings {
   settings: AppSettings;
   /** One line per thing that was wrong with the document and what was used instead. */
   replaced: string[];
-  /** The same, structured, for what is a loss: every entry of `replaced` but the extensions migration (R661), which loses nothing. */
+  /** The same, structured, for what is a loss: every entry of `replaced` but the extensions migration, which loses nothing. */
   repairs: SettingsRepair[];
   /**
-   * Set only when the stored list was a retired default and was replaced by the current one (R661): the stored document, as JSON
+   * Set only when the stored list was a retired default and was replaced by the current one: the stored document, as JSON
    * text, with just that list changed, for whoever owns the row to write back so the migration happens once. Nothing else of the
    * document is repaired in it.
    */

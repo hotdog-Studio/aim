@@ -19,7 +19,7 @@ test('migration 0015 is the sixteenth entry of the journal', () => {
   expect(migrationTags().indexOf(TAG)).toBe(15);
 });
 
-test('a 0014 database keeps its rows and gains sidecar_copies (one row per sidecar and instance) and an index on job_files.checksum (D1, R745)', () => {
+test('a 0014 database keeps its rows and gains sidecar_copies (one row per sidecar and instance) and an index on job_files.checksum', () => {
   const db = openDb(path.join(tmp, 'aim.db'));
   try {
     migrateDb(db, { migrationsFolder: firstMigrations(15, tmp) });

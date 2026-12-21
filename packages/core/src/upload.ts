@@ -15,7 +15,7 @@ export const BrowserIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
 /** XXH128 as `job_files.checksum` stores it: 32 lower-case hex. */
 export const Xxh128Schema = z.string().regex(/^[0-9a-f]{32}$/);
 
-/** GC path safety: no segment longer than this many UTF-8 bytes (a filesystem counts bytes, not UTF-16 units: SW-B-11 a). */
+/** No segment longer than this many UTF-8 bytes (a filesystem counts bytes, not UTF-16 units). */
 const MAX_SEGMENT_BYTES = 240;
 const encoder = new TextEncoder();
 const DRIVE_LETTER = /^[A-Za-z]:/;

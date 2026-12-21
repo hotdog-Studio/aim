@@ -180,7 +180,7 @@ describe('{card_path}', () => {
     expect(renderTemplate('{card_path}', { ...ctx, cardPath: 'a\\b' })).toBe('a/b');
   });
 
-  it('applies a filter to each folder of the path, so slug keeps them apart and default tests the whole path (R528)', () => {
+  it('applies a filter to each folder of the path, so slug keeps them apart and default tests the whole path', () => {
     const at = { ...ctx, cardPath: 'DCIM/100 Mix/Sub Dir' };
     expect(renderTemplate('{card_path|slug}', at)).toBe('dcim/100-mix/sub-dir');
     expect(renderTemplate('{card_path|lower}', at)).toBe('dcim/100 mix/sub dir');

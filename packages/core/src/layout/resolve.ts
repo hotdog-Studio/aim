@@ -23,7 +23,7 @@ const KIND_FOLDERS: Record<MediaKind, string> = { photo: 'Photos', video: 'Video
 
 export const RAW_EXTENSIONS = new Set([
   'dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'rw2',
-  // Medium-format and less common RAW (Task 93): GoPro, Phase One, Hasselblad, Pentax, Nikon, Samsung, Leica, Sigma.
+  // Medium-format and less common RAW: GoPro, Phase One, Hasselblad, Pentax, Nikon, Samsung, Leica, Sigma.
   'gpr', 'iiq', '3fr', 'fff', 'pef', 'nrw', 'srw', 'rwl', 'x3f',
 ]);
 
@@ -39,7 +39,7 @@ function utf8Length(codePoint: number): number {
 
 const isTrailingJunk = (ch: string): boolean => ch === '.' || ch.trim() === '';
 
-/** The names Windows reserves as devices (design 5.3): CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0-COM9, LPT0-LPT9 and the superscript forms. */
+/** The names Windows reserves as devices: CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0-COM9, LPT0-LPT9 and the superscript forms. */
 const RESERVED_NAME = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])$/i;
 
 /** Whether Windows treats the segment as a device: the part before its first dot (less the spaces before that dot) is a reserved name, in any case. */
@@ -138,7 +138,7 @@ function normaliseShare(root: string): string {
 
 /**
  * Normalise an absolute root as a plain string, so this module stays free of Node built-ins and ships to the
- * browser (Task 183, design 5.3). The root keeps its own notation, whatever platform this runs on: `/x` (POSIX),
+ * browser. The root keeps its own notation, whatever platform this runs on: `/x` (POSIX),
  * `X:\x` or `X:/x` (a drive, written with the separator that follows the colon) and `\\host\share\x` (a share).
  * Either slash separates folders in a drive or share root; repeated separators collapse, `.` is dropped, `..` is
  * resolved and never goes above the drive or the share. No trailing separator is left, except a bare drive
@@ -224,8 +224,8 @@ export function resolvePath(root: string, layout: FolderLayout, ctx: TokenContex
 export const keepsCardTree = (layout: Pick<FolderLayout, 'folder_template'>): boolean => listTokens(layout.folder_template).includes('card_path');
 
 /**
- * Absolute destination path (in the root's own notation) of a support file (a file under the camera folders that is neither media nor a sidecar,
- * Task 96): only a layout that holds `{card_path}` has a place for one (owner decision 2, 2026-11-08: under any other layout a support file is
+ * Absolute destination path (in the root's own notation) of a support file (a file under the camera folders that is neither media nor a sidecar):
+ * only a layout that holds `{card_path}` has a place for one (under any other layout a support file is
  * not copied, and throws here); the folder template decides alone, as it does for media. The file keeps the card's own
  * name (`LASTCLIP.TXT` must stay `LASTCLIP.TXT`), so the filename template, `lowercase_ext`, `split_kind` and `raw_subfolder` do not apply.
  */
@@ -299,7 +299,7 @@ export function validateLayout(layout: FolderLayout): string[] {
 
 /**
  * For `superRefine` on an exporter config that holds a layout: each template problem is an issue
- * on its template's key, so saving Settings and a card's override (R136, which reports only the
+ * on its template's key, so saving Settings and a card's override (which reports only the
  * keys it sets) refuse a template that cannot render. Not on FolderLayoutSchema itself: zod
  * refuses `.omit()` on a refined object, and the configs that hold a layout extend it with keys of their own.
  */

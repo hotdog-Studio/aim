@@ -1,7 +1,7 @@
 /**
  * How many FILES a card's dedupe index holds, as one SQL expression (a scalar subquery) for the Cards page and for the answer of
  * Forget history and Delete card. The index can hold a file under more than one key: a file recognised by its content after a clock
- * or time-zone change gets a second row under its new modified time (Task 196), and it is still one file. A file is therefore
+ * or time-zone change gets a second row under its new modified time, and it is still one file. A file is therefore
  * counted by its path, size and checksum: rows with the same non-null checksum are one file; a row without a checksum is told apart by
  * its time, as before. A name re-used with other bytes has another checksum and counts as another file.
  *

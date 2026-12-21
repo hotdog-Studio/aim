@@ -4,7 +4,7 @@ import { exportResults, jobFiles, jobs, migrateDb, openDb, volumes } from './db/
 import type { Db } from './db/index.ts';
 import { chainOf, fileKey, retryRows, retryableCount } from './retry.ts';
 
-/** `retryRows`: which files a Retry takes and for which instances, as the worker plans it and the web counts it (R838, R823). */
+/** `retryRows`: which files a Retry takes and for which instances, as the worker plans it and the web counts it. */
 
 const ENABLED = ['nas', 'backup', 'cloud'];
 const enabled = (): string[] => ENABLED;
@@ -53,7 +53,7 @@ describe('retryRows in a job that is not a retry', () => {
   });
 });
 
-describe('retryRows in a retry that was cut short (R838)', () => {
+describe('retryRows in a retry that was cut short', () => {
   /** Job 1 landed A at nas and failed it at backup and cloud; its retry (cancelled) has `results` for A, left cancelled. */
   function cut(results: Array<[string, string, string?]>): { original: number; retry: number } {
     const original = jobOf(db, 'partial');
@@ -125,7 +125,7 @@ describe('retryRows in a retry that was cut short (R838)', () => {
   });
 
   /**
-   * A merge's first file H and its member M (O10): job 1 failed H at backup (nas landed it) and settled M `skipped` / `merged` on H. Its
+   * A merge's first file H and its member M: job 1 failed H at backup (nas landed it) and settled M `skipped` / `merged` on H. Its
    * retry planned both for backup, gave each a row of its own, and was cut with `head` results for H; both rows are left cancelled.
    */
   function cutMerge(head: Array<[string, string, string?]>): number {
@@ -138,7 +138,7 @@ describe('retryRows in a retry that was cut short (R838)', () => {
     return retry;
   }
 
-  it("owes a merged member's row what the retry planned for its first file: both are planned and counted (O10, N4)", () => {
+  it("owes a merged member's row what the retry planned for its first file: both are planned and counted", () => {
     fresh();
     const retry = cutMerge([]);
     expect(planOf(db, retry)).toEqual([['H.JPG', ['backup']], ['M.JPG', ['backup']]]);

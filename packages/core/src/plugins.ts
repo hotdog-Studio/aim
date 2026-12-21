@@ -16,12 +16,12 @@ import type { AppSettings, GroupSettings } from './settings.ts';
  * exporter with `copy_all_files` is given one, and it lands at its folder on the card (`{card_path}`).
  * `body`: the camera body the file came from, its EXIF serial number, when it carries one; the importer skips a file whose
  * content is identical to one already imported from the same body, or from the same job.
- * `derivedSidecars`: files a transform made for this file (a metadata stamp's `.xmp`), as absolute paths in the job's work dir (R537).
+ * `derivedSidecars`: files a transform made for this file (a metadata stamp's `.xmp`), as absolute paths in the job's work dir.
  * Every exporter that copies files copies them beside the file under its stem, whatever its `sidecars` option says, and one replaces a
  * card sidecar of the same name; the stage sets them on the file the transform was given, never on a derived file of their own.
  * `replacedSidecars`: the relpaths of card sidecars the stage took out of `sidecars` because a transform's sidecar took their name (`derivedSidecars`). They are
- * not copied (the transform's is), and an exporter that links the file into place leaves the card's names alone while one of them is owed (D48, D56).
- * `bracket`: what the capture tells about bracketing (Task 109), read with the dates. `kind`, `index` (the shot's place in the series,
+ * not copied (the transform's is), and an exporter that links the file into place leaves the card's names alone while one of them is owed.
+ * `bracket`: what the capture tells about bracketing, read with the dates. `kind`, `index` (the shot's place in the series,
  * as the maker numbers it) and `size` (the series' length) come from the maker's bracketing tags and are present only when the camera
  * says the shot is bracketed; `ev` is the exposure compensation (the bracket's offset for the shot), kept for any photo that has one,
  * which is what the "same second, different exposure compensation" fallback of `by: 'bracket'` groups on.
@@ -33,23 +33,22 @@ export interface MediaBracket { kind?: 'exposure' | 'focus'; index?: number; siz
  */
 export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; body?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedSidecars?: string[]; replacedSidecars?: string[]; cameraProxy?: string; support?: true; derivedFrom?: string; variant?: string; locationRemoved?: true; bracket?: MediaBracket }
 /**
- * `sidecars` (D1, R745): the relpaths, from the `MediaFile.sidecars` the exporter was given, whose bytes it itself placed at the destination
+ * `sidecars`: the relpaths, from the `MediaFile.sidecars` the exporter was given, whose bytes it itself placed at the destination
  * for this file. An exporter reports only what it placed: a sidecar it declined, could not copy, or found already there stays unlisted. The
  * after-import step takes a sidecar from a drop folder only when every enabled instance that keeps bytes, takes the clip's kind AND is capable
- * of placing that sidecar under its config (`ExporterType.placesSidecar`, D47) listed it; an instance that cannot place it is not counted. An
+ * of placing that sidecar under its config (`ExporterType.placesSidecar`) listed it; an instance that cannot place it is not counted. An
  * exporter that copies no sidecar leaves the field out.
  *
- * `aborted` (SW-A-06): set on a `failed` result that is the job's cancel ending the file, not the destination's verdict. The importer drops
+ * `aborted`: set on a `failed` result that is the job's cancel ending the file, not the destination's verdict. The importer drops
  * such a result once the job is cancelled, so the file stays unreported and ends cancelled; a `failed` result without it is recorded.
  */
 /**
- * Where an exporter placed one card sidecar (`FileResult.sidecarAt`, R869): its destination, and the XXH3-128 the copy was written with when the
+ * Where an exporter placed one card sidecar (`FileResult.sidecarAt`): its destination, and the XXH3-128 the copy was written with when the
  * exporter computed one. The after-import step looks at a Folder-like destination again with them before it takes the sidecar from the drop folder.
  */
 export interface SidecarPlacement { location: string; xxh128?: string }
 /**
- * What the after-import step asks of an exporter to place a card sidecar a clip's earlier job never delivered (`ExporterType.placeSidecarBeside`, D52,
- * R908). `clip`: the card path and kind of the clip, and where the exporter recorded its copy (a path for a Folder, `remote:path` for rclone).
+ * What the after-import step asks of an exporter to place a card sidecar a clip's earlier job never delivered (`ExporterType.placeSidecarBeside`). `clip`: the card path and kind of the clip, and where the exporter recorded its copy (a path for a Folder, `remote:path` for rclone).
  * `sidecar`: the drop-folder file to copy, with the size and time the job read. `signal` is the job's: the exporter claims names and stops with it.
  */
 export interface SidecarBesideRequest {
@@ -58,7 +57,7 @@ export interface SidecarBesideRequest {
   signal?: AbortSignal;
   log(level: 'info' | 'warn', line: string): void;
 }
-/** `sidecarAt` (R869): for each relpath in `sidecars`, where it was placed (and its hash when known). An exporter that reports `sidecars` should report where. */
+/** `sidecarAt`: for each relpath in `sidecars`, where it was placed (and its hash when known). An exporter that reports `sidecars` should report where. */
 export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string; sidecars?: readonly string[]; sidecarAt?: Readonly<Record<string, SidecarPlacement>>; aborted?: true }
 /**
  * A `failed` result whose `error` starts with this was caused by reading the source (the card),
@@ -68,12 +67,12 @@ export const READ_ERROR_PREFIX = 'read error: ';
 /** One choice of a list a Test answers with: `value` is what the config stores, `label` what the form shows. */
 export interface TestOption { value: string; label: string }
 /**
- * What a Test answers. `options` (R597) are lists the Test fetched for the form, by key: a config field marked
+ * What a Test answers. `options` are lists the Test fetched for the form, by key: a config field marked
  * `.meta({ options: 'test:<key>' })` is a select over `options[<key>]` once a Test has answered, and a text input until then.
  */
 export interface TestResult { ok: boolean; message: string; warning?: string; options?: Record<string, TestOption[]> }
 /**
- * What an instance that ran earlier in the job reported for one file (R591): its instance id, the status and where it put the file.
+ * What an instance that ran earlier in the job reported for one file: its instance id, the status and where it put the file.
  * An exporter that describes the job's destinations (the webhook, the script, the manifest) reads these through `ExportContext.earlierResults`.
  */
 export interface EarlierResult { exporter_id: string; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
@@ -95,7 +94,7 @@ export interface ExportContext {
   /** AIM's version (the worker's `APP_VERSION`, `dev` when unset). */
   appVersion: string;
   /**
-   * Set by the worker: aborts when the job is cancelled (R531), so a plugin can pass it to a child process or a request.
+   * Set by the worker: aborts when the job is cancelled, so a plugin can pass it to a child process or a request.
    * A context a drop-in builds for itself may omit it; `cancelled()` always answers.
    */
   signal?: AbortSignal;
@@ -106,31 +105,31 @@ export interface ExportContext {
    */
   hardSignal?: AbortSignal;
   /**
-   * What the instances that ran before this one reported for `file` (R591), in the order they ran: in a Retry, first what the jobs it
+   * What the instances that ran before this one reported for `file`, in the order they ran: in a Retry, first what the jobs it
    * retries did or skipped for the file (oldest job first), then this job's earlier instances; this instance's own results are not
    * included. Empty for the first instance of a job that retries nothing, and for a file no earlier instance took. A context a drop-in
    * builds for itself may answer `[]`.
    */
   earlierResults(file: MediaFile): readonly EarlierResult[];
   /**
-   * Set by the stage on the call of a transform that takes single files (R686): the job's other ORIGINAL files that share the file's
+   * Set by the stage on the call of a transform that takes single files: the job's other ORIGINAL files that share the file's
    * folder and stem (a camera's RAW+JPEG pair, a Live Photo's still and clip), in the job's order; empty when the file has no twin. A
    * derived file gets the originals of its ROOT original's shot (`derivedFrom` followed through the derived files in between to the first original, whatever name the plugin gave any of them), never the root itself. Copies: writing into them changes nothing. Absent on the call of a
    * transform that takes groups, and on a context a drop-in builds for itself. The best metadata of a shot is usually its RAW's.
    */
   sameShot?: readonly MediaFile[];
   /**
-   * Set by the worker for the files of a drop folder card (R668), absent for every other source and on a context a drop-in builds for
+   * Set by the worker for the files of a drop folder card, absent for every other source and on a context a drop-in builds for
    * itself: where the files come from, and the card's effective `after_import` (its rule over the drop folder's setting). It is a hint
    * for an exporter that makes a local copy: with `move` or `delete` the original is taken out of the drop folder after the import anyway,
    * so the exporter may put it in place without copying it (when both are on one device, and `path` is still the `sourcePath`): link it,
-   * verify the link, and remove the original's name LAST, once the file's whole export succeeded (R706), so a crash loses nothing.
-   * `only` (R704, R749) lists the media kinds this instance is the ONLY enabled destination of on the card (no other enabled instance of the
+   * verify the link, and remove the original's name LAST, once the file's whole export succeeded, so a crash loses nothing.
+   * `only` lists the media kinds this instance is the ONLY enabled destination of on the card (no other enabled instance of the
    * card takes them, whatever its type and whether or not the job runs it): the original may be taken away only for those, because a file
-   * another destination fails for must stay in the drop folder for a Retry. `derived` (C1-02, C4-07) lists the `fileRowId`s of the job's rows
+   * another destination fails for must stay in the drop folder for a Retry. `derived` lists the `fileRowId`s of the job's rows
    * that have derived files (a proxy, a preview, a converted copy) still to export: the name of such a row's original is not removed either,
    * because a derived file that fails is made again from the original by a Retry. Absent or without the file's kind, copy; so is a file in
-   * `derived` (a link would share its inode with the name that stays until the After import step, R797). The Folder exporter follows
+   * `derived` (a link would share its inode with the name that stays until the After import step). The Folder exporter follows
    * all of this; one that ignores the field just copies.
    */
   source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete'; only?: readonly MediaKind[]; derived?: ReadonlySet<number> };
@@ -140,16 +139,16 @@ export interface Exporter {
   test?(): Promise<TestResult>;
   export(files: MediaFile[], ctx: ExportContext): AsyncIterable<FileResult>;
   /**
-   * Optional, called once per job after `export()` ended and every result was recorded, with every result it produced (R469): an
+   * Optional, called once per job after `export()` ended and every result was recorded, with every result it produced: an
    * exporter that writes something about the whole job (the Folder exporter's ASC MHL generation) does it here. It is not called
    * for a cancelled job, nor for an instance that took no file of the job. A throw is logged as a warning and never fails the job.
    */
   afterJob?(ctx: ExportContext, results: FileResult[]): Promise<void>;
 }
-/** The media kinds an exporter type with no `takes` receives (R474): photos and videos, as before audio existed. */
+/** The media kinds an exporter type with no `takes` receives: photos and videos, as before audio existed. */
 export const DEFAULT_TAKES: readonly MediaKind[] = ['photo', 'video'];
 /**
- * The kinds `type` receives: its `takes` (a function is called with the instance's parsed `config`, R597), else `DEFAULT_TAKES`.
+ * The kinds `type` receives: its `takes` (a function is called with the instance's parsed `config`), else `DEFAULT_TAKES`.
  * An unknown type, a `takes` that is no list, a function with no `config` to call it with, and one that throws all take the default.
  */
 export function takesOf(type: object | undefined, config?: unknown): readonly MediaKind[] {
@@ -172,33 +171,33 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
   /**
    * The media kinds the type's instances receive; absent means `DEFAULT_TAKES`. The importer never hands an instance a
    * kind it does not take and owes no result for it; a file no instance of the job takes is skipped as `not_taken`.
-   * It may be a function of the instance's parsed config (R597): a media-server instance takes photos only when its `photos` is on.
+   * It may be a function of the instance's parsed config: a media-server instance takes photos only when its `photos` is on.
    */
   takes?: readonly MediaKind[] | TakesFunction<z.infer<C>>;
   /**
    * Set by a type whose code reads `file.sha1` (or `ctx.wantSha1`), such as Immich's bulk-upload check or the job manifest's
-   * `hashes.sha1` (R657): when any ENABLED instance of the job declares it, `ExportContext.wantSha1` is true for every instance and
+   * `hashes.sha1`: when any ENABLED instance of the job declares it, `ExportContext.wantSha1` is true for every instance and
    * the Folder exporter computes SHA-1 beside the xxh128 over the bytes it streams anyway. A type that does not declare it gets no
    * SHA-1 from the importer (it may still hash a file itself).
    */
   wantsSha1?: true;
   /**
    * Set by a type whose instances keep a copy of the file's own bytes (Folder, Media server, rclone, restic, Immich, Immich (CLI)): the
-   * after-import step of a drop folder takes a file away only when every enabled instance that keeps bytes and takes its kind has it
-   * (D1, R744). A type that only describes the job (Manifest, Webhook, Script) leaves it out, and so does any type that does not
+   * after-import step of a drop folder takes a file away only when every enabled instance that keeps bytes and takes its kind has it.
+   * A type that only describes the job (Manifest, Webhook, Script) leaves it out, and so does any type that does not
    * declare it: undeclared means no copy, and a file only such instances handled stays in the drop folder.
    */
   keepsBytes?: boolean;
   /**
    * Whether an instance, by its parsed config, places the card's sidecar `relpath` (one of `MediaFile.sidecars`) at its destination when it
-   * exports the clip (D47, R744): the Folder exporter with `sidecars` off places only a clip's essential files, with it on all of them. The
+   * exports the clip: the Folder exporter with `sidecars` off places only a clip's essential files, with it on all of them. The
    * after-import step takes a sidecar only when every enabled instance that keeps bytes, takes the clip's kind AND can place that sidecar
    * listed it in `FileResult.sidecars`; with no such instance the sidecar stays. A type that does not declare it never places a card sidecar
    * (Immich, Immich (CLI), restic, and any drop-in until it declares), so it does not count for sidecars.
    */
   placesSidecar?(config: z.infer<C>, relpath: string): boolean;
   /**
-   * Places one card sidecar where this instance's own export would have put it for the clip it recorded at `request.clip.location` (D52, R908, R909: the
+   * Places one card sidecar where this instance's own export would have put it for the clip it recorded at `request.clip.location` (the
    * same placement rules, a `{card_path}` layout keeps the sidecar's own card folder), never over an existing name. Declared by every type that declares
    * `placesSidecar` (Folder, Media server, rclone). Used by the after-import step, which copies an owed sidecar a clip imported before never had. Resolves with
    * where it landed; rejects, touching nothing that was there, when it cannot (a name taken, the destination unreachable, a cancel).
@@ -210,17 +209,17 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
    */
   sendsDerivedXmp?: true;
   supportsTest?: boolean;
-  /** A sentence the Settings page shows under each instance's header (R596): how to use the type well, such as where it belongs in the order. */
+  /** A sentence the Settings page shows under each instance's header: how to use the type well, such as where it belongs in the order. */
   hint?: string;
   create(instanceId: string, config: z.infer<C>): Exporter;
   /**
-   * Optional (R588): problems with a config that passed its schema, judged against the settings being saved (the script exporter's
+   * Optional: problems with a config that passed its schema, judged against the settings being saved (the script exporter's
    * script must be under the scripts folder). Called by `POST /settings/validate` for every instance of the type; empty when all is
    * well. May answer asynchronously.
    */
   validate?(config: z.infer<C>, settings: AppSettings): SourceConfigProblem[] | Promise<SourceConfigProblem[]> }
 /**
- * What a transform yields besides files (R537): `{ path, role: 'sidecar' }` is a sidecar of the file it was given, not media. The stage
+ * What a transform yields besides files: `{ path, role: 'sidecar' }` is a sidecar of the file it was given, not media. The stage
  * records it on that file's `derivedSidecars`; it is never exported as a file of its own. `path` must exist when it is yielded.
  */
 export interface SidecarOutput { path: string; role: 'sidecar' }
@@ -228,20 +227,20 @@ export interface SidecarOutput { path: string; role: 'sidecar' }
 export const isSidecarOutput = (out: object): out is SidecarOutput => (out as { role?: unknown }).role === 'sidecar';
 export interface Transformer { transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile | SidecarOutput> }
 /**
- * The group settings a transform type starts from (R538): each field is the default of an instance that leaves it out of its own
+ * The group settings a transform type starts from: each field is the default of an instance that leaves it out of its own
  * `group`. A type with no `max_gap_s` here forms its sequences with the automatic gap (see `resolveGroup`).
  */
 export type GroupDefaults = GroupSettings;
 /**
  * A grouped transform's settings once every layer is applied. `max_gap_s` undefined is the automatic gap of `by: 'sequence'`: shots are
- * cut where neighbours are over 60 seconds apart, and each run's gap is 1.5 times its own median interval (R569); a slower sequence needs the
+ * cut where neighbours are over 60 seconds apart, and each run's gap is 1.5 times its own median interval; a slower sequence needs the
  * gap set by hand, and a steady burst of ordinary shots still forms a run. For `by: 'bracket'` it is 5 seconds between shots the camera marks
- * but does not number (R578); for `by: 'folder'` there is no gap.
+ * but does not number; for `by: 'folder'` there is no gap.
  */
 export interface ResolvedGroup { by: NonNullable<GroupSettings['by']>; max_gap_s?: number; min_files: number; same_camera: boolean }
 /** What a grouped type with `groups: true` starts from (the plan's values; an object `groups` that names no gap forms its sequences with the automatic one). */
 const GROUP_FALLBACK = { by: 'sequence', max_gap_s: 2, min_files: 3, same_camera: true } as const;
-/** An instance's `group` settings over its type's `groups` over the plan's, field by field (R538). */
+/** An instance's `group` settings over its type's `groups` over the plan's, field by field. */
 export function resolveGroup(groups: true | GroupDefaults, instance?: GroupSettings): ResolvedGroup {
   const type: GroupDefaults = groups === true ? GROUP_FALLBACK : groups;
   const max_gap_s = instance?.max_gap_s ?? type.max_gap_s;
@@ -259,13 +258,13 @@ export interface TransformerType<C extends z.ZodType = z.ZodType> { pluginKind: 
    */
   create(instanceId: string, config: z.infer<C>, group?: ResolvedGroup): Transformer;
   /**
-   * Optional (R538): the type takes groups of files. `true` or an object of defaults; the stage then forms groups of the files an
+   * Optional: the type takes groups of files. `true` or an object of defaults; the stage then forms groups of the files an
    * instance applies to (the instance's `group` settings over these) and calls `transform(group, ctx)` once per group, not per file.
    * A file in no group is not transformed; it flows on as it was.
    */
   groups?: true | GroupDefaults;
   /**
-   * Optional (R533): problems with a config that passed its schema, judged against the settings being saved (a built-in
+   * Optional: problems with a config that passed its schema, judged against the settings being saved (a built-in
    * transform's path option is checked against the allowed roots). Called by `POST /settings/validate` for every instance
    * of the type; empty when all is well. May answer asynchronously.
    */
@@ -310,7 +309,7 @@ export interface SourceType<C extends z.ZodType = z.ZodType> {
   /**
    * Optional: problems with a config that passed its schema, judged against the settings being
    * saved (the drop folder checks its `dir` against the exporter roots). Called by
-   * `POST /settings/validate` for every instance of the type; empty when all is well. May answer asynchronously (R533).
+   * `POST /settings/validate` for every instance of the type; empty when all is well. May answer asynchronously.
    */
   validate?(config: z.infer<C>, settings: AppSettings): SourceConfigProblem[] | Promise<SourceConfigProblem[]>;
 }
@@ -318,7 +317,7 @@ export type PluginType = ExporterType | TransformerType | NotifierType | SourceT
 export type PluginKind = 'exporter' | 'transformer' | 'notifier' | 'source';
 /** A plugin file that failed to load, or a type whose config schema cannot be described. */
 export interface PluginLoadError { file: string; error: string }
-/** A plugin type as the worker's `GET /plugins` describes it; `schema` is its config's input JSON Schema, secret fields marked `secret: true`; `capabilities` is a source type's (absent for the other kinds); `groups` a transform type's, when it takes groups (R538). */
+/** A plugin type as the worker's `GET /plugins` describes it; `schema` is its config's input JSON Schema, secret fields marked `secret: true`; `capabilities` is a source type's (absent for the other kinds); `groups` a transform type's, when it takes groups. */
 export interface PluginDescription { kind: PluginKind; typeId: string; displayName: string; schema: Record<string, unknown>; producesLocalCopy: boolean; supportsTest: boolean; builtin: boolean; hint?: string; capabilities?: SourceCapabilities; groups?: true | GroupDefaults }
 
 function isPluginOfKind(x: unknown, kind: string): boolean {
@@ -331,13 +330,13 @@ function isPluginOfKind(x: unknown, kind: string): boolean {
     && typeof config === 'object' && config !== null && typeof config.safeParse === 'function'
     && typeof o.create === 'function';
 }
-/** An exporter type may also have a `validate` hook, a function when present (R588), and a `hint`, a string when present (R596). */
+/** An exporter type may also have a `validate` hook, a function when present, and a `hint`, a string when present. */
 export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter') && hasOptionalFunction(x, 'validate') && hasOptionalString(x, 'hint') && hasOptionalBoolean(x, 'keepsBytes') && hasOptionalFunction(x, 'placesSidecar') && hasOptionalFunction(x, 'placeSidecarBeside'); }
 /** A transformer type may also have a `validate` hook, a function when present. */
 export function isTransformerType(x: unknown): x is TransformerType {
   return isPluginOfKind(x, 'transformer') && hasOptionalFunction(x, 'validate') && hasValidGroups(x);
 }
-/** `groups` is absent, `true`, or an object that is a valid `group` (R538); a drop-in's wrong `groups` fails the type at load. */
+/** `groups` is absent, `true`, or an object that is a valid `group`; a drop-in's wrong `groups` fails the type at load. */
 function hasValidGroups(x: unknown): boolean {
   const groups = (x as Record<string, unknown>).groups;
   return groups === undefined || groups === true || GroupSettingsSchema.safeParse(groups).success;
@@ -381,11 +380,11 @@ export type Materialized = { file: SourceFile; path: string } | { file: SourceFi
  * `materializeMany`, when a session has it, takes every file at once so a camera can download them
  * in batches; results may come in any order, and the next batch starts only when the consumer asks
  * for more, so one that stops iterating (a cancel) stops between batches. `signal`, the job's cancel, also ends the batch that is
- * running (a session that downloads through a child process passes it on, R151); a session may ignore it.
+ * running (a session that downloads through a child process passes it on); a session may ignore it.
  *
  * `hasCameraFolders`: true when the card holds a known camera folder (a RED `.RDM` folder or a Blackmagic `.braw`
  * file at the top level too); asked only of a source whose type has `cameraFolders`.
- * `cameraRootsPresent`: for a camera over PTP/MTP, whether its store holds a known camera root (R662). The camera-folders rule
+ * `cameraRootsPresent`: for a camera over PTP/MTP, whether its store holds a known camera root. The camera-folders rule
  * holds a scan to those folders only then, and a store without one (Sony's MTP view lists date folders) is read whole; a session
  * that does not have it (a card in a reader, a fake card) keeps the rule always. A camera's `hasCameraFolders` answers true.
  * `kind`: set by the sources that are neither a mount nor a camera (they have no `cameraFolders`, so the scan

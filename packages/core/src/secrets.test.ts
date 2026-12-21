@@ -9,14 +9,14 @@ test('maskSecret keeps the last four characters', () => {
   expect(isMasked('••••1a2b')).toBe(true);
   expect(isMasked('plain')).toBe(false);
 });
-test('isMasked matches only the exact mask shape: the prefix plus at most four characters (SW-A-03)', () => {
+test('isMasked matches only the exact mask shape: the prefix plus at most four characters', () => {
   expect(isMasked('••••')).toBe(true);
   expect(isMasked('••••a\nb\n')).toBe(true);
   expect(isMasked('••••abcde')).toBe(false);
   expect(isMasked('••••hunter2-is-my-real-password')).toBe(false);
   expect(isMasked(' ••••1a2b')).toBe(false);
 });
-test('a plaintext secret that starts with the mask prefix is written, not swapped for the stored one (SW-A-03)', () => {
+test('a plaintext secret that starts with the mask prefix is written, not swapped for the stored one', () => {
   const merged = mergeMaskedConfig({ url: 'u', api_key: '••••my-real-new-secret' }, { url: 'u', api_key: 'old' }, schema);
   expect(merged).toEqual({ url: 'u', api_key: '••••my-real-new-secret' });
 });
@@ -38,7 +38,7 @@ test('mergeMaskedConfig drops a masked secret with no stored value', () => {
 });
 
 describe('object-valued, nullable and empty secrets', () => {
-  // Task 47 webhook notifier: every header value is a secret.
+  // The webhook notifier: every header value is a secret.
   const webhook = z.toJSONSchema(
     z.object({ url: z.string(), headers: z.record(z.string(), z.string()).meta({ secret: true }).default({}) }),
   );

@@ -37,7 +37,7 @@ describe('jobTokens', () => {
   it('renders the default body', () => {
     expect(renderNotification(DEFAULT_BODY, jobTokens(ev))).toBe('340 files (6.4 GB) in 4 min 12 s. 0 failed.');
   });
-  // R792: one parser for the web and the worker.
+  // One parser for the web and the worker.
   it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'user:pw@aim.lan:8090', 'mailto:me@aim.lan', 'https://u:p@aim.lan', 'https://u@aim.lan', 'http://:p@aim.lan'])(
     'treats AIM_PUBLIC_URL %s as unset: no job_url',
     (bad) => {
@@ -208,11 +208,11 @@ describe('in-app entries', () => {
     expect(entryOf(event)).toEqual(expected);
   });
 
-  it('never prefixes the title with "AIM:" (R317)', () => {
+  it('never prefixes the title with "AIM:"', () => {
     expect(inAppText({ name: 'job.finished', at, job, volume }).title).not.toMatch(/^AIM/);
   });
 
-  it('links an entry by its stored job id and event alone (R331)', () => {
+  it('links an entry by its stored job id and event alone', () => {
     expect(notificationHref({ event: 'job.problem', job_id: 7 })).toBe('/jobs/7');
     expect(notificationHref({ event: 'card.removable', job_id: null })).toBe('/cards');
     expect(notificationHref({ event: 'system.error', job_id: null })).toBeUndefined();

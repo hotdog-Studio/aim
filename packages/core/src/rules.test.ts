@@ -142,7 +142,7 @@ describe('validateRules', () => {
     expect(validateRules({ exporters: ['off', 'nas'] }, app)).toEqual([]);
   });
 
-  it('allows each exporter type only the override key the Cards form offers (R124)', () => {
+  it('allows each exporter type only the override key the Cards form offers', () => {
     expect(Object.fromEntries(OVERRIDE_KEYS)).toEqual({
       folder: 'folder_template',
       immich: 'album_template',
@@ -163,11 +163,11 @@ describe('validateRules', () => {
       photos: { album_template: '{date} DJI' },
       cli: { album_template: 'DJI' },
       b2: { path: 'b2:drone' },
-      // D20: the Media server's layout is the Folder's, so a card may give it its own folder.
+      // The Media server's layout is the Folder's, so a card may give it its own folder.
       jelly: { folder_template: 'Drone/{YYYY}' },
     };
     expect(validateRules({ exporter_overrides: offered }, app)).toEqual([]);
-    // Secrets (the Immich API key) and the process-wide rclone bwlimit (R108) are never a card's.
+    // Secrets (the Immich API key) and the process-wide rclone bwlimit are never a card's.
     const refused = {
       nas: { folder_template: 'Drone', root: '/elsewhere' },
       photos: { api_key: 'card-key', album_template: 'x' },
@@ -194,7 +194,7 @@ describe('validateRules', () => {
     expect(validateRules(rules, makeApp())).toEqual(['Exporter "gone" no longer exists', 'Transform "x" no longer exists']);
   });
 
-  it('does not flag rules that name a disabled instance (R82)', () => {
+  it('does not flag rules that name a disabled instance', () => {
     expect(validateRules({ exporters: ['off'], exporter_overrides: { off: { folder_template: '{YYYY}' } } }, makeApp())).toEqual([]);
   });
 });

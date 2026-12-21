@@ -26,7 +26,7 @@ export function mediaKindOf(relpath: string): MediaKind {
 /**
  * Where field recorders write: Zoom's FOLDER01 to FOLDER10 (H1n, H2n, H5, H6 and the F-series pick one per project),
  * its STEREO / 4CH / MULTI mode folders (H4n, H5 hold FOLDER01 etc. inside them). Tascam's MUSIC (DR-05, DR-40) is left out
- * on purpose (R512): any stick, phone or MP3 player has a Music folder, and its library would import under the defaults,
+ * on purpose: any stick, phone or MP3 player has a Music folder, and its library would import under the defaults,
  * so a Tascam card is imported with "Only camera folders" off for it. A Tascam "SOUND" folder is confirmed by nothing.
  */
 const RECORDER_ROOTS: readonly string[] = [

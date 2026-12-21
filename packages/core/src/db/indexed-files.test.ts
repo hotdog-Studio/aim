@@ -15,7 +15,7 @@ const countOf = (volume: string, withInstances: boolean): number =>
   (db.sqlite.prepare(`SELECT (${indexedFilesSql('@id', withInstances)}) AS n`).get({ id: volume }) as { n: number }).n;
 
 describe('indexedFilesSql: how many files a card index holds', () => {
-  it('keeps two rows with no checksum that differ by time as two files: with nothing to prove them one, a time tells them apart (ledger 451)', () => {
+  it('keeps two rows with no checksum that differ by time as two files: with nothing to prove them one, a time tells them apart', () => {
     db.insert(importedFiles)
       .values([
         { volume_id: 'v', relpath: 'a', size: 1, mtime: 1000, job_id: 1, checksum: null },
@@ -38,7 +38,7 @@ describe('indexedFilesSql: how many files a card index holds', () => {
     expect(countOf('v', true)).toBe(2);
   });
 
-  it('counts a file only some instances covered with the instance rows, and not without them: the two counts a page and an answer must not mix (final review m2)', () => {
+  it('counts a file only some instances covered with the instance rows, and not without them: the two counts a page and an answer must not mix', () => {
     db.insert(importedFiles).values({ volume_id: 'v', relpath: 'a', size: 1, mtime: 1000, job_id: 1, checksum: null }).run();
     db.insert(importedFileExporters)
       .values([

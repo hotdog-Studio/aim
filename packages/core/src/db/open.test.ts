@@ -121,7 +121,7 @@ function jobFilesIndexes(db: ReturnType<typeof openDb>): Record<string, string[]
   );
 }
 
-test('migrateDb indexes job_files by job, by relpath then job, and by checksum (D1)', () => {
+test('migrateDb indexes job_files by job, by relpath then job, and by checksum', () => {
   const db = memoryDb();
   migrateDb(db);
   expect(jobFilesIndexes(db)).toEqual({ ix_job_files_checksum: ['checksum'], ix_job_files_job: ['job_id'], ix_job_files_relpath_job: ['relpath', 'job_id'] });

@@ -14,7 +14,7 @@ describe('takesOf', () => {
   it('falls back to the default for a drop-in whose takes is no list', () => {
     expect(takesOf({ takes: 'audio' as unknown as [] })).toEqual(['photo', 'video']);
   });
-  it('calls a takes function with the instance config (R597)', () => {
+  it('calls a takes function with the instance config', () => {
     const type = { takes: (config: { photos: boolean }) => (config.photos ? ['photo', 'video'] : ['video']) };
     expect([takesOf(type, { photos: false }), takesOf(type, { photos: true })]).toEqual([['video'], ['photo', 'video']]);
   });
@@ -39,25 +39,25 @@ describe('plugin type guards', () => {
     delete rest.create;
     expect(isExporterType(rest)).toBe(false);
   });
-  it('accepts an exporter type with a validate hook, sync or async, and refuses one whose validate is not a function (R588)', () => {
+  it('accepts an exporter type with a validate hook, sync or async, and refuses one whose validate is not a function', () => {
     expect(isExporterType({ ...exporter, validate: () => [] })).toBe(true);
     expect(isExporterType({ ...exporter, validate: async () => [] })).toBe(true);
     expect(isExporterType({ ...exporter, validate: 'yes' })).toBe(false);
   });
-  it('accepts an exporter type with a hint, and refuses one whose hint is not a string (R596)', () => {
+  it('accepts an exporter type with a hint, and refuses one whose hint is not a string', () => {
     expect(isExporterType({ ...exporter, hint: 'Put this last' })).toBe(true);
     expect(isExporterType({ ...exporter, hint: 42 })).toBe(false);
   });
-  it('accepts an exporter type that declares keepsBytes, and refuses one whose keepsBytes is not a boolean (D1)', () => {
+  it('accepts an exporter type that declares keepsBytes, and refuses one whose keepsBytes is not a boolean', () => {
     expect(isExporterType({ ...exporter, keepsBytes: true })).toBe(true);
     expect(isExporterType({ ...exporter, keepsBytes: false })).toBe(true);
     expect(isExporterType({ ...exporter, keepsBytes: 'yes' })).toBe(false);
   });
-  it('accepts an exporter type that declares placesSidecar as a function, and refuses any other value (D47)', () => {
+  it('accepts an exporter type that declares placesSidecar as a function, and refuses any other value', () => {
     expect(isExporterType({ ...exporter, placesSidecar: () => true })).toBe(true);
     expect(isExporterType({ ...exporter, placesSidecar: true })).toBe(false);
   });
-  it('accepts an exporter type that declares placeSidecarBeside as a function, and refuses any other value (D52, R908)', () => {
+  it('accepts an exporter type that declares placeSidecarBeside as a function, and refuses any other value', () => {
     expect(isExporterType({ ...exporter, placeSidecarBeside: async () => ({ location: '/x' }) })).toBe(true);
     expect(isExporterType({ ...exporter, placeSidecarBeside: true })).toBe(false);
   });
@@ -72,7 +72,7 @@ describe('plugin type guards', () => {
     expect(isTransformerType({ ...transformer, validate: async () => [] })).toBe(true);
     expect(isTransformerType({ ...transformer, validate: 'yes' })).toBe(false);
   });
-  it('accepts a transformer type whose groups is true or valid defaults (R538), and refuses any other value', () => {
+  it('accepts a transformer type whose groups is true or valid defaults, and refuses any other value', () => {
     const transformer = { ...exporter, pluginKind: 'transformer' };
     expect(isTransformerType({ ...transformer, groups: true })).toBe(true);
     expect(isTransformerType({ ...transformer, groups: { by: 'sequence', min_files: 24 } })).toBe(true);
@@ -133,7 +133,7 @@ describe('isSourceType', () => {
   });
 });
 
-describe('resolveGroup (R538)', () => {
+describe('resolveGroup', () => {
   it("gives a type with groups: true the plan's values, a 2 s gap included", () => {
     expect(resolveGroup(true)).toEqual({ by: 'sequence', max_gap_s: 2, min_files: 3, same_camera: true });
   });

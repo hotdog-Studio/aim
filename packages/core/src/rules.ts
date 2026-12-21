@@ -14,7 +14,7 @@ export const CardRulesSchema = z.object({
   require_dcim: z.boolean().optional(),
   extensions: z.string().optional(),
   clock_offset: ClockOffsetSchema.optional(),
-  // A drop folder card only: overrides the source instance's setting (Task 137). Not a pipeline setting, so `resolveSettings` ignores it.
+  // A drop folder card only: overrides the source instance's setting. Not a pipeline setting, so `resolveSettings` ignores it.
   after_import: z.enum(AFTER_IMPORT).optional(),
 }).strict();
 
@@ -45,15 +45,15 @@ export type OverrideKey = 'folder_template' | 'album_template' | 'path';
 
 /**
  * Exporter type → the one config key a card's `exporter_overrides` may set for an instance of it,
- * the key the Cards rules form offers (R124). A type not listed (a drop-in) allows none, so no card
- * can override a secret such as the Immich API key, or the process-wide rclone `bwlimit` (R108).
+ * the key the Cards rules form offers. A type not listed (a drop-in) allows none, so no card
+ * can override a secret such as the Immich API key, or the process-wide rclone `bwlimit`.
  */
 export const OVERRIDE_KEYS: ReadonlyMap<string, OverrideKey> = new Map([
   ['folder', 'folder_template'],
   ['immich', 'album_template'],
   ['immich-cli', 'album_template'],
   ['rclone', 'path'],
-  // The Media server's layout is the Folder's (D20): the same key, checked by the same schema; its server, address and key stay the instance's.
+  // The Media server's layout is the Folder's: the same key, checked by the same schema; its server, address and key stay the instance's.
   ['media_server', 'folder_template'],
 ]);
 
@@ -145,8 +145,8 @@ export function snapshotSettings(resolved: ResolvedSettings, schemaFor: PluginSc
 
 /**
  * What is wrong with a card's rules under `app`: instances they name that no longer exist, and
- * override keys the instance's exporter type does not offer (`OVERRIDE_KEYS`, R124). A disabled
- * instance is not an error: the rules keep it for when it is enabled again (R82).
+ * override keys the instance's exporter type does not offer (`OVERRIDE_KEYS`). A disabled
+ * instance is not an error: the rules keep it for when it is enabled again.
  */
 export function validateRules(rules: CardRules, app: AppSettings): string[] {
   const exporterTypes = new Map(app.exporters.map((e) => [e.id, e.type]));

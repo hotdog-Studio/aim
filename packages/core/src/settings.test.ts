@@ -63,7 +63,7 @@ test('parseExtensions normalises', () => {
   expect([...parseExtensions('JPG, .arw mp4')]).toEqual(['jpg', 'arw', 'mp4']);
 });
 
-describe("a transform instance's group settings (R538)", () => {
+describe("a transform instance's group settings", () => {
   const base = { id: 't', type: 'timelapse', name: 'T' };
   it('has none unless the document gives them, and every field is optional', () => {
     expect(TransformInstanceSchema.parse(base).group).toBeUndefined();
@@ -137,7 +137,7 @@ describe('hardening', () => {
     expect(replaced).toEqual([expect.stringMatching(/^replaced general\.inbox_events\.1 \(.+\) with default$/)]);
   });
 
-  it('inbox_events seeds from AIM_INBOX_EVENTS, a comma-separated list of event names (R339)', () => {
+  it('inbox_events seeds from AIM_INBOX_EVENTS, a comma-separated list of event names', () => {
     expect(settingsFromEnv({ AIM_INBOX_EVENTS: ' job.problem , card.detected,' })).toEqual({ inbox_events: ['job.problem', 'card.detected'] });
     expect(settingsFromEnv({ AIM_INBOX_EVENTS: '' })).toEqual({ inbox_events: [] });
     const report = settingsFromEnvReport({ AIM_INBOX_EVENTS: 'job.finished,job.exploded', AIM_THUMBNAILS: 'off' });
@@ -146,7 +146,7 @@ describe('hardening', () => {
     expect(report.accepted).toEqual([]);
   });
 
-  it('the report notes a list value that is empty or only commas as accepted: it seeds an empty list (decision 2, R398)', () => {
+  it('the report notes a list value that is empty or only commas as accepted: it seeds an empty list', () => {
     for (const value of ['', ' , ,']) {
       const report = settingsFromEnvReport({ AIM_INBOX_EVENTS: value });
       expect(report.values).toEqual({ inbox_events: [] });
@@ -302,7 +302,7 @@ describe('normaliseSettings', () => {
     expect(normaliseSettings(undefined)).toEqual({ settings: defaultSettings(), replaced: [], repairs: [] });
   });
 
-  describe('repairs, structured (SW-A-01)', () => {
+  describe('repairs, structured', () => {
     it('names a dropped instance by list, index, and its own name and type when they are text', () => {
       const { repairs } = normaliseSettings({ version: 1, exporters: [{ id: 'nas', name: 'NAS', type: 'folder', config: 'oops' }, inst('ok')] });
       expect(repairs).toEqual([{ kind: 'instance_dropped', list: 'exporters', index: 0, message: expect.any(String), name: 'NAS', type: 'folder' }]);
@@ -350,7 +350,7 @@ describe('normaliseSettings', () => {
   });
 });
 
-describe('the stored extension list (Task 93)', () => {
+describe('the stored extension list', () => {
   const stored = (extensions: string) => ({ version: 1, general: { extensions, auto_import: false } });
 
   it('keeps the earlier default as a constant that the new default extends', () => {
@@ -372,7 +372,7 @@ describe('the stored extension list (Task 93)', () => {
     expect(parseSettings(stored(OLD_DEFAULT_EXTENSIONS)).general.extensions).toBe(DEFAULT_EXTENSIONS);
   });
 
-  it('reports the migration with the document to store in its place: the stored one with only the list replaced (R661)', () => {
+  it('reports the migration with the document to store in its place: the stored one with only the list replaced', () => {
     const doc = { ...stored(OLD_DEFAULT_EXTENSIONS), mystery: { kept: 1 }, exporters: [{ id: 'bad', name: 'x' }] };
     const { migrated } = normaliseSettings(JSON.stringify(doc));
     expect(typeof migrated).toBe('string');
@@ -478,7 +478,7 @@ describe('source instances', () => {
   });
 });
 
-describe('defaults per platform (Task 192)', () => {
+describe('defaults per platform', () => {
   it('linux keeps the two instances it always had, and the document a parse gives is the same as before', () => {
     expect(defaultSourceInstances('linux')).toEqual([
       { id: 'block', type: 'block', name: 'Card reader', enabled: true, config: {} },
@@ -487,7 +487,7 @@ describe('defaults per platform (Task 192)', () => {
     expect(defaultSourceInstances('linux')).toEqual(parseSettings({}).sources);
     expect(defaultGeneral('linux')).toEqual({});
   });
-  it('win32 seeds the card reader of the volumes type and the USB camera of the wpd type (Task 205), and turns Unmount when done off', () => {
+  it('win32 seeds the card reader of the volumes type and the USB camera of the wpd type, and turns Unmount when done off', () => {
     expect(defaultSourceInstances('win32')).toEqual([
       { id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} },
       { id: 'wpd', type: 'wpd', name: 'Camera', enabled: true, config: {} },

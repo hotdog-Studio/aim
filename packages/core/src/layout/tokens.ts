@@ -209,7 +209,7 @@ function foldersAndBreaks(value: string): string[] {
 
 /**
  * A filter on `{card_path}` applies to each folder of the path, so `slug` keeps them separate levels; `default` tests the
- * whole value (an empty path), as for any token (R528). Undefined for an unknown filter.
+ * whole value (an empty path), as for any token. Undefined for an unknown filter.
  */
 function filterCardPath(value: string, filter: string, arg: string | undefined): string | undefined {
   if (filter === 'default') return applyFilter(value, filter, arg);

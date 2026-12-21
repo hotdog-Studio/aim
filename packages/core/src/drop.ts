@@ -16,12 +16,12 @@ export type AfterImport = (typeof AFTER_IMPORT)[number];
 /**
  * What the walker watches for change: the entries under a drop folder (files and folders, hidden
  * ones included), the bytes of its files and the newest mtime (epoch ms) of any entry but a folder,
- * so a rename, which moves only its folder's mtime, changes nothing (R345).
+ * so a rename, which moves only its folder's mtime, changes nothing.
  */
 export const DropFingerprintSchema = z.object({ count: z.number().int(), bytes: z.number().int(), newest: z.number().int() });
 /**
  * `volumes.source_state` of a drop card: the fingerprint its last job imported, or the one a user
- * cancelled its job at (`outcome`, R344), and when. A state stored before `outcome` existed reads
+ * cancelled its job at (`outcome`), and when. A state stored before `outcome` existed reads
  * as imported.
  */
 export const DropStateSchema = z.object({

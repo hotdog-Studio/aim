@@ -73,7 +73,7 @@ function resultsByRow(db: Db, jobId: number): Map<number, RowResults> {
 }
 
 /**
- * The instances that have landed a row in the job: a result for every file of the row (its original and each derived file, R127, as
+ * The instances that have landed a row in the job: a result for every file of the row (its original and each derived file, as
  * the importer's `fileStatusFrom` counts them) and none of them failed. How many files the row has is read off what the instances
  * reported: the most results any instance gave it, or the distinct variants seen, and at least one.
  */
@@ -84,7 +84,7 @@ function landedBy(seen: RowResults): string[] {
 
 /**
  * The instances that landed each file in the job (`landedBy`), by `fileKey`. A row's landing counts for every row of the job with its
- * key, two slots holding the very same file (R874): the instance holds those bytes, and copying them again would only add a duplicate.
+ * key, two slots holding the very same file: the instance holds those bytes, and copying them again would only add a duplicate.
  */
 function landedByKey(db: Db, jobId: number): Map<string, Set<string>> {
   const byKey = new Map<string, Set<string>>();
@@ -97,7 +97,7 @@ function landedByKey(db: Db, jobId: number): Map<string, Set<string>> {
 }
 
 /**
- * What a retry job that was cut short (a Cancel, a restart) still owes a row it left `cancelled` (R838): the instances the retry
+ * What a retry job that was cut short (a Cancel, a restart) still owes a row it left `cancelled`: the instances the retry
  * planned for the file, less those that landed it (`done`, any row of the retry with its key), plus those that failed the row there,
  * of the instances enabled now. None: the row owes nothing and is not retryable (the plan drifted since the cut, say an instance was
  * disabled).
@@ -133,10 +133,10 @@ function addAll(map: Map<string, string[]>, key: string, ids: string[]): void {
 /**
  * What a Retry of `chain[0]` (`chain` is its `chainOf`) plans for each file, by `fileKey`, as the worker's `planRetry` lists it: each of
  * its `rows` (`retryRows`) with the instances it is owed to (every enabled one, `now`, when none was recorded), and after a merge's first
- * file the members that merge settled `skipped` / `merged` on it (O10, by `merged_head`) with the first file's instances. A member with a
+ * file the members that merge settled `skipped` / `merged` on it (by `merged_head`) with the first file's instances. A member with a
  * row of its own in the chain is not planned as one (the worker's `planMembers`): it keeps its own row's instances. When two rows share
  * the first file's relpath (a camera's two slots) the first takes the members. The retry gives every planned file a row, members
- * included, so a cut retry's member row is known here (N4). Two planned files with one key (two slots holding the very same file) are
+ * included, so a cut retry's member row is known here. Two planned files with one key (two slots holding the very same file) are
  * listed together, owed what either was: their rows in the retry cannot be told apart, and neither may be dropped.
  */
 function plannedByKey(db: Db, chain: number[], rows: RetryRow[], now: string[]): Map<string, string[]> {
@@ -172,7 +172,7 @@ function plannedByKey(db: Db, chain: number[], rows: RetryRow[], now: string[]):
 
 /**
  * The rows a Retry of `jobId` takes, in row order, each with the instances it is owed to: `partial` and `failed` rows with no reason
- * (a `read_error` is not retryable; a support file keeps its reason `support`), and in a RETRY job the rows left `cancelled` (R838). The
+ * (a `read_error` is not retryable; a support file keeps its reason `support`), and in a RETRY job the rows left `cancelled`. The
  * latter, the files the retry never reached, are owed what `owedAfterCut` says, from the plan of the job it retries (`plannedByKey`
  * over this function, one level up the chain: its rows and its merges' members), and a row that owes nothing to an enabled instance is
  * left out. A job that is not a retry has no such rows: a plain Import lists its cancelled files again. `enabled` gives the ids of the

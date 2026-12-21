@@ -81,7 +81,7 @@ test('resolvePath requires an absolute root', () => {
   }
 });
 
-describe('roots in a drive-letter or UNC notation (Task 183)', () => {
+describe('roots in a drive-letter or UNC notation', () => {
   const flat = layout({ folder_template: '' });
   const at = (root: string): string => resolvePath(root, flat, ctx, 'ARW');
   const year = (root: string): string => resolvePath(root, layout(), ctx, 'ARW');
@@ -147,7 +147,7 @@ describe('roots in a drive-letter or UNC notation (Task 183)', () => {
   });
 });
 
-describe('Windows reserved names (Task 183, design §5.3)', () => {
+describe('Windows reserved names', () => {
   test.each([
     'CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$',
     'COM0', 'COM1', 'COM5', 'COM9', 'LPT0', 'LPT1', 'LPT9',
@@ -478,7 +478,7 @@ describe('{card_path} in another template', () => {
   });
 });
 
-describe('a filter on {card_path} (R528)', () => {
+describe('a filter on {card_path}', () => {
   it('slugs each folder on its own, so the card’s folders stay separate levels', () => {
     const l = layout({ folder_template: '{card_path|slug}' });
     expect(resolvePath('/import', l, { ...ctx, cardPath: 'DCIM/100 MSDCF/Sub Dir' }, 'ARW')).toBe('/import/dcim/100-msdcf/sub-dir/DSC04512.ARW');
@@ -553,7 +553,7 @@ describe('resolveSupportPath', () => {
     expect(resolveSupportPath('/import', layout({ folder_template: '{YYYY}/{card_path}' }), odd)).toBe('/import/Unsorted/DISCMETA.XML');
   });
 
-  it('has no place for a support file under a layout without {card_path}: it throws (owner decision 2, 2026-11-08)', () => {
+  it('has no place for a support file under a layout without {card_path}: it throws', () => {
     expect(() => resolveSupportPath('/import', layout(), support('CONTENTS/LASTCLIP.TXT'))).toThrow('only by a layout that holds {card_path}');
   });
 
@@ -567,7 +567,7 @@ describe('resolveSupportPath', () => {
   });
 });
 
-describe('windowsCannotHold (Task 202): the names a caller refuses rather than rewrites', () => {
+describe('windowsCannotHold: the names a caller refuses rather than rewrites', () => {
   it.each(['', 'a:b.jpg', 'C:x', 'a/b', 'a<b', 'a>b', 'a"b', 'a|b', 'a?b', 'a*b', 'a' + String.fromCodePoint(7) + 'b', 'a' + String.fromCodePoint(0x7f) + 'b', 'x.', 'x ', '..', '.', '.. ', ' ..', ' . ', 'NUL', 'nul.txt', 'CON.jpg', 'Com1', 'LPT9.dat', 'conin$', 'COM' + String.fromCodePoint(0xb9)])(
     'cannot hold %j',
     (name) => {

@@ -64,7 +64,7 @@ test('notifications has the text columns NOT NULL, the link and read columns nul
   expect([insert.run().lastInsertRowid, insert.run().lastInsertRowid]).toEqual([1, 2]);
 });
 
-test('notification_log.notification_id is a nullable INTEGER with no default and no foreign key (R330)', () => {
+test('notification_log.notification_id is a nullable INTEGER with no default and no foreign key', () => {
   const db = openDb(':memory:');
   migrateDb(db);
   expect(

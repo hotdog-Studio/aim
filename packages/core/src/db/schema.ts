@@ -42,7 +42,7 @@ export const volumes = sqliteTable('volumes', {
   source_state: text('source_state'),
   // The id of the volume's newest job when "Forget history" last ran (null: never): the
   // ignored-once rule looks only at jobs above it, so the next import lists the ignored files
-  // again, as a first import does (R347, R304).
+  // again, as a first import does.
   history_floor: integer('history_floor'),
 });
 
@@ -95,9 +95,9 @@ export const jobFiles = sqliteTable(
     reason: text('reason'),
     previous_job_id: integer('previous_job_id'),
     error: text('error'),
-    // 1 on the row of a support file (R482), written with the inventory so a crash after the scan still knows it; null: unknown (an older row).
+    // 1 on the row of a support file, written with the inventory so a crash after the scan still knows it; null: unknown (an older row).
     support: integer('support'),
-    // On a group member a merge replaced (reason `merged`): the relpath of the group's first file, whose row the merged file sits on (O10, Task 132b). Null elsewhere, and on a row from before migration 0011.
+    // On a group member a merge replaced (reason `merged`): the relpath of the group's first file, whose row the merged file sits on. Null elsewhere, and on a row from before migration 0011.
     merged_head: text('merged_head'),
   },
   // By relpath then job: the web finds an already-imported file's row in its importing job, so a
@@ -106,7 +106,7 @@ export const jobFiles = sqliteTable(
   (t) => [
     index('ix_job_files_job').on(t.job_id),
     index('ix_job_files_relpath_job').on(t.relpath, t.job_id),
-    // By content: a duplicate or a renamed copy finds the rows holding its bytes (the after-import step, D1, D2).
+    // By content: a duplicate or a renamed copy finds the rows holding its bytes (the after-import step).
     index('ix_job_files_checksum').on(t.checksum),
   ],
 );
@@ -121,11 +121,11 @@ export const exportResults = sqliteTable(
     location: text('location'),
     verified: integer('verified'),
     error: text('error'),
-    // The variant of the derived file the result is about (`proxy`); '' for an original (R733), null only for rows from before
+    // The variant of the derived file the result is about (`proxy`); '' for an original, null only for rows from before
     // migration 0014, whose derived files are told apart by the `<variant>:` prefix their location carries.
     variant: text('variant'),
     // Which destination the result landed at, for the instances whose id does not name it: rclone `remote:path`, the restic repository, the
-    // Immich server's URL (R870). The after-import step takes an earlier job's result as proof only while this is the instance's destination
+    // Immich server's URL. The after-import step takes an earlier job's result as proof only while this is the instance's destination
     // now. Null for a Folder or Media server (its `location` is under the root), for a failed result, and for rows from before migration 0016.
     destination: text('destination'),
   },
@@ -142,7 +142,7 @@ export const notificationLog = sqliteTable(
     ok: integer('ok'),
     error: text('error'),
     // The kept entry this delivery belongs to; null when the inbox did not keep the event, and on
-    // every row from before migration 0005. No foreign key (R330): the prune deletes both.
+    // every row from before migration 0005. No foreign key: the prune deletes both.
     notification_id: integer('notification_id'),
   },
   (t) => [index('ix_notification_log_notification').on(t.notification_id)],
@@ -190,7 +190,7 @@ export const importedFiles = sqliteTable(
 );
 
 /**
- * The dedupe index per exporter instance (GC7): one row each time an instance did or skipped a
+ * The dedupe index per exporter instance: one row each time an instance did or skipped a
  * file. A key in `imported_files` with no row here was indexed before migration 0003 and counts as
  * imported for every instance.
  */
@@ -212,7 +212,7 @@ export const importedFileExporters = sqliteTable(
 );
 
 /**
- * The sidecars an exporter instance itself placed at its destination (D1, R745): one row per sidecar file (by its dedupe key under the
+ * The sidecars an exporter instance itself placed at its destination: one row per sidecar file (by its dedupe key under the
  * card) and instance, written when the exporter reports it in `FileResult.sidecars`. The after-import step of a drop folder takes a
  * sidecar only when every enabled instance that keeps bytes has a row. No counter, row status or job outcome reads this table.
  */
@@ -226,8 +226,8 @@ export const sidecarCopies = sqliteTable(
     exporter_id: text('exporter_id').notNull(),
     job_id: integer('job_id'),
     copied_at: text('copied_at'),
-    // Where the copy landed and the XXH3-128 it was written with, when the exporter reported them (R869); null in a row from before migration
-    // 0016, which the step refuses. `destination` as on `export_results` (R870).
+    // Where the copy landed and the XXH3-128 it was written with, when the exporter reported them; null in a row from before migration
+    // 0016, which the step refuses. `destination` as on `export_results`.
     location: text('location'),
     xxh128: text('xxh128'),
     destination: text('destination'),

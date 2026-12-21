@@ -50,8 +50,8 @@ export function formatDateRange(min: string | null | undefined, max: string | nu
 }
 
 /**
- * `raw` (AIM_PUBLIC_URL) as a URL when it is a full http(s) address with a host; otherwise undefined
- * (R792). A value with no scheme parses in `new URL()` as another protocol with an empty host
+ * `raw` (AIM_PUBLIC_URL) as a URL when it is a full http(s) address with a host; otherwise undefined.
+ * A value with no scheme parses in `new URL()` as another protocol with an empty host
  * (`aim.lan:8090` is protocol `aim.lan:`), so it counts as unset, like one that does not parse at
  * all. The one parser for the web and the worker.
  */
@@ -71,7 +71,7 @@ export function parsePublicUrl(raw: string | undefined): URL | undefined {
 /**
  * The base every link and exported value is built from: the parsed origin plus the path prefix
  * AIM_PUBLIC_URL has, with no trailing slash, query or fragment (`HTTP:Aim.Lan/aim/` ->
- * `http://aim.lan/aim`); undefined when the value is unset or ignored. Never the raw string (R792).
+ * `http://aim.lan/aim`); undefined when the value is unset or ignored. Never the raw string.
  */
 export function publicBase(raw: string | undefined): string | undefined {
   const url = parsePublicUrl(raw);
@@ -85,7 +85,7 @@ export function publicBase(raw: string | undefined): string | undefined {
 /** The warning for an AIM_PUBLIC_URL that is set but ignored. It never echoes the value: it may carry a password (`user:pw@host`). */
 export const IGNORED_PUBLIC_URL_WARNING = 'AIM_PUBLIC_URL is not a full http(s) address (http://host[:port]); it is ignored';
 
-/** Flat token map for a notification event; every key is always present. `publicUrl` (AIM_PUBLIC_URL) is used as its parsed base; one that is not a full http(s) address, or carries userinfo, counts as unset (R792). */
+/** Flat token map for a notification event; every key is always present. `publicUrl` (AIM_PUBLIC_URL) is used as its parsed base; one that is not a full http(s) address, or carries userinfo, counts as unset. */
 export function jobTokens(ev: NotifyEvent, publicUrl?: string): Record<string, string> {
   const { job, volume } = ev;
   const base = publicBase(publicUrl);
@@ -107,14 +107,14 @@ export function jobTokens(ev: NotifyEvent, publicUrl?: string): Record<string, s
   };
 }
 
-/** The notifications page keeps nothing older than this many days (owner decision 2, R321). */
+/** The notifications page keeps nothing older than this many days. */
 export const NOTIFICATION_KEEP_DAYS = 90;
 /** ...and at most this many entries; whichever limit removes more wins. */
 export const NOTIFICATION_KEEP_MAX = 1000;
 
 export type NotificationLevel = 'info' | 'warn' | 'error';
 
-/** One notifier instance's delivery of a kept entry. `ok` is null while it is still being sent (R329). */
+/** One notifier instance's delivery of a kept entry. `ok` is null while it is still being sent. */
 export interface NotificationDelivery { notifier_id: string; name: string; type: string; ok: boolean | null; error?: string; ts?: string }
 
 /** A kept entry as the page, the toasts and the `notification` frame show it. */
@@ -125,7 +125,7 @@ export interface NotificationView {
   level: NotificationLevel;
   title: string;
   body: string;
-  /** A relative link (R317, R331): the job's page, or the Cards page for a card event. */
+  /** A relative link: the job's page, or the Cards page for a card event. */
   href?: string;
   read: boolean;
   deliveries: NotificationDelivery[];
@@ -166,7 +166,7 @@ function jobCounts(t: Record<string, string>): string {
 }
 
 /**
- * The entry's title and body, from fixed in-app templates (R317: never an instance's templates,
+ * The entry's title and body, from fixed in-app templates (never an instance's templates,
  * no "AIM:" prefix):
  * - `job.finished`: '{card} imported' / the job's counts
  * - `job.problem`: '{card} import partial' or '{card} import failed' (by level) / the reason as a sentence, then the counts
@@ -194,7 +194,7 @@ export function inAppText(ev: NotifyEvent): { title: string; body: string } {
 }
 
 /**
- * An entry's link from what its row stores (R331): the job's page when it names a job (job events,
+ * An entry's link from what its row stores: the job's page when it names a job (job events,
  * and an exporter's or a transform's `system.error`), the Cards page for a card event, else none.
  */
 export function notificationHref(entry: { event: string; job_id?: number | null }): string | undefined {
