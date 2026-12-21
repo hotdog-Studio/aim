@@ -40,16 +40,16 @@ demo/remote/
 demo/camera/
 test/fixtures/demo-cards/
 
-# The Windows helper (Task 188): compiled by scripts/build-win-helper.mjs, never committed
+# The Windows helper: compiled by scripts/build-win-helper.mjs, never committed
 tools/win-helper/bin/
 
-# The runnable build folder (Task 191): scripts/build-app.mjs assembles it, scripts/preflight-native.mjs starts it
+# The runnable build folder: scripts/build-app.mjs assembles it, scripts/preflight-native.mjs starts it
 dist/aim/
 
-# The programs `corepack pnpm tools:fetch` downloads (Task W3-fetch): hundreds of MB of other people's binaries, never committed, never in the image
+# The programs `corepack pnpm tools:fetch` downloads: hundreds of MB of other people's binaries, never committed, never in the image
 /vendor/
 
-# The desktop app's icons (Task 221): scripts/app-icons.mjs renders them from the web's two SVG icons
+# The desktop app's icons: scripts/app-icons.mjs renders them from the web's two SVG icons
 apps/desktop/build/icons/
 # What `corepack pnpm build:desktop` writes for the installer: its list of what it installs, made from the tools manifest (scripts/installer-components.mjs)
 apps/desktop/build/installer-components.nsh

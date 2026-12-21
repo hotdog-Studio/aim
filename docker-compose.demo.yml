@@ -1,4 +1,4 @@
-# The AIM demo (Task 179, D30, D34): the built image with a stand-in card reader, a fake camera, a drop folder, an rclone source and
+# The AIM demo: the built image with a stand-in card reader, a fake camera, a drop folder, an rclone source and
 # the services AIM exports to and notifies (fake Immich, Jellyfin, Emby, Plex and Gotify, a webhook sink, a real ntfy), so AIM can be
 # seen working with no USB hardware, on any OS Docker Desktop runs on. Drive it with scripts/demo.mjs (docs/demo.md):
 #
@@ -12,7 +12,7 @@
 # Docker daemon sees it (default `.`), the pattern of docker-compose.e2e.yml.
 #
 # ./demo/{config,import,drop,reader,remote,camera} are gitignored and outlive `down` (bind mounts). `demo.mjs up` makes them as you
-# first, so Docker does not create them root-owned (R290); the container runs as root, so what it writes there is root-owned, and
+# first, so Docker does not create them root-owned; the container runs as root, so what it writes there is root-owned, and
 # `demo.mjs down --clean` / `reset` empty them through the image.
 services:
   aim:
@@ -30,7 +30,7 @@ services:
       # No AIM_FAKE_DEVICES: it would replace every stored source (the drop folders, the rclone remote, a network camera). The card
       # reader is a drop-in source (demo/plugins/demo-reader.mjs) over /reader instead.
       # The camera: the fake gphoto2 below stands for it. It lists one while /camera holds a store_* folder and reads /camera/.state
-      # (BUSY, MODEL, ...) at each run (test/fixtures/bin/gphoto2, Task 172), so `demo.mjs camera on|off|busy` needs no restart.
+      # (BUSY, MODEL, ...) at each run (test/fixtures/bin/gphoto2), so `demo.mjs camera on|off|busy` needs no restart.
       - AIM_PTP=1
       - GPHOTO2_FIXTURE_DIR=/camera
       - GPHOTO2_STATE_FILE=/camera/.state

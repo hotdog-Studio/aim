@@ -3,7 +3,7 @@ import sonarjs from 'eslint-plugin-sonarjs';
 import unicorn from 'eslint-plugin-unicorn';
 import tseslint from 'typescript-eslint';
 
-// The Sonar rules that failed the quality gate in sprints 8-16 (Task 174, D38). `corepack pnpm lint` catches them in an
+// The Sonar rules that failed the quality gate in sprints 8-16. `corepack pnpm lint` catches them in an
 // implementer's own run instead of at the end of a 15-minute gate. The Sonar rule key is in the comment on each line.
 // Not turned on: S9382 (an `await` in a loop; ESLint's core `no-await-in-loop` is the same check but flags about 500 places, most of them
 // sequences that are meant) stays a same-line `// NOSONAR` with the reason, or the owner turns it off in the SonarQube quality profile.
@@ -78,7 +78,7 @@ export default tseslint.config(
     rules: { 'no-restricted-syntax': ['error', { selector: NO_COMPARE_SORT, message: 'Give .sort() / .toSorted() a compare function, such as (a, b) => a.localeCompare(b) (S2871)' }] },
   },
   {
-    // The owner's D59. S7503 is an `async` function with no `await` (core `require-await` is the same check and reads no types).
+    // S7503 is an `async` function with no `await` (core `require-await` is the same check and reads no types).
     // S7727 is a function passed straight to an array method, which gets (item, index, array): wrap it, as `.map((x) => f(x))`.
     // The test files are exempt, as from S2871: they use `async` for an interface and pass helpers to `.map`, and Sonar does not flag these shapes in them.
     files: ['**/*.{ts,tsx,js,mjs}'],
@@ -102,12 +102,12 @@ export default tseslint.config(
     },
   },
   {
-    // Design 6.1: only the shell's main and preload files load `electron` as a value (its program is fetched the first time anything does);
+    // Only the shell's main and preload files load `electron` as a value (its program is fetched the first time anything does);
     // every other module takes what it needs as a parameter and may name Electron's types with `import type`. imports.test.ts reads the same rule from the source.
     files: ['apps/desktop/**/*.ts'],
     ignores: ['apps/desktop/src/main.ts', 'apps/desktop/src/preload.ts'],
     rules: {
-      '@typescript-eslint/no-restricted-imports': ['error', { paths: [{ name: 'electron', message: 'Only main.ts and preload.ts load electron (design 6.1); take what you need as a parameter', allowTypeImports: true }], patterns: [{ group: ['electron/*'], message: 'Only main.ts and preload.ts load electron (design 6.1)', allowTypeImports: true }] }],
+      '@typescript-eslint/no-restricted-imports': ['error', { paths: [{ name: 'electron', message: 'Only main.ts and preload.ts load electron; take what you need as a parameter', allowTypeImports: true }], patterns: [{ group: ['electron/*'], message: 'Only main.ts and preload.ts load electron', allowTypeImports: true }] }],
     },
   },
   {
@@ -118,8 +118,8 @@ export default tseslint.config(
         'error',
         {
           paths: [
-            { name: 'next/link', message: 'Import Link from components/ui/Link.ts (R81)' },
-            { name: 'next/link.js', message: 'Import Link from components/ui/Link.ts (R81)' },
+            { name: 'next/link', message: 'Import Link from components/ui/Link.ts' },
+            { name: 'next/link.js', message: 'Import Link from components/ui/Link.ts' },
           ],
         },
       ],

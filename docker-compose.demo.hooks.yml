@@ -1,4 +1,4 @@
-# The local showcase's stack (Task 180, D29/D36, SH-08/SH-13): docker-compose.demo.yml with the test hooks on, the drop-in fixtures the
+# The local showcase's stack: docker-compose.demo.yml with the test hooks on, the drop-in fixtures the
 # states need and the data folders the Cypress tasks already know. NEVER part of the demo a person runs (scripts/demo.mjs does not use
 # it), of preflight, or of any Jenkinsfile; scripts/showcase.mjs starts it:
 #
@@ -28,7 +28,7 @@ services:
       - ${AIM_DEMO_ROOT:-.}/e2e/camera:/camera
       # The fixture cards, for the camera tasks (they copy a card into the camera's store inside the container).
       - ${AIM_DEMO_ROOT:-.}/test/fixtures/cards:/cards:ro
-      # The drop-ins of the e2e stack, plus the Task 178 holds and the two broken plug-ins (Settings shows what failed to load).
+      # The drop-ins of the e2e stack, plus the holds and the two broken plug-ins (Settings shows what failed to load).
       - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/proxy-transform.mjs:/config/plugins/proxy-transform.mjs:ro
       - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/slow-exporter.mjs:/config/plugins/slow-exporter.mjs:ro
       - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/flaky-transform.mjs:/config/plugins/flaky-transform.mjs:ro

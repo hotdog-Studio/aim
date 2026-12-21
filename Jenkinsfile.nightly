@@ -1,4 +1,4 @@
-// AIM — nightly Jenkins pipeline (plan Task 60): the e2e lanes too slow or too privileged for every
+// AIM — nightly Jenkins pipeline: the e2e lanes too slow or too privileged for every
 // push. Run it as a plain pipeline job, `aim-nightly`, on `main` of this repo with this file as its
 // script path; not as a multibranch job, where the cron would fire once per branch. Same shape as
 // the Jenkinsfile: a scripted `node { try { stages } catch { } finally { notifyNtfy() } }`.
@@ -6,11 +6,11 @@
 //   Immich E2E  the image's e2e stack plus a real Immich v3.3.5 and an ntfy server
 //               (docker-compose.e2e.immich.yml): cypress/e2e/nightly/immich.cy.ts imports a card into
 //               Immich, checks the album and assets through Immich's API, re-imports it after Forget
-//               history (skipped there), and reads an ntfy notifier's non-ASCII title back (R193–R195)
-//   Loop E2E    only when the global AIM_ALLOW_LOOP is '1': Task 59's loop-image suite
+//               history (skipped there), and reads an ntfy notifier's non-ASCII title back
+//   Loop E2E    only when the global AIM_ALLOW_LOOP is '1': the loop-image suite
 //               (scripts/preflight-loop.mjs), then flow 2 with a loop device for the card, against the
 //               image started privileged with AIM_ALLOW_LOOP=1 and no fake devices
-//               (docker-compose.e2e.loop.yml, cypress/e2e/nightly/loop-import.cy.ts; R197)
+//               (docker-compose.e2e.loop.yml, cypress/e2e/nightly/loop-import.cy.ts)
 //
 // Each lane runs whatever the other did, and a failure in either (or the lane's 60-minute timeout) fails
 // the build; the loop lane's two loop-binding steps each hold an exclusive flock on the agent (loopHostLocked). Locally:
@@ -76,7 +76,7 @@ def passed(String cmd) {
 }
 
 // A lane's stack from an empty ./e2e: a leftover stack down; the drop folder made as this user (the
-// stack mounts it at /drop, read-write, and the specs' reset empties it from here, R290), first,
+// stack mounts it at /drop, read-write, and the specs' reset empties it from here), first,
 // because ./e2e is not there yet and the image's bind below would make it, root-owned; ./e2e
 // emptied through the image (what a container wrote there is root-owned; the drop folder stays);
 // then `up --wait`, which waits for every healthcheck (Immich's pings /api/server/ping). True when
@@ -191,7 +191,7 @@ node {
     stage('Loop E2E') {
         // As 'Run Loop Tests' in the Jenkinsfile, sudo would give this agent neither CAP_SYS_ADMIN nor
         // /dev/loop-control: the suite and the stack run in privileged containers. The owner turns the
-        // lane on with the global (R176).
+        // lane on with the global AIM_ALLOW_LOOP.
         if (env.AIM_ALLOW_LOOP == '1') {
             // AIM_LOOP_SKIP is a developer machine's opt-out for a kernel without a driver, never CI's:
             // cleared here, and the script refuses it on CI anyway. It also builds the loop helper's
@@ -204,7 +204,7 @@ node {
                 }
             }
             junit testResults: 'results/vitest-loop/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
-            // A case the suite skipped itself (HFS+ without mkfs.hfsplus or a kernel driver, R771) is as much a hole in the lane as a
+            // A case the suite skipped itself (HFS+ without mkfs.hfsplus or a kernel driver) is as much a hole in the lane as a
             // skipped lane. `|| true`: a failed suite leaves no report, and that lane is already red.
             def skippedCases = sh(returnStdout: true, script: 'node scripts/junit-skips.mjs results/vitest-loop/test-results.xml || true').trim()
             if (skippedCases) {

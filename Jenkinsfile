@@ -24,8 +24,8 @@
 //   AIM_ALLOW_LOOP         '1' runs 'Run Loop Tests' (needs a Docker host that allows --privileged
 //                          and a kernel with the exfat and ntfs3 drivers); anything else skips it, and a
 //                          skip on a releasing branch (or a loop case that skipped itself, HFS+ without
-//                          a driver) makes the build UNSTABLE, which also holds back the release (D26)
-// Build parameter (D100): BUILD_PLATFORMS, a boolean, default false. Ticked, a build of ANY branch makes the arm64 image beside its tests, as main does
+//                          a driver) makes the build UNSTABLE, which also holds back the release
+// Build parameter: BUILD_PLATFORMS, a boolean, default false. Ticked, a build of ANY branch makes the arm64 image beside its tests, as main does
 // (so one branch build can prove a platform change before it merges), but never pushes a :latest* tag; a branch that does not release pushes nothing of it at all. A pipeline
 // learns its parameters only once a build has run: the first build of a branch after this was added has none and takes the default (false); `buildWithParameters` works from the second.
 // Credentials: Secret text `ntfy-ci-token` (shared with the other jobs).
@@ -41,7 +41,7 @@
 // sprint branch never moves it. The card-reader box pulls a :<version> from the registry; that is
 // the deploy.
 //
-// TWO IMAGES PER RELEASE OF MAIN (D100, design §6.11: the Windows container image is gone). Besides that linux/amd64 image (built here, nothing about it changes), the build agent
+// TWO IMAGES PER RELEASE OF MAIN (the Windows container image is gone). Besides that linux/amd64 image (built here, nothing about it changes), the build agent
 // makes the same commit's linux/arm64 image (agent `linux-arm64`, the repo's Dockerfile). Only a build of `main`, or a branch build that ticked BUILD_PLATFORMS, makes it: a build of
 // any other branch (a sprint branch) runs no platform stage at all, and its release is the linux/amd64 image only. It is built and started IN PARALLEL with the controller's tests,
 // from right after the Version stage (the agent has nothing else to do while the controller tests), so a platform that cannot build fails the build and consumes no version, and
@@ -49,10 +49,10 @@
 // It runs no test lane, and its work lives inside one timeout. scripts/ci-images.mjs holds its logic (tests: scripts/ci-images.test.mjs; scripts/jenkinsfile.test.mjs pins
 // this file's shape).
 //
-// THE WINDOWS APP (design §6.11, D112), a third lane under the same rule as the arm64 image (main, or a branch build that ticked BUILD_PLATFORMS; a build of any other kind has no trace of it): on
+// THE WINDOWS APP, a third lane under the same rule as the arm64 image (main, or a branch build that ticked BUILD_PLATFORMS; a build of any other kind has no trace of it): on
 // the agent `windows-desktop` (a real logged-in desktop, one executor), in ONE node block beside the controller's tests, the checkout is installed and its tools fetched, the release's version is stamped, the app's smoke runs on the desktop (preflight:app), the installer and the zip are built
 // (build:desktop), the installer is run on that desktop and judged (scripts/install-check.mjs) and the two files are collected with a record of what they are (scripts/ci-desktop.mjs), the version is put back (unstamp), the Windows tests run (test:scripts,
-// test:ci:lane, preflight:native, preflight:lane:native) and the two files are stashed last: the newest stages go first, so a failure in them is known in minutes. Each step is its own stage, with its own bound, inside one bound for the lane (10 minutes to START, D95).
+// test:ci:lane, preflight:native, preflight:lane:native) and the two files are stashed last: the newest stages go first, so a failure in them is known in minutes. Each step is its own stage, with its own bound, inside one bound for the lane (10 minutes to START).
 // The last thing the lane does, whatever happened, is leave the desktop as the next build expects it (the agent's README, rule 3): a process still running from the workspace is a failure of the
 // lane, reported by name and pid and ended. Before the tag the controller unstashes the files and checks them against the record; the Release gate refuses a release whose lane did not
 // deliver; after the tag the controller archives the two files with a SHA256SUMS file on the build page, and a release whose archive failed says RELEASE vN IS INCOMPLETE. The job keeps the artifacts
@@ -60,7 +60,7 @@
 //
 // STAGES, in order: Checkout → Version (also decides whether this build makes platform images, and stashes the script the agents' push and clean steps use) → in PARALLEL when it
 // does: the controller's stages (Install → Lint → Typecheck → Unit & Integration (+ report) → Real-Tool (+ report; rclone, restic, ascmhl, the transforms' tools, ffmpeg and
-// the Immich CLI in a cached lane image, D25) → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and then Cypress against the
+// the Immich CLI in a cached lane image) → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and then Cypress against the
 // image (+ report) → SonarQube analysis → quality gate) and, beside them, the platform build (the arm64 image on `linux-arm64`, and its start check) and the Windows app lane (on
 // `windows-desktop`) → Platform agents ready (a last look at the agent right before the tag) → Windows app ready (the lane's files checked against its record) → Release (main and the current
 // sprint's branch only) → Archive Windows app (the two files and SHA256SUMS, on the build page) → Push platform images (a failed push says in the console and the build
@@ -232,7 +232,7 @@ def cleanPlatformImages(List built, List imageEnv) {
     }
 }
 
-// Does this build make the platform image (D100)? Only for a checkout commit the agent can build, with the kill switch on (`mode`: AIM_PLATFORM_IMAGES), and then on
+// Does this build make the platform image? Only for a checkout commit the agent can build, with the kill switch on (`mode`: AIM_PLATFORM_IMAGES), and then on
 // `main` always, on any other branch only when the build asked (BUILD_PLATFORMS, default false; `params` has no such name until a build has run once with it declared,
 // and an absent one reads as false). The ONE definition: the Version stage decides once, and every platform stage afterwards reads that answer.
 def platformsWanted(scmVars, String mode) {
@@ -252,8 +252,8 @@ properties([
     disableConcurrentBuilds(),
     parameters([booleanParam(name: 'BUILD_PLATFORMS', defaultValue: false,
         description: 'Build the linux/arm64 image and the Windows app (installer and zip) beside the tests, as main does (main always does). On a branch that does not release nothing of them is pushed or archived; a branch never moves a latest tag.')]),
-    // D112: the installers are kept on the build page, and a build's artifacts are big. This sets the job's WHOLE build discarder (it replaces any the job had): the artifacts of the five newest builds are
-    // kept, and every build record is kept (no count and no age limit: design §6.11 says the job has none today). The build that archives the Windows app is marked to be kept (keepLog, in the
+    // The installers are kept on the build page, and a build's artifacts are big. This sets the job's WHOLE build discarder (it replaces any the job had): the artifacts of the five newest builds are
+    // kept, and every build record is kept (no count and no age limit: the job has none today). The build that archives the Windows app is marked to be kept (keepLog, in the
     // Archive Windows app stage), which exempts it from this, so a release keeps its installers.
     buildDiscarder(logRotator(numToKeepStr: '-1', daysToKeepStr: '-1', artifactNumToKeepStr: '5', artifactDaysToKeepStr: '-1')),
 ])
@@ -267,7 +267,7 @@ node {
   def platformsPushed = []           // the platforms (arm64) whose image the Push stage pushed: what the failure line of an incomplete release names
   def platformImages = 'on'          // AIM_PLATFORM_IMAGES: on (required) or off (linux/amd64 only)
   def platformImagesDone = []        // the platforms (arm64) whose image was built and passed its start check: the Release stage's gate reads it
-  def platformsNow = false           // D100: does this build make the platform image (main, or a branch build that asked)? Decided once, in the Version stage
+  def platformsNow = false           // Does this build make the platform image (main, or a branch build that asked)? Decided once, in the Version stage
   def platformFailure = null         // the error that ended the platforms' build, thrown after the join so the controller's tests still finish and report
   def desktopStashed = false         // the Windows app lane made, collected and stashed the installer and the zip, ran the tests, and left its desktop clean
   def desktopDone = false            // the controller unstashed them and checked them against the lane's record, before the tag: what the Release gate reads
@@ -285,7 +285,7 @@ node {
     def target    = "${registry}/hotdogstudio/aim"
     env.CI = 'true'                      // vitest/cypress switch to junit + lcov reporters on CI (see vitest.config.ts)
     // The e2e stack's compose project, also its name on nginx_net (docker-compose.e2e.ci.yml), one
-    // per executor (R188): unique among the builds that can run at once on this Docker host, so two
+    // per executor: unique among the builds that can run at once on this Docker host, so two
     // branches' E2E stages never share a stack or answer for each other, and a stack an aborted
     // build left behind goes at the next E2E stage on its executor (`down` before `up`).
     env.AIM_E2E_ALIAS = "aim-e2e-${env.EXECUTOR_NUMBER}"
@@ -333,7 +333,7 @@ node {
         env.APP_VERSION = version
         currentBuild.displayName = "#${env.BUILD_NUMBER} v${version}"
         sh 'echo "version: $(bash scripts/ci-version.sh) (counting from $(bash scripts/ci-version.sh --base))"'
-        // D100: do the platform images belong to this build? main always, a branch build only when asked, never with the kill switch off. Decided HERE, once.
+        // Do the platform images belong to this build? main always, a branch build only when asked, never with the kill switch off. Decided HERE, once.
         platformsNow = platformsWanted(scmVars, platformImages)
         if (platformsNow) {
             imageEnv = platformImageEnv(scmVars, version)
@@ -355,9 +355,9 @@ node {
         }
     }
 
-    // The Windows app lane (design §6.11, D112), run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
+    // The Windows app lane, run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
     // on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
-    // asked for through onAgentSoon, D95's ten minutes to START there, then 513 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 498, and with the ten minutes to wait for the node and five for the gaps, 498 + 10 + 5 = 513, the lane's total (an install, the tools' downloads, the Windows tests, the app's
+    // asked for through onAgentSoon, ten minutes to START there, then 513 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 498, and with the ten minutes to wait for the node and five for the gaps, 498 + 10 + 5 = 513, the lane's total (an install, the tools' downloads, the Windows tests, the app's
     // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
     // stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the collect of the two files) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
     // what the checkout holds, byte for byte) before the four test stages, because scripts/workspace-packages.test.mjs requires every manifest to carry the root's 1.N.0: no test runs on a stamped
@@ -621,9 +621,9 @@ node {
             // unit stage above runs them skipped. This stage runs them in a cached lane image built from the repo's Dockerfile pins
             // (aim-lane-test:<hash of the lane Dockerfile + lockfile>; the first build downloads the tools, later builds find it) as the
             // unprivileged node user, and FAILS, never skips: scripts/assert-lane-tools.mjs asks every tool for its pinned version before a
-            // suite starts, and scripts/junit-skips.mjs --lane fails the run when a suite skipped a case it should have run (R534, D25). The
+            // suite starts, and scripts/junit-skips.mjs --lane fails the run when a suite skipped a case it should have run. The
             // tree goes in over stdin and the report comes back on its stdout (the container runs with --rm), so no bind mount needs a host path on this DooD agent and no stopped container waits for another build's prune.
-            // The stage binds no loop device, so it takes no loop lock. The lane runs TWO passes in the one container (Task 230d, design 6.10): the first on the image's own tools, found on PATH,
+            // The stage binds no loop device, so it takes no loop lock. The lane runs TWO passes in the one container: the first on the image's own tools, found on PATH,
             // the second on the tools tools:fetch put into the image (/opt/aim-tools/linux-<arch>: the floor check, the resolver asked with PATH empty, the same suites on the fetched copies),
             // each with its own report (published by the next stage). The image is built once per hash and kept: its build fetches the manifest's Linux tools (about 300 MB, 110 requests), so
             // the first build after a change to the manifest or to a script of the fetch is the long one; the 60 minutes cover it with both passes (an estimate, not a measurement: the first real build says).
@@ -638,20 +638,20 @@ node {
         }
 
         stage('Run Loop Tests') {
-            // The Linux loop-image suite (apps/worker/src/sources/block.loop.test.ts, R191): exFAT, FAT32
+            // The Linux loop-image suite (apps/worker/src/sources/block.loop.test.ts): exFAT, FAT32
             // and NTFS images through the worker's real lsblk → blkid → mount -o ro path, as root in a
             // privileged throwaway container (scripts/preflight-loop.mjs, as `corepack pnpm
             // preflight:loop` locally). This agent is a DooD container, so sudo here would give neither
-            // CAP_SYS_ADMIN nor /dev/loop-control. The owner turns it on with the global (R176).
+            // CAP_SYS_ADMIN nor /dev/loop-control. The owner turns it on with the global AIM_ALLOW_LOOP.
             //
-            // D26: a skipped loop stage on a releasing branch makes the build UNSTABLE (and the Release stage then pushes nothing): a host
+            // A skipped loop stage on a releasing branch makes the build UNSTABLE (and the Release stage then pushes nothing): a host
             // that dropped the global, or a kernel that lost a driver, must not read as a green build. The same for a case the suite
-            // skipped itself (HFS+ without mkfs.hfsplus or a driver, R771), read from its JUnit report.
+            // skipped itself (HFS+ without mkfs.hfsplus or a driver), read from its JUnit report.
             def loopSkipped = null    // why the loop suite did not cover everything, or null
             if (env.AIM_ALLOW_LOOP == '1') {
                 // AIM_LOOP_SKIP is a developer machine's opt-out for a kernel without a driver, never CI's:
                 // cleared here, and the script refuses it on CI anyway. The suite attaches loop devices, so it holds the loop host
-                // lock (scripts/with-loop-lock.sh, R839: a flock on a file under JENKINS_HOME, shared with Jenkinsfile.nightly's loop lane).
+                // lock (scripts/with-loop-lock.sh: a flock on a file under JENKINS_HOME, shared with Jenkinsfile.nightly's loop lane).
                 withEnv(['AIM_LOOP_SKIP=']) {
                     runGated('sh scripts/with-loop-lock.sh node scripts/preflight-loop.mjs')
                 }
@@ -714,7 +714,7 @@ node {
             sh "${e2eCompose} down -v --remove-orphans || true"
             // The stack's /drop (flow 9; read-write here for the After import lane case, read-only by default in
             // production), which the Cypress tasks write as this user: made
-            // here, before `up`, since Docker would make a missing bind source owned by root (R290).
+            // here, before `up`, since Docker would make a missing bind source owned by root.
             sh 'mkdir -p e2e/drop'
             runGated("${e2eCompose} up -d --wait")
             withEnv(["SMOKE_URL=${stackUrl}", "SMOKE_IMAGE=${env.APP_IMAGE}"]) {
@@ -774,9 +774,9 @@ node {
         }
     }
 
-    // The platform image's build (D100), run BESIDE the controller's stages above when this build makes it (platformsNow) and by no other. The arm64 image is built and
+    // The platform image's build, run BESIDE the controller's stages above when this build makes it (platformsNow) and by no other. The arm64 image is built and
     // started on `linux-arm64`; nothing is pushed here, and the image stays on its agent until the Push stage, after the quality gate and the tag. No test lane runs on an agent.
-    // A check container left by an earlier aborted build is swept at the start of the agent's work. The agent is asked for through onAgentSoon: D95's ten minutes to START the work
+    // A check container left by an earlier aborted build is swept at the start of the agent's work. The agent is asked for through onAgentSoon: ten minutes to START the work
     // there (offline, or busy with another build: a `main` build and a branch build that asked for the platform image queue for the same executor, and the second fails here after
     // ten minutes, saying which agent did not answer), then the bound on the work itself (the wait for the node counts against it).
     //
@@ -844,13 +844,13 @@ node {
     }
 
     stage('Platform agents ready') {
-        // The last look before a version is consumed (I2 of the final review). The image was built up to two hours ago and is PUSHED only after the git tag
+        // The last look before a version is consumed. The image was built up to two hours ago and is PUSHED only after the git tag
         // exists; an agent that went away in between (a build agent can be a small shared machine) would leave a tagged release without its image. So the agent is
         // asked once more, right before the tag: does Docker answer as the right engine, is the image this build made still there, and does the registry answer
         // (`scripts/ci-images.mjs ready`; the registry line is information, never a refusal: only an HTTP answer is expected, and the push is what proves it). It
         // runs only when the Release stage will tag with the platform image on (its start check passed: what the gate below asks again, and the build releases: a build that asked for the
         // platform image on a branch that does not release, or one that went UNSTABLE, has nothing to tag, and its image is removed in the Push stage). A failure here consumes no version.
-        // Through onAgentSoon, so D95's bound holds here too: an agent that has not started its stage within 10 minutes (offline, or busy) fails the build before the tag, with 30 for the stage itself.
+        // Through onAgentSoon, so its bound holds here too: an agent that has not started its stage within 10 minutes (offline, or busy) fails the build before the tag, with 30 for the stage itself.
         if (platformsNow && platformImagesDone.contains('arm64') && releasesNow(scmVars, gitCred, version)) {
             onAgentSoon('linux-arm64', 10, 30) {
                 stage('Ready: linux-arm64') {
@@ -910,7 +910,7 @@ node {
             // The rule that cannot drift from the platform build: a build that makes the platform images (platformsNow: main, or a branch build that asked, never with the kill
             // switch off) gets no tag and no version unless its arm64 image was built and started (scripts/ci-images.mjs gate fails naming the missing image;
             // 'off', which is every build with no platform images, never refuses).
-            // The same rule for the app the platform work makes (design §6.11, D112): a build that makes platform work gets no tag unless the lane's installer and zip came back and were checked
+            // The same rule for the app the platform work makes: a build that makes platform work gets no tag unless the lane's installer and zip came back and were checked
             // against its record by the stage before this one (desktopDone). The gate reads DESKTOP_APP and DESKTOP_APP_DONE; with the app off it asks nothing of it.
             withEnv(["DESKTOP_APP=${platformsNow ? 'on' : 'off'}", "DESKTOP_APP_DONE=${desktopDone ? 'yes' : ''}"]) {
                 def gateMode = platformsNow ? 'on' : 'off'
@@ -931,7 +931,7 @@ node {
     }
 
     stage('Archive Windows app') {
-        // After the quality gate and the git tag, on the controller (D112: the installers are kept on the Jenkins build page until GitHub releases exist): the two files the lane delivered, with a
+        // After the quality gate and the git tag, on the controller (the installers are kept on the Jenkins build page until GitHub releases exist): the two files the lane delivered, with a
         // SHA256SUMS file made from the bytes that are here, are archived under aim-desktop/ ("Build Artifacts" of the build). Nothing is archived for a build that did not release. The build that
         // archived them is marked to be kept (the job's discarder keeps the artifacts of its five newest builds, and a release must not lose its installers to five later plain builds; an owner un-keeps it with
         // "Keep this build forever" on its page); a build that archived nothing is never marked.
@@ -1083,11 +1083,11 @@ node {
     }
 
     stage('GitHub release') {
-        // The public notice of a release of main (D165 to D168): the GitHub release "AIM <version>" of the tag, with the hand-written notes of the minor (docs/release-notes/1.<minor>.md), the download
+        // The public notice of a release of main: the GitHub release "AIM <version>" of the tag, with the hand-written notes of the minor (docs/release-notes/1.<minor>.md), the download
         // table, the commits since the previous release, and the installer, the zip and SHA256SUMS attached (scripts/github-release.mjs says all of it; this stage only calls it). `main` ONLY: a sprint branch's
         // release makes none. It runs after the archive and the platform push, so that the release names nothing that is not there: when either failed it does not run (the stage Release verdict says what is
         // missing, and the repair, a new run of this commit, makes this release too: it finds the release of the tag and updates it).
-        // It is the NOTICE, not the release (D166): the tag, the images and the archive are the release. A credential that is missing or that GitHub refuses (401, 403, 404) SKIPS it with a line in the console and in the
+        // It is the NOTICE, not the release: the tag, the images and the archive are the release. A credential that is missing or that GitHub refuses (401, 403, 404) SKIPS it with a line in the console and in the
         // build description and the build stays green; a failure (GitHub down, a file that is not right) makes the build UNSTABLE, says so, and takes nothing back. The stage never throws, so it cannot hide what
         // the Release verdict reports, except for an abort by a person, which goes on as an abort. The token reaches the script as the environment variable GITHUB_TOKEN only: it is never in a command line and the script never prints it.
         def githubNote = null

@@ -1,4 +1,4 @@
-# The e2e stack (plan Tasks 57–58): the built image with fake devices, the fixture cards and the
+# The e2e stack: the built image with fake devices, the fixture cards and the
 # test hooks, driven by scripts/smoke.mjs and the Cypress e2e suite. Jenkins builds the image as
 # $APP_IMAGE; locally `corepack pnpm preflight:image` builds `aim` and runs the whole cycle.
 #
@@ -12,7 +12,7 @@
 # ./e2e is gitignored and outlives `down -v` (bind mounts): /setup only works on an empty
 # ./e2e/config. The container runs as root, so on Linux what it writes there is root-owned; the
 # Jenkinsfile hands ./e2e back to the build user after the run. ./e2e/drop is the exception: the
-# Cypress tasks write it as the runner's user, so every runner makes it before `up` (R290); left to
+# Cypress tasks write it as the runner's user, so every runner makes it before `up`; left to
 # Docker, it would be created root-owned. The container writes into it only for the after-import
 # lane case, which leaves a root-owned done folder the `dropClear` task removes through the stack.
 #
@@ -35,7 +35,7 @@ services:
       - AIM_TEST_CARDS=/cards
       - AIM_ALLOWED_ROOTS=/import
       - AIM_DROP_DIR=/drop
-      # A camera beside the fake cards (D27, SC-03): the fake gphoto2 below stands for it. It lists a
+      # A camera beside the fake cards: the fake gphoto2 below stands for it. It lists a
       # camera only while /camera holds a store_* folder and reads /camera/.state for BUSY, MODEL, ...
       # at each run (test/fixtures/bin/gphoto2), so the Cypress camera tasks plug, unplug and busy it
       # without a restart; nothing is plugged at start.
@@ -47,8 +47,8 @@ services:
       - ${AIM_E2E_ROOT:-.}/e2e/fake:/fake
       - ${AIM_E2E_ROOT:-.}/e2e/import:/import
       # The drop folder (flow 9): the Cypress tasks drop fixture cards into it and cy.resetAim()
-      # empties it (R291). Read-write, unlike production's default `:ro`, for the lane case that
-      # moves an imported folder into the done folder (Task 137, R667); what the worker writes there
+      # empties it. Read-write, unlike production's default `:ro`, for the lane case that
+      # moves an imported folder into the done folder; what the worker writes there
       # is root-owned, so the `dropClear` task removes it inside the container.
       - ${AIM_E2E_ROOT:-.}/e2e/drop:/drop
       - ${AIM_E2E_ROOT:-.}/test/fixtures/cards:/cards:ro
@@ -60,14 +60,14 @@ services:
       # A drop-in transform in /config/plugins, loaded at the worker's start, which the smoke
       # test enables (only the image can show a drop-in resolving `zod` through the app's modules).
       - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/plugins/proxy-transform.mjs:/config/plugins/proxy-transform.mjs:ro
-      # A drop-in exporter that waits before each file (R185), so the Cypress specs can watch a
+      # A drop-in exporter that waits before each file, so the Cypress specs can watch a
       # job's live progress and cancel one mid-job without racing the copy.
       - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/plugins/slow-exporter.mjs:/config/plugins/slow-exporter.mjs:ro
       # A drop-in transform that fails the first file it is given, so a job can end partial from
-      # a transform failure alone, which leaves nothing to retry (R141).
+      # a transform failure alone, which leaves nothing to retry.
       - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/plugins/flaky-transform.mjs:/config/plugins/flaky-transform.mjs:ro
       # A drop-in exporter that reports web addresses as its locations, so the job page links them,
-      # a derived file's by its variant (R139).
+      # a derived file's by its variant.
       - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/plugins/url-exporter.mjs:/config/plugins/url-exporter.mjs:ro
       # Two rclone remotes, so the Settings rclone form has something to list.
       - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/rclone/rclone.conf:/config/rclone/rclone.conf:ro

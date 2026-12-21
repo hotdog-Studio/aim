@@ -7,7 +7,7 @@
 # container on the host's Docker socket: a port published on the host's loopback is out of its
 # reach, as for `aim` (docker-compose.e2e.ci.yml). So these two, and only these two of the lane's
 # services, join the shared nginx_net, under this lane's own names: `$AIM_E2E_ALIAS-immich` and
-# `$AIM_E2E_ALIAS-ntfy` (R196). Nothing is published. `aim` still reaches them by service name on the
+# `$AIM_E2E_ALIAS-ntfy`. Nothing is published. `aim` still reaches them by service name on the
 # project's network; the database and Valkey stay there alone.
 services:
   e2e-immich:

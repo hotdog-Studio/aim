@@ -1,10 +1,10 @@
-# The nightly loop lane's stack (plan Task 60, R197), stacked on docker-compose.e2e.yml: the image
+# The nightly loop lane's stack, stacked on docker-compose.e2e.yml: the image
 # started as the shipped compose starts it (privileged, the host's /dev) with AIM_ALLOW_LOOP=1 and no
 # fake devices, so its worker finds a card through the real lsblk → blkid → mount -o ro path; and a
 # privileged helper, `loop`, that holds the card's FAT32 image and plugs and pulls it as a loop device
 # (the spec asks it to through `docker exec`; on Jenkins the agent itself cannot losetup).
 #
-#   corepack pnpm preflight:loop      # builds the helper's image, aim-loop-test (and runs Task 59's suite)
+#   corepack pnpm preflight:loop      # builds the helper's image, aim-loop-test (and runs the loop suite)
 #   docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.loop.yml -p aim-nightly-loop up -d --wait
 #   AIM_E2E_NIGHTLY=1 AIM_E2E_ALIAS=aim-nightly-loop \
 #     corepack pnpm cypress:e2e --spec cypress/e2e/nightly/loop-import.cy.ts
@@ -13,7 +13,7 @@
 # `corepack pnpm preflight:nightly loop` runs the suite and that cycle. Needs a Docker host that
 # allows --privileged (under Docker Desktop that reaches only its Linux VM). The helper builds the
 # image before `aim` starts, so no worker sees it half-written; with no udev database in the
-# container, lsblk names no filesystem and blkid does (R208). Every other loop device the host has
+# container, lsblk names no filesystem and blkid does. Every other loop device the host has
 # bound (Docker Desktop's ISOs, a host's snaps) reaches the worker too and is released as not a
 # camera, so the spec looks for its own card by the image's UUID, never by counting devices.
 services:
@@ -31,7 +31,7 @@ services:
         condition: service_healthy
 
   loop:
-    # Task 59's loop image (util-linux, dosfstools …), which scripts/preflight-loop.mjs builds.
+    # The loop image (util-linux, dosfstools …), which scripts/preflight-loop.mjs builds.
     image: aim-loop-test
     pull_policy: never
     privileged: true
@@ -50,7 +50,7 @@ services:
     # on the way out (their mounts lazily first, or the detach would only set AUTOCLEAR). At the start,
     # a loop an earlier helper left bound to an image that has since been deleted (losetup lists its
     # backing file as "<path> (deleted)": a SIGKILL skipped the trap, and the volume's image was removed
-    # with `down -v`) is detached too: nothing live has a deleted image, so only dead ones are swept (R856).
+    # with `down -v`) is detached too: nothing live has a deleted image, so only dead ones are swept.
     command:
       - sh
       - -c

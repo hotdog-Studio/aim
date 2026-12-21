@@ -7,8 +7,8 @@
 # published on the host's loopback is out of its reach: build #14 saw ECONNREFUSED on 127.0.0.1:8000
 # while the stack was healthy. Instead the stack joins the host's shared `nginx_net` bridge (the
 # usual pattern for such test stacks), where the Jenkins container already sits, and the smoke and
-# Cypress dial the service by AIM_E2E_ALIAS. That name is this executor's alias (the Jenkinsfile sets it,
-# R188): the compose service name `aim` is an alias on nginx_net for every stack, so two branches'
+# Cypress dial the service by AIM_E2E_ALIAS. That name is this executor's alias (the Jenkinsfile sets it):
+# the compose service name `aim` is an alias on nginx_net for every stack, so two branches'
 # E2E stages running at once would answer for each other's `aim`. Nothing is published, so no host
 # port can collide between branches. Bind sources come from AIM_E2E_ROOT (scripts/ci-host-path.sh),
 # see the base file. `!override` needs Compose 2.24 or newer.

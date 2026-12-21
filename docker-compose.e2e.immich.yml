@@ -1,4 +1,4 @@
-# The nightly Immich lane's services (plan Task 60, R194–R196), stacked on docker-compose.e2e.yml:
+# The nightly Immich lane's services, stacked on docker-compose.e2e.yml:
 # a real Immich for the Immich exporter to upload to and an ntfy server for a notifier to post to.
 # The `aim` service reaches both by service name on the project's own network; the spec reaches
 # them at the ports published here (on Jenkins: docker-compose.e2e.immich.ci.yml).
@@ -11,7 +11,7 @@
 # AIM_E2E_IMMICH_PORT, AIM_E2E_NTFY_PORT = 0) and hands the spec the URLs it reads back.
 #
 # Immich is the official compose of v3.3.5, the server release matching the @immich/sdk and
-# @immich/cli AIM ships (3.3.5, IMMICH_SDK_MAJOR 3; R194): its server, Postgres and Valkey images
+# @immich/cli AIM ships (3.3.5, IMMICH_SDK_MAJOR 3): its server, Postgres and Valkey images
 # exactly as that release pins them
 # (https://github.com/immich-app/immich/releases/download/v3.3.5/docker-compose.yml). Changed:
 # - no machine learning: the service is left out and the server is told so;
@@ -24,7 +24,7 @@
 #   ntfy join the shared nginx_net, where Compose gives a service its name as an alias too, so a
 #   common name there would answer for another stack's service, or be answered by it. The
 #   database and Valkey stay on the project's network; the server is pointed at their names.
-# A re-pin follows the SDK (R194): take the new release's docker-compose.yml and carry these over.
+# A re-pin follows the SDK: take the new release's docker-compose.yml and carry these over.
 services:
   e2e-immich:
     image: ghcr.io/immich-app/immich-server:v3.3.5
@@ -76,7 +76,7 @@ services:
       interval: 2s
 
   # ntfy's own server, which keeps the last 12 h of messages in memory: the spec reads a topic back
-  # through its JSON poll API to see the title ntfy decoded from AIM's RFC 2047 header (R195).
+  # through its JSON poll API to see the title ntfy decoded from AIM's RFC 2047 header.
   e2e-ntfy:
     image: binwiederhier/ntfy:v2.37.2
     command: serve
