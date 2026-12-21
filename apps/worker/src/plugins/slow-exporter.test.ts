@@ -53,7 +53,7 @@ async function setup(delayMs = 5): Promise<ExporterFixture & { root: string }> {
 
 describeExporter('slow-exporter (the e2e drop-in fixture)', () => setup());
 
-describe('the slow-exporter drop-in (R185)', () => {
+describe('the slow-exporter drop-in', () => {
   it('waits delay_ms before each file and copies it to <root>/<relpath>', async () => {
     const fixture = await setup(60);
     try {

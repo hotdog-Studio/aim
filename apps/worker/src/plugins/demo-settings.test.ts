@@ -5,7 +5,7 @@ import type { PluginType } from '@aim/core/plugins';
 import { builtinRegistry, loadDropIns } from './load.ts';
 import { PluginRegistry } from './registry.ts';
 
-// demo/settings.json (Task 179, SH-08) is what `node scripts/demo.mjs up` PUTs to a fresh demo stack: it must stay a document the worker
+// demo/settings.json is what `node scripts/demo.mjs up` PUTs to a fresh demo stack: it must stay a document the worker
 // accepts, every instance of a type that exists with a config its type's schema takes. The settings route runs the same two checks.
 const DEMO = fileURLToPath(new URL('../../../../demo/', import.meta.url));
 const doc = AppSettingsSchema.parse(JSON.parse(readFileSync(`${DEMO}settings.json`, 'utf8')));
@@ -46,7 +46,7 @@ describe('demo/settings.json', () => {
     expect(byId.get('block')).toMatchObject({ type: 'block', enabled: false });
   });
 
-  it('writes every enabled folder-like exporter under /import, keeps the Immich CLI out (D34) and names no exporter "seed-folder"', () => {
+  it('writes every enabled folder-like exporter under /import, keeps the Immich CLI out and names no exporter "seed-folder"', () => {
     expect(doc.exporters.some((e) => e.type === 'immich-cli')).toBe(false);
     expect(doc.exporters.some((e) => e.id === 'seed-folder')).toBe(false);
     const roots = doc.exporters.flatMap((e) => (typeof e.config.root === 'string' ? [e.config.root] : []));

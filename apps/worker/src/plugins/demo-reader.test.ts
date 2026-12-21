@@ -12,7 +12,7 @@ import { dirHasCameraFolders } from '../sources/dir-session.ts';
 import { loadDropIns } from './load.ts';
 import { PluginRegistry } from './registry.ts';
 
-// The demo's card reader (Task 179, SH-12): a drop-in source, loaded the way the worker loads /config/plugins.
+// The demo's card reader: a drop-in source, loaded the way the worker loads /config/plugins.
 const PLUGINS = fileURLToPath(new URL('../../../../demo/plugins', import.meta.url));
 const FILE = path.join(PLUGINS, 'demo-reader.mjs');
 const CARDS_DIR = fileURLToPath(new URL('../../../../test/fixtures/cards', import.meta.url));

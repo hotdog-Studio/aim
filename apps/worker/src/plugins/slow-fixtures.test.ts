@@ -17,7 +17,7 @@ import type { TestWorker } from '../../test/harness.ts';
 import { loadDropIns } from './load.ts';
 import { PluginRegistry } from './registry.ts';
 
-// The two drop-ins that hold a transient phase (Task 178, SH-07): `slow-transform` holds `transforming`, `slow-upload-exporter`
+// The two drop-ins that hold a transient phase: `slow-transform` holds `transforming`, `slow-upload-exporter`
 // (no local copy) holds `uploading`. slow-exporter.test.ts covers `copying`.
 const PLUGINS = fileURLToPath(new URL('../../test/fixtures/plugins', import.meta.url));
 const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'];
@@ -153,7 +153,7 @@ describe('the slow-transform drop-in', () => {
   });
 
   // Two files of one name in different folders (every camera repeats IMG_0001) must not share a derived file, or the second overwrites the
-  // first's (the C4-02 shape): the derived file is named by the card path.
+  // first's: the derived file is named by the card path.
   it('keeps the derived files of two files with one name in different folders apart', async () => {
     const fixture = await transformFixture(0);
     try {

@@ -42,7 +42,7 @@ async function importDropIn(file: string): Promise<Loaded> {
 }
 
 /**
- * Lets the drop-ins in `dir` import the worker's own packages (`import 'zod'`, R152): ESM resolution
+ * Lets the drop-ins in `dir` import the worker's own packages (`import 'zod'`): ESM resolution
  * walks up from the plugin file, and nothing above `/config/plugins` has a node_modules, so this
  * links `<dir>/node_modules` to `modulesDir` (a junction on Windows). Only when `dir` exists and has
  * no node_modules entry yet; a link that cannot be made is a warning, never a failed start.

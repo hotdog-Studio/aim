@@ -78,7 +78,7 @@ describe('PluginRegistry', () => {
     for (const e of errors as Array<{ message: string }>) expect(e.message).toBeTruthy();
   });
 
-  it('describes an exporter type\'s hint, and leaves it out for one that has none and for other kinds (R596)', () => {
+  it('describes an exporter type\'s hint, and leaves it out for one that has none and for other kinds', () => {
     const reg = new PluginRegistry();
     reg.register({ ...sampleExporter, hint: 'Put this last' }, true);
     reg.register({ ...sampleExporter, typeId: 'plain' }, true);
@@ -160,7 +160,7 @@ describe('PluginRegistry', () => {
     expect(reg.errors).toHaveLength(1);
   });
 
-  it('schemaOf renders one type’s input schema, the very one describe() shows (SW-A-07)', () => {
+  it('schemaOf renders one type’s input schema, the very one describe() shows', () => {
     const reg = new PluginRegistry();
     reg.register(sampleExporter);
     reg.register(sampleNotifier);
@@ -209,7 +209,7 @@ describe('PluginRegistry', () => {
     expect(reg.describe().find((d) => d.kind === 'exporter')).not.toHaveProperty('capabilities');
   });
 
-  it('describes a grouped transform type with its group defaults, and any other type without (R538)', () => {
+  it('describes a grouped transform type with its group defaults, and any other type without', () => {
     const reg = new PluginRegistry();
     reg.register(sampleTransformer);
     reg.register({ ...sampleTransformer, typeId: 'grouped-true', groups: true });
@@ -231,7 +231,7 @@ describe('PluginRegistry', () => {
     expect(await reg.validateInstanceConfig('source', 'gone', {})).toBe('unknown_type');
   });
 
-  it('asks a source type to validate a config that passed its schema, with the settings being saved (R491)', async () => {
+  it('asks a source type to validate a config that passed its schema, with the settings being saved', async () => {
     const reg = new PluginRegistry();
     const validate = vi.fn((config: { dir: string }) => [{ path: 'dir', message: `no ${config.dir}` }]);
     reg.register({ ...sampleSource, validate });
@@ -240,7 +240,7 @@ describe('PluginRegistry', () => {
     expect(validate).toHaveBeenCalledWith({ dir: '/a' }, settings);
   });
 
-  it('asks an exporter type to validate a config that passed its schema, with the settings being saved (R588)', async () => {
+  it('asks an exporter type to validate a config that passed its schema, with the settings being saved', async () => {
     const reg = new PluginRegistry();
     const validate = vi.fn((config: { path: string }) => [{ path: 'path', message: `no ${config.path}` }]);
     reg.register({ ...sampleExporter, validate });
@@ -285,7 +285,7 @@ describe('PluginRegistry', () => {
     }
   });
 
-  it('asks a transformer type to validate a config that passed its schema, awaiting an async hook (R533)', async () => {
+  it('asks a transformer type to validate a config that passed its schema, awaiting an async hook', async () => {
     const reg = new PluginRegistry();
     const validate = vi.fn(async (config: { lut: string }) => [{ path: 'lut', message: `outside ${config.lut}` }]);
     reg.register({ ...sampleTransformer, validate });
@@ -364,20 +364,20 @@ describe('loadDropIns', () => {
 });
 
 describe('builtinRegistry', () => {
-  it('registers the webhook, the script, the manifest, the media server and restic as built-in exporters with a Test button, after rclone (Tasks 113, 114, 115, 117)', () => {
+  it('registers the webhook, the script, the manifest, the media server and restic as built-in exporters with a Test button, after rclone', () => {
     const exporters = builtinRegistry().describe().filter((d) => d.kind === 'exporter');
     expect(exporters.map((d) => d.typeId)).toEqual(['folder', 'immich', 'immich-cli', 'rclone', 'webhook', 'script', 'manifest', 'media_server', 'restic']);
     expect(exporters.slice(4).map((d) => [d.builtin, d.supportsTest, d.producesLocalCopy])).toEqual([[true, true, false], [true, true, false], [true, true, false], [true, true, true], [true, true, false]]);
   });
 
-  it('declares wantsSha1 on the built-in exporters that read a SHA-1, and sendsDerivedXmp on Immich alone (R657, deferred 22)', () => {
+  it('declares wantsSha1 on the built-in exporters that read a SHA-1, and sendsDerivedXmp on Immich alone', () => {
     const { exporters } = builtinRegistry();
     const declaring = (flag: 'wantsSha1' | 'sendsDerivedXmp'): string[] => [...exporters.values()].filter((t) => t[flag] === true).map((t) => t.typeId);
     expect(declaring('wantsSha1')).toEqual(['immich', 'webhook', 'script', 'manifest']);
     expect(declaring('sendsDerivedXmp')).toEqual(['immich']);
   });
 
-  it('declares keepsBytes on the exporters that keep a copy of the file, and on Manifest, Webhook and Script none (D1, C2-01)', () => {
+  it('declares keepsBytes on the exporters that keep a copy of the file, and on Manifest, Webhook and Script none', () => {
     const { exporters } = builtinRegistry();
     const keeping = [...exporters.values()].filter((t) => t.keepsBytes === true).map((t) => t.typeId);
     expect(keeping).toEqual(['folder', 'immich', 'immich-cli', 'rclone', 'media_server', 'restic']);
@@ -385,7 +385,7 @@ describe('builtinRegistry', () => {
     expect(silent).toEqual(['webhook', 'script', 'manifest']);
   });
 
-  it('declares placesSidecar on Folder, Media server and rclone alone, by their config and the sidecar (D47)', () => {
+  it('declares placesSidecar on Folder, Media server and rclone alone, by their config and the sidecar', () => {
     const { exporters } = builtinRegistry();
     expect([...exporters.values()].filter((t) => t.placesSidecar !== undefined).map((t) => t.typeId)).toEqual(['folder', 'rclone', 'media_server']);
     const places = (typeId: string, config: object, relpath: string): boolean | undefined => {
@@ -407,7 +407,7 @@ describe('builtinRegistry', () => {
     ]).toEqual([true, false, true, true, false, true, true, false, true]);
   });
 
-  it('describes the manifest with its hint and no other built-in exporter with one (R596)', () => {
+  it('describes the manifest with its hint and no other built-in exporter with one', () => {
     const exporters = builtinRegistry().describe().filter((d) => d.kind === 'exporter');
     expect(exporters.filter((d) => d.hint !== undefined).map((d) => [d.typeId, d.hint])).toEqual([
       ['manifest', "Put this instance last in the order so it can list every earlier destination's results"],
@@ -440,7 +440,7 @@ describe('builtinRegistry', () => {
     });
   });
 
-  it('registers the built-in transformers as it does the exporters: builtin, described, no errors (none ship until Task 103)', () => {
+  it('registers the built-in transformers as it does the exporters: builtin, described, no errors', () => {
     expect(builtinRegistry().transformers.size).toBe(BUILTIN_TRANSFORMERS.length);
     const stub: TransformerType = { ...sampleTransformer, typeId: 'stub-builtin', displayName: 'Stub' };
     const reg = builtinRegistry({}, [stub]);
