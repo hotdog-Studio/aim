@@ -10,7 +10,7 @@ import { SummaryTiles } from './SummaryTiles.tsx';
 import { ThumbStrip } from './ThumbStrip.tsx';
 
 // The job page's "Hide skipped" box, with the pieces it governs mounted together as the page does: the heading row,
-// the summary tiles, the thumbnail grid and the Files list. The job is the owner's screenshot: 4 files imported and
+// the summary tiles, the thumbnail grid and the Files list. The job: 4 files imported and
 // 154 skipped as already imported, 158 tiles in all.
 
 const FILES = { method: 'GET', pathname: '/api/jobs/1/files' };
@@ -136,7 +136,7 @@ function statTiles(): Cypress.Chainable<string[][]> {
   );
 }
 
-/** The summary tiles' first five: the job's counts as the owner's screenshot shows them. */
+/** The summary tiles' first five: the job's counts as the page shows them. */
 const SCREENSHOT_STATS = [
   ['Files to import', '4'],
   ['Imported', '4'],

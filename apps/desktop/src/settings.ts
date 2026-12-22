@@ -5,7 +5,7 @@ import path from 'node:path';
 import { renameOnce, renameRetry, retryRefused, waitFor } from './rename-retry.ts';
 
 /**
- * What the shell remembers. The ports are wave 2's (the web's origin must not change between starts); the switches `startAtSignIn`, `showWindowAtSignIn`
+ * What the shell remembers. The ports are remembered (the web's origin must not change between starts); the switches `startAtSignIn`, `showWindowAtSignIn`
  * and `openOnCard` are the tray's, and `otherDevices` is the shell's own: it is written only by the shell, after the native question, and the page
  * cannot set it (`PAGE_SETTINGS`). The key `network` of an earlier build is not a setting any more: a file that still holds it keeps it as
  * a key this release does not know, and nothing reads it. A key a release does not know is ignored when reading and a key that is missing takes

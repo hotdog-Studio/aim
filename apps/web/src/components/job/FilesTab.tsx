@@ -273,10 +273,12 @@ interface CountsLineProps {
 
 /**
  * The filter links with the job's counts, `All 340 · Imported 118 · Skipped 210 · …`, the one in
- * force pressed; Partial and Skipped only when above 0, on every job. A drop job's files already imported have no rows (`counts.skippedUnlisted`), so its
- * All reads `Listed N` while some are unlisted: N is the rows, not every file. When none of its
- * skipped files is listed, Skipped is plain text, `Skipped N (not listed)`, with nothing to filter to; otherwise the Skipped filter lists the rows there are, and `(M not listed)` follows it in
- * muted text, which also describes the button (`aria-describedby`).
+ * force pressed; Partial and Skipped only when above 0, on every job. A drop job's files already
+ * imported have no rows (`counts.skippedUnlisted`), so its All reads `Listed N` while some are
+ * unlisted: N is the rows, not every file. When none of its skipped files is listed, Skipped is plain
+ * text, `Skipped N (not listed)`, with nothing to filter to; otherwise the Skipped filter lists the
+ * rows there are, and `(M not listed)` follows it in muted text, which also describes the button
+ * (`aria-describedby`).
  */
 function CountsLine({ counts, status, dropJob, onFilter }: Readonly<CountsLineProps>): ReactElement {
   const unlistedId = useId();

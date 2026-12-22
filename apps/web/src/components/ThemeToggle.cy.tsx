@@ -97,7 +97,7 @@ describe('<ThemeToggle>', () => {
 });
 
 describe('the theme over the OS (globals.css)', () => {
-  // `root` is <html>'s: the viewport's scrollbar follows it, not <body>'s (the owner saw a light one on a dark page).
+  // `root` is <html>'s: the viewport's scrollbar follows it, not <body>'s (a light one showed on a dark page).
   const cases = [
     { os: 'dark', pick: 'Light', look: 'light', root: 'light', body: 'light' },
     { os: 'light', pick: 'Dark', look: 'dark', root: 'dark', body: 'dark' },

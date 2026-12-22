@@ -87,7 +87,7 @@ describe('what the close does, by state', () => {
     ['stopping', false],
     ['failed, no server', true],
     ['failed, server alive', false],
-  ] as const)('with no tray, %s: every close is wave 2\'s (allowed %s, nothing hidden)', async (kind, allowed) => {
+  ] as const)('with no tray, %s: every close is the plain one (allowed %s, nothing hidden)', async (kind, allowed) => {
     const h = await inState(kind);
     expect(close(h)).toBe(allowed);
     expect(h.window.hide).not.toHaveBeenCalled();

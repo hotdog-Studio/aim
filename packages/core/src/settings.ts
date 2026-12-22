@@ -5,8 +5,7 @@ import { isRecord } from './util.ts';
 import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE, NOTIFY_EVENTS, type NotifyEventName } from './notifications.ts';
 
 /**
- * The earlier default `extensions` (pro video, RAW, 3DS and HEIF types; unchanged since
- * commit 7220917). A stored list equal to it is the default saved long ago, not a choice, so it
+ * The earlier default `extensions` (pro video, RAW, 3DS and HEIF types). A stored list equal to it is the default saved long ago, not a choice, so it
  * reads as the current default (see migrateExtensions). Keep each retired default as its own constant.
  */
 export const OLD_DEFAULT_EXTENSIONS = 'jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp';
