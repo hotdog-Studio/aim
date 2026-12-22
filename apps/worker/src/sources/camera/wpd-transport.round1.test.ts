@@ -15,8 +15,8 @@ import {
 import type { WpdHelper } from './wpd-transport.ts';
 
 /**
- * Round 1: the store token of a card slot, the bound on a copy that never answers, a list that never answers, two instances
- * over one helper, and an event after the final reply. The first round's cases are in `wpd-transport.test.ts`.
+ * More cases of the camera transport, beyond `wpd-transport.test.ts`: the store token of a card slot, the bound on a copy that never answers, a list that never answers, two instances
+ * over one helper, and an event after the final reply.
  */
 
 const ID = String.raw`\\?\usb#vid_04a9&pid_32b4#0000a1b2c3d4#{6ac27878-a6fa-4155-ba85-f98f491d4f33}`;

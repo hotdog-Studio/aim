@@ -8,7 +8,7 @@ import { CANCEL_GRACE_MS, CancelledError, OPERATION_TIMEOUT_MS, PtpIpSession, RA
 import type { ByteSink } from './session.ts';
 
 /**
- * Round 2, the session: a slow DISK of ours is never the camera's fault (the peer's clocks measure only the time spent waiting
+ * More cases of the PTP/IP session: a slow DISK of ours is never the camera's fault (the peer's clocks measure only the time spent waiting
  * for the peer), and what bounds a sink that never returns is the job's cancel. Every timeout is the injected clock's.
  */
 

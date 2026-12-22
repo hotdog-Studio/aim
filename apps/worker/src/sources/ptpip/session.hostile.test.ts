@@ -23,7 +23,7 @@ import {
 import type { ByteSink, Channel, Connect, MakerSteps, SessionOptions } from './session.ts';
 
 /**
- * Round 1: what keeps a transaction alive (only its own progress), what a cancel does at every stage, the size checks that come
+ * Hostile cases of the PTP/IP session: what keeps a transaction alive (only its own progress), what a cancel does at every stage, the size checks that come
  * as early as a mismatch is certain, the stream-level behaviour of the channel (fragmentation, back-pressure) and a maker's door
  * (extra operations, the hook before OpenSession). Every timeout is the injected clock's.
  */

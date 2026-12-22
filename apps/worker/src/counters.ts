@@ -164,11 +164,12 @@ export function finalStatus(c: Counts, fatal?: string, cancelled?: boolean, tran
 
 /**
  * One file's status from its export results. Only the enabled instances count, each over all its
- * rows for the file: one per file it exports, the original and each derived file (`expected`). Any failed row fails the instance; done and skipped rows make it done, skipped rows alone
- * skipped. Every instance did or skipped it: `imported`, or `skipped` (at_destination) when all of
- * them skipped it. An instance short of its results did not process the file: `cancelled` when
- * the job was cancelled, else a failure. With no instance at all a file was sent nowhere, so it
- * is never `imported`.
+ * rows for the file: one per file it exports, the original and each derived file (`expected`). Any
+ * failed row fails the instance; done and skipped rows make it done, skipped rows alone skipped.
+ * Every instance did or skipped it: `imported`, or `skipped` (at_destination) when all of them
+ * skipped it. An instance short of its results did not process the file: `cancelled` when the job
+ * was cancelled, else a failure. With no instance at all a file was sent nowhere, so it is never
+ * `imported`.
  */
 export function fileStatusFrom(
   results: ExportResultRow[],

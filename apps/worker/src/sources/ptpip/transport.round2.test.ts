@@ -14,7 +14,7 @@ import { PtpIpTransport, memoryGuids } from './transport.ts';
 import type { LocalStore } from './transport.ts';
 
 /**
- * Round 2, the transport: a cancel reaches a LISTING (it ends within one request's bound, the session is closed, nothing is
+ * More cases of the PTP/IP transport: a cancel reaches a LISTING (it ends within one request's bound, the session is closed, nothing is
  * listed), a cancel reaches a copy whose sink is stuck, and a maker's beforeList hook runs between the open and the first request.
  */
 

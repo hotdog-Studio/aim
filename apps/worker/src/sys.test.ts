@@ -1641,7 +1641,7 @@ describe('a timed-out run with allowNonZero keeps the exit code of a tool that a
     }
   };
 
-  it('on POSIX (as at ef73f97: execFile reported the tool\'s own code unless a signal ended it) it resolves with allowNonZero and rejects kind exit without', async () => {
+  it('on POSIX (as execFile reports it: the tool\'s own code unless a signal ended it) it resolves with allowNonZero and rejects kind exit without', async () => {
     await withStopFile('linux', async (stopFile) => {
       const resolved = await run(node, waitsForStop(stopFile, 7), { timeoutMs: 300, allowNonZero: true });
       expect(resolved.code).toBe(7);

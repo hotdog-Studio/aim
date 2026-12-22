@@ -137,7 +137,7 @@ export async function realRun(cmd: string, args: string[], opts: RunOptions = {}
           return;
         }
         // Ended by taskkill, a tool has no exit code of its own (it leaves 1, whatever the tool meant); ended by a signal it has none
-        // either, and one that answered the signal itself keeps the code it chose, as execFile's own timeout reported it (ef73f97).
+        // either, and one that answered the signal itself keeps the code it chose, as execFile's own timeout reported it.
         const exitCode = typeof error?.code === 'number' && !(timedOut && hostTreePlatform() === 'win32') ? error.code : null;
         if (exitCode !== null && opts.allowNonZero) {
           resolve({ stdout, stderr, code: exitCode });

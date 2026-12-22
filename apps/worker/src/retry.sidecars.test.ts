@@ -8,7 +8,8 @@ import { retryInventory } from './retry.ts';
 import type { RetryPlan } from './retry.ts';
 
 /**
- * A retry scans the card as the job it retries did: every session lists sidecars on their clips, an upload's too, and a P2 clip's essential audio channel is the clip's sidecar in each.
+ * A retry scans the card as the job it retries did: every session lists sidecars on their clips, an upload's
+ * too, and a P2 clip's essential audio channel is the clip's sidecar in each.
  */
 
 const LISTING = ['CONTENTS/VIDEO/0001AB.MXF', 'CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/PROXY/0001AB.MP4'];

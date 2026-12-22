@@ -17,7 +17,7 @@ import { MAX_FOLDER_DEPTH, PtpIpTransport, fileStore, memoryGuids } from './tran
 import type { LocalCopy, LocalStore } from './transport.ts';
 
 /**
- * Round 1, the transport's part: the listing asks for objects as PTP's parameter table says and never comes back short without
+ * The PTP/IP transport: the listing asks for objects as PTP's parameter table says and never comes back short without
  * saying so, and a cancel takes effect at every stage of a fetch, committing nothing once it was signalled.
  */
 

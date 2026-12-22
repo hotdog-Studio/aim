@@ -43,7 +43,7 @@ export interface HealthMonitorDeps {
    * the device test on Linux and macOS, and on Windows the drive or share root has to answer a stat.
    */
   isMountpoint?: (p: string) => Promise<boolean>;
-  /** Run by the first check at least a day after the last run (or after `start()`); never rejects the check. The job log prune. */
+  /** Run by the first check at least a day after the last run (or after `start()`); never rejects the check. It prunes the job log. */
   daily?: () => void | Promise<void>;
   /** The repairs the settings store made reading the stored document (`SettingsStore.repairs`), shown as `settings_repairs`. Default none. */
   repairs?: () => readonly string[];

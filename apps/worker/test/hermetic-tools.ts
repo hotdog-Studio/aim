@@ -6,7 +6,7 @@
 // gate sets it for every stage). A unit test that never meant to run a program (`GET /rclone/remotes` "without rclone", the importer's
 // thumbnails, the shutdown and test-hook suites) then found the real one and started it. Starting rclone.exe takes a fraction of a second on an
 // idle PC and seconds on a busy one, and the unit run is a busy one: with its lane suites inside, a new rclone.exe was seen silent for 11 to 13 s in 2 of 5
-// measured runs (the gate of `d1325da` failed at the 10 s bound, that of `5f3b0ff` at the 15 s bound of the sftp helper), and a test canary started
+// measured runs (one gate failed at the 10 s bound, another at the 15 s bound of the sftp helper), and a test canary started
 // about five times slower while one of Hugin's programs was alive. That is a correlation (the lane suites' Hugin, restic and rclone ran beside eleven
 // busy workers; paging and Defender were not examined), not a shown mechanism. The same suites run again, alone, in the lane.
 //
