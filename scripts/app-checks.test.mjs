@@ -110,7 +110,7 @@ describe('BRIDGE_KEYS', () => {
     assert.deepEqual([...BRIDGE_KEYS], Object.keys(built).toSorted());
   });
 
-  it('has a member for each of the calls of wave 3 (the tray, the page calls, other devices) and of the desktop pane (the push of the settings, the log folder)', () => {
+  it('has a member for each call of the shell (the tray, the page calls, other devices) and of the desktop pane (the push of the settings, the log folder)', () => {
     for (const call of ['notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices', 'onSettingsChanged', 'openLogFolder']) assert.ok(BRIDGE_KEYS.includes(call), call);
   });
 });

@@ -525,7 +525,7 @@ describe('descendants and survivors', () => {
     assert.deepEqual(descendants(list, 777), []);
   });
 
-  it('leaves out a process that names a pid of the tree as its parent but began before it: the pid was taken again (the gate on f259341)', () => {
+  it('leaves out a process that names a pid of the tree as its parent but began before it: the pid was taken again', () => {
     const reused = [p(10, 1, 'node.exe', '500'), p(11, 10, 'aim-helper.exe', '600'), p(12, 10, 'MoNotificationUx.exe', '100'), p(13, 12, 'child-of-the-stranger', '700')];
     assert.deepEqual(
       descendants(reused, 10).map((x) => x.name),

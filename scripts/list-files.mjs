@@ -11,8 +11,11 @@ import { git } from './git.mjs';
 const SKIPPED_NAMES = new Set(['.git', 'node_modules', '.aim', '.next', 'dist', 'coverage', 'results', '.superpowers', '.scannerwork', '.claude']);
 
 /** Directories skipped by their path from the root (the .gitignore entries that name a place). */
-const SKIPPED_PATHS = new Set(['config', 'e2e/camera', 'e2e/config', 'e2e/drop', 'e2e/fake', 'e2e/import', 'apps/web/cypress/screenshots', 'apps/web/cypress/videos', 'test/fixtures/cards',
+const SKIPPED_PATHS = new Set(['config', 'e2e/camera', 'e2e/config', 'e2e/drop', 'e2e/fake', 'e2e/import', 'apps/web/cypress/screenshots', 'apps/web/cypress/videos',
   'vendor', 'aim-desktop', 'docs/superpowers', 'scripts/sdd', 'apps/desktop/build/icons']);
+
+/** Folders whose subdirectories are generated and ignored while the files directly in them are tracked (test/fixtures/cards/README.md). */
+const SKIPPED_SUBDIRECTORIES_OF = new Set(['test/fixtures/cards']);
 
 /** Every file under `root` as a posix path relative to it, sorted, without the ignored directories. */
 export function walkFiles(root) {
@@ -21,8 +24,8 @@ export function walkFiles(root) {
     for (const entry of readdirSync(path.join(root, relDir), { withFileTypes: true })) {
       const rel = relDir === '' ? entry.name : `${relDir}/${entry.name}`;
       if (entry.isDirectory()) {
-        if (!SKIPPED_NAMES.has(entry.name) && !SKIPPED_PATHS.has(rel)) visit(rel);
-      } else if (entry.isFile()) {
+        if (!SKIPPED_NAMES.has(entry.name) && !SKIPPED_PATHS.has(rel) && !SKIPPED_SUBDIRECTORIES_OF.has(relDir)) visit(rel);
+      } else if (entry.isFile() && entry.name !== '.git') {
         found.push(rel);
       }
     }

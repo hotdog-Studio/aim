@@ -978,7 +978,7 @@ node {
                             withEnv(imageEnv) {
                                 sh 'node scripts/ci-images.mjs clean arm64'
                             }
-                            // what this engine holds after the clean, for the owner's decision on a bounded builder prune (the build cache is not an image and stays)
+                            // what this engine holds after the clean, to decide on a bounded builder prune (the build cache is not an image and stays)
                             sh 'docker system df || true'
                             platformsBuilt.remove('arm64')
                         }

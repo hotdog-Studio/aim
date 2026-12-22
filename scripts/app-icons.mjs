@@ -3,7 +3,7 @@
 //
 //   apps/web/src/app/icon.svg           ->  icon.ico         the installer, the program and its shortcuts (Windows packager: `win.icon`)
 //                                           icon.png         256 pixels, for the window
-//   apps/web/public/icon-unread.svg     ->  icon-unread.ico  the tray's icon with the unread dot (wave 3)
+//   apps/web/public/icon-unread.svg     ->  icon-unread.ico  the tray's icon with the unread dot
 //                                           icon-unread.png
 //
 //   node scripts/app-icons.mjs [--out=<folder>]    default apps/desktop/build/icons (git ignores it; `corepack pnpm build:desktop` makes it)

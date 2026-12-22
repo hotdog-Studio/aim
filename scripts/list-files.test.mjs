@@ -33,6 +33,21 @@ describe('walkFiles', () => {
     ]);
     assert.deepEqual(walkFiles(root), ['a.ts', 'apps/other/vendor/kept.ts', 'b/c.ts', 'b/d/e.mjs']);
   });
+
+  it('lists the tracked file of a folder whose subfolders are generated (test/fixtures/cards/README.md) and none of the generated ones', () => {
+    const root = path.join(temp, 'walk-cards');
+    put(root, ['test/fixtures/cards/README.md', 'test/fixtures/cards/basic/DCIM/IMG.JPG', 'test/fixtures/cards/many/x.txt', 'test/fixtures/other/kept.txt']);
+    assert.deepEqual(walkFiles(root), ['test/fixtures/cards/README.md', 'test/fixtures/other/kept.txt']);
+  });
+
+  it('leaves out .git whether it is a folder or a file (a worktree\'s .git is a file)', () => {
+    const folder = path.join(temp, 'walk-git-folder');
+    put(folder, ['a.ts', '.git/HEAD']);
+    assert.deepEqual(walkFiles(folder), ['a.ts']);
+    const file = path.join(temp, 'walk-git-file');
+    put(file, ['a.ts', '.git']);
+    assert.deepEqual(walkFiles(file), ['a.ts']);
+  });
 });
 
 describe('listFiles', () => {

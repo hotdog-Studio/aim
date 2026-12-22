@@ -72,7 +72,7 @@ const labels = ({ version, commit }) => [
 ];
 
 /**
- * The `docker build` arguments. arm64: the repo's own Dockerfile, exactly the build arguments of the amd64 image (no memory cap: the owner chose none), the checkout as
+ * The `docker build` arguments. arm64: the repo's own Dockerfile, exactly the build arguments of the amd64 image (no memory cap, by design), the checkout as
  * the context.
  */
 export function buildArgs({ platform, version, sha, commit }) {

@@ -161,7 +161,7 @@ export function listWindowsProcesses(env) {
 /**
  * Whether `child` began before `parent` did, by their creation times (UTC ticks on Windows, `CIM_UTC_TICKS`, so the hour the clocks repeat in autumn cannot make a later child
  * read as older; clock ticks since boot on Linux; both whole numbers that grow). Such a process is not the parent's child: its real parent ended and a later process took the pid (Windows keeps the parent pid of a process
- * for ever; the gate on f259341 counted the system's MoNotificationUx.exe as AIM's that way). A time that cannot be read decides nothing.
+ * for ever; a gate once counted the system's MoNotificationUx.exe as AIM's that way). A time that cannot be read decides nothing.
  */
 export function olderThan(child, parent) {
   const NUMBER = /^\d+$/;
