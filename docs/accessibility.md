@@ -243,24 +243,24 @@ What was checked and found fine:
 
 | # | Finding | WCAG | Where | Outcome |
 | --- | --- | --- | --- | --- |
-| 1 | Text fields, selects and text areas drew their border zinc-300 on white (1.48:1) and zinc-700 on zinc-950 (1.91:1): an empty field barely showed | 1.4.11 | `globals.css`, every form | Fixed in 6229fc1: zinc-500 in both schemes, 4.83:1 and 4.12:1 |
-| 2 | Placeholders were half the text colour: 3.40:1 in light | 1.4.3 | `globals.css`: the Filename filters, the rules form's "inherits: …", the notifier's title and body, RAW subfolder | Fixed in 6229fc1: zinc-500 (4.83:1), zinc-400 in dark (6.75:1) |
-| 3 | A file tree's folder counts were zinc-500 in dark too: 4.12:1. axe calls a one-digit count too short to judge | 1.4.3 | `FileTree.tsx`: the job's tree view, the layout preview | Fixed in 6229fc1: zinc-400 in dark, 7.59:1 |
-| 4 | The pages' gap `…` was zinc-500 in dark too: 4.12:1 | 1.4.3 | `Pagination.tsx`, past ten pages of jobs | Fixed in 6229fc1: zinc-400 in dark, 7.59:1 |
-| 5 | The pipeline's drag handle `⠿`, a graphic that marks a control, was zinc-400 on white: 2.62:1 | 1.4.11 | `PipelineList.tsx` | Fixed in 6229fc1: zinc-500, 4.83:1 (zinc-400 in dark, 7.59:1) |
-| 6 | A hovered primary button turned blue-500 in dark: white on it 3.76:1 | 1.4.3 | `Button.tsx`: Sign in, Create account, Import, Apply, Save | Fixed in 6229fc1: blue-700 in both schemes, 6.83:1 |
-| 7 | An exporter chip showed a failure only by turning red, and by its tooltip | 1.4.1 | `ExporterChips.tsx`: the jobs table, the job header | Fixed in 6229fc1: a ✕ after the initials, read "failed" by screen readers |
-| 8 | Every page's title was "AIM" | 2.4.2 | every page | Fixed in 6229fc1: "Jobs · AIM", "Job #12 · AIM", "Sign in · AIM" and so on |
-| 9 | The dashboard and the job page for an unknown id had no h1 | 1.3.1 | `(app)/page.tsx`, `jobs/[id]/not-found.tsx` | Fixed in 6229fc1: "Dashboard" (for screen readers only) and "Job not found" |
-| 10 | The layout editor's token chips were 18 px tall, their rows 4 px apart | 2.5.8 | `TokenPalette.tsx` | Fixed in 6229fc1: 24 px tall |
-| 11 | The root browser's folders were 21 px tall, one under the other, and `..` 15 px wide | 2.5.8 | `RootPicker.tsx` | Fixed in 6229fc1: each at least 24 × 24 px |
-| 12 | At 320 px the Files table squeezed each path to three characters a line | legibility | `FileRow.tsx` | Fixed in 6229fc1: the path keeps 10rem and the table scrolls in its box. Its box now holds the cells' screen-reader text too, which had widened the page once the table was wider than it (`Table.tsx`) |
-| 13 | "Try again", a button that reads as a link in the middle of an error sentence, was told from the red text only by its blue | 1.4.1 | `SchemaForm.tsx`, when a select's choices fail to load | Fixed in 6229fc1: underlined |
-| 14 | The Files tab's "See details…" summaries all read alike in a list of the page's controls | 2.4.6 | `FileRow.tsx` | Fixed in 6229fc1: "See details… of DCIM/…" for screen readers |
+| 1 | Text fields, selects and text areas drew their border zinc-300 on white (1.48:1) and zinc-700 on zinc-950 (1.91:1): an empty field barely showed | 1.4.11 | `globals.css`, every form | Fixed: zinc-500 in both schemes, 4.83:1 and 4.12:1 |
+| 2 | Placeholders were half the text colour: 3.40:1 in light | 1.4.3 | `globals.css`: the Filename filters, the rules form's "inherits: …", the notifier's title and body, RAW subfolder | Fixed: zinc-500 (4.83:1), zinc-400 in dark (6.75:1) |
+| 3 | A file tree's folder counts were zinc-500 in dark too: 4.12:1. axe calls a one-digit count too short to judge | 1.4.3 | `FileTree.tsx`: the job's tree view, the layout preview | Fixed: zinc-400 in dark, 7.59:1 |
+| 4 | The pages' gap `…` was zinc-500 in dark too: 4.12:1 | 1.4.3 | `Pagination.tsx`, past ten pages of jobs | Fixed: zinc-400 in dark, 7.59:1 |
+| 5 | The pipeline's drag handle `⠿`, a graphic that marks a control, was zinc-400 on white: 2.62:1 | 1.4.11 | `PipelineList.tsx` | Fixed: zinc-500, 4.83:1 (zinc-400 in dark, 7.59:1) |
+| 6 | A hovered primary button turned blue-500 in dark: white on it 3.76:1 | 1.4.3 | `Button.tsx`: Sign in, Create account, Import, Apply, Save | Fixed: blue-700 in both schemes, 6.83:1 |
+| 7 | An exporter chip showed a failure only by turning red, and by its tooltip | 1.4.1 | `ExporterChips.tsx`: the jobs table, the job header | Fixed: a ✕ after the initials, read "failed" by screen readers |
+| 8 | Every page's title was "AIM" | 2.4.2 | every page | Fixed: "Jobs · AIM", "Job #12 · AIM", "Sign in · AIM" and so on |
+| 9 | The dashboard and the job page for an unknown id had no h1 | 1.3.1 | `(app)/page.tsx`, `jobs/[id]/not-found.tsx` | Fixed: "Dashboard" (for screen readers only) and "Job not found" |
+| 10 | The layout editor's token chips were 18 px tall, their rows 4 px apart | 2.5.8 | `TokenPalette.tsx` | Fixed: 24 px tall |
+| 11 | The root browser's folders were 21 px tall, one under the other, and `..` 15 px wide | 2.5.8 | `RootPicker.tsx` | Fixed: each at least 24 × 24 px |
+| 12 | At 320 px the Files table squeezed each path to three characters a line | legibility | `FileRow.tsx` | Fixed: the path keeps 10rem and the table scrolls in its box. Its box now holds the cells' screen-reader text too, which had widened the page once the table was wider than it (`Table.tsx`) |
+| 13 | "Try again", a button that reads as a link in the middle of an error sentence, was told from the red text only by its blue | 1.4.1 | `SchemaForm.tsx`, when a select's choices fail to load | Fixed: underlined |
+| 14 | The Files tab's "See details…" summaries all read alike in a list of the page's controls | 2.4.6 | `FileRow.tsx` | Fixed: "See details… of DCIM/…" for screen readers |
 
 ### What the suite's first run found
 
-The axe and keyboard suite found ten problems when it was written, all fixed in 0b13469: four texts
+The axe and keyboard suite found ten problems when it was written, all fixed: four texts
 at 4.12:1 in dark (the Import menu's exporter type, field help and "retry of #N", the log's streamed
 lines, "not a mountpoint"); the Settings used table, which scrolls and held no control, now a named
 region in the Tab order; no skip link; Next's own 404 page with no way back; the focus dropped to the

@@ -5,9 +5,9 @@ numbers follow AIM's own scheme, `1.<sprint>.<patch>` ([docs/versioning.md](docs
 green release build is a patch release. There is one section per minor version, with its patch releases summarised. The releases are the git tags
 `v1.0.0` onward; 1.19 and later are released from `main`.
 
-## [1.19.x] - released up to `v1.19.28`
+## [1.19.x] - released up to `v1.19.30`
 
-AIM as a Windows desktop app. The 1.19 releases are tagged from `v1.19.0`; the GitHub releases with the Windows installer, the zip and `SHA256SUMS` start at `v1.19.27`; the full per-release history of this sprint is kept outside the repository. What a user meets, in short:
+AIM as a Windows desktop app. The 1.19 releases are tagged from `v1.19.0`; the GitHub releases with the Windows installer, the zip and `SHA256SUMS` start at `v1.19.27`; the full per-release history of these releases is kept outside the repository. What a user meets, in short:
 
 ### Added
 
@@ -23,11 +23,12 @@ AIM as a Windows desktop app. The 1.19 releases are tagged from `v1.19.0`; the G
 - **`AIM_PARENT_LINK`, a supervisor that a parent program can own**, and desktop switches of the server (for the app to set).
 - **`corepack pnpm build:desktop`, `preflight:app`** and the Windows lane's install check, for contributors ([docs/testing.md](docs/testing.md)).
 - **Every green build of `main` publishes a GitHub release** with notes, the installer and the zip attached, from `v1.19.27`.
-- **The Docker image is published on GitHub** (`v1.19.29`, unreleased). Every release of `main` publishes `ghcr.io/hotdog-studio/aim:<version>` and `:latest`, each one tag for Linux x64 and Linux arm64, so `docker pull ghcr.io/hotdog-studio/aim:1.19.29` works without building; the GitHub release's notes carry the pull. Nothing is published for an earlier version, and building from a clone still works ([docs/deploy.md](docs/deploy.md#the-two-images)).
+- **The Docker image is published on GitHub** (`v1.19.29`). Every release of `main` publishes `ghcr.io/hotdog-studio/aim:<version>` and `:latest`, each one tag for Linux x64 and Linux arm64, so `docker pull ghcr.io/hotdog-studio/aim:1.19.29` works without building; the GitHub release's notes carry the pull. Nothing is published for an earlier version, and building from a clone still works ([docs/deploy.md](docs/deploy.md#the-two-images)).
 - **A card's Exporters and Transforms can use the global list, pick some, or pick none** (`v1.19.28`). In a card's Rules each has a **Use the global list** switch; unticked, the boxes are the card's own list, and an empty own list means none: a card with no exporter ticked is not imported, and one with no transform ticked runs none.
 
 ### Changed
 
+- **Code comments and test names give their reasons in plain words**, without internal reference numbers, and a test keeps those numbers out (`v1.19.30`); no change in behaviour.
 - **One HEIC decoder on every system.** HEIC and HEIF pictures are decoded by the decoder built into AIM (no libheif program needed).
 - **The same tool arguments on every system**, and a stop that leaves nothing behind: a killed supervisor ends its tools on Linux, and a process is told apart by its pid and start time.
 - **rclone's service has a password of its own and a port that can move.**
@@ -52,7 +53,7 @@ AIM as a Windows desktop app. The 1.19 releases are tagged from `v1.19.0`; the G
 
 ## [1.18.x] - 2026-11-13
 
-In 1.18, AIM runs natively on Windows 10 and 11 (x64) with Node 24: starting, importing and stopping (`v1.18.0`), card readers (`v1.18.1`), the real tools through one fetch command with the Immich CLI and a HEIC decoder inside AIM (`v1.18.2`), cameras (`v1.18.3`: a USB camera or phone on Windows and a network camera on any system, built and tested against stand-ins), and a final wave of fixes and checks (`v1.18.4`). There was no Windows service or installer in this sprint, no macOS or Windows on Arm, and video transforms encode in software on Windows.
+In 1.18, AIM runs natively on Windows 10 and 11 (x64) with Node 24: starting, importing and stopping (`v1.18.0`), card readers (`v1.18.1`), the real tools through one fetch command with the Immich CLI and a HEIC decoder inside AIM (`v1.18.2`), cameras (`v1.18.3`: a USB camera or phone on Windows and a network camera on any system, built and tested against stand-ins), and a final wave of fixes and checks (`v1.18.4`). There was no Windows service or installer in the 1.18 releases, no macOS or Windows on Arm, and video transforms encode in software on Windows.
 
 ### Added
 
@@ -182,7 +183,7 @@ These are the changes to how a Linux install (the image) behaves. Of the Added i
 
 ## [1.17.4] - 2026-11-12
 
-The final wave of 1.17, tag `v1.17.4`; the rest of 1.17 is under [1.17.x].
+The last release of 1.17, tag `v1.17.4`; the rest of 1.17 is under [1.17.x].
 
 ### Changed
 
@@ -208,7 +209,7 @@ The final wave of 1.17, tag `v1.17.4`; the rest of 1.17 is under [1.17.x].
 
 ## [1.17.x] - 2026-11-11
 
-1.17, hardening across the whole project. The tags are `v1.17.0`, `v1.17.1`, `v1.17.2` and `v1.17.3`; the final wave is `v1.17.4`, above.
+1.17, hardening across the whole project. The tags are `v1.17.0`, `v1.17.1`, `v1.17.2` and `v1.17.3`; the last release is `v1.17.4`, above.
 
 ### Security
 
