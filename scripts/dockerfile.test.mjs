@@ -1,5 +1,6 @@
-// Pins what the Linux Dockerfile must keep now that the arm64 image is the only platform image built from it besides the controller's amd64 one: no memory
-// option for the web build (by design, there is no cap), and that no Windows image's file is left in its build context. The Dockerfile is text, so this reads it.
+// Pins what the Linux Dockerfile must keep now that the arm64 image is the only platform image built from it besides the controller's
+// amd64 one: no memory option for the web build (by design, there is no cap), and that no Windows image's file is left in its build
+// context. The Dockerfile is text, so this reads it.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';

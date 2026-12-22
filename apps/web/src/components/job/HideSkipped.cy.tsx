@@ -564,7 +564,7 @@ describe('Hide skipped on the job page', () => {
     /**
      * Waits until the requests the page has sent to `path` have the `name` values `expected`, in the order sent. The page's own spy
      * answers at once; waiting is for the chain's next request, which the render that shows a tile sends a moment after the test saw
-     * the tile (reading the proxy's list instead failed two runs in twelve on that, gate 8fa4cdd). `alias` is the intercept whose
+     * the tile (reading the proxy's list instead failed two runs in twelve on that in a gate run). `alias` is the intercept whose
      * list is printed when it fails.
      */
     const sentAre = (path: string, alias: string, name: string, expected: ReadonlyArray<string | null>) =>
