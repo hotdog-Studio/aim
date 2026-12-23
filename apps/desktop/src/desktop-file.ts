@@ -4,7 +4,7 @@
 //
 // The format is the Desktop Entry Specification's: `[Desktop Entry]`, `Key=Value` lines, the string escapes in every value, and for `Exec` its own quoting
 // ("The Exec key"). The entry names `$APPIMAGE`, the file the user has, and never the program that runs, which sits inside the AppImage's temporary mount.
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { ENTRY_NAME, HIDDEN_ARGUMENT } from './autostart.ts';
 import { NO_HOME_MESSAGE, linuxBase, linuxHome } from './paths.ts';
 
@@ -17,8 +17,47 @@ export interface EntryFs {
   makeFolder: (folder: string) => Promise<void>;
 }
 
+/** What the applications-menu entry needs besides an entry file's calls: the names in a folder, and a copy of a file's bytes (the icons). */
+export interface MenuEntryFs extends EntryFs {
+  /** The names in the folder (not their paths); a folder that is not there has none. Any other failure throws. */
+  list: (folder: string) => Promise<string[]>;
+  /** Puts the bytes of `from` at `to`, whole or not at all. Throws when `from` cannot be read or `to` cannot be written. */
+  copy: (from: string, to: string) => Promise<void>;
+}
+
+/** The three system calls an atomic write makes, so a test can make one of them fail. */
+export interface AtomicIo {
+  writeFile: (file: string, data: string | Uint8Array) => Promise<void>;
+  rename: (from: string, to: string) => Promise<void>;
+  rm: (file: string) => Promise<void>;
+}
+
+const realAtomicIo: AtomicIo = {
+  writeFile: (file, data) => writeFile(file, data),
+  rename,
+  rm: (file) => rm(file, { force: true }),
+};
+
+/** Counts the temporary files this process has named, so no two writes share a name. */
+let temporaryCount = 0;
+
+/**
+ * Writes `data` to a temporary file beside `file` and renames it over `file`, so a reader (a menu scanner, or a crash) never sees half a file: a failure leaves the old
+ * file whole, or none when there was none, and removes the temporary file. The temporary name ends in `.tmp`, never in `.desktop`, so no scanner takes it for an entry.
+ */
+export async function writeAtomically(file: string, data: string | Uint8Array, io: AtomicIo = realAtomicIo): Promise<void> {
+  const temporary = `${file}.${process.pid}.${temporaryCount++}.tmp`;
+  try {
+    await io.writeFile(temporary, data);
+    await io.rename(temporary, file);
+  } catch (error) {
+    await io.rm(temporary).catch(() => undefined);
+    throw error;
+  }
+}
+
 /** The real file system. */
-export const nodeEntryFs: EntryFs = {
+export const nodeEntryFs: MenuEntryFs = {
   read: async (file) => {
     try {
       return await readFile(file, 'utf8');
@@ -27,11 +66,20 @@ export const nodeEntryFs: EntryFs = {
       throw error;
     }
   },
-  write: (file, text) => writeFile(file, text, 'utf8'),
+  write: (file, text) => writeAtomically(file, text),
   remove: (file) => rm(file, { force: true }),
   makeFolder: async (folder) => {
     await mkdir(folder, { recursive: true });
   },
+  list: async (folder) => {
+    try {
+      return await readdir(folder);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+  },
+  copy: async (from, to) => writeAtomically(to, await readFile(from)),
 };
 
 /** The string escapes of the specification's "Basic format of the file": a backslash, a new line, a tab and a carriage return. The backslash is done first so the ones the others add stay single. */

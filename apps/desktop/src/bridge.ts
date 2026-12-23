@@ -12,19 +12,31 @@ import type { PageNotice } from './page-calls.ts';
 import type { FileKind } from './pickers.ts';
 import type { DesktopSettings } from './settings.ts';
 
+/** Who has AIM's entry in the applications menu: AIM itself, another program (an entry of its own names this AppImage), or nobody can (AIM does not run from an AppImage, or the system is Windows). */
+export type MenuEntryKind = 'own' | 'elsewhere' | 'unavailable';
+
 /** What the page is told at once, without a call: the window is started with it (`infoArgument`). */
 export interface AimDesktopInfo {
   version: string;
   platform: DesktopPlatform;
   /** The sentence that says the default import folder was kept out of OneDrive, or `null` when it was not. */
   importFolderNote: string | null;
+  /** Chromium's sandbox is off in this run (Linux: the system does not let AIM use it, and AIM runs without it). Always `false` on Windows. */
+  sandboxOff: boolean;
+  /** Who has AIM's entry in the applications menu. Always `'unavailable'` on Windows. */
+  menuEntry: MenuEntryKind;
+}
+
+/** The information as the shell makes it: Windows has neither a sandbox that is off nor a menu entry, whatever the parts say. */
+export function desktopInfo(parts: AimDesktopInfo): AimDesktopInfo {
+  return parts.platform === 'linux' ? parts : { ...parts, sandboxOff: false, menuEntry: 'unavailable' };
 }
 
 /**
  * The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is
- * written only after the native question, through `setOtherDevices`), so the type and the main process both refuse them.
+ * written only after the native question, through `setOtherDevices`), so the type and the main process both refuse them. `menuEntryWritten` is the shell's own mark too.
  */
-export const PAGE_SETTINGS = ['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown'] as const;
+export const PAGE_SETTINGS = ['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown', 'menuEntry'] as const;
 
 export type PageSetting = (typeof PAGE_SETTINGS)[number];
 
@@ -124,10 +136,11 @@ export function parseInfo(argv: readonly string[]): AimDesktopInfo | null {
     return null;
   }
   if (!isRecord(parsed)) return null;
-  const { version, platform, importFolderNote } = parsed;
+  const { version, platform, importFolderNote, sandboxOff, menuEntry } = parsed;
   if (typeof version !== 'string' || (platform !== 'win32' && platform !== 'linux')) return null;
   if (importFolderNote !== null && typeof importFolderNote !== 'string') return null;
-  return { version, platform, importFolderNote };
+  if (typeof sandboxOff !== 'boolean' || (menuEntry !== 'own' && menuEntry !== 'elsewhere' && menuEntry !== 'unavailable')) return null;
+  return { version, platform, importFolderNote, sandboxOff, menuEntry };
 }
 
 /** The IPC call the preload has: Electron's `ipcRenderer.invoke`. */
@@ -178,6 +191,8 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke, subscribe: Su
     version: info.version,
     platform: info.platform,
     importFolderNote: info.importFolderNote,
+    sandboxOff: info.sandboxOff,
+    menuEntry: info.menuEntry,
     getSettings: async () => (await sentenceCall(invoke, CHANNELS.getSettings)) as PageSettings,
     setSettings: async (patch) => (await sentenceCall(invoke, CHANNELS.setSettings, patch)) as PageSettings,
     pickFolder: async (options) => (await invoke(CHANNELS.pickFolder, options)) as string | null,

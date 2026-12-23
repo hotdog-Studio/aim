@@ -33,8 +33,8 @@ function fakeSettings(start: DesktopSettings = { ...DEFAULT_SETTINGS }) {
   // What the handlers are given: the file's read and the shell's own `update` over the file's read and write (`settings-store.ts`), which the mocks stand behind.
   const store = createSettingsStore({
     read: async () => {
-      const { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown } = await read();
-      return { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown };
+      const { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown, menuEntry, menuEntryWritten } = await read();
+      return { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown, menuEntry, menuEntryWritten };
     },
     write,
     log: () => undefined,
@@ -89,7 +89,13 @@ describe('validatePatch', () => {
     expect(validatePatch({ trayHintShown: true, startAtSignIn: false })).toEqual({ trayHintShown: true, startAtSignIn: false });
     expect(validatePatch({})).toEqual({});
     expect(validatePatch(Object.assign(Object.create(null) as object, { openOnCard: true }))).toEqual({ openOnCard: true });
-    expect([...PAGE_SETTINGS].sort()).toEqual(['openOnCard', 'showWindowAtSignIn', 'startAtSignIn', 'trayHintShown']);
+    expect([...PAGE_SETTINGS].sort()).toEqual(['menuEntry', 'openOnCard', 'showWindowAtSignIn', 'startAtSignIn', 'trayHintShown']);
+  });
+
+  it('takes the menu entry\'s switch, and refuses the mark of whether AIM wrote it, which is the shell\'s own', () => {
+    expect(validatePatch({ menuEntry: false })).toEqual({ menuEntry: false });
+    expect(() => validatePatch({ menuEntryWritten: true })).toThrow(REFUSED);
+    expect(() => validatePatch({ menuEntry: 'yes' })).toThrow(REFUSED);
   });
 
   it.each([

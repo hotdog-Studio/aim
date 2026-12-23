@@ -5,7 +5,7 @@
 // for other devices are `@getOtherDevices` and `@setOtherDevices`, and the shell behind them is what `installBridge` gives back: it remembers the switch
 // as the shell does (turning it on makes the state the spec said it becomes, turning it off makes it off), and the spec may change what it says or make it refuse.
 
-import type { AimDesktop, DesktopPlatform, DesktopSettings, OtherDevicesState, PageSettings } from '../../src/lib/desktop.ts';
+import type { AimDesktop, DesktopPlatform, DesktopSettings, MenuEntryKind, OtherDevicesState, PageSettings } from '../../src/lib/desktop.ts';
 
 const holder = (win: Window): { aimDesktop?: unknown } => win as unknown as { aimDesktop?: unknown };
 
@@ -24,10 +24,14 @@ export interface StandInOptions {
   otherDevices?: { state?: OtherDevicesState; turnedOn?: OtherDevicesState; refuse?: string };
   /** The shell's settings document at the start, over the defaults of a first start (the pane's switches). */
   settings?: Partial<DesktopSettings>;
+  /** Who has AIM's entry in the applications menu. Default: AIM itself on Linux, nobody on Windows. */
+  menuEntry?: MenuEntryKind;
+  /** Chromium's sandbox is off (Linux). Default: on. */
+  sandboxOff?: boolean;
 }
 
 /** What the shell's settings document is at a first start. */
-export const FIRST_SETTINGS: DesktopSettings = { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false };
+export const FIRST_SETTINGS: DesktopSettings = { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false };
 
 /** The shell behind the settings calls, the push and the log folder: what a spec changes while the page is mounted. */
 export interface SettingsShell {
@@ -60,7 +64,8 @@ function settingsStubs(start: Partial<DesktopSettings> = {}): { calls: Pick<AimD
   const getStub = cy.stub().as('getSettings').callsFake(() => (readFailure === undefined ? Promise.resolve({ ...current }) : Promise.reject(new Error(readFailure))));
   const setStub = cy.stub().as('setSettings').callsFake((patch: Partial<DesktopSettings>) => {
     if (refusal !== undefined) return Promise.reject(new Error(refusal));
-    current = { ...current, ...patch, revision: current.revision + 1 };
+    // As the shell does: turning the menu entry on is the entry being written.
+    current = { ...current, ...patch, ...(patch.menuEntry === true ? { menuEntryWritten: true } : {}), revision: current.revision + 1 };
     push();
     return Promise.resolve({ ...current });
   });
@@ -161,6 +166,8 @@ export function installBridge(options: StandInOptions = {}): OtherDevicesShell &
     version: '1.19.0',
     platform,
     importFolderNote: note,
+    sandboxOff: options.sandboxOff === true,
+    menuEntry: options.menuEntry ?? (platform === 'linux' ? 'own' : 'unavailable'),
     ...settings.calls,
     pickFolder: pickFolder as unknown as AimDesktop['pickFolder'],
     pickFile: pickFile as unknown as AimDesktop['pickFile'],
@@ -196,6 +203,8 @@ export function installHeldBridge(): { close(answer: string | null): void } {
     version: '1.19.0',
     platform: 'win32',
     importFolderNote: null,
+    sandboxOff: false,
+    menuEntry: 'unavailable',
     ...settingsStubs().calls,
     pickFolder,
     pickFile: cy.stub().as('pickFile').resolves(null),

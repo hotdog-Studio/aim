@@ -1,6 +1,7 @@
 // The shell's types: where it is, what the window's close asks of it, the window as it uses it, what it is given and what it gives back.
 // Types only: `shell.ts` makes the shell, and re-exports these for the files that name them (`window.ts`, the tests' harness).
 import type { AutostartControl } from './autostart.ts';
+import type { MenuEntryControl } from './menu-entry-linux.ts';
 import type { PageSettings } from './bridge.ts';
 import type { SettingsAccess } from './ipc.ts';
 import type { OtherDevicesAccess } from './network.ts';
@@ -187,6 +188,11 @@ export interface ShellDeps {
   note?: (line: string) => void;
   /** The system's start entry (`autostart.ts`): read once at each start, and made to follow every change of `startAtSignIn`. Absent: the switch is only stored. */
   autostart?: AutostartControl;
+  /**
+   * AIM's entry in the applications menu (`menu-entry-linux.ts`; Linux, run from an AppImage): made to follow the settings and the AppImage at each start, and the page's
+   * switch `menuEntry` changes it before the setting is saved. Absent: the switch is only stored.
+   */
+  menuEntry?: MenuEntryControl;
   /**
    * Called after every write of the settings that worked (the tray's menu, the page, the hint, the ports a start chooses), with the document
    * written and the one remembered before it (none before the first read). It may return a promise. A throw or a rejection is logged

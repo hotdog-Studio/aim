@@ -24,7 +24,7 @@ const written = (settings: Partial<DesktopSettings>): Promise<void> => mkdir(pat
 
 describe('the defaults', () => {
   it('are the shared names and values of the sprint', () => {
-    expect(DEFAULT_SETTINGS).toEqual({ webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false });
+    expect(DEFAULT_SETTINGS).toEqual({ webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false });
   });
 });
 
@@ -51,7 +51,7 @@ describe('readSettings', () => {
   });
 
   it('reads a file written by writeSettings', async () => {
-    const settings = { webPort: 8010, workerPort: 8011, startAtSignIn: true, showWindowAtSignIn: true, openOnCard: false, otherDevices: true, trayHintShown: true };
+    const settings = { webPort: 8010, workerPort: 8011, startAtSignIn: true, showWindowAtSignIn: true, openOnCard: false, otherDevices: true, trayHintShown: true, menuEntry: false, menuEntryWritten: true };
     await writeSettings(file, settings);
     expect(await readSettings(file)).toEqual(settings);
   });
@@ -95,6 +95,24 @@ describe('readSettings', () => {
   ])('a port that is %s gives the default pair, and the other settings are kept', async (_name, ports) => {
     await written({ ...ports, startAtSignIn: true } as Partial<DesktopSettings>);
     expect(await readSettings(file)).toEqual({ ...DEFAULT_SETTINGS, startAtSignIn: true });
+  });
+
+  it('a file from before the menu entry has no menu keys and reads them as the defaults: the switch on, nothing written yet', async () => {
+    await written({ webPort: 8020, workerPort: 8021, startAtSignIn: true, openOnCard: false } as Partial<DesktopSettings>);
+    const settings = await readSettings(file);
+    expect(settings.menuEntry).toBe(true);
+    expect(settings.menuEntryWritten).toBe(false);
+    expect(settings).toEqual({ ...DEFAULT_SETTINGS, webPort: 8020, workerPort: 8021, startAtSignIn: true, openOnCard: false });
+  });
+
+  it('a menu key that is not true or false gives that key its default', async () => {
+    await written({ menuEntry: 'no', menuEntryWritten: 1 } as unknown as Partial<DesktopSettings>);
+    expect(await readSettings(file)).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('reads the menu keys the file has', async () => {
+    await written({ menuEntry: false, menuEntryWritten: true });
+    expect(await readSettings(file)).toEqual({ ...DEFAULT_SETTINGS, menuEntry: false, menuEntryWritten: true });
   });
 
   it('a switch that is not true or false gives that switch its default', async () => {

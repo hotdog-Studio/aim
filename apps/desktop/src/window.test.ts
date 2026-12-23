@@ -406,7 +406,7 @@ describe('guardNavigation (the window stays inside its own origin)', () => {
 });
 
 describe('windowOptions', () => {
-  const info: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: null };
+  const info: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: null, sandboxOff: false, menuEntry: 'unavailable' };
   const options = windowOptions({ preload: 'C:\\app\\dist\\preload.cjs', info, devTools: false });
 
   it('has context isolation and the sandbox on and no Node in the page', () => {

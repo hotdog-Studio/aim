@@ -9,6 +9,8 @@ function bridge(extra: Partial<Record<keyof AimDesktop, unknown>> = {}): unknown
     version: '1.19.0',
     platform: 'win32',
     importFolderNote: null,
+    sandboxOff: false,
+    menuEntry: 'unavailable',
     getSettings: vi.fn(),
     setSettings: vi.fn(),
     pickFolder: vi.fn(),
@@ -46,6 +48,12 @@ describe('aimDesktop', () => {
     expect(aimDesktop()).toBe(found);
   });
 
+  it.each(['own', 'elsewhere', 'unavailable'])('is the bridge of a Linux app whose menu entry is %s and whose sandbox is off', (menuEntry) => {
+    const found = bridge({ platform: 'linux', menuEntry, sandboxOff: true });
+    holder.aimDesktop = found;
+    expect(aimDesktop()).toBe(found);
+  });
+
   it('is the same object every time, so a component that reads it twice sees no change', () => {
     holder.aimDesktop = bridge();
     expect(aimDesktop()).toBe(aimDesktop());
@@ -61,6 +69,11 @@ describe('aimDesktop', () => {
     ['a bridge with an empty platform', bridge({ platform: '' })],
     ['a bridge whose platform is a number', bridge({ platform: 7 })],
     ['a bridge whose note is a number', bridge({ importFolderNote: 7 })],
+    ['a bridge with no sandbox answer (a shell of an older build)', bridge({ sandboxOff: undefined })],
+    ['a bridge whose sandbox answer is text', bridge({ sandboxOff: 'yes' })],
+    ['a bridge with no menu entry answer (a shell of an older build)', bridge({ menuEntry: undefined })],
+    ['a bridge whose menu entry is a boolean', bridge({ menuEntry: true })],
+    ['a bridge whose menu entry is a kind nobody knows', bridge({ menuEntry: 'maybe' })],
     ['a bridge with no folder picker', bridge({ pickFolder: undefined })],
     ['a bridge whose file picker is not a function', bridge({ pickFile: 'yes' })],
     ['a bridge with no settings call', bridge({ getSettings: undefined })],

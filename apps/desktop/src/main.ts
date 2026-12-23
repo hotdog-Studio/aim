@@ -12,6 +12,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
 import { autostartFor, isHiddenStart } from './autostart.ts';
 import { autostartFile, linuxAutostart } from './autostart-linux.ts';
+import { desktopInfo } from './bridge.ts';
+import type { MenuEntryKind } from './bridge.ts';
 import { planBoot, readKnownFolders } from './boot.ts';
 import type { BootPlan } from './boot.ts';
 import { nodeEntryFs } from './desktop-file.ts';
@@ -21,6 +23,8 @@ import { ACK_FOLDER, LAUNCH_FIELD, createAckFiles, nodeAckIo } from './launch-ac
 import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
 import { createProgramsRunning } from './install-programs.ts';
+import { createMenuEntry } from './menu-entry-linux.ts';
+import type { MenuEntryControl } from './menu-entry-linux.ts';
 import type { DesktopPlatform } from './paths.ts';
 import { lockReadersFor, runTool, systemPortHolders } from './port-holder-system.ts';
 import { isExecutableFile, programOnPath } from './program-path.ts';
@@ -36,7 +40,7 @@ import { atomicWrite, chooseOpener, pathFacts, startSmoke, writeSmokeLine } from
 import type { AppFacts } from './smoke.ts';
 import { readSettings, writeSettings } from './settings.ts';
 import { createShell } from './shell.ts';
-import { STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STILL_CLOSING_TITLE } from './texts.ts';
+import { STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STILL_CLOSING_TITLE, sandboxLines } from './texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE, trayHostPresent, waitForTrayHost } from './tray-host-linux.ts';
 import { createTray } from './tray.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
@@ -88,10 +92,42 @@ function findTrayHost(platform: DesktopPlatform): Promise<boolean> {
   });
 }
 
-/** Asks for the tray host, then builds the shell. The wait never throws; a shell that cannot be built ends the launch as `enter` does when it cannot. */
+/** What the shell did and why also goes to `shell.log` beside the server's log: an installed Windows program writes its standard error nowhere (shell-log.ts). */
+function makeLogs(plan: Extract<BootPlan, { ok: true }>): { shellLog: ReturnType<typeof createShellLog>; log: (error: unknown) => void } {
+  const shellLog = createShellLog(path.join(path.dirname(plan.paths.logFile), SHELL_LOG_NAME), nodeShellLogIo, () => new Date());
+  const log = (error: unknown): void => {
+    console.error('aim: something failed and AIM went on:', error);
+    shellLog.failure('aim: something failed and AIM went on', error);
+  };
+  return { shellLog, log };
+}
+
+/**
+ * AIM's entry in the applications menu: only on Linux, and only when AIM runs from an AppImage (`$APPIMAGE` is the file the entry starts; without it there is nothing for
+ * an entry to start). The icons are the ones the shell ships for Linux.
+ */
+function makeMenuEntry(plan: Extract<BootPlan, { ok: true }>, log: (error: unknown) => void): MenuEntryControl | undefined {
+  const appImage = process.env.APPIMAGE;
+  if (plan.platform !== 'linux' || appImage === undefined || appImage === '') return undefined;
+  return createMenuEntry({
+    env: process.env,
+    home: app.getPath('home'),
+    appImage,
+    iconsDir: path.join(plan.iconsDir, 'linux'),
+    fs: nodeEntryFs,
+    run: runTool,
+    find: (name) => programOnPath(name, process.env, isExecutableFile),
+    log,
+  });
+}
+
+/** Asks for the tray host and for who has the menu entry (neither writes anything), then builds the shell. The waits never throw; a shell that cannot be built ends the launch as `enter` does when it cannot. */
 function runShell(plan: Extract<BootPlan, { ok: true }>): void {
-  void findTrayHost(plan.platform)
-    .then((trayHost) => startShell(plan, trayHost))
+  const logs = makeLogs(plan);
+  const menuEntry = makeMenuEntry(plan, logs.log);
+  const menuKind: Promise<MenuEntryKind> = menuEntry?.kind() ?? Promise.resolve('unavailable');
+  void Promise.all([findTrayHost(plan.platform), menuKind])
+    .then(([trayHost, kind]) => startShell(plan, { trayHost, menuEntry, menuKind: kind, ...logs }))
     .catch((error: unknown) => {
       const message = `AIM could not start: ${error instanceof Error ? error.message : String(error)}`;
       smoke?.launchFailed('run', message);
@@ -100,21 +136,34 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     });
 }
 
-/** The shell, built from a plan that works, with Electron's events registered. Wiring only. `trayHost`: a tray is made only when the desktop has one. */
-function startShell(plan: Extract<BootPlan, { ok: true }>, trayHost: boolean): void {
+/** What the start found out before the shell was built, and the logs. */
+interface StartParts {
+  /** The desktop has a tray host: a tray is made only when it does. */
+  trayHost: boolean;
+  /** AIM's entry in the applications menu; none on Windows and for a run that is not an AppImage. */
+  menuEntry: MenuEntryControl | undefined;
+  menuKind: MenuEntryKind;
+  shellLog: ReturnType<typeof createShellLog>;
+  log: (error: unknown) => void;
+}
+
+/** The shell, built from a plan that works, with Electron's events registered. Wiring only. */
+function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): void {
+  const { trayHost, menuEntry, shellLog, log } = parts;
   const settingsFile = plan.paths.settingsFile;
   const settings = { read: () => readSettings(settingsFile), write: (next: Parameters<typeof writeSettings>[1]) => writeSettings(settingsFile, next) };
-  const info = { version: app.getVersion(), platform: plan.platform, importFolderNote: plan.importFolderNote };
+  // Chromium's sandbox is off when the launcher (or the user) passed `--no-sandbox`: the system does not let AIM use it. Only Linux has the question.
+  const sandboxOff = plan.platform === 'linux' && app.commandLine.hasSwitch('no-sandbox');
+  const info = desktopInfo({ version: app.getVersion(), platform: plan.platform, importFolderNote: plan.importFolderNote, sandboxOff, menuEntry: parts.menuKind });
   smoke?.recordApp(smokeAppFacts());
-  // What the shell did and why also goes to `shell.log` beside the server's log: an installed Windows program writes its standard error nowhere (shell-log.ts).
-  const shellLog = createShellLog(path.join(path.dirname(plan.paths.logFile), SHELL_LOG_NAME), nodeShellLogIo, () => new Date());
-  const log = (error: unknown): void => {
-    console.error('aim: something failed and AIM went on:', error);
-    shellLog.failure('aim: something failed and AIM went on', error);
-  };
   // What was found of the tray host is told once, in the shell's own log too (Linux only: Windows always has a tray).
   if (plan.platform === 'linux') {
     const line = trayHost ? TRAY_HOST_ANSWERED_LINE : NO_TRAY_HOST_LINE;
+    console.error(line);
+    shellLog.line(line);
+  }
+  // A sandbox that is off is told at every start, because the Settings pane says so too.
+  for (const line of sandboxLines(info.sandboxOff)) {
     console.error(line);
     shellLog.line(line);
   }
@@ -247,6 +296,7 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, trayHost: boolean): v
         }
       : {}),
     notify: (notice, tray, onClick) => notifier.notify(notice, tray, onClick),
+    ...(menuEntry === undefined ? {} : { menuEntry }),
     startHidden: isHiddenStart(process.argv),
     // Start at sign-in. An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry. On Linux the entry names the AppImage file ($APPIMAGE), never the program inside its mount; without one the switch is only stored, and the log says so.
     autostart: autostartFor({

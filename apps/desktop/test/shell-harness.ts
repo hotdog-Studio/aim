@@ -2,6 +2,7 @@
 // tray whose every step the test decides. It holds no test of its own, and nothing here loads Electron.
 import { vi } from 'vitest';
 import type { AutostartControl } from '../src/autostart.ts';
+import type { MenuEntryControl } from '../src/menu-entry-linux.ts';
 import { desktopPaths } from '../src/paths.ts';
 import type { DesktopPlatform } from '../src/paths.ts';
 import { expectedProof } from '../src/proof.ts';
@@ -101,6 +102,8 @@ export interface Options {
    * was read": an unpackaged run); `syncFails` and `applyFails` make that call reject.
    */
   autostart?: { entry?: boolean | null; syncFails?: Error; readFails?: Error; applyFails?: Error; applyGate?: Promise<void>; applyKeepsOnFail?: boolean };
+  /** The shell is given this applications-menu entry control (Linux; default: none, as on Windows and for a run that is not an AppImage). */
+  menuEntry?: MenuEntryControl;
   /** The user can see the page (the window is shown, in front and focused) from the start. Default: no. */
   front?: boolean;
   /** The shell's own environment (`ShellDeps.env`). Default: `{ PATH: 'x' }`. */
@@ -344,6 +347,7 @@ export function harness(options: Options = {}) {
     ...(options.startHidden === undefined ? {} : { startHidden: options.startHidden }),
     ...(options.autostart === undefined ? {} : { autostart }),
     ...(options.autostartControl === undefined ? {} : { autostart: options.autostartControl }),
+    ...(options.menuEntry === undefined ? {} : { menuEntry: options.menuEntry }),
     ...(options.tray === true || options.trayThrows === true ? { createTray, notify } : {}),
   };
   const shell = createShell(deps);

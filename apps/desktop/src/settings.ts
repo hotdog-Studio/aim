@@ -7,7 +7,7 @@ import { renameOnce, renameRetry, retryRefused, waitFor } from './rename-retry.t
 /**
  * What the shell remembers. The ports are remembered (the web's origin must not change between starts); the switches `startAtSignIn`, `showWindowAtSignIn`
  * and `openOnCard` are the tray's, and `otherDevices` is the shell's own: it is written only by the shell, after the native question, and the page
- * cannot set it (`PAGE_SETTINGS`). The key `network` of an earlier build is not a setting any more: a file that still holds it keeps it as
+ * cannot set it (`PAGE_SETTINGS`), nor `menuEntryWritten`. The key `network` of an earlier build is not a setting any more: a file that still holds it keeps it as
  * a key this release does not know, and nothing reads it. A key a release does not know is ignored when reading and a key that is missing takes
  * its default, so a later release adds a setting without a migration.
  */
@@ -20,6 +20,10 @@ export interface DesktopSettings {
   openOnCard: boolean;
   otherDevices: boolean;
   trayHintShown: boolean;
+  /** AIM is in the applications menu (Linux): the switch in Settings. The page may set it; the shell makes the entry follow. */
+  menuEntry: boolean;
+  /** AIM has written its menu entry once. An entry that was written and is gone was deleted by hand, and is not made again. Written only by the shell. */
+  menuEntryWritten: boolean;
 }
 
 /** The first start's settings: the web on 8000 and the worker on 8001, the tray's switches as the sprint shares them. */
@@ -31,6 +35,8 @@ export const DEFAULT_SETTINGS: Readonly<DesktopSettings> = Object.freeze({
   openOnCard: true,
   otherDevices: false,
   trayHintShown: false,
+  menuEntry: true,
+  menuEntryWritten: false,
 });
 
 /**
@@ -81,6 +87,8 @@ function settingsOf(parsed: Record<string, unknown>): DesktopSettings {
     openOnCard: flag(parsed.openOnCard, DEFAULT_SETTINGS.openOnCard),
     otherDevices: flag(parsed.otherDevices, DEFAULT_SETTINGS.otherDevices),
     trayHintShown: flag(parsed.trayHintShown, DEFAULT_SETTINGS.trayHintShown),
+    menuEntry: flag(parsed.menuEntry, DEFAULT_SETTINGS.menuEntry),
+    menuEntryWritten: flag(parsed.menuEntryWritten, DEFAULT_SETTINGS.menuEntryWritten),
   };
 }
 

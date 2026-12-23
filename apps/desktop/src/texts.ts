@@ -125,6 +125,17 @@ export function startEntryRefusedText(platform: DesktopPlatform): string {
   return platform === 'win32' ? START_ENTRY_REFUSED : START_ENTRY_REFUSED_LINUX;
 }
 
+/** What the page says under "Show AIM in the applications menu" when the system would not let AIM change its menu entry (the switch shows what the system has). */
+export const MENU_ENTRY_REFUSED = 'The system did not let AIM change its menu entry, so the switch shows what the system has. Try again.';
+
+/** The line AIM writes to its logs at every start whose Chromium sandbox is off (Linux: the system does not let AIM use it). */
+export const SANDBOX_OFF_LINE = "Chromium's sandbox is off on this system";
+
+/** The lines the start writes about the sandbox: one when it is off, none when it is on. */
+export function sandboxLines(off: boolean): string[] {
+  return off ? [SANDBOX_OFF_LINE] : [];
+}
+
 /** What the page says when the file manager could not open the log folder (the real text is logged in the main process). */
 export const LOG_FOLDER_FAILED = 'AIM could not open the log folder.';
 

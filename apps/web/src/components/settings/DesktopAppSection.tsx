@@ -4,11 +4,11 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { useDesktop } from '../../hooks/useDesktop.ts';
 import type { AimDesktop, PageSettings } from '../../lib/desktop.ts';
-import { DESKTOP_APP_ANCHOR, DESKTOP_APP_TITLE, NEEDS_START_AT_SIGN_IN, OPEN_LOG_FOLDER, PANE_SWITCHES, switchEnabled } from '../../lib/desktop-pane.ts';
+import { DESKTOP_APP_ANCHOR, DESKTOP_APP_TITLE, MENU_ENTRY_LABEL, NEEDS_START_AT_SIGN_IN, OPEN_LOG_FOLDER, PANE_SWITCHES, SANDBOX_LINK_TEXT, SANDBOX_LINK_URL, SANDBOX_OFF_TEXT, menuEntrySwitch, switchEnabled } from '../../lib/desktop-pane.ts';
 import type { PaneSwitch } from '../../lib/desktop-pane.ts';
 import { sentenceOf } from '../../lib/other-devices.ts';
 import { Button } from '../ui/Button.tsx';
-import { ERROR, HINT, MUTED } from '../ui/text.ts';
+import { ERROR, HINT, LINK_BUTTON, MUTED } from '../ui/text.ts';
 import { OtherDevices } from './OtherDevices.tsx';
 
 /**
@@ -22,7 +22,10 @@ export function DesktopAppSection({ authDisabled = false }: Readonly<{ authDisab
   return desktop === undefined ? null : <Pane desktop={desktop} authDisabled={authDisabled} />;
 }
 
-type Sentences = Partial<Record<PaneSwitch | 'read' | 'folder', string>>;
+/** What a switch of the pane changes: the tray's items, and the menu switch that only the Linux app has. */
+type Changing = PaneSwitch | 'menuEntry';
+
+type Sentences = Partial<Record<Changing | 'read' | 'folder', string>>;
 
 function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDisabled: boolean }>): ReactElement {
   const headingId = useId();
@@ -31,7 +34,7 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
   const [settings, setSettings] = useState<PageSettings>();
   /** The sentence of the last call that failed, by what it was for; kept until the next call for the same. */
   const [sentences, setSentences] = useState<Sentences>({});
-  const [changing, setChanging] = useState<PaneSwitch>();
+  const [changing, setChanging] = useState<Changing>();
   const alive = useRef(true);
   /** The sequence number of the document the pane shows: a document is adopted only when it is newer, so an answer that is older than a push already seen is dropped whatever order they arrive in. */
   const held = useRef(0);
@@ -105,7 +108,7 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
     if (globalThis.location.hash === `#${DESKTOP_APP_ANCHOR}`) sectionRef.current?.scrollIntoView();
   }, []);
 
-  async function change(key: PaneSwitch, value: boolean): Promise<void> {
+  async function change(key: Changing, value: boolean): Promise<void> {
     setChanging(key);
     say(key, undefined);
     try {
@@ -128,6 +131,12 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
       if (alive.current) say('folder', sentenceOf(error));
     }
   }
+
+  const menu = menuEntrySwitch(desktop.platform, desktop.menuEntry);
+  const menuEnabled = settings !== undefined && changing !== 'menuEntry' && menu.enabled;
+  const menuNoteId = `${rows}-menuEntry-note`;
+  const menuErrorId = `${rows}-menuEntry-error`;
+  const menuDescribedBy = [menu.note === undefined ? undefined : menuNoteId, sentences.menuEntry === undefined ? undefined : menuErrorId].filter(Boolean).join(' ') || undefined;
 
   return (
     <section id={DESKTOP_APP_ANCHOR} ref={sectionRef} aria-labelledby={headingId} className="space-y-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
@@ -177,7 +186,44 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
             </li>
           );
         })}
+        {menu.shown && (
+          <li className="space-y-0.5">
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                role="switch"
+                // The switch shows what the system has: an entry that another program manages, or that cannot be made, is not AIM's, whatever the setting says.
+                checked={menu.enabled && settings?.menuEntry === true}
+                disabled={!menuEnabled}
+                aria-describedby={menuDescribedBy}
+                onChange={(event) => void change('menuEntry', event.target.checked)}
+              />
+              <span className={menuEnabled ? undefined : MUTED}>{MENU_ENTRY_LABEL}</span>
+            </label>
+            {menu.note !== undefined && (
+              <p id={menuNoteId} className={HINT}>
+                {menu.note}
+              </p>
+            )}
+            <p role="status" aria-live="polite" className={HINT}>
+              {changing === 'menuEntry' ? 'Working…' : ''}
+            </p>
+            {sentences.menuEntry !== undefined && (
+              <p id={menuErrorId} role="alert" className={ERROR}>
+                {sentences.menuEntry}
+              </p>
+            )}
+          </li>
+        )}
       </ul>
+      {desktop.platform === 'linux' && desktop.sandboxOff && (
+        <p className={HINT}>
+          {SANDBOX_OFF_TEXT}{' '}
+          <a href={SANDBOX_LINK_URL} target="_blank" rel="noreferrer" className={LINK_BUTTON}>
+            {SANDBOX_LINK_TEXT}
+          </a>
+        </p>
+      )}
       <OtherDevices authDisabled={authDisabled} headingLevel={3} />
       <div className="space-y-1 border-t border-zinc-200 pt-3 dark:border-zinc-800">
         <Button onClick={() => void openLogFolder()}>{OPEN_LOG_FOLDER}</Button>

@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { FILE_KIND_EXTENSIONS, NOTICE_LIMITS, fileKindOf } from '../../web/src/lib/desktop.ts';
 import { appPath } from '../../web/src/lib/desktop-feed.ts';
 import { READ_PARAM as WEB_READ_PARAM, clickedEntry, withoutClickedEntry } from '../../web/src/lib/desktop-read.ts';
-import { DESKTOP_APP_ANCHOR, NEEDS_START_AT_SIGN_IN, OPEN_LOG_FOLDER, OPEN_ON_CARD, OTHER_DEVICES_HEADING, PANE_SWITCHES, SHOW_WINDOW_AT_SIGN_IN, START_AT_SIGN_IN, switchEnabled } from '../../web/src/lib/desktop-pane.ts';
+import { DESKTOP_APP_ANCHOR, NEEDS_START_AT_SIGN_IN, OPEN_LOG_FOLDER, OPEN_ON_CARD, OTHER_DEVICES_HEADING, PANE_SWITCHES, SHOW_WINDOW_AT_SIGN_IN, START_AT_SIGN_IN, menuEntrySwitch, switchEnabled } from '../../web/src/lib/desktop-pane.ts';
 import { LOGIN_OFF } from '../../web/src/lib/other-devices.ts';
 import { PAGE_SETTINGS } from './bridge.ts';
 import { OTHER_DEVICES_PATH } from './shell.ts';
@@ -33,6 +33,7 @@ const PAIRS = [
   ['PageSettings', 'bridge'],
   ['OtherDevicesState', 'network'],
   ['DesktopPlatform', 'paths'],
+  ['MenuEntryKind', 'bridge'],
   ['FileKind', 'pickers'],
 ] as const;
 
@@ -97,7 +98,15 @@ describe('the web\'s mirror of the bridge', () => {
       // The drift mutual assignability cannot see: an optional member on one side only, and a readonly flip.
       'an optional member added to the folder options': real.replace('export interface PickFolderOptions {\n  defaultPath?: string;', 'export interface PickFolderOptions {\n  defaultPath?: string;\n  title?: string;'),
       'an optional member added to the file options': real.replace('  kind: FileKind;\n  defaultPath?: string;', '  kind: FileKind;\n  defaultPath?: string;\n  filters?: string[];'),
-      'an optional member added to the settings': real.replace('  trayHintShown: boolean;\n}', '  trayHintShown: boolean;\n  extra?: boolean;\n}'),
+      'an optional member added to the settings': real.replace('  menuEntryWritten: boolean;\n}', '  menuEntryWritten: boolean;\n  extra?: boolean;\n}'),
+      'a settings document without the menu switch': real.replace('  menuEntry: boolean;\n  menuEntryWritten: boolean;\n', '  menuEntryWritten: boolean;\n'),
+      'a menu switch that may be text': real.replace('  menuEntry: boolean;\n', '  menuEntry: boolean | string;\n'),
+      'an info without the sandbox answer': real.replace('  sandboxOff: boolean;\n', ''),
+      'a sandbox answer that may be text': real.replace('  sandboxOff: boolean;\n', '  sandboxOff: boolean | string;\n'),
+      'an info without the menu entry kind': real.replace('  menuEntry: MenuEntryKind;\n}', '}'),
+      'a menu entry kind with a fourth kind': real.replace("export type MenuEntryKind = 'own' | 'elsewhere' | 'unavailable';", "export type MenuEntryKind = 'own' | 'elsewhere' | 'unavailable' | 'unknown';"),
+      'a menu entry kind that lost one': real.replace("export type MenuEntryKind = 'own' | 'elsewhere' | 'unavailable';", "export type MenuEntryKind = 'own' | 'unavailable';"),
+      'a page that may set the written mark itself': real.replace("'openOnCard' | 'trayHintShown' | 'menuEntry'", "'openOnCard' | 'trayHintShown' | 'menuEntry' | 'menuEntryWritten'"),
       'a dropped call of the switch': real.replace('  setOtherDevices: (on: boolean) => Promise<OtherDevicesState>;\n', ''),
       'a dropped subscription to the settings': real.replace('  onSettingsChanged: (listener: (settings: PageSettings) => void) => () => void;\n', ''),
       'a subscription whose listener gets text': real.replace('(listener: (settings: PageSettings) => void) => () => void;', '(listener: (settings: string) => void) => () => void;'),
@@ -109,8 +118,8 @@ describe('the web\'s mirror of the bridge', () => {
       'a state with a member more': real.replace('  warnings: string[];\n  problem: string | null;', '  warnings: string[];\n  problem: string | null;\n  extra: boolean;'),
       'a state whose port may be text': real.replace('  port: number | null;\n  addresses', '  port: number | string | null;\n  addresses'),
       'an address with a part more': real.replace('addresses: { url: string; interface: string }[];', 'addresses: { url: string; interface: string; family: number }[];'),
-      'the retired network switch still in the settings': real.replace('  otherDevices: boolean;\n  trayHintShown: boolean;\n}', '  otherDevices: boolean;\n  network: boolean;\n  trayHintShown: boolean;\n}'),
-      'a page that may set the switch itself': real.replace("'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'trayHintShown'", "'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'otherDevices' | 'trayHintShown'"),
+      'the retired network switch still in the settings': real.replace('  otherDevices: boolean;\n  trayHintShown: boolean;\n', '  otherDevices: boolean;\n  network: boolean;\n  trayHintShown: boolean;\n'),
+      'a page that may set the switch itself': real.replace("'openOnCard' | 'trayHintShown'", "'openOnCard' | 'otherDevices' | 'trayHintShown'"),
       'a readonly flip': real.replace('export interface AimDesktopInfo {\n  version: string;', 'export interface AimDesktopInfo {\n  readonly version: string;'),
       'a call that may answer undefined': real.replace('pickFolder: (options: PickFolderOptions) => Promise<string | null>', 'pickFolder: (options: PickFolderOptions) => Promise<string | null | undefined>'),
     };
@@ -200,6 +209,13 @@ describe('the pane "Desktop app" and the tray menu', () => {
     for (const { key } of PANE_SWITCHES) expect(PAGE_SETTINGS as readonly string[]).toContain(key);
     expect(OTHER_DEVICES_PATH).toBe(`/settings#${DESKTOP_APP_ANCHOR}`);
     expect(isAppPath(OTHER_DEVICES_PATH)).toBe(true);
+  });
+
+  it('shows the menu switch on Linux only, and names its page setting, which the page may change', () => {
+    expect(menuEntrySwitch('linux', 'own')).toMatchObject({ shown: true, enabled: true });
+    expect(menuEntrySwitch('win32', 'own').shown).toBe(false);
+    expect(PAGE_SETTINGS as readonly string[]).toContain('menuEntry');
+    expect(PAGE_SETTINGS as readonly string[]).not.toContain('menuEntryWritten');
   });
 
   it('greys "Show the window at sign-in" while "Start when I sign in" is off, as the tray does, and no other switch', () => {

@@ -17,10 +17,12 @@ export interface DesktopSettings {
   openOnCard: boolean;
   otherDevices: boolean;
   trayHintShown: boolean;
+  menuEntry: boolean;
+  menuEntryWritten: boolean;
 }
 
-/** The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is turned with `setOtherDevices`, after a question the shell asks). */
-export type PageSetting = 'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'trayHintShown';
+/** The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is turned with `setOtherDevices`, after a question the shell asks); `menuEntryWritten` is the shell's own mark. */
+export type PageSetting = 'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'trayHintShown' | 'menuEntry';
 
 /**
  * The settings document as the page gets it: every call that answers with it and the push of a change carry `revision`, a number that grows with each change of the document in the
@@ -73,12 +75,19 @@ export interface OtherDevicesState {
   problem: string | null;
 }
 
+/** Who has AIM's entry in the applications menu: AIM itself, another program (an entry of its own names this AppImage), or nobody can (AIM does not run from an AppImage, or the system is Windows). */
+export type MenuEntryKind = 'own' | 'elsewhere' | 'unavailable';
+
 /** What the page is told at once, without a call. */
 export interface AimDesktopInfo {
   version: string;
   platform: DesktopPlatform;
   /** The sentence that says the default import folder was kept out of OneDrive, or `null` when it was not. */
   importFolderNote: string | null;
+  /** Chromium's sandbox is off in this run (Linux: the system does not let AIM use it). Always `false` on Windows. */
+  sandboxOff: boolean;
+  /** Who has AIM's entry in the applications menu. Always `'unavailable'` on Windows. */
+  menuEntry: MenuEntryKind;
 }
 
 /**
@@ -131,10 +140,13 @@ function isAimDesktop(value: unknown): value is AimDesktop {
   if (typeof value !== 'object' || value === null) return false;
   const bridge = value as Record<string, unknown>;
   const note = bridge['importFolderNote'];
+  const kind = bridge['menuEntry'];
   return (
     typeof bridge['version'] === 'string' &&
     (bridge['platform'] === 'win32' || bridge['platform'] === 'linux') &&
     (note === null || typeof note === 'string') &&
+    typeof bridge['sandboxOff'] === 'boolean' &&
+    (kind === 'own' || kind === 'elsewhere' || kind === 'unavailable') &&
     ['getSettings', 'setSettings', 'pickFolder', 'pickFile', 'notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices', 'onSettingsChanged', 'openLogFolder'].every((name) => isCallable(bridge[name]))
   );
 }

@@ -47,14 +47,28 @@ describe('<DesktopAppSection> in the app window', () => {
     pane().find('section#other-devices + div').contains('button', 'Open the log folder').should('be.visible');
   });
 
-  it('on Linux shows the same three switches and no line that names Windows, a firewall or OneDrive', () => {
+  it('on Linux shows the same three switches, then the menu switch, and no line that names Windows, a firewall or OneDrive', () => {
     installBridge({ platform: 'linux', note: null });
     mount();
     toggle('Start when I sign in').should('exist');
     toggle('Show the window at sign-in').should('exist');
     toggle('Open when a card is plugged in').should('exist');
+    pane()
+      .find('label')
+      .then((labels) => [...labels].map((label) => label.textContent))
+      .should('deep.equal', ['Start when I sign in', 'Show the window at sign-in', 'Open when a card is plugged in', 'Show AIM in the applications menu', 'Let other devices open AIM']);
     pane().find('section#other-devices').should('exist');
     cy.get('section#desktop-app').invoke('text').should('not.match', /Windows|firewall|OneDrive/i);
+  });
+
+  it('on Windows has no menu switch and no sandbox line, even when the shell says the sandbox is off', () => {
+    installBridge({ platform: 'win32', sandboxOff: true, menuEntry: 'own' });
+    mount();
+    toggle('Open when a card is plugged in').should('exist');
+    cy.contains('label', 'applications menu').should('not.exist');
+    cy.contains('Chromium').should('not.exist');
+    cy.contains('a', 'How to turn it on').should('not.exist');
+    pane().find('p[role="status"]').should('have.length', 3);
   });
 
   it('shows each switch as the shell holds it', () => {
@@ -328,5 +342,128 @@ describe('<DesktopAppSection> in the app window', () => {
     // Once the first has ended, the next wake-up reads again.
     cy.window().then((win) => win.dispatchEvent(new Event('focus')));
     cy.get('@getSettings').its('callCount').should('equal', 3);
+  });
+});
+
+describe('<DesktopAppSection> on Linux: the applications menu', () => {
+  beforeEach(removeBridge);
+  afterEach(removeBridge);
+
+  const MENU = 'Show AIM in the applications menu';
+
+  it('shows the menu switch as the shell holds it, enabled when AIM has the entry itself, with no note', () => {
+    installBridge({ platform: 'linux', menuEntry: 'own', settings: { menuEntry: true, menuEntryWritten: true } });
+    mount();
+    toggle(MENU).should('be.checked').and('be.enabled').and('not.have.attr', 'aria-describedby');
+    cy.contains("Another program manages AIM's menu entry.").should('not.exist');
+    cy.contains('Only the AppImage adds itself to the menu.').should('not.exist');
+  });
+
+  it('shows the switch off when the shell holds it off', () => {
+    installBridge({ platform: 'linux', menuEntry: 'own', settings: { menuEntry: false, menuEntryWritten: true } });
+    mount();
+    toggle(MENU).should('not.be.checked').and('be.enabled');
+    cy.get('@getSettings').should('have.been.calledOnce');
+  });
+
+  it('stores the switch under menuEntry when it is clicked, and shows what the shell answers', () => {
+    installBridge({ platform: 'linux', menuEntry: 'own' });
+    mount();
+    toggle(MENU).should('be.checked').click();
+    cy.get('@setSettings').should('have.been.calledOnceWithExactly', { menuEntry: false });
+    toggle(MENU).should('not.be.checked');
+    toggle(MENU).click();
+    cy.get('@setSettings').should('have.been.calledWithExactly', { menuEntry: true });
+    toggle(MENU).should('be.checked');
+  });
+
+  it("is greyed and unchecked when another program manages AIM's menu entry, and says so", () => {
+    installBridge({ platform: 'linux', menuEntry: 'elsewhere', settings: { menuEntry: true } });
+    mount();
+    toggle(MENU).should('be.disabled').and('not.be.checked');
+    cy.contains('p', "Another program manages AIM's menu entry.").should('be.visible');
+    toggle(MENU)
+      .invoke('attr', 'aria-describedby')
+      .then((ids) => cy.get(`#${CSS.escape(String(ids))}`).should('have.text', "Another program manages AIM's menu entry."));
+    cy.contains('Only the AppImage adds itself to the menu.').should('not.exist');
+  });
+
+  it('is greyed and unchecked when AIM does not run from an AppImage, and says so', () => {
+    installBridge({ platform: 'linux', menuEntry: 'unavailable', settings: { menuEntry: true } });
+    mount();
+    toggle(MENU).should('be.disabled').and('not.be.checked');
+    cy.contains('p', 'Only the AppImage adds itself to the menu.').should('be.visible');
+    toggle(MENU)
+      .invoke('attr', 'aria-describedby')
+      .then((ids) => cy.get(`#${CSS.escape(String(ids))}`).should('have.text', 'Only the AppImage adds itself to the menu.'));
+    cy.contains("Another program manages AIM's menu entry.").should('not.exist');
+  });
+
+  it('shows the sentence of a refusal under the menu switch, and the switch as the shell has it', () => {
+    const shell = installBridge({ platform: 'linux', menuEntry: 'own', settings: { menuEntry: true } });
+    mount();
+    const refused = 'The system did not let AIM change its menu entry, so the switch shows what the system has. Try again.';
+    cy.then(() => shell.settings.refuseWith(refused));
+    toggle(MENU).click();
+    cy.contains('li', MENU).find('p[role="alert"]').should('have.text', refused);
+    toggle(MENU).should('be.checked').and('be.enabled');
+    cy.then(() => shell.settings.refuseWith(undefined));
+    toggle(MENU).click();
+    toggle(MENU).should('not.be.checked');
+    cy.get('p[role="alert"]').should('not.exist');
+  });
+
+  it('says "Working…" in a status region of its own while the change is out', () => {
+    installBridge({ platform: 'linux' });
+    mount();
+    pane().contains('li', MENU).find('p[role="status"]').should('exist').and('have.attr', 'aria-live', 'polite').and('have.text', '');
+    cy.get('@getSettings').should('have.been.calledOnce');
+  });
+
+  it('follows a change the shell pushes (the settings document changed behind the page)', () => {
+    const shell = installBridge({ platform: 'linux', menuEntry: 'own', settings: { menuEntry: true } });
+    mount();
+    toggle(MENU).should('be.checked');
+    cy.then(() => shell.settings.change({ menuEntry: false }));
+    toggle(MENU).should('not.be.checked');
+    cy.get('@getSettings').should('have.been.calledOnce');
+  });
+});
+
+describe('<DesktopAppSection> on Linux: the sandbox', () => {
+  beforeEach(removeBridge);
+  afterEach(removeBridge);
+
+  const LINE = "Chromium's sandbox is off: this system does not let AIM use it.";
+  const URL = 'https://github.com/hotdog-studio/aim/blob/main/docs/deploy.md#chromiums-sandbox-on-linux';
+
+  it('says the sandbox is off, with a link that says how to turn it on', () => {
+    installBridge({ platform: 'linux', sandboxOff: true });
+    mount();
+    cy.contains('p', LINE).should('be.visible');
+    cy.contains('p', LINE).find('a').should('have.text', 'How to turn it on').and('have.attr', 'href', URL);
+  });
+
+  it('opens the link as a page of another site: not in the app\'s window', () => {
+    installBridge({ platform: 'linux', sandboxOff: true });
+    mount();
+    pane().contains('a', 'How to turn it on').should('have.attr', 'target', '_blank').and('have.attr', 'rel').and('match', /noreferrer/);
+    cy.get('@getSettings').should('have.been.calledOnce');
+  });
+
+  it('says nothing about the sandbox when it is on', () => {
+    installBridge({ platform: 'linux', sandboxOff: false });
+    mount();
+    toggle('Show AIM in the applications menu').should('exist');
+    cy.contains('Chromium').should('not.exist');
+    cy.contains('a', 'How to turn it on').should('not.exist');
+  });
+
+  it('says it beside a menu entry that another program manages, and names no Windows thing', () => {
+    installBridge({ platform: 'linux', sandboxOff: true, menuEntry: 'elsewhere' });
+    mount();
+    cy.contains('p', LINE).should('be.visible');
+    cy.contains('p', "Another program manages AIM's menu entry.").should('be.visible');
+    cy.get('section#desktop-app').invoke('text').should('not.match', /Windows|firewall|OneDrive/i);
   });
 });

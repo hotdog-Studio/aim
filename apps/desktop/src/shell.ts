@@ -31,7 +31,8 @@ import { isHiddenStart } from './autostart.ts';
 import { createAutostartFollow } from './autostart-follow.ts';
 import { SettingsRefusedError } from './ipc.ts';
 import type { SettingsAccess } from './ipc.ts';
-import type { PageSettings } from './bridge.ts';
+import type { PageSettings, PageSettingsPatch } from './bridge.ts';
+import type { MenuEntryControl } from './menu-entry-linux.ts';
 import { launchIdOf } from './launch-ack.ts';
 import { createPageLoss } from './page-loss.ts';
 import { createPageSide } from './page-side.ts';
@@ -52,7 +53,7 @@ import type { DesktopSettings } from './settings.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
-import { ClearStateError, FAILED_HEADING, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, PAGE_LOST_HEADING, PAGE_LOST_TEXT, failureText, portTakenText, relaunchFailedText, startEntryRefusedText, unexpectedExitText } from './texts.ts';
+import { ClearStateError, FAILED_HEADING, MENU_ENTRY_REFUSED, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, PAGE_LOST_HEADING, PAGE_LOST_TEXT, failureText, portTakenText, relaunchFailedText, startEntryRefusedText, unexpectedExitText } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
 import { createWebTrust } from './web-trust.ts';
 import { waitForWorkerLock } from './worker-lock.ts';
@@ -268,6 +269,37 @@ export function createShell(deps: ShellDeps): Shell {
 
   const autostart = createAutostartFollow({ autostart: deps.autostart, store, log: deps.log });
 
+  /**
+   * The patch to save for a page's change. A change of the menu switch is made in the system first (the entry and its icons): the entry is what the switch shows, so a refusal
+   * saves nothing and is a `SettingsRefusedError`; a success saves the switch, and the mark that AIM wrote the entry when it was turned on. With no menu entry (Windows, or no AppImage) the patch is saved as it is.
+   */
+  async function followingMenuEntry(control: MenuEntryControl, on: boolean, patch: PageSettingsPatch): Promise<Partial<DesktopSettings>> {
+    try {
+      await control.set(on);
+    } catch (error) {
+      deps.log(error);
+      throw new SettingsRefusedError(MENU_ENTRY_REFUSED);
+    }
+    return on ? { ...patch, menuEntryWritten: true } : patch;
+  }
+
+  /**
+   * The start's step for the menu entry: the entry and the icons are made to follow the settings and the AppImage, and what that says of the settings is saved when it differs from
+   * what the start read. A switch changed since the file was read is the user's later word, and is not undone. A failure is logged and the start goes on.
+   */
+  async function reconcileMenuEntry(read: DesktopSettings): Promise<void> {
+    const control = deps.menuEntry;
+    if (control === undefined) return;
+    try {
+      const { settings } = await control.reconcile({ menuEntry: read.menuEntry, menuEntryWritten: read.menuEntryWritten });
+      const now = store.current() ?? read;
+      if (now.menuEntry !== read.menuEntry) return;
+      if (settings.menuEntry !== read.menuEntry || settings.menuEntryWritten !== read.menuEntryWritten) await store.update(settings);
+    } catch (error) {
+      deps.log(error);
+    }
+  }
+
   /** The newest document with the sequence number of the change that made it: both are read in one step, so the pair is never torn. */
   const withRevision = (document: DesktopSettings): PageSettings => ({ ...document, revision });
 
@@ -283,7 +315,9 @@ export function createShell(deps: ShellDeps): Shell {
     },
     update: async (patch) => {
       const refusedBefore = autostart.refusals();
-      const next = await store.update(patch);
+      // A patch with no menu switch goes to the chain at once, in the order it was asked.
+      const menu = deps.menuEntry;
+      const next = await store.update(menu !== undefined && patch.menuEntry !== undefined ? await followingMenuEntry(menu, patch.menuEntry, patch) : patch);
       if (patch.startAtSignIn === undefined) return withRevision(store.current() ?? next);
       await autostart.settled();
       if (autostart.refusals() > refusedBefore) throw new SettingsRefusedError(startEntryRefusedText(deps.platform));
@@ -454,6 +488,7 @@ export function createShell(deps: ShellDeps): Shell {
     const saved = await store.read();
     showForSignIn(saved);
     await autostart.reconcile(saved);
+    await reconcileMenuEntry(saved);
     const ports = await portsForStart(saved);
     // A stop asked for before the server exists: there is nothing to wait for, so the app quits.
     if (ports === undefined) {

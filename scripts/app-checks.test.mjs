@@ -106,7 +106,7 @@ describe('isUnder', () => {
 
 describe('BRIDGE_KEYS', () => {
   it("is exactly the members the shell's bridge builds (apps/desktop/src/bridge.ts createBridge, what the preload exposes), sorted: a call the bridge gains or loses is a change here too", () => {
-    const built = createBridge({ version: '1.19.0', platform: 'win32', importFolderNote: null }, () => Promise.resolve(undefined), () => () => undefined);
+    const built = createBridge({ version: '1.19.0', platform: 'win32', importFolderNote: null, sandboxOff: false, menuEntry: 'unavailable' }, () => Promise.resolve(undefined), () => () => undefined);
     assert.deepEqual([...BRIDGE_KEYS], Object.keys(built).toSorted());
   });
 

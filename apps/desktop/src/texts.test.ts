@@ -236,6 +236,16 @@ describe('the texts on Linux', () => {
     expect(START_ENTRY_REFUSED).toContain('Windows');
   });
 
+  it('a refused menu entry says that the switch shows what the system has', () => {
+    expect(texts.MENU_ENTRY_REFUSED).toBe('The system did not let AIM change its menu entry, so the switch shows what the system has. Try again.');
+  });
+
+  it('the sandbox line is told once when the sandbox is off and not at all when it is on', () => {
+    expect(texts.SANDBOX_OFF_LINE).toBe("Chromium's sandbox is off on this system");
+    expect(texts.sandboxLines(true)).toEqual([texts.SANDBOX_OFF_LINE]);
+    expect(texts.sandboxLines(false)).toEqual([]);
+  });
+
   it('no text a person on Linux can be shown names Windows, Task Manager, OneDrive or a firewall', () => {
     // Windows only by what they say: the OneDrive note (the OneDrive rule is Windows' alone), the Windows relaunch sentence and the Windows start-entry sentence.
     const windowsOnly = new Set<string>(['IMPORT_FOLDER_NOTE', 'RELAUNCH_UNRESPONSIVE_WINDOWS', 'START_ENTRY_REFUSED']);

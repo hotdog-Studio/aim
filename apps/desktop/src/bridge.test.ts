@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BRIDGE_NAME, CALL_FAILED, CHANNELS, INFO_ARGUMENT, PAGE_SETTINGS, SETTINGS_CHANGED, STOPPING_BRIDGE_NAME, STOPPING_CHANNELS, STOPPING_VIEW, createBridge, createStoppingBridge, infoArgument, installBridge, parseInfo } from './bridge.ts';
+import { BRIDGE_NAME, CALL_FAILED, CHANNELS, INFO_ARGUMENT, PAGE_SETTINGS, SETTINGS_CHANGED, STOPPING_BRIDGE_NAME, STOPPING_CHANNELS, STOPPING_VIEW, createBridge, createStoppingBridge, desktopInfo, infoArgument, installBridge, parseInfo } from './bridge.ts';
 import type { StoppingView } from './finishing.ts';
 import type { AimDesktop, AimDesktopInfo } from './bridge.ts';
 import { FILE_KINDS } from './pickers.ts';
 import { OTHER_DEVICES_FAILED } from './texts.ts';
 
-const INFO: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: 'Kept out of OneDrive: it would upload your raw files.' };
+const INFO: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: 'Kept out of OneDrive: it would upload your raw files.', sandboxOff: false, menuEntry: 'unavailable' };
 
 describe('the information the window starts with', () => {
   it('goes through the command line and comes back whole, with text that is not plain ASCII', () => {
@@ -19,7 +19,15 @@ describe('the information the window starts with', () => {
     expect(parseInfo(['--other'])).toBeNull();
     expect(parseInfo([`${INFO_ARGUMENT}%E0%A4%A`])).toBeNull();
     expect(parseInfo([`${INFO_ARGUMENT}not-json`])).toBeNull();
-    for (const bad of [null, 5, [], 'x', { version: 1, platform: 'win32', importFolderNote: null }, { version: '1', platform: 'darwin', importFolderNote: null }, { version: '1', platform: 'freebsd', importFolderNote: null }, { version: '1', platform: '', importFolderNote: null }, { version: '1', platform: 7, importFolderNote: null }, { version: '1', platform: 'linux', importFolderNote: 7 }, { version: '1', platform: 'linux' }]) {
+    const good = { version: '1', platform: 'linux', importFolderNote: null, sandboxOff: false, menuEntry: 'own' };
+    const without = (key: string): Record<string, unknown> => Object.fromEntries(Object.entries(good).filter(([name]) => name !== key));
+    for (const bad of [
+      null, 5, [], 'x',
+      { ...good, version: 1 }, { ...good, platform: 'darwin' }, { ...good, platform: 'freebsd' }, { ...good, platform: '' }, { ...good, platform: 7 }, { ...good, importFolderNote: 7 },
+      without('platform'), without('importFolderNote'), without('sandboxOff'), without('menuEntry'),
+      { ...good, sandboxOff: 'yes' }, { ...good, sandboxOff: 0 }, { ...good, sandboxOff: null },
+      { ...good, menuEntry: 'maybe' }, { ...good, menuEntry: '' }, { ...good, menuEntry: true }, { ...good, menuEntry: 'Own' },
+    ]) {
       expect(parseInfo([`${INFO_ARGUMENT}${encodeURIComponent(JSON.stringify(bad))}`]), JSON.stringify(bad)).toBeNull();
     }
   });
@@ -27,20 +35,46 @@ describe('the information the window starts with', () => {
 
 describe('the platforms the information accepts', () => {
   it('takes a Linux info whole, with no import folder note', () => {
-    const info: AimDesktopInfo = { version: '1.20.0', platform: 'linux', importFolderNote: null };
+    const info: AimDesktopInfo = { version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: false, menuEntry: 'own' };
     expect(parseInfo([infoArgument(info)])).toEqual(info);
   });
 
+  it.each([['own', true], ['own', false], ['elsewhere', true], ['unavailable', false]] as const)('takes a Linux info with the menu entry %s and the sandbox off %s whole', (menuEntry, sandboxOff) => {
+    const info: AimDesktopInfo = { version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff, menuEntry };
+    expect(parseInfo([infoArgument(info)])).toEqual(info);
+  });
+
+  it('gives the page the sandbox and the menu entry the shell told, and a Windows info the same members', () => {
+    const linux = createBridge({ version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: true, menuEntry: 'elsewhere' }, vi.fn(), vi.fn());
+    expect(linux.sandboxOff).toBe(true);
+    expect(linux.menuEntry).toBe('elsewhere');
+    const windows = createBridge(INFO, vi.fn(), vi.fn());
+    expect(windows.sandboxOff).toBe(false);
+    expect(windows.menuEntry).toBe('unavailable');
+  });
+
   it('carries the platform the shell gave into the bridge', () => {
-    const bridge = createBridge({ version: '1.20.0', platform: 'linux', importFolderNote: null }, vi.fn(), vi.fn());
+    const bridge = createBridge({ version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: false, menuEntry: 'own' }, vi.fn(), vi.fn());
     expect(bridge.platform).toBe('linux');
+  });
+});
+
+describe('the information the shell makes', () => {
+  it('keeps what Linux says of the sandbox and the menu entry', () => {
+    const linux: AimDesktopInfo = { version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: true, menuEntry: 'elsewhere' };
+    expect(desktopInfo(linux)).toEqual(linux);
+  });
+
+  it('gives Windows the sandbox on and no menu entry, whatever it was handed', () => {
+    const handed: AimDesktopInfo = { version: '1.20.0', platform: 'win32', importFolderNote: null, sandboxOff: true, menuEntry: 'own' };
+    expect(desktopInfo(handed)).toEqual({ ...handed, sandboxOff: false, menuEntry: 'unavailable' });
   });
 });
 
 describe('the bridge', () => {
   it('has the information, the two settings calls and the subscription to their changes, the two pickers, the two calls of the switch for other devices, the log folder and the four calls that tell the shell what is going on, and nothing else', () => {
     const bridge = createBridge(INFO, vi.fn(), vi.fn());
-    expect(Object.keys(bridge).sort()).toEqual(['deviceAttached', 'getOtherDevices', 'getSettings', 'importFolderNote', 'notify', 'onSettingsChanged', 'openLogFolder', 'pickFile', 'pickFolder', 'platform', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'version']);
+    expect(Object.keys(bridge).sort()).toEqual(['deviceAttached', 'getOtherDevices', 'getSettings', 'importFolderNote', 'menuEntry', 'notify', 'onSettingsChanged', 'openLogFolder', 'pickFile', 'pickFolder', 'platform', 'sandboxOff', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'version']);
     expect(bridge.version).toBe('1.19.0');
     expect(bridge.platform).toBe('win32');
     expect(bridge.importFolderNote).toBe(INFO.importFolderNote);
@@ -56,7 +90,10 @@ describe('the bridge', () => {
     const bridge = createBridge(INFO, vi.fn(), vi.fn());
     // @ts-expect-error the ports are the shell's to choose
     void bridge.setSettings({ webPort: 9000 });
-    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown']);
+    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown', 'menuEntry']);
+    // The shell alone knows whether it ever wrote the menu entry.
+    // @ts-expect-error the menu entry's written mark is the shell's own
+    void bridge.setSettings({ menuEntryWritten: true });
   });
 
   it('sends each call over its own channel with the patch the page gave and no more', async () => {
@@ -293,7 +330,7 @@ describe('the subscription to the settings', () => {
     bridge.onSettingsChanged(seen);
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe.mock.calls[0]?.[0]).toBe(SETTINGS_CHANGED);
-    const document = { webPort: 8000, workerPort: 8001, startAtSignIn: true, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, revision: 2 };
+    const document = { webPort: 8000, workerPort: 8001, startAtSignIn: true, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, revision: 2 };
     push(SETTINGS_CHANGED, document);
     push('aim:something-else', { startAtSignIn: false });
     expect(seen).toHaveBeenCalledExactlyOnceWith(document);
@@ -326,7 +363,7 @@ describe('the subscription to the settings', () => {
     const { subscribe, push } = pushes();
     const seen = vi.fn();
     createBridge(INFO, vi.fn(), subscribe).onSettingsChanged(seen);
-    const base = { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false };
+    const base = { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false };
     for (const revision of [undefined, null, 'x', '3', Number.NaN, Number.POSITIVE_INFINITY, {}, [3]]) push(SETTINGS_CHANGED, { ...base, revision });
     push(SETTINGS_CHANGED, base);
     expect(seen).not.toHaveBeenCalled();
