@@ -168,6 +168,27 @@ export function probesForHost(pins, platform) {
 }
 
 /**
+ * The probes asked of a bundled folder of fetched tools and of nothing else: the Linux app ships gphoto2, but the lane image installs none (its own tools are the distribution's
+ * packages and the lane's installs) and Windows has no build, so no host's check on its PATH can ask for it. A program may be bundle-only when every need of the worker that names it
+ * is Linux-only (`windows: false`) and only the Linux keys of the manifest fetch it (`scripts/lane-tools.test.mjs` checks the rule for each).
+ * gphoto2 exits 0 even when its drivers are not found, so the exit code proves nothing: one call lists the ports and the cameras, and the answer must name a port of each kind the
+ * port drivers serve (`ptpip:`, `usb:`) and the camera class every PTP camera falls back on. With a wrong `IOLIBS` it says "Devices found: -2" and lists no port; with a wrong
+ * `CAMLIBS` it says "Number of supported cameras: 0" and lists no camera. The three strings therefore prove that both variables of the set's run settings reach the program.
+ */
+const BUNDLE_ONLY = [
+  { name: 'gphoto2', cmd: 'gphoto2', args: ['--list-ports', '--list-cameras'], expect: (out) => ['ptpip:', 'usb:', '"USB PTP Class Camera"'].every((text) => out.includes(text)) },
+];
+
+/** The names of the bundle-only probes. */
+export const BUNDLE_ONLY_PROBES = new Set(BUNDLE_ONLY.map((probe) => probe.name));
+
+/** The probes for the bundled folder of `platform`: those of a host, and on Linux the bundle-only ones after them. */
+export function probesForBundle(pins, platform) {
+  const probes = probesForHost(pins, platform);
+  return platform === 'linux' ? [...probes, ...BUNDLE_ONLY] : probes;
+}
+
+/**
  * The Windows install groups: the tools that come from one install, in the order `tools:fetch` fetches them (they were the owner's installs before). `label` is
  * the first cell of the group's row in docs/deploy.md's "Tools on Windows" table; `names` are the tool names the row covers (the lane's
  * probes and the names of TOOL_NEEDS). scripts/preflight-lane-native.mjs sends the reader to that row for every tool it did not find, and

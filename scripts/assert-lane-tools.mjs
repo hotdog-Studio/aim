@@ -19,7 +19,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL, URL } from 'node:url';
 import { exitWords } from './exit-words.mjs';
-import { ascmhlVersion, dockerfilePin, probesFor, probesForHost } from './lane-tools.mjs';
+import { ascmhlVersion, dockerfilePin, probesFor, probesForBundle, probesForHost } from './lane-tools.mjs';
 import { runner } from './run.mjs';
 import { loadManifest, platformKey, readFetchState, toolsOf, unavailableOnHost, vendorToolsDir } from './tools-manifest.mjs';
 
@@ -212,7 +212,7 @@ async function main(argv) {
       console.error('assert-lane-tools --bundled: AIM_BUNDLED_TOOLS_DIR names the folder of fetched tools to ask, and it is not set');
       return 2;
     }
-    const { results, where } = await checkToolsInBundle(probesForHost(pins, process.platform), await bundleDeps(path.resolve(folder)));
+    const { results, where } = await checkToolsInBundle(probesForBundle(pins, process.platform), await bundleDeps(path.resolve(folder)));
     return report(results, where);
   }
   if (argv.includes('--host')) {

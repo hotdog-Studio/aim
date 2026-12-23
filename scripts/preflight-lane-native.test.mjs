@@ -13,7 +13,7 @@ import console from 'node:console';
 import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { bundledProgramNames, checkTools, checkToolsInBundle, checkToolsOnHost, hostDeps, PROBE_TIMEOUT_MS, pinsOf, probeRunner, report } from './assert-lane-tools.mjs';
-import { probesFor, probesForHost, WINDOWS_TOOL_GROUPS } from './lane-tools.mjs';
+import { probesFor, probesForBundle, probesForHost, WINDOWS_TOOL_GROUPS } from './lane-tools.mjs';
 import { LANE_HOOK_TIMEOUT_MS, LANE_RUN_ENV, LANE_SUITES } from './lane-suites.mjs';
 import { loadManifest, toolsOf, unavailableOnHost, vendorToolsDir } from './tools-manifest.mjs';
 import { bundledFolder, bundleProblemsMessage, missingToolsMessage, REPORT, REPORT_BUNDLED, runNativeLane, vitestArgs } from './preflight-lane-native.mjs';
@@ -45,6 +45,7 @@ const HEALTHY = {
   hugin_executor: 'usage',
   ascmhl: `ascmhl, version ${PINS.ascmhl}`,
   'ascmhl-debug': 'usage',
+  gphoto2: 'Devices found: 4\nptpip:   PTP/IP Connection\nusb:     Universal Serial Bus\nNumber of supported cameras: 2562\n\t"USB PTP Class Camera" (TESTING)',
 };
 
 describe('the stage (a fake world)', () => {
@@ -201,7 +202,7 @@ describe('the stage (a fake world)', () => {
 
 describe('the Linux mode: the fetched tools in a bundled folder (a fake world)', () => {
   const DIR = '/opt/aim-tools/linux-x64';
-  const GOOD = probesFor(PINS).map(({ name }) => ({ name, ok: true, problem: undefined, source: bundledProgramNames(loadManifest(), 'linux-x64').has(name) ? 'bundled' : 'machine' }));
+  const GOOD = probesForBundle(PINS, 'linux').map(({ name }) => ({ name, ok: true, problem: undefined, source: bundledProgramNames(loadManifest(), 'linux-x64').has(name) ? 'bundled' : 'machine' }));
 
   function world({ bundledDir = DIR, folderThere = true, results = GOOD, floor = 0, vitest = 0, check = 0, report = true } = {}) {
     const calls = [];
@@ -322,7 +323,7 @@ describe('the Linux mode: the fetched tools in a bundled folder (a fake world)',
     assert.equal(w.errs.length, 1, 'one message, not one per tool');
     const message = w.errs[0];
     for (const one of bad) assert.ok(message.includes(one.name), `${one.name} is not named`);
-    assert.match(message, /3 of 18 tools are not ready/);
+    assert.match(message, /3 of 19 tools are not ready/);
     assert.ok(message.includes(DIR));
     assert.match(message, /No suite was run/);
     assert.ok(!message.includes('restic'), 'a tool that answers is not in the message');
@@ -377,9 +378,7 @@ describe('the tools check in a bundled folder, with PATH empty for the question 
 
   const manifest = loadManifest();
   const provided = bundledProgramNames(manifest, 'linux-x64');
-  const probes = probesFor(PINS);
-  /** Programs the manifest carries that no probe asks for yet: the lane image has no gphoto2 of its own for a probe to start. */
-  const UNPROBED = ['gphoto2'];
+  const probes = probesForBundle(PINS, 'linux');
   const resolverIn = (dir) => createToolResolver({ platform: 'linux', env: { PATH: '' }, toolsDir: undefined, bundledDir: () => dir });
 
   /** A stand-in file for each program the manifest carries, laid out like the fetched tools (a folder per tool, the set's programs in usr/bin), and a marker for the set. */
@@ -419,7 +418,7 @@ describe('the tools check in a bundled folder, with PATH empty for the question 
     assert.deepEqual([...provided].toSorted((a, b) => a.localeCompare(b)), ['align_image_stack', 'autooptimiser', 'cpclean', 'cpfind', 'dnglab', 'enblend', 'enfuse', 'ffmpeg', 'ffprobe', 'gphoto2', 'hugin_executor', 'pano_modify', 'pto_gen', 'rclone', 'restic'].toSorted((a, b) => a.localeCompare(b)));
     for (const name of ['heif-enc', 'ascmhl', 'ascmhl-debug', 'immich']) assert.equal(provided.has(name), false, name);
     for (const key of ['linux-x64', 'linux-arm64']) {
-      for (const program of bundledProgramNames(manifest, key)) assert.ok(UNPROBED.includes(program) || probes.some((p) => p.cmd === program), `the manifest carries ${program} for ${key} and no probe asks for it`);
+      for (const program of bundledProgramNames(manifest, key)) assert.ok(probes.some((p) => p.cmd === program), `the manifest carries ${program} for ${key} and no probe asks for it`);
     }
   });
 
@@ -430,7 +429,7 @@ describe('the tools check in a bundled folder, with PATH empty for the question 
     assert.deepEqual(results.filter((r) => !r.ok), []);
     assert.equal(results.length, probes.length);
     for (const r of results) assert.equal(r.source, provided.has(r.name) ? 'bundled' : 'machine', r.name);
-    for (const name of [...provided].filter((program) => !UNPROBED.includes(program))) assert.ok(where.get(name).startsWith(dir), `${name} was found at ${where.get(name)}`);
+    for (const name of provided) assert.ok(where.get(name).startsWith(dir), `${name} was found at ${where.get(name)}`);
     assert.equal(where.get('heif-enc'), '/usr/bin/heif-enc');
     for (const { file } of asked) assert.ok(path.isAbsolute(file));
   });

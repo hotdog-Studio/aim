@@ -13,7 +13,7 @@ import { parse as parseYaml } from 'yaml';
 import { checkTools, pinsOf } from './assert-lane-tools.mjs';
 import { CONTEXT_FILES, createdAtMs, ensureLaneImage, FETCH_FILES, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, pinsDockerfile, staleTags, TOOLS_DIR } from './lane-image.mjs';
 import { parseArgs } from './tools-fetch.mjs';
-import { ascmhlVersion, dockerfilePin, immichClosure, immichPinProblems, LINUX_ONLY_PROBES, probesFor, probesForHost, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
+import { ascmhlVersion, BUNDLE_ONLY_PROBES, dockerfilePin, immichClosure, immichPinProblems, LINUX_ONLY_PROBES, probesFor, probesForBundle, probesForHost, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 const dockerfile = readFileSync(join(ROOT, 'Dockerfile'), 'utf8');
@@ -674,6 +674,72 @@ describe('the probes a host is asked for: heif-enc, which only makes the lane’
     const { allNeeds, toolNames } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
     assert.equal(allNeeds().some((need) => need.kind === 'transform' && need.typeId === 'heif'), false);
     for (const name of toolNames().filter((tool) => all.includes(tool))) assert.ok(!LINUX_ONLY_PROBES.has(name), `${name} is asked for by the worker but left out of a host's probes`);
+  });
+});
+
+describe('the probes only a bundled folder is asked for: gphoto2, which ships in the Linux app and which the lane image and Windows do not have', () => {
+  const GOOD = [
+    'Devices found: 4',
+    '',
+    'Path                             Description',
+    '-------------------------------------------------------------------',
+    'ptpip:                           PTP/IP Connection',
+    'ip:                              IP Connections',
+    'serial:                          Serial Port Driver',
+    'usb:                             Universal Serial Bus',
+    'Number of supported cameras: 2562',
+    'Supported cameras:',
+    '\t"Apple iPhone (PTP mode)"',
+    '\t"USB PTP Class Camera" (TESTING)',
+  ].join('\n');
+  /** What the program prints when CAMLIBS does not lead to the camera drivers: it exits 0 all the same. */
+  const WRONG_CAMLIBS = ['Devices found: 4', 'ptpip:   PTP/IP Connection', 'usb:     Universal Serial Bus', 'Number of supported cameras: 0', 'Supported cameras:'].join('\n');
+  /** What it prints when IOLIBS does not lead to the port drivers. */
+  const WRONG_IOLIBS = ['Devices found: -2', 'Number of supported cameras: 2562', 'Supported cameras:', '\t"USB PTP Class Camera" (TESTING)'].join('\n');
+  const probe = () => probesForBundle(PINS, 'linux').find((p) => p.name === 'gphoto2');
+  const verdict = (out, status = 0) => checkTools([probe()], () => answers(out, status))[0];
+
+  it('asks for the ports and the cameras in one call', () => {
+    assert.equal(probe().cmd, 'gphoto2');
+    assert.deepEqual(probe().args, ['--list-ports', '--list-cameras']);
+  });
+
+  it('accepts the answer of a program whose camera and port drivers were found, which names ptpip:, usb: and the PTP class camera', () => {
+    assert.equal(verdict(GOOD).ok, true);
+  });
+
+  it('refuses the answer with no camera drivers (CAMLIBS wrong) and the answer with no port drivers (IOLIBS wrong), though both exit 0', () => {
+    for (const [out, what] of [[WRONG_CAMLIBS, 'CAMLIBS'], [WRONG_IOLIBS, 'IOLIBS']]) {
+      const result = verdict(out);
+      assert.equal(result.ok, false, what);
+      assert.match(result.problem, /answered something else than expected/, what);
+    }
+  });
+
+  it('needs all three strings: each one missing from a good answer is refused', () => {
+    for (const missing of ['ptpip:', 'usb:', '"USB PTP Class Camera"']) assert.equal(verdict(GOOD.replaceAll(missing, 'x')).ok, false, missing);
+  });
+
+  it('is asked of a bundled folder on Linux, after every probe of a host, and of no host on any platform', () => {
+    const hostNames = probesFor(PINS).map((p) => p.name);
+    assert.deepEqual(probesForBundle(PINS, 'linux').map((p) => p.name), [...hostNames, ...BUNDLE_ONLY_PROBES]);
+    for (const platform of ['linux', 'win32', 'darwin']) assert.ok(!probesForHost(PINS, platform).some((p) => BUNDLE_ONLY_PROBES.has(p.name)), platform);
+    assert.ok(!hostNames.some((name) => BUNDLE_ONLY_PROBES.has(name)), 'the image\'s own check never asks for it');
+    for (const platform of ['win32', 'darwin']) assert.deepEqual(probesForBundle(PINS, platform).map((p) => p.name), probesForHost(PINS, platform).map((p) => p.name), platform);
+  });
+
+  it('may be bundle-only only where every need that names the program is Linux-only and only the Linux keys fetch it (the rule, checked for each such probe)', async () => {
+    const { allNeeds } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
+    const { fetchedToolsFor } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
+    assert.ok(BUNDLE_ONLY_PROBES.size > 0);
+    for (const name of BUNDLE_ONLY_PROBES) {
+      const { cmd } = probesForBundle(PINS, 'linux').find((p) => p.name === name);
+      const needs = allNeeds().filter((need) => need.tools.includes(cmd));
+      assert.ok(needs.length > 0, `the worker asks for ${cmd}`);
+      for (const need of needs) assert.equal(need.windows, false, `${need.typeId} needs ${cmd} and has a Windows build for it`);
+      const keys = ['win32-x64', 'linux-x64', 'linux-arm64'].filter((key) => fetchedToolsFor(key).includes(cmd));
+      assert.deepEqual(keys, ['linux-x64', 'linux-arm64'], `${cmd} is fetched by the Linux keys only`);
+    }
   });
 });
 

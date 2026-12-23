@@ -38,7 +38,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { bundleDeps, checkToolsInBundle, checkToolsOnHost, hostDeps, pinsOf, printLines } from './assert-lane-tools.mjs';
-import { groupOfTool, probesForHost, WINDOWS_TOOLS_HEADING, windowsDocsLine } from './lane-tools.mjs';
+import { groupOfTool, probesForBundle, probesForHost, WINDOWS_TOOLS_HEADING, windowsDocsLine } from './lane-tools.mjs';
 import { LANE_HOOK_TIMEOUT_MS, LANE_RUN_ENV, LANE_SUITES } from './lane-suites.mjs';
 import { fetchedToolsDir, platformKey } from './tools-manifest.mjs';
 
@@ -213,7 +213,7 @@ async function main() {
     suites: LANE_SUITES,
     checkNeeds: () => runHere(process.execPath, [path.join(ROOT, 'scripts', 'pe-needs.mjs')]),
     checkFloor: (folder) => runHere(process.execPath, [path.join(ROOT, 'scripts', 'elf-needs.mjs'), folder]),
-    checkTools: async () => (linux ? checkToolsInBundle(probesForHost(pins, process.platform), await bundleDeps(bundledDir)) : checkToolsOnHost(probesForHost(pins, process.platform), await hostDeps())),
+    checkTools: async () => (linux ? checkToolsInBundle(probesForBundle(pins, process.platform), await bundleDeps(bundledDir)) : checkToolsOnHost(probesForHost(pins, process.platform), await hostDeps())),
     removeReport: (file) => rm(path.join(ROOT, file), { force: true }),
     runVitest: (args, env) => runHere(process.execPath, [path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs'), ...args], env),
     reportExists: (file) => Promise.resolve(existsSync(path.join(ROOT, file))),
