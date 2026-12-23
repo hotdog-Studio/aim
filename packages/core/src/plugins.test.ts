@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { isExporterType, isTransformerType, isNotifierType, isSourceType, takesOf, resolveGroup, BusyError, CAMERA_BUSY_MESSAGE, DEFAULT_TAKES } from './plugins.ts';
+import { isExporterType, isTransformerType, isNotifierType, isSourceType, takesOf, resolveGroup, BusyError, CAMERA_BUSY_MESSAGE, DEFAULT_TAKES, EJECT_IN_USE_MESSAGE, EJECT_IN_USE_MESSAGE_LINUX } from './plugins.ts';
 
 const exporter = { pluginKind: 'exporter', typeId: 'x', displayName: 'X', config: z.object({}), create() { return {}; } };
 
@@ -97,6 +97,11 @@ describe('plugin type guards', () => {
   it('BusyError says what the dashboard shows for a busy camera by default', () => {
     expect(new BusyError().message).toBe(CAMERA_BUSY_MESSAGE);
     expect(CAMERA_BUSY_MESSAGE).toBe('Camera busy or locked');
+  });
+  it('says, for an eject another program held up, the Windows sentence on Windows and a neutral one on Linux', () => {
+    expect(EJECT_IN_USE_MESSAGE).toBe('Windows could not eject this card: another program is using it');
+    expect(EJECT_IN_USE_MESSAGE_LINUX).toBe('AIM could not eject this card: another program is using it');
+    expect(EJECT_IN_USE_MESSAGE_LINUX).not.toMatch(/windows/i);
   });
 });
 

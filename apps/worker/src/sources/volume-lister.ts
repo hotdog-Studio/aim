@@ -1,6 +1,6 @@
 // What a platform can say about the volumes it has already mounted. The `volumes` card source asks a lister
 // which volumes are there and turns the ones that are cards into devices; the lister knows nothing of settings, ids or sessions. The
-// listers are Windows's and the Linux desktop's (the volumes the desktop mounted, read from `lsblk`). Any other run gets no `volumes`
+// listers are Windows's and the Linux desktop's (the volumes the desktop mounted, read from `lsblk`, and the cards it mounts itself through udisks). Any other run gets no `volumes`
 // type at all (`listerFor` answers undefined), which is how a Linux server keeps its `block` source and a Mac gets a lister of its own later.
 import type { Platform } from '@aim/core/platform';
 import type { EjectResult, SourceRunner } from '@aim/core/plugins';
@@ -35,6 +35,11 @@ export interface VolumeInfo {
   hasMedia: boolean;
   /** Linux: present, not mounted, and of a filesystem AIM may mount read-only. Absent for a mounted card. */
   mountable?: true;
+  /**
+   * Linux: the mount points of the OTHER nodes of the card's disk (its other partitions, whatever their filesystem), absent when there is none.
+   * A folder of AIM's on any of them is on the card's disk, which is then never read as a card.
+   */
+  diskMounts?: string[];
 }
 
 /** Whether the listed volume is still the one in its slot: `unknown` when the platform did not answer in time. */
@@ -50,6 +55,16 @@ export interface VolumeLister {
   eject?(mount: string, listed?: VolumeInfo): Promise<EjectResult>;
   /** Whether the volume at `mount` is still `listed`, asked before a session is opened on it. */
   confirm?(mount: string, listed: VolumeInfo): Promise<VolumeStanding>;
+  /**
+   * Linux: mounts a volume the lister gave with an empty `mount` (read-only) and answers where it is mounted; rejects, in plain words, when it cannot.
+   * A volume the desktop had mounted in the meantime is answered where the desktop put it.
+   */
+  mount?(volume: VolumeInfo): Promise<string>;
+  /**
+   * Linux: called when the session on `volume` closes: undoes the mount `mount` made of it, and only that one, and only while the node still holds the
+   * same card. Never rejects.
+   */
+  release?(volume: VolumeInfo): Promise<void>;
 }
 
 /** The part of the device helper the lister uses (`WinHelper` is one; tests pass a stand-in). */

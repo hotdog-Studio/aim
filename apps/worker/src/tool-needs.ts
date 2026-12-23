@@ -40,7 +40,7 @@ export interface ToolNeed {
    */
   windowsOnly?: true;
   /**
-   * `true`: the need exists on a Linux desktop only (`AIM_DESKTOP=1`): the `volumes` card reader there reads `lsblk`. On a Linux server and on
+   * `true`: the need exists on a Linux desktop only (`AIM_DESKTOP=1`): the `volumes` card reader there reads `lsblk` and asks `udisksctl`. On a Linux server and on
    * every other platform the need is left out altogether, as a `windowsOnly` one is off Windows, so a tool only such needs name is not in the report.
    */
   desktopOnly?: true;
@@ -72,8 +72,10 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
     { kind: 'source', typeId: 'block', tools: ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'], windows: false },
     { kind: 'source', typeId: 'ptp', tools: ['gphoto2'], windows: false },
     { kind: 'source', typeId: 'rclone', tools: ['rclone'] },
-    // The card reader of a Linux desktop lists the volumes the desktop mounted with lsblk, the one program it starts.
+    // The card reader of a Linux desktop lists the volumes the desktop mounted with lsblk, and mounts a card nobody mounted (read-only) and ejects (an
+    // unmount) with udisksctl. Without udisksctl only the cards the desktop mounted are read; a desktop shows no install text for it.
     { kind: 'source', typeId: 'volumes', tools: ['lsblk'], windows: false, desktopOnly: true },
+    { kind: 'source', typeId: 'volumes', tools: ['udisksctl'], windows: false, desktopOnly: true },
     // The card reader's volume commands (and its eject) and the USB camera's portable-device commands are the helper's.
     { kind: 'source', typeId: 'volumes', tools: [HELPER_TOOL], windowsOnly: true },
     { kind: 'source', typeId: 'wpd', tools: [HELPER_TOOL], windowsOnly: true },

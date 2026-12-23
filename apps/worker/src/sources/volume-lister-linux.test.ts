@@ -187,6 +187,53 @@ describe('the Linux volume lister: what it offers', () => {
     expect((await listed('desktop-two-slot-reader.json')).every((v) => !('otherMounts' in v))).toBe(true);
   });
 
+  describe('the mounts of the other nodes of its disk', () => {
+    const twoPartitions = (change: (sdb1: Record<string, unknown>, sdb2: Record<string, unknown>) => void): string => {
+      const json = JSON.parse(fixture('desktop-two-partitions.json')) as { blockdevices: Array<{ path: string; children: Array<Record<string, unknown>> }> };
+      const sdb = json.blockdevices.find((disk) => disk.path === '/dev/sdb')!;
+      change(sdb.children[0]!, sdb.children[1]!);
+      return JSON.stringify(json);
+    };
+    const diskMountsOf = async (answer: string): Promise<Array<[string | undefined, string, string[] | undefined]>> =>
+      (await setup(answer).list()).map((v) => [v.devPath, v.mount, v.diskMounts]);
+
+    it('a card carries the mount of each other partition of its disk, and a card alone on its disk carries none', async () => {
+      expect(await diskMountsOf(fixture('desktop-two-partitions.json'))).toEqual([
+        ['/dev/sdb1', '/media/alice/PHOTOS', ['/media/alice/VIDEO']],
+        ['/dev/sdb2', '/media/alice/VIDEO', ['/media/alice/PHOTOS']],
+      ]);
+      expect((await listed('desktop-two-slot-reader.json')).every((v) => !('diskMounts' in v))).toBe(true);
+    });
+
+    it('counts a partition of any filesystem, offered or not, and one that is mounted twice for each of its mounts', async () => {
+      const answer = twoPartitions((_sdb1, sdb2) => {
+        sdb2.fstype = 'ext4';
+        sdb2.mountpoints = ['/media/alice/GAMES', '/mnt/games'];
+      });
+      expect(await diskMountsOf(answer)).toEqual([['/dev/sdb1', '/media/alice/PHOTOS', ['/media/alice/GAMES', '/mnt/games']]]);
+    });
+
+    it('a card that is not mounted carries them too, so a folder of AIM on its disk is found before it is mounted', async () => {
+      const answer = twoPartitions((sdb1) => {
+        sdb1.mountpoints = [null];
+      });
+      expect(await diskMountsOf(answer)).toEqual([
+        ['/dev/sdb1', '', ['/media/alice/VIDEO']],
+        ['/dev/sdb2', '/media/alice/VIDEO', undefined],
+      ]);
+    });
+
+    it("never lists a card's own mounts among its disk's, and a node that is not mounted adds none", async () => {
+      const answer = twoPartitions((_sdb1, sdb2) => {
+        sdb2.mountpoints = [null];
+      });
+      expect(await diskMountsOf(answer)).toEqual([
+        ['/dev/sdb1', '/media/alice/PHOTOS', undefined],
+        ['/dev/sdb2', '', ['/media/alice/PHOTOS']],
+      ]);
+    });
+  });
+
   it('a card mounted only where the process cannot read is not offered, and the log says so once', async () => {
     const { list, log } = setup(fixture('desktop-unreadable-mount.json'), () => false);
     expect(await list()).toEqual([]);

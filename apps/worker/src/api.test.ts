@@ -584,11 +584,11 @@ describe('settings routes', () => {
       }
     }, 20_000);
 
-    it('warns of a missing lsblk for the volumes card reader on a Linux desktop only', async () => {
+    it('warns of a missing lsblk and udisksctl for the volumes card reader on a Linux desktop only', async () => {
       worker = await startWorker({ platform: 'linux', env: { AIM_DESKTOP: '1' } });
       nothingInstalled();
       const document = { sources: [{ id: 'volumes', type: 'volumes', name: 'Card reader', config: {} }] };
-      expect(await warningsOf(document)).toEqual(['Card reader is on but needs lsblk, which is not installed.']);
+      expect(await warningsOf(document)).toEqual(['Card reader is on but needs lsblk and udisksctl, which are not installed.']);
       await worker.stop();
       worker = await startWorker({ platform: 'linux' });
       nothingInstalled();

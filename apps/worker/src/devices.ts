@@ -1,7 +1,8 @@
 import type { Db, VolumeRow } from '@aim/core/db';
 import type { DeviceState, DeviceView, JobStatus } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
-import { CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE, EJECT_IN_USE_MESSAGE } from '@aim/core/plugins';
+import type { Platform } from '@aim/core/platform';
+import { CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE, EJECT_IN_USE_MESSAGE, EJECT_IN_USE_MESSAGE_LINUX } from '@aim/core/plugins';
 import type { DeviceInfo, EjectResult, Source, SourceSession } from '@aim/core/plugins';
 import { parseRules, resolveSettings } from '@aim/core/rules';
 import type { CardRules } from '@aim/core/rules';
@@ -73,6 +74,8 @@ export interface DeviceManagerDeps {
   log?: (level: LogLevel, line: string) => void;
   /** Schedules a poll's deadline; `setTimeout` when omitted. A test fires it by the `what` label. */
   timer?: PollTimer;
+  /** The platform the worker runs on: only the words of a failed eject depend on it (Linux words on `linux`). Absent: the Windows sentences, as they always were. */
+  platform?: Platform;
   /**
    * The card's enabled exporter instances that keep bytes, per media kind, by its rules (`keepersOf`): what the after-import step of a
    * drop folder proves each file against. Omitted: no instance keeps bytes, so the step takes nothing.
@@ -137,6 +140,9 @@ export const EJECT_STALL_HOLD_MS = 2 * EJECT_DEADLINE_MS;
 
 /** What the card reads after an eject that did not answer in `EJECT_DEADLINE_MS`: Windows may still be at it, which is not the same as "in use". */
 export const EJECT_TIMEOUT_MESSAGE = 'Windows did not finish ejecting this card in time. Try again in a moment.';
+
+/** The same on a Linux worker (`DeviceManagerDeps.platform`): the system's disk service may still be at it. */
+export const EJECT_TIMEOUT_MESSAGE_LINUX = 'The system did not finish ejecting this card in time. Try again in a moment.';
 
 /** What an Unmount says while an earlier eject of the same card, given up on at its deadline, has still not answered (a second one would overlap it). */
 export const EJECT_STALLED_MESSAGE = 'The last eject of this card has not answered yet. Try again in a moment.';
@@ -820,6 +826,7 @@ export class DeviceManager {
   /** What a card reads when its source's eject threw or ran past the deadline. */
   private ejectFailureMessage(error: unknown): string {
     const timedOut = error instanceof EjectDeadline;
+    if (this.deps.platform === 'linux') return timedOut ? EJECT_TIMEOUT_MESSAGE_LINUX : EJECT_IN_USE_MESSAGE_LINUX;
     return timedOut ? EJECT_TIMEOUT_MESSAGE : EJECT_IN_USE_MESSAGE;
   }
 

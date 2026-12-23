@@ -35,6 +35,11 @@
       "titleNote": true,
       "reason": "The case runs the system's own tar, gzip, bzip2 or dpkg-deb by their absolute path in /usr/bin on real archives it builds with them (the fetch unpacks the Linux kinds with those and no JavaScript decoder); Windows has none of them, and a Linux machine that lacks one of the programs a suite needs skips that suite too, naming the program (the Jenkins controller's container has no bzip2), and never starts a program it did not find. The same code, with the same rules, runs against the fakes of scripts/test-linux-fakes.mjs on both machines (tools-unpack.test.mjs, tools-fetch-linux.test.mjs)."
     },
+    "linux-real-udisks": {
+      "skippedOn": "either",
+      "titleNote": true,
+      "reason": "The case runs the machine's own udisksctl for a device node that does not exist, and checks that the Linux card lister turns whatever the machine answers into its plain-words refusal and throws nothing. udisksctl is a Linux program, and the lane image has no udisks, so the case runs on a Linux desktop that has it. Every outcome of the mount and the unmount runs on both machines over written answers in udisks.test.ts."
+    },
     "linux-real-elf": {
       "skippedOn": "windows",
       "titleNote": true,
@@ -531,6 +536,12 @@
       "file": "apps/worker/src/sources/volume-lister-linux.real.test.ts",
       "title": "the Linux lister against the real lsblk (Linux only: lsblk is a Linux program)",
       "group": "linux-real-lsblk",
+      "cases": 1
+    },
+    {
+      "file": "apps/worker/src/sources/udisks.real.test.ts",
+      "title": "the real udisksctl (Linux only: udisksctl is a Linux program, and it needs to be installed)",
+      "group": "linux-real-udisks",
       "cases": 1
     },
     {

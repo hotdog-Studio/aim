@@ -394,6 +394,8 @@ export type Materialized = { file: SourceFile; path: string } | { file: SourceFi
 export interface SourceSession { volumeId: string; root?: string; kind?: 'drop' | 'upload'; hasCameraFolders(): Promise<boolean>; cameraRootsPresent?(): Promise<boolean>; list(signal?: AbortSignal): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized>; close(): Promise<void> }
 /** What a card shows when the OS refused to eject it because another program has it open (`Source.eject`'s `in_use`; also a thrown `eject`). */
 export const EJECT_IN_USE_MESSAGE = 'Windows could not eject this card: another program is using it';
+/** The same on a Linux worker, in words that name no system (the `block` source of a Linux server ejects through the same manager). */
+export const EJECT_IN_USE_MESSAGE_LINUX = 'AIM could not eject this card: another program is using it';
 
 /**
  * What `Source.eject` answers. `ejected: true`: the OS ejected the volume (its letter is gone, or it is still there with no media) and the

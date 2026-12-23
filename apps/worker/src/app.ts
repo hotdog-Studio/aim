@@ -611,6 +611,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       // While a settings repair has dropped a destination the step takes nothing: a file would be proven against the others only.
       droppedDestinations: () => settings.droppedDestinations(),
       jobSignal: (jobId) => queue.signalOf(jobId),
+      // The words of a failed eject depend on the system.
+      platform: opts.platform,
     });
     const queue: JobQueue = new JobQueue({
       db,

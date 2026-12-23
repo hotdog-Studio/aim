@@ -1,9 +1,10 @@
 // The Linux volume lister, for the `volumes` card source of a Linux desktop: the removable filesystems the desktop has mounted (and the cards
-// present that nobody mounted), read from `lsblk`. CARD SAFETY: it runs `lsblk` alone, through the injected runner, and opens each mount point
-// for LISTING (never for writing) to learn whether the process can read it. It mounts nothing, unmounts nothing, signals nothing and powers
-// nothing off; a card is only ever described here.
+// present that nobody mounted), read from `lsblk`, and, for a card nobody mounted, the desktop's disk service asked to mount it read-only and,
+// later, to unmount it. CARD SAFETY: the only programs run are `lsblk` and, through `udisks.ts`, `udisksctl mount` and `udisksctl unmount`
+// of one device node, all through the injected runner; each mount point is opened for LISTING (never for writing) to learn whether the process
+// can read it. Nothing is signalled, nothing is powered off, and a mount AIM did not make is never undone by a close.
 import fs from 'node:fs';
-import type { SourceRunner } from '@aim/core/plugins';
+import type { EjectResult, SourceRunner } from '@aim/core/plugins';
 import { isRecord } from '@aim/core/util';
 import { ROOT_STAT_TIMEOUT_MS, boundedStat } from '../fsutil.ts';
 import type { StatTimer } from '../fsutil.ts';
@@ -11,6 +12,7 @@ import { devPathOf, hasMountField, mountsOf, parseLsblk, runLsblk, volumeIdFor }
 import type { BlockCandidate, MountColumn, Raw } from '../lsblk.ts';
 import { isWithinRoot } from '../root-compare.ts';
 import { MOUNTABLE_FSTYPES } from './block.ts';
+import { CANNOT_FIND_MESSAGE, CANNOT_READ_MESSAGE, DESKTOP_MOUNT_UNREADABLE_MESSAGE, mountRefusal, udisksMount, udisksUnmount, unmountRefusal } from './udisks.ts';
 import type { VolumeInfo, VolumeLister, VolumeStanding } from './volume-lister.ts';
 
 /** The folders of the running system: a disk with a node mounted at one of them, or below it, is the system's and never a card. */
@@ -39,11 +41,18 @@ function nodesOf(node: Raw): Raw[] {
   return [node, ...below];
 }
 
-/** What the lister needs to know of a node besides the card fields: where it is mounted, and whether its whole disk is the system's. */
+/**
+ * What the lister needs to know of a node besides the card fields: where it is mounted, where the other nodes of its disk are, and whether its
+ * whole disk is the system's.
+ */
 interface Facts {
   mounts: string[];
+  diskMounts: string[];
   system: boolean;
 }
+
+/** The absolute mount points of `node` alone. */
+const absoluteMountsOf = (node: Raw): string[] => mountsOf(node).filter((m) => m.startsWith('/'));
 
 /**
  * The mount points (absolute paths) and system-ness of every node of the answer, by device node. A disk is the system's when any node
@@ -55,7 +64,11 @@ function factsOf(blockdevices: unknown[]): Map<string, Facts> {
   for (const disk of blockdevices.filter(isRecord)) {
     const nodes = nodesOf(disk);
     const system = nodes.some((node) => mountsOf(node).some((mount) => isSystemMount(mount)));
-    for (const node of nodes) facts.set(devPathOf(node), { mounts: mountsOf(node).filter((m) => m.startsWith('/')), system });
+    for (const node of nodes) {
+      const mounts = absoluteMountsOf(node);
+      const diskMounts = [...new Set(nodes.filter((other) => other !== node).flatMap((other) => absoluteMountsOf(other)))].filter((m) => !mounts.includes(m));
+      facts.set(devPathOf(node), { mounts, diskMounts, system });
+    }
   }
   return facts;
 }
@@ -122,8 +135,10 @@ function blockdevicesOf(stdout: string): unknown[] {
   return json.blockdevices;
 }
 
-class LinuxLister implements Required<Pick<VolumeLister, 'list' | 'confirm'>> {
+class LinuxLister implements Required<VolumeLister> {
   private mountColumn: MountColumn = 'plural';
+  /** The cards AIM mounted, by device node, with the id each had: only these are unmounted when a session closes. */
+  private readonly madeByAim = new Map<string, string>();
   /** The lines already said, so a poll every few seconds says each once. */
   private readonly said = new Set<string>();
   private readonly readable: (dir: string) => Promise<boolean>;
@@ -169,6 +184,72 @@ class LinuxLister implements Required<Pick<VolumeLister, 'list' | 'confirm'>> {
     return listed.mount === '' || same.mount === listed.mount ? 'same' : 'changed';
   }
 
+  /**
+   * Asks the desktop's disk service to mount `volume` read-only (udisks, through the runner), then reads where it was mounted from a FRESH lsblk
+   * listing of the node, never from udisksctl's text, and requires that the node still holds this card and that the process can read the mount. A node
+   * the desktop had already mounted is read where it is and is not AIM's to unmount. When the card cannot be found, read or told from another after
+   * AIM mounted it, that mount is undone before this rejects.
+   */
+  async mount(volume: VolumeInfo): Promise<string> {
+    const node = volume.devPath;
+    if (node === undefined) throw new Error('This card has no device node, so AIM cannot mount it.');
+    const outcome = await udisksMount(this.deps.run, node);
+    if (!outcome.ok) throw new Error(mountRefusal(outcome));
+    if (outcome.made) this.madeByAim.set(node, volume.id ?? '');
+    const found = await this.nodeNow(node);
+    if (found !== undefined && found.mount !== '' && volume.id !== undefined && found.id !== volume.id) {
+      if (outcome.made) await this.undo(node);
+      throw new Error(`The card in ${node} has changed since it was listed`);
+    }
+    if (found === undefined || found.mount === '') {
+      if (outcome.made) await this.undo(node);
+      throw new Error(outcome.made ? CANNOT_READ_MESSAGE : DESKTOP_MOUNT_UNREADABLE_MESSAGE);
+    }
+    return found.mount;
+  }
+
+  /**
+   * Called when the session on `volume` closes. A fresh listing decides: if the node still shows the card AIM mounted there, and it is still
+   * mounted, it is unmounted; if the card was pulled, or another card is in the node (and the desktop may have mounted that one), nothing is
+   * unmounted and nothing is said. Either way AIM forgets the mount.
+   */
+  async release(volume: VolumeInfo): Promise<void> {
+    const node = volume.devPath;
+    const id = node === undefined ? undefined : this.madeByAim.get(node);
+    if (node === undefined || id === undefined) return;
+    this.madeByAim.delete(node);
+    const found = await this.nodeNow(node);
+    if (found?.id === id && found.mount !== '') await this.undo(node);
+  }
+
+  /**
+   * Eject is an unmount of this one filesystem, whoever mounted it, and never a power-off: the other cards of a multi-slot reader stay. A node
+   * that is not mounted is ejected. It never rejects: a rejection would read as another system's wording.
+   */
+  async eject(_mount: string, listed?: VolumeInfo): Promise<EjectResult> {
+    const node = listed?.devPath;
+    if (node === undefined) return { ejected: false, reason: 'in_use', message: CANNOT_FIND_MESSAGE };
+    this.madeByAim.delete(node);
+    const outcome = await udisksUnmount(this.deps.run, node);
+    return outcome.ok ? { ejected: true } : { ejected: false, reason: 'in_use', message: unmountRefusal(outcome) };
+  }
+
+  /** What a fresh listing shows of `node`, or undefined (the card is gone, not offered, or lsblk did not answer). */
+  private async nodeNow(node: string): Promise<VolumeInfo | undefined> {
+    try {
+      return (await this.list()).find((volume) => volume.devPath === node);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Unmounts a node AIM mounted and forgets it, whatever the answer; a refusal is said once in the log. */
+  private async undo(node: string): Promise<void> {
+    this.madeByAim.delete(node);
+    const outcome = await udisksUnmount(this.deps.run, node);
+    if (!outcome.ok) this.say(`${node}|unmount`, `volumes: ${node} was mounted by AIM and is not unmounted: ${unmountRefusal(outcome)}`);
+  }
+
   /** The record of one candidate, or undefined when it is never offered. */
   private async volumeOf(candidate: BlockCandidate, facts: Facts | undefined): Promise<VolumeInfo | undefined> {
     const { devPath, fstype } = candidate;
@@ -183,7 +264,7 @@ class LinuxLister implements Required<Pick<VolumeLister, 'list' | 'confirm'>> {
       if (facts.mounts.length > 0) this.say(`${devPath}|fstype`, `volumes: ${devPath} holds ${describeFstype(fstype)}, which AIM does not read, so it is not offered as a card`);
       return undefined;
     }
-    const record = this.recordOf(candidate);
+    const record = { ...this.recordOf(candidate), ...(facts.diskMounts.length === 0 ? {} : { diskMounts: facts.diskMounts }) };
     if (facts.mounts.length === 0) return { ...record, mountable: true };
     const mount = await this.firstReadable(facts.mounts);
     if (mount === undefined) {
@@ -236,7 +317,7 @@ class LinuxLister implements Required<Pick<VolumeLister, 'list' | 'confirm'>> {
 /** How a log line names the file system of a node it leaves out. */
 const describeFstype = (fstype: string | undefined): string => (fstype === undefined ? 'a file system lsblk could not name' : `a ${fstype} file system`);
 
-/** The lister of the volumes a Linux desktop mounted: it lists them, and the cards present that nobody mounted, and says whether a listed one is still there. */
-export function linuxLister(deps: LinuxListerDeps): VolumeLister {
+/** The lister of the volumes a Linux desktop mounted: it lists them and the cards present that nobody mounted, mounts the latter read-only, and ejects. */
+export function linuxLister(deps: LinuxListerDeps): Required<VolumeLister> {
   return new LinuxLister(deps);
 }

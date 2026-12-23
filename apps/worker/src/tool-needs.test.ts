@@ -54,6 +54,7 @@ describe('TOOL_NEEDS', () => {
         'mount',
         'umount',
         'blockdev',
+        'udisksctl',
         HELPER_TOOL,
       ]),
     );
@@ -236,7 +237,8 @@ describe('toolsReport', () => {
 
   it('lists every tool once, missing ones included, in the registry order', async () => {
     const report = await toolsReport(doc({}), all, 'win32');
-    expect(report.map((t) => t.name)).toEqual(toolNames());
+    // udisksctl is a Linux desktop's tool: the report of any other system leaves it out.
+    expect(report.map((t) => t.name)).toEqual(toolNames().filter((name) => name !== 'udisksctl'));
     expect(new Set(report.map((t) => t.name)).size).toBe(report.length);
     expect(report.every((t) => !t.found)).toBe(true);
   });
@@ -294,7 +296,7 @@ describe('toolsReport', () => {
       },
       'win32',
     );
-    expect(asked.toSorted()).toEqual(toolNames().toSorted());
+    expect(asked.toSorted()).toEqual(toolNames().filter((name) => name !== 'udisksctl').toSorted());
   });
 });
 
@@ -306,8 +308,8 @@ describe('tools with no Windows build (windows: false)', () => {
 
   it("marks the Linux device sources (a Linux desktop's card reader too) and nothing else", () => {
     const flagged = allNeeds().filter((need) => need.windows === false);
-    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['source:block', 'source:ptp', 'source:volumes']);
-    expect([...new Set(flagged.flatMap((need) => need.tools))].toSorted()).toEqual([...DEVICE_TOOLS].toSorted());
+    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['source:block', 'source:ptp', 'source:volumes', 'source:volumes']);
+    expect([...new Set(flagged.flatMap((need) => need.tools))].toSorted()).toEqual([...DEVICE_TOOLS, 'udisksctl'].toSorted());
   });
 
   it('on win32 with the default settings and nothing installed: the six device tools are unavailable, only ffmpeg is counted', async () => {
@@ -397,7 +399,7 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
     const conditional = allNeeds().filter((need) => need.windows === 'when-found');
     expect(conditional.map((need) => need.typeId)).toEqual(['hdr', 'focus-stack', 'panorama']);
     expect(conditional.every((need) => need.fetchedBy === 'hugin')).toBe(true);
-    expect(allNeeds().filter((need) => need.windows === false).map((need) => need.typeId)).toEqual(['block', 'ptp', 'volumes']);
+    expect(allNeeds().filter((need) => need.windows === false).map((need) => need.typeId)).toEqual(['block', 'ptp', 'volumes', 'volumes']);
   });
 
   it('NEVER fetched (no record that the installer failed): the eight tools are missing, counted, warned about and say they can be fetched: nothing reads "Not available"', async () => {
@@ -559,8 +561,8 @@ describe('toolsReport on Linux: what is fetched, what a person installs', () => 
     expect(tools.find((t) => t.name === 'gphoto2')).not.toHaveProperty('fetchable');
   });
 
-  it('has a text for every tool the table names but the helper and the Immich CLI, and for nothing else (ascmhl is a checker the tests start, not a tool of the product)', () => {
-    const named = toolNames().filter((name) => name !== HELPER_TOOL && name !== 'immich');
+  it('has a text for every tool the table names but the helper, the Immich CLI and udisksctl (a desktop never shows an install text, and udisksctl is a desktop tool), and for nothing else (ascmhl is a checker the tests start, not a tool of the product)', () => {
+    const named = toolNames().filter((name) => name !== HELPER_TOOL && name !== 'immich' && name !== 'udisksctl');
     for (const name of named) expect(INSTALL_ON_LINUX[name], name).toBeTruthy();
     expect(Object.keys(INSTALL_ON_LINUX).toSorted()).toEqual(named.toSorted());
     expect(installText('ascmhl', 'linux')).toBeUndefined();
@@ -614,7 +616,9 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
     'exporters/immich-cli.ts': ['immich'],
     'exporters/rclone.ts': ['rclone'],
     'rclone/rcd.ts': ['rclone'],
-    'sources/block.ts': ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'],
+    'lsblk.ts': ['lsblk'],
+    'sources/block.ts': ['blkid', 'mount', 'umount', 'blockdev'],
+    'sources/udisks.ts': ['udisksctl'],
     'sources/camera/gphoto2-transport.ts': ['gphoto2'],
     'sources/index.ts': ['gphoto2'],
   };
@@ -735,7 +739,7 @@ describe('the Windows helper as a need of the Windows sources', () => {
 
   it.each(['linux', 'darwin'] as const)('on %s shows nothing new: no helper in the report, no warning for a stored Windows source', async (platform) => {
     const report = await toolsReport(sources('volumes', 'wpd'), lookupOf({}), platform);
-    expect(report.map((t) => t.name)).toEqual(toolNames().filter((name) => name !== HELPER_TOOL));
+    expect(report.map((t) => t.name)).toEqual(toolNames().filter((name) => name !== HELPER_TOOL && name !== 'udisksctl'));
     expect(helper(report)).toBeUndefined();
     expect(await missingToolWarnings(sources('volumes', 'wpd'), lookupOf({}), platform)).toEqual([]);
   });
@@ -765,15 +769,16 @@ describe('the Windows helper as a need of the Windows sources', () => {
   });
 });
 
-describe('the card reader of the volumes type: the helper on Windows, lsblk on a Linux desktop', () => {
+describe('the card reader of the volumes type: the helper on Windows, lsblk and udisksctl on a Linux desktop', () => {
   const sources = (...types: string[]): AppSettings => doc({ sources: types.map((type) => instance(type, type)) });
   const lsblk = (report: ToolView[]): ToolView | undefined => report.find((t) => t.name === 'lsblk');
   const none = lookupOf({});
 
-  it('has two needs: the helper (Windows only) and lsblk (a Linux desktop only)', () => {
+  it('has three needs: lsblk and udisksctl (a Linux desktop only, each its own row) and the helper (Windows only)', () => {
     const needs = TOOL_NEEDS.source!.filter((need) => need.typeId === 'volumes');
     expect(needs).toEqual([
       { kind: 'source', typeId: 'volumes', tools: ['lsblk'], windows: false, desktopOnly: true },
+      { kind: 'source', typeId: 'volumes', tools: ['udisksctl'], windows: false, desktopOnly: true },
       { kind: 'source', typeId: 'volumes', tools: [HELPER_TOOL], windowsOnly: true },
     ]);
   });
@@ -782,6 +787,7 @@ describe('the card reader of the volumes type: the helper on Windows, lsblk on a
     for (const platform of ['linux', 'darwin', 'win32'] as const) {
       const report = await toolsReport(sources('volumes'), none, platform);
       expect(lsblk(report)?.neededBy.map((n) => n.typeId), platform).toEqual(['block']);
+      expect(report.some((t) => t.name === 'udisksctl'), platform).toBe(false);
     }
     expect(await missingToolWarnings(sources('volumes'), none, 'linux')).toEqual([]);
     expect(await missingToolWarnings(sources('volumes'), none, 'win32')).toEqual(['volumes name is on but needs aim-helper, which is missing from this AIM build.']);
@@ -796,9 +802,10 @@ describe('the card reader of the volumes type: the helper on Windows, lsblk on a
     expect(report.some((t) => t.name === HELPER_TOOL)).toBe(false);
   });
 
-  it('on a Linux desktop a volumes source that is on warns when lsblk is missing, and says nothing when it is found', async () => {
-    expect(await missingToolWarnings(sources('volumes'), none, 'linux', new Set(), new Set(), true)).toEqual(['volumes name is on but needs lsblk, which is not installed.']);
-    expect(await missingToolWarnings(sources('volumes'), lookupOf({ lsblk: '/usr/bin/lsblk' }), 'linux', new Set(), new Set(), true)).toEqual([]);
+  it('on a Linux desktop a volumes source that is on warns when lsblk or udisksctl is missing, and says nothing when both are found', async () => {
+    expect(await missingToolWarnings(sources('volumes'), none, 'linux', new Set(), new Set(), true)).toEqual(['volumes name is on but needs lsblk and udisksctl, which are not installed.']);
+    expect(await missingToolWarnings(sources('volumes'), lookupOf({ lsblk: '/usr/bin/lsblk' }), 'linux', new Set(), new Set(), true)).toEqual(['volumes name is on but needs udisksctl, which is not installed.']);
+    expect(await missingToolWarnings(sources('volumes'), lookupOf({ lsblk: '/usr/bin/lsblk', udisksctl: '/usr/bin/udisksctl' }), 'linux', new Set(), new Set(), true)).toEqual([]);
     expect(await missingToolWarnings(doc({ sources: [instance('volumes', 'volumes', { enabled: false })] }), none, 'linux', new Set(), new Set(), true)).toEqual([]);
   });
 
@@ -819,6 +826,7 @@ describe('the card reader of the volumes type: the helper on Windows, lsblk on a
     const desktop = await toolsReport(everything, none, 'linux', new Set(), { arch: 'x64', checkout: false }, new Set(), true);
     expect(desktop.some((t) => 'install' in t)).toBe(false);
     expect(desktop.find((t) => t.name === 'lsblk')).toMatchObject({ found: false });
+    expect(desktop.find((t) => t.name === 'udisksctl')).toEqual({ name: 'udisksctl', found: false, neededBy: [{ kind: 'source', typeId: 'volumes', enabled: true }] });
     const server = await toolsReport(everything, none, 'linux', new Set(), { arch: 'x64', checkout: false });
     expect(server.find((t) => t.name === 'lsblk')).toMatchObject({ install: INSTALL_ON_LINUX.lsblk });
     expect(server.find((t) => t.name === 'gphoto2')).toMatchObject({ install: INSTALL_ON_LINUX.gphoto2 });
